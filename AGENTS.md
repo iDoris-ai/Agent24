@@ -44,6 +44,9 @@
 ## 任务来源
 - 当前里程碑的任务定义与验收标准只认集成分支上的计划文档（任务 prompt 会指明路径）。prompt 与计划冲突时以计划为准，并在 PR body 里指出冲突。
 
+## 视觉规范
+- 改界面外观、出图标、做对外图片或演示文稿之前，先读 `docs/design/vi/README.md`（Agent24 视觉识别规范，目前是 V0.2 草案）。标志文件在 `docs/design/vi/assets/`，直接用，不要重画；颜色只用规范里列的主题变量。
+
 ## 构建缓存
 - jason 的笔记本从 2026-11-05 起由 mbx 接管 cargo：`~/.zshrc` 把 mbx 的 cargo shim 放在 PATH 最前面，直接跑 `cargo …` 就行。各 checkout 和 worktree 的 `rust/target` 都是指向共享缓存 `~/Library/Caches/mbx` 的链接，编译结果跨 worktree 复用，过期和超额由 mbx 自己回收。
 - 在这台机器上**不要设 `CARGO_TARGET_DIR`**。一设，mbx 的托管 target 就被绕过，目录又会各自膨胀。也不要再用主 checkout 共享 target 的旧做法。
