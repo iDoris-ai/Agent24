@@ -4,6 +4,7 @@
 import sys, os, base64, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib import *
+import mock
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.normpath(HERE + '/../../docs/design/vi')
 # 文档内嵌的 Inter 拉丁子集（OFL，许可见 fonts/）
@@ -91,7 +92,7 @@ page(head('01', '标志 · 释义', '一个核心，三个连接。', '标志已
   </div>
 </div>
 <div class="princ">
-  <div><b>1</b><h4>金色只亮一处</h4><p>一个画面里，金色只给核心或唯一的主要操作。</p></div>
+  <div><b>1</b><h4>金色只亮一处</h4><p>一个画面里，实心的金色只有一处：核心，或唯一的主要按钮。</p></div>
   <div><b>2</b><h4>暗底为先</h4><p>炭黑是主场；浅色主题等价可用，换沉金。</p></div>
   <div><b>3</b><h4>用节点和连线说话</h4><p>需要图形时用节点网格，不另加装饰元素。</p></div>
 </div>
@@ -200,7 +201,7 @@ page(head('04', '字标与组合', '符号在左，名字在右。') + f'''
   <div class="pn dark" style="height:250px">{lockv('dark', 180)}<span class="pn-cap">竖版 · 深色底</span></div>
   <div class="pn light" style="height:250px">{lockv('light', 180)}<span class="pn-cap">竖版 · 浅色底</span></div>
   <div class="pn dark" style="height:250px">{clearspace()}<span class="pn-cap">安全空间 x = 核心半径</span></div>
-  <div class="pn split" style="height:250px"><div class="half d">{lock('dark', 40, D_['text'])}</div><div class="half l">{lock('light', 40, L_['text'])}</div><span class="pn-cap">中性色字标 · 画面里已有金色时</span></div>
+  <div class="pn split" style="height:250px"><div class="half d">{lock('dark', 40, D_['text'])}</div><div class="half l">{lock('light', 40, L_['text'])}</div><span class="pn-cap">中性色字标 · 产品界面内用这个</span></div>
 </div>
 <div class="cols3" style="margin-top:26px">
   <div><h4>字标</h4><p>Inter Bold，字距 −2.5%，已转成轮廓，不要重新打字。写法固定为 <b>Agent24</b>：A 大写，中间不空格、不换行。</p></div>
@@ -235,18 +236,18 @@ def chip(name, hx, tok='', light=False, wide=False):
     return (f'<div class="chip{" wide" if wide else ""}" style="background:{hx};color:{fg};{"border:1px solid #DDDDD8;" if light and lum(hx) > .8 else ""}{"border:1px solid #2C2B26;" if (not light) and lum(hx) < .02 else ""}">'
             f'<span>{name}</span><code>{hx.upper()}</code>' + (f'<em>{tok}</em>' if tok else '') + '</div>')
 
-dark_tok = [('背景', '#0B0B0A', '--bg'), ('表面', '#131311', '--surface'), ('表面二', '#161614', '--surface2'), ('边框', '#2C2B26', '--border-strong'),
-            ('弱文字', '#8A8A80', '--weak'), ('次文字', '#A8A89E', '--muted'), ('正文', '#F0F0E8', '--text'), ('信号金', '#E8C547', '--accent')]
+dark_tok = [('背景', '#0A0A09', '--bg'), ('表面', '#131311', '--surface'), ('表面二', '#1A1A17', '--surface2'), ('边框', '#33332E', '--border-strong'),
+            ('弱文字', '#78786E', '--weak'), ('次文字', '#B8B8AE', '--muted'), ('正文', '#F2F2EA', '--text'), ('信号金', '#E8C547', '--accent')]
 light_tok = [('背景', '#F4F4EF', '--bg'), ('表面', '#FFFFFF', '--surface'), ('表面二', '#ECECE7', '--surface2'), ('边框', '#C9C9C1', '--border-strong'),
-             ('弱文字', '#888880', '--weak'), ('次文字', '#777777', '--muted'), ('正文', '#1A1A16', '--text'), ('沉金', '#B89A10', '--accent')]
-sem = [('成功', '#5FBF7A', '#247A43'), ('警告', '#E0A35A', '#9A5E16'), ('错误', '#E07A6A', '#B74436')]
+             ('弱文字', '#888880', '--weak'), ('次文字', '#666666', '--muted'), ('正文', '#1A1A16', '--text'), ('沉金', '#B89A10', '--accent')]
+sem = [('成功', '#5FBE7A', '#247A43'), ('警告', '#E0A35A', '#9A5E16'), ('错误', '#E07A6A', '#B74436'), ('信息', '#6BA4E0', '#3B7BC4')]
 cr = lambda a, b: f'{contrast(a, b):.1f} : 1'
-page(head('06', '色彩', '炭黑做底，金色只点一处。', '色值全部取自现有界面主题，不新增颜色。深色与浅色两套等价。') + f'''
+page(head('06', '色彩', '炭黑做底，金色只点一处。', '色值全部取自现有界面主题（ab/ui 最新一版），不新增颜色。深色与浅色两套等价。') + f'''
 <div class="row" style="gap:28px;margin-top:30px;align-items:stretch">
   <div class="hero-sw" style="background:#E8C547;color:#17150D"><h3>信号金</h3><code>#E8C547</code><p>RGB 232 197 71</p><p class="use">深色主题的强调色。核心、主要按钮、当前项。</p></div>
   <div class="hero-sw" style="background:#B89A10;color:#17150D"><h3>沉金</h3><code>#B89A10</code><p>RGB 184 154 16</p><p class="use">浅色主题的强调色。同一个角色，压暗以保证对比。</p></div>
-  <div class="hero-sw" style="background:#0B0B0A;color:#F0F0E8;border:1px solid #2C2B26"><h3>炭黑</h3><code>#0B0B0A</code><p>RGB 11 11 10</p><p class="use">深色主题的底。带一点暖，不用纯黑。</p></div>
-  <div class="hero-sw" style="background:#F0F0E8;color:#1A1A16"><h3>暖白</h3><code>#F0F0E8</code><p>RGB 240 240 232</p><p class="use">深色底上的正文与节点。不用纯白。</p></div>
+  <div class="hero-sw" style="background:#0A0A09;color:#F2F2EA;border:1px solid #33332E"><h3>炭黑</h3><code>#0A0A09</code><p>RGB 10 10 9</p><p class="use">深色主题的底。带一点暖，不用纯黑。</p></div>
+  <div class="hero-sw" style="background:#F2F2EA;color:#1A1A16"><h3>暖白</h3><code>#F2F2EA</code><p>RGB 242 242 234</p><p class="use">深色底上的正文。不用纯白。标志节点是定稿值 #F0F0E8。</p></div>
 </div>
 <div class="row" style="gap:28px;margin-top:22px;align-items:flex-start">
   <div style="flex:1">
@@ -254,13 +255,13 @@ page(head('06', '色彩', '炭黑做底，金色只点一处。', '色值全部�
     <div class="tok-h" style="margin-top:16px">浅色主题</div><div class="chips">{''.join(chip(n, h, t, True) for n, h, t in light_tok)}</div>
   </div>
   <div style="width:404px;flex:none">
-    <div class="tok-h">状态色（深 / 浅）</div>
+    <div class="tok-h">状态色与信息色（深 / 浅）</div>
     <div class="sem">{''.join(f'<div><i style="background:{d}"></i><i style="background:{l}"></i><span>{n}</span><code>{d} / {l}</code></div>' for n, d, l in sem)}</div>
     <div class="tok-h" style="margin-top:18px">用量</div>
-    <div class="ratio"><i style="flex:86;background:#131311;border:1px solid #2C2B26"></i><i style="flex:10;background:#F0F0E8"></i><i style="flex:4;background:#E8C547"></i></div>
+    <div class="ratio"><i style="flex:86;background:#131311;border:1px solid #33332E"></i><i style="flex:10;background:#F2F2EA"></i><i style="flex:4;background:#E8C547"></i></div>
     <div class="ratio-cap"><span>底与表面 约 86%</span><span>文字 约 10%</span><span>金 ≤ 4%</span></div>
     <div class="tok-h" style="margin-top:18px">对比度</div>
-    <p class="note">金底墨字 {cr('#17150D', '#E8C547')}　·　深底正文 {cr('#F0F0E8', '#131311')}<br>浅底正文 {cr('#1A1A16', '#F4F4EF')}　·　沉金底墨字 {cr('#17150D', '#B89A10')}</p>
+    <p class="note">金底墨字 {cr('#17150D', '#E8C547')}　·　深底正文 {cr('#F2F2EA', '#131311')}<br>浅底正文 {cr('#1A1A16', '#F4F4EF')}　·　沉金底墨字 {cr('#17150D', '#B89A10')}</p>
   </div>
 </div>
 ''')
@@ -268,7 +269,7 @@ page(head('06', '色彩', '炭黑做底，金色只点一处。', '色值全部�
 # ───────────────────────── 08 字体 ─────────────────────────
 scale = [('22 / 700', '页面标题', 22, 700, 'Agent24 总览'), ('16 / 600', '卡片标题', 16, 600, '需要你确认'), ('14 / 600', '强调正文', 14, 600, '默认模型 Qwen3-8B'),
          ('13 / 400', '正文', 13, 400, '确认之前，助理不会执行这项操作。'), ('12 / 400', '辅助说明', 12, 400, '任务的执行结果与当前进度'), ('11 / 600', '分组标签', 11, 600, '主导航 · 已固定 · 系统')]
-page(head('07', '字体', '界面用系统字体，名字用 Inter。') + f'''
+page(head('07', '字体', '界面和名字都用 Inter。') + f'''
 <div class="row" style="gap:28px;margin-top:34px;align-items:stretch">
   <div class="pn dark typ" style="flex:1.05">
     <div class="tok-h">字标</div>
@@ -282,7 +283,7 @@ page(head('07', '字体', '界面用系统字体，名字用 Inter。') + f'''
   <div class="pn dark typ" style="flex:1">
     <div class="tok-h">西文与数字</div>
     <div class="spec-latin">Aa Gg 0123456789</div>
-    <p class="note">界面：系统字体（macOS 为 SF Pro，Windows 为 Segoe UI）。<br>对外物料：Inter。等宽：SF Mono / ui-monospace。</p>
+    <p class="note">界面与对外物料：Inter，没装时回退到系统字体。<br>等宽：JetBrains Mono，回退 SF Mono。</p>
     <div class="tok-h" style="margin-top:30px">中文</div>
     <div class="spec-cjk">全天在线的个人助理</div>
     <p class="note">苹方（PingFang SC）。没有苹方的平台用思源黑体。<br>字重只用 400 / 600 / 700 三档。</p>
@@ -383,7 +384,7 @@ def window(theme='dark', w=980, h=590):
     side = ''.join(f'<div class="w-sec">{sec}</div>' + ''.join(f'<div class="w-nav{" on" if on else ""}">{ico(ICONS[i][1], 17)}{n}</div>' for n, i, on in items) for sec, items in nav)
     return f'''<div class="win {theme}" style="width:{w}px;height:{h}px">
   <div class="w-side"><div class="w-lights"><i></i><i></i><i></i></div>
-    <div class="w-brand">{lock(theme, 26)}<small>v0.7.0</small></div>{side}
+    <div class="w-brand">{lock(theme, 26, TH[theme]['text'])}<small>v0.7.0</small></div>{side}
     <div class="w-foot"><div class="w-nav">{ico(ICONS[5][1], 17)}能力中心</div><div class="w-nav">{ico(ICONS[9][1], 17)}设置</div><div class="w-status"><i></i>后端服务运行中</div></div></div>
   <div class="w-main"><div class="w-top"><span>助理</span><span class="w-pill">Qwen3-8B</span></div>
     <div class="w-hero">{icon(92)}<h2>今天要办什么？</h2><p>直接说要办的事。需要你确认的操作，我会先问你。</p>
@@ -399,7 +400,7 @@ page(head('10', '应用 · 产品界面', '进了产品，标志退到角落。'
     <div class="tok-h" style="margin-top:22px">菜单栏</div>
     <div class="menubar"><span></span>{mono(15, '#1A1A16')}<em></em><em style="width:20px"></em><b>周六 10:24</b></div>
     <div class="tok-h" style="margin-top:22px">浅色主题的侧栏</div>
-    <div class="side-l"><div class="w-brand">{lock('light', 26)}<small>v0.7.0</small></div><div class="w-nav on">{ico(ICONS[1][1], 17)}助理</div><div class="w-nav">{ico(ICONS[3][1], 17)}知识库</div></div>
+    <div class="side-l"><div class="w-brand">{lock('light', 26, L_['text'])}<small>v0.7.0</small></div><div class="w-nav on">{ico(ICONS[1][1], 17)}助理</div><div class="w-nav">{ico(ICONS[3][1], 17)}知识库</div></div>
     <p class="note" style="margin-top:16px">示意图，不是本次的界面改动。</p>
   </div>
 </div>
@@ -434,6 +435,47 @@ page(head('11', '应用 · 对外物料', '出了产品，网格和标志一起�
 </div>
 ''')
 
+# ───────────────────────── 12 实现示例 ─────────────────────────
+def example(name, title, win, notes):
+    lis = ''.join(f'<li><i>{n}</i><b>{a}</b>{b}</li>' for n, (a, b) in enumerate(notes, 1))
+    page(f'<div class="kicker"><b>12</b>实现示例 · {name}</div><h1 class="h1s">{title}</h1>'
+         f'<div class="ex"><div style="flex:none">{win}</div><ol class="ex-notes">{lis}</ol></div>')
+
+example('总览', '一屏只有一个实心金色。', mock.home('dark', [(196, 62), (524, 400), (404, 177), (200, 152)]), [
+    ('侧栏用中性色字标', '简化符号加暖白名字。画面里已经有主要按钮，名字就不再用金色。'),
+    ('实心金色只有一处', '「查看并确认」是这一屏唯一的实心金色块，它就是这一屏的核心。'),
+    ('状态用状态色', '运行中是绿色，进行中是橙色，未完成是红色，旁边都有文字。不拿金色表示状态。'),
+    ('当前导航项', '金色文字、金色弱底、左侧一道金条。它是定位，不算实心金色。'),
+])
+example('助理 · 对话', '金色留给要你点的那一下。', mock.chat('dark', [(1076, 96), (268, 168), (300, 262), (1090, 628), (330, 222)]), [
+    ('用户消息不用金色', '用表面二的气泡加细边。现有界面的金色实心气泡太抢，这里改掉。'),
+    ('助理头像就是简化符号', '不另画头像，不用字母方块。'),
+    ('待确认卡片', '金色细边加弱底，逐项列出要改什么。按钮组里只有一个主要按钮。'),
+    ('发送键平时不亮', '输入框是空的，而且上面有待确认的操作，发送键保持中性色。'),
+    ('引用用信息蓝', '引用是「出处」，不是「操作」，用小标签和蓝色序号，与金色分开。'),
+])
+example('能力中心', '没有主要操作，就不加金色。', mock.caps('dark', [(200, 570), (268, 190), (429, 156), (470, 258)]), [
+    ('金色只在当前导航项', '这一页是用来挑选的，没有唯一的下一步，所以不硬放一个金色按钮。'),
+    ('图标放在小方块里', '线条图标，颜色跟文字；方块是表面二加细边，圆角 8。'),
+    ('状态标签用中性色', '「内置」「已连接」「尚未设置」都是中性标签。只有出问题才上状态色。'),
+    ('已固定用暖白', '实心暖白图钉表示已固定，空心表示可固定，不用金色。'),
+])
+example('设置', '开关和标签都不用金色。', mock.settings('dark', [(566, 264), (246, 152), (1078, 244), (560, 495)]), [
+    ('开关的开启态用暖白', '一页里会有很多开关，都用金色就没有重点了。'),
+    ('分区标签', '当前分区是正文色加一道下划线，其余是次文字色。'),
+    ('步进器与选择框', '表面二底、细边、圆角 8；数字用等宽数字，宽度不跳。'),
+    ('状态标签', '「已连接」用成功色文字，底仍是中性的。'),
+])
+light_notes = [
+    ('同一套结构，只换变量', '背景换暖白、表面换纯白、强调换沉金，布局和组件一处不改。'),
+    ('沉金不做小字', '沉金压在白底上对比度不够。当前导航项的文字用正文色，沉金只做金条和图标。'),
+    ('主要按钮', '沉金底、墨色字，对比度 6.7 : 1。一屏仍然只有一个。'),
+    ('标志换浅色底版本', '核心沉金、节点墨色。开关的开启态换成墨色。'),
+]
+page('<div class="kicker"><b>12</b>实现示例 · 浅色主题</div><h1 class="h1s">浅色主题：换变量，不换结构。</h1>'
+     f'<div class="ex-row" style="margin-top:30px">{mock.scaled(mock.home("light"), .62)}{mock.scaled(mock.chat("light"), .62)}</div>'
+     '<div class="ex-cols" style="margin-top:40px"><ol class="ex-notes">' + ''.join(f'<li><i>{n}</i><b>{a}</b>{b}</li>' for n, (a, b) in enumerate(light_notes, 1)) + '</ol></div>')
+
 # ───────────────────────── 13 资产与落地 ─────────────────────────
 files = [
     ('agent24-icon.svg', '应用图标（带 24）'), ('agent24-icon-small.svg', '应用图标，48 px 及以下'),
@@ -443,12 +485,15 @@ files = [
 ]
 todo = [
     ('应用图标', 'apps/desktop/assets/icon.icns、icon.png', '现在是像素女孩，换成 A 版'),
-    ('侧栏', 'renderer/assets/logo-sidebar.png', '换成横版组合（SVG），去掉 pixelated'),
+    ('侧栏', 'renderer/assets/logo-sidebar.png', '换成横版组合（SVG，正文色字标）'),
     ('欢迎页', 'renderer/assets/logo-welcome.png', '换成应用图标'),
     ('托盘', '主进程托盘图标', '换成单色符号，模板图'),
+    ('对话', '用户消息气泡', '金色实心改成表面二加细边'),
+    ('开关', '开启态', '金色改成暖白（浅色主题用墨色）'),
+    ('字体', 'Inter、JetBrains Mono', '字体栈里写了，但还没随应用打包'),
     ('仓库', 'README 头图、社交预览图', '按第 11 节出图'),
 ]
-page(head('12', '资产与落地', '文件在这里，界面还没动。', '这一版只定规范和出资产，没有改产品代码。确认后按下表替换。') + f'''
+page(head('13', '资产与落地', '文件在这里，界面还没动。', '这一版只定规范和出资产，没有改产品代码。确认后按下表替换。') + f'''
 <div class="row" style="gap:40px;margin-top:30px;align-items:flex-start">
   <div style="flex:1">
     <div class="tok-h">资产 · docs/design/vi/assets/</div>
@@ -467,7 +512,7 @@ page(head('12', '资产与落地', '文件在这里，界面还没动。', '这�
 ''')
 
 # ───────────────────────── 输出 ─────────────────────────
-CSS = open(HERE + '/vi.css').read()
+CSS = open(HERE + '/vi.css').read() + open(HERE + '/mock.css').read()
 fonts = ''.join(f"@font-face{{font-family:'Inter VI';font-weight:{w};src:url(data:font/ttf;base64,{b}) format('truetype')}}" for w, b in INTER.items())
 n = len(PAGES)
 body = ''
