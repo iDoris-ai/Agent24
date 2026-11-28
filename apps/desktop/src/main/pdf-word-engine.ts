@@ -27,8 +27,8 @@ export const PDF2DOCX_VERSION = '0.5.13-a24.2'
 /** The engine build (tools/engines/pdf2docx/build.sh manifest). */
 export const PDF2DOCX_TARBALL: PinnedFile = {
   url: `https://github.com/iDoris-ai/Agent24/releases/download/engine-pdf2docx-${PDF2DOCX_VERSION}/a24-pdf2docx-${PDF2DOCX_VERSION}-darwin-arm64.tar.gz`,
-  sha256: '37e8ca9d6ded7f1d53252ab0cedd7dcaccfc7ceac36dc7af9b65b7e8e90cefaf',
-  size: 55_205_336,
+  sha256: 'e0fe47b951f617e93aa982fe6685bd17c2aa511b5ca206737303289a6b5ebbe4',
+  size: 55_215_527,
 }
 
 export function pdfWordEngineDir(dataDir: string): string {

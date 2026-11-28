@@ -15,8 +15,24 @@ termcolor-3.3.0.tar.gz 348871ca648ec6a9a983a13ab626c0acce02f515b9e1983332b17af79
 typing_extensions-4.16.0.tar.gz dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5 https://files.pythonhosted.org/packages/f6/cc/6253133b5bb138fc3306cebfbda2c520f545d36b5be2c7255cc528bb45d6/typing_extensions-4.16.0.tar.gz
 pyinstaller-6.22.3.tar.gz 05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d https://files.pythonhosted.org/packages/63/41/f90302845945abd4ed647933ff5ee7c6ac93983187be67f897b6cb613331/pyinstaller-6.22.3.tar.gz
 pyinstaller_hooks_contrib-2026.10.tar.gz 7e906c659522e592a1680f30f709ffb6333277141a695926aa7190592205c5e3 https://files.pythonhosted.org/packages/45/87/9a32062fb1296b43e866ec78313f887e12b09e6bc344c694647856bcd907/pyinstaller_hooks_contrib-2026.10.tar.gz
-# lxml 6.2.0 的 macOS wheel 静态链接下面三个库（版本：libxml2/libxslt 取 etree.LIBXML_VERSION/LIBXSLT_VERSION；
-# libiconv 取 lxml buildlibxml.py 已知 hash 里的最新版 1.19，二进制里读不出版本号）。libiconv 是 LGPL-2.1，必须随附源码。
-libiconv-1.19.tar.gz 88dd96a8c0464eca144fc791ae60cd31cd8ee78321e67397e25fc095c4a19aa6 https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz
+# lxml 6.2.0 的 macOS wheel 静态链接下面四个库，版本取 lxml 源码包 pyproject.toml [tool.cibuildwheel] 的 environment
+# （macOS 不覆盖）：ZLIB 1.4、LIBICONV 1.18、LIBXML2 2.14.6、LIBXSLT 1.1.43，hash 与 lxml buildlibxml.py 一致。
+# libiconv 是 LGPL-2.1，必须随附源码。
+libiconv-1.18.tar.gz 3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8 https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz
+zlib-1.4.tar.gz 02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584 https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
 libxml2-2.14.6.tar.xz 7ce458a0affeb83f0b55f1f4f9e0e55735dbfc1a9de124ee86fb4a66b597203a https://download.gnome.org/sources/libxml2/2.14/libxml2-2.14.6.tar.xz
 libxslt-1.1.43.tar.xz 5a3d6b383ca5afc235b171118e90f5ff6aa27e9fea3303065231a6d403f0183a https://download.gnome.org/sources/libxslt/1.1/libxslt-1.1.43.tar.xz
+# python-build-standalone 20261124 静态链进 libpython3.12.dylib 的库（nm 核过：SSL、expat、mpdecimal、libffi、bzip2、
+# liblzma、sqlite、uuid）；版本、地址、hash 取自其 pythonbuild/downloads.json。zlib、libedit、ncurses 用的是系统库。
+openssl-3.5.9.tar.gz 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
+expat-2.11.0.tar.xz 61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz
+mpdecimal-4.0.0.tar.gz 942445c3245b22730fd41a67a7c5c231d11cb1b9936b9c0f76334fb7d0b4468c https://astral-sh.github.io/mirror/files/mpdecimal-4.0.0.tar.gz
+libffi-3.8.1.tar.gz 81e879c094cc5ec3186c48510c6385ac6b3e866192e8bc71a35245703757ee40 https://github.com/libffi/libffi/releases/download/v3.8.1/libffi-3.8.1.tar.gz
+bzip2-1.0.8.tar.gz ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269 https://astral-sh.github.io/mirror/files/bzip2-1.0.8.tar.gz
+xz-5.8.4.tar.gz 0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9 https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz
+sqlite-autoconf-3540100.tar.gz 926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz
+libuuid-1.0.3.tar.gz 46af3275291091009ad7f1b899de3d0cea0252737550e7919d17237997db5644 https://sourceforge.net/projects/libuuid/files/libuuid-1.0.3.tar.gz
+# numpy 2.5.5 wheel 自带的 libscipy_openblas64_（scipy-openblas64 0.3.34.237.2，见 numpy 源码 requirements/ci_requirements.txt）：
+# 构建仓库 MacPython/openblas-libs 在 pyproject 版本为 0.3.34.237.2 的提交，及其子模块 OpenBLAS 的提交。GitHub 打包的归档。
+openblas-libs-f058496d84f141743822a59b48ecb9fc0e2b3834.tar.gz 880bbf1445234bf7af60a78e8914ad9155fcfac31156e330280174c0bbf76d47 https://codeload.github.com/MacPython/openblas-libs/tar.gz/f058496d84f141743822a59b48ecb9fc0e2b3834
+OpenBLAS-1ad90fb122f1e5d06646c40d807c7d48f38f7d9b.tar.gz 416fb9c60c551ae2dc36124e092948274931acf6af49e9d64e9fdf558d51be93 https://codeload.github.com/OpenMathLib/OpenBLAS/tar.gz/1ad90fb122f1e5d06646c40d807c7d48f38f7d9b
