@@ -457,10 +457,10 @@ page(head('12', '资产与落地', '文件在这里，界面还没动。', '这�
   <div style="flex:1.05">
     <div class="tok-h">落地替换</div>
     <table class="spec"><tbody>{''.join(f'<tr><td>{a}</td><td><code>{b}</code></td><td>{c}</td></tr>' for a, b, c in todo)}</tbody></table>
-    <div class="tok-h" style="margin-top:26px">需要你定的两件事</div>
+    <div class="tok-h" style="margin-top:26px">已定与待定</div>
     <ul class="rules">
-      <li><b>数字字体。</b>定稿只有位图。「24」按外形用 Open Sans Bold 重描，和原图略有出入；如果有原始矢量文件，以它为准。</li>
-      <li><b>像素女孩。</b>她现在还是应用图标。换成新标志后，她是留作 iDoris 的角色，还是从 Agent24 里拿掉。</li>
+      <li><b>像素女孩（已定）。</b>她是 iDoris 的角色，不是 Agent24 的标志。Agent24 的标志位全部换成新标志，她留给 iDoris。</li>
+      <li><b>数字字体（待定）。</b>定稿只有位图。「24」按外形用 Open Sans Bold 重描，和原图略有出入；如果有原始矢量文件，以它为准。</li>
     </ul>
   </div>
 </div>

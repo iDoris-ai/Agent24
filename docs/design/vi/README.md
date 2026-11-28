@@ -124,10 +124,13 @@ python3 tools/vi/build_vi.py
 
 `tools/vi/glyphs.json` 是两组字形轮廓：「24」取自 Open Sans Bold，「Agent24」取自 Inter Bold。`tools/vi/fonts/` 里是文档内嵌用的 Inter 拉丁子集。两款字体都按 SIL OFL 1.1 授权，许可全文在同一目录。
 
+## 像素女孩
+
+她是 **iDoris 的角色**，不是 Agent24 的标志（David 2026-11-29 定）。Agent24 的标志位（应用图标、侧栏、欢迎页、托盘、对外图片）都用本规范的标志；她留给 iDoris，素材在 `docs/design/assets/idoris-mascot/`。现在应用图标还是她（`apps/desktop/assets/icon.*`），按下面的替换表换掉。
+
 ## 还没定的事
 
 - **数字字体。** 标志定稿只有位图。「24」是按外形用 Open Sans Bold 重描的，和原图略有出入；拿到原始矢量文件后以它为准。
-- **像素女孩。** 应用图标现在还是她（`apps/desktop/assets/icon.*`）。换成新标志后她的去留没有定。
 
 ## 还没落地的替换
 
