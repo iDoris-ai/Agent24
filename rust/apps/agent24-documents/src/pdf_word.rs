@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The engine build the desktop installs (pinned with its sha256 there).
-pub const PDF2DOCX_VERSION: &str = "0.5.13-a24.1";
+pub const PDF2DOCX_VERSION: &str = "0.5.13-a24.2";
 /// One conversion, from start to exit.
 pub const CONVERT_TIMEOUT: Duration = Duration::from_secs(300);
 pub const PDF: &str = "application/pdf";

@@ -68,7 +68,7 @@ describe('L13-1 runToWord', () => {
   it('points to the document page when the converter is missing', async () => {
     const { api, raw } = mount({ convert: () => err(503, 'engine_unavailable', 'the PDF to Word converter is not installed', { engine: 'pdf2docx', retryable: true }) })
     const text = await runToWord(api, SUBJECT, '把《合同.pdf》转成 Word', noSleep)
-    expect(text).toBe('需要先下载 Word 转换组件：打开《合同.pdf》的文档页，点「转换为 Word」后按提示下载（约 100 MB，只需一次）。')
+    expect(text).toBe('需要先下载 Word 转换组件：打开《合同.pdf》的文档页，点「转换为 Word」后按提示下载（约 55 MB，只需一次）。')
     expect(raw.saveDownload).not.toHaveBeenCalled()
   })
 

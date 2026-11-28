@@ -22,13 +22,13 @@ import { downloadTo, sha256File, type PinnedFile } from './office-engine'
 
 const execFile = promisify(execFileCb)
 
-export const PDF2DOCX_VERSION = '0.5.13-a24.1'
+export const PDF2DOCX_VERSION = '0.5.13-a24.2'
 
 /** The engine build (tools/engines/pdf2docx/build.sh manifest). */
 export const PDF2DOCX_TARBALL: PinnedFile = {
   url: `https://github.com/iDoris-ai/Agent24/releases/download/engine-pdf2docx-${PDF2DOCX_VERSION}/a24-pdf2docx-${PDF2DOCX_VERSION}-darwin-arm64.tar.gz`,
-  sha256: '9a2e828623db399bff5662ee49f7d3a009eddeac68bd093face6a2c8a7d07734',
-  size: 101_330_244,
+  sha256: 'e0fe47b951f617e93aa982fe6685bd17c2aa511b5ca206737303289a6b5ebbe4',
+  size: 55_215_527,
 }
 
 export function pdfWordEngineDir(dataDir: string): string {
