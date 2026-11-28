@@ -16,7 +16,12 @@
   - 失败时不留下输出文件。
 - `requirements.lock`：钉版依赖，带 hash。包括 pdf2docx 0.5.13（MIT）、PyMuPDF（AGPL-3.0，不修改）等。
 - `patches/`：对 pdf2docx 的补丁。PyMuPDF 不打补丁。
+- `opencv/`：自编 OpenCV 的补丁和 `build.lock`。
+- `pyinstaller.lock`：PyInstaller 及打包依赖，带 hash。
+- `sources.lock`：对应源码清单，每行文件名、sha256、url。
 - `build.sh`：构建 arm64 onedir 包，产出 tar.gz、sha256 和 manifest。
+- `make-source-bundle.sh`：按 `sources.lock` 打对应源码 tar.gz。
+- `THIRD-PARTY-NOTICES.md`：第三方许可说明；`third-party-licenses/`：MuPDF、OpenCV、lxml 内含库的许可原文。
 - `tests/`：回归测试，见下。
 
 ## 三个修复（David 11-28 定的第一片条件）
@@ -34,7 +39,10 @@
   - 只走进程边界调用；
   - 组件里附 AGPL-3.0 全文（`licenses/PyMuPDF-COPYING`，取 PyMuPDF 同版本源码仓库，钉 sha256）、pdf2docx 的 MIT 许可，以及对应版本的源码地址（`licenses/SOURCE.txt`）；
   - 我们的补丁和入口源码随组件一起提供（`licenses/` 目录）。
-- **公开 release 资产之前要先过正式许可审查**（ADR-DOC-03:66、196）。开发期的组件只装到验收机，不公开。
+- OpenCV 从源码自编，只含 core/imgproc/imgcodecs（加自动依赖的 flann、geometry），不含 videoio/FFmpeg，只链系统库。
+- 发布时同一 Release 放组件 tar.gz 和 `make-source-bundle.sh` 产出的源码包。
+- 第三方许可见 `THIRD-PARTY-NOTICES.md` 和 `licenses/`。
+- 发布前检查清单：`build.sh` 的 FFmpeg/系统库检查通过、源码包与组件同版本。
 
 ## 测试
 ```sh

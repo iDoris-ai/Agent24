@@ -15,3 +15,8 @@ termcolor-3.3.0.tar.gz 348871ca648ec6a9a983a13ab626c0acce02f515b9e1983332b17af79
 typing_extensions-4.16.0.tar.gz dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5 https://files.pythonhosted.org/packages/f6/cc/6253133b5bb138fc3306cebfbda2c520f545d36b5be2c7255cc528bb45d6/typing_extensions-4.16.0.tar.gz
 pyinstaller-6.22.3.tar.gz 05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d https://files.pythonhosted.org/packages/63/41/f90302845945abd4ed647933ff5ee7c6ac93983187be67f897b6cb613331/pyinstaller-6.22.3.tar.gz
 pyinstaller_hooks_contrib-2026.10.tar.gz 7e906c659522e592a1680f30f709ffb6333277141a695926aa7190592205c5e3 https://files.pythonhosted.org/packages/45/87/9a32062fb1296b43e866ec78313f887e12b09e6bc344c694647856bcd907/pyinstaller_hooks_contrib-2026.10.tar.gz
+# lxml 6.2.0 的 macOS wheel 静态链接下面三个库（版本：libxml2/libxslt 取 etree.LIBXML_VERSION/LIBXSLT_VERSION；
+# libiconv 取 lxml buildlibxml.py 已知 hash 里的最新版 1.19，二进制里读不出版本号）。libiconv 是 LGPL-2.1，必须随附源码。
+libiconv-1.19.tar.gz 88dd96a8c0464eca144fc791ae60cd31cd8ee78321e67397e25fc095c4a19aa6 https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz
+libxml2-2.14.6.tar.xz 7ce458a0affeb83f0b55f1f4f9e0e55735dbfc1a9de124ee86fb4a66b597203a https://download.gnome.org/sources/libxml2/2.14/libxml2-2.14.6.tar.xz
+libxslt-1.1.43.tar.xz 5a3d6b383ca5afc235b171118e90f5ff6aa27e9fea3303065231a6d403f0183a https://download.gnome.org/sources/libxslt/1.1/libxslt-1.1.43.tar.xz
