@@ -42,7 +42,9 @@
 - OpenCV 从源码自编，只含 core/imgproc/imgcodecs（加自动依赖的 flann、geometry），不含 videoio/FFmpeg，只链系统库。
 - 发布时同一 Release 放组件 tar.gz 和 `make-source-bundle.sh` 产出的源码包。
 - 第三方许可见 `THIRD-PARTY-NOTICES.md` 和 `licenses/`。
+- 许可按 #2140 的决定处理（去掉 FFmpeg、附对应源码包和第三方许可），满足 ADR-DOC-03 §6 对本组件的审查要求。
 - 发布前检查清单：`build.sh` 的 FFmpeg/系统库检查通过、源码包与组件同版本。
+- **发布时上传 build.sh 产出的那一份 tar.gz，不要重打**：`tar -czf` 不可复现，重打后 sha256 和桌面端钉的值对不上，所有安装都会失败。
 
 ## 测试
 ```sh
