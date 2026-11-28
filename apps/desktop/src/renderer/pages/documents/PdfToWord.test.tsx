@@ -52,7 +52,7 @@ describe('PdfToWord', () => {
     const { api, request, raw } = mount([missing, succeeded])
     render(<PdfToWord api={api} documentId={DOC} title="putuo.pdf" onAdded={onAdded} />)
     fireEvent.click(screen.getByRole('button', { name: '转换为 Word' }))
-    expect(await screen.findByText('需要先下载 Word 转换组件（约 100 MB，只需一次）')).toBeInTheDocument()
+    expect(await screen.findByText('需要先下载 Word 转换组件（约 55 MB，只需一次）')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '下载' }))
     expect(await screen.findByText('已转换为 Word，新文档也在文档列表里。')).toBeInTheDocument()
     expect(raw.installPdfWordEngine).toHaveBeenCalledTimes(1)

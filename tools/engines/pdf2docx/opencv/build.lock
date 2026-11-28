@@ -1,0 +1,10 @@
+# 编 opencv-python-headless 5.0.0.93 用的构建依赖（单独的构建 venv，--no-build-isolation）。
+# 版本取自源码包 pyproject.toml 的 build-system.requires（Python 3.12：numpy==2.0.2、setuptools<70、scikit-build>=0.14）
+# 加 scikit-build 的依赖和 cmake；按 macosx_13_0_arm64 / cp312 解出，一个包只钉一个 wheel 的 hash。
+numpy==2.0.2 --hash=sha256:8df823f570d9adf0978347d1f926b2a867d5608f434a7cff7f7908c6570dcf5e
+scikit-build==0.19.1 --hash=sha256:a4fa78a7222ca40d5e8bae6700514bbf7efea4346efd9fc1f8cfca837cd1de71
+setuptools==69.5.1 --hash=sha256:c636ac361bc47580504644275c9ad802c50415c7522212252c033bd15f301f32
+packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+wheel==0.48.0 --hash=sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab
+distro==1.9.0 --hash=sha256:7bffd925d65168f85027d8da9af6bddab658135b840670a223589bc0c8ef02b2
+cmake==4.1.3 --hash=sha256:3b6b25ce8fecc768881b36a1dfbca0013adac10a299c73e24cf4cbb99e4c37d6

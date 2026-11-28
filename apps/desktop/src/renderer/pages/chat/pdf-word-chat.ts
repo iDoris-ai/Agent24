@@ -26,7 +26,7 @@ export async function runToWord(
   const out = await convert(api, subject.id, undefined, sleep)
   if (!out.ok) {
     if (out.engineMissing && out.engine === 'pdf2docx') {
-      return `需要先下载 Word 转换组件：打开《${subject.title}》的文档页，点「转换为 Word」后按提示下载（约 100 MB，只需一次）。`
+      return `需要先下载 Word 转换组件：打开《${subject.title}》的文档页，点「转换为 Word」后按提示下载（约 55 MB，只需一次）。`
     }
     if (out.code === 'unsupported_format') return `《${subject.title}》是扫描件（没有文字层），暂时不能转换为 Word。`
     return `没能转换为 Word：${out.message}`

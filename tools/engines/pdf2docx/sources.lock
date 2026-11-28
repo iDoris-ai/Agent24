@@ -1,0 +1,38 @@
+# 源码包清单：make-source-bundle.sh 按这里下载、核对 sha256，放进 release 的源码包（AGPL-3.0 §6 的对应源码）。
+# 格式：<文件名> <sha256> <url>
+Python-3.12.16.tar.xz b5796915dc45ff745cfb4e990a7e7c93d6f546328a102ce31448d69ebc37575c https://www.python.org/ftp/python/3.12.16/Python-3.12.16.tar.xz
+python-build-standalone-20261124.tar.gz 681b8cbee298230348ff774c20dab36e6d849c8974be0bda5c3df8677bf52488 https://github.com/astral-sh/python-build-standalone/archive/refs/tags/20261124.tar.gz
+mupdf-1.28.2-source.tar.gz 44075a84e329db55b9bef5f342a70fd26d69e48ad1d33cb89d9664581c641156 https://mupdf.com/downloads/archive/mupdf-1.28.2-source.tar.gz
+pymupdf-1.28.2.tar.gz 5e0be7908a715aa20333caddd73f1d6f01e4cd0c26e869fa2dd0b7f344da2249 https://files.pythonhosted.org/packages/a3/fb/b6761fa2d5266f2cdb24c3b91f4023070ab7848381417678e7a289a1d52a/pymupdf-1.28.2.tar.gz
+pdf2docx-0.5.13.tar.gz 75eff485d4fdcd28237783a65c1bc5e9eaf9fbc747fcacee6c5c16c8ffa7a6a9 https://files.pythonhosted.org/packages/96/02/0b97863cc45761f6d076d2973038c79460b4364b49ea4cc2f015a2e8c1d5/pdf2docx-0.5.13.tar.gz
+opencv_python_headless-5.0.0.93.tar.gz b82f9831daab90b725c7c1ee1b36cb5732c367096ac76d119e64e14eb70d5f3c https://files.pythonhosted.org/packages/1d/99/76b7c80252aa83c1af16393454aafd125a0287101afe8deb0a6821af0e30/opencv_python_headless-5.0.0.93.tar.gz
+numpy-2.5.5.tar.gz 5cddc243c75114ba845f01b1f87aca1572dbf7b6c2d88636ed3e1d2bccd7f1bf https://files.pythonhosted.org/packages/4e/3a/8770c288c47f0b5c2a786d3c20e79f66fd245f2d42cd232d7cd5e00e83e5/numpy-2.5.5.tar.gz
+lxml-6.2.0.tar.gz 07f185a5757e24bef8ebfe1eeeae4ea903f0a168b647f2b9bd1c88193ca0c412 https://files.pythonhosted.org/packages/2e/42/3757a054edc6945e7934a1d8fff607eb8c105883f4ccdae5fc68e5dfab87/lxml-6.2.0.tar.gz
+python_docx-1.2.0.tar.gz 7bc9d7b7d8a69c9c02ca09216118c86552704edc23bac179283f2e38f86220ce https://files.pythonhosted.org/packages/a9/f7/eddfe33871520adab45aaa1a71f0402a2252050c14c7e3009446c8f4701c/python_docx-1.2.0.tar.gz
+fonttools-4.69.1.tar.gz d09a2ea8ed4c71ac52e789ba9313da3e26cee3f812400d7e8a8b3a38d0f98dfe https://files.pythonhosted.org/packages/06/7a/83dd380d74b56a57c3eafce90265035d8727469d05ca4d2942d14367a6c7/fonttools-4.69.1.tar.gz
+fire-0.7.1.tar.gz 3b208f05c736de98fb343310d090dcc4d8c78b2a89ea4f32b837c586270a9cbf https://files.pythonhosted.org/packages/c0/00/f8d10588d2019d6d6452653def1ee807353b21983db48550318424b5ff18/fire-0.7.1.tar.gz
+termcolor-3.3.0.tar.gz 348871ca648ec6a9a983a13ab626c0acce02f515b9e1983332b17af7979521c5 https://files.pythonhosted.org/packages/46/79/cf31d7a93a8fdc6aa0fbb665be84426a8c5a557d9240b6239e9e11e35fc5/termcolor-3.3.0.tar.gz
+typing_extensions-4.16.0.tar.gz dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5 https://files.pythonhosted.org/packages/f6/cc/6253133b5bb138fc3306cebfbda2c520f545d36b5be2c7255cc528bb45d6/typing_extensions-4.16.0.tar.gz
+pyinstaller-6.22.3.tar.gz 05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d https://files.pythonhosted.org/packages/63/41/f90302845945abd4ed647933ff5ee7c6ac93983187be67f897b6cb613331/pyinstaller-6.22.3.tar.gz
+pyinstaller_hooks_contrib-2026.10.tar.gz 7e906c659522e592a1680f30f709ffb6333277141a695926aa7190592205c5e3 https://files.pythonhosted.org/packages/45/87/9a32062fb1296b43e866ec78313f887e12b09e6bc344c694647856bcd907/pyinstaller_hooks_contrib-2026.10.tar.gz
+# lxml 6.2.0 的 macOS wheel 静态链接下面四个库，版本取 lxml 源码包 pyproject.toml [tool.cibuildwheel] 的 environment
+# （macOS 不覆盖）：ZLIB 1.4、LIBICONV 1.18、LIBXML2 2.14.6、LIBXSLT 1.1.43，hash 与 lxml buildlibxml.py 一致。
+# libiconv 是 LGPL-2.1，必须随附源码。
+libiconv-1.18.tar.gz 3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8 https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz
+zlib-1.4.tar.gz 02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584 https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
+libxml2-2.14.6.tar.xz 7ce458a0affeb83f0b55f1f4f9e0e55735dbfc1a9de124ee86fb4a66b597203a https://download.gnome.org/sources/libxml2/2.14/libxml2-2.14.6.tar.xz
+libxslt-1.1.43.tar.xz 5a3d6b383ca5afc235b171118e90f5ff6aa27e9fea3303065231a6d403f0183a https://download.gnome.org/sources/libxslt/1.1/libxslt-1.1.43.tar.xz
+# python-build-standalone 20261124 静态链进 libpython3.12.dylib 的库（nm 核过：SSL、expat、mpdecimal、libffi、bzip2、
+# liblzma、sqlite、uuid）；版本、地址、hash 取自其 pythonbuild/downloads.json。zlib、libedit、ncurses 用的是系统库。
+openssl-3.5.9.tar.gz 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
+expat-2.11.0.tar.xz 61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz
+mpdecimal-4.0.0.tar.gz 942445c3245b22730fd41a67a7c5c231d11cb1b9936b9c0f76334fb7d0b4468c https://astral-sh.github.io/mirror/files/mpdecimal-4.0.0.tar.gz
+libffi-3.8.1.tar.gz 81e879c094cc5ec3186c48510c6385ac6b3e866192e8bc71a35245703757ee40 https://github.com/libffi/libffi/releases/download/v3.8.1/libffi-3.8.1.tar.gz
+bzip2-1.0.8.tar.gz ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269 https://astral-sh.github.io/mirror/files/bzip2-1.0.8.tar.gz
+xz-5.8.4.tar.gz 0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9 https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz
+sqlite-autoconf-3540100.tar.gz 926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz
+libuuid-1.0.3.tar.gz 46af3275291091009ad7f1b899de3d0cea0252737550e7919d17237997db5644 https://sourceforge.net/projects/libuuid/files/libuuid-1.0.3.tar.gz
+# numpy 2.5.5 wheel 自带的 libscipy_openblas64_（scipy-openblas64 0.3.34.237.2，见 numpy 源码 requirements/ci_requirements.txt）：
+# 构建仓库 MacPython/openblas-libs 在 pyproject 版本为 0.3.34.237.2 的提交，及其子模块 OpenBLAS 的提交。GitHub 打包的归档。
+openblas-libs-f058496d84f141743822a59b48ecb9fc0e2b3834.tar.gz 880bbf1445234bf7af60a78e8914ad9155fcfac31156e330280174c0bbf76d47 https://codeload.github.com/MacPython/openblas-libs/tar.gz/f058496d84f141743822a59b48ecb9fc0e2b3834
+OpenBLAS-1ad90fb122f1e5d06646c40d807c7d48f38f7d9b.tar.gz 416fb9c60c551ae2dc36124e092948274931acf6af49e9d64e9fdf558d51be93 https://codeload.github.com/OpenMathLib/OpenBLAS/tar.gz/1ad90fb122f1e5d06646c40d807c7d48f38f7d9b

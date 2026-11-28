@@ -176,5 +176,38 @@ class FontNamesMapped(unittest.TestCase):
         self.assertTrue(named & {'Noto Serif SC', 'Noto Sans SC'}, named)
 
 
+class PackageContentsTest(unittest.TestCase):
+    """构建产物内容：无 FFmpeg 库，附第三方许可与对应源码说明。"""
+
+    def setUp(self):
+        engine = os.environ.get('A24_PDF2DOCX')
+        if not engine:
+            self.skipTest('A24_PDF2DOCX not set')
+        self.dist = os.path.dirname(os.path.abspath(engine))
+
+    def test_no_ffmpeg_libs(self):
+        hits = []
+        for root, _dirs, files in os.walk(self.dist):
+            for name in files:
+                lower = name.lower()
+                if (
+                    lower.startswith('libav')
+                    or lower.startswith('libsw')
+                    or lower.startswith('libx264')
+                    or lower.startswith('libx265')
+                    or 'ffmpeg' in lower
+                ):
+                    hits.append(os.path.join(root, name))
+        self.assertEqual(hits, [])
+
+    def test_notices_and_source_present(self):
+        self.assertTrue(os.path.isfile(os.path.join(self.dist, 'THIRD-PARTY-NOTICES.md')))
+        self.assertTrue(os.path.isfile(os.path.join(self.dist, 'licenses', 'PyMuPDF-COPYING')))
+        source = os.path.join(self.dist, 'licenses', 'SOURCE.txt')
+        self.assertTrue(os.path.isfile(source))
+        with open(source) as f:
+            self.assertIn('-source.tar.gz', f.read())
+
+
 if __name__ == '__main__':
     unittest.main()
