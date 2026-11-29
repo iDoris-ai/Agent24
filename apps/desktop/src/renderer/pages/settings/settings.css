@@ -45,7 +45,7 @@
 .set-switch:checked { background: var(--text); border-color: var(--text); }
 .set-switch:checked::before { transform: translateX(18px); background: var(--bg); }
 .set-switch:disabled { opacity: .4; cursor: not-allowed; }
-.set-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.set-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* 单选行 */
 .set-radio { display: flex; align-items: center; gap: 10px; color: var(--text); font-size: var(--fs-body); font-weight: 600; line-height: 1.4; cursor: pointer; }
@@ -64,7 +64,7 @@
 .settings-slots-link { margin-left: 4px; }
 .settings-slots-link.is-open { color: var(--text); font-weight: 600; }
 .settings-slots-link.is-quiet { color: var(--muted); font-weight: 400; }
-.settings-slots-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-slots-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .settings-pin-list { margin: 0; padding: 0; list-style: none; }
 .settings-pin-list li { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 9px 0; }
 .settings-pin-list li + li { border-top: 1px solid var(--border); }
@@ -76,7 +76,7 @@
 .set-model { cursor: pointer; }
 .set-model[aria-disabled="true"] { cursor: default; }
 .set-model:where(:hover:not([aria-disabled="true"])) .set-row-title { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong); }
-.set-model:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius); }
+.set-model:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: var(--radius); }
 .set-model-mark { display: grid; place-items: center; flex: none; width: 16px; color: var(--text); }
 .set-model-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 400; }
 .set-model[aria-pressed="true"] .set-model-name { font-weight: 600; }
@@ -109,7 +109,7 @@
   text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong);
 }
 .about-link:where(:hover:not(:disabled)) { background: none; text-decoration-color: var(--text); }
-.about-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.about-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .about-idoris { display: flex; align-items: center; gap: 22px; padding: 20px; }
 .about-mascot { flex-shrink: 0; width: 96px; height: 132px; image-rendering: pixelated; }
 .about-idoris b { font-size: var(--fs-strong); }

@@ -61,7 +61,7 @@
 }
 .docs-trash-toggle:where(:hover:not(:disabled)) { background: none; }
 .docs-trash-toggle > .icon-line { flex: none; color: var(--muted); }
-.docs-trash-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.docs-trash-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 .docs-trash-title { flex: 1; min-width: 0; }
 .docs-trash-error { margin-bottom: 12px; }
 .docs-trash-list { border-top: 1px solid var(--border); }
@@ -73,7 +73,7 @@
 .doc-head-main { flex: 1 1 260px; min-width: 0; }
 .doc-title { color: var(--text); font-size: var(--fs-title); font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; overflow-wrap: anywhere; }
 .doc-title:focus { outline: none; }
-.doc-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.doc-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 .doc-meta { margin-top: 4px; color: var(--muted); font-size: var(--fs-body); overflow-wrap: anywhere; }
 .doc-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 

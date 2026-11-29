@@ -239,8 +239,8 @@ def chip(name, hx, tok='', light=False, wide=False):
 dark_tok = [('背景', '#0B0B0A', '--bg'), ('表面', '#131311', '--surface'), ('表面二', '#161614', '--surface2'), ('边框', '#2C2B26', '--border-strong'),
             ('弱文字', '#8A8A80', '--weak'), ('次文字', '#A8A89E', '--muted'), ('正文', '#F0F0E8', '--text'), ('信号金', '#E8C547', '--accent')]
 light_tok = [('背景', '#F4F4EF', '--bg'), ('表面', '#FFFFFF', '--surface'), ('表面二', '#ECECE7', '--surface2'), ('边框', '#C9C9C1', '--border-strong'),
-             ('弱文字', '#888880', '--weak'), ('次文字', '#777777', '--muted'), ('正文', '#1A1A16', '--text'), ('沉金', '#B89A10', '--accent')]
-sem = [('成功', '#5FBF7A', '#247A43'), ('警告', '#E0A35A', '#9A5E16'), ('错误', '#E07A6A', '#B74436')]
+             ('弱文字', '#6B6B65', '--weak'), ('次文字', '#6A6A6A', '--muted'), ('正文', '#1A1A16', '--text'), ('沉金', '#B89A10', '--accent')]
+sem = [('成功', '#5FBF7A', '#247A43'), ('警告', '#E0A35A', '#995D16'), ('错误', '#E07A6A', '#B74436')]
 cr = lambda a, b: f'{contrast(a, b):.1f} : 1'
 page(head('06', '色彩', '炭黑做底，金色只点一处。', '色值全部取自现有界面主题，不新增颜色。深色与浅色两套等价。') + f'''
 <div class="row" style="gap:28px;margin-top:30px;align-items:stretch">

@@ -70,6 +70,8 @@ macOS 图标按系统模板留边（1024 画布里底板占 824）；Windows 和
 
 ## 颜色
 
+浅色主题的弱文字、次文字、警告在 2026-11-30 加深（David 定，原值 `#888880`、`#777777`、`#9A5E16` 在浅底上不到 4.5 : 1；标志的连线仍是 `#888880`，用 `--brand-line`）。键盘焦点框用 `--focus`：深色是信号金，浅色是正文色。
+
 全部取自现有界面主题（`origin/ab/ui` 的 `apps/desktop/src/renderer/styles.css`），不新增颜色。主题变量改了，以代码为准，并回来更新这张表。
 
 | 角色 | 变量 | 深色主题 | 浅色主题 |
@@ -79,12 +81,12 @@ macOS 图标按系统模板留边（1024 画布里底板占 824）；Windows 和
 | 表面二 | `--surface2` | `#161614` | `#ECECE7` |
 | 细边框 | `--border` | `#22221F` | `#DDDDD8` |
 | 边框 | `--border-strong` | `#2C2B26` | `#C9C9C1` |
-| 弱文字 | `--weak` | `#8A8A80` | `#888880` |
-| 次文字 | `--muted` | `#A8A89E` | `#777777` |
+| 弱文字 | `--weak` | `#8A8A80` | `#6B6B65` |
+| 次文字 | `--muted` | `#A8A89E` | `#6A6A6A` |
 | 正文 | `--text` | `#F0F0E8` | `#1A1A16` |
 | 强调（金） | `--accent` | `#E8C547` 信号金 | `#B89A10` 沉金 |
 | 成功 | `--success` | `#5FBF7A` | `#247A43` |
-| 警告 | `--warning` | `#E0A35A` | `#9A5E16` |
+| 警告 | `--warning` | `#E0A35A` | `#995D16` |
 | 错误 | `--danger` | `#E07A6A` | `#B74436` |
 
 规则：
@@ -219,7 +221,6 @@ cp docs/design/vi/assets/agent24-icon.svg docs/design/vi/assets/agent24-wordmark
 |---|---|---|
 | 仓库 | README 顶部已放横版组合；节点网格头图和 GitHub 社交预览图还没出 | FU-321 |
 | 托盘 | Windows / Linux 还没有托盘图标 | FU-322 |
-| 浅色主题对比度 | 次文字 `--muted`、弱文字 `--weak`、表面二上的警告色、金色焦点框不到 4.5 : 1（或 3 : 1） | 推荐值见 `docs/ui/REVAMP-FOLLOWUPS.md`，改颜色表要 David 定 |
 | 其他 | 改造期间记下的小问题 | `docs/ui/REVAMP-FOLLOWUPS.md` |
 
 ## 商标

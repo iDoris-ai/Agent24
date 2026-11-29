@@ -26,7 +26,7 @@ def asset(name):
 
 
 vb, body = asset('agent24-symbol-small-dark.svg')
-for a, b in (('#8A8A80', 'var(--weak)'), ('#F0F0E8', 'var(--text)'), ('#E8C547', 'var(--accent)')):
+for a, b in (('#8A8A80', 'var(--brand-line)'), ('#F0F0E8', 'var(--text)'), ('#E8C547', 'var(--accent)')):
     body = body.replace(a, b)
 wvb, wbody = asset('agent24-wordmark.svg')
 MARK = f'<svg class="mark" viewBox="{vb}" aria-hidden="true">{body}</svg>'
