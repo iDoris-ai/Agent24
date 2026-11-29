@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button, Select, TextArea } from '../../ui'
 import { Icon } from '../../components/Icon'
-import { useLocale, useT } from '../../i18n'
+import { formatDateTime, useLocale, useT } from '../../i18n'
 import { fetchCompletionMaterial, fetchPriority, taskCatalogFor } from './api'
 import { isoWeekUTC, type Sin90Task, type Sin90Today } from './model'
 import { ALL_TASKS_PAGE_SIZE, countTasksById, createdDateRange, isQuadrant, pageCount, quadrants, tasksByCreatedDesc, type CompletionEvidence, type Priority, type Quadrant } from './loop-model'
@@ -225,7 +225,7 @@ export function TaskInbox({ today, onExport, enabled, savedPath }: { today: Sin9
 function CompletionRow({ row, enabled, write }: { row: CompletionEvidence; enabled: boolean; write: Write }) {
   const t = useT(sin90Messages)
   const [note, setNote] = useState(row.note ?? '')
-  return <article aria-label={row.title} className="sin90-proposal"><strong className="sin90-row-title">{row.title}</strong><small className="sin90-row-desc">{t('completedAt', { time: row.completed_at })}</small>
+  return <article aria-label={row.title} className="sin90-proposal"><strong className="sin90-row-title">{row.title}</strong><small className="sin90-row-desc">{t('completedAt', { time: formatDateTime(row.completed_at) })}</small>
     <p className="sin90-meta">{t('completionQuadrant')}：{row.quadrant ? t(`q.${row.quadrant}`) : t('unevaluated')}</p>
     <p>{row.note || t('noCompletionNote')}</p>
     <TextArea id={`completion-${row.task_id}`} label={t('completionNote')} value={note} maxLength={4000} disabled={!enabled} onChange={(event) => setNote(event.target.value)} />

@@ -11,7 +11,7 @@ import {
   type DisabledBy,
 } from './agent/api'
 import { previewNextFire, formatPreview, type ScheduleSpecInput } from './schedule/cronPreview'
-import { useT, useLocale, type T } from '../i18n'
+import { formatDateTime, useT, useLocale, type T } from '../i18n'
 import { schedulesMessages } from './Schedules.i18n'
 import { CapabilitiesContext } from '../capabilities/types'
 import { getHistoryState, openConversation, subscribeHistory } from './chat/history'
@@ -250,8 +250,8 @@ export default function SchedulesPage() {
             <span>{specSummary(s.spec, t)}</span>
             {s.owner && <span>{t('item.fromModule', { module: s.owner.module })}</span>}
             <span>
-              {s.next_run_at ? t('item.next', { at: s.next_run_at }) : t('item.noNext')}
-              {s.last_run_at && t('item.last', { at: s.last_run_at })}
+              {s.next_run_at ? t('item.next', { at: formatDateTime(s.next_run_at) }) : t('item.noNext')}
+              {s.last_run_at && t('item.last', { at: formatDateTime(s.last_run_at) })}
             </span>
             {/* `action` is null exactly when `owner` is set (design §8.1) —
                 a module row has no AgentRun prompt to show, ever. */}

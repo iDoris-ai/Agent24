@@ -3,7 +3,7 @@
 // (a delete on this page) and after each restore.
 
 import { useEffect, useState } from 'react'
-import { useT } from '../../i18n'
+import { formatDateTime, useT } from '../../i18n'
 import { documentsMessages } from './Documents.i18n'
 import { describeError } from './importStore'
 import type { DeletedDocument } from '../../../shared/ipc-types'
@@ -57,7 +57,7 @@ export default function RecentlyDeleted({ version, onRestored }: { version: numb
             <li key={d.document_id} className="tl-row">
               <div className="tl-row-main">
                 <div className="tl-row-title">{d.title}</div>
-                <div className="tl-row-desc">{t('trash.item', { at: new Date(d.deleted_at).toLocaleString(), until: new Date(d.restorable_until).toLocaleString() })}</div>
+                <div className="tl-row-desc">{t('trash.item', { at: formatDateTime(d.deleted_at), until: formatDateTime(d.restorable_until) })}</div>
               </div>
               <Button type="button" size="sm" disabled={busy !== null} onClick={() => void restore(d)}>{t('trash.restore')}</Button>
             </li>

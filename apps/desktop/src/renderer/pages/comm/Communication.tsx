@@ -27,7 +27,7 @@ import {
   type CommIdentity,
   type CommRelayConfig,
 } from './api'
-import { translate, useT } from '../../i18n'
+import { formatDateTime, translate, useT } from '../../i18n'
 import { communicationMessages } from './Communication.i18n'
 import './communication.css'
 import { Badge, Button, ErrorNotice, IconButton } from '../../ui'
@@ -157,14 +157,14 @@ function DaemonStatusView({ status, phase, fresh }: { status: CommDaemonStatus |
         {probe ? <>
           <p>{probe.connected ? t('probe.success') : t('probe.failure')}</p>
           {probe.url && <p className="comm-muted">{probe.url}</p>}
-          {probe.at_ms !== null && <p className="comm-muted">{t('probe.timestamp', { time: probe.at_ms })}</p>}
+          {probe.at_ms !== null && <p className="comm-muted">{t('probe.timestamp', { time: formatDateTime(probe.at_ms) })}</p>}
           {probe.error && <p className="comm-muted">{probe.error}</p>}
         </> : <p className="comm-muted">{t('probe.empty')}</p>}
       </section>
       <section className="comm-status-item">
         <h3>{t('catchUp.title')}</h3>
         <p>{catchUp?.state === 'incomplete' ? t('catchUp.incomplete') : t('catchUp.unknown')}</p>
-        {catchUp && catchUp.last_incomplete_at_ms !== null && <p className="comm-muted">{t('catchUp.timestamp', { time: catchUp.last_incomplete_at_ms })}</p>}
+        {catchUp && catchUp.last_incomplete_at_ms !== null && <p className="comm-muted">{t('catchUp.timestamp', { time: formatDateTime(catchUp.last_incomplete_at_ms) })}</p>}
       </section>
     </div>
   )
