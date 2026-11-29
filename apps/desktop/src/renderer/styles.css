@@ -204,15 +204,10 @@ button { cursor: pointer; font-family: var(--font); }
 
 /* ── Settings page：各分区的样式在 pages/settings/settings.css ── */
 .nav-prefs-notice { position: fixed; bottom: 24px; right: 24px; z-index: 100; max-width: min(480px, calc(100vw - 48px)); padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: var(--fs-body); }
-/* .setting-row 是列表行，外观在 ui/ui.css */
-.setting-row { justify-content: space-between; margin-bottom: 8px; }
-.setting-row label { font-size: var(--fs-body); }
-.setting-row p { font-size: var(--fs-small); color: var(--muted); margin-top: 2px; }
 
 /* ── Misc ── */
 /* .empty-state 是空态、.page-title 是页头标题，外观在 ui/ui.css */
 .page-title { margin-bottom: 6px; }
-.page-sub { font-size: var(--fs-body); color: var(--muted); margin-bottom: 22px; }
 /* .tag 是标签，外观在 ui/ui.css */
 
 
