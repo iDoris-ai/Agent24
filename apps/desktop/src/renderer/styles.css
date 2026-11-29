@@ -202,15 +202,6 @@ button { cursor: pointer; font-family: var(--font); }
 /* .btn、.btn-primary、.btn-ghost、.btn-link 的外观在 ui/ui.css，和 <Button> 是同一套。
    旧的 .btn-ghost 是描边按钮，对应 <Button variant="secondary">。 */
 
-/* ── Models page ── */
-.models-list { display: flex; flex-direction: column; gap: 10px; }
-/* .model-row 是列表行，外观在 ui/ui.css */
-.model-row .model-info { flex: 1; }
-.model-row h4 { font-size: var(--fs-body); font-weight: 600; margin-bottom: 3px; }
-.model-row p { font-size: var(--fs-small); color: var(--muted); }
-/* .model-badge 和 .badge-* 是标签，外观在 ui/ui.css */
-.model-mem { font-size: var(--fs-small); color: var(--muted); flex-shrink: 0; min-width: 56px; text-align: right; }
-
 /* ── Settings page：各分区的样式在 pages/settings/settings.css ── */
 .nav-prefs-notice { position: fixed; bottom: 24px; right: 24px; z-index: 100; max-width: min(480px, calc(100vw - 48px)); padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: var(--fs-body); }
 /* .setting-row 是列表行，外观在 ui/ui.css */

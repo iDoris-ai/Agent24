@@ -169,3 +169,8 @@
 .mem-text { color: var(--text); font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere; }
 .mem-confirm { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface2); font-size: var(--fs-small); }
 .mem-confirm > * + * { margin-top: 8px; }
+
+/* ── 本地模型：运行点用状态色，内存列等宽数字 ── */
+.models-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--weak); }
+.models-dot.is-loaded { background: var(--success); }
+.models-mem { flex: none; min-width: 56px; color: var(--muted); font-size: var(--fs-small); text-align: right; font-variant-numeric: tabular-nums; }
