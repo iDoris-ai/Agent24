@@ -427,14 +427,17 @@ button { cursor: pointer; font-family: var(--font); }
 .about-idoris .about-slogan { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); margin: 6px 0 10px; line-height: 1.2; }
 .about-idoris .about-link { margin-top: 12px; }
 .settings-stat-grid {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 16px 0 24px; max-width: 880px;
 }
 .settings-stat {
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px;
+  min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px;
 }
 .settings-stat dt { font-size: 12px; color: var(--muted); }
-.settings-stat dd { font-size: 22px; font-weight: 700; margin-top: 4px; }
-.settings-activity > .content { padding: 0; overflow: visible; flex: none; }
+.settings-stat dd { font-size: 22px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.settings-stat dd[data-tone="warning"] { color: var(--warning); }
+.settings-stat dd[data-tone="danger"] { color: var(--danger); }
+.settings-activity { min-width: 0; }
+.settings-activity > .content { padding: 0; overflow: visible; overflow-x: clip; flex: none; }
 .setting-row {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 14px 18px; display: flex; align-items: center; justify-content: space-between;

@@ -85,8 +85,8 @@ export default function SettingsPage({ initialTab }: { initialTab?: string } = {
 
   return (
     <div className="content settings-page">
-      <div className="page-title">{t('page.title')}</div>
-      <div className="page-sub">{t('page.subtitle')}</div>
+      <h1 className="page-title">{t(TAB_LABEL[tab])}</h1>
+      {tab !== 'activity' && <div className="page-sub">{t('page.subtitle')}</div>}
 
       <InColumn side="left">
       <div className="settings-tabs" role="tablist" aria-label={t('tabs.label')} onKeyDown={onTabKeyDown}>

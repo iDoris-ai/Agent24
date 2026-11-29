@@ -425,7 +425,7 @@ describe('App navigation integration', () => {
     await act(async () => { render(<App />) })
     for (const [target, tab] of [['settings/activity', 'Activity'], ['settings/general', 'General']]) {
       await switchTo(target)
-      expect(screen.getByText('Settings', { selector: '.page-title' })).toBeInTheDocument()
+      expect(screen.getByRole('tablist', { name: 'Settings sections' })).toBeInTheDocument()
       expect(screen.getByRole('tab', { name: tab, selected: true })).toBeInTheDocument()
       expect(screen.getByRole('tabpanel', { name: tab })).toBeInTheDocument()
       if (tab === 'Activity') expect(screen.getByRole('group', { name: 'Activity summary' })).toBeInTheDocument()
@@ -439,7 +439,7 @@ describe('App navigation integration', () => {
     await switchTo('capabilities')
     expect(screen.getByRole('heading', { level: 1, name: 'Capabilities' })).toBeInTheDocument()
     await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Settings › General' })) })
-    expect(screen.getByText('Settings', { selector: '.page-title' })).toBeInTheDocument()
+    expect(screen.getByRole('tablist', { name: 'Settings sections' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'General', selected: true })).toBeInTheDocument()
     expect(screen.getByTestId('slot-count')).toHaveTextContent('3')
     expect(document.getElementById('settings-pinned-slots')).toHaveAttribute('data-highlighted', 'true')

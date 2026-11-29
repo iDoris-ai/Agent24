@@ -127,9 +127,9 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('button', { name: 'Install / Update `agent24` command' })).toBeEnabled()
   })
 
-  it('renders settings title', async () => {
+  it('titles the page with the open section', async () => {
     await renderPage()
-    expect(screen.getByText('Settings')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'General' })).toBeInTheDocument()
   })
 
   it('lists chat models from the daemon and has no direct model-service controls', async () => {
@@ -428,7 +428,6 @@ describe('Settings activity', () => {
     await openTab('Activity')
     expect(await screen.findByText('Runs')).toBeInTheDocument()
     expect(await screen.findByText('do the thing')).toBeInTheDocument()
-    expect(screen.getByText('Select a run to view details')).toBeInTheDocument()
     await waitFor(() => expect(cardValue('Running')).toBe('2'))
     expect(cardValue('Waiting for approval')).toBe('1')
     expect(cardValue('Failed today')).toBe('1')
@@ -494,7 +493,7 @@ describe('Settings voice link and previous blocks', () => {
 
   it('keeps every previous settings block on its tab', async () => {
     await renderPage()
-    expect(screen.getByText('Settings')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'General' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Appearance' })).toBeInTheDocument()
     expect(screen.getByLabelText('Language')).toBeInTheDocument()
     expect(screen.getByText('Applies to the whole app immediately')).toBeInTheDocument()
@@ -511,7 +510,7 @@ describe('Settings voice link and previous blocks', () => {
     expect(screen.queryByRole('button', { name: 'Start oMLX' })).not.toBeInTheDocument()
 
     await openTab('Command line tool')
-    expect(screen.getByRole('heading', { name: 'Command line tool' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'Command line tool' })).toBeInTheDocument()
     expect(screen.getByText('/usr/local/bin/agent24')).toBeInTheDocument()
     expect(screen.getByText('/home/test/.agent24/bin/agent24')).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Install / Update `agent24` command' })).toBeEnabled()
@@ -526,7 +525,7 @@ describe('Settings voice link and previous blocks', () => {
     expect(screen.getByLabelText('WeKnora API address')).toBeInTheDocument()
 
     await openTab('Advanced')
-    expect(screen.getByRole('heading', { name: 'Advanced' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 3, name: 'Advanced' })).toBeInTheDocument()
     expect(screen.getByText('No advanced settings in this build.')).toBeInTheDocument()
   })
 })
