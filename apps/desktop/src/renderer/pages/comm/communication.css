@@ -104,7 +104,7 @@
 .comm-conversation-copy { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }
 .comm-conversation-copy strong { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-body); font-weight: 600; }
 .comm-conversation-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.comm-conversation-copy time { flex: none; color: var(--weak); font-size: var(--fs-label); font-weight: 400; font-variant-numeric: tabular-nums; }
+.comm-conversation-copy time { flex: none; color: var(--muted); font-size: var(--fs-label); font-weight: 400; font-variant-numeric: tabular-nums; }
 .comm-conversation-copy small { overflow: hidden; color: var(--muted); font-size: var(--fs-small); text-overflow: ellipsis; white-space: nowrap; }
 .comm-chat-empty { margin: auto; padding: 20px; color: var(--muted); font-size: var(--fs-body); text-align: center; }
 .comm-my-address { display: flex; align-items: center; gap: 9px; padding: 10px 12px 10px 16px; border-top: 1px solid var(--border); }
@@ -147,7 +147,7 @@
   color: var(--text); font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap;
 }
 .comm-message-row.mine .comm-message-bubble { border-color: var(--border-strong); background: var(--surface2); }
-.comm-message-bubble small { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 3px; color: var(--weak); font-size: var(--fs-label); white-space: normal; }
+.comm-message-bubble small { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 3px; color: var(--muted); font-size: var(--fs-label); white-space: normal; }
 .comm-message-bubble.failed { border-color: color-mix(in srgb, var(--danger) 45%, var(--border-strong)); }
 .comm-message-bubble.failed small { color: var(--danger); }
 .comm-bubble-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 4px; font-size: var(--fs-small); white-space: normal; }

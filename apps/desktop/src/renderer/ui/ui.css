@@ -39,7 +39,7 @@
 .ui-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .ui-field label { color: var(--text); font-size: var(--fs-body); line-height: 18px; }
 .ui-field small { font-size: var(--fs-small); line-height: 1.4; }
-.ui-field-hint { color: var(--weak); }
+.ui-field-hint { color: var(--muted); }
 .ui-field-error { color: var(--danger); }
 .ui-field [aria-invalid="true"] { border-color: var(--danger); }
 
