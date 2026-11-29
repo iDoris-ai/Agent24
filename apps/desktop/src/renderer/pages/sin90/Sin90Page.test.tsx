@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BackendProxyRequest } from '../../../shared/ipc-types'
+import type { BackendProxyRequest, BackendProxyResponse } from '../../../shared/ipc-types'
 import { setLocale } from '../../i18n'
 import { Sin90Page } from './Sin90Page'
 import { isoWeekUTC } from './model'
@@ -21,6 +21,8 @@ let priorities: Record<string, unknown> = {}
 let completionDraft: unknown = {}
 let keyAvailable = true
 let failToday = false
+let failTasks = false
+let holdBoard: Promise<void> | null = null
 let dataStatus: unknown = {
   template: null,
   backups: [],
@@ -29,13 +31,15 @@ let dataStatus: unknown = {
 let templates: unknown = []
 const getPaths: string[] = []
 const sin90Write = vi.fn(async (_body: Record<string, unknown>) => ({ ok: true, status: 200, data: {} }))
-const sin90ExportToFile = vi.fn(async () => ({ ok: true, status: 200, data: { ok: true } }))
+const sin90ExportToFile = vi.fn(async (): Promise<BackendProxyResponse> => ({ ok: true, status: 200, data: { ok: true } }))
 const sin90ImportFromFile = vi.fn(async () => ({ ok: true, status: 200, data: { ok: true } }))
-function task(id: string, title: string, status = 'in_progress') { return { id, title, status, direction_id: 'd1', week_id: null } }
+function task(id: string, title: string, status = 'in_progress', created_at?: string) {
+  return { id, title, status, direction_id: 'd1', week_id: null, ...(created_at ? { created_at } : {}) }
+}
 
 beforeEach(() => {
   priorities = {}; completionDraft = {}; keyAvailable = true
-  setLocale('zh'); areas = []; directions = []; tasks = []; weeks = []; blocks = []; proposals = []; reviews = []; periodPlans = null; failToday = false; getPaths.length = 0
+  setLocale('zh'); areas = []; directions = []; tasks = []; weeks = []; blocks = []; proposals = []; reviews = []; periodPlans = null; failToday = false; failTasks = false; holdBoard = null; getPaths.length = 0
   today = { must_do: [], deep_block: null, inbox: [], carry_over_candidates: [] }
   dataStatus = {
     template: null,
@@ -52,10 +56,11 @@ beforeEach(() => {
     sin90ExportToFile, sin90ImportFromFile,
     onSin90Event: () => () => undefined,
     backendProxy: async (req: BackendProxyRequest) => {
+      if (holdBoard && (req.path === '/api/v1/sin90/tasks' || req.path.endsWith('/priority') || req.path.includes('/review/weekly/draft?'))) await holdBoard
       getPaths.push(req.path)
       if (req.path.endsWith('/priority')) return priorities[req.path] ? { ok: true, status: 200, data: priorities[req.path] } : { ok: false, status: 404, data: {} }
       if (req.path.includes('/review/weekly/draft?')) return { ok: true, status: 200, data: completionDraft }
-      if (req.path.endsWith('/tasks')) return { ok: true, status: 200, data: { tasks } }
+      if (req.path.endsWith('/tasks')) return failTasks ? { ok: false, status: 404, data: {} } : { ok: true, status: 200, data: { tasks } }
       if (req.path.endsWith('/today')) return failToday ? { ok: false, status: 500, data: { error: { message: '不可用' } } } : { ok: true, status: 200, data: today }
       if (req.path.endsWith('/areas')) return { ok: true, status: 200, data: { areas } }
       if (req.path.endsWith('/directions')) return { ok: true, status: 200, data: { directions } }
@@ -438,7 +443,6 @@ function isBefore(earlier: Element, later: Element) {
 function completedRegion() {
   return screen.queryByRole('region', { name: '已完成' }) ?? screen.getByRole('region', { name: '本周完成素材' })
 }
-
 describe('Sin90 today one screen', () => {
   it('shows capture, focus, quadrants, unevaluated work and overview together', async () => {
     directions = [{ id: 'd1', title: '产品', status: 'active', target_window: 'ongoing' }]
@@ -464,13 +468,19 @@ describe('Sin90 today one screen', () => {
     }
     expect(within(unassessed).getAllByText('写完方案')).toHaveLength(1)
     expect(within(unassessed).getAllByText('访谈用户')).toHaveLength(1)
-    for (const title of ['收件箱', '本周节奏', '方向']) expect(screen.getAllByText(title).length).toBeGreaterThan(0)
+    for (const title of ['本周节奏', '方向']) expect(screen.getAllByText(title).length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: '看本周' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重新评估优先级' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '开始评估' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('可选背景')).not.toBeInTheDocument()
     expect(screen.queryByLabelText(/评估建议/)).not.toBeInTheDocument()
     expect(screen.getByText(/当前模块未提供优先级评估/)).toBeInTheDocument()
+    const catalog = screen.getByRole('region', { name: '全部任务' })
+    expect(isBefore(screen.getByRole('heading', { name: '方向' }), catalog)).toBe(true)
+    expect(within(catalog).getByRole('button', { name: /全部任务 · 2/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(within(catalog).getByText(/创建日期 —/)).toBeInTheDocument()
+    expect(within(catalog).queryByRole('list')).not.toBeInTheDocument()
+    expect(getPaths.filter((path) => path === '/api/v1/sin90/tasks')).toHaveLength(1)
     expect(sin90Write).not.toHaveBeenCalled()
   })
 
@@ -668,7 +678,7 @@ describe('Sin90 loop desktop contract', () => {
     expect(sin90Write.mock.calls[1]?.[0]).toEqual({ op: 'evaluatePriority', id: 'task-captured' })
     expect(sin90Write.mock.calls.filter(([body]) => body['op'] === 'evaluatePriority')).toHaveLength(1)
     expect(await screen.findByText('模型不可用')).toBeInTheDocument()
-    expect(within(cardByHeading('收件箱')).getByText('给同事回信')).toBeInTheDocument()
+    expect(await within(screen.getByRole('region', { name: '未评估' })).findByText('给同事回信')).toBeInTheDocument()
     expect((screen.getByLabelText(/随手记/) as HTMLInputElement).value).toBe('')
   })
 })
@@ -686,6 +696,9 @@ it('keeps focus, more task actions and classification proposals on the today scr
   await waitFor(() => expect(screen.getByRole('button', { name: '开始专注' })).toBeEnabled())
   fireEvent.click(screen.getByRole('button', { name: '开始专注' }))
   await waitFor(() => expect(sin90Write).toHaveBeenCalledWith({ op: 'transitionBlock', id: 'b1', to: 'started' }))
+  const catalog = screen.getByRole('region', { name: '全部任务' })
+  expect(within(catalog).getByRole('button', { name: /全部任务/ })).toHaveAttribute('aria-expanded', 'false')
+  expect(isBefore(cardByHeading('AI 已经分好'), catalog)).toBe(true)
   fireEvent.click(screen.getByRole('button', { name: '逐条看看' }))
   const accept = await screen.findByRole('button', { name: '采纳' })
   await waitFor(() => expect(accept).toBeEnabled())
