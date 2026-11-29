@@ -116,6 +116,18 @@ describe('shared UI components', () => {
     rerender(<><button>Behind</button></>)
     expect(behind.inert).toBeFalsy()
   })
+  it('two dialogs closed in the order they opened leave nothing inert', () => {
+    const one = <Dialog key="1" title="One" closeLabel="Close" onClose={() => {}}>1</Dialog>
+    const two = <Dialog key="2" title="Two" closeLabel="Close" onClose={() => {}}>2</Dialog>
+    const page = (first: boolean, second: boolean) => <><button>Behind</button>{first && one}{second && two}</>
+    const { rerender } = render(page(true, false))
+    rerender(page(true, true))
+    rerender(page(false, true))
+    expect(screen.getByText('Behind').inert).toBe(true)
+    expect(screen.getByRole('dialog', { name: 'Two' })).toHaveFocus()
+    rerender(page(false, false))
+    expect(screen.getByText('Behind').inert).toBeFalsy()
+  })
   it('an open Dialog moves embedded native views out of the window and back, at the same size', () => {
     const el = document.createElement('div')
     el.getBoundingClientRect = () => ({ x: 236, y: 50, width: 800, height: 600 }) as DOMRect
