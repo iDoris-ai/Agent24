@@ -109,7 +109,8 @@
 /* ── 表单 ── */
 .tl-form { display: grid; gap: 12px; }
 .tl-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--text); font-size: var(--fs-body); }
-.tl-field > span:first-child { font-weight: 600; }
+/* 固定行高：中英混排的标签（「名称」「Prompt」）不再差出 2px */
+.tl-field > span:first-child { font-weight: 600; line-height: 18px; }
 .tl-field :where(input, textarea, select) { width: 100%; }
 .tl-field textarea { resize: vertical; }
 .tl-field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }

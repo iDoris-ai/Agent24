@@ -37,7 +37,7 @@
 
 /* ── 输入：圆角 8、表面二底（元素本身的默认样式在 styles.css 的 :where(input…)） ── */
 .ui-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.ui-field label { color: var(--text); font-size: var(--fs-body); }
+.ui-field label { color: var(--text); font-size: var(--fs-body); line-height: 18px; }
 .ui-field small { font-size: var(--fs-small); line-height: 1.4; }
 .ui-field-hint { color: var(--weak); }
 .ui-field-error { color: var(--danger); }
