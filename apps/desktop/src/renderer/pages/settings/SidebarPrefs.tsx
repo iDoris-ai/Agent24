@@ -117,7 +117,7 @@ export function SidebarPrefs() {
         >{t('sidebar.slotsGoPick')}</button>
       </p>
 
-      <div className="setting-row" style={{ alignItems: 'flex-start' }}>
+      <div className="settings-pin-order">
         <div>
           <label>{t('sidebar.order')}</label>
           <p>{t('sidebar.orderHint')}</p>

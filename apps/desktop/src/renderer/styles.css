@@ -118,9 +118,13 @@ button { cursor: pointer; font-family: var(--font); }
 .nav-badge { margin-left: auto; min-width: 20px; border-radius: 12px; padding: 1px 6px; background: var(--accent-dim); color: var(--text); text-align: center; }
 /* M6 C2: a banner across the top of a page (components/Banner.tsx). */
 .banner { padding: 8px 16px 0; }
-.banner-action { width: 100%; text-align: left; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--accent-dim); color: var(--text); font: inherit; cursor: pointer; }
+.banner-action { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--accent-dim); color: var(--text); font: inherit; cursor: pointer; }
 .banner-action:hover, .banner-action:focus-visible { border-color: var(--accent); outline: none; }
 .banner-action:disabled { cursor: default; opacity: 0.6; }
+/* Neutral: gold is kept for the page's one main action (VI). */
+.banner-mark, .banner-cta { flex: none; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface2); font-size: 12px; font-weight: 600; }
+.banner-mark { width: 20px; line-height: 18px; text-align: center; color: var(--warning); }
+.banner-cta { margin-left: auto; padding: 2px 10px; }
 .nav-pin-more {
   display: block; width: calc(100% - 16px); margin: 2px 8px; padding: 6px 12px; text-align: left;
   background: none; border: none; border-radius: 6px; font-size: 12px; color: var(--muted); opacity: 0.75;
@@ -391,7 +395,9 @@ button { cursor: pointer; font-family: var(--font); }
 .settings-stepper { display: flex; align-items: center; gap: 8px; }
 .settings-stepper output { min-width: 1.5em; text-align: center; font-size: 14px; font-weight: 600; }
 .settings-stepper .btn:disabled, .settings-pin-list .btn:disabled { opacity: 0.35; cursor: not-allowed; }
-.settings-pin-list { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0; margin: 0; min-width: 220px; }
+.settings-pin-order { margin-bottom: 12px; font-size: 13px; }
+.settings-pin-order p { margin: 4px 0 10px; color: var(--muted); font-size: 12px; }
+.settings-pin-list { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0; margin: 0; }
 .settings-pin-list li {
   display: flex; align-items: center; gap: 8px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
