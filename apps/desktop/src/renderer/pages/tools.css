@@ -154,7 +154,7 @@
 /* ── 主动：类型分段（按钮带 aria-pressed）、表单底行、说明行用点隔开、已完成折叠卡 ── */
 .ui-segmented.sched-types { align-self: flex-start; }
 .sched-types button {
-  min-height: 28px; padding: 0 14px; border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: var(--fs-small); font-weight: 600;
+  min-height: 28px; padding: 0 14px; border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: var(--fs-small); font-weight: 600; white-space: nowrap;
 }
 .sched-types button:where(:hover:not(:disabled)) { color: var(--text); background: none; }
 .sched-types button[aria-pressed="true"] { color: var(--text); background: var(--surface2); box-shadow: inset 0 0 0 1px var(--border-strong); }
