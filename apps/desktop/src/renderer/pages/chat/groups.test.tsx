@@ -7,7 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createChatHistoryStore } from '../../../main/chat-history'
 import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, type ChatHistoryRecord } from '../../../shared/chat-history'
 import { ChatHistoryList } from './ChatHistoryList'
-import { refreshGroups, resetHistoryStore, saveConversation } from './history'
+import { refreshGroups, resetHistoryStore } from './history'
 import { setLocale } from '../../i18n'
 import { DRAG_TYPE, dropChange } from './drop'
 
@@ -259,27 +259,6 @@ describe('groups in the history list (UI-06 G2)', () => {
     await waitFor(() => expect(store.groups().groups[0].name).toBe('项目二'))
   })
 
-  it('a search lists the matches flat, each tagged with its group', async () => {
-    const { groups: [work] } = store.createGroup('工作')
-    for (let i = 0; i < 9; i++) put(`chat_${i}`, `话题${i}`, i + 1)
-    store.organize('chat_3', { group_id: work.id })
-    await showList()
-    fireEvent.change(await within(list()).findByRole('searchbox', { name: '搜索对话' }), { target: { value: '话题3' } })
-    expect(within(list()).queryByRole('group')).toBeNull()
-    expect(row('话题3 工作')).toBeInTheDocument()
-  })
-
-  it('a query dropped with the search box does not come back with it (Low U-12)', async () => {
-    for (let i = 0; i < 9; i++) put(`chat_${i}`, `话题${i}`, i + 1)
-    await showList()
-    fireEvent.change(await within(list()).findByRole('searchbox', { name: '搜索对话' }), { target: { value: '话题8' } })
-    fireEvent.click(within(openRowMenu('话题8')).getByRole('menuitem', { name: '删除…' }))
-    answerDialog(true)
-    await waitFor(() => expect(within(list()).queryByRole('searchbox')).toBeNull())
-    await act(async () => { await saveConversation(record('chat_9', '话题9', '2026-11-08T12:00:00.000Z')) })
-    expect(within(list()).getByRole('searchbox', { name: '搜索对话' })).toHaveValue('')
-    expect(within(list()).getAllByRole('button', { name: /^话题\d$/ })).toHaveLength(9)
-  })
 })
 
 describe('focus and placement (UI-06 G2, Codex R1)', () => {

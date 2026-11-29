@@ -25,6 +25,7 @@ import {
   type ChatGroupsState,
   chatHistorySummary,
 } from '../shared/chat-history'
+import { searchFold, searchSnippet, searchWords, type ChatHistoryHit } from '../shared/chat-search'
 
 /** One conversation's file may not exceed this, so a runaway page cannot
  *  fill the disk through one IPC call. */
@@ -42,6 +43,7 @@ const MAX_TITLE_UNITS = 4000
 const MAX_RUNS = 1000
 const MAX_PENDING = 100
 const MAX_LABEL_UNITS = 1000
+const MAX_QUERY_UNITS = 1000
 /** A run's or a waiting item's id: the daemon's ids are short and plain. */
 const ITEM_ID = /^[A-Za-z0-9_-]{1,128}$/
 const isItemId = (v: unknown): v is string => typeof v === 'string' && ITEM_ID.test(v)
@@ -395,6 +397,24 @@ export function createChatHistoryStore(dir: string) {
           return record && `${record.id}.json` === name ? [summaryOf(record)] : []
         })
         .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+    },
+    /** 正文搜索：一条消息里要有全部的词；每个会话给最近命中的那条的片段和命中条数。 */
+    search(query: unknown): ChatHistoryHit[] {
+      if (typeof query !== 'string' || query.length > MAX_QUERY_UNITS) return []
+      const words = searchWords(query)
+      if (words.length === 0) return []
+      return names()
+        .filter(name => name.endsWith('.json') && CHAT_HISTORY_ID.test(name.slice(0, -5)))
+        .flatMap(name => {
+          const record = read(path.join(root, name))
+          if (!record || `${record.id}.json` !== name) return []
+          const found = record.messages.filter(m => {
+            const text = searchFold(m.content)
+            return words.every(w => text.includes(w))
+          })
+          const last = found[found.length - 1]
+          return last ? [{ id: record.id, role: last.role, snippet: searchSnippet(last.content, words), hits: found.length }] : []
+        })
     },
     get(id: unknown): ChatHistoryRecord | null {
       return current(checkId(id))

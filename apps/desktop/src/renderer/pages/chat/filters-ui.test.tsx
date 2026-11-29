@@ -100,7 +100,7 @@ describe('the history list\'s four filters (M4 A3)', () => {
     expect(proxy).toHaveBeenCalledTimes(2)
   })
 
-  it('shows a filter\'s conversations flat, searched too, and goes back to the groups under "all"', async () => {
+  it('shows a filter\'s conversations flat, and goes back to the groups under "all"', async () => {
     for (let i = 0; i < 9; i++) store.save(record(`chat_x${i}`, `其他${i}`, 1))
     store.save(record('chat_a', '周报', 4))
     store.save(record('chat_b', '日报', 3))
@@ -119,11 +119,7 @@ describe('the history list\'s four filters (M4 A3)', () => {
     expect(filter(/^进行中/).selected).toBe(true)
     expect(shownTitles()).toEqual(['周报', '日报'])
     expect(within(list()).queryByRole('button', { name: '其他0' })).toBeNull()
-    fireEvent.change(within(list()).getByRole('searchbox', { name: '搜索对话' }), { target: { value: '日' } })
-    expect(shownTitles()).toEqual(['日报'])
     pick(/^待我处理/)
-    expect(within(list()).getByRole('status')).toHaveTextContent('没有匹配的对话')
-    fireEvent.change(within(list()).getByRole('searchbox', { name: '搜索对话' }), { target: { value: '' } })
     expect(within(list()).getByRole('status')).toHaveTextContent('这里没有对话')
     pick(/^全部/)
     expect(within(list()).getByRole('button', { name: '其他0' })).toBeInTheDocument()

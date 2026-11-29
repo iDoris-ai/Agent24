@@ -13,6 +13,7 @@ import {
   openConversation,
   refreshGroups,
   refreshHistory,
+  registerReveal,
   renameConversation,
   renameGroup,
   restoreConversation,
@@ -25,13 +26,9 @@ import { HistoryMenu, type MenuEntry } from './HistoryMenu'
 import { useEntryMenu } from './knowledge-entry'
 import { HISTORY_FILTERS, filtersOf, type HistoryFilter } from './filters'
 import { useRunStatuses } from './run-status'
-import type { ChatHistorySummary } from '../../../shared/chat-history'
 import { Icon } from '../../components/Icon'
 import { ConfirmDialog, TellDialog, type ConfirmAsk } from './ConfirmDialog'
 import './chat.css'
-
-/** UI-04 T3: with more conversations than this, the list offers a search. */
-export const SEARCH_FROM = 8
 
 /** Local time as `MM-DD HH:mm`, short enough for the sidebar. */
 export function shortTime(iso: string): string {
@@ -40,11 +37,6 @@ export function shortTime(iso: string): string {
   const two = (n: number) => String(n).padStart(2, '0')
   return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
 }
-
-/** Text for matching: full- and half-width forms alike, case ignored (the
- *  final sigma folded too, which lowercasing alone leaves apart). */
-const fold = (text: string): string => text.normalize('NFKC').toLowerCase().replace(/ς/g, 'σ')
-const haystackOf = (item: ChatHistorySummary): string => fold(`${item.title}\n${item.first_prompt}`)
 
 const clipped = (text: string, chars: number): string => {
   const g = graphemes(text)
@@ -88,26 +80,23 @@ type Opener = { currentTarget: HTMLElement; clientX?: number; clientY?: number }
  *  click; the whole list folds. Deleting asks first, as clearing does.
  *  Archived conversations (UI-06 G3) are listed apart, at the bottom under
  *  "Archived (N)", folded at first; a conversation is archived from its menu
- *  or by dragging it there, and restored from its menu. A search looks
- *  through them too. */
+ *  or by dragging it there, and restored from its menu. */
 export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   const t = useT(chatMessages)
   const entryItem = useEntryMenu()
   const { items, activeId, busy, groups: groupState, archiving } = useSyncExternalStore(subscribeHistory, getHistoryState)
   const groups = groupState.groups
   useEffect(() => { void refreshHistory(); void refreshGroups() }, [])
-  const [query, setQuery] = useState('')
-  const searchRef = useRef<HTMLInputElement>(null)
   // Where keyboard focus goes after a menu or a name box closes: the first
   // of these controls still in the list once it has re-rendered, ending
-  // with the search box and the list's fold, which are always there.
+  // with the list's fold, which is always there.
   const sectionRef = useRef<HTMLElement>(null)
   const focusSoon = (...selectors: string[]) => requestAnimationFrame(() => {
     // Only focus that was lost (it was on the menu or box that closed): if
     // the user has put it somewhere since, it stays there.
     const active = document.activeElement
     if (active !== null && active !== document.body) return
-    for (const selector of [...selectors, '.chat-history-search', '.chat-history-fold']) {
+    for (const selector of [...selectors, '.chat-history-fold']) {
       const el = sectionRef.current?.querySelector<HTMLElement>(selector)
       if (el) { el.focus(); return }
     }
@@ -117,7 +106,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   // Only conversations that are not archived can be dragged.
   const live = useMemo(() => items.filter(item => item.archived_at === null), [items])
   // What each row shows, worked out once per list, not on every keystroke
-  // of a rename or a search. (`t` is new on every render; its text is not.)
+  // of a rename. (`t` is new on every render; its text is not.)
   const untitled = t('newChat')
   const rows = useMemo(() => {
     // Titles shared by more than one conversation get their time beside them.
@@ -138,7 +127,6 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
         title: twin ? `${name} ${when}` : name,
         tip: [name, item.first_prompt && item.first_prompt !== name ? clipped(item.first_prompt, 80) : '', when]
           .filter(Boolean).join(' · '),
-        haystack: haystackOf(item),
       }
     })
   }, [items, groups, untitled])
@@ -146,19 +134,9 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   // Archived ones apart: never in a group's rows, count or Recent.
   const liveRows = rows.filter(row => !row.archived)
   const archivedRows = rows.filter(row => row.archived)
-  // The search, and so its filter, only while the list is long enough to
-  // have one; a query left when the box goes is dropped, so it does not
-  // come back with the box (Low U-12). Archived conversations count: the
-  // search finds them too (D5).
-  const searchable = items.length > SEARCH_FROM
-  useEffect(() => { if (!searchable) setQuery('') }, [searchable])
-  const needle = fold(oneLine(query))
-  const searching = searchable && needle !== ''
-  const shown = searching ? rows.filter(row => row.haystack.includes(needle)) : rows
-
   // M4 A3: the four filters. Each task's status is asked of the daemon and
   // kept up to date by its events; archived conversations are under "all"
-  // only. Another filter than "all" shows a flat list, searched too.
+  // only. Another filter than "all" shows a flat list.
   const [filter, setFilter] = useState<HistoryFilter>('all')
   const taskIds = useMemo(() => live.flatMap(item => item.tasks.map(task => task.run_id)), [live])
   const statuses = useRunStatuses(taskIds)
@@ -168,8 +146,20 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   // before that every filter but "all" is empty. Gone, it leaves "all".
   const hasWork = live.some(item => item.tasks.length > 0 || item.pending.length > 0)
   useEffect(() => { if (!hasWork) setFilter('all') }, [hasWork])
+  // 搜索里打开的会话：展开它所在的分组（或归档、整个列表），再滚到它那一行。
+  useEffect(() => registerReveal(id => {
+    const { items, groups } = getHistoryState()
+    const item = items.find(i => i.id === id)
+    if (!item) return
+    setFilter('all')
+    const fold = item.archived_at !== null ? groups.archive_collapsed ? 'archive' : null
+      : groups.groups.find(g => g.id === item.group_id)?.collapsed ? item.group_id : null
+    const opened = [groups.assistant_collapsed ? 'assistant' : null, fold].filter(f => f !== null)
+    void Promise.all(opened.map(f => setCollapsed(f, false))).then(() =>
+      requestAnimationFrame(() => requestAnimationFrame(() => entry(id)?.scrollIntoView?.({ block: 'nearest' }))))
+  }), [])
   const filtering = hasWork && filter !== 'all'
-  const filtered = filtering ? shown.filter(row => !row.archived && under.get(row.item.id)?.has(filter)) : shown
+  const filtered = filtering ? rows.filter(row => !row.archived && under.get(row.item.id)?.has(filter)) : []
 
   // The conversation being renamed, the title it had when the box opened,
   // and what has been typed so far. The ref makes Enter followed by the
@@ -194,8 +184,8 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     if (!editedArchived || editing === null) return
     editingRef.current = null
     setEditing(null)
-    // Focus that went with the box goes to its row's ⋯ (or the search box,
-    // or the list's fold), not to nowhere.
+    // Focus that went with the box goes to its row's ⋯ (or the
+    // list's fold), not to nowhere.
     focusSoon(rowMenuAt(editing))
   }, [editedArchived])
   const endEdit = (save: boolean, refocus: boolean) => {
@@ -208,16 +198,9 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     // even if the title changed meanwhile (an earlier rename landing). Compared
     // before the cut to 80 characters, so shortening a longer title counts.
     const title = renameTitle(draft)
-    const renamed = save && title && oneLine(draft) !== oneLine(from) ? renameConversation(id, title) : null
-    // From the keyboard, focus goes back to the conversation's entry. When
-    // the new title takes the row out of the results and focus went with it
-    // (it was on the row, or on its buttons after Tab), it moves to the
-    // search box.
+    if (save && title && oneLine(draft) !== oneLine(from)) void renameConversation(id, title)
+    // From the keyboard, focus goes back to the conversation's entry.
     if (refocus) requestAnimationFrame(() => entry(id)?.focus())
-    void renamed?.then(() => requestAnimationFrame(() => {
-      const lost = document.activeElement === null || document.activeElement === document.body
-      if (lost && !entry(id)) searchRef.current?.focus()
-    }))
   }
 
   // A group's name being typed: a new group (`group` null), maybe asked for
@@ -424,9 +407,6 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
             <i className="chat-history-dot" data-state={under.get(item.id)?.has('mine') ? 'mine' : under.get(item.id)?.has('active') ? 'active' : undefined} aria-hidden="true" />
             <span className="chat-history-name">{name}</span>
             {twin && <>{' '}<span className="chat-history-when">{when}</span></>}
-            {searching && row.group !== null && <>{' '}<span className="chat-history-tag">
-              {groups.find(g => g.id === row.group)?.name}</span></>}
-            {searching && archived && <>{' '}<span className="chat-history-tag">{t('history.tag.archived')}</span></>}
           </button>}
         {!renaming && (
           <button type="button" className="chat-history-action" aria-label={t('history.menu.label', { title })} data-row-menu={item.id}
@@ -459,25 +439,14 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
           }}><Icon name="trash" size={14} /></button>
         </>}
       </div>
-      {!folded && (searchable || hasWork) && <div className="chat-history-tools">
-        {searchable && (
-          <input type="search" className="chat-history-search" aria-label={t('history.search')} ref={searchRef}
-            placeholder={t('history.search')} value={query} onChange={e => setQuery(e.target.value)}
-            onKeyDown={e => {
-              // Escape during an input method's composition drops the candidate.
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return
-              if (e.key === 'Escape' && query !== '') { e.preventDefault(); e.stopPropagation(); setQuery('') }
-            }} />
-        )}
-        {hasWork && (
-          <select className="chat-history-filter" aria-label={t('history.filter.label')} data-on={filtering || undefined}
-            value={filter} onChange={e => setFilter(e.target.value as HistoryFilter)}>
-            {HISTORY_FILTERS.map(f => {
-              const n = f === 'all' ? 0 : count(f)
-              return <option key={f} value={f}>{`${t(`history.filter.${f}`)}${n > 0 ? ` (${n})` : ''}`}</option>
-            })}
-          </select>
-        )}
+      {!folded && hasWork && <div className="chat-history-tools">
+        <select className="chat-history-filter" aria-label={t('history.filter.label')} data-on={filtering || undefined}
+          value={filter} onChange={e => setFilter(e.target.value as HistoryFilter)}>
+          {HISTORY_FILTERS.map(f => {
+            const n = f === 'all' ? 0 : count(f)
+            return <option key={f} value={f}>{`${t(`history.filter.${f}`)}${n > 0 ? ` (${n})` : ''}`}</option>
+          })}
+        </select>
       </div>}
       {!folded && <div className="chat-history-body" ref={listRef}>
         {naming?.group === null && (
@@ -485,10 +454,10 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
             <NameBox label={t('history.group.nameInput')} initial="" onDone={(name, keyboard) => void nameDone(name, keyboard)} />
           </div>
         )}
-        {filtering || searching
+        {filtering
           ? <>
             {filtered.length === 0 && <p className="chat-history-empty" role="status">
-              {t(filtering && !searching ? 'history.filter.empty' : 'history.noMatch')}</p>}
+              {t('history.filter.empty')}</p>}
             <ul className="chat-history-list">{filtered.map(renderRow)}</ul>
           </>
           : <>

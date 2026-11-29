@@ -7,6 +7,7 @@ export const IpcChannels = {
   // UI-02: the main chat's history on this machine (main/chat-history.ts).
   ChatHistoryList: 'chat-history:list',
   ChatHistoryGet: 'chat-history:get',
+  ChatHistorySearch: 'chat-history:search',
   ChatHistorySave: 'chat-history:save',
   ChatHistoryDelete: 'chat-history:delete',
   ChatHistoryClear: 'chat-history:clear',

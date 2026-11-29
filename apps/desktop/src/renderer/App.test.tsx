@@ -373,11 +373,10 @@ describe('App navigation integration', () => {
   function row(name: string) { return within(screen.getByRole('listitem', { name })) }
   async function switchTo(query: string) {
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
-    expect(screen.getAllByRole('dialog')).toHaveLength(1)
-    const input = within(screen.getByRole('dialog')).getByRole('combobox')
+    const input = screen.getByRole('combobox', { name: 'Search titles, groups and content' })
     fireEvent.change(input, { target: { value: query } })
     await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Search titles, groups and content' })).not.toBeInTheDocument()
   }
 
   it('replaces Create with Schedules in the three pinned slots and persists both changes through IPC', async () => {
@@ -597,9 +596,12 @@ describe('three columns (VI V1.1)', () => {
     spy.mockRestore()
   })
 
-  it('opens the quick switch from the left column', async () => {
+  it('turns the top of the left column into the search, and back', async () => {
     await act(async () => { render(<App />) })
-    fireEvent.click(screen.getByRole('button', { name: /快速打开/ }))
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /搜索对话/ }))
+    expect(screen.getByRole('combobox', { name: '搜索标题、分组和内容' })).toHaveFocus()
+    expect(screen.getByRole('navigation', { hidden: true }).parentElement).toHaveAttribute('hidden')
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '搜索标题、分组和内容' }), { key: 'Escape' })
+    expect(screen.getByRole('navigation').parentElement).not.toHaveAttribute('hidden')
   })
 })

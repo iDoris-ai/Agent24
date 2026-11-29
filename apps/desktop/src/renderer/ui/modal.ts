@@ -1,6 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react'
 
-// 模态层：对话框和快速切换共用。打开时背景不可操作、焦点不出面板、Esc 只关最上面一层，
+// 模态层：对话框用。打开时背景不可操作、焦点不出面板、Esc 只关最上面一层，
 // 关上后焦点回到打开前的位置。
 // 内嵌页面（知识库、创作）是盖在界面之上的原生视图，CSS 压不住，所以有模态层时由 embedRect 把它们移出窗口。
 
@@ -28,6 +28,8 @@ export function onModalChange(listener: () => void): () => void {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
 }
+
+export const modalOpen = (): boolean => layers.length > 0
 
 /** 内嵌原生视图该放的位置：有模态层时横向移出窗口，大小不变（页面不重排）。 */
 export function embedRect(el: HTMLElement): { x: number; y: number; width: number; height: number } {

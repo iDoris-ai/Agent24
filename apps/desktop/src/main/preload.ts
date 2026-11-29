@@ -4,6 +4,7 @@
 
 import { contextBridge, ipcRenderer } from 'electron'
 import type { NavPrefs } from '../renderer/capabilities/types'
+import type { ChatHistoryHit } from '../shared/chat-search'
 import type { ChatGroupsState, ChatHistoryOrganize, ChatHistoryRecord, ChatHistorySummary } from '../shared/chat-history'
 import {
   IpcChannels,
@@ -66,6 +67,7 @@ const api = {
   chatHistory: {
     list: (): Promise<ChatHistorySummary[]> => ipcRenderer.invoke(IpcChannels.ChatHistoryList),
     get: (id: string): Promise<ChatHistoryRecord | null> => ipcRenderer.invoke(IpcChannels.ChatHistoryGet, id),
+    search: (query: string): Promise<ChatHistoryHit[]> => ipcRenderer.invoke(IpcChannels.ChatHistorySearch, query),
     save: (record: ChatHistoryRecord): Promise<ChatHistorySummary> => ipcRenderer.invoke(IpcChannels.ChatHistorySave, record),
     delete: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryDelete, id),
     clear: (): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryClear),
