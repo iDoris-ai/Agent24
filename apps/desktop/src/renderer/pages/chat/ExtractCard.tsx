@@ -6,13 +6,15 @@ import { useContext } from 'react'
 import { CapabilitiesContext } from '../../capabilities/types'
 import type { ExtractCardData } from '../documents/doc-extract'
 import { focusDocument } from '../documents/doc-focus'
+import { Icon } from '../../components/Icon'
+import { Button } from '../../ui'
 
 /** `onAnswer`: not an extraction after all; the model answers the same words. */
 export function ExtractCard({ card, onAnswer }: { card: ExtractCardData; onAnswer?: () => void }) {
   const { open } = useContext(CapabilitiesContext)
   return (
-    <div role="group" aria-label="抽取结果" className="extract-card">
-      <div className="extract-card-title">抽取结果 · 《{card.title}》{card.converted ? '（按转换出的 PDF）' : ''}</div>
+    <div role="group" aria-label="抽取结果" className="chat-card">
+      <div className="chat-card-title"><Icon name="doc" />抽取结果 · 《{card.title}》{card.converted ? '（按转换出的 PDF）' : ''}</div>
       <table className="extract-card-table">
         <thead>
           <tr><th>字段</th><th>值 · 出处</th></tr>
@@ -28,10 +30,10 @@ export function ExtractCard({ card, onAnswer }: { card: ExtractCardData; onAnswe
                   <div key={i} className="extract-card-value">
                     {f.value}
                     {f.sources.map((s, j) => (
-                      <button key={`${s.block_id}-${j}`} type="button" className="btn btn-ghost extract-card-source" title={s.quote}
+                      <Button type="button" key={`${s.block_id}-${j}`} size="sm" variant="ghost" title={s.quote}
                         onClick={() => { focusDocument({ documentId: card.documentId, page: s.page, blockId: s.block_id }); open('documents', 'other') }}>
                         {s.page !== undefined ? `${card.converted ? '转换后' : ''}第 ${s.page} 页` : '原文'}
-                      </button>
+                      </Button>
                     ))}
                   </div>
                 ))}
@@ -41,7 +43,7 @@ export function ExtractCard({ card, onAnswer }: { card: ExtractCardData; onAnswe
         </tbody>
       </table>
       {onAnswer && (
-        <button type="button" className="btn btn-ghost extract-card-answer" onClick={onAnswer}>不是要抽取？让助手回答</button>
+        <div className="chat-card-actions"><Button type="button" size="sm" variant="ghost" onClick={onAnswer}>不是要抽取？让助手回答</Button></div>
       )}
     </div>
   )

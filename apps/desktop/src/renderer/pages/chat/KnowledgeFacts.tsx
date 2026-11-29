@@ -5,12 +5,13 @@
 import { useT } from '../../i18n'
 import { chatMessages } from '../Chat.i18n'
 import type { KnowledgeFacts as Facts } from '../knowledge-grounding'
+import { Note } from './Note'
 
 export default function KnowledgeFacts({ facts }: { facts: Facts | null | undefined }) {
   const t = useT(chatMessages)
   if (!facts) return null
-  if (facts.kind === 'refused') return <div role="note" className="task-card-knowledge">{t(facts.reason === 'policy' ? 'knowledge.facts.refused' : 'knowledge.facts.refusedFailed')}</div>
-  if (facts.kind === 'none') return <div role="note" className="task-card-knowledge">{t('knowledge.facts.none')}</div>
+  if (facts.kind === 'refused') return <Note role="note" tone="warning" className="task-card-knowledge">{t(facts.reason === 'policy' ? 'knowledge.facts.refused' : 'knowledge.facts.refusedFailed')}</Note>
+  if (facts.kind === 'none') return <Note role="note" className="task-card-knowledge">{t('knowledge.facts.none')}</Note>
   const names = facts.titles.map((x) => `《${x}》`).join('')
   return (
     <details className="message-detail task-card-knowledge">

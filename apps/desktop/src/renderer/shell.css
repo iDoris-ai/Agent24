@@ -44,18 +44,7 @@ html.glass-window, html.glass-window body { background: transparent; }
 .nav-section { padding: 14px 12px 5px; font-size: var(--fs-label); letter-spacing: 0; text-transform: none; color: var(--side-weak); }
 .nav-pin-more { width: 100%; margin: 2px 0; border-radius: 999px; color: var(--side-weak); opacity: 1; }
 .nav-pin-more:hover, .nav-pin-more:focus-visible { background: var(--side-hover); }
-.chat-history-head { padding: 8px 2px 4px 4px; color: var(--side-weak); }
-.chat-history-item { border: 1px solid transparent; border-radius: 999px; }
-.chat-history-item:hover { background: var(--side-hover); }
-.chat-history-item .chat-history-open { min-height: 0; padding: 6px 4px 6px 18px; color: var(--side-text); border: 0; background: none; }
-.chat-history-group .chat-history-open { padding-left: 28px; }
-.chat-history-item.active .chat-history-open { color: var(--text); font-weight: 600; }
-.chat-history-search { width: calc(100% - 12px); min-height: 0; margin: 2px 6px 6px; padding: 5px 12px; border-radius: 999px; background: var(--side-hover); border-color: var(--lens-line); }
-.chat-history-filters { margin: 2px 6px 6px; }
-.chat-history-filter { min-height: 0; border-color: var(--lens-line); color: var(--side-weak); }
-.chat-history-filter[aria-pressed="true"] { color: var(--text); background: var(--lens); border-color: var(--lens-line); }
-.chat-history-empty { padding-left: 18px; color: var(--side-weak); }
-.chat-history-menu { border-radius: 12px; }
+
 .sidebar-footer { border-top-color: var(--lens-line); }
 .backend-status, .backend-refused-hint { color: var(--side-weak); }
 
@@ -112,32 +101,7 @@ html.glass-window, html.glass-window body { background: transparent; }
 /* ── 中栏 ── */
 .content { width: 100%; }
 .home-page > * { max-width: 900px; margin-left: auto; margin-right: auto; }
-.chat-messages > .message, .chat-messages > .chat-tasks, .chat-messages > .task-cards { width: 100%; max-width: 780px; margin-left: auto; margin-right: auto; }
-.message.user { max-width: 780px; align-self: center; }
-.message.assistant .message-bubble { background: none; border: 0; padding: 3px 0 0; max-width: none; min-width: 0; }
-.chat-toolbar { padding: 8px 18px 0; }
-.chat-draft { width: 100%; max-width: 780px; margin: 0 auto; padding: 0 24px; }
-/* 输入框：一整块，发送键收在里面 */
-.chat-input-bar {
-  display: flex; align-items: flex-end; gap: 8px; flex: none; width: calc(100% - 48px); max-width: 780px; margin: 8px auto 18px; padding: 8px 8px 8px 6px;
-  border: 1px solid var(--border-strong); border-radius: 22px; background: var(--surface);
-  box-shadow: inset 0 1px 0 var(--lens-line), 0 8px 24px var(--shadow-soft);
-}
-.chat-input-bar:focus-within { border-color: var(--border-stronger); }
-.chat-archived-bar { padding-left: 16px; }
-.chat-input {
-  flex: 1; min-height: 34px; max-height: 140px; padding: 7px 10px; border: 0; background: none; outline: none; resize: none;
-  color: var(--text); font: var(--fs-body)/1.45 var(--font);
-}
-.chat-input::placeholder { color: var(--weak); }
-.send-btn { display: grid; place-items: center; flex: none; width: 34px; height: 34px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
-.send-btn:hover:not(:disabled) { background: var(--accent); opacity: 0.88; }
-/* VI: 输入框为空或有待确认操作时，发送键是中性色 */
-.send-btn:disabled { background: var(--surface2); color: var(--weak); box-shadow: inset 0 0 0 1px var(--border-strong); opacity: 1; cursor: not-allowed; }
 
-.chat-history-dot { flex: none; align-self: center; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--side-weak); opacity: 0.6; }
-.chat-history-dot[data-state="mine"] { background: var(--warning); opacity: 1; }
-.chat-history-dot[data-state="active"] { background: none; box-shadow: inset 0 0 0 2px var(--warning); opacity: 1; }
 .home-card-titles { flex: 1; min-width: 0; }
 .home-confirm-open, .home-activity-status { border-radius: 999px; }
 .home-confirm-open { padding: 7px 15px; }
@@ -145,7 +109,4 @@ html.glass-window, html.glass-window body { background: transparent; }
 .nav-item.active:has(+ .chat-history .chat-history-item.active), .nav-item.active:has(+ .chat-history .chat-history-item.active):hover:not(:disabled) { background: none; border-color: transparent; box-shadow: none; }
 .nav-item:not(.active) + .chat-history .chat-history-item.active { background: none; border-color: transparent; box-shadow: none; }
 .nav-item:not(.active) + .chat-history .chat-history-item.active .chat-history-open { font-weight: 400; }
-/* 列表里的小按钮不吃全局按钮的最小高度和悬停底色 */
-.chat-history-fold, .chat-history-action, .chat-history-clear { min-height: 0; }
-.chat-history-fold { height: 18px; border-radius: 999px; }
-.chat-history-fold:hover:not(:disabled), .chat-history-action:hover:not(:disabled), .chat-history-clear:hover:not(:disabled), .chat-history-open:hover:not(:disabled) { background: none; }
+

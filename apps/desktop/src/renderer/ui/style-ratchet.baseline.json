@@ -1,9 +1,9 @@
 {
   "totals": {
-    "inlineStyle": 240,
-    "color": 128,
+    "inlineStyle": 229,
+    "color": 125,
     "fontSize": 20,
-    "emoji": 66
+    "emoji": 2
   },
   "files": {
     "components/idoris/ModelSourcePanel.tsx": {
@@ -11,18 +11,6 @@
       "color": 0,
       "fontSize": 0,
       "emoji": 0
-    },
-    "pages/Chat.i18n.ts": {
-      "inlineStyle": 0,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 63
-    },
-    "pages/Chat.tsx": {
-      "inlineStyle": 8,
-      "color": 1,
-      "fontSize": 0,
-      "emoji": 1
     },
     "pages/Creative.tsx": {
       "inlineStyle": 1,
@@ -69,12 +57,6 @@
     "pages/chat/DeleteChoice.tsx": {
       "inlineStyle": 1,
       "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/chat/DocumentsOutcome.tsx": {
-      "inlineStyle": 3,
-      "color": 2,
       "fontSize": 0,
       "emoji": 0
     },
