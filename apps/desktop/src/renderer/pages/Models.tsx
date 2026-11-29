@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import IdorisPanel from '../components/idoris/IdorisPanel'
 import { translate, useT } from '../i18n'
 import { modelsMessages } from './Models.i18n'
-import { Badge, Button, PageHeader } from '../ui'
+import { Badge, PageHeader } from '../ui'
 import { Icon } from '../components/Icon'
 import { ToolGroup, ToolNotice } from './toolParts'
 
@@ -59,9 +59,7 @@ export default function ModelsPage() {
 
   return (
     <div className="content tl-page">
-      {/* 「+ 下载模型」还没有绑定动作，去留等 David 定（PAGES.md 待定 2）；这里只把外观改成次要描边。 */}
-      <PageHeader title={t('page.title')} subtitle={t('page.subtitle')}
-        actions={<Button type="button" size="sm">{t('action.download')}</Button>} />
+      <PageHeader title={t('page.title')} subtitle={t('page.subtitle')} />
 
       <IdorisPanel />
 
