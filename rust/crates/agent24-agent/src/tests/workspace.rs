@@ -567,6 +567,108 @@ async fn a_failed_tool_call_is_tagged_and_restricts_later_egress() {
     );
 }
 
+struct AllowApproval;
+
+#[async_trait]
+impl agent24_tools::ApprovalGate for AllowApproval {
+    async fn check(
+        &self,
+        _info: &agent24_protocol::ToolInfo,
+        _ctx: &ToolContext,
+        _input: &serde_json::Map<String, serde_json::Value>,
+        _standing_target: Option<&str>,
+        _cancel: &CancellationToken,
+    ) -> agent24_tools::GateDecision {
+        agent24_tools::GateDecision::Allow
+    }
+}
+
+/// Plays a script and keeps every model request so a test can see the
+/// advertised tools and the send-only host note.
+struct CapturingProvider {
+    script: ScriptedProvider,
+    requests: StdMutex<Vec<CompletionRequest>>,
+}
+
+#[async_trait]
+impl ModelProvider for CapturingProvider {
+    fn name(&self) -> &str {
+        "capturing"
+    }
+    async fn complete(
+        &self,
+        req: &CompletionRequest,
+        cancel: &CancellationToken,
+    ) -> Result<CompletionResponse, ModelError> {
+        self.requests.lock().unwrap().push(req.clone());
+        self.script.complete(req, cancel).await
+    }
+    async fn models(
+        &self,
+        _: &CancellationToken,
+    ) -> Result<Vec<agent24_protocol::Model>, ModelError> {
+        Ok(vec![])
+    }
+}
+
+async fn advertise_after_reader(
+    source: agent24_tools::ToolResultSource,
+) -> (Vec<String>, Vec<Msg>) {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Arc::new(CapturingProvider {
+        script: ScriptedProvider::new(vec![calls("reader", "c1")]),
+        requests: StdMutex::new(vec![]),
+    });
+    let tools = ToolRegistry::builtin(dir.path().to_path_buf())
+        .with_gate(Arc::new(AllowApproval))
+        .with(Arc::new(ReadingTool(source)));
+    let (manager, _sink, store) = manager_with_tools(provider.clone(), tools).await;
+    let run = manager.start_run(create()).await.unwrap();
+    let done = wait_terminal(&store, &run.id).await;
+    assert_eq!(done.status, RunStatus::Completed, "{done:?}");
+    let requests = provider.requests.lock().unwrap();
+    assert!(
+        requests.len() >= 2,
+        "need the turn after the reader, got {}",
+        requests.len()
+    );
+    let second = &requests[1];
+    (
+        second.tools.iter().map(|t| t.name.clone()).collect(),
+        second.messages.clone(),
+    )
+}
+
+#[tokio::test]
+async fn unknown_sources_withhold_shell_exec_and_tell_the_model() {
+    let (tools, messages) =
+        advertise_after_reader(agent24_tools::ToolResultSource::unknown("reader")).await;
+    assert!(
+        !tools.iter().any(|name| name == "shell_exec"),
+        "restricted tools must not include shell_exec: {tools:?}"
+    );
+    assert_eq!(messages[0].role, "system");
+    let content = messages[0].content.as_deref().unwrap_or("");
+    assert!(content.contains("已停用"), "{content}");
+    assert!(content.contains("shell_exec"), "{content}");
+
+    let (tools, messages) =
+        advertise_after_reader(agent24_tools::ToolResultSource::ordinary("reader")).await;
+    assert!(
+        tools.iter().any(|name| name == "shell_exec"),
+        "ordinary tools must include shell_exec: {tools:?}"
+    );
+    assert!(
+        messages.iter().all(|message| {
+            message
+                .content
+                .as_deref()
+                .is_none_or(|content| !content.contains("已停用"))
+        }),
+        "ordinary run must not carry the restricted-tools notice: {messages:?}"
+    );
+}
+
 /// Answers from a script and remembers whether any request it was sent
 /// carried [`TOOL_SECRET`].
 struct WatchingProvider {

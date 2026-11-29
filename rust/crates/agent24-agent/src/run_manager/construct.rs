@@ -204,9 +204,17 @@ impl RunManager {
             store: self.store.clone(),
             run_id: run.id.clone(),
         }));
-        let context = match self.store.run_policy_snapshot(&run.id).await {
+        Ok(self.apply_source_policy(&run.id, context).await)
+    }
+
+    pub(crate) async fn apply_source_policy(
+        &self,
+        run_id: &str,
+        context: ToolContext,
+    ) -> ToolContext {
+        let context = match self.store.run_policy_snapshot(run_id).await {
             // A pinned skill without its label is never read as Ordinary.
-            Ok(_) if self.skill_label_missing(&run.id).await => {
+            Ok(_) if self.skill_label_missing(run_id).await => {
                 context.with_egress_policy_unavailable()
             }
             Ok(snapshot) if snapshot.sources.is_empty() => context.with_egress_policy_unavailable(),
@@ -233,7 +241,7 @@ impl RunManager {
                 context.with_egress_resources(resources)
             }
             Err(err) => {
-                tracing::warn!(run_id = %run.id, error = %err, "run source policy lookup failed; restricting tool egress");
+                tracing::warn!(run_id = %run_id, error = %err, "run source policy lookup failed; restricting tool egress");
                 context.with_egress_policy_unavailable()
             }
         };
@@ -243,7 +251,7 @@ impl RunManager {
         } else {
             context
         };
-        Ok(context)
+        context
     }
 
     #[cfg(test)]

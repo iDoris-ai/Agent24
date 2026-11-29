@@ -146,6 +146,10 @@ impl Tool for HttpFetchTool {
         false
     }
 
+    fn refused_by_sources(&self, ctx: &ToolContext) -> bool {
+        ctx.egress_certainly_refused()
+    }
+
     fn info(&self) -> ToolInfo {
         // RiskClass::Read, deliberately — a GET/HEAD changes nothing off the
         // machine, so it is not `External`. What makes it dangerous is

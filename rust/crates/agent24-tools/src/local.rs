@@ -526,6 +526,10 @@ impl Tool for ShellExecTool {
         false
     }
 
+    fn refused_by_sources(&self, ctx: &ToolContext) -> bool {
+        ctx.egress_restricted()
+    }
+
     fn info(&self) -> ToolInfo {
         ToolInfo::new(
             "shell_exec",

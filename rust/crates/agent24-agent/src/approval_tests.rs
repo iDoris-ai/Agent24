@@ -1165,7 +1165,10 @@ async fn a_restricted_run_resumed_after_a_restart_still_cannot_spawn() {
                 .find(|m| m.role == "tool")
                 .and_then(|m| m.content.clone())
                 .expect("the refused call still gets a tool result");
-            assert!(result.contains("outbound"), "{result}");
+            assert!(
+                result.contains(agent24_tools::RESTRICTED_SOURCES_DENIAL),
+                "{result}"
+            );
         }
     }
 }
