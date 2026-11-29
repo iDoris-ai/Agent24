@@ -95,33 +95,44 @@
 .extract-card-name { white-space: nowrap; }
 .extract-card-muted { color: var(--muted); font-size: var(--fs-small); }
 .extract-card-value { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 2px 0; }
-/* 删除选择卡还在用的旧写法（审批卡提交里换掉） */
-.extract-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin-top: 8px; }
-.extract-card-source { font-size: var(--fs-small); padding: 0 4px; margin-left: 4px; }
 
 /* ── 任务卡、审批卡（TaskCard.tsx） ── */
 /* M4 A4: a conversation's tasks, as cards below its messages. */
-.task-cards { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px 44px; }
-.task-card { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding: 6px 10px; font-size: var(--fs-small); border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
-.task-card.active { border-color: var(--accent); }
-/* UI polish 13: a card waiting on the user stands out; its own buttons are small. */
-.task-card.waiting { border-color: var(--accent); background: var(--accent-surface); box-shadow: 0 0 0 1px var(--accent-border); }
-.task-card.waiting .task-card-status { color: var(--accent); }
-.task-card-button { min-height: 26px; padding: 3px 12px; font-size: var(--fs-small); }
-.task-card-deny { display: flex; gap: 6px; align-items: center; flex-basis: 100%; }
-.task-card-deny-input {
-  flex: 1; font-size: var(--fs-small); padding: 4px 8px; background: var(--surface2); color: var(--text);
-  border: 1px solid var(--border-strong); border-radius: var(--radius);
+.task-cards { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 8px; }
+.task-card {
+  display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; font-size: var(--fs-body); line-height: 1.5;
+  border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface);
 }
-.task-card-deny-input:focus { outline: none; border-color: var(--accent); }
-.task-card-status { font-weight: 600; }
-.task-card-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+/* 等你确认：金色弱底和细边，按钮组里只有「确认」是金色实心 */
+.task-card.waiting { background: var(--accent-surface); border-color: var(--accent-border); }
+/* 几张卡同时等你确认时，只有第一张的「确认」是金色实心，后面的是描边（一屏金色只亮一处） */
+.task-card.waiting ~ .task-card.waiting .ui-button--primary { background: transparent; border-color: var(--border-strong); color: var(--text); font-weight: 600; }
+.task-card.waiting ~ .task-card.waiting .ui-button--primary:hover:not(:disabled) { background: var(--surface2); border-color: var(--border-stronger); }
+.task-card-head { display: flex; align-items: center; gap: 8px; }
+.task-card-status { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); font-weight: 600; color: var(--muted); }
+.task-card-status[data-tone="warning"] { color: var(--warning); }
+.task-card-status[data-tone="success"] { color: var(--success); }
+.task-card-status[data-tone="danger"] { color: var(--danger); }
+.task-card-time { margin-left: auto; font-size: var(--fs-small); color: var(--muted); font-variant-numeric: tabular-nums; }
+/* 问句：第一行加粗，patch 的逐段原文 → 新文在下面，各占一行 */
+.task-card-ask { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+.task-card-ask-head { font-weight: 600; white-space: pre-line; }
+.task-card-ask-edits { font-size: var(--fs-small); color: var(--muted); white-space: pre-line; }
+/* 详情：等宽原样，自动换行，不截断不遮挡 */
+.task-card .message-detail { margin-top: 0; }
+.task-card-detail {
+  margin-top: 6px; padding: 8px 10px; border-radius: var(--radius); background: var(--surface2); color: var(--muted);
+  font: var(--fs-label)/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .task-card-error { color: var(--danger); }
-/* M1: a patch lists each paragraph on its own line. */
-.task-card-ask { white-space: pre-line; }
-.task-card-actions { display: flex; gap: 6px; margin-left: auto; }
-.task-card-output { flex-basis: 100%; white-space: pre-wrap; }
-.task-card-knowledge { font-size: var(--fs-label); color: var(--muted); margin-top: 2px; }
+.task-card-output { white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-card-knowledge { font-size: var(--fs-small); color: var(--muted); }
+.task-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.task-card-actions:empty { display: none; }
+.task-card-actions .chat-note { margin-top: 0; }
+/* 拒绝：理由一行，下面是「拒绝」（红色描边）和「取消」 */
+.task-card-deny { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.task-card-deny-input { flex: 1 1 100%; min-width: 0; font-size: var(--fs-body); }
 /* ── 以上是任务卡、审批卡 ── */
 
 /* ── 输入框：一整块，发送键收在里面 ── */

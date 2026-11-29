@@ -1,6 +1,6 @@
 {
   "totals": {
-    "inlineStyle": 229,
+    "inlineStyle": 228,
     "color": 125,
     "fontSize": 20,
     "emoji": 2
@@ -49,12 +49,6 @@
       "emoji": 0
     },
     "pages/Settings.tsx": {
-      "inlineStyle": 1,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/chat/DeleteChoice.tsx": {
       "inlineStyle": 1,
       "color": 0,
       "fontSize": 0,
