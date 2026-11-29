@@ -1,23 +1,11 @@
 {
   "totals": {
-    "inlineStyle": 208,
-    "color": 123,
-    "fontSize": 20,
-    "emoji": 2
+    "inlineStyle": 205,
+    "color": 101,
+    "fontSize": 14,
+    "emoji": 0
   },
   "files": {
-    "pages/Creative.tsx": {
-      "inlineStyle": 1,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/Home.tsx": {
-      "inlineStyle": 0,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 2
-    },
     "pages/Memory.tsx": {
       "inlineStyle": 22,
       "color": 3,
@@ -102,18 +90,6 @@
       "fontSize": 0,
       "emoji": 0
     },
-    "pages/home/MachineFigure.tsx": {
-      "inlineStyle": 2,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/home/home.css": {
-      "inlineStyle": 0,
-      "color": 22,
-      "fontSize": 5,
-      "emoji": 0
-    },
     "pages/sin90/Sin90Page.tsx": {
       "inlineStyle": 2,
       "color": 0,
@@ -129,12 +105,6 @@
     "pages/voice/VoicePanel.tsx": {
       "inlineStyle": 30,
       "color": 3,
-      "fontSize": 1,
-      "emoji": 0
-    },
-    "startup/startup-gate.css": {
-      "inlineStyle": 0,
-      "color": 0,
       "fontSize": 1,
       "emoji": 0
     }
