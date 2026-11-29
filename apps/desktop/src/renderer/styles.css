@@ -607,3 +607,5 @@ button { cursor: pointer; font-family: var(--font); }
 .compare-ins { color: var(--success); text-decoration: none; background: var(--accent-dim); }
 .compare-note, .compare-where { color: var(--muted); font-size: 12px; }
 .compare-wheres { display: flex; gap: 8px; align-items: center; margin-top: 2px; }
+
+.topbar-version { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }

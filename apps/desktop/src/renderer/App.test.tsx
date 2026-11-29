@@ -61,6 +61,12 @@ describe('App', () => {
     expect(screen.getAllByText('设置').length).toBeGreaterThan(0)
   })
 
+  it('keeps the installed version in the top bar when the sidebar is collapsed', async () => {
+    await act(async () => { render(<App />) })
+    fireEvent.click(screen.getByRole('button', { name: '‹' }))
+    expect(screen.getByText('v1.0.0').closest('.topbar')).toBeInTheDocument()
+  })
+
   it('opens a full capability page, shows the center breadcrumb and clears it on sidebar navigation', async () => {
     await act(async () => { render(<App />) })
     fireEvent.click(screen.getByRole('button', { name: '能力中心' }))

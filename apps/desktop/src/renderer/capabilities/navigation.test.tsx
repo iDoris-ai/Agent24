@@ -86,6 +86,17 @@ describe('capability routing', () => {
     const go = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
     const at = () => screen.getByLabelText('Route').textContent
 
+    it('reopens the previously selected capability on a later launch', () => {
+      dirty = false
+      window.agent24 = { backendProxy: vi.fn().mockResolvedValue({ ok: false }) } as unknown as Window['agent24']
+      const first = render(<CapabilitiesProvider rememberPage><Pages /></CapabilitiesProvider>)
+      go('documents')
+      first.unmount()
+      render(<CapabilitiesProvider rememberPage><Pages /></CapabilitiesProvider>)
+      expect(at()).toBe('documents')
+      localStorage.removeItem('agent24.lastPage')
+    })
+
     it('asks before going to another page while a page has unsaved changes, and stays when the user says no', () => {
       dirty = true
       setLocale('en')
