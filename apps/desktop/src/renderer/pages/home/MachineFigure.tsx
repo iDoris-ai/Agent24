@@ -22,14 +22,14 @@ function pts(...ps: Vec3[]): string {
 /** A solid block: right (+x) face, left (+y) face, top. */
 function Block(props: {
   x: number; y: number; z?: number; w: number; d: number; h: number
-  className?: string; leftFill?: string
+  className?: string
 }) {
-  const { x, y, z = 0, w, d, h, className, leftFill } = props
+  const { x, y, z = 0, w, d, h, className } = props
   const X = x + w, Y = y + d, Zt = z + h
   return (
     <g className={className}>
       <polygon className="mf-r" points={pts([X, y, z], [X, Y, z], [X, Y, Zt], [X, y, Zt])} />
-      <polygon className="mf-l" style={leftFill ? { fill: leftFill } : undefined}
+      <polygon className="mf-l"
         points={pts([x, Y, z], [X, Y, z], [X, Y, Zt], [x, Y, Zt])} />
       <polygon className="mf-t" points={pts([x, y, Zt], [X, y, Zt], [X, Y, Zt], [x, Y, Zt])} />
     </g>
@@ -89,7 +89,7 @@ function StationArt({ st, s }: { st: Station; s: MachineState }): ReactNode {
           <circle className="mf-ball" cx={top[0]} cy={top[1]} r={3.5} />
           {lit && [0, 0.5].map((off) => {
             const k = (ring + off) % 1
-            return <circle key={off} className="mf-wave" cx={top[0]} cy={top[1]} r={5 + k * 18} style={{ opacity: 1 - k }} />
+            return <circle key={off} className="mf-wave" cx={top[0]} cy={top[1]} r={5 + k * 18} opacity={1 - k} />
           })}
         </>
       )
@@ -139,7 +139,7 @@ function StationArt({ st, s }: { st: Station; s: MachineState }): ReactNode {
           <Block x={x + 1.4} y={y + 0.3} z={st.h} w={0.7} d={0.7} h={0.5} className="mf-plain mf-dim" />
           {hot && [0, 0.33, 0.66].map((off) => {
             const k = (s.p * 3 + off) % 1
-            return <circle key={off} className="mf-heat" cx={vent[0] + Math.sin(k * 6) * 2} cy={vent[1] - k * 22} r={2 + k * 2} style={{ opacity: 1 - k }} />
+            return <circle key={off} className="mf-heat" cx={vent[0] + Math.sin(k * 6) * 2} cy={vent[1] - k * 22} r={2 + k * 2} opacity={1 - k} />
           })}
         </>
       )
@@ -261,8 +261,8 @@ export function MachineFigure({ state: s, status, focus, onFocus, onPick, label 
         return (
           <g key={st.id} className={`mf-callout${lit ? ' is-lit' : ''}${focus === st.id ? ' is-focus' : ''}`}
             onMouseEnter={() => onFocus(st.id)} onMouseLeave={() => onFocus(null)} onClick={() => onPick(st.id)}>
-            <circle cx={cx} cy={cy} r={8} />
-            <text x={cx} y={cy + 3.5} textAnchor="middle">{STATION_BY_ID[st.id].n}</text>
+            <circle cx={cx} cy={cy} r={9} />
+            <text x={cx} y={cy + 4} textAnchor="middle">{STATION_BY_ID[st.id].n}</text>
           </g>
         )
       })}

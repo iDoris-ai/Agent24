@@ -100,11 +100,6 @@ html.glass-window, html.glass-window body { background: transparent; }
 
 /* ── 中栏 ── */
 .content { width: 100%; }
-.home-page > * { max-width: 900px; margin-left: auto; margin-right: auto; }
-
-.home-card-titles { flex: 1; min-width: 0; }
-.home-confirm-open, .home-activity-status { border-radius: 999px; }
-.home-confirm-open { padding: 7px 15px; }
 /* 一次只有一颗胶囊：打开了某个对话时落在对话上，离开助理页时落在那一页上 */
 .nav-item.active:has(+ .chat-history .chat-history-item.active), .nav-item.active:has(+ .chat-history .chat-history-item.active):hover:not(:disabled) { background: none; border-color: transparent; box-shadow: none; }
 .nav-item:not(.active) + .chat-history .chat-history-item.active { background: none; border-color: transparent; box-shadow: none; }
