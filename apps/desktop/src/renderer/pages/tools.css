@@ -174,3 +174,25 @@
 .models-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--weak); }
 .models-dot.is-loaded { background: var(--success); }
 .models-mem { flex: none; min-width: 56px; color: var(--muted); font-size: var(--fs-small); text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ── 语音：状态卡、说一句、事件流（左）和最近模型调用（右） ── */
+.voice-dot { width: 8px; height: 8px; }
+.voice-meta { display: flex; flex-wrap: wrap; }
+.voice-meta > * + *::before { content: '·'; margin: 0 6px; color: var(--weak); }
+.voice-pairing ol { margin: 0; padding-inline-start: 22px; font-size: var(--fs-body); line-height: 2; }
+.voice-speak { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.voice-speak select { flex: none; }
+.voice-speak input { flex: 1 1 200px; min-width: 160px; }
+.voice-columns { display: grid; gap: 16px; align-items: start; }
+.voice-columns.has-calls { grid-template-columns: minmax(0, 1fr) 260px; }
+.tl-page > .voice-columns { margin-top: 26px; }
+.voice-events { max-height: 520px; overflow-y: auto; }
+.voice-row { display: flex; align-items: baseline; gap: 10px; padding: 10px 0; font-size: var(--fs-body); }
+.voice-row + .voice-row { border-top: 1px solid var(--border); }
+.voice-row-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.voice-row-truncated, .voice-row-note { color: var(--muted); font-size: var(--fs-small); }
+.voice-row-note { flex: none; }
+.voice-row-hint { display: block; margin-top: 4px; color: var(--muted); font-size: var(--fs-small); }
+.voice-row-error .voice-row-badge { color: var(--danger); }
+.voice-call { padding: 10px 0; color: var(--muted); font-size: var(--fs-small); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .voice-columns.has-calls { grid-template-columns: minmax(0, 1fr); } }

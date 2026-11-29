@@ -49,6 +49,7 @@ export const voicePanelMessages = defineMessages({
     'event.proposal': 'Command', 'proposal.builtin': 'Executed locally in AgentEar',
     'proposal.pending': 'Not executed before P3', 'event.confirm': 'Confirmation',
     'boundary.message': 'The voice panel encountered invalid data and stopped rendering to protect other pages. Reopen this page or try again later.',
+    'speak.title': 'Make it say something', 'events.title': 'Event stream',
   },
   zh: {
     'title': '语音（AgentEar）',
@@ -98,6 +99,7 @@ export const voicePanelMessages = defineMessages({
     'event.proposal': '指令', 'proposal.builtin': '已在 AgentEar 本地执行',
     'proposal.pending': 'P3 前不执行', 'event.confirm': '确认',
     'boundary.message': '语音面板遇到异常数据，已停止渲染以避免影响其他页面。请重新打开本页或稍后重试。',
+    'speak.title': '让它说一句', 'events.title': '事件流',
   },
   th: {
     'title': 'เสียง (AgentEar)',
@@ -147,5 +149,6 @@ export const voicePanelMessages = defineMessages({
     'event.proposal': 'คำสั่ง', 'proposal.builtin': 'ดำเนินการใน AgentEar แล้ว',
     'proposal.pending': 'ยังไม่ดำเนินการก่อน P3', 'event.confirm': 'การยืนยัน',
     'boundary.message': 'แผงเสียงพบข้อมูลที่ไม่ถูกต้องและหยุดแสดงผลเพื่อป้องกันหน้าอื่น โปรดเปิดหน้านี้อีกครั้งหรือลองใหม่ภายหลัง',
+    'speak.title': 'ให้มันพูดสักประโยค', 'events.title': 'สตรีมเหตุการณ์',
   },
 })
