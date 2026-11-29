@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { formatReplySuffix, extractServerReported, type ReplyLatency } from './chat-latency'
-import logoWelcome from '../assets/logo-welcome.png'
+import logoWelcome from '../assets/brand/agent24-icon.svg'
+import { BrandMark } from '../components/Brand'
 import { useT } from '../i18n'
 import { chatMessages } from './Chat.i18n'
 import type { components } from '@agent24/api-client'
@@ -1046,9 +1047,7 @@ export default function ChatPage() {
           <div key={i} className={`message ${m.role}`} ref={m.role === 'user'
             ? (el: HTMLDivElement | null) => { if (el) promptRefs.current.set(i, el); else promptRefs.current.delete(i) }
             : undefined}>
-            <div className="message-avatar">
-              {m.role === 'user' ? '👤' : '🤖'}
-            </div>
+            {m.role !== 'user' && <div className="message-avatar"><BrandMark /></div>}
             <div className="message-bubble">
               {m.role === 'assistant' && m.extraction ? <ExtractCard card={m.extraction} onAnswer={loading || archived ? undefined : () => {
                 const asked = messages.slice(0, i).reverse().find(p => p.role === 'user')
@@ -1124,7 +1123,7 @@ export default function ChatPage() {
         ))}
         {loading && (
           <div className="message assistant">
-            <div className="message-avatar">🤖</div>
+            <div className="message-avatar"><BrandMark /></div>
             <div className="message-bubble" style={{ color: 'var(--muted)' }}>
               {awaitingApproval ? t('knowledge.awaitingApproval') : t('status.thinking')}
             </div>

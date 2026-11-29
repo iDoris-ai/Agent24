@@ -16,6 +16,7 @@ function installAgent(extra: Record<string, unknown> = {}) {
     { path: '/usr/local/bin/agent24', link: 'other', state: 'outdated', version: '0.3.0' },
     { path: '/home/test/.agent24/bin/agent24', link: 'current', state: 'current', version: '0.6.0' },
   ] }),
+      getAppVersion: vi.fn().mockResolvedValue('0.7.1'),
       ...extra,
     },
     writable: true,
@@ -177,10 +178,10 @@ describe('SettingsPage English default', () => {
 })
 
 describe('Settings tabs', () => {
-  it('lists the seven sections and moves with the arrow keys', async () => {
+  it('lists the eight sections and moves with the arrow keys', async () => {
     await renderPage()
     const tablist = screen.getByRole('tablist', { name: 'Settings sections' })
-    for (const name of ['General', 'Models', 'Voice', 'Activity', 'Command line tool', 'Connections', 'Advanced']) {
+    for (const name of ['General', 'Models', 'Voice', 'Activity', 'Command line tool', 'Connections', 'Advanced', 'About']) {
       expect(within(tablist).getByRole('tab', { name })).toBeInTheDocument()
     }
     expect(screen.getAllByRole('tab', { selected: true })).toHaveLength(1)
@@ -199,11 +200,10 @@ describe('Settings tabs', () => {
     expect(general).toHaveFocus()
 
     await act(async () => { fireEvent.keyDown(general, { key: 'ArrowLeft' }) })
-    const advanced = screen.getByRole('tab', { name: 'Advanced' })
-    expect(advanced).toHaveAttribute('aria-selected', 'true')
-    expect(advanced).toHaveFocus()
-    expect(screen.getByText('No advanced settings in this build.')).toBeInTheDocument()
-    await act(async () => { fireEvent.keyDown(advanced, { key: 'ArrowRight' }) })
+    const about = screen.getByRole('tab', { name: 'About' })
+    expect(about).toHaveAttribute('aria-selected', 'true')
+    expect(about).toHaveFocus()
+    await act(async () => { fireEvent.keyDown(about, { key: 'ArrowRight' }) })
     expect(general).toHaveAttribute('aria-selected', 'true')
     expect(screen.getAllByRole('tab', { selected: true })).toHaveLength(1)
   })
@@ -556,3 +556,27 @@ describe('Settings copy', () => {
     await act(async () => { setLocale('en') })
   })
 })
+
+describe('About (VI V1.0 第 17 页)', () => {
+  it('shows Agent24 itself and the "from iDoris" card, with no primary button', async () => {
+    const openExternal = vi.fn(() => Promise.resolve())
+    Object.assign(window.agent24, { openExternal })
+    await renderPage()
+    await openTab('About')
+    const panel = screen.getByRole('tabpanel')
+    expect(within(panel).getByRole('img', { name: 'Agent24' })).toBeInTheDocument()
+    expect(within(panel).getByText('Version 0.7.1')).toBeInTheDocument()
+    expect(within(panel).getByText('Apache-2.0')).toBeInTheDocument()
+    expect(within(panel).getByText('AI Native')).toBeInTheDocument()
+    expect(panel.querySelector('.about-mascot')).toHaveAttribute('src', expect.stringContaining('idoris-idle'))
+    expect(panel.querySelector('.btn-primary')).toBeNull()
+
+    fireEvent.click(within(panel).getByRole('button', { name: 'idoris.ai' }))
+    expect(openExternal).toHaveBeenLastCalledWith('https://idoris.ai')
+    fireEvent.click(within(panel).getByRole('button', { name: 'Open source code' }))
+    expect(openExternal).toHaveBeenLastCalledWith('https://github.com/iDoris-ai/Agent24')
+    fireEvent.click(within(panel).getByRole('button', { name: 'View license' }))
+    expect(openExternal).toHaveBeenLastCalledWith('https://github.com/iDoris-ai/Agent24/blob/main/LICENSE')
+  })
+})
+

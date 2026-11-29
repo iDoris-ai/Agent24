@@ -8,6 +8,7 @@ import { ResidentServiceSettings } from './settings/ResidentServiceSettings'
 import { KnowledgeSettings } from './settings/KnowledgeSettings'
 import { ModelServiceSettings } from './settings/ModelServiceSettings'
 import { SidebarPrefs } from './settings/SidebarPrefs'
+import { AboutTab } from './settings/AboutTab'
 
 // Tab ownership of the blocks that used to be one scrolling page:
 // General — language. Models — AI model service. Command line tool — the
@@ -15,11 +16,11 @@ import { SidebarPrefs } from './settings/SidebarPrefs'
 // Voice links to that capability, Connections holds the Knowledge (WeKnora)
 // settings, and Advanced says it has none.
 
-export const SETTINGS_TABS = ['general', 'models', 'voice', 'activity', 'cli', 'connections', 'advanced'] as const
+export const SETTINGS_TABS = ['general', 'models', 'voice', 'activity', 'cli', 'connections', 'advanced', 'about'] as const
 export type SettingsTab = (typeof SETTINGS_TABS)[number]
 export const SETTINGS_TAB_STORAGE_KEY = 'agent24:settings-tab'
 
-const TAB_LABEL: Record<SettingsTab, 'tabs.general' | 'tabs.models' | 'tabs.voice' | 'tabs.activity' | 'tabs.cli' | 'tabs.connections' | 'tabs.advanced'> = {
+const TAB_LABEL: Record<SettingsTab, 'tabs.general' | 'tabs.models' | 'tabs.voice' | 'tabs.activity' | 'tabs.cli' | 'tabs.connections' | 'tabs.advanced' | 'tabs.about'> = {
   general: 'tabs.general',
   models: 'tabs.models',
   voice: 'tabs.voice',
@@ -27,6 +28,7 @@ const TAB_LABEL: Record<SettingsTab, 'tabs.general' | 'tabs.models' | 'tabs.voic
   cli: 'tabs.cli',
   connections: 'tabs.connections',
   advanced: 'tabs.advanced',
+  about: 'tabs.about',
 }
 
 function isSettingsTab(v: string | null | undefined): v is SettingsTab {
@@ -110,6 +112,7 @@ export default function SettingsPage({ initialTab }: { initialTab?: string } = {
         {tab === 'cli' && <CliToolSettings />}
         {tab === 'connections' && <ConnectionsTab />}
         {tab === 'advanced' && <AdvancedTab />}
+        {tab === 'about' && <AboutTab />}
       </div>
     </div>
   )

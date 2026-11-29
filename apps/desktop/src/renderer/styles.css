@@ -16,6 +16,9 @@
   --success: #5fbf7a;
   --warning: #e0a35a;
   --danger: #e07a6a;
+  /* VI V1.0: 标志连线、金色底上的文字 */
+  --brand-line: #6b6853;
+  --on-accent: #17150d;
   --radius: 8px;
   --font: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif;
   --sidebar-w: 220px;
@@ -39,6 +42,7 @@
   --success: #247a43;
   --warning: #9a5e16;
   --danger: #b74436;
+  --brand-line: #a3a398;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -79,7 +83,7 @@ button { cursor: pointer; font-family: var(--font); }
   padding: 20px 20px 16px;
   font-size: 17px;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--text);
   letter-spacing: -0.3px;
   display: flex;
   align-items: flex-start;
@@ -88,7 +92,8 @@ button { cursor: pointer; font-family: var(--font); }
 }
 .sidebar-logo span { font-size: 11px; font-weight: 400; color: var(--muted); display: block; margin-top: 2px; }
 .sidebar-logo-text { flex: 1; white-space: nowrap; }
-.sidebar-logo-img { width: 30px; height: 30px; margin-right: 8px; flex-shrink: 0; image-rendering: pixelated; }
+.sidebar-logo-img { width: 27px; height: 30px; margin-right: 10px; flex-shrink: 0; }
+.sidebar-wordmark { display: block; height: 16px; }
 
 /* Collapse button inside sidebar */
 .sidebar-collapse-btn {
@@ -149,6 +154,8 @@ button { cursor: pointer; font-family: var(--font); }
 }
 .nav-item:hover { color: var(--text); background: var(--surface2); }
 .nav-item.active { color: var(--accent); background: var(--accent-dim); }
+/* VI: 沉金压在浅底上对比度不够，浅色主题的当前项文字用正文色 */
+.app.light .nav-item.active { color: var(--text); }
 .nav-item .icon { font-size: 15px; width: 20px; text-align: center; }
 .chat-history { margin: 2px 0 6px; }
 /* The sidebar is a window drag region: the list's headings, names and rows
@@ -318,7 +325,7 @@ button { cursor: pointer; font-family: var(--font); }
   text-decoration: underline; text-underline-offset: 2px;
 }
 .btn:hover { opacity: 0.85; }
-.btn-primary { background: var(--accent); color: #000; font-weight: 600; }
+.btn-primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .btn-ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); }
 .btn-ghost:hover { color: var(--text); border-color: var(--muted); }
 
@@ -361,7 +368,7 @@ button { cursor: pointer; font-family: var(--font); }
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
 .chat-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--muted); }
-.chat-empty-logo { width: 96px; height: 96px; image-rendering: pixelated; }
+.chat-empty-logo { width: 96px; height: 96px; }
 .chat-empty h2 { font-size: 20px; color: var(--text); }
 .chat-empty p { font-size: 13px; }
 .chat-suggestions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 8px; }
@@ -377,13 +384,14 @@ button { cursor: pointer; font-family: var(--font); }
   padding: 10px 14px; border-radius: 12px; font-size: 13.5px; line-height: 1.6;
   max-width: 560px; white-space: pre-wrap;
 }
-.message.user .message-bubble { background: var(--accent); color: #000; border-radius: 12px 12px 2px 12px; }
+.message.user .message-bubble { background: var(--surface2); border: 1px solid var(--border-strong); border-radius: 12px 2px 12px 12px; }
 .message.assistant .message-bubble { background: var(--surface); border: 1px solid var(--border); border-radius: 2px 12px 12px 12px; }
 /* M3: a failure's internal code, folded away. */
 .message-detail { margin-top: 6px; font-size: 12px; color: var(--muted); }
 .message-detail summary { cursor: pointer; }
 .message-detail-list { white-space: pre-wrap; word-break: break-word; margin-top: 4px; }
-.message-avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--surface2); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0; margin-top: 2px; }
+.message-avatar { width: 28px; height: 28px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border-strong); display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 2px; }
+.message-avatar svg { height: 18px; }
 .chat-input-bar {
   border-top: 1px solid var(--border);
   padding: 14px 24px;
@@ -403,10 +411,11 @@ button { cursor: pointer; font-family: var(--font); }
 .send-btn {
   width: 36px; height: 36px; border-radius: 8px; background: var(--accent);
   border: none; display: flex; align-items: center; justify-content: center;
-  color: #000; font-size: 16px; flex-shrink: 0;
+  color: var(--on-accent); font-size: 16px; flex-shrink: 0;
   transition: opacity 0.15s;
 }
-.send-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+/* VI: 输入框为空或有待确认操作时，发送键是中性色 */
+.send-btn:disabled { background: var(--surface2); color: var(--weak); box-shadow: inset 0 0 0 1px var(--border-strong); cursor: not-allowed; }
 .send-btn:not(:disabled):hover { opacity: 0.85; }
 
 /* ── Models page ── */
@@ -467,10 +476,30 @@ button { cursor: pointer; font-family: var(--font); }
   width: 40px; height: 22px; border-radius: 999px; border: 1px solid var(--border);
   background: var(--surface2); padding: 2px; display: flex; align-items: center; flex-shrink: 0;
 }
-.settings-switch[aria-checked="true"] { background: var(--accent-dim); border-color: var(--accent); }
+.settings-switch[aria-checked="true"] { background: var(--text); border-color: var(--text); }
 .settings-switch-knob { width: 16px; height: 16px; border-radius: 50%; background: var(--muted); display: block; }
-.settings-switch[aria-checked="true"] .settings-switch-knob { transform: translateX(18px); background: var(--accent); }
+.settings-switch[aria-checked="true"] .settings-switch-knob { transform: translateX(18px); background: var(--bg); }
 .settings-switch:disabled { opacity: 0.4; cursor: not-allowed; }
+/* VI V1.0 第 17 页：关于。没有主要操作，链接是正文色加下划线。 */
+.about-grid h3 { text-transform: none; }
+.about-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; }
+.about-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 4px 18px; }
+.about-rows > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-top: 1px solid var(--border); }
+.about-rows > div:first-child { border-top: 0; }
+.about-card b { display: block; font-size: 13.5px; font-weight: 600; }
+.about-card small { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.about-rows > .about-id { justify-content: flex-start; padding: 16px 0; }
+.about-id img { width: 64px; height: 64px; }
+.about-id .about-wordmark { display: block; height: 22px; }
+.about-id small { margin-top: 8px; }
+.about-link { min-height: 0; padding: 0; border: 0; background: none; color: var(--text); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong); }
+.about-link:hover { text-decoration-color: var(--text); }
+.about-idoris { display: flex; align-items: center; gap: 22px; padding: 20px; }
+.about-mascot { width: 96px; height: 132px; flex-shrink: 0; image-rendering: pixelated; }
+.about-idoris b { font-size: 15px; }
+.about-idoris p { font-size: 13px; color: var(--muted); }
+.about-idoris .about-slogan { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); margin: 6px 0 10px; line-height: 1.2; }
+.about-idoris .about-link { margin-top: 12px; }
 .settings-stat-grid {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px;
 }
