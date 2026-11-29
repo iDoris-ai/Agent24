@@ -5,6 +5,7 @@
 export interface BannerProps {
   /** What it says, as shown. */
   text: string
+  actionText: string
   /** Its accessible name and its tooltip (`title`), when it says more
    *  than `text` (an exact count the text caps). */
   label?: string
@@ -17,5 +18,8 @@ export interface BannerProps {
 export function Banner(props: BannerProps) {
   return <div className="banner"><button type="button" className="banner-action"
     onClick={props.onActivate} disabled={props.disabled}
-    aria-label={props.label} title={props.label}>{props.text}</button></div>
+    aria-label={props.label} title={props.label}>
+    <span className="banner-mark" aria-hidden="true">!</span><span>{props.text}</span>
+    <span className="banner-cta" aria-hidden="true">{props.actionText}</span>
+  </button></div>
 }
