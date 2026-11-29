@@ -6,8 +6,8 @@
 ## 分支规则（David 2026-11-29）
 
 - 改造期间的界面改动都先进 `pre-ab/ui`（从 `ab/ui` 的 `681bcf6c` 分出），不单独往 `ab/ui` 提 PR。
-- 每片从最新的 `pre-ab/ui` 起分支；做完由主会话核对后合进 `pre-ab/ui`，跑 typecheck、lint 和相关 vitest 即可，不逐片等 CI 和 Codex。
-- 每合一片就从 `pre-ab/ui` 出开发包装到 David 的 Mac，他看过的意见直接在 `pre-ab/ui` 上改。
+- 按片依次推进，同一时间只有一个子会话改代码，都在 `wt/71c99825` 工作区里提交；做完由主会话核对后合进 `pre-ab/ui`，跑 typecheck、lint 和相关 vitest 即可，不逐片等 CI 和 Codex。
+- 每完成一个阶段就从 `pre-ab/ui` 出开发包装到 David 的 Mac（David 11-29 已同意，不再逐次问），效果图直接在他的 Mac 上打开；他看过的意见直接在 `pre-ab/ui` 上改。
 - `ab/ui` 有新提交时及时 merge 进 `pre-ab/ui`。
 - 全部完成后只开一个 `pre-ab/ui` → `ab/ui` 的 PR：完整门禁、CI、Codex 评审；含审批卡和内核确认卡，还要等 PR-Daemon 对当前 head 批准。合入后 `pre-ab/ui` 停用。
 
@@ -41,7 +41,7 @@
 | P4 | 统一核对：深浅主题、中英泰、窄窗、减弱透明度、键盘焦点、对比度；清掉没人用的样式 | P3 全部 | 全局 |
 | P5 | 出包真机验收；VI 页面更新成 V1.1；README 头图（FU-321）、Windows/Linux 托盘（FU-322） | P4 | 文档、资产 |
 
-P3 六片互不改同一个目录，可以并行，同时最多三片。`styles.css`、`shell.css`、`ui/` 在 P3 期间只由 P1 的会话改；各片样式写在自己的 css 里。知识库（WeKnora）与 Open Design 嵌入页的内部不在范围内。
+P3 六片按 A 到 F 依次做。`styles.css`、`shell.css`、`ui/` 在 P3 期间只由 P1 的会话改；各片样式写在自己的 css 里。知识库（WeKnora）与 Open Design 嵌入页的内部不在范围内。
 
 ## 每片的要求
 
@@ -54,4 +54,4 @@ P3 六片互不改同一个目录，可以并行，同时最多三片。`styles.
 
 ## 分工
 
-本会话：维护本计划、写任务书、派子会话、核对结果。每片一个子会话、一个独立工作区。装包由主会话串行做，装之前问 David。
+本会话：维护本计划、写任务书、派子会话、核对结果。每片一个子会话，依次在同一个工作区里做。装包由主会话做，装好后告诉 David 看哪里。
