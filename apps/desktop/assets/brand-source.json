@@ -1,0 +1,8 @@
+{
+  "generator": "tools/vi/render_icons.py",
+  "sources": {
+    "docs/design/vi/assets/agent24-icon-small.svg": "1d22ede2e0e6a16f823d0fc972427d0abcf846991e00ab0d62e71d7d49f8e5ec",
+    "docs/design/vi/assets/agent24-icon.svg": "1e3d89203f11c8d677b70f79a9a4bb396c01dfd2d079588653de8e81a39fd105",
+    "docs/design/vi/assets/agent24-symbol-mono.svg": "abaa9c43e947e5d543e7fab67c4490b945ac19aff71b26340d924d039c112ee9"
+  }
+}

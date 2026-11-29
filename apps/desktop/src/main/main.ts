@@ -1127,9 +1127,11 @@ app.whenReady().then(async () => {
   })
 
   // ── System tray (M2 base; F1b: live daemon status + start/stop/restart) ────
-  // Empty image + setTitle works on macOS (menu-bar text); M3 will add a
-  // proper multi-resolution icon asset for Windows/Linux.
-  tray = new Tray(nativeImage.createEmpty())
+  // macOS: the VI's single-colour symbol as a Template Image
+  // (assets/trayTemplate{,@2x}.png, made by tools/vi/render_icons.py) next to
+  // the status title; the system colours it for a light or dark menu bar.
+  // Windows / Linux have no tray image yet and stay empty.
+  tray = new Tray(trayIcon())
   tray.on('double-click', () => showOrCreateWindow())
   refreshTray()
   // Poll so the menu-bar title/tooltip and menu track the daemon as it starts,
@@ -1237,6 +1239,13 @@ async function quitStoppingService(): Promise<void> {
   } finally {
     quittingService = false
   }
+}
+
+function trayIcon(): Electron.NativeImage {
+  if (process.platform !== 'darwin') return nativeImage.createEmpty()
+  const icon = nativeImage.createFromPath(path.join(__dirname, '../../assets/trayTemplate.png'))
+  icon.setTemplateImage(true)
+  return icon
 }
 
 // Rebuild the tray title, tooltip, and context menu from the live daemon status
