@@ -1,8 +1,8 @@
 {
   "totals": {
-    "inlineStyle": 69,
-    "color": 54,
-    "fontSize": 4,
+    "inlineStyle": 68,
+    "color": 4,
+    "fontSize": 0,
     "emoji": 0
   },
   "files": {
@@ -16,12 +16,6 @@
       "inlineStyle": 1,
       "color": 0,
       "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/comm/communication.css": {
-      "inlineStyle": 0,
-      "color": 23,
-      "fontSize": 4,
       "emoji": 0
     },
     "pages/documents/DocumentCompare.tsx": {
@@ -67,14 +61,8 @@
       "emoji": 0
     },
     "pages/sin90/Sin90Page.tsx": {
-      "inlineStyle": 2,
+      "inlineStyle": 1,
       "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/sin90/sin90.css": {
-      "inlineStyle": 0,
-      "color": 27,
       "fontSize": 0,
       "emoji": 0
     }
