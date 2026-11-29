@@ -16,8 +16,7 @@
   --success: #5fbf7a;
   --warning: #e0a35a;
   --danger: #e07a6a;
-  /* VI V1.0: 标志连线、金色底上的文字 */
-  --brand-line: #6b6853;
+  /* VI V1.0: 金色底上的文字 */
   --on-accent: #17150d;
   --radius: 8px;
   --font: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif;
@@ -42,7 +41,6 @@
   --success: #247a43;
   --warning: #9a5e16;
   --danger: #b74436;
-  --brand-line: #a3a398;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -90,6 +88,8 @@ button { cursor: pointer; font-family: var(--font); }
   justify-content: space-between;
   -webkit-app-region: drag;
 }
+/* VI-04: macOS 的红黄绿按钮压在侧栏左上角（hiddenInset），标志往下让开 */
+.app.mac .sidebar-logo { padding-top: 40px; }
 .sidebar-logo span { font-size: 11px; font-weight: 400; color: var(--muted); display: block; margin-top: 2px; }
 .sidebar-logo-text { flex: 1; white-space: nowrap; align-self: center; }
 .sidebar-logo-img { width: 27px; height: 30px; margin-right: 10px; flex-shrink: 0; }

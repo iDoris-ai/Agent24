@@ -80,6 +80,9 @@ function BackendOffline({ failure, reasonOpen, onToggleReason, onRetry }: {
   )
 }
 
+// VI-04: the macOS traffic lights sit over the sidebar's top-left (hiddenInset).
+const isMacPlatform = (): boolean => typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
+
 export function App({ rememberPage = false }: { rememberPage?: boolean } = {}): JSX.Element {
   return <CapabilitiesProvider rememberPage={rememberPage}><NavPrefsProvider><AppShell /></NavPrefsProvider></CapabilitiesProvider>
 }
@@ -170,7 +173,7 @@ function AppShell(): JSX.Element {
   const activeId = selected?.id ?? page ?? ''
 
   return (
-    <div className={`app${darkMode ? '' : ' light'}`}>
+    <div className={`app${darkMode ? '' : ' light'}${isMacPlatform() ? ' mac' : ''}`}>
       <QuickSwitch />
       {!sidebarOpen && (
         <button className="sidebar-expand-btn" onClick={() => setSidebarOpen(true)}>›</button>

@@ -16,10 +16,15 @@ describe('BrandMark (VI V1.0 简化符号)', () => {
     const circles = [...svg.querySelectorAll('circle')]
     expect(circles).toHaveLength(4)
     const nodes = circles.filter((c) => c.getAttribute('fill') === 'var(--text)')
-    expect(nodes.map((c) => [c.getAttribute('cx'), c.getAttribute('cy')])).toEqual([['82.2', '50'], ['33.9', '22.11'], ['33.9', '77.89']])
+    expect(nodes.map((c) => [c.getAttribute('cx'), c.getAttribute('cy')])).toEqual([['82.04', '50'], ['33.98', '22.25'], ['33.98', '77.75']])
     const core = circles.find((c) => c.getAttribute('fill') === 'var(--accent)')!
-    expect(core).toHaveAttribute('r', '14.6')
+    expect(core).toHaveAttribute('r', '13.23')
     expect(svg.querySelectorAll('line')).toHaveLength(3)
+    // Same drawing as the VI asset: same view box, lines in the weak text colour.
+    const asset = read('docs/design/vi/assets/agent24-symbol-small-dark.svg')
+    expect(asset).toContain(`viewBox="${svg.getAttribute('viewBox')}"`)
+    expect(asset).toContain('r="13.23"')
+    expect(svg.querySelector('line')).toHaveAttribute('stroke', 'var(--weak)')
     expect(svg.querySelector('path, text')).toBeNull()
   })
 })
@@ -63,6 +68,8 @@ describe('styles.css follows the VI', () => {
   })
   it('the sidebar brand is text colour, and a disabled send key stays neutral', () => {
     expect(rule('.sidebar-logo')).not.toContain('--accent')
+    // VI-04: clear the macOS traffic lights (hiddenInset title bar).
+    expect(rule('.app.mac .sidebar-logo')).toContain('padding-top: 40px')
     expect(rule('.send-btn:disabled')).toContain('background: var(--surface2)')
   })
 })

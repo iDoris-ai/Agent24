@@ -1,20 +1,21 @@
 // VI V1.0 (docs/design/vi/README.md). The simplified symbol and the outlined
 // wordmark, drawn with theme variables so they follow dark / light.
-// Geometry is the VI's: 100-unit grid, core r 14.6, nodes r 7.3 at 0° / 120° /
-// 240° and 32.2 from the centre, lines 4.7 wide. Do not redraw or retype.
+// Geometry is docs/design/vi/assets/agent24-symbol-small-dark.svg: 100-unit
+// grid, core r 13.23, nodes r 6.96 at 0° / 120° / 240°, round-capped lines
+// 4.88 wide in the weak text colour. Do not redraw or retype.
 import wordmarkSvg from '../assets/brand/agent24-wordmark.svg?raw'
 
-const NODES = [[82.2, 50], [33.9, 22.11], [33.9, 77.89]] as const
+const NODES = [[82.04, 50], [33.98, 22.25], [33.98, 77.75]] as const
 
 /** 简化符号（不带 24）：小于 64 px，或和字标并排时用。 */
 export function BrandMark({ className }: { className?: string }) {
   return (
-    <svg className={className} viewBox="24.6 12.81 66.9 74.37" aria-hidden="true">
+    <svg className={className} viewBox="25.02 13.29 65.98 73.41" aria-hidden="true">
       {NODES.map(([x, y]) => (
-        <line key={`l${y}`} x1={50} y1={50} x2={x} y2={y} stroke="var(--brand-line)" strokeWidth={4.7} />
+        <line key={`l${y}`} x1={50} y1={50} x2={x} y2={y} stroke="var(--weak)" strokeWidth={4.88} strokeLinecap="round" />
       ))}
-      {NODES.map(([x, y]) => <circle key={`n${y}`} cx={x} cy={y} r={7.3} fill="var(--text)" />)}
-      <circle cx={50} cy={50} r={14.6} fill="var(--accent)" />
+      {NODES.map(([x, y]) => <circle key={`n${y}`} cx={x} cy={y} r={6.96} fill="var(--text)" />)}
+      <circle cx={50} cy={50} r={13.23} fill="var(--accent)" />
     </svg>
   )
 }
