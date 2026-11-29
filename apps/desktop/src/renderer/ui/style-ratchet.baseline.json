@@ -1,17 +1,11 @@
 {
   "totals": {
-    "inlineStyle": 228,
-    "color": 125,
+    "inlineStyle": 208,
+    "color": 123,
     "fontSize": 20,
     "emoji": 2
   },
   "files": {
-    "components/idoris/ModelSourcePanel.tsx": {
-      "inlineStyle": 1,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
     "pages/Creative.tsx": {
       "inlineStyle": 1,
       "color": 0,
@@ -46,12 +40,6 @@
       "inlineStyle": 41,
       "color": 6,
       "fontSize": 4,
-      "emoji": 0
-    },
-    "pages/Settings.tsx": {
-      "inlineStyle": 1,
-      "color": 0,
-      "fontSize": 0,
       "emoji": 0
     },
     "pages/chat/HistoryMenu.tsx": {
@@ -124,24 +112,6 @@
       "inlineStyle": 0,
       "color": 22,
       "fontSize": 5,
-      "emoji": 0
-    },
-    "pages/settings/CliToolSettings.tsx": {
-      "inlineStyle": 4,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/settings/KnowledgeSettings.tsx": {
-      "inlineStyle": 0,
-      "color": 1,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/settings/ModelServiceSettings.tsx": {
-      "inlineStyle": 14,
-      "color": 1,
-      "fontSize": 0,
       "emoji": 0
     },
     "pages/sin90/Sin90Page.tsx": {
