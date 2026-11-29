@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import DocumentsPage from './Documents'
 import { resetImportStore } from './importStore'
 import { setLocale } from '../../i18n'
@@ -23,6 +23,7 @@ function mount() {
     if (req.op === 'capabilities') return { ok: true, status: 200, data: { storage: { state: 'ready' } } }
     if (req.op === 'list') return { ok: true, status: 200, data: { documents: docs, next_cursor: null } }
     if (req.op === 'compare') return { ok: true, status: 200, data: comparison }
+    if (req.op === 'get') return { ok: true, status: 200, data: { ...docs[0], head: { revision: 1, content_sha256: 'x', size: 10, media_type: DOCX } } }
     return { ok: false, status: 400, error: { code: 'invalid_request', message: 'x' } }
   })
   window.agent24 = { documents: { request, importFile: vi.fn(), onImportProgress: () => () => {}, onEvent: () => () => {} } } as never
@@ -51,5 +52,16 @@ describe('L6-S05: comparing two documents from the list', () => {
     fireEvent.click(await tick('合同 3'))
     fireEvent.click(await tick('合同 4'))
     expect(screen.getByRole('button', { name: '合并所选（2 份）' })).toBeInTheDocument()
+  })
+
+  // P4: the details hide the list; a comparison a conversation asks for still shows.
+  it('shows a comparison asked for from a conversation while a document is open', async () => {
+    mount()
+    render(<DocumentsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: '合同 1' }))
+    expect(await screen.findByRole('region', { name: '文档详情' })).toBeInTheDocument()
+    const { openCompare } = await import('./doc-focus')
+    act(() => openCompare({ left: { documentId: docs[0]!.document_id, label: '合同 1' }, right: { documentId: docs[1]!.document_id, label: '合同 2' } }))
+    expect(await screen.findByText('新增条款')).toBeVisible()
   })
 })

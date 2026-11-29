@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { components } from '@agent24/api-client'
 import { canCancel, canRetry, cancelImport, describeError, getImportState, nudge, retryImport, startImport, subscribeImport } from './importStore'
 import ComparePickup from './ComparePickup'
+import { InColumn } from '../../components/Columns'
 import DocumentCompare from './DocumentCompare'
 import DocumentDetail, { shortFormat } from './DocumentDetail'
 import RecentlyDeleted from './RecentlyDeleted'
@@ -293,8 +294,10 @@ export default function DocumentsPage() {
   const jobActive = job !== null && job !== undefined && ['queued', 'running', 'cancelling'].includes(job.status)
   return (
     <div className="content tl-page docs-page" ref={scroller} onScroll={(e) => { if (!open) listScroll.current = e.currentTarget.scrollTop }}>
-      <div className="docs-view" hidden={open !== null}>
-      <header className="ui-page-header">
+      {/* The header and the list hide while a document is open; a comparison a
+          conversation asked for (ComparePickup) sits outside them, so it shows
+          over the details too. */}
+      <header className="ui-page-header" hidden={open !== null}>
         <div>
           <h1 tabIndex={-1} ref={pageTitle}>{t('title')}</h1>
           <p>{t('subtitle')}</p>
@@ -306,6 +309,7 @@ export default function DocumentsPage() {
         </div>
       </header>
       <ComparePickup api={api} />
+      <div className="docs-view" hidden={open !== null}>
       {notInstalled && (
         moduleStatus?.installed ? (
           <ToolNotice tone="warning" role="status">
@@ -461,7 +465,7 @@ export default function DocumentsPage() {
       </div>
       {open && (
         <div className="docs-view docs-detail-view">
-          <DetailCrumb title={openTitle} t={t} onBack={closeDetail} />
+          <InColumn side="top"><DetailCrumb title={openTitle} t={t} onBack={closeDetail} /></InColumn>
           <DocumentDetail
             documentId={open}
             focus={focus?.documentId === open ? focus : null}
@@ -480,7 +484,8 @@ export default function DocumentsPage() {
   )
 }
 
-/** The path above the details (as capabilities/Breadcrumb): 「文档」 goes back to the list. */
+/** The path of the details, in the topbar title's place (inside the page when there is
+ *  no shell): 「文档」 goes back to the list. */
 function DetailCrumb({ title, t, onBack }: { title: string; t: ReturnType<typeof useT<keyof typeof documentsMessages.en>>; onBack: () => void }) {
   const c = useT(capabilitiesMessages)
   return (

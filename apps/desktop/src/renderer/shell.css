@@ -64,6 +64,12 @@ html.glass-window, html.glass-window body { background: transparent; }
 
 /* ── 顶栏 ── */
 .topbar { padding: 0 18px; gap: 10px; }
+/* 页面自己的路径（如「文档 › 名称」）放进来时，取代页名 */
+.topbar-title { display: flex; align-items: center; min-width: 0; }
+.topbar-path:empty { display: none; }
+.topbar-title:has(> .topbar-path:not(:empty)) > .topbar-page { display: none; }
+.topbar-path { display: flex; min-width: 0; }
+.topbar-path .capability-breadcrumb { min-width: 0; padding: 0; font-size: inherit; -webkit-app-region: no-drag; }
 
 /* ── 右栏 ── */
 .column-right { display: flex; flex-direction: column; flex: none; width: 268px; min-height: 0; background: var(--surface); border-left: 1px solid var(--lens-line); }

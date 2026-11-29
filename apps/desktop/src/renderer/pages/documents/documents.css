@@ -6,10 +6,12 @@
 /* 列表和详情是同一页里的两个视图：打开详情时列表只隐藏，回来时状态都在 */
 .docs-view { display: flex; flex-direction: column; gap: 14px; }
 .docs-view[hidden] { display: none; }
-.docs-view > .ui-page-header { margin-bottom: 8px; }
+.docs-page > .ui-page-header[hidden] { display: none; }
+/* 从对话来的对比（ComparePickup）在页头和列表之间；打开详情时排在详情上方 */
+.docs-page > .compare-view { margin-bottom: 14px; }
 .docs-view > .tl-group { margin-top: 12px; }
 .tl-page > .docs-view + .docs-view { margin-top: 0; }
-/* 路径「文档 › 名称」：沿用能力页面包屑，贴着页面左缘 */
+/* 路径「文档 › 名称」：在外壳里放进顶栏（shell.css 的 .topbar-path）；单独渲染时留在页内，贴着页面左缘 */
 .docs-crumb { padding: 0 0 2px; }
 .docs-crumb [aria-current="page"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .docs-notice-title { font-weight: 600; }
