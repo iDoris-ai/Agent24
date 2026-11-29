@@ -348,5 +348,5 @@
 - [ ] FU-319 · C · src=PR-Daemon #2141 Low 6 · 2026-11-28 · build.sh 的 minos 检查只比主版本号；工作目录里已有 `python/` 时跳过解压，换了 PYTHON_URL 后会用到旧解释器。
 - [ ] FU-320 · C · src=VI V1.0 落地 · 2026-11-29 · Inter 和 JetBrains Mono 还没随应用打包，`--font` 仍是系统字体栈，也没有 `--font-mono`。`tools/vi/fonts/` 里只有 Inter 的拉丁子集。改法：加 `@font-face`（CSP 已允许 `font-src 'self'`），把 Inter 放到 `--font` 最前，补 `--font-mono`；全界面字形会变，要真机看一遍。
 - [ ] FU-321 · C · src=VI V1.0 落地 · 2026-11-29 · README 顶部只放了横版组合。VI 第 12 页的节点网格头图和 GitHub 社交预览图（1280×640）还没出；社交预览图要仓库管理员在 Settings 里上传。
-- [ ] FU-322 · C · src=VI V1.0 落地 · 2026-11-29 · 托盘图标只有 macOS 的模板图，Windows / Linux 仍是空图。`assets/logo-square-1024.png`、`logo-original.png` 还是像素小人，代码里已没有引用，可以删或挪到 iDoris 素材目录。
+- [ ] FU-322 · C · src=VI V1.0 落地 · 2026-11-29 · 托盘图标只有 macOS 的模板图，Windows / Linux 仍是空图。`assets/logo-square-1024.png`、`logo-original.png` 和 `renderer/assets/logo-welcome.png` 还是像素小人，界面代码已不引用；`logo-welcome.png` 是 `tools/mascot/build_mascot.py` 的取样源，挪到 iDoris 素材目录时要一起改脚本。
 - [ ] FU-323 · C · src=VI V1.0 落地 · 2026-11-29 · `styles.css` 的主题变量和 VI 颜色表有几处不一致（深色 `--bg` `#0b0b0a` 对 `#0A0A09`、`--muted` `#a8a89e` 对 `#B8B8AE`、`--weak` `#8a8a80` 对 `#78786E`、浅色 `--muted` `#777` 对 `#666666` 等），也没有 `--blue`。按 VI「以代码为准」的说法，要么改表要么改代码，需要定一边。
