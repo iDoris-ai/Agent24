@@ -231,13 +231,18 @@ describe('deleting asks first, naming the tasks it stops (M4 A6)', () => {
     await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中(1)'))
     proxy.mockImplementation(async (req: { path: string }) => (req.path.endsWith('/cancel')
       ? { ok: false, status: 503, data: null } : { ok: true, status: 200, data: { id: 'run_1', status: 'running' } }))
-    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {})
+    // P4: said in a dialog (was window.alert).
+    const told = async () => {
+      await waitFor(() => expect(screen.getByRole('dialog', { name: '没有删除' })).toHaveTextContent('有任务没能停下，所以什么都没删。请在助理运行时再试一次。'))
+      fireEvent.click(within(screen.getByRole('dialog', { name: '没有删除' })).getAllByRole('button', { name: '关闭' })[0]!)
+      expect(screen.queryByRole('dialog')).toBeNull()
+    }
     deleteFromMenu('周报')
     answerDialog(true)
-    await waitFor(() => expect(alert).toHaveBeenCalledWith('有任务没能停下，所以什么都没删。请在助理运行时再试一次。'))
+    await told()
     fireEvent.click(within(list()).getByRole('button', { name: '清空' }))
     answerDialog(true)
-    await waitFor(() => expect(alert).toHaveBeenCalledTimes(2))
+    await told()
     expect(store.list()).toHaveLength(1)
   })
 })

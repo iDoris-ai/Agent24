@@ -10,7 +10,7 @@ import { archiveConversation, deleteConversation, getHistoryState, moveConversat
 import { useRunViews } from './run-status'
 import { DocumentsOutcome, type RunDocuments } from './DocumentsOutcome'
 import type { KnowledgeFacts } from '../knowledge-grounding'
-import { ConfirmDialog, type ConfirmAsk } from './ConfirmDialog'
+import { ConfirmDialog, TellDialog, type ConfirmAsk } from './ConfirmDialog'
 
 const GOING = ['queued', 'running', 'awaiting_approval']
 const LABELS = {
@@ -46,6 +46,7 @@ export function ChatColumn({ conversation, model, document, facts, documents }: 
 
   // P3-A: asked in ui/'s Dialog (was window.confirm); deleted only on its 「删除」.
   const [asking, setAsking] = useState<ConfirmAsk | null>(null)
+  const [told, setTold] = useState<string | null>(null)
   const remove = () => {
     if (!item) return
     const id = item.id
@@ -56,7 +57,7 @@ export function ChatColumn({ conversation, model, document, facts, documents }: 
       title: t('dialog.deleteTitle'), message: ask, confirmLabel: t('dialog.delete'),
       onConfirm: () => {
         deleteConversation(id).catch((err: unknown) => {
-          if (err instanceof Error && err.message === TASKS_NOT_STOPPED) window.alert(t('history.tasksNotStopped'))
+          if (err instanceof Error && err.message === TASKS_NOT_STOPPED) setTold(t('history.tasksNotStopped'))
         })
       },
     })
@@ -124,6 +125,7 @@ export function ChatColumn({ conversation, model, document, facts, documents }: 
         </ColumnSection>
       )}
       {asking && <ConfirmDialog ask={asking} onDone={() => setAsking(null)} />}
+      {told !== null && <TellDialog message={told} onDone={() => setTold(null)} />}
     </>
   )
 }

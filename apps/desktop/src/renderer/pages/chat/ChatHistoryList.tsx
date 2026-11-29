@@ -27,7 +27,7 @@ import { HISTORY_FILTERS, filtersOf, type HistoryFilter } from './filters'
 import { useRunStatuses } from './run-status'
 import type { ChatHistorySummary } from '../../../shared/chat-history'
 import { Icon } from '../../components/Icon'
-import { ConfirmDialog, type ConfirmAsk } from './ConfirmDialog'
+import { ConfirmDialog, TellDialog, type ConfirmAsk } from './ConfirmDialog'
 import './chat.css'
 
 /** UI-04 T3: with more conversations than this, the list offers a search. */
@@ -271,11 +271,12 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   }
   // One that could not stop a task stays, and the user is told (Codex A6 C1).
   const notStopped = (err: unknown) => {
-    if (err instanceof Error && err.message === TASKS_NOT_STOPPED) window.alert(t('history.tasksNotStopped'))
+    if (err instanceof Error && err.message === TASKS_NOT_STOPPED) setTold(t('history.tasksNotStopped'))
   }
 
   const [menu, setMenu] = useState<Menu | null>(null)
   const [asking, setAsking] = useState<ConfirmAsk | null>(null)
+  const [told, setTold] = useState<string | null>(null)
   /** Closed from the keyboard, focus goes to the ⋯ of the conversation or
    *  group the menu was for (wherever its row now is), once what was picked
    *  has been done; a right click's row or heading takes no focus itself. */
@@ -538,6 +539,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
       {menu && menuGroup && <HistoryMenu label={t('history.group.menu', { name: menuGroup.name })}
         entries={groupMenu(menuGroup.id)} at={menu.at} onClose={closeMenu} />}
       {asking && <ConfirmDialog ask={asking} onDone={() => setAsking(null)} />}
+      {told !== null && <TellDialog message={told} onDone={() => setTold(null)} />}
     </section>
   )
 }

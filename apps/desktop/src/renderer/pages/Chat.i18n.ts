@@ -4,7 +4,7 @@ export const chatMessages = defineMessages({
   en: {
     'doc.context': 'this conversation is about it', 'doc.remove': 'Stop using this document',
     'newChat': 'New chat',
-    'dialog.close': 'Close', 'dialog.cancel': 'Cancel', 'dialog.delete': 'Delete', 'dialog.deleteTitle': 'Delete conversation', 'dialog.clearTitle': 'Delete all conversations', 'dialog.groupTitle': 'Delete group',
+    'dialog.close': 'Close', 'dialog.cancel': 'Cancel', 'dialog.delete': 'Delete', 'dialog.deleteTitle': 'Delete conversation', 'dialog.clearTitle': 'Delete all conversations', 'dialog.groupTitle': 'Delete group', 'dialog.notDeletedTitle': 'Nothing was deleted',
     'send': 'Send',
     'column.about': 'About', 'column.model': 'Model', 'column.document': 'Document', 'column.created': 'Created', 'column.empty': 'A new conversation.',
     'column.tasks': 'Tasks', 'column.found': 'What was found', 'column.made': 'Results', 'column.actions': 'Actions',
@@ -144,7 +144,7 @@ export const chatMessages = defineMessages({
   zh: {
     'doc.context': '本对话以它为上下文', 'doc.remove': '不再附带这份文档',
     'newChat': '新对话',
-    'dialog.close': '关闭', 'dialog.cancel': '取消', 'dialog.delete': '删除', 'dialog.deleteTitle': '删除对话', 'dialog.clearTitle': '删除全部对话', 'dialog.groupTitle': '删除分组',
+    'dialog.close': '关闭', 'dialog.cancel': '取消', 'dialog.delete': '删除', 'dialog.deleteTitle': '删除对话', 'dialog.clearTitle': '删除全部对话', 'dialog.groupTitle': '删除分组', 'dialog.notDeletedTitle': '没有删除',
     'send': '发送',
     'column.about': '概况', 'column.model': '模型', 'column.document': '上下文文档', 'column.created': '创建于', 'column.empty': '新对话，还没有内容。',
     'column.tasks': '任务', 'column.found': '检索到的内容', 'column.made': '产出', 'column.actions': '操作',
@@ -283,7 +283,7 @@ export const chatMessages = defineMessages({
   th: {
     'doc.context': 'บทสนทนานี้อ้างอิงเอกสารนี้', 'doc.remove': 'เลิกแนบเอกสารนี้',
     'newChat': 'แชตใหม่',
-    'dialog.close': 'ปิด', 'dialog.cancel': 'ยกเลิก', 'dialog.delete': 'ลบ', 'dialog.deleteTitle': 'ลบบทสนทนา', 'dialog.clearTitle': 'ลบบทสนทนาทั้งหมด', 'dialog.groupTitle': 'ลบกลุ่ม',
+    'dialog.close': 'ปิด', 'dialog.cancel': 'ยกเลิก', 'dialog.delete': 'ลบ', 'dialog.deleteTitle': 'ลบบทสนทนา', 'dialog.clearTitle': 'ลบบทสนทนาทั้งหมด', 'dialog.groupTitle': 'ลบกลุ่ม', 'dialog.notDeletedTitle': 'ยังไม่ได้ลบ',
     'send': 'ส่ง',
     'column.about': 'ภาพรวม', 'column.model': 'โมเดล', 'column.document': 'เอกสารที่ใช้', 'column.created': 'สร้างเมื่อ', 'column.empty': 'การสนทนาใหม่ ยังไม่มีเนื้อหา',
     'column.tasks': 'งาน', 'column.found': 'สิ่งที่ค้นพบ', 'column.made': 'ผลลัพธ์', 'column.actions': 'การดำเนินการ',
