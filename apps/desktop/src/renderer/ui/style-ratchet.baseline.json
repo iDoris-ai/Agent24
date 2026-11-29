@@ -1,0 +1,196 @@
+{
+  "totals": {
+    "inlineStyle": 240,
+    "color": 128,
+    "fontSize": 20,
+    "emoji": 66
+  },
+  "files": {
+    "components/idoris/ModelSourcePanel.tsx": {
+      "inlineStyle": 1,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/Chat.i18n.ts": {
+      "inlineStyle": 0,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 63
+    },
+    "pages/Chat.tsx": {
+      "inlineStyle": 8,
+      "color": 1,
+      "fontSize": 0,
+      "emoji": 1
+    },
+    "pages/Creative.tsx": {
+      "inlineStyle": 1,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/Home.tsx": {
+      "inlineStyle": 0,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 2
+    },
+    "pages/Memory.tsx": {
+      "inlineStyle": 22,
+      "color": 3,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/Models.tsx": {
+      "inlineStyle": 11,
+      "color": 2,
+      "fontSize": 1,
+      "emoji": 0
+    },
+    "pages/ModulesManager.tsx": {
+      "inlineStyle": 32,
+      "color": 33,
+      "fontSize": 4,
+      "emoji": 0
+    },
+    "pages/Schedules.tsx": {
+      "inlineStyle": 41,
+      "color": 6,
+      "fontSize": 4,
+      "emoji": 0
+    },
+    "pages/Settings.tsx": {
+      "inlineStyle": 1,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/chat/DeleteChoice.tsx": {
+      "inlineStyle": 1,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/chat/DocumentsOutcome.tsx": {
+      "inlineStyle": 3,
+      "color": 2,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/chat/HistoryMenu.tsx": {
+      "inlineStyle": 1,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/chat/TurnRail.tsx": {
+      "inlineStyle": 1,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/comm/communication.css": {
+      "inlineStyle": 0,
+      "color": 23,
+      "fontSize": 4,
+      "emoji": 0
+    },
+    "pages/documents/DocumentCompare.tsx": {
+      "inlineStyle": 1,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/documents/DocumentDetail.tsx": {
+      "inlineStyle": 35,
+      "color": 2,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/documents/DocumentVersions.tsx": {
+      "inlineStyle": 5,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/documents/Documents.tsx": {
+      "inlineStyle": 5,
+      "color": 2,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/documents/DocxTools.tsx": {
+      "inlineStyle": 13,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/documents/PdfToWord.tsx": {
+      "inlineStyle": 1,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/documents/RecentlyDeleted.tsx": {
+      "inlineStyle": 5,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/home/MachineFigure.tsx": {
+      "inlineStyle": 2,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/home/home.css": {
+      "inlineStyle": 0,
+      "color": 22,
+      "fontSize": 5,
+      "emoji": 0
+    },
+    "pages/settings/CliToolSettings.tsx": {
+      "inlineStyle": 4,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/settings/KnowledgeSettings.tsx": {
+      "inlineStyle": 0,
+      "color": 1,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/settings/ModelServiceSettings.tsx": {
+      "inlineStyle": 14,
+      "color": 1,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/sin90/Sin90Page.tsx": {
+      "inlineStyle": 2,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/sin90/sin90.css": {
+      "inlineStyle": 0,
+      "color": 27,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/voice/VoicePanel.tsx": {
+      "inlineStyle": 30,
+      "color": 3,
+      "fontSize": 1,
+      "emoji": 0
+    },
+    "startup/startup-gate.css": {
+      "inlineStyle": 0,
+      "color": 0,
+      "fontSize": 1,
+      "emoji": 0
+    }
+  }
+}
