@@ -7,8 +7,10 @@ import { useT } from '../../i18n'
 import { documentsMessages } from './Documents.i18n'
 import { describeError } from './importStore'
 import type { DeletedDocument } from '../../../shared/ipc-types'
-
-const NOTE = { color: 'var(--muted)', fontSize: 12 } as const
+import { Badge, Button } from '../../ui'
+import { Icon } from '../../components/Icon'
+import { ToolNotice } from '../toolParts'
+import './documents.css'
 
 export default function RecentlyDeleted({ version, onRestored }: { version: number; onRestored: () => void }) {
   const t = useT(documentsMessages)
@@ -17,6 +19,9 @@ export default function RecentlyDeleted({ version, onRestored }: { version: numb
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [reread, setReread] = useState(0)
+  // Folded until opened; a delete on this page opens it, to show where the document went.
+  const [shown, setShown] = useState(false)
+  useEffect(() => { if (version > 0) setShown(true) }, [version])
   useEffect(() => {
     let live = true
     void api.request({ op: 'recentlyDeleted' }).then((res) => {
@@ -39,18 +44,26 @@ export default function RecentlyDeleted({ version, onRestored }: { version: numb
   }
   if (docs.length === 0 && !error) return null
   return (
-    <section aria-label={t('trash.title')} style={{ marginTop: 24 }}>
-      <div style={{ fontWeight: 600, fontSize: 13 }}>{t('trash.title')}</div>
-      {error && <div role="alert" style={{ color: 'var(--danger)', fontSize: 12 }}>{error}</div>}
-      <ul style={{ listStyle: 'none', padding: 0, margin: '8px 0' }}>
-        {docs.map((d) => (
-          <li key={d.document_id} style={{ display: 'flex', gap: 12, alignItems: 'center', padding: '4px 0' }}>
-            <span>{d.title}</span>
-            <span style={NOTE}>{t('trash.item', { at: new Date(d.deleted_at).toLocaleString(), until: new Date(d.restorable_until).toLocaleString() })}</span>
-            <button className="btn btn-ghost" disabled={busy !== null} onClick={() => void restore(d)}>{t('trash.restore')}</button>
-          </li>
-        ))}
-      </ul>
+    <section aria-label={t('trash.title')} className="tl-card docs-trash">
+      <button type="button" className="docs-trash-toggle" aria-expanded={shown} onClick={() => setShown((v) => !v)}>
+        <Icon name={shown ? 'chevronDown' : 'chevronRight'} size={14} />
+        <span className="docs-trash-title">{t('trash.title')}</span>
+        {docs.length > 0 && <Badge>{docs.length}</Badge>}
+      </button>
+      {error && <ToolNotice tone="danger" role="alert" className="docs-trash-error">{error}</ToolNotice>}
+      {shown && docs.length > 0 && (
+        <ul className="tl-list docs-trash-list">
+          {docs.map((d) => (
+            <li key={d.document_id} className="tl-row">
+              <div className="tl-row-main">
+                <div className="tl-row-title">{d.title}</div>
+                <div className="tl-row-desc">{t('trash.item', { at: new Date(d.deleted_at).toLocaleString(), until: new Date(d.restorable_until).toLocaleString() })}</div>
+              </div>
+              <Button type="button" size="sm" disabled={busy !== null} onClick={() => void restore(d)}>{t('trash.restore')}</Button>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   )
 }

@@ -7,7 +7,7 @@ import type { components } from '@agent24/api-client'
 import { canCancel, canRetry, cancelImport, describeError, getImportState, nudge, retryImport, startImport, subscribeImport } from './importStore'
 import ComparePickup from './ComparePickup'
 import DocumentCompare from './DocumentCompare'
-import DocumentDetail from './DocumentDetail'
+import DocumentDetail, { shortFormat } from './DocumentDetail'
 import RecentlyDeleted from './RecentlyDeleted'
 import { compose } from './compose'
 import { clearDocFocus, pendingDocFocus, subscribeDocFocus } from './doc-focus'
@@ -15,6 +15,10 @@ import type { TargetLang } from './doc-translate'
 import { getLocale, useT } from '../../i18n'
 import { documentsMessages } from './Documents.i18n'
 import type { DocAgentAccess, DocumentsModuleStatus } from '../../../shared/ipc-types'
+import { Button, Dialog, IconButton, Switch } from '../../ui'
+import { Icon } from '../../components/Icon'
+import { ToolGroup, ToolNotice, ToolProgress } from '../toolParts'
+import './documents.css'
 
 const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 type Doc = components['schemas']['Document']
@@ -31,20 +35,11 @@ const STATUS_LABELS: Record<string, 'status.queued' | 'status.running' | 'status
 const STORAGE_UNAVAILABLE = 'storage-unavailable'
 const moduleDisabled = (res: { ok: boolean; error?: { code?: string } }): boolean =>
   !res.ok && res.error?.code === 'module_disabled'
-const NOTE = { color: 'var(--muted)', fontSize: 13, margin: '8px 0' } as const
 /** The daemon has no documents route at all: the module is not
  * installed (it ships outside the installer, ADR-DOC-01 D6). That is a state,
  * not a failure; any other 404 (a document that is gone) stays an error. */
 const moduleNotInstalled = (res: { ok: boolean; status?: number; error?: { code?: string } }): boolean =>
   !res.ok && res.status === 404 && res.error?.code === 'not_found'
-const ALERT = { color: '#e5534b', fontSize: 13, margin: '8px 0' } as const
-const CELL = { padding: '6px 12px 6px 0', borderBottom: '1px solid var(--border)', textAlign: 'left' } as const
-const OFFICE_FORMAT: Record<string, string> = {
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'DOCX',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'XLSX',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'PPTX',
-}
-const formatOf = (media: string): string => OFFICE_FORMAT[media] ?? media
 
 function accessUntilDate(until: string | null): string {
   if (!until) return ''
@@ -135,7 +130,7 @@ export default function DocumentsPage() {
   // the page's title if a reload has since taken its row away (a document
   // from a later page is not on the new first one).
   const opener = useRef<HTMLButtonElement | null>(null)
-  const pageTitle = useRef<HTMLDivElement>(null)
+  const pageTitle = useRef<HTMLHeadingElement>(null)
   // Each reload starts a new generation; a reply from an older one (or from
   // an unmounted page) is dropped, so pages never mix or repeat.
   const generation = useRef(0)
@@ -242,8 +237,9 @@ export default function DocumentsPage() {
   // L6-F2: delete one document (soft: 「最近删除」 below restores it for 7 days).
   const [trashVersion, setTrashVersion] = useState(0)
   const [deleteNote, setDeleteNote] = useState<string | null>(null)
+  // Asked in a dialog first: 「删除」 deletes; 「取消」, Esc, the close button or a click outside do nothing.
+  const [asking, setAsking] = useState<Doc | null>(null)
   const remove = async (d: Doc) => {
-    if (!window.confirm(t('delete.confirm', { title: d.title }))) return
     const res = await api.request({ op: 'delete', documentId: d.document_id }).catch(() => null)
     if (!res || !res.ok) {
       setDeleteNote(t('delete.failed', { title: d.title, error: res ? describeError(res) : '' }))
@@ -255,109 +251,114 @@ export default function DocumentsPage() {
     setTrashVersion((v) => v + 1)
     void reload()
   }
+  const toggleAgentAccess = () => {
+    const fn = api.agentAccess
+    if (!fn || agentAccessBusy) return
+    setAgentAccessBusy(true)
+    const turningOff = agentAccess?.enabled === true
+    setAgentAccessNote(null)
+    void fn(turningOff ? 'disable' : 'enable')
+      .then((s) => {
+        setAgentAccess(s)
+        if (s.ok === false) setAgentAccessNote(t(turningOff ? 'agentAccess.offFailed' : 'agentAccess.onFailed', { code: s.code ?? '' }))
+      })
+      .catch(() => {})
+      .finally(() => setAgentAccessBusy(false))
+  }
+  const uploading = importing && !job && progress && progress.total > 0
+  const showImport = Boolean(uploading || job || canCancel(imp) || canRetry(imp))
+  const jobActive = job !== null && job !== undefined && ['queued', 'running', 'cancelling'].includes(job.status)
   return (
-    <div className="content">
-      <div className="page-title" role="heading" aria-level={1} tabIndex={-1} ref={pageTitle}>
-        {t('title')}
-      </div>
-      <p style={{ color: 'var(--muted)', fontSize: 12 }}>{t('subtitle')}</p>
+    <div className="content tl-page docs-page">
+      <header className="ui-page-header">
+        <div>
+          <h1 tabIndex={-1} ref={pageTitle}>{t('title')}</h1>
+          <p>{t('subtitle')}</p>
+        </div>
+        <div className="ui-page-header-actions">
+          <Button type="button" variant="primary" className="docs-import" onClick={() => void startImport(api)} disabled={importing || notInstalled}>
+            <Icon name="upload" size={14} />{t('import.button')}
+          </Button>
+        </div>
+      </header>
       <ComparePickup api={api} />
       {notInstalled && (
         moduleStatus?.installed ? (
-          <div role="status" style={NOTE}>
-            <div>{t('restart.title')}</div>
+          <ToolNotice tone="warning" role="status">
+            <div className="docs-notice-title">{t('restart.title')}</div>
             {moduleStatus.externalDaemon ? (
               <>
                 <div>{t('restart.guide')}</div>
-                <code>{t('restart.command')}</code>
+                <code className="tl-mono">{t('restart.command')}</code>
               </>
             ) : (
               <div>{t('restart.tray')}</div>
             )}
-          </div>
+          </ToolNotice>
         ) : moduleStatus?.bundled ? (
-          <div role="status" style={NOTE}>
-            <div>{t('notInstalled.title')}</div>
+          <ToolNotice tone="warning" role="status">
+            <div className="docs-notice-title">{t('notInstalled.title')}</div>
             <div>{t('notInstalled.modules')}</div>
-          </div>
+          </ToolNotice>
         ) : (
-          <div role="status" style={NOTE}>
-            <div>{t('notInstalled.title')}</div>
+          <ToolNotice tone="warning" role="status">
+            <div className="docs-notice-title">{t('notInstalled.title')}</div>
             <div>{t('notInstalled.guide')}</div>
-            <code>{t('notInstalled.command')}</code>
-          </div>
+            <code className="tl-mono">{t('notInstalled.command')}</code>
+          </ToolNotice>
         )
       )}
       {(off || unavailable) && (
-        <div role="alert" style={ALERT}>
+        <ToolNotice tone="danger" role="alert">
           {off ? t('disabled.notice') : unavailable === STORAGE_UNAVAILABLE ? t('storage.unavailable') : unavailable}
+        </ToolNotice>
+      )}
+      {Boolean(api.agentAccess) && (
+        <div className="tl-card">
+          <div className="tl-row">
+            <div className="tl-row-main">
+              <div className="tl-row-title">{t('agentAccess.off')}</div>
+              {agentAccess?.enabled && <div className="tl-row-desc">{t('agentAccess.on', { date: accessUntilDate(agentAccess.until) })}</div>}
+              {agentAccessNote && <div role="alert" className="tl-row-desc tl-bad">{agentAccessNote}</div>}
+            </div>
+            <Switch checked={agentAccess?.enabled === true} onChange={toggleAgentAccess} label={t('agentAccess.off')} disabled={agentAccessBusy} />
+          </div>
         </div>
       )}
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '12px 0' }}>
-        <button className="btn btn-primary" onClick={() => void startImport(api)} disabled={importing || notInstalled}>
-          {t('import.button')}
-        </button>
-        {api.agentAccess && (
-          <button
-            className="btn"
-            disabled={agentAccessBusy}
-            onClick={() => {
-              const fn = api.agentAccess
-              if (!fn || agentAccessBusy) return
-              setAgentAccessBusy(true)
-              const turningOff = agentAccess?.enabled === true
-              setAgentAccessNote(null)
-              void fn(turningOff ? 'disable' : 'enable')
-                .then((s) => {
-                  setAgentAccess(s)
-                  if (s.ok === false) setAgentAccessNote(t(turningOff ? 'agentAccess.offFailed' : 'agentAccess.onFailed', { code: s.code ?? '' }))
-                })
-                .catch(() => {})
-                .finally(() => setAgentAccessBusy(false))
-            }}
-          >
-            {agentAccess?.enabled
-              ? t('agentAccess.on', { date: accessUntilDate(agentAccess.until) })
-              : t('agentAccess.off')}
-          </button>
-        )}
-        {agentAccessNote && <span role="alert" style={{ fontSize: 12, color: 'var(--danger, #c0392b)' }}>{agentAccessNote}</span>}
-        {importing && !job && progress && progress.total > 0 && (
-          <span role="status">{t('import.uploading', { percent: Math.floor((progress.sent / progress.total) * 100) })}</span>
-        )}
-        {job && (
-          <span role="status">
-            {job.error
-              ? t('status.error', { status: STATUS_LABELS[job.status] ? t(STATUS_LABELS[job.status]) : job.status, error: job.error.message })
-              : STATUS_LABELS[job.status] ? t(STATUS_LABELS[job.status]) : job.status}
-          </span>
-        )}
-        {canCancel(imp) && (
-          <button className="btn btn-ghost" onClick={() => void cancelImport(api)} disabled={imp.acting}>
-            {t('import.cancel')}
-          </button>
-        )}
-        {pickedPdfs.length >= 2 && (
-          <button className="btn" onClick={() => void merge()} disabled={composing.working}>
-            {t('merge.button', { count: pickedPdfs.length })}
-          </button>
-        )}
-        {canCompare && (
-          <button className="btn" onClick={() => setComparing([pickedDocs[0]!, pickedDocs[1]!])}>{t('compare.button')}</button>
-        )}
-        {(composing.working || composing.message) && (
-          <span role={composing.ok ? 'status' : 'alert'}>{composing.working ? t('compose.working') : composing.message}</span>
-        )}
-        {canRetry(imp) && (
-          <button className="btn btn-ghost" onClick={() => void retryImport(api)} disabled={imp.acting}>
-            {t('import.retry')}
-          </button>
-        )}
-      </div>
-      {(error || listError) && (
-        <div role="alert" style={ALERT}>
-          {error ?? listError}
+      {showImport && (
+        <div className="tl-card tl-card--pad docs-import-card">
+          <div className="docs-import-row">
+            <Icon name={job?.error ? 'error' : job?.status === 'succeeded' ? 'checkCircle' : 'upload'} />
+            <div className="tl-row-main">
+              {uploading && <span role="status" className="docs-import-status">{t('import.uploading', { percent: Math.floor((progress.sent / progress.total) * 100) })}</span>}
+              {job && (
+                <span role="status" className={`docs-import-status${job.error ? ' tl-bad' : ''}`}>
+                  {job.error
+                    ? t('status.error', { status: STATUS_LABELS[job.status] ? t(STATUS_LABELS[job.status]) : job.status, error: job.error.message })
+                    : STATUS_LABELS[job.status] ? t(STATUS_LABELS[job.status]) : job.status}
+                </span>
+              )}
+            </div>
+            <div className="tl-row-side">
+              {canCancel(imp) && (
+                <Button type="button" variant="ghost" size="sm" onClick={() => void cancelImport(api)} disabled={imp.acting}>
+                  {t('import.cancel')}
+                </Button>
+              )}
+              {canRetry(imp) && (
+                <Button type="button" variant="ghost" size="sm" onClick={() => void retryImport(api)} disabled={imp.acting}>
+                  {t('import.retry')}
+                </Button>
+              )}
+            </div>
+          </div>
+          {uploading ? <ToolProgress ratio={progress.sent / progress.total} /> : jobActive ? <ToolProgress ratio={null} /> : null}
         </div>
+      )}
+      {(error || listError) && (
+        <ToolNotice tone="danger" role="alert">
+          {error ?? listError}
+        </ToolNotice>
       )}
       {comparing && (
         <DocumentCompare api={api} onClose={() => setComparing(null)}
@@ -381,51 +382,93 @@ export default function DocumentsPage() {
           }}
         />
       )}
-      {docs.length === 0 ? (
-        <p style={{ color: 'var(--muted)' }}>{t('list.empty')}</p>
-      ) : (
-        <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 13 }}>
-          <thead>
-            <tr>
-              <th style={CELL} />
-              <th style={CELL}>{t('list.title')}</th>
-              <th style={CELL}>{t('list.format')}</th>
-              <th style={CELL}>{t('list.importedAt')}</th>
-              <th style={CELL} />
-            </tr>
-          </thead>
-          <tbody>
-            {docs.map((d) => (
-              <tr key={d.document_id}>
-                <td style={CELL}>
-                  <input type="checkbox" aria-label={t(d.media_type === 'application/pdf' ? 'merge.select' : 'compare.select', { title: d.title })}
-                    checked={picked.includes(d.document_id)}
-                    onChange={(e) => setPicked((p) => e.target.checked ? [...p, d.document_id] : p.filter((x) => x !== d.document_id))} />
-                </td>
-                <td style={CELL}>
-                  <button className="btn btn-ghost" onClick={(e) => { opener.current = e.currentTarget; setAutoTranslate(null); setFocus(null); setOpen(d.document_id) }} aria-pressed={open === d.document_id}>
-                    {d.title}
-                  </button>
-                </td>
-                <td style={CELL}>{formatOf(d.media_type)}</td>
-                <td style={CELL}>{new Date(d.created_at).toLocaleString()}</td>
-                <td style={CELL}>
-                  <button className="btn btn-ghost" aria-label={t('delete.label', { title: d.title })} onClick={() => void remove(d)}>
-                    {t('delete.button')}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {more && (
-        <button className="btn btn-ghost" onClick={() => void loadMore()} disabled={loadingMore}>
-          {t('list.loadMore')}
-        </button>
-      )}
-      {deleteNote && <div role="alert" style={ALERT}>{deleteNote}</div>}
+      <ToolGroup title={t('list.heading')} titleId="docs-list-title" description={t('list.kinds')} labelled={false}
+        actions={(pickedPdfs.length >= 2 || canCompare || composing.working || composing.message) ? (
+          <div className="docs-list-actions">
+            {(composing.working || composing.message) && (
+              <span role={composing.ok ? 'status' : 'alert'} className={composing.ok ? 'tl-hint' : 'tl-hint tl-bad'}>{composing.working ? t('compose.working') : composing.message}</span>
+            )}
+            {pickedPdfs.length >= 2 && (
+              <Button type="button" size="sm" onClick={() => void merge()} disabled={composing.working}>
+                {t('merge.button', { count: pickedPdfs.length })}
+              </Button>
+            )}
+            {canCompare && (
+              <Button type="button" size="sm" onClick={() => setComparing([pickedDocs[0]!, pickedDocs[1]!])}>{t('compare.button')}</Button>
+            )}
+          </div>
+        ) : undefined}>
+        <div className="tl-card docs-table-card">
+          {docs.length === 0 ? (
+            <div className="ui-empty"><Icon name="doc" size={24} /><p>{t('list.empty')}</p></div>
+          ) : (
+            <table className="docs-table">
+              <thead>
+                <tr>
+                  <th className="docs-col-pick" />
+                  <th>{t('list.title')}</th>
+                  <th className="docs-col-format">{t('list.format')}</th>
+                  <th className="docs-col-time">{t('list.importedAt')}</th>
+                  <th className="docs-col-act" />
+                </tr>
+              </thead>
+              <tbody>
+                {docs.map((d) => (
+                  <tr key={d.document_id} className={open === d.document_id ? 'is-open' : undefined}>
+                    <td className="docs-col-pick">
+                      <input type="checkbox" aria-label={t(d.media_type === 'application/pdf' ? 'merge.select' : 'compare.select', { title: d.title })}
+                        checked={picked.includes(d.document_id)}
+                        onChange={(e) => setPicked((p) => e.target.checked ? [...p, d.document_id] : p.filter((x) => x !== d.document_id))} />
+                    </td>
+                    <td>
+                      <span className="docs-title-cell">
+                        <Icon name={d.media_type.startsWith('image/') ? 'image' : 'file'} size={14} />
+                        <button type="button" className="tl-title-button" onClick={(e) => { opener.current = e.currentTarget; setAutoTranslate(null); setFocus(null); setOpen(d.document_id) }} aria-pressed={open === d.document_id}>
+                          {d.title}
+                        </button>
+                      </span>
+                    </td>
+                    <td className="docs-col-format">{shortFormat(d.media_type)}</td>
+                    <td className="docs-col-time">{new Date(d.created_at).toLocaleString()}</td>
+                    <td className="docs-col-act">
+                      <IconButton type="button" variant="ghost" size="sm" aria-label={t('delete.label', { title: d.title })} onClick={() => setAsking(d)}>
+                        <Icon name="trash" size={14} />
+                      </IconButton>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {more && (
+            <div className="docs-more">
+              <Button type="button" variant="ghost" size="sm" onClick={() => void loadMore()} disabled={loadingMore}>
+                {t('list.loadMore')}
+              </Button>
+            </div>
+          )}
+        </div>
+      </ToolGroup>
+      {deleteNote && <ToolNotice tone="danger" role="alert">{deleteNote}</ToolNotice>}
       <RecentlyDeleted version={trashVersion} onRestored={() => void reload()} />
+      {asking && <DeleteDialog title={asking.title} t={t} onCancel={() => setAsking(null)} onConfirm={() => { const d = asking; setAsking(null); void remove(d) }} />}
     </div>
+  )
+}
+
+/** The question before a delete (docs-del): the red outlined 「删除」 is not focused first. */
+function DeleteDialog({ title, t, onCancel, onConfirm }: { title: string; t: ReturnType<typeof useT<keyof typeof documentsMessages.en>>; onCancel: () => void; onConfirm: () => void }) {
+  const [back] = useState(() => document.activeElement)
+  useEffect(() => () => {
+    if (back instanceof HTMLElement && back.isConnected) back.focus()
+  }, [back])
+  return (
+    <Dialog title={t('delete.title', { title })} closeLabel={t('detail.close')} onClose={onCancel}
+      actions={<>
+        <Button type="button" variant="ghost" onClick={onCancel}>{t('delete.cancel')}</Button>
+        <Button type="button" variant="danger" onClick={onConfirm}>{t('delete.button')}</Button>
+      </>}>
+      <p>{t('delete.body')}</p>
+    </Dialog>
   )
 }
