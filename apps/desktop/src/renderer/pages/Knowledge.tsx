@@ -6,7 +6,10 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import type { KnowledgeViewCitation, KnowledgeViewConfirmAsk, KnowledgeViewResult, KnowledgeViewState, KnowledgeViewTheme } from '../../shared/ipc-types'
 import { CapabilitiesContext } from '../capabilities/types'
+import { Icon } from '../components/Icon'
 import { useT } from '../i18n'
+import { Button } from '../ui'
+import './frame.css'
 import { knowledgeViewMessages } from './Knowledge.i18n'
 import { getHistoryState } from './chat/history'
 import { KnowledgeEntryPanel, usePendingEntry } from './chat/knowledge-entry'
@@ -23,6 +26,13 @@ function currentTheme(el: HTMLElement | null): KnowledgeViewTheme {
 }
 
 type Shown = { kind: 'message'; key: string; reloadable: boolean } | null
+
+/** Display only: what the state card leads with. Loading spins; not set up yet is neutral; the rest went wrong. */
+function toneOf(key: string): 'loading' | 'setup' | 'error' {
+  if (key === 'loading') return 'loading'
+  if (SETTINGS_KEYS.has(key)) return 'setup'
+  return 'error'
+}
 
 const CLOSED_CODES = new Set<string>(['crash_loop', 'session_rejected', 'revocation_mismatch', 'probe_failed', 'empty_scope', 'bridge_closed'])
 
@@ -139,11 +149,14 @@ export default function KnowledgePage(): JSX.Element {
     <div className="knowledge-page">
       <div ref={hostRef} className="knowledge-host">
         {shown && (
-          <div className="knowledge-message" role="status">
-            <div>{t(shown.key as Parameters<typeof t>[0])}</div>
-            {shown.reloadable && <button className="btn btn-primary" type="button" onClick={reload}>{t('action.reload')}</button>}
+          <div className="knowledge-message frame-state" role="status">
+            {toneOf(shown.key) === 'loading'
+              ? <span className="frame-spinner frame-spinner--large" aria-hidden="true" />
+              : <span className={`frame-state-icon${toneOf(shown.key) === 'error' ? ' frame-state-icon--danger' : ''}`} aria-hidden="true"><Icon name={toneOf(shown.key) === 'error' ? 'warning' : 'book'} size={20} /></span>}
+            <div className="frame-state-text">{t(shown.key as Parameters<typeof t>[0])}</div>
+            {shown.reloadable && <Button type="button" variant="primary" onClick={reload}><Icon name="refresh" size={14} />{t('action.reload')}</Button>}
             {SETTINGS_KEYS.has(shown.key) && (
-              <button className="btn btn-primary" type="button" onClick={() => open('settings/connections', 'other')}>{t('action.openSettings')}</button>
+              <Button type="button" variant="primary" onClick={() => open('settings/connections', 'other')}>{t('action.openSettings')}</Button>
             )}
           </div>
         )}
@@ -157,15 +170,19 @@ export default function KnowledgePage(): JSX.Element {
               <li key={index}>{title ?? t('citation.untitled')}</li>
             ))}
           </ul>
-          <button className="btn btn-primary" type="button" onClick={() => acceptConfirm(confirmAsk.id)}>{t('confirm.accept')}</button>
-          <button className="btn" type="button" onClick={() => declineConfirm(confirmAsk.id)}>{t('confirm.decline')}</button>
+          <div className="knowledge-panel-actions">
+            <Button type="button" variant="primary" size="sm" onClick={() => acceptConfirm(confirmAsk.id)}>{t('confirm.accept')}</Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => declineConfirm(confirmAsk.id)}>{t('confirm.decline')}</Button>
+          </div>
         </section>
       )}
       {!entry && !confirmAsk && citation && (
         <aside className="knowledge-citation" aria-label={t('citation.title')}>
           <div className="knowledge-citation-title">{citation.title ?? t('citation.untitled')}</div>
           <div className="knowledge-citation-text">{citation.text}</div>
-          <button className="btn" type="button" onClick={() => setCitation(null)}>{t('citation.dismiss')}</button>
+          <div className="knowledge-panel-actions">
+            <Button type="button" size="sm" onClick={() => setCitation(null)}>{t('citation.dismiss')}</Button>
+          </div>
         </aside>
       )}
       {/* Kept mounted while another panel is on top, so its unsaved edits stay. */}
