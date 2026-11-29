@@ -234,3 +234,4 @@
 .sin90-proposal .sin90-actions { margin-top: 2px; }
 .sin90-data-section .sin90-form-row > .ui-field { flex: 0 1 240px; }
 .sin90-check-row input { accent-color: var(--text); }
+.sin90-unevaluated-task .sin90-task-title { flex: 1 1 8em; }
