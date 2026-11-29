@@ -1,7 +1,7 @@
 {
   "totals": {
-    "inlineStyle": 68,
-    "color": 4,
+    "inlineStyle": 3,
+    "color": 0,
     "fontSize": 0,
     "emoji": 0
   },
@@ -14,48 +14,6 @@
     },
     "pages/chat/TurnRail.tsx": {
       "inlineStyle": 1,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/documents/DocumentCompare.tsx": {
-      "inlineStyle": 1,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/documents/DocumentDetail.tsx": {
-      "inlineStyle": 35,
-      "color": 2,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/documents/DocumentVersions.tsx": {
-      "inlineStyle": 5,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/documents/Documents.tsx": {
-      "inlineStyle": 5,
-      "color": 2,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/documents/DocxTools.tsx": {
-      "inlineStyle": 13,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/documents/PdfToWord.tsx": {
-      "inlineStyle": 1,
-      "color": 0,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/documents/RecentlyDeleted.tsx": {
-      "inlineStyle": 5,
       "color": 0,
       "fontSize": 0,
       "emoji": 0
