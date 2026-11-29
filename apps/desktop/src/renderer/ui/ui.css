@@ -1,5 +1,5 @@
 /* 基础件（VI V1.0 + V1.1，docs/design/vi/README.md）。
-   一份规则同时给 React 组件（ui/index.tsx）和旧类名（.btn、.tag、.settings-switch…）用，
+   一份规则同时给 React 组件（ui/index.tsx）和旧类名（.btn、.tag、.tool-btn…）用，
    旧页面不改 tsx 就是同一个外观。main.tsx 最先引入本文件，页面自己的单类规则排在后面，可以覆盖这里。
    悬停等状态包在 :where() 里，不抬高优先级。 */
 
@@ -13,8 +13,8 @@
 .ui-button:where(:hover:not(:disabled)), .btn:where(:hover:not(:disabled)) { background: var(--surface2); border-color: var(--border-stronger); }
 .ui-button:where(:disabled), .btn:where(:disabled) { opacity: .48; cursor: not-allowed; }
 .ui-button--sm { min-height: 26px; padding: 0 11px; font-size: var(--fs-small); }
-.ui-button--primary, .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
-.ui-button--primary:where(:hover:not(:disabled)), .btn-primary:where(:hover:not(:disabled)) {
+.ui-button--primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
+.ui-button--primary:where(:hover:not(:disabled)) {
   background: color-mix(in srgb, var(--accent) 86%, var(--text)); border-color: color-mix(in srgb, var(--accent) 86%, var(--text));
 }
 .ui-button--ghost { border-color: transparent; color: var(--muted); }
@@ -49,8 +49,8 @@
 .ui-card-header h2 { font-size: var(--fs-heading); font-weight: 600; line-height: 1.25; }
 .ui-card-actions, .ui-page-header-actions { display: flex; align-items: center; gap: 8px; }
 
-/* ── 列表行：卡片里的一行或一张行卡（设置行、能力行、模型行） ── */
-.ui-list-row, .setting-row, .cap-row, .model-row {
+/* ── 列表行：卡片里的一行或一张行卡 ── */
+.ui-list-row {
   display: flex; align-items: center; gap: 14px; padding: 12px 16px;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card);
 }
@@ -72,16 +72,16 @@
 .badge-ondemand { color: var(--text); }
 
 /* ── 开关：开启态正文色，圆钮是背景色 ── */
-.ui-switch, .settings-switch {
+.ui-switch {
   display: flex; align-items: center; flex-shrink: 0; width: 40px; height: 22px; min-height: 0; padding: 2px;
   border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface2);
 }
-.ui-switch[aria-checked="true"], .settings-switch[aria-checked="true"] { background: var(--text); border-color: var(--text); }
-.ui-switch-knob, .settings-switch-knob { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); transition: transform .15s; }
-.ui-switch[aria-checked="true"] .ui-switch-knob, .settings-switch[aria-checked="true"] .settings-switch-knob { transform: translateX(18px); background: var(--bg); }
-.ui-switch:where(:hover:not(:disabled)), .settings-switch:where(:hover:not(:disabled)) { border-color: var(--border-stronger); }
-.ui-switch[aria-checked="true"]:where(:hover:not(:disabled)), .settings-switch[aria-checked="true"]:where(:hover:not(:disabled)) { background: var(--text); border-color: var(--text); }
-.ui-switch:disabled, .settings-switch:disabled { opacity: 0.4; cursor: not-allowed; }
+.ui-switch[aria-checked="true"] { background: var(--text); border-color: var(--text); }
+.ui-switch-knob { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); transition: transform .15s; }
+.ui-switch[aria-checked="true"] .ui-switch-knob { transform: translateX(18px); background: var(--bg); }
+.ui-switch:where(:hover:not(:disabled)) { border-color: var(--border-stronger); }
+.ui-switch[aria-checked="true"]:where(:hover:not(:disabled)) { background: var(--text); border-color: var(--text); }
+.ui-switch:disabled { opacity: 0.4; cursor: not-allowed; }
 
 /* ── 分区标签：当前项正文色加 2px 下划线，其余次文字色 ── */
 .ui-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--border); }
@@ -133,7 +133,7 @@
 
 /* ── 页头：22/700 标题加 13 次文字说明 ── */
 .ui-page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.ui-page-header h1, .page-title { font-size: var(--fs-title); font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; }
+.ui-page-header h1 { font-size: var(--fs-title); font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; }
 .ui-page-header p { margin-top: 4px; color: var(--muted); font-size: var(--fs-body); }
 @media (max-width: 600px) { .ui-page-header { align-items: flex-start; flex-direction: column; } }
 

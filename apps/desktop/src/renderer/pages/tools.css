@@ -28,7 +28,6 @@
 .tl-list { margin: 0; padding: 0; list-style: none; }
 .tl-card.tl-list { padding: 0 18px; }
 .tl-card-title { color: var(--text); font-size: var(--fs-heading); font-weight: 600; line-height: 1.25; }
-.tl-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 
 /* ── 行 ── */
 .tl-row { display: flex; align-items: center; gap: 14px; min-width: 0; padding: 13px 0; }
@@ -52,7 +51,6 @@
 .tl-mono { font-family: ui-monospace, monospace; font-size: var(--fs-small); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .tl-num { font-variant-numeric: tabular-nums; }
 .tl-bad { color: var(--danger); }
-.tl-strong-bad { color: var(--danger); font-weight: 600; }
 
 /* 固定按钮：定宽对齐；已固定是实心正文色图钉，可固定是空心 */
 .tl-pin { min-width: 96px; justify-content: flex-start; }

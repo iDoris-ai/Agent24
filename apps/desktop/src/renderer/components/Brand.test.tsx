@@ -62,9 +62,9 @@ describe('styles.css follows the VI', () => {
     expect(r).not.toContain('--accent')
   })
   it('a switch that is on uses the text colour, not gold', () => {
-    expect(rule('.settings-switch[aria-checked="true"]')).not.toContain('--accent')
-    expect(rule('.settings-switch[aria-checked="true"] .settings-switch-knob')).not.toContain('--accent')
-    expect(rule('.settings-switch[aria-checked="true"]')).toContain('background: var(--text)')
+    expect(rule('.ui-switch[aria-checked="true"]')).not.toContain('--accent')
+    expect(rule('.ui-switch[aria-checked="true"] .ui-switch-knob')).not.toContain('--accent')
+    expect(rule('.ui-switch[aria-checked="true"]')).toContain('background: var(--text)')
   })
   it('the sidebar brand is text colour, and a disabled send key stays neutral', () => {
     expect(rule('.sidebar-logo')).not.toContain('--accent')

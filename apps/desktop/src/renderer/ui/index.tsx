@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type Key
 import { Icon } from '../components/Icon'
 import './ui.css'
 
-// 基础件。样式在 ui.css，旧类名（.btn、.tag、.settings-switch…）和这里的组件是同一套外观。
+// 基础件。样式在 ui.css，旧类名（.btn、.tag、.tool-btn…）和这里的组件是同一套外观。
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'ghost' | 'danger'; size?: 'sm' | 'md' }
 export function Button({ variant = 'secondary', size = 'md', className = '', ...props }: ButtonProps) {
