@@ -159,3 +159,13 @@
 .sched-desc { display: flex; flex-wrap: wrap; }
 .sched-desc > * + *::before { content: '·'; margin: 0 6px; color: var(--weak); }
 .sched-fired-list { border-top: 1px solid var(--border); }
+
+/* ── 搜索框：放大镜在框里 ── */
+.tl-search { position: relative; display: block; }
+.tl-search > .icon-line { position: absolute; top: 50%; left: 12px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.tl-search input { width: 100%; padding-left: 34px; }
+
+/* ── 记忆：正文 13，撤回在行内展开 ── */
+.mem-text { color: var(--text); font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere; }
+.mem-confirm { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface2); font-size: var(--fs-small); }
+.mem-confirm > * + * { margin-top: 8px; }

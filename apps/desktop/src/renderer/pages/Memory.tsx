@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useT } from '../i18n'
 import { memoryMessages } from './Memory.i18n'
+import { Button, PageHeader, Switch } from '../ui'
+import { Icon } from '../components/Icon'
+import { ToolNotice } from './toolParts'
 import {
   listMemoryAssertions,
   forgetMemoryAssertion,
@@ -103,140 +106,96 @@ export default function MemoryPage() {
     }
   }
 
+  const emptyText = enabled === false ? t('empty.paused') : query.trim() === '' ? t('empty.prompt') : t('empty.noMatches')
+
   return (
-    <div className="content">
-      <div className="page-title">{t('title')}</div>
-      <div className="page-sub">{t('subtitle')}</div>
+    <div className="content tl-page">
+      <PageHeader title={t('title')} subtitle={t('subtitle')} />
 
       {/* 暂停记忆 */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          border: '1px solid var(--border)',
-          borderRadius: 8,
-          padding: 12,
-          marginBottom: 16,
-        }}
-      >
-        <div>
-          <div style={{ fontSize: 13, fontWeight: 600 }}>{t('pause.title')}</div>
-          <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
-            {t('pause.hint')}
+      <div className="tl-card">
+        <div className="tl-row">
+          <div className="tl-row-main">
+            <div className="tl-row-title">{t('pause.title')}</div>
+            <div className="tl-row-desc">{t('pause.hint')}</div>
+          </div>
+          <div className="tl-row-side">
+            <span className="tl-hint" aria-hidden="true">
+              {enabled === null ? '…' : enabled ? t('pause.notPaused') : t('pause.paused')}
+            </span>
+            {/* Review H4: this switch's label and meaning are "暂停记忆" — checked
+                means PAUSED is on, i.e. `enabled === false`. `enabled === true`
+                (the earlier version) had it backwards: a screen reader would
+                have announced "暂停记忆: checked" while memory was actually ON. */}
+            <Switch
+              checked={enabled === false}
+              label={t('pause.title')}
+              disabled={enabled === null || togglePending}
+              onChange={() => { void onTogglePause() }}
+            />
           </div>
         </div>
-        <button
-          role="switch"
-          // Review H4: this switch's label and meaning are "暂停记忆" — checked
-          // means PAUSED is on, i.e. `enabled === false`. `enabled === true`
-          // (the earlier version) had it backwards: a screen reader would
-          // have announced "暂停记忆: checked" while memory was actually ON.
-          aria-checked={enabled === false}
-          aria-label={t('pause.title')}
-          className={`btn${enabled === false ? ' btn-primary' : ''}`}
-          style={{ fontSize: 12 }}
-          disabled={enabled === null || togglePending}
-          onClick={onTogglePause}
-        >
-          {enabled === null ? '…' : enabled ? t('pause.notPaused') : t('pause.paused')}
-        </button>
       </div>
-      {settingsError && (
-        <div style={{ color: '#e05050', fontSize: 12, marginBottom: 8 }}>{settingsError}</div>
-      )}
+      {settingsError && <ToolNotice tone="danger">{settingsError}</ToolNotice>}
 
       {/* 搜索 */}
-      <input
-        aria-label={t('search.label')}
-        placeholder={t('search.placeholder')}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        style={{
-          fontSize: 12,
-          padding: '6px 10px',
-          background: 'var(--surface2)',
-          border: '1px solid var(--border)',
-          borderRadius: 6,
-          color: 'var(--text)',
-          width: '100%',
-          marginBottom: 12,
-          boxSizing: 'border-box',
-        }}
-      />
+      <label className="tl-search">
+        <Icon name="search" />
+        <input
+          aria-label={t('search.label')}
+          placeholder={t('search.placeholder')}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </label>
 
-      {error && <div style={{ color: '#e05050', fontSize: 12, marginBottom: 8 }}>{error}</div>}
-      {notice && <div style={{ color: '#4caf50', fontSize: 12, marginBottom: 8 }}>{t('notice.retracted')}</div>}
+      {error && <ToolNotice tone="danger">{error}</ToolNotice>}
+      {notice && <ToolNotice tone="success" role="status">{t('notice.retracted')}</ToolNotice>}
 
       {/* Review Low: never show an empty-state copy while `error` is set —
           an empty list because the load FAILED is not the same fact as an
           empty list because there is truly nothing there, and the former
           must not be mistaken for the latter. */}
-      {!error &&
-        assertions.length === 0 &&
-        (enabled === false ? (
-          <div style={{ fontSize: 12, color: 'var(--muted)' }}>{t('empty.paused')}</div>
-        ) : query.trim() === '' ? (
-          <div style={{ fontSize: 12, color: 'var(--muted)' }}>{t('empty.prompt')}</div>
-        ) : (
-          <div style={{ fontSize: 12, color: 'var(--muted)' }}>{t('empty.noMatches')}</div>
-        ))}
+      {!error && assertions.length === 0 && (
+        <div className="tl-card"><p className="tl-empty">{emptyText}</p></div>
+      )}
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {assertions.map((a) => (
-          <div
-            key={a.id}
-            style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}
-          >
-            <div style={{ fontSize: 13 }}>{a.text}</div>
-            <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>
-              {a.session ? t('source.session', { session: a.session }) : t('source.unknown')} ·{' '}
-              {t('source.recordedAt', { date: formatRecordedAt(a.recorded_at) })}
-            </div>
-
-            {confirmingId === a.id ? (
-              <div
-                style={{
-                  marginTop: 8,
-                  padding: 8,
-                  background: 'var(--surface2)',
-                  borderRadius: 6,
-                }}
-              >
-                <div style={{ fontSize: 12, marginBottom: 8 }}>
-                  {t('retract.hint')}
+      {assertions.length > 0 && (
+        <ul className="tl-card tl-list">
+          {assertions.map((a) => (
+            <li key={a.id} className="tl-row tl-row--top mem-row">
+              <span className="tl-row-icon"><Icon name="mark" /></span>
+              <div className="tl-row-main">
+                <div className="mem-text">{a.text}</div>
+                <div className="tl-row-desc">
+                  {a.session ? t('source.session', { session: a.session }) : t('source.unknown')} ·{' '}
+                  {t('source.recordedAt', { date: formatRecordedAt(a.recorded_at) })}
                 </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    className="btn btn-primary"
-                    style={{ fontSize: 11 }}
-                    onClick={() => onConfirmForget(a.id)}
-                  >
-                    {t('retract.confirm')}
-                  </button>
-                  <button
-                    className="btn"
-                    style={{ fontSize: 11 }}
-                    onClick={() => setConfirmingId(null)}
-                  >
-                    {t('retract.cancel')}
-                  </button>
+                {confirmingId === a.id && (
+                  <div className="mem-confirm">
+                    <p>{t('retract.hint')}</p>
+                    <div className="tl-form-actions">
+                      <Button type="button" size="sm" variant="danger" onClick={() => onConfirmForget(a.id)}>
+                        {t('retract.confirm')}
+                      </Button>
+                      <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmingId(null)}>
+                        {t('retract.cancel')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+              {confirmingId !== a.id && (
+                <div className="tl-row-side">
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmingId(a.id)}>
+                    {t('retract.action')}
+                  </Button>
                 </div>
-              </div>
-            ) : (
-              <div style={{ marginTop: 8 }}>
-                <button
-                  className="btn"
-                  style={{ fontSize: 11 }}
-                  onClick={() => setConfirmingId(a.id)}
-                >
-                  {t('retract.action')}
-                </button>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
