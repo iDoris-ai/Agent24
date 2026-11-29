@@ -177,7 +177,8 @@ export default function CapabilitiesPage({ statusFor, grantsFor, isolationFor, c
                     </div>
                     <div className="tl-row-side">
                       <IsolationTag isolation={isolationFor?.(def.id)} />
-                      <span className="tag cap-status">{statusText(def)}</span>
+                      {/* 默认状态「打开」和旁边的「打开」按钮同字，不重复显示 */}
+                      {statusText(def) !== t('status.open') && <span className="tag cap-status">{statusText(def)}</span>}
                       <Button type="button" size="sm" onClick={() => open(def.id, 'capabilities')}>
                         {t('action.open')}
                       </Button>
