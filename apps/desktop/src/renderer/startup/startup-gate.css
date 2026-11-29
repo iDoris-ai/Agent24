@@ -1,46 +1,26 @@
+/* 启动、等待、失败、降级（P3-F）：竖版组合在上，下面一道细扫描条（本屏唯一的金色），再下面是一句话和动作。 */
 .startup-gate {
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  background: var(--bg);
-  color: var(--text);
-  text-align: center;
-  padding: 24px;
+  height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  padding: 24px; background: var(--bg); color: var(--text); text-align: center; font-size: var(--fs-body);
 }
-.startup-brand {
-  display: flex;
-  align-items: center;
-  flex-direction: column;
-  gap: 10px;
-  color: var(--text);
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.3px;
-}
-.startup-brand img { width: 54px; height: 54px; object-fit: contain; }
-.startup-mark {
-  position: relative;
-  width: 64px;
-  height: 3px;
-  overflow: hidden;
-  border-radius: 3px;
-  background: var(--accent-border);
-}
+.startup-brand { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-bottom: 6px; color: var(--text); }
+.startup-brand img { width: 72px; height: 72px; object-fit: contain; }
+/* 字高是图标的四分之一左右，和「关于」页的竖版组合一致 */
+.startup-wordmark { display: block; width: auto; height: 20px; }
+.startup-mark { position: relative; width: 64px; height: 3px; overflow: hidden; border-radius: 3px; background: var(--border-strong); }
 .startup-mark::after {
-  content: '';
-  display: block;
-  width: 24px;
-  height: 100%;
-  background: var(--accent);
-  border-radius: inherit;
+  content: ''; display: block; width: 24px; height: 100%; border-radius: inherit; background: var(--accent);
   animation: startup-sweep 1.35s ease-in-out infinite alternate;
 }
-.startup-copy { color: var(--muted); font-size: 13px; max-width: 360px; line-height: 1.5; }
-.startup-detail { color: var(--text); font-size: 12px; max-width: 420px; word-break: break-word; }
-.startup-actions { display: flex; gap: 8px; }
+.startup-copy { max-width: 380px; color: var(--muted); font-size: var(--fs-body); line-height: 1.5; }
+.startup-copy--error { display: flex; align-items: flex-start; justify-content: center; gap: 6px; color: var(--text); }
+.startup-copy--error > .icon-line { flex: none; margin-top: 3px; color: var(--danger); }
+.startup-detail { max-width: 440px; color: var(--muted); font-size: var(--fs-small); line-height: 1.5; overflow-wrap: anywhere; }
+.startup-detail--raw {
+  padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface2);
+  font-family: ui-monospace, monospace; text-align: left;
+}
+.startup-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
 @keyframes startup-sweep { to { transform: translateX(40px); } }
 .startup-gate--reduced .startup-mark::after { animation: none; transform: translateX(20px); }
 @media (prefers-reduced-motion: reduce) {
