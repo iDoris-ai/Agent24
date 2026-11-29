@@ -198,3 +198,8 @@
 @media (max-width: 1000px) { .comm-settings-grid, .comm-status-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 860px) { .comm-chat-shell { grid-template-columns: 210px minmax(0, 1fr); } .comm-message-bubble { max-width: 88%; } }
 @media (max-width: 600px) { .comm-chat-shell { grid-template-columns: 1fr; height: auto; min-height: 70vh; } .comm-chat-sidebar { max-height: 240px; border-right: 0; border-bottom: 1px solid var(--border); } .comm-message-stream { min-height: 260px; } }
+/* P4：联系人「⋯」不吃掉页头的剩余宽度，刷新、⋯ 和「设置」一起靠右 */
+.comm-chat-header > .comm-contact-actions { flex: none; }
+/* P4：操作格仍是表格单元，下边线和其他列对齐 */
+.comm-card td.comm-row-actions { display: table-cell; white-space: nowrap; }
+.comm-card td.comm-row-actions > * + * { margin-left: 8px; }
