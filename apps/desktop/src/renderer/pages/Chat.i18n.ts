@@ -4,6 +4,9 @@ export const chatMessages = defineMessages({
   en: {
     'doc.context': 'this conversation is about it', 'doc.remove': 'Stop using this document',
     'newChat': 'New chat',
+    'send': 'Send',
+    'column.about': 'About', 'column.model': 'Model', 'column.document': 'Document', 'column.created': 'Created', 'column.empty': 'A new conversation.',
+    'column.tasks': 'Tasks', 'column.found': 'What was found', 'column.made': 'Results', 'column.actions': 'Actions',
     'turns.label': 'Turns in this chat',
     'turns.mark': 'Turn {n}: {prompt}',
     'turns.noReply': 'No reply yet',
@@ -140,6 +143,9 @@ export const chatMessages = defineMessages({
   zh: {
     'doc.context': '本对话以它为上下文', 'doc.remove': '不再附带这份文档',
     'newChat': '新对话',
+    'send': '发送',
+    'column.about': '概况', 'column.model': '模型', 'column.document': '上下文文档', 'column.created': '创建于', 'column.empty': '新对话，还没有内容。',
+    'column.tasks': '任务', 'column.found': '检索到的内容', 'column.made': '产出', 'column.actions': '操作',
     'turns.label': '本次对话的回合',
     'turns.mark': '第 {n} 轮：{prompt}',
     'turns.noReply': '还没有回复',
@@ -275,6 +281,9 @@ export const chatMessages = defineMessages({
   th: {
     'doc.context': 'บทสนทนานี้อ้างอิงเอกสารนี้', 'doc.remove': 'เลิกแนบเอกสารนี้',
     'newChat': 'แชตใหม่',
+    'send': 'ส่ง',
+    'column.about': 'ภาพรวม', 'column.model': 'โมเดล', 'column.document': 'เอกสารที่ใช้', 'column.created': 'สร้างเมื่อ', 'column.empty': 'การสนทนาใหม่ ยังไม่มีเนื้อหา',
+    'column.tasks': 'งาน', 'column.found': 'สิ่งที่ค้นพบ', 'column.made': 'ผลลัพธ์', 'column.actions': 'การดำเนินการ',
     'turns.label': 'รอบการสนทนาในแชตนี้',
     'turns.mark': 'รอบที่ {n}: {prompt}',
     'turns.noReply': 'ยังไม่มีคำตอบ',

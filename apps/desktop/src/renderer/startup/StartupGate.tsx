@@ -4,7 +4,7 @@ import { STARTUP_GATE_SLOW_MS } from '../../shared/startup-gate'
 import { App, daemonStartupHint } from '../App'
 import { appMessages } from '../App.i18n'
 import { useT } from '../i18n'
-import logo from '../assets/logo-sidebar.png'
+import logo from '../assets/brand/agent24-icon.svg'
 import { startupMessages } from './startup-gate.i18n'
 import './startup-gate.css'
 

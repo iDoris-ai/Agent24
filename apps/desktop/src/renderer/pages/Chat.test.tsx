@@ -29,6 +29,8 @@ describe('ChatPage', () => {
     expect(screen.getByText('Agent24')).toBeInTheDocument()
     expect(screen.getByText('你的本地 AI 助理，数据不离机')).toBeInTheDocument()
     expect(screen.getByText('帮我分析一段文字')).toBeInTheDocument()
+    // VI V1.0: the welcome mark is the app icon, not the pixel girl.
+    expect(document.querySelector('.chat-empty-logo')).toHaveAttribute('src', expect.stringContaining('a24bg'))
   })
 
   it('sends message and shows assistant reply', async () => {
@@ -270,7 +272,7 @@ describe('ChatPage', () => {
 
   it('send button is disabled when input is empty', () => {
     render(<ChatPage />)
-    const btn = screen.getByRole('button', { name: '↑' })
+    const btn = screen.getByRole('button', { name: '发送' })
     expect(btn).toBeDisabled()
   })
 

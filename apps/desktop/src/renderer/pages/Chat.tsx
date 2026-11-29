@@ -1,6 +1,10 @@
 import { useState, useRef, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { formatReplySuffix, extractServerReported, type ReplyLatency } from './chat-latency'
-import logoWelcome from '../assets/logo-welcome.png'
+import logoWelcome from '../assets/brand/agent24-icon.svg'
+import { BrandMark } from '../components/Brand'
+import { InColumn } from '../components/Columns'
+import { Icon } from '../components/Icon'
+import { ChatColumn } from './chat/ChatColumn'
 import { useT } from '../i18n'
 import { chatMessages } from './Chat.i18n'
 import type { components } from '@agent24/api-client'
@@ -151,7 +155,8 @@ export function genChatSessionId(): string {
 
 type KnowledgeDown = 'unreachable' | 'unauthorized' | 'not_found'
 
-export default function ChatPage() {
+/** `shown`: the assistant is the page showing, so the right column is its. */
+export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   const t = useT(chatMessages)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
@@ -1020,8 +1025,18 @@ export default function ChatPage() {
     }
   }
 
+  const lastReply = [...messages].reverse().find(m => m.role === 'assistant')
   return (
     <div className="chat-layout">
+      {shown && (
+        <InColumn side="right">
+          <ChatColumn conversation={sessionId}
+            model={[...messages].reverse().flatMap(m => (m.role === 'assistant' && m.suffix?.modelName ? [m.suffix.modelName] : []))[0] ?? null}
+            document={boundDocument?.title ?? null}
+            facts={lastReply?.role === 'assistant' ? lastReply.facts ?? null : null}
+            documents={messages.flatMap(m => (m.role === 'assistant' && m.documents ? [m.documents] : []))} />
+        </InColumn>
+      )}
       <div className="chat-toolbar">
         <button className="btn" disabled={loading} onClick={newChat}>{t('newChat')}</button>
         <SkillPicker conversation={sessionId} hasMessages={messages.length > 0} busy={loading} onStartWithSkill={startNewChat} />
@@ -1046,9 +1061,7 @@ export default function ChatPage() {
           <div key={i} className={`message ${m.role}`} ref={m.role === 'user'
             ? (el: HTMLDivElement | null) => { if (el) promptRefs.current.set(i, el); else promptRefs.current.delete(i) }
             : undefined}>
-            <div className="message-avatar">
-              {m.role === 'user' ? '👤' : '🤖'}
-            </div>
+            {m.role !== 'user' && <div className="message-avatar"><BrandMark /></div>}
             <div className="message-bubble">
               {m.role === 'assistant' && m.extraction ? <ExtractCard card={m.extraction} onAnswer={loading || archived ? undefined : () => {
                 const asked = messages.slice(0, i).reverse().find(p => p.role === 'user')
@@ -1124,7 +1137,7 @@ export default function ChatPage() {
         ))}
         {loading && (
           <div className="message assistant">
-            <div className="message-avatar">🤖</div>
+            <div className="message-avatar"><BrandMark /></div>
             <div className="message-bubble" style={{ color: 'var(--muted)' }}>
               {awaitingApproval ? t('knowledge.awaitingApproval') : t('status.thinking')}
             </div>
@@ -1162,10 +1175,11 @@ export default function ChatPage() {
         />
         <button
           className="send-btn"
+          aria-label={t('send')}
           disabled={!input.trim() || loading || awaitingConfirmation}
           onClick={() => void send(input)}
         >
-          ↑
+          <Icon name="send" />
         </button>
       </div>}
     </div>

@@ -105,8 +105,6 @@ describe('RunsPage', () => {
     } as never
     render(<RunsPage />)
     await waitFor(() => expect(screen.getByText('暂无运行任务')).toBeInTheDocument())
-    // and the detail panel prompts for a selection
-    expect(screen.getByText('选择一个任务查看详情')).toBeInTheDocument()
   })
 
   it('shows an error when the list fetch fails', async () => {
@@ -134,5 +132,51 @@ describe('RunsPage', () => {
     fireEvent.click(screen.getByText('do the thing'))
     expect(screen.getByText('done')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '取消' })).not.toBeInTheDocument()
+  })
+
+  const mount = (runs: unknown[]) => {
+    window.agent24 = { backendProxy: proxyMock(() => ({ ok: true, status: 200, data: { runs } })) } as never
+    return render(<RunsPage />)
+  }
+  const done = { ...RUN, status: 'completed', schedule_id: null, ended_at: '2026-07-24T10:01:00Z' }
+
+  it('lists a run by the user\'s own words and keeps the full prompt folded in the detail', async () => {
+    const full = '（知识库已开启：先查过。）\n年假怎么算'
+    const { container } = mount([{ ...done, input: { prompt: full } }])
+    const row = await screen.findByRole('button', { name: /年假怎么算/ })
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText(/知识库已开启/)).not.toBeInTheDocument()
+    fireEvent.click(row)
+    expect(row).toHaveAttribute('aria-expanded', 'true')
+    const fold = container.querySelector('details') as HTMLDetailsElement
+    expect(fold.open).toBe(false)
+    expect(fold).toHaveTextContent('先查过')
+    fireEvent.click(row)
+    expect(row).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('run_1')).not.toBeInTheDocument()
+  })
+
+  it('has no folded prompt when the prompt is just the words', async () => {
+    const { container } = mount([done])
+    fireEvent.click(await screen.findByRole('button', { name: /do the thing/ }))
+    expect(container.querySelector('details')).toBeNull()
+  })
+
+  it('filters by status', async () => {
+    mount([{ ...done, id: 'a', input: { prompt: 'good one' } }, { ...done, id: 'b', status: 'failed', input: { prompt: 'bad one' } }])
+    await screen.findByText('good one')
+    fireEvent.click(screen.getByRole('button', { name: /^失败/ }))
+    expect(screen.queryByText('good one')).not.toBeInTheDocument()
+    expect(screen.getByText('bad one')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^进行中/ }))
+    expect(screen.getByText('没有符合条件的任务')).toBeInTheDocument()
+  })
+
+  it('shows 20 runs at a time', async () => {
+    mount(Array.from({ length: 25 }, (_, i) => ({ ...done, id: `r${i}`, input: { prompt: `task ${i}` } })))
+    await screen.findByText('task 19')
+    expect(screen.queryByText('task 20')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '显示更多（还有 5 条）' }))
+    expect(screen.getByText('task 24')).toBeInTheDocument()
   })
 })

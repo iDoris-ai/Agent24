@@ -411,6 +411,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
             onClick={() => { openConversation(item.id); showChat() }}
             onDoubleClick={() => startEdit(item.id, item.title)}
             onKeyDown={e => { if (e.key === 'F2') { e.preventDefault(); startEdit(item.id, item.title) } }}>
+            <i className="chat-history-dot" data-state={under.get(item.id)?.has('mine') ? 'mine' : under.get(item.id)?.has('active') ? 'active' : undefined} aria-hidden="true" />
             <span className="chat-history-name">{name}</span>
             {twin && <>{' '}<span className="chat-history-when">{when}</span></>}
             {searching && row.group !== null && <>{' '}<span className="chat-history-tag">

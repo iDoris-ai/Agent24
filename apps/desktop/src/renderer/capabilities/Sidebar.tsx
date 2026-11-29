@@ -1,10 +1,16 @@
 import { useContext } from 'react'
+import { Icon, type IconName } from '../components/Icon'
 import { useT } from '../i18n'
 import { appMessages } from '../App.i18n'
 import { capabilitiesMessages } from './capabilities.i18n'
 import { CapabilitiesContext, NavPrefsContext } from './types'
 import { ChatHistoryList } from '../pages/chat/ChatHistoryList'
 import { useMineCount } from '../pages/chat/proactive'
+
+const NAV_ICON: Record<string, IconName> = {
+  home: 'home', assistant: 'chat', documents: 'doc', localModels: 'spark', voice: 'mic', knowledgeBase: 'book', mediaBase: 'image',
+  design: 'grid', create: 'video', tools: 'box', memory: 'mark', schedules: 'clock', communication: 'mail', capabilities: 'plug', settings: 'sliders',
+}
 
 export function Sidebar({ activeId, navigate }: { activeId: string; navigate: (page: string) => void }) {
   const { defs, open } = useContext(CapabilitiesContext)
@@ -20,7 +26,7 @@ export function Sidebar({ activeId, navigate }: { activeId: string; navigate: (p
   const item = (id: string, label: string, onClick: () => void, badge = 0) => <button
     key={id} className={`nav-item${activeId === id ? ' active' : ''}`}
     aria-current={activeId === id ? 'page' : undefined} onClick={onClick}
-  ><span>{label}</span>{badge > 0 && <span className="nav-badge">{badge}</span>}</button>
+  ><Icon name={NAV_ICON[id] ?? 'box'} /><span className="nav-label">{label}</span>{badge > 0 && <span className="nav-badge">{badge}</span>}</button>
   return <nav className="sidebar-nav" aria-label={c('navigation')}>
     {prefs.showOverview && item('home', t('nav.home'), () => navigate('home'))}
     {/* M4 A6: approvals are decided in the assistant now (its task cards). */}

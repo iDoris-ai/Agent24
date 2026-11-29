@@ -5,7 +5,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { execFile, type ChildProcess } from 'node:child_process'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron'
+import { themeSourceOf } from '../window-glass'
 import { createNavPrefsStore } from '../nav-prefs'
 import { createChatHistoryStore } from '../chat-history'
 import { withDocumentsDelegation } from '../documents-delegation'
@@ -806,6 +807,10 @@ export function registerIpcHandlers(options: {
 
   handle(IpcChannels.AppPing, () => 'pong')
   handle(IpcChannels.AppVersion, () => app.getVersion())
+  handle(IpcChannels.AppSetTheme, (_event, theme: unknown): void => {
+    const source = themeSourceOf(theme)
+    if (source) nativeTheme.themeSource = source
+  })
   handle(IpcChannels.ShellOpenExternal, (_event, url: unknown) => {
     if (typeof url !== 'string') return
     const allowed = EXTERNAL_URL_ALLOWLIST.some((prefix) => url.startsWith(prefix))
