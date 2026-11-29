@@ -190,7 +190,7 @@ export default function ModulesManagerPage() {
         <div className="tl-row-side">
           {documentsControls(mod)}
           {!removedPending(mod) && (
-            <Button type="button" size="sm" variant={mod.enabled ? 'danger' : 'secondary'}
+            <Button type="button" size="sm" variant="secondary"
               onClick={() => void toggleOs(mod)} disabled={osToggling === mod.name}>
               {osToggling === mod.name ? '…' : mod.enabled ? t('os.disable') : t('os.enable')}
             </Button>
