@@ -490,24 +490,18 @@ files = [
     ('agent24-lockup-vertical-dark.svg / -light.svg', '竖版组合'), ('agent24-wordmark.svg', '字标（currentColor）'),
 ]
 todo = [
-    ('应用图标', 'apps/desktop/assets/icon.icns、icon.png', '现在是像素女孩，换成 A 版'),
-    ('侧栏', 'renderer/assets/logo-sidebar.png', '换成横版组合（SVG，正文色字标）'),
-    ('欢迎页', 'renderer/assets/logo-welcome.png', '换成应用图标'),
-    ('托盘', '主进程托盘图标', '换成单色符号，模板图'),
-    ('关于', '设置里新增「关于」分区', '像素小人、iDoris 口号、官网链接'),
-    ('对话', '用户消息气泡', '金色实心改成表面二加细边'),
-    ('开关', '开启态', '金色改成暖白（浅色主题用墨色）'),
-    ('字体', 'Inter、JetBrains Mono', '字体栈里写了，但还没随应用打包'),
-    ('仓库', 'README 头图、社交预览图', '按第 11 节出图'),
+    ('字体', 'Inter、JetBrains Mono', '字体栈里写了，但还没随应用打包（FU-320）'),
+    ('仓库', '节点网格头图、社交预览图', '按第 11 节出图；README 顶部已放横版组合（FU-321）'),
+    ('托盘', 'Windows / Linux 托盘图标', '现在只有 macOS 的模板图（FU-322）'),
 ]
-page(head('13', '资产与落地', '文件在这里，界面还没动。', '规范已确认，新老页面都按它来。产品代码还没有改，按下表替换。') + f'''
+page(head('13', '资产与落地', '文件在这里，界面已按它改了第一批。', '规范已确认，新老页面都按它来。标志、图标、托盘、对话气泡、开关和「关于」页已经落地，下表是还没做的。') + f'''
 <div class="row" style="gap:40px;margin-top:30px;align-items:flex-start">
   <div style="flex:1">
     <div class="tok-h">资产 · docs/design/vi/assets/</div>
     <table class="spec files tight"><tbody>{''.join(f'<tr><td><code>{a}</code></td><td>{b}</td></tr>' for a, b in files)}</tbody></table>
   </div>
   <div style="flex:1.05">
-    <div class="tok-h">落地替换</div>
+    <div class="tok-h">还没落地</div>
     <table class="spec tight"><tbody>{''.join(f'<tr><td>{a}</td><td><code>{b}</code></td><td>{c}</td></tr>' for a, b, c in todo)}</tbody></table>
     <div class="tok-h" style="margin-top:20px">已定与待定</div>
     <ul class="rules">

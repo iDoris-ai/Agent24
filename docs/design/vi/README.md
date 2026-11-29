@@ -4,7 +4,7 @@ Agent24 的标志、颜色、字体和辅助图形怎么用，都在这里。改
 
 - 看图：用浏览器打开 `index.html`（19 页，自带字体和图形，不依赖网络）。第 13–18 页是关键页面的界面示例。要 PDF 就在浏览器里打印，页面尺寸已设成 1600 × 900。
 - 取文件：`assets/` 里是标志的全部矢量文件。
-- 状态：**已确认**（jason 2026-11-29：视觉整体认可，新老页面都按这份规范来）。标志本身已定稿，本规范只规定用法。界面代码还没有按它改，要改的地方列在文末。
+- 状态：**已确认**（jason 2026-11-29：视觉整体认可，新老页面都按这份规范来）。标志本身已定稿，本规范只规定用法。界面已按它改了第一批（标志、图标、托盘、对话气泡、开关、「关于」页），还没做的列在文末。
 - 和 `docs/ui/` 里更早的效果图不一致时，以本规范为准。
 
 ## 标志
@@ -164,19 +164,36 @@ python3 tools/vi/build_vi.py
 - **数字字体。** 标志定稿只有位图。「24」是按外形用 Open Sans Bold 重描的，和原图略有出入；拿到原始矢量文件后以它为准。
 - **口号原文。** 「关于」页示例里写的「AI Native」是占位。iDoris 的正式口号文案等 jason 给，拿到后照原文写，不要自己拟。
 
-## 还没落地的替换
+## 已经落地的
 
-| 位置 | 文件 | 换成 |
+| 位置 | 做法 |
+|---|---|
+| 应用图标 | `apps/desktop/assets/icon.icns`（macOS，留边）、`icon.png`（满版），由 `tools/vi/render_icons.py` 从 A 应用图标渲染 |
+| 侧栏 | `components/Brand.tsx` 的 `BrandMark`（简化符号）加 `Wordmark`（正文色字标） |
+| 欢迎页 | A 应用图标（`renderer/assets/brand/agent24-icon.svg`） |
+| 助理头像 | 简化符号，不再用 emoji；用户消息不带头像 |
+| 托盘（macOS） | D 单色符号的模板图 `assets/trayTemplate.png`、`@2x` |
+| 关于 | 设置里的「关于」分区（`pages/settings/AboutTab.tsx`） |
+| 对话 | 用户气泡是 `--surface2` 加 `--border-strong` 细边 |
+| 开关 | 开启态用 `--text`，圆钮用 `--bg` |
+| 发送键 | 禁用时是中性色 |
+| 浅色主题 | 当前导航项的文字用正文色 |
+
+改了 `assets/` 里的 SVG 之后要做两件事，否则桌面端的测试会失败：
+
+```bash
+python3 tools/vi/render_icons.py     # 重新渲染图标和托盘图（macOS，需要 Playwright 的 chrome-headless-shell）
+cp docs/design/vi/assets/agent24-icon.svg docs/design/vi/assets/agent24-wordmark.svg apps/desktop/src/renderer/assets/brand/
+```
+
+## 还没落地的
+
+| 位置 | 现状 | 跟进 |
 |---|---|---|
-| 应用图标 | `apps/desktop/assets/icon.icns`、`icon.png` | A 应用图标 |
-| 侧栏 | `apps/desktop/src/renderer/assets/logo-sidebar.png` | 横版组合（SVG，正文色字标） |
-| 欢迎页 | `apps/desktop/src/renderer/assets/logo-welcome.png` | A 应用图标 |
-| 托盘 | 主进程托盘图标 | D 单色符号（模板图） |
-| 关于 | 设置里新增「关于」分区（现在没有） | 按第 17 页：Agent24 身份 + 「出自 iDoris」卡片 |
-| 对话 | `.message.user .message-bubble` | 金色实心改成 `--surface2` 加细边 |
-| 开关 | `.settings-switch[aria-checked="true"]` | 金色改成正文色 |
-| 字体 | Inter、JetBrains Mono | 字体栈里写了，但还没随应用打包 |
-| 仓库 | README 头图、GitHub 社交预览图 | 按 `index.html` 第 12 页出图 |
+| 字体 | Inter、JetBrains Mono 写在规范里，但还没随应用打包，界面仍用系统字体 | FU-320 |
+| 仓库 | README 顶部已放横版组合；节点网格头图和 GitHub 社交预览图还没出 | FU-321 |
+| 托盘 | Windows / Linux 还没有托盘图标 | FU-322 |
+| 主题变量 | `styles.css` 里有几个值和上面的颜色表差一点（如 `--bg`、`--muted`、`--weak`），还没对齐 | FU-323 |
 
 ## 商标
 

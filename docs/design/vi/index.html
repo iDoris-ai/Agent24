@@ -1278,15 +1278,15 @@ p{font-size:14px;line-height:1.6;color:var(--muted)}
 </div>
 <div class="mk-composer"><div class="mk-input"><svg class="mk-ic" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 11.5l-7 7a4.5 4.5 0 0 1-6.4-6.4l7.5-7.5a3 3 0 0 1 4.3 4.3l-7.4 7.4a1.5 1.5 0 0 1-2.1-2.1l6.6-6.6"/></svg><span>接着说，或者直接确认上面的操作…</span><span class="mk-sendbtn"><svg class="mk-ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div></div>
 </main></div></div></div></div><div class="ex-cols" style="margin-top:40px"><ol class="ex-notes"><li><i>1</i><b>同一套结构，只换变量</b>背景换暖白、表面换纯白、强调换沉金，布局和组件一处不改。</li><li><i>2</i><b>沉金不做小字</b>沉金压在白底上对比度不够。当前导航项的文字用正文色，沉金只做金条和图标。</li><li><i>3</i><b>主要按钮</b>沉金底、墨色字，对比度 6.7 : 1。一屏仍然只有一个。</li><li><i>4</i><b>标志换浅色底版本</b>核心沉金、节点墨色。开关的开启态换成墨色。</li></ol></div><div class="foot"><span>Agent24 视觉识别规范 · V1.0</span><span>18 / 19</span></div></section>
-<section class="page " id="p19"><div class="kicker"><b>13</b>资产与落地</div><h1>文件在这里，界面还没动。</h1><p class="lede">规范已确认，新老页面都按它来。产品代码还没有改，按下表替换。</p>
+<section class="page " id="p19"><div class="kicker"><b>13</b>资产与落地</div><h1>文件在这里，界面已按它改了第一批。</h1><p class="lede">规范已确认，新老页面都按它来。标志、图标、托盘、对话气泡、开关和「关于」页已经落地，下表是还没做的。</p>
 <div class="row" style="gap:40px;margin-top:30px;align-items:flex-start">
   <div style="flex:1">
     <div class="tok-h">资产 · docs/design/vi/assets/</div>
     <table class="spec files tight"><tbody><tr><td><code>agent24-icon.svg</code></td><td>应用图标（带 24）</td></tr><tr><td><code>agent24-icon-small.svg</code></td><td>应用图标，48 px 及以下</td></tr><tr><td><code>agent24-symbol-dark.svg / -light.svg</code></td><td>标准符号，深色底 / 浅色底</td></tr><tr><td><code>agent24-symbol-small-dark.svg / -light.svg</code></td><td>简化符号</td></tr><tr><td><code>agent24-symbol-mono.svg</code></td><td>单色符号（currentColor）</td></tr><tr><td><code>agent24-lockup-dark.svg / -light.svg</code></td><td>横版组合</td></tr><tr><td><code>agent24-lockup-vertical-dark.svg / -light.svg</code></td><td>竖版组合</td></tr><tr><td><code>agent24-wordmark.svg</code></td><td>字标（currentColor）</td></tr></tbody></table>
   </div>
   <div style="flex:1.05">
-    <div class="tok-h">落地替换</div>
-    <table class="spec tight"><tbody><tr><td>应用图标</td><td><code>apps/desktop/assets/icon.icns、icon.png</code></td><td>现在是像素女孩，换成 A 版</td></tr><tr><td>侧栏</td><td><code>renderer/assets/logo-sidebar.png</code></td><td>换成横版组合（SVG，正文色字标）</td></tr><tr><td>欢迎页</td><td><code>renderer/assets/logo-welcome.png</code></td><td>换成应用图标</td></tr><tr><td>托盘</td><td><code>主进程托盘图标</code></td><td>换成单色符号，模板图</td></tr><tr><td>关于</td><td><code>设置里新增「关于」分区</code></td><td>像素小人、iDoris 口号、官网链接</td></tr><tr><td>对话</td><td><code>用户消息气泡</code></td><td>金色实心改成表面二加细边</td></tr><tr><td>开关</td><td><code>开启态</code></td><td>金色改成暖白（浅色主题用墨色）</td></tr><tr><td>字体</td><td><code>Inter、JetBrains Mono</code></td><td>字体栈里写了，但还没随应用打包</td></tr><tr><td>仓库</td><td><code>README 头图、社交预览图</code></td><td>按第 11 节出图</td></tr></tbody></table>
+    <div class="tok-h">还没落地</div>
+    <table class="spec tight"><tbody><tr><td>字体</td><td><code>Inter、JetBrains Mono</code></td><td>字体栈里写了，但还没随应用打包（FU-320）</td></tr><tr><td>仓库</td><td><code>节点网格头图、社交预览图</code></td><td>按第 11 节出图；README 顶部已放横版组合（FU-321）</td></tr><tr><td>托盘</td><td><code>Windows / Linux 托盘图标</code></td><td>现在只有 macOS 的模板图（FU-322）</td></tr></tbody></table>
     <div class="tok-h" style="margin-top:20px">已定与待定</div>
     <ul class="rules">
       <li><b>像素女孩（已定）。</b>她是 iDoris 的角色，不是 Agent24 的标志。标志位全部换成新标志；她和口号、官网链接一起放在「关于」页。</li>

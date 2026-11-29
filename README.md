@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/design/vi/assets/agent24-lockup-dark.svg">
+    <img src="docs/design/vi/assets/agent24-lockup-light.svg" height="56" alt="Agent24">
+  </picture>
+</p>
+
 # Agent24
 
 > 面向 24/7 AI agent 的 **shell-agnostic 框架**——Rust 内核 + daemon 提供统一的"个人 AI 助手"承载能力，外壳与核心解耦：自带 Electron 参考外壳，任何外壳都能挂上来（如 Tauri 的 Pet0）；支持可插拔能力模块、本地 & API 多模型适配、分层记忆、跨 agent 通信。
