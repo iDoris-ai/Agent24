@@ -1,4 +1,4 @@
-# Agent24 VI v0.2 —— 标志几何与公共图形（几何从定稿位图 D1 量取，边长 = 100）
+# Agent24 VI —— 标志几何与公共图形（几何从定稿位图 D1 量取，边长 = 100）
 import json, math, os, random
 
 HERE = os.path.dirname(os.path.abspath(__file__))

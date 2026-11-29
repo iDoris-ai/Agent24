@@ -157,13 +157,19 @@ def caps(theme='dark', pts=()):
 
 
 # ───────────────────────── 设置 ─────────────────────────
+TABS = ['通用', '模型', '语音', '活动', '命令行工具', '连接', '高级', '关于']
+
+
+def _settings_head(tab):
+    return (f'''<h2>设置</h2><p class="mk-sub">配置 AI 模型服务、后端守护进程和应用偏好</p>
+  <div class="mk-tabs">{''.join(f'<span class="{"on" if t == tab else ""}">{t}</span>' for t in TABS)}</div>''')
+
+
 def settings(theme='dark', pts=()):
-    tabs = ['通用', '模型', '语音', '活动', '命令行工具', '连接', '高级']
     order = [('grid', '设计'), ('book', '知识库'), ('doc', '文档')]
     body = side(theme, 'settings') + f'''<main class="mk-main">{top('设置')}
 <div class="mk-page">
-  <h2>设置</h2><p class="mk-sub">配置 AI 模型服务、后端守护进程和应用偏好</p>
-  <div class="mk-tabs">{''.join(f'<span class="{"on" if i == 0 else ""}">{t}</span>' for i, t in enumerate(tabs))}</div>
+  {_settings_head('通用')}
   <div class="mk-2col">
     <div><div class="mk-group"><b>外观</b></div>
       <section class="mk-card mk-rows">
@@ -182,6 +188,40 @@ def settings(theme='dark', pts=()):
         <div class="mk-order-h"><div><b>固定顺序</b><small>列表顶部是侧边栏里的第一项</small></div></div>
         {''.join(f'<div class="mk-order"><span class="mk-tile">{ic(i)}</span><b>{n}</b><span class="mk-grow"></span><span class="mk-mini">{ic("up", 14)}</span><span class="mk-mini">{ic("dn", 14)}</span><a>取消固定</a></div>' for i, n in order)}
         <div><a class="mk-link">去能力中心选择要固定的能力 →</a></div>
+      </section></div>
+  </div>
+</div></main>'''
+    return window(theme, body, marks(pts))
+
+
+def _mascot(h):
+    # iDoris 像素小人（待机），素材见 docs/design/assets/idoris-mascot/
+    src = open(HERE + '/../../docs/design/assets/idoris-mascot/idle.svg').read()
+    src = src[src.index('<svg'):]
+    return src.replace('width="48" height="66"', f'width="{h * 48 / 66:.0f}" height="{h}" style="display:block"', 1)
+
+
+def about(theme='dark', pts=()):
+    cap = 21; s = cap / 1490.0
+    wm, ww = wordmark(0, cap, cap, TH[theme]['text'])
+    name = svg(wm, (0, 0, ww, cap + 432 * s), h=f(cap + 432 * s), extra='style="display:block"')
+    body = side(theme, 'settings') + f'''<main class="mk-main">{top('设置')}
+<div class="mk-page">
+  {_settings_head('关于')}
+  <div class="mk-2col" style="grid-template-columns:1fr 1fr">
+    <div><div class="mk-group"><b>这个应用</b></div>
+      <section class="mk-card mk-rows">
+        <div class="mk-about-id">{_icon(64)}<div>{name}<small>版本 0.7.0</small></div></div>
+        <div><div><b>开源许可</b><small>Apache-2.0</small></div><a class="mk-link">查看</a></div>
+        <div><div><b>第三方许可</b><small>随应用附带的组件和字体</small></div><a class="mk-link">查看</a></div>
+        <div><div><b>源代码</b><small>github.com/iDoris-ai/Agent24</small></div><a class="mk-link">打开</a></div>
+      </section></div>
+    <div><div class="mk-group"><b>出自 iDoris</b></div>
+      <section class="mk-card mk-idoris">
+        <span class="mk-girl">{_mascot(132)}</span>
+        <div><b class="mk-idoris-name">iDoris</b><p class="mk-slogan">AI Native</p>
+          <p>Agent24 是 iDoris 的开源项目。</p>
+          <a class="mk-link">idoris.ai →</a></div>
       </section></div>
   </div>
 </div></main>'''

@@ -83,6 +83,11 @@
 .mk-rows>.mk-order-h{padding-bottom:6px}.mk-rows>.mk-order{border-top:0;padding:5px 0;gap:10px;justify-content:flex-start}.mk-order .mk-tile{width:28px;height:28px}
 .mk-mini{width:26px;height:26px;border-radius:6px;border:1px solid var(--border-strong);display:flex;align-items:center;justify-content:center;color:var(--muted)}
 .mk-link{color:var(--text)!important;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--border-strong)}
+.mk-rows>.mk-about-id{justify-content:flex-start;gap:16px;padding:16px 0}.mk-about-id small{margin-top:8px}
+.mk-idoris{display:flex;gap:22px;align-items:center;padding:20px}
+.mk-girl{flex:none;padding:14px 20px 0;border-radius:12px;background:var(--bg);border:1px solid var(--border)}
+.mk-idoris-name{font-size:15px}.mk-idoris .mk-slogan{font-size:22px;font-weight:700;letter-spacing:-.02em;color:var(--text);margin:6px 0 10px;line-height:1.2}
+.mk-idoris a{display:inline-block;margin-top:12px;font-size:13px}
 /* 标注 */
 .mk-mark{position:absolute;z-index:3;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;background:#F2F2EA;color:#0A0A09;font-style:normal;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 3px rgba(10,10,9,.55),0 2px 8px rgba(0,0,0,.5)}
 .h1s{font-size:32px;margin-top:10px}

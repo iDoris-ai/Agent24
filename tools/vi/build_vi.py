@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Agent24 VI v0.2 —— 生成 docs/design/vi/index.html 与 assets/*.svg
+# Agent24 VI —— 生成 docs/design/vi/index.html 与 assets/*.svg
 # 用法（仓库根目录）：python3 tools/vi/build_vi.py [输出目录]   只用标准库
 import sys, os, base64, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -70,7 +70,7 @@ page(f'''
   <div class="cover-zh">视觉识别规范</div>
   <div class="cover-en">Visual Identity Guidelines</div>
 </div>
-<div class="cover-foot"><span>V0.2 草案</span><span>2026 年 11 月</span><span>基于定稿标志与现有界面主题色</span></div>
+<div class="cover-foot"><span>V1.0</span><span>2026 年 11 月</span><span>基于定稿标志与现有界面主题色</span></div>
 ''', 'cover')
 
 # ───────────────────────── 02 释义 ─────────────────────────
@@ -466,6 +466,12 @@ example('设置', '开关和标签都不用金色。', mock.settings('dark', [(5
     ('步进器与选择框', '表面二底、细边、圆角 8；数字用等宽数字，宽度不跳。'),
     ('状态标签', '「已连接」用成功色文字，底仍是中性的。'),
 ])
+example('关于', '她是出处，不是标志。', mock.about('dark', [(261, 283), (715, 300), (988, 311), (852, 400)]), [
+    ('先是 Agent24 自己', '应用图标、正文色字标、版本号。标志位永远是 Agent24 的标志。'),
+    ('像素小人只在这里出现', '她是 iDoris 的角色，表示这个应用出自哪里。按像素网格的整数倍放大，不缩成模糊的小图。'),
+    ('口号用 iDoris 的原文', '口号和官网链接跟在她旁边。链接用正文色加下划线，不用金色。'),
+    ('她的橙色留在这张卡片里', '橙色是 iDoris 的颜色，不进 Agent24 的色板，别的页面不用。'),
+])
 light_notes = [
     ('同一套结构，只换变量', '背景换暖白、表面换纯白、强调换沉金，布局和组件一处不改。'),
     ('沉金不做小字', '沉金压在白底上对比度不够。当前导航项的文字用正文色，沉金只做金条和图标。'),
@@ -488,23 +494,25 @@ todo = [
     ('侧栏', 'renderer/assets/logo-sidebar.png', '换成横版组合（SVG，正文色字标）'),
     ('欢迎页', 'renderer/assets/logo-welcome.png', '换成应用图标'),
     ('托盘', '主进程托盘图标', '换成单色符号，模板图'),
+    ('关于', '设置里新增「关于」分区', '像素小人、iDoris 口号、官网链接'),
     ('对话', '用户消息气泡', '金色实心改成表面二加细边'),
     ('开关', '开启态', '金色改成暖白（浅色主题用墨色）'),
     ('字体', 'Inter、JetBrains Mono', '字体栈里写了，但还没随应用打包'),
     ('仓库', 'README 头图、社交预览图', '按第 11 节出图'),
 ]
-page(head('13', '资产与落地', '文件在这里，界面还没动。', '这一版只定规范和出资产，没有改产品代码。确认后按下表替换。') + f'''
+page(head('13', '资产与落地', '文件在这里，界面还没动。', '规范已确认，新老页面都按它来。产品代码还没有改，按下表替换。') + f'''
 <div class="row" style="gap:40px;margin-top:30px;align-items:flex-start">
   <div style="flex:1">
     <div class="tok-h">资产 · docs/design/vi/assets/</div>
-    <table class="spec files"><tbody>{''.join(f'<tr><td><code>{a}</code></td><td>{b}</td></tr>' for a, b in files)}</tbody></table>
+    <table class="spec files tight"><tbody>{''.join(f'<tr><td><code>{a}</code></td><td>{b}</td></tr>' for a, b in files)}</tbody></table>
   </div>
   <div style="flex:1.05">
     <div class="tok-h">落地替换</div>
-    <table class="spec"><tbody>{''.join(f'<tr><td>{a}</td><td><code>{b}</code></td><td>{c}</td></tr>' for a, b, c in todo)}</tbody></table>
-    <div class="tok-h" style="margin-top:26px">已定与待定</div>
+    <table class="spec tight"><tbody>{''.join(f'<tr><td>{a}</td><td><code>{b}</code></td><td>{c}</td></tr>' for a, b, c in todo)}</tbody></table>
+    <div class="tok-h" style="margin-top:20px">已定与待定</div>
     <ul class="rules">
-      <li><b>像素女孩（已定）。</b>她是 iDoris 的角色，不是 Agent24 的标志。Agent24 的标志位全部换成新标志，她留给 iDoris。</li>
+      <li><b>像素女孩（已定）。</b>她是 iDoris 的角色，不是 Agent24 的标志。标志位全部换成新标志；她和口号、官网链接一起放在「关于」页。</li>
+      <li><b>口号原文（待定）。</b>示例里写的「AI Native」是占位，正式文案等 jason 给。</li>
       <li><b>数字字体（待定）。</b>定稿只有位图。「24」按外形用 Open Sans Bold 重描，和原图略有出入；如果有原始矢量文件，以它为准。</li>
     </ul>
   </div>
@@ -517,11 +525,11 @@ fonts = ''.join(f"@font-face{{font-family:'Inter VI';font-weight:{w};src:url(dat
 n = len(PAGES)
 body = ''
 for i, (cls, _, html) in enumerate(PAGES, 1):
-    foot = '' if cls == 'cover' else f'<div class="foot"><span>Agent24 视觉识别规范 · V0.2</span><span>{i:02d} / {n:02d}</span></div>'
+    foot = '' if cls == 'cover' else f'<div class="foot"><span>Agent24 视觉识别规范 · V1.0</span><span>{i:02d} / {n:02d}</span></div>'
     body += f'<section class="page {cls}" id="p{i}">{html}{foot}</section>\n'
 doc = f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Agent24 视觉识别规范 V0.2</title>
+<title>Agent24 视觉识别规范 V1.0</title>
 <style>{fonts}{CSS}</style></head><body>
 <svg width="0" height="0" style="position:absolute"><defs>{icon_defs()}</defs></svg>
 {body}<script>

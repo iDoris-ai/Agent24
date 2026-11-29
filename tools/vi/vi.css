@@ -43,6 +43,7 @@ p{font-size:14px;line-height:1.6;color:var(--muted)}
 .spec td{padding:14px 16px 14px 0;border-top:1px solid var(--border);font-size:15px;color:var(--muted);vertical-align:top}
 .spec td:first-child{color:var(--text);font-weight:600;white-space:nowrap}
 .spec td.num{color:var(--text)}
+.spec.tight td{padding:10px 16px 10px 0;font-size:14.5px}
 .spec.files td:first-child{font-weight:400;color:var(--accent)}
 .spec code{font-size:12.5px}
 
