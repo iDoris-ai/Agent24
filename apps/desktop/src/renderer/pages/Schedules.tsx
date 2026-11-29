@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useContext, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useState, useEffect, useCallback, useContext, useId, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
   listSchedules,
   createSchedule,
@@ -15,6 +15,9 @@ import { useT, useLocale, type T } from '../i18n'
 import { schedulesMessages } from './Schedules.i18n'
 import { CapabilitiesContext } from '../capabilities/types'
 import { getHistoryState, openConversation, subscribeHistory } from './chat/history'
+import { Badge, Button, Dialog, ErrorNotice, IconButton, PageHeader } from '../ui'
+import { Icon } from '../components/Icon'
+import { ToolGroup, ToolNotice } from './toolParts'
 
 type SchedKey = keyof typeof schedulesMessages.en
 
@@ -50,9 +53,9 @@ function ScheduleHome({ scheduleId, label }: { scheduleId: string; label: string
   }, [scheduleId, items])
   if (home === null) return null
   return (
-    <button className="btn" style={{ fontSize: 11 }} onClick={() => { openConversation(home); open('assistant', 'other') }}>
+    <Button type="button" size="sm" onClick={() => { openConversation(home); open('assistant', 'other') }}>
       {label}
-    </button>
+    </Button>
   )
 }
 
@@ -66,6 +69,8 @@ export default function SchedulesPage() {
   const [confirmingClear, setConfirmingClear] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [showFired, setShowFired] = useState(false)
+  const formId = useId()
+  const typeId = useId()
 
   // Create form state
   const [name, setName] = useState('')
@@ -225,209 +230,177 @@ export default function SchedulesPage() {
   const active = schedules.filter((x) => !isFiredOneTime(x))
 
   const renderRow = (s: Schedule) => {
-          // `?? enabled` is the load-bearing forward-compat fallback (design
-          // §8.2): an older daemon never sends `effective_enabled`, so this
-          // desktop build must keep reading plain `enabled` for it.
-          const eff = s.effective_enabled ?? s.enabled
-          const reason = s.owner ? disabledReasonText(s.disabled_by, t) : null
-          return (
-            <div
-              key={s.id}
-              style={{
-                border: '1px solid var(--border)',
-                borderRadius: 8,
-                padding: 12,
-                opacity: eff ? 1 : 0.55,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <strong style={{ fontSize: 13 }}>{s.name}</strong>
-                <span style={{ fontSize: 10, color: 'var(--muted)' }}>{specSummary(s.spec, t)}</span>
-                {s.owner && (
-                  <span style={{ fontSize: 10, color: 'var(--muted)' }}>
-                    {t('item.fromModule', { module: s.owner.module })}
-                  </span>
-                )}
-                {reason && (
-                  <span style={{ fontSize: 10, color: '#e0a020' }}>{reason}</span>
-                )}
-                {s.consecutive_failures > 0 && (
-                  <span style={{ fontSize: 10, color: '#e0a020' }}>
-                    {t('item.failures', { n: s.consecutive_failures })}
-                  </span>
-                )}
-                <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
-                  <ScheduleHome scheduleId={s.id} label={t('item.openConversation')} />
-                  <button className="btn" style={{ fontSize: 11 }} onClick={() => onRunNow(s.id)}>
-                    {t('item.runNow')}
-                  </button>
-                  <button className="btn" style={{ fontSize: 11 }} onClick={() => onToggle(s)}>
-                    {eff ? t('item.disable') : t('item.enable')}
-                  </button>
-                  <button className="btn" style={{ fontSize: 11 }} onClick={() => onDelete(s.id)}>
-                    {t('item.delete')}
-                  </button>
-                </div>
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>
-                {s.next_run_at ? t('item.next', { at: s.next_run_at }) : t('item.noNext')}
-                {s.last_run_at && t('item.last', { at: s.last_run_at })}
-              </div>
-              {/* `action` is null exactly when `owner` is set (design §8.1) —
-                  a module row has no AgentRun prompt to show, ever. */}
-              {s.action === null && (
-                <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
-                  {t('item.handledBy', { module: s.owner?.module ?? t('item.unknownModule') })}
-                </div>
-              )}
-            </div>
-          )
-  }
-
-  return (
-    <div className="content">
-      <div className="page-title">{t('title')}</div>
-      <div className="page-sub">{t('sub')}</div>
-
-      {operationError && <div role="alert" style={{ color: '#e05050', fontSize: 12, marginBottom: 8 }}>
-        {operationError}
-        <button className="btn" onClick={() => setOperationError(null)}>{t('error.close')}</button>
-      </div>}
-      {refreshError && <div role="alert" style={{ color: '#e05050', fontSize: 12, marginBottom: 8 }}>{refreshError}</div>}
-      {notice && <div style={{ color: '#4caf50', fontSize: 12, marginBottom: 8 }}>{notice}</div>}
-
-      {/* Create form */}
-      <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, marginBottom: 16 }}>
-        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>{t('form.title')}</div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <input
-            aria-label={t('form.nameLabel')}
-            placeholder={t('form.namePlaceholder')}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            style={inputStyle}
-          />
-          <input
-            aria-label={t('form.promptLabel')}
-            placeholder={t('form.promptPlaceholder')}
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            style={inputStyle}
-          />
-          <div style={{ display: 'flex', gap: 6 }}>
-            {(['cron', 'every', 'at'] as SpecType[]).map((st) => (
-              <button
-                key={st}
-                className={`btn${specType === st ? ' btn-primary' : ''}`}
-                style={{ fontSize: 11 }}
-                onClick={() => setSpecType(st)}
-              >
-                {t(`form.type.${st}`)}
-              </button>
-            ))}
-          </div>
-
-          {specType === 'cron' && (
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input
-                aria-label={t('form.cronLabel')}
-                placeholder="0 8 * * *"
-                value={expr}
-                onChange={(e) => setExpr(e.target.value)}
-                style={{ ...inputStyle, flex: 2, fontFamily: 'monospace' }}
-              />
-              <input
-                aria-label={t('form.tzLabel')}
-                placeholder="UTC"
-                value={tz}
-                onChange={(e) => setTz(e.target.value)}
-                style={{ ...inputStyle, flex: 1 }}
-              />
-            </div>
-          )}
-          {specType === 'every' && (
-            <input
-              aria-label={t('form.secsLabel')}
-              type="number"
-              placeholder={t('form.secsPlaceholder')}
-              value={secs}
-              onChange={(e) => setSecs(e.target.value)}
-              style={inputStyle}
-            />
-          )}
-          {specType === 'at' && (
-            <input
-              aria-label={t('form.tsLabel')}
-              type="datetime-local"
-              value={atLocal}
-              onChange={(e) => { setAtLocal(e.target.value); setTs(localToIso(e.target.value)) }}
-              style={inputStyle}
-            />
-          )}
-
-          {/* Live preview */}
-          <div style={{ fontSize: 12 }} data-testid="preview">
-            {preview.isError ? (
-              <span style={{ color: '#e05050' }}>{t('preview.next', { value: preview.message ?? '' })}</span>
-            ) : preview.next ? (
-              <span style={{ color: 'var(--muted)' }}>
-                {t('preview.next', { value: formatPreview(preview.next) })}
-                {preview.approximate && t('preview.approx')}
-              </span>
-            ) : (
-              <span style={{ color: 'var(--muted)' }}>{t('preview.next', { value: preview.message ?? '' })}</span>
+    // `?? enabled` is the load-bearing forward-compat fallback (design
+    // §8.2): an older daemon never sends `effective_enabled`, so this
+    // desktop build must keep reading plain `enabled` for it.
+    const eff = s.effective_enabled ?? s.enabled
+    const reason = s.owner ? disabledReasonText(s.disabled_by, t) : null
+    return (
+      <li key={s.id} className={`tl-row${eff ? '' : ' tl-row--muted'}`}>
+        <span className="tl-row-icon"><Icon name="clock" /></span>
+        <div className="tl-row-main">
+          <div className="tl-row-title">
+            <span>{s.name}</span>
+            {reason && <Badge tone={s.disabled_by === 'user' ? 'neutral' : 'warning'}>{reason}</Badge>}
+            {s.consecutive_failures > 0 && (
+              <Badge tone="warning">{t('item.failures', { n: s.consecutive_failures })}</Badge>
             )}
           </div>
-
-          <button className="btn btn-primary" style={{ fontSize: 12, alignSelf: 'flex-start' }} onClick={onCreate}>
-            {t('form.create')}
-          </button>
+          <div className="tl-row-desc sched-desc">
+            <span className="tl-mono">{specSummary(s.spec, t)}</span>
+            {s.owner && <span>{t('item.fromModule', { module: s.owner.module })}</span>}
+            <span>
+              {s.next_run_at ? t('item.next', { at: s.next_run_at }) : t('item.noNext')}
+              {s.last_run_at && t('item.last', { at: s.last_run_at })}
+            </span>
+            {/* `action` is null exactly when `owner` is set (design §8.1) —
+                a module row has no AgentRun prompt to show, ever. */}
+            {s.action === null && (
+              <span>{t('item.handledBy', { module: s.owner?.module ?? t('item.unknownModule') })}</span>
+            )}
+          </div>
         </div>
-      </div>
+        <div className="tl-row-side">
+          <ScheduleHome scheduleId={s.id} label={t('item.openConversation')} />
+          <Button type="button" size="sm" variant="ghost" onClick={() => onRunNow(s.id)}>
+            {t('item.runNow')}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => onToggle(s)}>
+            {eff ? t('item.disable') : t('item.enable')}
+          </Button>
+          <IconButton type="button" size="sm" variant="ghost" aria-label={t('item.delete')} title={t('item.delete')} onClick={() => onDelete(s.id)}>
+            <Icon name="trash" />
+          </IconButton>
+        </div>
+      </li>
+    )
+  }
+
+  const types: SpecType[] = ['cron', 'every', 'at']
+
+  return (
+    <div className="content tl-page">
+      <PageHeader title={t('title')} subtitle={t('sub')} />
+
+      {operationError && (
+        <ErrorNotice message={operationError} actionLabel={t('error.close')} onAction={() => setOperationError(null)} className="sched-error" />
+      )}
+      {refreshError && <ToolNotice tone="danger" role="alert">{refreshError}</ToolNotice>}
+      {notice && <ToolNotice tone="success" role="status">{notice}</ToolNotice>}
+
+      {/* Create form */}
+      <section className="tl-card tl-card--pad" aria-labelledby={formId}>
+        <h2 className="tl-card-title" id={formId}>{t('form.title')}</h2>
+        <div className="tl-field-row">
+          <label className="tl-field">
+            <span>{t('form.nameLabel')}</span>
+            <input placeholder={t('form.namePlaceholder')} value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label className="tl-field">
+            <span>{t('form.promptLabel')}</span>
+            <input placeholder={t('form.promptPlaceholder')} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+          </label>
+        </div>
+        <div className="tl-field-row">
+          <div className="tl-field">
+            <span id={typeId}>{t('form.typeLabel')}</span>
+            <div className="ui-segmented sched-types" role="group" aria-labelledby={typeId}>
+              {types.map((st) => (
+                <button key={st} type="button" aria-pressed={specType === st} onClick={() => setSpecType(st)}>
+                  {t(`form.type.${st}`)}
+                </button>
+              ))}
+            </div>
+          </div>
+          {specType === 'cron' && (
+            <>
+              <label className="tl-field">
+                <span>{t('form.cronLabel')}</span>
+                <input className="tl-mono" placeholder="0 8 * * *" value={expr} onChange={(e) => setExpr(e.target.value)} />
+              </label>
+              <label className="tl-field">
+                <span>{t('form.tzLabel')}</span>
+                <input placeholder="UTC" value={tz} onChange={(e) => setTz(e.target.value)} />
+              </label>
+            </>
+          )}
+          {specType === 'every' && (
+            <label className="tl-field">
+              <span>{t('form.secsLabel')}</span>
+              <input type="number" placeholder={t('form.secsPlaceholder')} value={secs} onChange={(e) => setSecs(e.target.value)} />
+            </label>
+          )}
+          {specType === 'at' && (
+            <label className="tl-field">
+              <span>{t('form.tsLabel')}</span>
+              <input type="datetime-local" value={atLocal} onChange={(e) => { setAtLocal(e.target.value); setTs(localToIso(e.target.value)) }} />
+            </label>
+          )}
+        </div>
+
+        <div className="sched-form-foot">
+          {/* Live preview */}
+          <p className={`tl-hint${preview.isError ? ' tl-bad' : ''}`} data-testid="preview">
+            {preview.isError ? (
+              t('preview.next', { value: preview.message ?? '' })
+            ) : preview.next ? (
+              <>
+                {t('preview.next', { value: formatPreview(preview.next) })}
+                {preview.approximate && t('preview.approx')}
+              </>
+            ) : (
+              t('preview.next', { value: preview.message ?? '' })
+            )}
+          </p>
+          <Button type="button" variant="primary" onClick={onCreate}>
+            {t('form.create')}
+          </Button>
+        </div>
+      </section>
 
       {/* List */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {active.length === 0 && (
-          <div style={{ fontSize: 12, color: 'var(--muted)' }}>{t(schedules.length ? 'list.noActive' : 'list.empty')}</div>
+      <ToolGroup title={t('list.title')}>
+        {active.length === 0 ? (
+          <div className="tl-card"><p className="tl-empty">{t(schedules.length ? 'list.noActive' : 'list.empty')}</p></div>
+        ) : (
+          <ul className="tl-card tl-list">{active.map(renderRow)}</ul>
         )}
-        {active.map(renderRow)}
-      </div>
+      </ToolGroup>
 
       {/* Fired one-time rows (e.g. the agent's self-wake): kept for audit, but
           folded away so they don't bury live schedules. */}
       {fired.length > 0 && (
-        <div style={{ marginTop: 16 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: 12, color: 'var(--muted)' }}>{t('fired.summary', { n: fired.length })}</span>
-            <button className="btn" style={{ fontSize: 11 }} onClick={() => setShowFired((v) => !v)}>
-              {showFired ? t('fired.collapse') : t('fired.expand')}
-            </button>
-            <button
-              className="btn"
-              style={{ fontSize: 11 }}
-              disabled={clearing}
-              onClick={() => setConfirmingClear(true)}
-            >
-              {t('fired.clear')}
-            </button>
+        <div className="tl-card sched-fired">
+          <div className="tl-row">
+            <span className="tl-row-icon"><Icon name="checkCircle" /></span>
+            <span className="tl-row-main tl-row-title">{t('fired.summary', { n: fired.length })}</span>
+            <div className="tl-row-side">
+              <Button type="button" size="sm" variant="ghost" disabled={clearing} onClick={() => setConfirmingClear(true)}>
+                {t('fired.clear')}
+              </Button>
+              <Button type="button" size="sm" variant="ghost" aria-expanded={showFired} onClick={() => setShowFired((v) => !v)}>
+                {showFired ? t('fired.collapse') : t('fired.expand')}
+                <Icon name={showFired ? 'chevronUp' : 'chevronDown'} />
+              </Button>
+            </div>
           </div>
-          {confirmingClear && (
-            <div style={{ marginTop: 8, padding: 8, background: 'var(--surface2)', borderRadius: 6 }}>
-              <div style={{ fontSize: 12, marginBottom: 6 }}>{t('fired.confirm', { n: fired.length })}</div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button className="btn btn-primary" disabled={clearing} onClick={() => onClearFired(fired.map((f) => f.id))}>
-                  {t('fired.confirmAction')}
-                </button>
-                <button className="btn" disabled={clearing} onClick={() => setConfirmingClear(false)}>{t('fired.cancel')}</button>
-              </div>
-            </div>
-          )}
-          {showFired && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
-              {fired.map(renderRow)}
-            </div>
-          )}
+          {showFired && <ul className="tl-list sched-fired-list">{fired.map(renderRow)}</ul>}
         </div>
+      )}
+      {fired.length > 0 && confirmingClear && (
+        <Dialog
+          title={t('fired.clear')}
+          closeLabel={t('error.close')}
+          onClose={() => { if (!clearing) setConfirmingClear(false) }}
+          actions={<>
+            <Button type="button" variant="ghost" disabled={clearing} onClick={() => setConfirmingClear(false)}>{t('fired.cancel')}</Button>
+            <Button type="button" variant="danger" disabled={clearing} onClick={() => onClearFired(fired.map((f) => f.id))}>
+              {t('fired.confirmAction')}
+            </Button>
+          </>}
+        >
+          <p>{t('fired.confirm', { n: fired.length })}</p>
+        </Dialog>
       )}
     </div>
   )
@@ -455,13 +428,4 @@ function specSummary(spec: ScheduleSpec, t: T<SchedKey>): string {
   if (spec.type === 'cron') return `cron ${spec.expr}${spec.tz ? ` @${spec.tz}` : ''}`
   if (spec.type === 'every') return t('spec.every', { secs: spec.secs })
   return t('spec.at', { ts: spec.ts })
-}
-
-const inputStyle: React.CSSProperties = {
-  fontSize: 12,
-  padding: '5px 8px',
-  background: 'var(--surface2)',
-  border: '1px solid var(--border)',
-  borderRadius: 6,
-  color: 'var(--text)',
 }

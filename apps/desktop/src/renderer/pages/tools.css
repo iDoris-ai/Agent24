@@ -146,3 +146,16 @@
 .cap-mounted-head { margin-bottom: 14px; }
 .cap-mounted-actions { display: flex; justify-content: flex-end; }
 .tl-pre-line .tl-notice-body { white-space: pre-line; }
+
+/* ── 主动：类型分段（按钮带 aria-pressed）、表单底行、说明行用点隔开、已完成折叠卡 ── */
+.ui-segmented.sched-types { align-self: flex-start; }
+.sched-types button {
+  min-height: 28px; padding: 0 14px; border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: var(--fs-small); font-weight: 600;
+}
+.sched-types button:where(:hover:not(:disabled)) { color: var(--text); background: none; }
+.sched-types button[aria-pressed="true"] { color: var(--text); background: var(--surface2); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.sched-form-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.sched-form-foot .tl-hint { flex: 1 1 280px; }
+.sched-desc { display: flex; flex-wrap: wrap; }
+.sched-desc > * + *::before { content: '·'; margin: 0 6px; color: var(--weak); }
+.sched-fired-list { border-top: 1px solid var(--border); }
