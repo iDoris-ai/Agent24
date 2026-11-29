@@ -1,35 +1,11 @@
 {
   "totals": {
-    "inlineStyle": 205,
-    "color": 101,
-    "fontSize": 14,
+    "inlineStyle": 69,
+    "color": 54,
+    "fontSize": 4,
     "emoji": 0
   },
   "files": {
-    "pages/Memory.tsx": {
-      "inlineStyle": 22,
-      "color": 3,
-      "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/Models.tsx": {
-      "inlineStyle": 11,
-      "color": 2,
-      "fontSize": 1,
-      "emoji": 0
-    },
-    "pages/ModulesManager.tsx": {
-      "inlineStyle": 32,
-      "color": 33,
-      "fontSize": 4,
-      "emoji": 0
-    },
-    "pages/Schedules.tsx": {
-      "inlineStyle": 41,
-      "color": 6,
-      "fontSize": 4,
-      "emoji": 0
-    },
     "pages/chat/HistoryMenu.tsx": {
       "inlineStyle": 1,
       "color": 0,
@@ -100,12 +76,6 @@
       "inlineStyle": 0,
       "color": 27,
       "fontSize": 0,
-      "emoji": 0
-    },
-    "pages/voice/VoicePanel.tsx": {
-      "inlineStyle": 30,
-      "color": 3,
-      "fontSize": 1,
       "emoji": 0
     }
   }
