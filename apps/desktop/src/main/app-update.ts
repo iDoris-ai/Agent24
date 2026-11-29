@@ -133,22 +133,25 @@ export class AppUpdater {
     try { before = fs.readFileSync(last, 'utf8').trim() } catch { /* 第一次运行 */ }
     try { fs.writeFileSync(last, this.deps.version) } catch { /* 下次再记 */ }
     if (before && before !== this.deps.version) this.state = { ...this.state, updatedTo: this.deps.version }
-    this.sweep()
     const dev = isDev(this.deps.version)
     this.timers.push(setInterval(() => { void this.check() }, dev ? LOCAL_EVERY_MS : FEED_EVERY_MS))
-    void this.check()
+    // 先清完再看：清理会删掉半截的下载目录
+    void this.sweep().then(() => this.check())
   }
 
   stop(): void { for (const t of this.timers.splice(0)) clearInterval(t) }
 
   /** 换上的、半截的下载都删掉；出包机放好还没装的开发包留着。 */
-  private sweep(): void {
-    try {
-      for (const name of fs.readdirSync(this.dir)) {
-        if (name !== 'local') fs.rmSync(path.join(this.dir, name), { recursive: true, force: true })
-      }
-      fs.rmSync(path.join(this.dir, 'local', 'Agent24.app.old'), { recursive: true, force: true })
-    } catch { /* 还没有这个目录 */ }
+  private async sweep(): Promise<void> {
+    let names: string[] = []
+    try { names = fs.readdirSync(this.dir) } catch { return /* 还没有这个目录 */ }
+    for (const name of names) if (name !== 'local') await this.remove(path.join(this.dir, name))
+    await this.remove(path.join(this.dir, 'local', 'Agent24.app.old'))
+  }
+
+  /** Electron 的 fs 把 app.asar 当目录，删不了 .app，所以用 /bin/rm。 */
+  private async remove(target: string): Promise<void> {
+    await this.deps.run('/bin/rm')(['-rf', target])
   }
 
   /** 看一次有没有新版本，有就准备好。同时只跑一个。 */
@@ -177,7 +180,7 @@ export class AppUpdater {
     this.writable()
     this.set({ phase: 'downloading', version: r.version, notes: r.notes, error: null })
     const home = path.join(this.dir, r.version)
-    fs.rmSync(home, { recursive: true, force: true })
+    await this.remove(home)
     fs.mkdirSync(home, { recursive: true, mode: 0o700 })
     const dmg = path.join(home, 'update.dmg')
     await this.download(r, dmg)
@@ -199,9 +202,10 @@ export class AppUpdater {
     if (!isDev(version) || !newer(base(version), base(this.deps.version))) return
     if (this.staged?.version === version) return
     if (this.state.phase === 'failed' && this.state.version === version) return
-    this.writable()
     this.staged = null
+    // 先记下版本：同一个包失败过一次就不再每 10 秒重报
     this.state = { ...this.state, version, notes: '' }
+    this.writable()
     await this.accept(path.join(local, 'Agent24.app'), version)
   }
 
