@@ -18,6 +18,10 @@ html.glass-window, html.glass-window body { background: transparent; }
 .sidebar-main { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .sidebar-main[hidden] { display: none; }
 .sidebar-nav { padding: 4px 10px; }
+/* 对话多时只滚历史列表，「已固定」和底部的能力中心、设置一直看得到；窗口太矮放不下时整栏再滚 */
+.sidebar-nav > * { flex: none; }
+.sidebar-nav > .chat-history { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+.sidebar-nav > .chat-history:has(.chat-history-item) { min-height: 150px; }
 .quick-open {
   display: flex; align-items: center; gap: 8px; flex: none; height: 32px; min-height: 0; margin: 0 10px 8px; padding: 0 12px;
   border: 1px solid var(--lens-line); border-radius: 999px; background: var(--side-hover); color: var(--side-weak); font-size: var(--fs-small);

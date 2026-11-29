@@ -142,7 +142,7 @@ button { cursor: pointer; font-family: var(--font); }
 .nav-badge { margin-left: auto; min-width: 20px; border-radius: 12px; padding: 1px 6px; background: var(--accent-dim); color: var(--text); text-align: center; }
 /* M6 C2: a banner across the top of a page (components/Banner.tsx). */
 .banner { padding: 8px 16px 0; }
-.banner-action { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--accent-dim); color: var(--text); font: inherit; cursor: pointer; }
+.banner-action { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--accent-dim); color: var(--text); font: inherit; font-size: var(--fs-body); cursor: pointer; }
 .banner-action:hover, .banner-action:focus-visible { border-color: var(--focus); outline: none; }
 .banner-action:disabled { cursor: default; opacity: 0.6; }
 /* Neutral: gold is kept for the page's one main action (VI). */

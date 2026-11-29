@@ -112,14 +112,14 @@ export function ChatColumn({ conversation, model, document, facts, documents }: 
               <Icon name="edit" />{t('history.menu.rename')}</button>
           )}
           {groups.groups.length > 0 && !archived && (
-            <label className="column-action"><Icon name="box" />{t('history.menu.moveTo')}
+            <label className="column-action"><Icon name="folder" />{t('history.menu.moveTo')}
               <select value={item.group_id ?? ''} onChange={e => void moveConversation(item.id, e.target.value || null)}>
                 <option value="">{t('history.recent')}</option>
                 {groups.groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
               </select></label>
           )}
           <button type="button" className="column-action" disabled={busy || archived} onClick={() => void archiveConversation(item.id)}>
-            <Icon name="mark" />{t('history.menu.archive')}</button>
+            <Icon name="box" />{t('history.menu.archive')}</button>
           <button type="button" className="column-action danger" disabled={busy} onClick={remove}>
             <Icon name="trash" />{t('history.menu.delete')}</button>
         </ColumnSection>
