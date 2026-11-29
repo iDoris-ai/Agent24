@@ -417,5 +417,5 @@ function disabledReasonText(by: DisabledBy | undefined, t: T<SchedKey>): string 
 function specSummary(spec: ScheduleSpec, t: T<SchedKey>): string {
   if (spec.type === 'cron') return `cron ${spec.expr}${spec.tz ? ` @${spec.tz}` : ''}`
   if (spec.type === 'every') return t('spec.every', { secs: spec.secs })
-  return t('spec.at', { ts: spec.ts })
+  return t('spec.at', { ts: formatDateTime(spec.ts) })
 }
