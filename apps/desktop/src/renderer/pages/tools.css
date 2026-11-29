@@ -3,9 +3,9 @@
    提示条、错误条、空态、加载态在这里统一一种写法。只用主题变量和六档字号。 */
 
 /* ── 页面 ── */
-.tl-page > * { max-width: 920px; margin-left: auto; margin-right: auto; }
+.tl-page > :not(.ui-dialog-backdrop) { max-width: 920px; margin-left: auto; margin-right: auto; }
 .tl-page > .ui-page-header { margin-bottom: 22px; }
-.tl-page > * + * { margin-top: 14px; }
+.tl-page > * + :not(.ui-dialog-backdrop) { margin-top: 14px; }
 .tl-page > .ui-page-header + * { margin-top: 0; }
 
 /* ── 分区：标题、一行说明、一张卡 ── */
@@ -26,6 +26,7 @@
 .tl-card--dashed { border-style: dashed; }
 .tl-card > .tl-row + .tl-row, .tl-list > li + li { border-top: 1px solid var(--border); }
 .tl-list { margin: 0; padding: 0; list-style: none; }
+.tl-card.tl-list { padding: 0 18px; }
 .tl-card-title { color: var(--text); font-size: var(--fs-heading); font-weight: 600; line-height: 1.25; }
 .tl-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 

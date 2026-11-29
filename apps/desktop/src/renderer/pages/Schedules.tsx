@@ -247,7 +247,7 @@ export default function SchedulesPage() {
             )}
           </div>
           <div className="tl-row-desc sched-desc">
-            <span className="tl-mono">{specSummary(s.spec, t)}</span>
+            <span>{specSummary(s.spec, t)}</span>
             {s.owner && <span>{t('item.fromModule', { module: s.owner.module })}</span>}
             <span>
               {s.next_run_at ? t('item.next', { at: s.next_run_at }) : t('item.noNext')}
