@@ -2,10 +2,10 @@
   margin: 12px 0 16px;
   padding: 16px;
   background: var(--surface2);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   overflow-wrap: anywhere;
 }
-.idoris-panel h2 { margin: 0 0 12px; font-size: 16px; }
+.idoris-panel h2 { margin: 0 0 12px; font-size: var(--fs-heading); }
 .idoris-panel p { margin: 8px 0; }
 .idoris-panel button, .idoris-panel a { margin: 8px 12px 0 0; }
 .idoris-setup { display: grid; gap: 8px; border: 0; padding: 8px 0; min-width: 0; }
@@ -17,8 +17,8 @@
   font: inherit;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
 }
 .idoris-check { display: flex; gap: 8px; align-items: flex-start; }
 .idoris-check input { flex-shrink: 0; margin-top: 4px; }
@@ -26,7 +26,7 @@
 .idoris-panel :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .idoris-candidates { padding-inline-start: 20px; }
 .idoris-candidates li { margin-block: 8px; }
-.idoris-engines h3 { margin: 12px 0 8px; font-size: 14px; }
+.idoris-engines h3 { margin: 12px 0 8px; font-size: var(--fs-strong); }
 .idoris-engines ul { list-style: none; margin: 0; padding: 0; }
 .idoris-engines li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 6px 0; }
 .idoris-engine-state, .idoris-engine-reason { color: var(--muted); }

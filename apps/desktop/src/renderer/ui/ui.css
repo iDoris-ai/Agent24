@@ -1,37 +1,138 @@
-.ui-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-weight: 600; }
-.ui-button--md { min-height: 40px; padding: 8px 14px; }
-.ui-button--sm { min-height: 32px; padding: 5px 10px; font-size: 12px; }
-.ui-button--primary { color: #17150d; background: var(--accent); border-color: var(--accent); font-weight: 700; }
-.ui-button--primary:hover:not(:disabled) { background: #f0d36a; border-color: #f0d36a; }
-.ui-button--secondary { background: transparent; }
-.ui-button--ghost { background: transparent; border-color: transparent; color: var(--muted); }
-.ui-button--danger { background: var(--danger); border-color: var(--danger); color: #160b09; }
-.ui-icon-button { width: 34px; min-width: 34px; padding: 0; }
+/* 基础件（VI V1.0 + V1.1，docs/design/vi/README.md）。
+   一份规则同时给 React 组件（ui/index.tsx）和旧类名（.btn、.tag、.settings-switch…）用，
+   旧页面不改 tsx 就是同一个外观。main.tsx 最先引入本文件，页面自己的单类规则排在后面，可以覆盖这里。
+   悬停等状态包在 :where() 里，不抬高优先级。 */
+
+/* ── 按钮：胶囊；次要是默认，主要是金色实心（一屏最多一处），幽灵无边，危险是状态色描边 ── */
+.ui-button, .btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 32px; padding: 0 15px; border: 1px solid var(--border-strong); border-radius: 999px;
+  background: transparent; color: var(--text); font: 600 var(--fs-body)/1.35 var(--font); white-space: nowrap;
+  transition: border-color .15s, background .15s, color .15s, opacity .15s;
+}
+.ui-button:where(:hover:not(:disabled)), .btn:where(:hover:not(:disabled)) { background: var(--surface2); border-color: var(--border-stronger); }
+.ui-button:where(:disabled), .btn:where(:disabled) { opacity: .48; cursor: not-allowed; }
+.ui-button--sm { min-height: 26px; padding: 0 11px; font-size: var(--fs-small); }
+.ui-button--primary, .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
+.ui-button--primary:where(:hover:not(:disabled)), .btn-primary:where(:hover:not(:disabled)) {
+  background: color-mix(in srgb, var(--accent) 86%, var(--text)); border-color: color-mix(in srgb, var(--accent) 86%, var(--text));
+}
+.ui-button--ghost { border-color: transparent; color: var(--muted); }
+.ui-button--ghost:where(:hover:not(:disabled)) { color: var(--text); border-color: transparent; }
+.ui-button--danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border-strong)); }
+.ui-button--danger:where(:hover:not(:disabled)) { background: color-mix(in srgb, var(--danger) 10%, transparent); border-color: var(--danger); }
+.btn-link {
+  min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; font: inherit; color: var(--accent);
+  text-decoration: underline; text-underline-offset: 2px;
+}
+.btn-link:where(:hover:not(:disabled)) { background: none; }
+/* 图标按钮：正圆，图标居中 */
+.ui-icon-button, .tool-btn {
+  display: grid; place-items: center; flex: none; width: 30px; height: 30px; min-width: 30px; min-height: 0; padding: 0;
+  border: 1px solid var(--border-strong); border-radius: 999px; background: transparent; color: var(--muted);
+}
+.ui-icon-button:where(:hover:not(:disabled)), .tool-btn:where(:hover:not(:disabled)) { color: var(--text); background: var(--surface2); }
+.ui-icon-button.ui-button--sm { width: 26px; height: 26px; min-width: 26px; }
+.ui-icon-button.ui-button--ghost { border-color: transparent; }
+
+/* ── 输入：圆角 8、表面二底（元素本身的默认样式在 styles.css 的 :where(input…)） ── */
 .ui-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.ui-field label { color: var(--text); font-size: 13px; }
-.ui-field small { font-size: 12px; line-height: 1.4; }
+.ui-field label { color: var(--text); font-size: var(--fs-body); }
+.ui-field small { font-size: var(--fs-small); line-height: 1.4; }
 .ui-field-hint { color: var(--weak); }
 .ui-field-error { color: var(--danger); }
 .ui-field [aria-invalid="true"] { border-color: var(--danger); }
-.ui-card { padding: 20px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
-.ui-card-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.ui-card-header h2 { font-size: 16px; }
+
+/* ── 卡片：圆角 12、细边、表面底 ── */
+.ui-card { padding: 16px 18px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); }
+.ui-card-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.ui-card-header h2 { font-size: var(--fs-heading); font-weight: 600; line-height: 1.25; }
 .ui-card-actions, .ui-page-header-actions { display: flex; align-items: center; gap: 8px; }
-.ui-segmented { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
-.ui-segmented [role="tab"] { min-height: 30px; padding: 5px 11px; border: 0; border-radius: 7px; color: var(--muted); }
-.ui-segmented [aria-selected="true"] { color: var(--text); background: var(--surface2); }
-.ui-badge { display: inline-flex; align-items: center; min-height: 22px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); background: var(--surface); font-size: 11px; font-weight: 600; }
+
+/* ── 列表行：卡片里的一行或一张行卡（设置行、能力行、模型行） ── */
+.ui-list-row, .setting-row, .cap-row, .model-row {
+  display: flex; align-items: center; gap: 14px; padding: 12px 16px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card);
+}
+.ui-list-row-main { flex: 1; min-width: 0; }
+.ui-list-row-title { display: block; font-size: var(--fs-body); font-weight: 600; }
+.ui-list-row-desc { display: block; margin-top: 2px; font-size: var(--fs-small); color: var(--muted); }
+.ui-list-row-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+/* ── 标签：状态色文字加中性底，不拿金色表示状态 ── */
+.ui-badge, .tag, .model-badge {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding: 1px 8px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--surface2); color: var(--muted);
+  font-size: var(--fs-label); font-weight: 600; line-height: 1.6; white-space: nowrap;
+}
 .ui-badge--accent { color: var(--accent); border-color: var(--accent-border); background: var(--accent-surface); }
-.ui-badge--success { color: var(--success); }
+.ui-badge--success, .badge-fixed { color: var(--success); }
 .ui-badge--warning { color: var(--warning); }
 .ui-badge--danger { color: var(--danger); }
-.ui-empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px; text-align: center; color: var(--muted); }
-.ui-error-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--danger) 8%, var(--surface)); color: var(--text); font-size: 13px; }
+.badge-ondemand { color: var(--text); }
+
+/* ── 开关：开启态正文色，圆钮是背景色 ── */
+.ui-switch, .settings-switch {
+  display: flex; align-items: center; flex-shrink: 0; width: 40px; height: 22px; min-height: 0; padding: 2px;
+  border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface2);
+}
+.ui-switch[aria-checked="true"], .settings-switch[aria-checked="true"] { background: var(--text); border-color: var(--text); }
+.ui-switch-knob, .settings-switch-knob { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); transition: transform .15s; }
+.ui-switch[aria-checked="true"] .ui-switch-knob, .settings-switch[aria-checked="true"] .settings-switch-knob { transform: translateX(18px); background: var(--bg); }
+.ui-switch:where(:hover:not(:disabled)), .settings-switch:where(:hover:not(:disabled)) { border-color: var(--border-stronger); }
+.ui-switch[aria-checked="true"]:where(:hover:not(:disabled)), .settings-switch[aria-checked="true"]:where(:hover:not(:disabled)) { background: var(--text); border-color: var(--text); }
+.ui-switch:disabled, .settings-switch:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ── 分区标签：当前项正文色加 2px 下划线，其余次文字色 ── */
+.ui-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--border); }
+.ui-tabs [role="tab"] {
+  min-height: 0; margin-bottom: -1px; padding: 8px 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: none; color: var(--muted); font-size: var(--fs-body); font-weight: 600;
+}
+.ui-tabs [role="tab"]:where(:hover:not(:disabled)) { color: var(--text); background: none; }
+.ui-tabs [aria-selected="true"] { color: var(--text); border-bottom-color: var(--text); }
+
+/* ── 分段控件：在两三个视图之间切换 ── */
+.ui-segmented { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); }
+.ui-segmented [role="tab"] { min-height: 26px; padding: 0 12px; border: 0; border-radius: 999px; color: var(--muted); font-size: var(--fs-small); font-weight: 600; }
+.ui-segmented [role="tab"]:where(:hover:not(:disabled)) { color: var(--text); background: none; }
+.ui-segmented [aria-selected="true"] { color: var(--text); background: var(--surface2); box-shadow: inset 0 0 0 1px var(--border-strong); }
+
+/* ── 空态 ── */
+.ui-empty, .empty-state { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 40px 24px; text-align: center; color: var(--muted); font-size: var(--fs-body); }
+.ui-empty .icon-line { color: var(--weak); }
+
+/* ── 错误条：一句话加一个动作，原始信息折起来 ── */
+.ui-error-notice {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface)); color: var(--text); font-size: var(--fs-body);
+}
+.ui-error-notice > .icon-line { color: var(--danger); }
 .ui-error-notice p { flex: 1 1 240px; }
 .ui-error-notice details { flex-basis: 100%; color: var(--muted); }
-.ui-error-notice summary { width: fit-content; cursor: pointer; font-size: 12px; }
-.ui-error-notice pre { max-height: 180px; overflow: auto; margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, monospace; }
+.ui-error-notice summary { width: fit-content; cursor: pointer; font-size: var(--fs-small); }
+.ui-error-notice pre { max-height: 180px; overflow: auto; margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-small)/1.5 ui-monospace, monospace; }
+
+/* ── 对话框：遮罩加一张卡片；快速切换（QuickSwitch）也用这一套 ── */
+.ui-dialog-backdrop, .quick-switch-backdrop {
+  position: fixed; inset: 0; z-index: 1000; display: flex; justify-content: center; align-items: flex-start;
+  padding: min(15vh, 100px) 16px 16px; background: var(--scrim);
+}
+.ui-dialog, .quick-switch {
+  display: flex; flex-direction: column; width: 480px; max-width: 100%; max-height: 100%; overflow: hidden;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-card);
+  box-shadow: 0 16px 64px var(--shadow);
+}
+/* 打开时焦点落在面板上，面板本身不画焦点框 */
+.ui-dialog:focus { outline: none; }
+.ui-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px 8px; }
+.ui-dialog-header h2 { font-size: var(--fs-heading); font-weight: 600; line-height: 1.25; }
+.ui-dialog-body { padding: 4px 18px 16px; overflow-y: auto; font-size: var(--fs-body); line-height: 1.5; }
+.ui-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px 16px; border-top: 1px solid var(--border); }
+
+/* ── 页头：22/700 标题加 13 次文字说明 ── */
 .ui-page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.ui-page-header h1 { font-size: 22px; }
-.ui-page-header p { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.ui-page-header h1, .page-title { font-size: var(--fs-title); font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; }
+.ui-page-header p { margin-top: 4px; color: var(--muted); font-size: var(--fs-body); }
 @media (max-width: 600px) { .ui-page-header { align-items: flex-start; flex-direction: column; } }
