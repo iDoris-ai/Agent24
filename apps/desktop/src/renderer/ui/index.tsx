@@ -38,7 +38,7 @@ export function SegmentedTabs({ tabs, value, onChange, label }: { tabs: Array<{ 
 export function Badge({ tone = 'neutral', children }: { tone?: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'; children: ReactNode }) { return <span className={`ui-badge ui-badge--${tone}`}>{children}</span> }
 export function EmptyState({ description, action }: { description: string; action?: ReactNode }) { return <div className="ui-empty"><p>{description}</p>{action}</div> }
 export function ErrorNotice({ message, actionLabel, detailsLabel = 'Details', onAction, details, className = '' }: { message: string; actionLabel: string; detailsLabel?: string; onAction: () => void; details?: ReactNode; className?: string }) {
-  return <div className={`ui-error-notice ${className}`.trim()} role="alert"><p>{message}</p><Button variant="secondary" size="sm" onClick={onAction}>{actionLabel}</Button>{details != null && <details><summary>{detailsLabel}</summary><pre>{details}</pre></details>}</div>
+  return <div className={`ui-error-notice ${className}`.trim()} role="alert"><Icon name="warning" /><p>{message}</p><Button type="button" variant="secondary" size="sm" onClick={onAction}>{actionLabel}</Button>{details != null && <details><summary>{detailsLabel}</summary><pre>{details}</pre></details>}</div>
 }
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
   return <header className="ui-page-header"><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{actions && <div className="ui-page-header-actions">{actions}</div>}</header>
