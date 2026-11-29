@@ -6,7 +6,8 @@
     python3 tools/vi/render_icons.py
 
 写出 apps/desktop/assets/ 下的 icon.icns、icon.png、trayTemplate.png、
-trayTemplate@2x.png 和 brand-source.json（记下所用 SVG 的 sha256，测试据此
+trayTemplate@2x.png 和 brand-source.json，以及 docs/design/vi/assets/ 下的
+GitHub 社交预览图 agent24-social-preview.png（1280 × 640，矢量稿由 build_vi.py 生成）（记下所用 SVG 的 sha256，测试据此
 发现「改了 SVG 却没重新渲染」）。
 
 需要一个 Chromium 的 headless shell 来渲染透明底 PNG：默认找 Playwright
@@ -26,6 +27,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 VI = 'docs/design/vi/assets'
 OUT = os.path.join(ROOT, 'apps/desktop/assets')
 ICON, ICON_SMALL, MONO = f'{VI}/agent24-icon.svg', f'{VI}/agent24-icon-small.svg', f'{VI}/agent24-symbol-mono.svg'
+SOCIAL = f'{VI}/agent24-social-preview.svg'
 # VI：48 px 及以下用不带 24 的小尺寸版。
 SMALL_MAX = 48
 # VI：macOS 图标按系统模板留边，1024 画布里底板占 824。
@@ -40,14 +42,15 @@ def shell():
     return found
 
 
-def shot(tmp, name, body, px):
-    """把一段 HTML 渲染成 px × px 的透明底 PNG。"""
+def shot(tmp, name, body, px, h=None):
+    """把一段 HTML 渲染成 px × px（或 px × h）的透明底 PNG。"""
+    h = h or px
     page = os.path.join(tmp, name + '.html')
     out = os.path.join(tmp, name + '.png')
     with open(page, 'w') as f:
-        f.write(f'<html><body style="margin:0;width:{px}px;height:{px}px;overflow:hidden;background:transparent">{body}</body></html>')
+        f.write(f'<html><body style="margin:0;width:{px}px;height:{h}px;overflow:hidden;background:transparent">{body}</body></html>')
     subprocess.run([shell(), '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1',
-                    '--default-background-color=00000000', f'--window-size={px},{px}',
+                    '--default-background-color=00000000', f'--window-size={px},{h}',
                     f'--screenshot={out}', 'file://' + page], check=True, capture_output=True)
     return out
 
@@ -81,6 +84,9 @@ def main():
             px = 16 * scale
             svg = mono.replace('height="64"', f'height="{px}" style="display:block;margin:0 auto"', 1)
             shutil.move(shot(tmp, f'tray{scale}', svg, px), os.path.join(OUT, name))
+        # GitHub 社交预览图（FU-321）：上传要仓库管理员在 Settings 里操作，这里只出文件。
+        social = f'<img src="file://{os.path.join(ROOT, SOCIAL)}" style="display:block;width:1280px;height:640px">'
+        shutil.move(shot(tmp, 'social', social, 1280, 640), os.path.join(ROOT, SOCIAL[:-4] + '.png'))
     sources = {p: hashlib.sha256(open(os.path.join(ROOT, p), 'rb').read()).hexdigest() for p in sorted((ICON, ICON_SMALL, MONO))}
     with open(os.path.join(OUT, 'brand-source.json'), 'w') as f:
         json.dump({'generator': 'tools/vi/render_icons.py', 'sources': sources}, f, indent=2)

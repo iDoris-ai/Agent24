@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Agent24 VI —— 生成 docs/design/vi/index.html 与 assets/*.svg
+# Agent24 VI —— 生成 docs/design/vi/index.html 与 assets/*.svg（含 README 头图、社交预览图的矢量稿）
 # 用法（仓库根目录）：python3 tools/vi/build_vi.py [输出目录]   只用标准库
 import sys, os, base64, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,6 +26,27 @@ MONO_C = dict(core='currentColor', node='currentColor', link='currentColor')
 asset('agent24-symbol-mono.svg', mark('dark', False, MONO_C, geo=MONO, link_opacity=.55), vb_of(False, 2, geo=MONO), h=64, extra='color="#000"')
 wm, ww = wordmark(0, 1490 * .02, 1490 * .02, 'currentColor')
 asset('agent24-wordmark.svg', wm, (0, -1, ww, 1490 * .02 + 432 * .02 + 2), h=64, extra='color="#000"')
+
+# README 头图与 GitHub 社交预览图（FU-321）：横版组合在左，节点网格在右、往组合一侧疏到没有。
+# 网格里不放金色节点：画面里的金色只有标志的核心。不写口号（还没定）。
+BANNER_BG = {'dark': ('#0B0B0A', '#22221F'), 'light': ('#F4F4EF', '#DDDDD8')}
+def banner(theme, W, H, lock_h, L, seed, rx=0, left=None):
+    inner, (x0, y0, w, h) = lockup_h(theme)
+    k = lock_h / h; left = left if left is not None else H * .3
+    bg, line = BANNER_BG[theme]
+    lat = lattice(W, H, L=L, seed=seed, theme=theme, node_r=L * .055, lw=L * .026, ox=W * .82, oy=H * .5,
+                  p=lambda x, y: 0 if x < .5 else min(.86, (x - .47) * 2.1))
+    frame = f'<rect x=".5" y=".5" width="{W - 1}" height="{H - 1}" rx="{rx}" fill="{bg}" stroke="{line}"/>' if rx else f'<rect width="{W}" height="{H}" fill="{bg}"/>'
+    clip = f'<clipPath id="bc"><rect width="{W}" height="{H}" rx="{rx}"/></clipPath>'
+    body = (frame + f'<g clip-path="url(#bc)">{lat}</g>'
+            + f'<g transform="translate({f(left)} {f((H - lock_h) / 2)}) scale({k:.5f}) translate({f(-x0)} {f(-y0)})">{inner}</g>')
+    return body, clip
+
+for th in ('dark', 'light'):
+    inner, clip = banner(th, 1280, 320, 92, 40, 4, rx=16, left=88)
+    asset(f'agent24-readme-{th}.svg', inner, (0, 0, 1280, 320), 1280, 320, defs=clip)
+inner, clip = banner('dark', 1280, 640, 124, 52, 11, left=112)
+asset('agent24-social-preview.svg', inner, (0, 0, 1280, 640), 1280, 640, defs=clip)
 
 # ───────────────────────── 小工具 ─────────────────────────
 def sym(theme='dark', full=True, h=64, colors=None, style=''):
@@ -492,9 +513,9 @@ files = [
     ('agent24-symbol-dark.svg / -light.svg', '标准符号，深色底 / 浅色底'), ('agent24-symbol-small-dark.svg / -light.svg', '简化符号'),
     ('agent24-symbol-mono.svg', '单色符号（currentColor）'), ('agent24-lockup-dark.svg / -light.svg', '横版组合'),
     ('agent24-lockup-vertical-dark.svg / -light.svg', '竖版组合'), ('agent24-wordmark.svg', '字标（currentColor）'),
+    ('agent24-readme-dark.svg / -light.svg', 'README 头图'), ('agent24-social-preview.svg / .png', 'GitHub 社交预览图，1280 × 640'),
 ]
 todo = [
-    ('仓库', '节点网格头图、社交预览图', '按第 11 节出图；README 顶部已放横版组合（FU-321）'),
     ('托盘', 'Windows / Linux 托盘图标', '现在只有 macOS 的模板图（FU-322）'),
 ]
 page(head('13', '资产与落地', '文件在这里，界面已按它改了第一批。', '规范已确认，新老页面都按它来。标志、图标、托盘、对话气泡、开关和「关于」页已经落地，下表是还没做的。') + f'''

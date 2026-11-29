@@ -34,5 +34,5 @@
 
 ## 已有编号的
 
-- FU-321：README 节点网格头图和 GitHub 社交预览图。
+- FU-321：README 节点网格头图和 GitHub 社交预览图。P5 已出图、README 已换；社交预览图等仓库管理员上传。
 - FU-322：Windows / Linux 托盘图标。

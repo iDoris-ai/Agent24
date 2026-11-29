@@ -152,7 +152,7 @@ macOS 图标按系统模板留边（1024 画布里底板占 824）；Windows 和
 python3 tools/vi/build_vi.py
 ```
 
-只用 Python 标准库。它会重写 `index.html` 和 `assets/*.svg`。要改内容就改 `tools/vi/build_vi.py`（页面）、`tools/vi/lib.py`（标志几何、网格）、`tools/vi/mock.py` 与 `mock.css`（界面示例）和 `tools/vi/vi.css`（样式），不要直接改生成的文件。
+只用 Python 标准库。它会重写 `index.html` 和 `assets/*.svg`（包括 README 头图和社交预览图的矢量稿）。社交预览图的 PNG 由 `render_icons.py` 渲染。要改内容就改 `tools/vi/build_vi.py`（页面）、`tools/vi/lib.py`（标志几何、网格）、`tools/vi/mock.py` 与 `mock.css`（界面示例）和 `tools/vi/vi.css`（样式），不要直接改生成的文件。
 
 `tools/vi/glyphs.json` 是两组字形轮廓：「24」取自 DejaVu Sans Mono Bold，「Agent24」取自 Inter Bold。`tools/vi/fonts/` 里是文档内嵌用的 Inter 拉丁子集。Inter 按 SIL OFL 1.1 授权，DejaVu 按 Bitstream Vera 的许可授权，两份许可全文在同一目录。
 
@@ -196,6 +196,8 @@ python3 tools/vi/build_vi.py
 | 助理头像 | 简化符号，不再用 emoji；用户消息不带头像 |
 | 托盘（macOS） | D 单色符号的模板图 `assets/trayTemplate.png`、`@2x` |
 | 关于 | 设置里的「关于」分区（`pages/settings/AboutTab.tsx`） |
+| 仓库 README | 顶部是节点网格头图 `assets/agent24-readme-dark.svg` / `-light.svg`，用 `<picture>` 跟随 GitHub 明暗；横版组合在左，网格往组合一侧疏到没有，网格里不放金色节点，不写口号 |
+| GitHub 社交预览图 | `assets/agent24-social-preview.png`（1280 × 640，矢量稿同名 `.svg`），只放横版组合和网格；上传要仓库管理员在 Settings → Social preview 里操作，还没传 |
 | 对话 | 用户气泡是 `--surface2` 加 `--border-strong` 细边 |
 | 开关 | 开启态用 `--text`，圆钮用 `--bg` |
 | 发送键 | 禁用时是中性色 |
@@ -219,7 +221,6 @@ cp docs/design/vi/assets/agent24-icon.svg docs/design/vi/assets/agent24-wordmark
 
 | 位置 | 现状 | 跟进 |
 |---|---|---|
-| 仓库 | README 顶部已放横版组合；节点网格头图和 GitHub 社交预览图还没出 | FU-321 |
 | 托盘 | Windows / Linux 还没有托盘图标 | FU-322 |
 | 其他 | 改造期间记下的小问题 | `docs/ui/REVAMP-FOLLOWUPS.md` |
 
