@@ -1,20 +1,11 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { expandDataDir, humanKey } from './sin90-key'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readInstalledHumanKey, humanKey } from './sin90-key'
 
 const HUMAN = 'h'.repeat(48)
 const AUTO = 'a'.repeat(48)
-
-describe('expandDataDir', () => {
-  it('expands a home path and rejects traversal', () => {
-    expect(expandDataDir('~/.agent24/os/sin90/', '/Users/me')).toBe('/Users/me/.agent24/os/sin90')
-    expect(expandDataDir('/tmp/sin90', '/Users/me')).toBe('/tmp/sin90')
-    expect(expandDataDir('~/.agent24/../etc', '/Users/me')).toBeNull()
-    expect(expandDataDir('relative/sin90', '/Users/me')).toBeNull()
-  })
-})
 
 describe('humanKey', () => {
   const dirs: string[] = []
@@ -28,10 +19,8 @@ describe('humanKey', () => {
     const file = path.join(data, 'actor-keys.json')
     fs.writeFileSync(file, JSON.stringify({ human: HUMAN, automation: AUTO }), { mode: 0o600 })
     const uid = process.getuid?.() ?? -1
-    const manifest = `name: sin90\ndata_dir: ${data}\n`
     const files = {
-      manifestText: manifest,
-      home: '/Users/me',
+      moduleDir: data,
       uid,
       stat: (p: string) => {
         const info = fs.statSync(p)
@@ -46,10 +35,26 @@ describe('humanKey', () => {
     expect(JSON.stringify(loose)).not.toContain(HUMAN)
   })
 
+  it('reads the key from the same profile as the database', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sin90-profile-'))
+    dirs.push(root)
+    const moduleDir = path.join(root, 'os', 'sin90')
+    const pkgDir = path.join(root, 'packages', 'sin90')
+    fs.mkdirSync(moduleDir, { recursive: true })
+    fs.mkdirSync(pkgDir, { recursive: true })
+    fs.writeFileSync(path.join(pkgDir, 'domain-os.yml'), 'data_dir: ~/.agent24/os/sin90/')
+    fs.writeFileSync(path.join(moduleDir, 'actor-keys.json'), JSON.stringify({ human: HUMAN }), { mode: 0o600 })
+    vi.stubEnv('AGENT24_DATA_DIR', root)
+    try {
+      expect(readInstalledHumanKey({})).toEqual({ ok: true, human: HUMAN })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('refuses a file owned by someone else', () => {
     const result = humanKey({
-      manifestText: 'data_dir: /tmp/sin90\n',
-      home: '/Users/me',
+      moduleDir: '/tmp/sin90',
       uid: 1,
       stat: () => ({ mode: 0o600, uid: 2 }),
       readFile: () => JSON.stringify({ human: HUMAN, automation: AUTO }),

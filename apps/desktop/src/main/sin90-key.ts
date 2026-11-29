@@ -10,37 +10,10 @@ const KEY_FILE = 'actor-keys.json'
 export type HumanKey = { ok: true; human: string } | { ok: false }
 
 export interface KeyFiles {
-  manifestText: string | null
-  home: string
+  moduleDir: string
   uid: number
   stat: (file: string) => { mode: number; uid: number } | null
   readFile: (file: string) => string | null
-}
-
-function manifestDataDir(text: string): string | null {
-  for (const line of text.split('\n')) {
-    const match = /^data_dir:\s*(.*?)\s*$/.exec(line)
-    if (!match) continue
-    let value = match[1] ?? ''
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1)
-    }
-    return value || null
-  }
-  return null
-}
-
-/** `~/.agent24/os/sin90` → an absolute path. Rejects anything that is not a home or absolute path. */
-export function expandDataDir(value: string, home: string): string | null {
-  const trimmed = value.trim().replace(/\/+$/, '')
-  if (!trimmed || trimmed.includes('..') || trimmed.includes('\0') || trimmed.includes('\\')) return null
-  if (trimmed.startsWith('~/')) {
-    const root = home.replace(/\/+$/, '')
-    if (!root.startsWith('/')) return null
-    return `${root}/${trimmed.slice(2)}`
-  }
-  if (trimmed.startsWith('/')) return trimmed
-  return null
 }
 
 function headerSafe(value: string): boolean {
@@ -51,12 +24,7 @@ function headerSafe(value: string): boolean {
 }
 
 export function humanKey(files: KeyFiles): HumanKey {
-  if (!files.manifestText || !files.home) return { ok: false }
-  const declared = manifestDataDir(files.manifestText)
-  if (!declared) return { ok: false }
-  const dir = expandDataDir(declared, files.home)
-  if (!dir) return { ok: false }
-  const file = joinLiteral(dir, KEY_FILE)
+  const file = joinLiteral(files.moduleDir, KEY_FILE)
   const info = files.stat(file)
   if (!info || (info.mode & 0o777) !== 0o600 || info.uid !== files.uid) return { ok: false }
   const raw = files.readFile(file)
@@ -90,15 +58,14 @@ function readStat(file: string): { mode: number; uid: number } | null {
   }
 }
 
-/** The installed Sin90 package's `data_dir`, then `<data_dir>/actor-keys.json`. */
+/** The daemon mounts Sin90 under its active data directory (domain::data_dir_under). */
 export function readInstalledHumanKey(env: NodeJS.ProcessEnv = process.env): HumanKey {
-  const packages = packagesRootFor(env, tryDataDir())
-  const home = env['HOME']
+  const root = tryDataDir()
+  const packages = packagesRootFor(env, root)
   const uid = typeof process.getuid === 'function' ? process.getuid() : null
-  if (!packages || !home || uid === null) return { ok: false }
+  if (!root || !packages || uid === null || !fs.existsSync(joinLiteral(packages, 'sin90', 'domain-os.yml'))) return { ok: false }
   return humanKey({
-    manifestText: readText(joinLiteral(packages, 'sin90', 'domain-os.yml')),
-    home,
+    moduleDir: joinLiteral(root, 'os', 'sin90'),
     uid,
     stat: readStat,
     readFile: readText,
