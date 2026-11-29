@@ -115,12 +115,15 @@
 .tl-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .tl-hint { color: var(--muted); font-size: var(--fs-small); line-height: 1.5; }
 
-/* ── 进度条 ── */
-.tl-progress { display: block; width: 100%; height: 4px; margin-top: 10px; overflow: hidden; border-radius: 999px; background: var(--surface2); }
-.tl-progress > span { display: block; height: 100%; border-radius: inherit; background: var(--text); transition: width .2s; }
-.tl-progress--indeterminate > span { width: 30%; animation: tl-slide 1.2s ease-in-out infinite; }
-@keyframes tl-slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
-@media (prefers-reduced-motion: reduce) { .tl-progress--indeterminate > span { animation: none; width: 100%; opacity: .4; } }
+/* ── 进度条：原生 progress，正文色；没有总量时是一段来回移动的条 ── */
+.tl-progress { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 4px; margin-top: 10px; overflow: hidden; border: 0; border-radius: 999px; background: var(--surface2); color: var(--text); }
+.tl-progress::-webkit-progress-bar { border-radius: 999px; background: var(--surface2); }
+.tl-progress::-webkit-progress-value { border-radius: 999px; background: var(--text); transition: width .2s; }
+.tl-progress::-moz-progress-bar { border-radius: 999px; background: var(--text); }
+.tl-progress:indeterminate { background: linear-gradient(90deg, var(--text) 0 30%, var(--surface2) 30%) no-repeat; background-size: 140% 100%; animation: tl-slide 1.2s ease-in-out infinite; }
+.tl-progress:indeterminate::-webkit-progress-bar { background: transparent; }
+@keyframes tl-slide { from { background-position: 140% 0; } to { background-position: -40% 0; } }
+@media (prefers-reduced-motion: reduce) { .tl-progress:indeterminate { animation: none; } }
 
 @media (max-width: 760px) {
   .tl-row { flex-wrap: wrap; }

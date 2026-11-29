@@ -59,8 +59,6 @@ export function ToolLoading({ children, role = 'status' }: { children: ReactNode
 
 /** `ratio` between 0 and 1; null draws the moving bar for an unknown total. */
 export function ToolProgress({ ratio }: { ratio: number | null }) {
-  if (ratio === null) return <span className="tl-progress tl-progress--indeterminate" aria-hidden="true"><span /></span>
-  const pct = Math.max(0, Math.min(1, ratio)) * 100
-  // Width is computed from the live progress; it is the one inline style here.
-  return <span className="tl-progress" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
+  if (ratio === null) return <progress className="tl-progress" aria-hidden="true" />
+  return <progress className="tl-progress" aria-hidden="true" max={1} value={Math.max(0, Math.min(1, ratio))} />
 }
