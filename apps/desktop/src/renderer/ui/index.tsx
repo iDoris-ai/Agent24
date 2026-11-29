@@ -1,5 +1,8 @@
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react'
+import { useEffect, useId, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { Icon } from '../components/Icon'
 import './ui.css'
+
+// 基础件。样式在 ui.css，旧类名（.btn、.tag、.settings-switch…）和这里的组件是同一套外观。
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'ghost' | 'danger'; size?: 'sm' | 'md' }
 export function Button({ variant = 'secondary', size = 'md', className = '', ...props }: ButtonProps) {
@@ -33,10 +36,42 @@ export function SegmentedTabs({ tabs, value, onChange, label }: { tabs: Array<{ 
   return <div className="ui-segmented" role="tablist" aria-label={label}>{tabs.map((tab) => <button key={tab.value} type="button" role="tab" aria-selected={value === tab.value} onClick={() => onChange(tab.value)}>{tab.label}</button>)}</div>
 }
 export function Badge({ tone = 'neutral', children }: { tone?: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'; children: ReactNode }) { return <span className={`ui-badge ui-badge--${tone}`}>{children}</span> }
-export function EmptyState({ description, action }: { description: string; action: ReactNode }) { return <div className="ui-empty"><p>{description}</p>{action}</div> }
+export function EmptyState({ description, action }: { description: string; action?: ReactNode }) { return <div className="ui-empty"><p>{description}</p>{action}</div> }
 export function ErrorNotice({ message, actionLabel, detailsLabel = 'Details', onAction, details, className = '' }: { message: string; actionLabel: string; detailsLabel?: string; onAction: () => void; details?: ReactNode; className?: string }) {
   return <div className={`ui-error-notice ${className}`.trim()} role="alert"><p>{message}</p><Button variant="secondary" size="sm" onClick={onAction}>{actionLabel}</Button>{details != null && <details><summary>{detailsLabel}</summary><pre>{details}</pre></details>}</div>
 }
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
   return <header className="ui-page-header"><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{actions && <div className="ui-page-header-actions">{actions}</div>}</header>
+}
+
+// 分区标签：当前项正文色加 2px 下划线。两三个视图之间切换用 SegmentedTabs。
+export function Tabs({ tabs, value, onChange, label }: { tabs: Array<{ value: string; label: string }>; value: string; onChange: (value: string) => void; label: string }) {
+  return <div className="ui-tabs" role="tablist" aria-label={label}>{tabs.map((tab) => <button key={tab.value} type="button" role="tab" aria-selected={value === tab.value} onClick={() => onChange(tab.value)}>{tab.label}</button>)}</div>
+}
+
+// 开关：开启态正文色，不用金色。
+export function Switch({ checked, onChange, label, disabled }: { checked: boolean; onChange: (checked: boolean) => void; label: string; disabled?: boolean }) {
+  return <button type="button" role="switch" className="ui-switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}><span className="ui-switch-knob" /></button>
+}
+
+// 列表行：标题、说明，右边放动作。
+export function ListRow({ title, description, actions, className = '' }: { title: ReactNode; description?: ReactNode; actions?: ReactNode; className?: string }) {
+  return <div className={`ui-list-row ${className}`.trim()}><div className="ui-list-row-main"><span className="ui-list-row-title">{title}</span>{description != null && <span className="ui-list-row-desc">{description}</span>}</div>{actions != null && <div className="ui-list-row-actions">{actions}</div>}</div>
+}
+
+// 对话框：遮罩加卡片，Esc 或点遮罩关闭。按钮组里最多一个主要按钮。
+export function Dialog({ title, children, actions, onClose, closeLabel }: { title: ReactNode; children: ReactNode; actions?: ReactNode; onClose: () => void; closeLabel: string }) {
+  const titleId = useId()
+  const panel = useRef<HTMLDivElement>(null)
+  useEffect(() => { panel.current?.focus() }, [])
+  return (
+    <div className="ui-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <div ref={panel} className="ui-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
+        onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
+        <header className="ui-dialog-header"><h2 id={titleId}>{title}</h2><IconButton aria-label={closeLabel} variant="ghost" size="sm" onClick={onClose}><Icon name="close" /></IconButton></header>
+        <div className="ui-dialog-body">{children}</div>
+        {actions != null && <footer className="ui-dialog-actions">{actions}</footer>}
+      </div>
+    </div>
+  )
 }
