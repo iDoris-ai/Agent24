@@ -1,16 +1,12 @@
 import { useContext } from 'react'
-import { Icon, type IconName } from '../components/Icon'
+import { Icon } from '../components/Icon'
+import { NAV_ICON } from './icons'
 import { useT } from '../i18n'
 import { appMessages } from '../App.i18n'
 import { capabilitiesMessages } from './capabilities.i18n'
 import { CapabilitiesContext, NavPrefsContext } from './types'
 import { ChatHistoryList } from '../pages/chat/ChatHistoryList'
 import { useMineCount } from '../pages/chat/proactive'
-
-const NAV_ICON: Record<string, IconName> = {
-  home: 'home', assistant: 'chat', documents: 'doc', localModels: 'spark', voice: 'mic', knowledgeBase: 'book', mediaBase: 'image',
-  design: 'grid', create: 'video', tools: 'box', memory: 'mark', schedules: 'clock', communication: 'mail', capabilities: 'plug', settings: 'sliders',
-}
 
 export function Sidebar({ activeId, navigate }: { activeId: string; navigate: (page: string) => void }) {
   const { defs, open } = useContext(CapabilitiesContext)
