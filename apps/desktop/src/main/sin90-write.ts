@@ -313,7 +313,8 @@ export function defaultBackupFileName(now: Date = new Date()): string {
   const y = now.getFullYear()
   const m = String(now.getMonth() + 1).padStart(2, '0')
   const d = String(now.getDate()).padStart(2, '0')
-  return `sin90-backup-${y}${m}${d}.json`
+  const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(value => String(value).padStart(2, '0')).join('')
+  return `sin90-backup-${y}${m}${d}-${time}.json`
 }
 
 export interface Sin90DialogBridge {
@@ -343,8 +344,20 @@ export const defaultFsBridge: Sin90FsBridge = {
     return readFile(p, enc)
   },
   writeFile: async (p, c, enc) => {
-    const { writeFile } = await import('node:fs/promises')
-    return writeFile(p, c, enc)
+    const { open, rename, rm } = await import('node:fs/promises')
+    const temp = `${p}.${randomBytes(8).toString('hex')}.tmp`
+    const file = await open(temp, 'wx', 0o600)
+    try {
+      try {
+        await file.writeFile(c, enc)
+        await file.sync()
+      } finally {
+        await file.close()
+      }
+      await rename(temp, p)
+    } finally {
+      await rm(temp, { force: true })
+    }
   },
 }
 

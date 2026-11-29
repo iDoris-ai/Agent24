@@ -66,6 +66,17 @@ export function fetchTasks(directionId?: string): Promise<Sin90Task[]> {
   return sin90Get(`/api/v1/sin90/tasks?direction_id=${encodeURIComponent(directionId)}`).then(readTasks)
 }
 
+/** One unfiltered `GET /tasks` per today payload, shared by the board and the full inbox. */
+const taskCatalog = new WeakMap<Sin90Today, Promise<Sin90Task[] | null>>()
+
+export function taskCatalogFor(today: Sin90Today): Promise<Sin90Task[] | null> {
+  const cached = taskCatalog.get(today)
+  if (cached) return cached
+  const pending = fetchTasks().then((rows) => rows).catch(() => null)
+  taskCatalog.set(today, pending)
+  return pending
+}
+
 export function fetchToday(): Promise<Sin90Today> {
   return sin90Get('/api/v1/sin90/today').then(readToday)
 }
@@ -128,15 +139,17 @@ export async function sin90Write(body: Record<string, unknown>): Promise<unknown
   return res.data
 }
 
-export async function exportToFile(): Promise<void> {
+export async function exportToFile(): Promise<string | null> {
   const exportFn = window.agent24.sin90ExportToFile
   if (!exportFn) throw new Error('Export is unavailable')
   const res = await exportFn()
   if (!res.ok) {
     const { code, message } = errorOf(res.data)
-    if (code === 'cancelled') return
+    if (code === 'cancelled') return null
     throw new WriteFailed(message || 'Export failed', code)
   }
+  const data = res.data as { path?: unknown } | null
+  return typeof data?.path === 'string' ? data.path : null
 }
 
 export async function importFromFile(): Promise<void> {

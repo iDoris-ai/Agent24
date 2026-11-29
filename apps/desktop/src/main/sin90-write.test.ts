@@ -1,3 +1,6 @@
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { BackendProxyRequest, BackendProxyResponse } from '../shared/ipc-types'
 import {
@@ -124,6 +127,30 @@ describe('performSin90Write', () => {
     await performSin90Write({ op: 'dataRestoreBackup', name: 'auto-20261119-1234.json' }, api)
     expect(request).toHaveBeenNthCalledWith(3, { method: 'POST', path: '/api/v1/sin90/data/restore-backup', body: { name: 'auto-20261119-1234.json' } }, HUMAN)
 
+  })
+
+  it('replaces the selected backup with a complete, importable snapshot', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sin90-export-'))
+    try {
+      const file = join(dir, 'backup.json')
+      await writeFile(file, 'previous backup')
+      const dialogs = {
+        showSaveDialog: async () => ({ canceled: false, filePath: file }),
+        showOpenDialog: async () => ({ canceled: false, filePaths: [file] }),
+      }
+      const { api, request } = caller(true)
+      const snapshot = { format: 'sin90-backup', tables: { sin90_tasks: [{ id: 't1', status: 'done' }] } }
+      request.mockResolvedValueOnce({ ok: true, status: 200, data: snapshot })
+      expect((await exportSin90ToFile(api, dialogs)).ok).toBe(true)
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(snapshot)
+      expect(await readdir(dir)).toEqual(['backup.json'])
+      expect((await importSin90FromFile(api, dialogs)).ok).toBe(true)
+      expect(request).toHaveBeenLastCalledWith({
+        method: 'POST', path: '/api/v1/sin90/data/import', body: { backup: snapshot },
+      }, HUMAN)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('exportSin90ToFile handles success, cancel, and failures', async () => {

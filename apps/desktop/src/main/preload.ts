@@ -9,6 +9,7 @@ import {
   IpcChannels,
   type BackendEndpointResult,
   type BackendRefusalResult,
+  type BackendStartupResult,
   type CommImportPickResult,
   type CliToolStatus,
   type CliInstallResult,
@@ -204,6 +205,17 @@ const api = {
   /** Ask main to start the daemon again (the tray's restart). */
   retryBackend: (): Promise<BackendEndpointResult | null> =>
     ipcRenderer.invoke(IpcChannels.BackendEndpoint, 'retry'),
+  /** Usable connection, start failure, and enrolment refusal. Not process liveness. */
+  backendStartup: (): Promise<BackendStartupResult> =>
+    ipcRenderer.invoke(IpcChannels.BackendStartup),
+  onBackendReady: (listener: () => void): (() => void) => {
+    const ready = (): void => listener()
+    ipcRenderer.on(IpcChannels.BackendReady, ready)
+    return () => ipcRenderer.removeListener(IpcChannels.BackendReady, ready)
+  },
+  /** Show the daemon log main already writes. No path crosses the bridge. */
+  revealDaemonLog: (): Promise<boolean> =>
+    ipcRenderer.invoke(IpcChannels.BackendRevealLog),
   backendRefusal: (): Promise<BackendRefusalResult | null> =>
     ipcRenderer.invoke(IpcChannels.BackendRefusal),
   creativeShow: (bounds: CreativeViewBounds): Promise<CreativeViewResult> =>
