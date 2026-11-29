@@ -2,6 +2,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { Badge, Button, Card, ConfirmDialog, Dialog, EmptyState, ErrorNotice, IconButton, ListRow, MenuButton, Notice, PageHeader, SegmentedTabs, Select, Switch, Tabs, TextArea, TextField } from './index'
+import { embedRect, onModalChange } from './modal'
 
 describe('shared UI components', () => {
   it('renders and activates Button variants', () => {
@@ -96,6 +97,35 @@ describe('shared UI components', () => {
     expect(screen.getByRole('dialog')).toHaveFocus()
     rerender(<Host open={false} />)
     expect(screen.getByRole('button', { name: 'Opener' })).toHaveFocus()
+  })
+  it('Dialog keeps the keyboard inside: background inert, Tab wraps, Escape works wherever focus is', () => {
+    const close = vi.fn()
+    const page = <><button>Behind</button><Dialog title="T" closeLabel="Close" onClose={close} actions={<button>Delete</button>}>Body</Dialog></>
+    const { rerender } = render(page)
+    const behind = screen.getByText('Behind')
+    expect(behind.inert).toBe(true)
+    behind.focus()
+    expect(screen.getByRole('dialog')).toHaveFocus()
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Tab', shiftKey: true })
+    expect(screen.getByRole('button', { name: 'Delete' })).toHaveFocus()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Delete' }), { key: 'Tab' })
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
+    ;(document.activeElement as HTMLElement).blur()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(close).toHaveBeenCalledOnce()
+    rerender(<><button>Behind</button></>)
+    expect(behind.inert).toBeFalsy()
+  })
+  it('an open Dialog moves embedded native views out of the window and back, at the same size', () => {
+    const el = document.createElement('div')
+    el.getBoundingClientRect = () => ({ x: 236, y: 50, width: 800, height: 600 }) as DOMRect
+    const seen: number[] = []
+    const off = onModalChange(() => seen.push(embedRect(el).x))
+    const { unmount } = render(<Dialog title="T" closeLabel="Close" onClose={() => {}}>Body</Dialog>)
+    expect(embedRect(el)).toMatchObject({ y: 50, width: 800, height: 600 })
+    unmount()
+    off()
+    expect(seen).toEqual([20236, 236])
   })
   it('ConfirmDialog runs only on its confirm button, and cannot be closed while busy', () => {
     const cancel = vi.fn(); const confirm = vi.fn()

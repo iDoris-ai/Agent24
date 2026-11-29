@@ -3,13 +3,9 @@ import type { OpenDesignComponentStatusResult } from '../../shared/ipc-types'
 import { Icon, type IconName } from '../components/Icon'
 import { translate, useT } from '../i18n'
 import { Button } from '../ui'
+import { embedRect, onModalChange } from '../ui/modal'
 import { creativeMessages } from './Creative.i18n'
 import './frame.css'
-
-function rectOf(el: HTMLElement): { x: number; y: number; width: number; height: number } {
-  const rect = el.getBoundingClientRect()
-  return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
-}
 
 function formatMb(bytes: number | undefined): string {
   if (!bytes || bytes <= 0) return '?'
@@ -193,12 +189,13 @@ export default function CreativePage(): JSX.Element {
 
     let cancelled = false
     const syncBounds = () => {
-      if (!cancelled) void window.agent24.creativeBounds(rectOf(host))
+      if (!cancelled) void window.agent24.creativeBounds(embedRect(host))
     }
     const observer = new ResizeObserver(syncBounds)
     observer.observe(host)
+    const offModal = onModalChange(syncBounds)
 
-    void window.agent24.creativeShow(rectOf(host)).then(
+    void window.agent24.creativeShow(embedRect(host)).then(
       (result) => {
         if (cancelled) return
         if (result.ok) { setError(null); setNotInstalled(false); return }
@@ -215,6 +212,7 @@ export default function CreativePage(): JSX.Element {
     return () => {
       cancelled = true
       observer.disconnect()
+      offModal()
       window.removeEventListener('resize', syncBounds)
       void window.agent24.creativeHide()
     }
@@ -225,7 +223,7 @@ export default function CreativePage(): JSX.Element {
     if (!host || restarting) return
     setRestarting(true)
     try {
-      const result = await window.agent24.creativeRestart(rectOf(host))
+      const result = await window.agent24.creativeRestart(embedRect(host))
       setNotInstalled(!result.ok && result.notInstalled === true)
       setError(result.ok || result.notInstalled ? null : (result.error ?? translate(creativeMessages, 'error.start')))
     } catch (reason) {

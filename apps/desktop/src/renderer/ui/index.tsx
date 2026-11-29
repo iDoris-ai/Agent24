@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { Icon, type IconName } from '../components/Icon'
+import { useModal } from './modal'
 import './ui.css'
 
 // 基础件。样式在 ui.css，旧类名（.btn、.tag、.tool-btn…）和这里的组件是同一套外观。
@@ -80,19 +81,15 @@ export function ListRow({ title, description, actions, className = '' }: { title
 }
 
 // 对话框：遮罩加卡片，Esc 或点遮罩关闭。按钮组里最多一个主要按钮。
-// 打开时焦点在面板上，关上后回到打开前的位置（那个元素还在的话）。
+// 打开时焦点在面板上、不会跑到背景，关上后回到打开前的位置（那个元素还在的话）。
 export function Dialog({ title, children, actions, onClose, closeLabel }: { title: ReactNode; children: ReactNode; actions?: ReactNode; onClose: () => void; closeLabel: string }) {
   const titleId = useId()
+  const root = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLDivElement>(null)
-  const [back] = useState(() => document.activeElement)
-  useEffect(() => { panel.current?.focus() }, [])
-  useEffect(() => () => {
-    if (back instanceof HTMLElement && back.isConnected) back.focus()
-  }, [back])
+  useModal(true, root, panel, onClose)
   return (
-    <div className="ui-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <div ref={panel} className="ui-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
-        onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }}>
+    <div ref={root} className="ui-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <div ref={panel} className="ui-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
         <header className="ui-dialog-header"><h2 id={titleId}>{title}</h2><IconButton aria-label={closeLabel} variant="ghost" size="sm" onClick={onClose}><Icon name="close" /></IconButton></header>
         <div className="ui-dialog-body">{children}</div>
         {actions != null && <footer className="ui-dialog-actions">{actions}</footer>}

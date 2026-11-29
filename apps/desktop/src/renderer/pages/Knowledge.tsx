@@ -9,16 +9,12 @@ import { CapabilitiesContext } from '../capabilities/types'
 import { Icon } from '../components/Icon'
 import { useT } from '../i18n'
 import { Button } from '../ui'
+import { embedRect, onModalChange } from '../ui/modal'
 import './frame.css'
 import { knowledgeViewMessages } from './Knowledge.i18n'
 import { getHistoryState } from './chat/history'
 import { KnowledgeEntryPanel, usePendingEntry } from './chat/knowledge-entry'
 import { KnowledgeEntryDraftsBar, KnowledgeEntryDraftsPanel, useDraftsPanel } from './knowledge-entry-drafts'
-
-function rectOf(el: HTMLElement): { x: number; y: number; width: number; height: number } {
-  const rect = el.getBoundingClientRect()
-  return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
-}
 
 /** The app shell marks light mode with `.app.light` (App.tsx). */
 function currentTheme(el: HTMLElement | null): KnowledgeViewTheme {
@@ -91,13 +87,14 @@ export default function KnowledgePage(): JSX.Element {
     if (!host) return
     let cancelled = false
     const syncBounds = (): void => {
-      if (!cancelled) void window.agent24.knowledgeView.bounds(rectOf(host))
+      if (!cancelled) void window.agent24.knowledgeView.bounds(embedRect(host))
     }
     const observer = new ResizeObserver(syncBounds)
     observer.observe(host)
+    const offModal = onModalChange(syncBounds)
     window.addEventListener('resize', syncBounds)
     sentTheme.current = currentTheme(host)
-    void window.agent24.knowledgeView.show(rectOf(host), sentTheme.current).then(
+    void window.agent24.knowledgeView.show(embedRect(host), sentTheme.current).then(
       (r) => { if (!cancelled) setResult(r) },
       () => { if (!cancelled) setResult({ ok: false, code: 'window_unavailable' }) },
     )
@@ -109,7 +106,7 @@ export default function KnowledgePage(): JSX.Element {
       const theme = currentTheme(host)
       if (cancelled || theme === sentTheme.current || viewState.current?.state !== 'ready') return
       sentTheme.current = theme
-      void window.agent24.knowledgeView.show(rectOf(host), theme).then(
+      void window.agent24.knowledgeView.show(embedRect(host), theme).then(
         (r) => { if (!cancelled) setResult(r) },
         () => { if (!cancelled) setResult({ ok: false, code: 'window_unavailable' }) },
       )
@@ -119,6 +116,7 @@ export default function KnowledgePage(): JSX.Element {
     return () => {
       cancelled = true
       observer.disconnect()
+      offModal()
       themeObserver.disconnect()
       reportTheme.current = () => {}
       window.removeEventListener('resize', syncBounds)
@@ -131,7 +129,7 @@ export default function KnowledgePage(): JSX.Element {
     if (!host) return
     setState(null)
     sentTheme.current = currentTheme(host)
-    void window.agent24.knowledgeView.reload(rectOf(host), sentTheme.current).then(setResult, () => setResult({ ok: false, code: 'window_unavailable' }))
+    void window.agent24.knowledgeView.reload(embedRect(host), sentTheme.current).then(setResult, () => setResult({ ok: false, code: 'window_unavailable' }))
   }
 
   const acceptConfirm = (id: string): void => {
