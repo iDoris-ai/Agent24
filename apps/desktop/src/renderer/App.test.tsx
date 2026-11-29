@@ -264,7 +264,7 @@ describe('App', () => {
     await act(async () => { render(<App />) })
     fireEvent.click(screen.getByRole('button', { name: '文档' }))
     await waitFor(() => expect(screen.getByText('还没有文档。')).toBeInTheDocument())
-    expect(request).toHaveBeenCalledWith({ op: 'list' })
+    expect(request).toHaveBeenCalledWith({ op: 'list', limit: 200 })
     // The page never falls back to the generic proxy for documents.
     expect(mockBackendProxy.mock.calls.some(([r]) => String(r.path).includes('/documents'))).toBe(false)
   })
