@@ -39,6 +39,12 @@ export const IpcChannels = {
   AppLocale: 'app:locale',
   AppPing: 'app:ping',
   AppVersion: 'app:version',
+  // 应用自己的更新（main/app-update.ts）。
+  AppUpdateStatus: 'app-update:status',
+  AppUpdateCheck: 'app-update:check',
+  AppUpdateRestart: 'app-update:restart',
+  AppUpdateDismissUpdated: 'app-update:dismiss-updated',
+  AppUpdateChanged: 'app-update:changed',
   AppSetTheme: 'app:set-theme',
   AppSetLocale: 'app:set-locale',
   ShellOpenExternal: 'shell:open-external',
@@ -462,6 +468,18 @@ export type KnowledgeEntryDraftSaved =
 export type KnowledgeSettingsResult = { ok: true } | { ok: false; reason: 'invalid' | 'not_saved' | 'unavailable' }
 
 export type IpcChannel = typeof IpcChannels[keyof typeof IpcChannels]
+
+/** 应用自己的更新。`phase` 是 ready 时新版本已经下载、核对好，重启或下次退出时换上。 */
+export interface AppUpdateState {
+  /** 这里能不能更新：只有 macOS 上装好的 App。 */
+  supported: boolean
+  phase: 'idle' | 'checking' | 'downloading' | 'ready' | 'failed'
+  version: string | null
+  notes: string
+  error: 'check_failed' | 'download_failed' | 'verify_failed' | 'signature_mismatch' | 'no_permission' | null
+  /** 这次启动是换了版本之后的第一次：新版本号。 */
+  updatedTo: string | null
+}
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 

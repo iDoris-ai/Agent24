@@ -21,6 +21,7 @@ import MemoryPage from './pages/Memory'
 import DocumentsPage from './pages/documents/Documents'
 import ModulesManagerPage from './pages/ModulesManager'
 import { Sidebar } from './capabilities/Sidebar'
+import { AppUpdateBadge } from './components/AppUpdate'
 import { Breadcrumb } from './capabilities/Breadcrumb'
 import { CapabilityPage } from './capabilities/CapabilityPage'
 import CapabilitiesPage from './pages/Capabilities'
@@ -254,6 +255,7 @@ function AppShell(): JSX.Element {
             <button className="tool-btn" aria-label={t('sidebar.show')} title={t('sidebar.show')} onClick={() => setSidebarOpen(true)}><Icon name="panelLeft" /></button>
           )}
           <span className="topbar-title"><span className="topbar-page">{pageTitle}</span><span className="topbar-path" ref={setTopHost} /></span>
+          <AppUpdateBadge />
           {version && <span className="topbar-version">v{version}</span>}
           {(page === 'assistant' || page === 'home') && (
             <span className="topbar-sub">{llmLabel}</span>

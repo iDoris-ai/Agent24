@@ -127,3 +127,9 @@ html.glass-window, html.glass-window body { background: transparent; }
 .nav-item:not(.active) + .chat-history .chat-history-item.active { background: none; border-color: transparent; box-shadow: none; }
 .nav-item:not(.active) + .chat-history .chat-history-item.active .chat-history-open { font-weight: 400; }
 
+
+/* ── 应用更新（顶栏） ── */
+.app-update-badge { gap: 6px; -webkit-app-region: no-drag; }
+.app-update-badge .icon-line { color: var(--accent); }
+.app-update-done { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-small); color: var(--success); white-space: nowrap; -webkit-app-region: no-drag; }
+.app-update-notes { margin: 10px 0; max-height: 40vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-small); color: var(--muted); }
