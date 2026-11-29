@@ -77,7 +77,8 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; }
 body { background: var(--bg); color: var(--text); font-family: var(--font); height: 100vh; overflow: hidden; }
-a { color: var(--accent); text-decoration: none; }
+/* VI：链接用正文色加下划线，不用金色字 */
+a { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
 button { cursor: pointer; font-family: var(--font); }
 :where(button) { min-height: 32px; padding: 6px 15px; color: var(--text); background: transparent; border: 1px solid var(--border-strong); border-radius: 999px; font: 400 var(--fs-body)/1.35 var(--font); transition: border-color .15s, background .15s, color .15s, opacity .15s; }
 /* 状态也包在 :where() 里：页面自己的按钮类不用再一条条抵消全局悬停 */
@@ -89,7 +90,7 @@ button { cursor: pointer; font-family: var(--font); }
 :where(input, textarea, select)::placeholder { color: var(--weak); }
 :where(textarea) { min-height: 88px; resize: vertical; }
 :where(select) { cursor: pointer; }
-:where(input[type="checkbox"], input[type="radio"]) { accent-color: var(--accent); }
+:where(input[type="checkbox"], input[type="radio"]) { accent-color: var(--text); }
 
 /* ── Layout ── */
 .app { display: flex; height: 100vh; background: var(--bg); color: var(--text); }

@@ -22,7 +22,7 @@
 .ui-button--danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border-strong)); }
 .ui-button--danger:where(:hover:not(:disabled)) { background: color-mix(in srgb, var(--danger) 10%, transparent); border-color: var(--danger); }
 .btn-link {
-  min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; font: inherit; color: var(--accent);
+  min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; font: inherit; color: var(--text);
   text-decoration: underline; text-underline-offset: 2px;
 }
 .btn-link:where(:hover:not(:disabled)) { background: none; }
