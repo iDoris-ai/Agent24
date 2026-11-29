@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BackendProxyRequest, BackendProxyResponse } from '../../../shared/ipc-types'
@@ -443,6 +444,18 @@ function isBefore(earlier: Element, later: Element) {
 function completedRegion() {
   return screen.queryByRole('region', { name: '已完成' }) ?? screen.getByRole('region', { name: '本周完成素材' })
 }
+function priorityCounts() {
+  return within(screen.getByRole('region', { name: '优先级四象限' })).getByRole('list', { name: '优先级四象限' })
+}
+function countValue(label: string) {
+  const item = [...priorityCounts().querySelectorAll(':scope > li')].find((node) => node.querySelector('span')?.textContent === label)
+  if (!item) throw new Error(label)
+  return item.querySelector('strong')?.textContent
+}
+function evidence(taskId: string, title: string, completedAt: string): CompletionEvidence {
+  return { task_id: taskId, title, completed_at: completedAt, quadrant: 'do_first', note: null }
+}
+
 describe('Sin90 today one screen', () => {
   it('shows capture, focus, quadrants, unevaluated work and overview together', async () => {
     directions = [{ id: 'd1', title: '产品', status: 'active', target_window: 'ongoing' }]
@@ -538,6 +551,90 @@ describe('Sin90 today one screen', () => {
   })
 })
 
+
+describe('Sin90 priority counts', () => {
+  const labels = ['重要 · 紧急', '重要 · 不紧急', '不重要 · 紧急', '不重要 · 不紧急', '未评估', '本周已完成']
+
+  function boardTasks() {
+    tasks = [
+      task('a', '甲'), task('a', '甲-重复'), task('b', '乙'), task('c', '丙', 'backlog'), task('d', '丁', 'backlog'),
+      task('e', '戊', 'done'), task('g', '庚', 'dropped'),
+    ]
+    today = {
+      must_do: [task('a', '甲'), task('b', '乙')],
+      deep_block: null,
+      inbox: [task('c', '丙', 'backlog'), task('a', '甲')],
+      carry_over_candidates: [task('d', '丁', 'backlog'), task('e', '戊', 'done')],
+    }
+    const ai = (quadrant: string) => ({ quadrant, importance: 'high', urgency: 'high', rationale: '依据', evaluated_at: '2026-11-24T00:00:00Z' })
+    for (const [id, quadrant] of [['a', 'do_first'], ['b', 'schedule'], ['e', 'do_first'], ['g', 'delegate']] as const) {
+      priorities[`/api/v1/sin90/tasks/${id}/priority`] = { task_id: id, evaluation_status: 'evaluated', ai: ai(quadrant), human_override: null, effective: ai(quadrant) }
+    }
+    priorities['/api/v1/sin90/tasks/c/priority'] = { task_id: 'c', evaluation_status: 'unevaluated', ai: null, human_override: null, effective: null }
+    completionDraft = { completed_tasks: [
+      evidence('e', '戊', '2026-11-24T00:00:00Z'),
+      evidence('e', '戊', '2026-11-24T01:00:00Z'),
+      evidence('f', '己', '2026-11-24T02:00:00Z'),
+    ] }
+  }
+
+  it('shows six counts after the title, dedupes tasks, and follows the same lists', async () => {
+    const priorityBoardCss = readFileSync('src/renderer/pages/sin90/sin90.css', 'utf8')
+    const rule = priorityBoardCss.match(/\.sin90-priority-counts\s*\{[^}]+\}/)?.[0] ?? ''
+    const itemRule = priorityBoardCss.match(/\.sin90-priority-counts li\s*\{[^}]+\}/)?.[0] ?? ''
+    expect(rule).toMatch(/display:\s*flex/)
+    expect(rule).toMatch(/flex-direction:\s*row/)
+    expect(rule).toMatch(/flex-wrap:\s*wrap/)
+    expect(itemRule).toMatch(/white-space:\s*nowrap/)
+    let release!: () => void
+    holdBoard = new Promise((resolve) => { release = resolve })
+    boardTasks()
+    sin90Write.mockImplementation(async (body) => {
+      if (body['op'] === 'transitionTask' && body['id'] === 'b' && body['to'] === 'done') {
+        tasks = [task('a', '甲'), task('c', '丙', 'backlog'), task('d', '丁', 'backlog'), task('e', '戊', 'done'), task('g', '庚', 'dropped')]
+        today = { must_do: [task('a', '甲'), task('b', '乙', 'done')], deep_block: null, inbox: [task('c', '丙', 'backlog')], carry_over_candidates: [task('d', '丁', 'backlog')] }
+        completionDraft = { completed_tasks: [
+          evidence('e', '戊', '2026-11-24T00:00:00Z'),
+          evidence('e', '戊', '2026-11-24T01:00:00Z'),
+          evidence('f', '己', '2026-11-24T02:00:00Z'),
+          evidence('b', '乙', '2026-11-24T03:00:00Z'),
+          evidence('b', '乙', '2026-11-24T04:00:00Z'),
+        ] }
+      }
+      return { ok: true, status: 200, data: {} }
+    })
+    render(<Sin90Page />)
+    const board = await screen.findByRole('region', { name: '优先级四象限' })
+    expect(board.querySelector('h2')?.nextElementSibling).toBe(priorityCounts())
+    expect(within(priorityCounts()).getAllByRole('listitem').map((item) => item.querySelector('span')?.textContent)).toEqual(labels)
+    expect(labels.map(countValue)).toEqual(['—', '—', '—', '—', '—', '—'])
+    release()
+    await waitFor(() => expect(labels.map(countValue)).toEqual(['1', '1', '0', '0', '2', '2']))
+    expect(within(screen.getByRole('region', { name: '重要 · 紧急' })).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(screen.getByRole('region', { name: '重要 · 不紧急' })).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(screen.getByRole('region', { name: '未评估' })).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(screen.getByRole('region', { name: '已完成' })).getAllByRole('listitem')).toHaveLength(3)
+    const row = within(screen.getByRole('region', { name: '重要 · 不紧急' })).getByRole('listitem', { name: '乙' })
+    fireEvent.click(within(row).getByRole('button', { name: '完成' }))
+    await waitFor(() => expect(labels.map(countValue)).toEqual(['1', '0', '0', '0', '2', '3']))
+    expect(within(screen.getByRole('region', { name: '已完成' })).getAllByRole('listitem')).toHaveLength(5)
+    expect(within(screen.getByRole('region', { name: '重要 · 不紧急' })).queryByRole('listitem', { name: '乙' })).not.toBeInTheDocument()
+  })
+
+  it('shows an em dash when this week’s completions are unavailable and zero when the week is empty', async () => {
+    boardTasks()
+    completionDraft = {}
+    render(<Sin90Page />)
+    await waitFor(() => expect(countValue('未评估')).toBe('2'))
+    expect(countValue('本周已完成')).toBe('—')
+    expect(screen.getByText('当前模块未提供完成证据。')).toBeInTheDocument()
+    cleanup()
+    completionDraft = { completed_tasks: [] }
+    render(<Sin90Page />)
+    await waitFor(() => expect(countValue('本周已完成')).toBe('0'))
+    expect(screen.getByText('本周暂无完成事件。')).toBeInTheDocument()
+  })
+})
 
 describe('Sin90 loop desktop contract', () => {
   it('shows a completed record read-only on today and still edits the note on review', async () => {
@@ -704,4 +801,130 @@ it('keeps focus, more task actions and classification proposals on the today scr
   await waitFor(() => expect(accept).toBeEnabled())
   fireEvent.click(accept)
   await waitFor(() => expect(sin90Write).toHaveBeenCalledWith({ op: 'acceptProposal', id: 'p1' }))
+})
+
+describe('Sin90 full task inbox', () => {
+  function day(iso: string, locale: string) {
+    return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'numeric', day: 'numeric' }).format(Date.parse(iso))
+  }
+
+  it('shows status totals and exports the whole database with the archive collapsed', async () => {
+    tasks = [task('a', '安排中的任务', 'planned'), task('b', '做完的任务', 'done')]
+    sin90ExportToFile.mockResolvedValue({ ok: true, status: 200, data: { path: '/backup/sin90.json' } })
+    render(<Sin90Page />)
+    const region = await screen.findByRole('region', { name: '全部任务' })
+    const archive = within(region)
+    expect(await archive.findByText('待办 1')).toBeInTheDocument()
+    expect(archive.getByText('已完成 1')).toBeInTheDocument()
+    fireEvent.click(archive.getByRole('button', { name: '导出完整备份' }))
+    expect(await archive.findByText('备份已保存到 /backup/sin90.json')).toBeInTheDocument()
+    expect(sin90ExportToFile).toHaveBeenCalledTimes(1)
+    expect(archive.queryByRole('list')).not.toBeInTheDocument()
+  })
+
+  it('pages the shared task list by created time, ten at a time', async () => {
+    tasks = Array.from({ length: 11 }, (_, index) => {
+      const dayNum = String(index + 1).padStart(2, '0')
+      const status = index === 10 ? 'done' : index % 2 === 0 ? 'backlog' : 'planned'
+      return task(`t${dayNum}`, `任务${dayNum}`, status, `2026-01-${dayNum}T00:00:00Z`)
+    })
+    today = { must_do: [], deep_block: null, inbox: [task('t02', '任务02', 'planned')], carry_over_candidates: [] }
+    render(<Sin90Page />)
+    const catalog = await screen.findByRole('region', { name: '全部任务' })
+    const toggle = within(catalog).getByRole('button', { name: /全部任务 · 11/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(within(catalog).getByText(`全部状态 · 创建日期 ${day('2026-01-01T00:00:00Z', 'zh')} – ${day('2026-01-11T00:00:00Z', 'zh')}`)).toBeInTheDocument()
+    expect(within(catalog).queryByRole('list')).not.toBeInTheDocument()
+    expect(getPaths.filter((path) => path === '/api/v1/sin90/tasks')).toHaveLength(1)
+    fireEvent.click(toggle)
+    const items = within(catalog).getAllByRole('listitem')
+    expect(items).toHaveLength(10)
+    expect(items[0]).toHaveAccessibleName('任务11')
+    expect(within(items[0]).getByText('已完成')).toBeInTheDocument()
+    expect(within(items[0]).getByText(day('2026-01-11T00:00:00Z', 'zh'))).toBeInTheDocument()
+    expect(within(catalog).queryByRole('listitem', { name: '任务01' })).not.toBeInTheDocument()
+    expect(within(catalog).getByText('第 1 页，共 2 页')).toBeInTheDocument()
+    expect(within(catalog).getByRole('button', { name: '上一页' })).toBeDisabled()
+    fireEvent.click(within(catalog).getByRole('button', { name: '下一页' }))
+    expect(within(catalog).getByRole('listitem', { name: '任务01' })).toBeInTheDocument()
+    expect(within(catalog).getByText('待办')).toBeInTheDocument()
+    expect(within(catalog).getAllByRole('listitem')).toHaveLength(1)
+    expect(within(catalog).getByText('第 2 页，共 2 页')).toBeInTheDocument()
+    expect(within(catalog).getByRole('button', { name: '下一页' })).toBeDisabled()
+    fireEvent.click(within(catalog).getByRole('button', { name: '上一页' }))
+    expect(within(catalog).getByRole('listitem', { name: '任务11' })).toBeInTheDocument()
+    expect(getPaths.filter((path) => path === '/api/v1/sin90/tasks')).toHaveLength(1)
+  })
+
+  it('shows an empty first page when the module returns no tasks', async () => {
+    render(<Sin90Page />)
+    const catalog = await screen.findByRole('region', { name: '全部任务' })
+    fireEvent.click(within(catalog).getByRole('button', { name: /全部任务 · 0/ }))
+    expect(within(catalog).getByText('暂时没有内容。')).toBeInTheDocument()
+    expect(within(catalog).getByText('第 1 页，共 1 页')).toBeInTheDocument()
+    expect(within(catalog).getByRole('button', { name: '上一页' })).toBeDisabled()
+    expect(within(catalog).getByRole('button', { name: '下一页' })).toBeDisabled()
+  })
+
+  it('keeps the unsupported state when the module has no task list, and reloads after a save', async () => {
+    failTasks = true
+    today = { must_do: [task('t1', '写完方案', 'backlog')], deep_block: null, inbox: [task('t2', '访谈用户', 'backlog')], carry_over_candidates: [] }
+    proposals = [{ id: 'p1', status: 'pending', source: 'local_brain', ops: [{ op: 'assign_task_direction', task_id: 't2', direction_id: 'd1' }] }]
+    render(<Sin90Page />)
+    const missing = await screen.findByRole('region', { name: '全部任务' })
+    expect(within(missing).getByRole('button', { name: /全部任务 · —/ })).toBeInTheDocument()
+    expect(within(missing).getByText('当前模块未提供全部任务。')).toBeInTheDocument()
+    fireEvent.click(within(missing).getByRole('button', { name: /全部任务/ }))
+    expect(within(missing).queryByRole('list')).not.toBeInTheDocument()
+    expect(within(missing).queryByText('暂时没有内容。')).not.toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: '未评估' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '逐条看看' })).toBeInTheDocument()
+    cleanup()
+    failTasks = false
+    tasks = [task('old', '旧任务', 'backlog', '2026-01-01T00:00:00Z')]
+    today = { must_do: [], deep_block: null, inbox: [], carry_over_candidates: [] }
+    proposals = []
+    sin90Write.mockImplementation(async (body) => {
+      if (body['op'] === 'capture') {
+        tasks = [
+          task('old', '旧任务', 'backlog', '2026-01-01T00:00:00Z'),
+          task('new', '新任务', 'planned', '2026-06-01T00:00:00Z'),
+        ]
+        today = { must_do: [], deep_block: null, inbox: [], carry_over_candidates: [] }
+        return { ok: true, status: 201, data: { id: 'new' } }
+      }
+      return { ok: true, status: 200, data: {} }
+    })
+    render(<Sin90Page />)
+    expect(await screen.findByRole('button', { name: /全部任务 · 1/ })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText(/随手记/), { target: { value: '新任务' } })
+    fireEvent.click(screen.getByRole('button', { name: '记下' }))
+    const toggle = await screen.findByRole('button', { name: /全部任务 · 2/ })
+    fireEvent.click(toggle)
+    const reloaded = screen.getByRole('region', { name: '全部任务' })
+    expect(within(reloaded).getAllByRole('listitem')[0]).toHaveAccessibleName('新任务')
+    expect(within(within(reloaded).getByRole('listitem', { name: '新任务' })).getByText('待办')).toBeInTheDocument()
+    expect(within(reloaded).getByText(day('2026-06-01T00:00:00Z', 'zh'))).toBeInTheDocument()
+  })
+
+  it('uses the same inbox words in English and Thai', async () => {
+    tasks = [task('t1', 'Write spec', 'done', '2026-04-02T00:00:00Z')]
+    const cases = [
+      ['en', 'All tasks', /All tasks · 1/, 'Page 1 of 1', 'Previous', 'Next', 'Done'],
+      ['th', 'งานทั้งหมด', /งานทั้งหมด · 1/, 'หน้า 1 จาก 1', 'ก่อนหน้า', 'ถัดไป', 'เสร็จแล้ว'],
+    ] as const
+    for (const [locale, region, title, page, prev, next, status] of cases) {
+      cleanup()
+      setLocale(locale)
+      render(<Sin90Page />)
+      const catalog = await screen.findByRole('region', { name: region })
+      fireEvent.click(within(catalog).getByRole('button', { name: title }))
+      const row = within(catalog).getByRole('listitem', { name: 'Write spec' })
+      expect(within(catalog).getByText(page)).toBeInTheDocument()
+      expect(within(catalog).getByRole('button', { name: prev })).toBeDisabled()
+      expect(within(catalog).getByRole('button', { name: next })).toBeDisabled()
+      expect(within(row).getByText(status)).toBeInTheDocument()
+      expect(within(row).getByText(day('2026-04-02T00:00:00Z', locale))).toBeInTheDocument()
+    }
+  })
 })
