@@ -7,6 +7,9 @@ import { useEffect, useRef, useState } from 'react'
 import { defineMessages, useT } from '../../i18n'
 import type { CompareBlockRef, DocumentChange, DocumentComparison } from '../../../shared/ipc-types'
 import { focusDocument } from './doc-focus'
+import { Button } from '../../ui'
+import { ToolLoading, ToolNotice } from '../toolParts'
+import './documents.css'
 
 type Api = Window['agent24']['documents']
 
@@ -90,17 +93,22 @@ export default function DocumentCompare({ api, left, right, focusId, onClose }: 
     const at = isBlock(ref) ? t('page', { n: String(ref.page) }) : t('para', { n: String(ref.paragraph_index + 1) })
     const label = t(key, { at })
     return isBlock(ref)
-      ? <button type="button" className="btn btn-ghost" onClick={() => focusDocument({ documentId, page: ref.page, blockId: ref.block_id })}>{label}</button>
+      ? <button type="button" className="tl-link compare-where" onClick={() => focusDocument({ documentId, page: ref.page, blockId: ref.block_id })}>{label}</button>
       : <span className="compare-where">{label}</span>
   }
 
   const s = data?.summary
   return (
-    <section className="compare-view" aria-label={t('title', { a: left.label, b: right.label })}>
-      <h3 style={{ fontSize: 14, margin: '4px 0' }}>{t('title', { a: left.label, b: right.label })}</h3>
-      {error && <p role="alert">{error}</p>}
-      {busy && !data && <p role="status">{t('loading')}</p>}
-      {data && s && <p role="status">{data.identical ? t('same') : t('summary', { total: String(s.total), removed: String(s.removed), added: String(s.added), changed: String(s.changed), unaligned: String(s.unaligned) })}</p>}
+    <section className="tl-card tl-card--pad compare-view" aria-label={t('title', { a: left.label, b: right.label })}>
+      <div className="compare-head">
+        <div>
+          <h3 className="tl-card-title">{t('title', { a: left.label, b: right.label })}</h3>
+          {data && s && <p role="status" className="tl-hint">{data.identical ? t('same') : t('summary', { total: String(s.total), removed: String(s.removed), added: String(s.added), changed: String(s.changed), unaligned: String(s.unaligned) })}</p>}
+        </div>
+        <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t('close')}</Button>
+      </div>
+      {error && <ToolNotice tone="danger" role="alert">{error}</ToolNotice>}
+      {busy && !data && <ToolLoading>{t('loading')}</ToolLoading>}
       <ol className="compare-list">
         {changes.map((c) => (
           <li key={c.id} id={`compare-${c.id}`} className={`compare-change compare-${c.kind}`}>
@@ -114,9 +122,10 @@ export default function DocumentCompare({ api, left, right, focusId, onClose }: 
         ))}
       </ol>
       {data?.truncated && data.next_offset !== null && (
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void load(data.next_offset ?? undefined)}>{t('more')}</button>
+        <div className="doc-more">
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void load(data.next_offset ?? undefined)}>{t('more')}</Button>
+        </div>
       )}
-      <button type="button" className="btn btn-ghost" onClick={onClose}>{t('close')}</button>
     </section>
   )
 }

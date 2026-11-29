@@ -19,6 +19,11 @@ import DocumentVersions from './DocumentVersions'
 import type { DocFocus } from './doc-focus'
 import { extractFields, type ExtractCardData, type ExtractFailure } from './doc-extract'
 import { ExtractCard } from '../chat/ExtractCard'
+import DocumentCompare, { type CompareSource } from './DocumentCompare'
+import { Button, MenuButton, type MenuSection } from '../../ui'
+import { Icon } from '../../components/Icon'
+import { ToolLoading, ToolNotice } from '../toolParts'
+import './documents.css'
 
 const OFFICE_TYPE = new Set([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -31,10 +36,22 @@ const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingm
 type Detail = components['schemas']['DocumentDetail']
 type Block = components['schemas']['DocumentsTextBlock']
 
-const ALERT = { color: '#e5534b', fontSize: 13, margin: '8px 0' } as const
 /** Asked for so a page reads sharply on a 2x screen; the OS lowers it until
  * the PNG fits in 1 MiB (§4) and answers with the scale it used. */
 const PAGE_SCALE = 2
+
+const SHORT_FORMAT: Record<string, string> = {
+  'application/pdf': 'PDF',
+  'image/png': 'PNG',
+  'image/jpeg': 'JPEG',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'DOCX',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'XLSX',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'PPTX',
+}
+/** A format as people name it (PDF, PNG, DOCX); anything else stays its media type. */
+export function shortFormat(media: string): string {
+  return SHORT_FORMAT[media] ?? media
+}
 
 /** A size in bytes, as people read it. */
 export function readableSize(bytes: number): string {
@@ -202,6 +219,8 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
   const [trTotal, setTrTotal] = useState(0)
   const [trNote, setTrNote] = useState<{ ok: boolean; text: string; file?: string } | null>(null)
   const [trNeedEngine, setTrNeedEngine] = useState(false)
+  // Two versions of a Word document compared: shown beside its tools, not in the narrow versions card.
+  const [versionCompare, setVersionCompare] = useState<[CompareSource, CompareSource] | null>(null)
 
   /** Renders page `n` of the head revision and shows it if it is still wanted. */
   const show = async (head: Detail, n: number) => {
@@ -390,6 +409,7 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
     setTrNote(null)
     setTrNeedEngine(false)
     setTranslateAfterEngine(null)
+    setVersionCompare(null)
     setLang(autoTranslate ?? 'en')
     heading.current?.focus()
     void api.request({ op: 'get', documentId }).then((res) => {
@@ -439,254 +459,251 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
     void runTranslate(detail, autoTranslate)
   })
 
-  return (
-    <section aria-label={t('detail.label')} style={{ border: '1px solid var(--border)', borderRadius: 6, padding: 12, margin: '12px 0' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div role="heading" aria-level={2} tabIndex={-1} ref={heading} style={{ fontWeight: 600 }}>
-          {detail?.title ?? ''}
+  const office = detail ? isOffice(detail.head.media_type) : false
+  const isPdf = detail?.head.media_type === 'application/pdf'
+  const isDocx = detail?.head.media_type === DOCX_TYPE
+  const canTranslate = detail !== null && ((!office && blocks.length > 0) || (office && onTranslate !== undefined))
+  const translateOff = translating || checking || convertBusy || downloadText !== null
+  const toggleExtract = () => { setExtracting(extracting === null ? '' : null); setExtracted(null) }
+  const toggleSplit = () => { setSplitting(splitting === null ? '' : null); setSplitNote(null) }
+  const translateTo = (target: TargetLang) => {
+    if (!detail) return
+    setLang(target)
+    if (office) void runConvert(detail.document_id, false, target)
+    else void runTranslate(detail, target)
+  }
+  // 「更多」: extract (a Word document has it in the header), split (PDF), translate.
+  const menu: MenuSection[] = detail ? [
+    { items: [
+      ...(!office ? [{ label: t('extract.button'), onSelect: toggleExtract }] : []),
+      ...(isPdf ? [{ label: t('split.button'), onSelect: toggleSplit }] : []),
+    ] },
+    { label: t('translate.lang'), items: canTranslate ? [
+      { label: t('translate.button'), onSelect: () => translateTo('en'), disabled: translateOff },
+      { label: t('translate.buttonZh'), onSelect: () => translateTo('zh'), disabled: translateOff },
+    ] : [] },
+  ] : []
+  const hasMenu = menu.some((section) => section.items.length > 0)
+  const showCheck = detail !== null && (checking || checkError !== null || report !== null)
+  const showTranslate = detail !== null && (translating || trNote !== null || trNeedEngine)
+
+  const checkCard = showCheck && detail && (
+    <div className="tl-card tl-card--pad doc-card">
+      <div className="tl-card-title">{t('check.button')}</div>
+      {checking && (
+        <ToolLoading>
+          {checkTotal === 0
+            ? t('check.reading')
+            : checkDone >= checkTotal - 1
+              ? t('check.summing')
+              : t('check.progress', { done: String(checkDone + 1), total: String(checkTotal - 1) })}
+        </ToolLoading>
+      )}
+      {checkError && <ToolNotice tone="danger" role="alert">{checkError}</ToolNotice>}
+      {report && <CheckResult report={report} t={t} onJump={(src) => jumpTo(detail, src)} />}
+    </div>
+  )
+  const translateCard = showTranslate && detail && (
+    <div className="tl-card tl-card--pad doc-card">
+      <div className="tl-card-title">{t('translate.title')}</div>
+      {translating && (
+        <ToolLoading>
+          {trTotal === 0
+            ? t('translate.reading')
+            : trDone >= trTotal
+              ? t('translate.exporting')
+              : t('translate.progress', { done: String(trDone + 1), total: String(trTotal) })}
+        </ToolLoading>
+      )}
+      {trNote && (
+        <ToolNotice tone={trNote.ok ? 'success' : 'danger'} role={trNote.ok ? 'status' : 'alert'}
+          action={trNote.file && api.revealDownload ? (
+            <Button type="button" variant="ghost" size="sm" onClick={() => { void api.revealDownload?.(trNote.file ?? '') }}>
+              {t('translate.reveal')}
+            </Button>
+          ) : undefined}>
+          {trNote.text}
+        </ToolNotice>
+      )}
+      {!office && convertNote && (
+        <ToolNotice tone={convertNote.ok ? 'info' : 'danger'} role={convertNote.ok ? 'status' : 'alert'}>{convertNote.text}</ToolNotice>
+      )}
+      {trNeedEngine && !office && (
+        <div className="doc-inline">
+          <p className="tl-hint">{t('office.needEngine')}</p>
+          <Button type="button" size="sm" disabled={downloadText !== null} onClick={() => void downloadEngine(detail.document_id, () => runTranslate(detail, lang))}>
+            <Icon name="download" size={14} />{t('office.download')}
+          </Button>
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
-          {detail && !isOffice(detail.head.media_type) && (
-            <button className="btn btn-primary" onClick={() => {
+      )}
+      {downloadText && !office ? <ToolLoading>{downloadText}</ToolLoading> : null}
+    </div>
+  )
+
+  return (
+    <section aria-label={t('detail.label')} className="doc-detail">
+      <header className="doc-head">
+        <div className="doc-head-main">
+          <div role="heading" aria-level={2} tabIndex={-1} ref={heading} className="doc-title">
+            {detail?.title ?? ''}
+          </div>
+          {detail && (
+            <p className="doc-meta">
+              {t('detail.meta', {
+                format: shortFormat(detail.head.media_type),
+                size: readableSize(detail.head.size),
+                revision: detail.head.revision,
+                importedAt: new Date(detail.created_at).toLocaleString(),
+              })}
+            </p>
+          )}
+        </div>
+        <div className="doc-actions">
+          {detail && !office && (
+            <Button type="button" variant="primary" className="doc-ask" onClick={() => {
               // F1: a new conversation about this document, its text sent with each turn.
               askAboutDocument({ id: detail.document_id, title: detail.title ?? '', revision: detail.head.revision })
               open('assistant', 'other')
             }}>
-              {t('detail.ask')}
-            </button>
+              <Icon name="chat" size={14} />{t('detail.ask')}
+            </Button>
           )}
-          {detail && (
-            <button className="btn btn-ghost" onClick={() => { setExtracting(extracting === null ? '' : null); setExtracted(null) }}>
+          {detail && !office && blocks.length > 0 && (
+            <Button type="button" disabled={checking} onClick={() => void runCheck(detail)}>
+              {t('check.button')}
+            </Button>
+          )}
+          {detail && office && onOpen && (
+            <Button type="button" disabled={convertBusy || downloadText !== null} onClick={() => void runConvert(detail.document_id, true)}>
+              {t('check.button')}
+            </Button>
+          )}
+          {detail && office && (
+            <Button type="button" onClick={toggleExtract}>
               {t('extract.button')}
-            </button>
+            </Button>
           )}
-          {detail?.head.media_type === 'application/pdf' && (
-            <button className="btn btn-ghost" onClick={() => { setSplitting(splitting === null ? '' : null); setSplitNote(null) }}>
-              {t('split.button')}
-            </button>
-          )}
-          {detail && !isOffice(detail.head.media_type) && blocks.length > 0 && (
-            <button className="btn btn-ghost" disabled={checking} onClick={() => void runCheck(detail)}>
-              {t('check.button')}
-            </button>
-          )}
-          {detail && isOffice(detail.head.media_type) && onOpen && (
-            <button className="btn btn-ghost" disabled={convertBusy || downloadText !== null} onClick={() => void runConvert(detail.document_id, true)}>
-              {t('check.button')}
-            </button>
-          )}
-          {detail && ((!isOffice(detail.head.media_type) && blocks.length > 0) || (isOffice(detail.head.media_type) && onTranslate)) && (
-            <>
-              <select
-                aria-label={t('translate.lang')}
-                value={lang}
-                disabled={translating || convertBusy}
-                onChange={(e) => setLang(e.target.value === 'zh' ? 'zh' : 'en')}
-                style={{ fontSize: 13 }}
-              >
-                <option value="en">{t('translate.en')}</option>
-                <option value="zh">{t('translate.zh')}</option>
-              </select>
-              <button
-                className="btn btn-ghost"
-                disabled={translating || checking || convertBusy || downloadText !== null}
-                onClick={() => {
-                  if (isOffice(detail.head.media_type)) void runConvert(detail.document_id, false, lang)
-                  else void runTranslate(detail, lang)
-                }}
-              >
-                {t(lang === 'zh' ? 'translate.buttonZh' : 'translate.button')}
-              </button>
-            </>
-          )}
-          <button className="btn btn-ghost" onClick={onClose}>
+          {hasMenu && <MenuButton label={t('detail.more')} sections={menu} />}
+          <Button type="button" variant="ghost" onClick={onClose}>
             {t('detail.close')}
-          </button>
+          </Button>
         </div>
-      </div>
-      {detail && (checking || checkError || report) && (
-        <div style={{ margin: '8px 0' }}>
-          {checking && (
-            <p role="status" style={{ fontSize: 12, margin: '4px 0' }}>
-              {checkTotal === 0
-                ? t('check.reading')
-                : checkDone >= checkTotal - 1
-                  ? t('check.summing')
-                  : t('check.progress', { done: String(checkDone + 1), total: String(checkTotal - 1) })}
-            </p>
-          )}
-          {checkError && (
-            <p role="alert" style={ALERT}>{checkError}</p>
-          )}
-          {report && (
-            <CheckResult report={report} t={t} onJump={(s) => jumpTo(detail, s)} />
-          )}
-        </div>
-      )}
-      {detail && (translating || trNote || trNeedEngine) && (
-        <div style={{ margin: '8px 0' }}>
-          {translating && (
-            <p role="status" style={{ fontSize: 12, margin: '4px 0' }}>
-              {trTotal === 0
-                ? t('translate.reading')
-                : trDone >= trTotal
-                  ? t('translate.exporting')
-                  : t('translate.progress', { done: String(trDone + 1), total: String(trTotal) })}
-            </p>
-          )}
-          {trNote && (
-            <p role={trNote.ok ? 'status' : 'alert'} style={trNote.ok ? { fontSize: 12, margin: '4px 0' } : ALERT}>
-              {trNote.text}
-              {trNote.file && api.revealDownload && (
-                <button type="button" className="btn btn-ghost" style={{ marginLeft: 6, fontSize: 12 }} onClick={() => { void api.revealDownload?.(trNote.file ?? '') }}>
-                  {t('translate.reveal')}
-                </button>
-              )}
-            </p>
-          )}
-          {!isOffice(detail.head.media_type) && convertNote && (
-            <p role={convertNote.ok ? 'status' : 'alert'} style={convertNote.ok ? { fontSize: 12, margin: '4px 0' } : ALERT}>{convertNote.text}</p>
-          )}
-          {trNeedEngine && !isOffice(detail.head.media_type) && (
-            <>
-              <p>{t('office.needEngine')}</p>
-              <button className="btn btn-primary" disabled={downloadText !== null} onClick={() => void downloadEngine(detail.document_id, () => runTranslate(detail, lang))}>
-                {t('office.download')}
-              </button>
-            </>
-          )}
-          {downloadText && !isOffice(detail.head.media_type) ? <p role="status">{downloadText}</p> : null}
-        </div>
-      )}
+      </header>
       {detail && splitting !== null && (
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '8px 0' }}>
-          <input aria-label={t('split.pages')} placeholder={t('split.pages')} value={splitting}
-            onChange={(e) => setSplitting(e.target.value.replace(/\s+/g, ''))} style={{ width: 160 }} />
-          <button className="btn btn-primary" disabled={splitBusy || splitting === ''} onClick={() => void split(detail, splitting)}>
+        <div className="tl-card tl-card--pad doc-tool-form">
+          <input aria-label={t('split.pages')} placeholder={t('split.pages')} value={splitting} className="doc-split-input"
+            onChange={(e) => setSplitting(e.target.value.replace(/\s+/g, ''))} />
+          <Button type="button" disabled={splitBusy || splitting === ''} onClick={() => void split(detail, splitting)}>
             {t('split.go')}
-          </button>
-          <button className="btn btn-ghost" disabled={splitBusy} onClick={() => setSplitting(null)}>{t('split.cancel')}</button>
+          </Button>
+          <Button type="button" variant="ghost" disabled={splitBusy} onClick={() => setSplitting(null)}>{t('split.cancel')}</Button>
         </div>
       )}
       {detail && extracting !== null && (
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '8px 0' }}>
-          <input aria-label={t('extract.fields')} placeholder={t('extract.fields')} value={extracting}
-            onChange={(e) => setExtracting(e.target.value)} style={{ flex: 1 }} />
-          <button className="btn btn-primary" disabled={extractBusy || extracting.trim() === ''} onClick={() => void runExtract(detail.document_id, extracting)}>
+        <div className="tl-card tl-card--pad doc-tool-form">
+          <input aria-label={t('extract.fields')} placeholder={t('extract.fields')} value={extracting} className="doc-extract-input"
+            onChange={(e) => setExtracting(e.target.value)} />
+          <Button type="button" disabled={extractBusy || extracting.trim() === ''} onClick={() => void runExtract(detail.document_id, extracting)}>
             {t('extract.go')}
-          </button>
+          </Button>
         </div>
       )}
-      {extractBusy && <p role="status" style={{ fontSize: 12, margin: '4px 0' }}>{t('extract.working')}</p>}
+      {extractBusy && <ToolLoading>{t('extract.working')}</ToolLoading>}
       {extracted && ('error' in extracted
-        ? <p role="alert" style={ALERT} title={extracted.detail}>{t('extract.failed', { error: extracted.error })}</p>
+        ? <div title={extracted.detail}><ToolNotice tone="danger" role="alert">{t('extract.failed', { error: extracted.error })}</ToolNotice></div>
         : <ExtractCard card={extracted} />)}
-      {splitNote && <p role={splitNote.ok ? 'status' : 'alert'} style={{ fontSize: 12, margin: '4px 0' }}>{splitNote.text}</p>}
-      {detail && (
-        <p style={{ color: 'var(--muted)', fontSize: 12 }}>
-          {t('detail.meta', {
-            format: detail.head.media_type,
-            size: readableSize(detail.head.size),
-            revision: detail.head.revision,
-            importedAt: new Date(detail.created_at).toLocaleString(),
-          })}
-        </p>
-      )}
-      {detail && detail.head.media_type === 'application/pdf' && (
-        <PdfToWord key={detail.document_id} api={api} documentId={detail.document_id} title={detail.title ?? ''} onAdded={onAdded} />
-      )}
-      {detail && isOffice(detail.head.media_type) && (
-        <div style={{ margin: '8px 0' }}>
-          <p>{t('office.note')}</p>
-          <button className="btn btn-primary" disabled={convertBusy || downloadText !== null} onClick={() => void runConvert(detail.document_id)}>
+      {splitNote && <ToolNotice tone={splitNote.ok ? 'info' : 'danger'} role={splitNote.ok ? 'status' : 'alert'}>{splitNote.text}</ToolNotice>}
+      {detail && office && (
+        <ToolNotice tone="info" action={(
+          <Button type="button" size="sm" disabled={convertBusy || downloadText !== null} onClick={() => void runConvert(detail.document_id)}>
             {t('office.convert')}
-          </button>
+          </Button>
+        )}>
+          <p>{t('office.note')}</p>
           {needEngine && (
-            <>
-              <p>{t('office.needEngine')}</p>
-              <button className="btn btn-primary" disabled={downloadText !== null} onClick={() => void downloadEngine(
+            <div className="doc-inline">
+              <p className="tl-hint">{t('office.needEngine')}</p>
+              <Button type="button" size="sm" disabled={downloadText !== null} onClick={() => void downloadEngine(
                 detail.document_id,
                 translateAfterEngine ? () => runConvert(detail.document_id, false, translateAfterEngine) : undefined,
               )}>
-                {t('office.download')}
-              </button>
-            </>
+                <Icon name="download" size={14} />{t('office.download')}
+              </Button>
+            </div>
           )}
-          {downloadText ? <p role="status">{downloadText}</p> : null}
-          {convertNote && <p role={convertNote.ok ? 'status' : 'alert'}>{convertNote.text}</p>}
-          {detail.head.media_type === DOCX_TYPE && (
+          {downloadText ? <p role="status" className="tl-hint">{downloadText}</p> : null}
+          {convertNote && <p role={convertNote.ok ? 'status' : 'alert'} className={convertNote.ok ? 'tl-hint' : 'tl-hint tl-bad'}>{convertNote.text}</p>}
+        </ToolNotice>
+      )}
+      {detail && office && (showCheck || showTranslate) && <div className="doc-stack">{checkCard}{translateCard}</div>}
+      {detail && isDocx && (
+        <div className="doc-body">
+          <div className="doc-main">
             <DocxTools key={detail.document_id} api={api} documentId={detail.document_id} title={detail.title ?? ''} onAdded={onAdded} />
-          )}
-          {detail.head.media_type === DOCX_TYPE && (
-            <DocumentVersions key={`v${detail.document_id}`} api={api} documentId={detail.document_id} title={detail.title ?? ''} onChanged={onAdded} />
-          )}
-        </div>
-      )}
-      {detail && !isOffice(detail.head.media_type) && (
-        <figure style={{ margin: '8px 0' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button
-              className="btn btn-ghost"
-              onClick={() => void show(detail, pageNo - 1)}
-              disabled={rendering || pageNo <= 1}
-            >
-              {t('detail.prevPage')}
-            </button>
-            <span style={{ color: 'var(--muted)', fontSize: 12 }}>{t('detail.pageShown', { page: pageNo })}</span>
-            <button
-              className="btn btn-ghost"
-              onClick={() => void show(detail, pageNo + 1)}
-              disabled={rendering || lastPage === pageNo}
-            >
-              {t('detail.nextPage')}
-            </button>
-          </div>
-          {imageError && (
-            <p role="status" style={ALERT}>
-              {imageError}
-            </p>
-          )}
-          {image && (
-            <img
-              src={image}
-              alt={t('detail.pageImage', { page: pageNo })}
-              style={{ display: 'block', maxWidth: '100%', maxHeight: '75vh', marginTop: 8, border: '1px solid var(--border)' }}
-            />
-          )}
-        </figure>
-      )}
-      {unparsed.size > 0 && <p role="note">{t('detail.partial', { count: unparsed.size })}</p>}
-      {error && (
-        <div role="alert" style={ALERT}>
-          {error}
-        </div>
-      )}
-      {detail && !isOffice(detail.head.media_type) && !loading && !error && blocks.length === 0 && !more && unparsed.size === 0 && (
-        <p style={{ color: 'var(--muted)' }}>{t('detail.noText')}</p>
-      )}
-      <div style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>
-        {blocks.map((b, i) => (
-          <Fragment key={b.block_id}>
-            {b.page !== undefined && b.page !== blocks[i - 1]?.page && (
-              <div style={{ color: 'var(--muted)', fontSize: 12, marginTop: 8 }}>{t('detail.page', { page: b.page })}</div>
+            {versionCompare && (
+              <DocumentCompare api={api} onClose={() => setVersionCompare(null)} left={versionCompare[0]} right={versionCompare[1]} />
             )}
-            <p
-              id={`blk-${b.block_id}`}
-              style={{
-                margin: '4px 0',
-                background: highlight === b.block_id ? 'var(--accent-soft, rgba(255,200,0,0.25))' : undefined,
-              }}
-            >
-              {b.text}
-            </p>
-          </Fragment>
-        ))}
-      </div>
-      {more && detail && (
-        <button className="btn btn-ghost" onClick={() => void read(generation.current, detail, more)} disabled={loading}>
-          {t('detail.loadMore')}
-        </button>
+          </div>
+          <div className="doc-side">
+            <DocumentVersions key={`v${detail.document_id}`} api={api} documentId={detail.document_id} title={detail.title ?? ''} onChanged={onAdded}
+              onCompare={(left, right) => setVersionCompare([left, right])} />
+          </div>
+        </div>
       )}
+      {detail && !office && (
+        <div className="doc-body">
+          <div className="doc-main">
+            <figure className="doc-preview">
+              <div className="doc-pager">
+                <Button type="button" variant="ghost" size="sm" onClick={() => void show(detail, pageNo - 1)} disabled={rendering || pageNo <= 1}>
+                  {t('detail.prevPage')}
+                </Button>
+                <span className="doc-pager-label">{t('detail.pageShown', { page: pageNo })}</span>
+                <Button type="button" variant="ghost" size="sm" onClick={() => void show(detail, pageNo + 1)} disabled={rendering || lastPage === pageNo}>
+                  {t('detail.nextPage')}
+                </Button>
+              </div>
+              {imageError && <ToolNotice tone="danger" role="status">{imageError}</ToolNotice>}
+              {image && <img src={image} alt={t('detail.pageImage', { page: pageNo })} className="doc-page-img" />}
+            </figure>
+            {unparsed.size > 0 && <ToolNotice tone="warning" role="note">{t('detail.partial', { count: unparsed.size })}</ToolNotice>}
+            {error && <ToolNotice tone="danger" role="alert">{error}</ToolNotice>}
+            {!loading && !error && blocks.length === 0 && !more && unparsed.size === 0 && (
+              <p className="tl-empty">{t('detail.noText')}</p>
+            )}
+            <div className="doc-text">
+              {blocks.map((b, i) => (
+                <Fragment key={b.block_id}>
+                  {b.page !== undefined && b.page !== blocks[i - 1]?.page && (
+                    <div className="doc-page-sep">{t('detail.page', { page: b.page })}</div>
+                  )}
+                  <p id={`blk-${b.block_id}`} className={highlight === b.block_id ? 'doc-block doc-block--hit' : 'doc-block'}>
+                    {b.text}
+                  </p>
+                </Fragment>
+              ))}
+            </div>
+            {more && (
+              <div className="doc-more">
+                <Button type="button" variant="ghost" size="sm" onClick={() => void read(generation.current, detail, more)} disabled={loading}>
+                  {t('detail.loadMore')}
+                </Button>
+              </div>
+            )}
+          </div>
+          <div className="doc-side">
+            {checkCard}
+            {translateCard}
+            {isPdf && (
+              <div className="tl-card tl-card--pad doc-card">
+                <div className="tl-card-title">{t('word.title')}</div>
+                <PdfToWord key={detail.document_id} api={api} documentId={detail.document_id} title={detail.title ?? ''} onAdded={onAdded} />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {!detail && error && <ToolNotice tone="danger" role="alert">{error}</ToolNotice>}
     </section>
   )
 }
@@ -695,19 +712,13 @@ type TFn = ReturnType<typeof useT<keyof typeof documentsMessages.en>>
 
 function SourceLinks({ sources, onJump, t }: { sources: Source[]; onJump: (s: Source) => void; t: TFn }) {
   return (
-    <>
+    <span className="doc-check-sources">
       {sources.map((s, i) => (
-        <button
-          key={`${s.block_id}-${i}`}
-          type="button"
-          className="btn btn-ghost"
-          onClick={() => onJump(s)}
-          style={{ marginLeft: 6, fontSize: 12 }}
-        >
+        <Button key={`${s.block_id}-${i}`} type="button" variant="ghost" size="sm" onClick={() => onJump(s)}>
           {s.page !== undefined ? t('check.page', { page: s.page }) : t('check.source')}
-        </button>
+        </Button>
       ))}
-    </>
+    </span>
   )
 }
 
@@ -715,13 +726,13 @@ function CheckResult({ report, t, onJump }: { report: CheckReport; t: TFn; onJum
   const section = (title: string, note: string | null, rows: Array<{ text: string; sources: Source[] }>) => {
     if (!rows.length) return null
     return (
-      <div style={{ marginTop: 8 }}>
-        <div style={{ fontWeight: 600, fontSize: 13 }}>
+      <div className="doc-check-section">
+        <div className="doc-check-label">
           {title}{note ? ` · ${note}` : ''}
         </div>
         {rows.map((row, i) => (
-          <div key={i} style={{ fontSize: 13, margin: '4px 0' }}>
-            {row.text}
+          <div key={i} className="doc-check-row">
+            <span className="doc-check-text">{row.text}</span>
             <SourceLinks sources={row.sources} onJump={onJump} t={t} />
           </div>
         ))}
@@ -729,7 +740,7 @@ function CheckResult({ report, t, onJump }: { report: CheckReport; t: TFn; onJum
     )
   }
   return (
-    <div style={{ marginTop: 8 }}>
+    <div className="doc-check">
       {section(t('check.summary'), null, report.summary)}
       {section(t('check.parties'), null, report.items.filter((i) => i.kind === 'party').map((i) => ({ text: i.text, sources: [i.source] })))}
       {section(t('check.deadlines'), null, report.items.filter((i) => i.kind === 'deadline').map((i) => ({ text: i.text, sources: [i.source] })))}
@@ -737,16 +748,16 @@ function CheckResult({ report, t, onJump }: { report: CheckReport; t: TFn; onJum
       {section(t('check.conditions'), null, report.items.filter((i) => i.kind === 'condition').map((i) => ({ text: i.text, sources: [i.source] })))}
       {section(t('check.conflicts'), null, report.conflicts)}
       {report.missing.length > 0 && (
-        <div style={{ marginTop: 8 }}>
-          <div style={{ fontWeight: 600, fontSize: 13 }}>
+        <div className="doc-check-section">
+          <div className="doc-check-label">
             {t('check.missing')} · {t('check.missingNote')}
           </div>
           {report.missing.map((m) => (
-            <div key={m} style={{ fontSize: 13, margin: '4px 0' }}>{m}</div>
+            <div key={m} className="doc-check-row doc-check-missing">{m}</div>
           ))}
         </div>
       )}
-      {report.cut && <p style={{ fontSize: 12, color: 'var(--muted)' }}>{t('check.cut')}</p>}
+      {report.cut && <p className="tl-hint">{t('check.cut')}</p>}
     </div>
   )
 }

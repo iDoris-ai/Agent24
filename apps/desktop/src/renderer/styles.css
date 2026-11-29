@@ -225,12 +225,4 @@ button { cursor: pointer; font-family: var(--font); }
 .md code { background: var(--surface2); padding: 0 4px; border-radius: 4px; font-size: var(--fs-small); }
 .md-pre code { background: none; padding: 0; }
 
-/* L6-S05: the comparison view. */
-.compare-list { list-style: none; padding: 0; margin: 8px 0; }
-.compare-change { padding: 6px 0; border-bottom: 1px solid var(--border); }
-.compare-del { color: var(--danger); text-decoration: line-through; }
-.compare-ins { color: var(--success); text-decoration: none; background: var(--accent-dim); }
-.compare-note, .compare-where { color: var(--muted); font-size: var(--fs-small); }
-.compare-wheres { display: flex; gap: 8px; align-items: center; margin-top: 2px; }
-
 .topbar-version { color: var(--muted); font-size: var(--fs-small); font-variant-numeric: tabular-nums; white-space: nowrap; }
