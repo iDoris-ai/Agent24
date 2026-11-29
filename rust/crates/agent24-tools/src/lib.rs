@@ -59,6 +59,11 @@ impl PinnedOutsideDir {
     }
 }
 
+/// Returned, before any approval is asked, for a call the run's source
+/// policy is certain to refuse (scene-1 S1). Read by the model, which is to
+/// relay it to the user in plain words.
+pub const RESTRICTED_SOURCES_DENIAL: &str = "本对话用到了知识库等来源受限的资料，为防止资料外传，联网、运行命令等会把内容送出本机的工具在本对话里已停用。请如实告诉用户这个原因；需要这些功能时，建议用户新开一个不使用知识库的对话。";
+
 /// Per-call execution context.
 #[derive(Clone)]
 pub struct ToolContext {
@@ -189,6 +194,25 @@ impl ToolContext {
             return Ok(());
         }
         self.authorize_egress(purpose, destination).await
+    }
+
+    /// Whether this run carries anything the source policy restricts: a
+    /// non-Ordinary source, or a policy that could not be read. A tool whose
+    /// destination cannot be bounded (shell_exec) is refused whenever this
+    /// holds (scene-1 S1).
+    #[must_use]
+    pub fn egress_restricted(&self) -> bool {
+        self.egress_policy_unavailable || !self.egress_resources.is_empty()
+    }
+
+    /// Whether [`Self::authorize_egress_if_restricted`] is certain to refuse
+    /// on this context, whatever the purpose and destination: the policy is
+    /// unavailable, or the run is restricted and no live gate is bound. With
+    /// a gate bound the answer is the gate's, so this is `false` (scene-1 S1).
+    #[must_use]
+    pub fn egress_certainly_refused(&self) -> bool {
+        self.egress_policy_unavailable
+            || (!self.egress_resources.is_empty() && self.egress.is_none())
     }
 
     /// This context without the results `module` itself returned.
@@ -666,6 +690,16 @@ pub trait Tool: Send + Sync {
 
     async fn advertisable(&self) -> bool {
         true
+    }
+
+    /// Whether this call is certain to be refused by the run's source policy
+    /// at the tool's own egress boundary (scene-1 S1). `ctx` is the context
+    /// the call would run with, the registry's live gate already bound.
+    /// The registry neither advertises such a tool nor asks the user to
+    /// approve it. This is a prediction only: the check inside `call` stays
+    /// and remains the boundary. Default `false` (the tool sends nothing out).
+    fn refused_by_sources(&self, _ctx: &ToolContext) -> bool {
+        false
     }
 
     /// JSON Schema for the input object
@@ -2033,6 +2067,27 @@ impl ToolRegistry {
             }
         }
         adverts
+    }
+
+    /// Whether a call to `name` on `ctx` is certain to be refused by the
+    /// run's source policy: [`Tool::refused_by_sources`] asked on `ctx` with
+    /// this registry's live gate bound, exactly as `dispatch` would run it.
+    /// An unknown name is `false` (dispatch reports it as unknown instead).
+    #[must_use]
+    pub fn refused_by_sources(&self, name: &str, ctx: &ToolContext) -> bool {
+        todo!("scene-1 S1: grok fills this in")
+    }
+
+    /// `adverts` split into those offered on `ctx` and the names left out
+    /// because [`Self::refused_by_sources`] holds for them (scene-1 S1).
+    /// Order of the kept adverts is preserved.
+    #[must_use]
+    pub fn withhold_refused_by_sources(
+        &self,
+        adverts: Vec<ToolAdvert>,
+        ctx: &ToolContext,
+    ) -> (Vec<ToolAdvert>, Vec<String>) {
+        todo!("scene-1 S1: grok fills this in")
     }
 
     pub async fn live_plan_adverts(&self, knowledge_bound: bool) -> Vec<ToolAdvert> {

@@ -1117,6 +1117,12 @@ impl RunManager {
 }
 
 /// The tool a turn is searched with first.
+/// Request-only host note (scene-1 S1) when tools were left out of this
+/// turn because the run's sources restrict them; `{tools}` is replaced with
+/// their names. Never persisted.
+#[allow(dead_code)] // scene-1 S1 skeleton: used once the advert filter lands
+pub(crate) const RESTRICTED_TOOLS_NOTICE: &str = "[宿主说明] 本对话用到了知识库等来源受限的资料。为防止资料外传，以下会把内容送出本机的工具在本对话里已停用：{tools}。用户要做需要这些工具的事时，直接说明这个原因，并建议用户新开一个不使用知识库的对话；不要假装已经执行，也不要编造结果。";
+
 const FIRST_SEARCH: &str = "knowledge_search";
 /// The id prefix of that call, which marks a turn searched first.
 const FIRST_CALL_PREFIX: &str = "call_kbfirst_";
