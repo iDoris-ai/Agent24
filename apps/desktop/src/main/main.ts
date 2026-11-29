@@ -341,7 +341,7 @@ let weknoraLite: WeknoraLiteHost | null = null
 // Loop 9 3c: install-then-launch of that Lite, driven by the Knowledge settings.
 let knowledgeLite: LiteKnowledge | null = null
 let openDesignReporter: OpenDesignStatusReporter | null = null
-let stopOpenDesignReady: (() => void) | null = null
+let stopDaemonReady: (() => void) | null = null
 let creativeView: WebContentsView | null = null
 let creativeOrigin: string | null = null
 // The sidecar instance the view last loaded; a new instance forces a reload even on the same port.
@@ -607,7 +607,10 @@ app.whenReady().then(async () => {
   openDesignReporter.start()
   // Ready lands after start(), and a restarted daemon has not seen the last
   // payload. reportNow skips dedupe and ends a 403/404 suspension.
-  stopOpenDesignReady = onDaemonReady(() => openDesignReporter?.reportNow())
+  stopDaemonReady = onDaemonReady(() => {
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.BackendReady)
+    openDesignReporter?.reportNow()
+  })
   // Dev-only: show the real app icon in the dock immediately, without
   // waiting for an electron-builder packaged build (which is where mac.icon
   // in package.json normally takes effect).
@@ -1275,10 +1278,10 @@ function refreshTray(): void {
     },
     'quit-service': () => { void quitStoppingService() },
   }
-  tray.setContextMenu(Menu.buildFromTemplate(view.items.map((item): MenuItemConstructorOptions =>
+  tray.setContextMenu(Menu.buildFromTemplate([{ label: `Agent24 v${app.getVersion()}`, enabled: false }, ...view.items.map((item): MenuItemConstructorOptions =>
     'type' in item ? { type: 'separator' }
       : 'action' in item ? { label: item.label, click: actions[item.action] }
-        : { label: item.label, enabled: false })))
+        : { label: item.label, enabled: false })]))
 }
 
 const shutdown = createCreativeShutdown({
@@ -1311,8 +1314,8 @@ const shutdown = createCreativeShutdown({
   },
   cleanup: () => {
     if (trayTimer) { clearInterval(trayTimer); trayTimer = null }
-    stopOpenDesignReady?.()
-    stopOpenDesignReady = null
+    stopDaemonReady?.()
+    stopDaemonReady = null
     openDesignReporter?.stop()
     agentEarBridge.stop()
     agentEarLog.stop()
