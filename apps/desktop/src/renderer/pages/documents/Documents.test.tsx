@@ -803,6 +803,24 @@ describe('DocumentsPage: a document and its text', () => {
     expect(title).toHaveFocus()
   })
 
+  it('the details replace the list; 「文档」 brings the list back as it was', async () => {
+    const m = mount({ lists: [page([1, 2])] })
+    reading(m, [() => ok(detail(2))], [() => ok(text([block('b1', '第一段', 1)]))])
+    render(<DocumentsPage />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选中「通告 1」用于合并' }))
+    const title = screen.getByRole('button', { name: '通告 2' })
+    title.focus()
+    fireEvent.click(title)
+    await screen.findByRole('region', { name: '文档详情' })
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
+    expect(screen.queryByRole('button', { name: '通告 1' })).toBeNull()
+    expect(within(screen.getByRole('navigation')).getByText('通告 2')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: '文档' }))
+    expect(screen.queryByRole('region', { name: '文档详情' })).toBeNull()
+    expect(screen.getByRole('checkbox', { name: '选中「通告 1」用于合并' })).toBeChecked()
+    expect(title).toHaveFocus()
+  })
+
   it('closing a document whose row a reload took away gives focus to the page\'s title', async () => {
     // Document 2 is on the second page; the reload after an import shows a first page without it.
     const m = mount({ lists: [page([1], 'c1'), page([2]), page([3])] })
@@ -847,6 +865,7 @@ describe('DocumentsPage: a document and its text', () => {
     fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
     await screen.findByRole('button', { name: '加载更多正文' })
     expect(screen.queryByText('这份文档没有读出文字。')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '文档' })) // the details are their own page: back to the list first
     fireEvent.click(screen.getByRole('button', { name: '通告 2' }))
     await waitFor(() => expect(screen.getByRole('note')).toHaveTextContent('涉及 1 页'))
     expect(screen.queryByText('这份文档没有读出文字。')).not.toBeInTheDocument()
@@ -862,6 +881,7 @@ describe('DocumentsPage: a document and its text', () => {
     render(<DocumentsPage />)
     fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
     await waitFor(() => expect(reads(m)).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: '文档' })) // the details are their own page: back to the list first
     fireEvent.click(screen.getByRole('button', { name: '通告 2' }))
     await waitFor(() => expect(screen.getByText('新文档的字')).toBeInTheDocument())
     await act(async () => late())
@@ -878,6 +898,7 @@ describe('DocumentsPage: a document and its text', () => {
     fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('解析失败（parse_failed）'))
     expect(screen.queryByText('这份文档没有读出文字。')).not.toBeInTheDocument() // unread is not empty
+    fireEvent.click(screen.getByRole('button', { name: '文档' })) // the details are their own page: back to the list first
     fireEvent.click(screen.getByRole('button', { name: '通告 2' }))
     await waitFor(() => expect(screen.getByText('这份文档没有读出文字。')).toBeInTheDocument())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -998,6 +1019,7 @@ describe('DocumentsPage: a document and its text', () => {
     fireEvent.change(screen.getByRole('textbox', { name: /字段名/ }), { target: { value: '甲方' } })
     fireEvent.click(screen.getByRole('button', { name: '抽取' }))
     expect(await screen.findByText('正在抽取…长文档要几分钟')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '文档' })) // the details are their own page: back to the list first
     fireEvent.click(screen.getByRole('button', { name: '通告 2' }))
     await waitFor(() => expect(screen.getByRole('region', { name: '文档详情' })).toHaveTextContent('通告 2'))
     expect(screen.queryByText('正在抽取…长文档要几分钟')).toBeNull()
@@ -1039,6 +1061,7 @@ describe('DocumentsPage: a document and its text', () => {
     render(<DocumentsPage />)
     fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
     await waitFor(() => expect(renders(m)).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: '文档' })) // the details are their own page: back to the list first
     fireEvent.click(screen.getByRole('button', { name: '通告 2' }))
     expect(await screen.findByRole('img', { name: '第 1 页原图' })).toHaveAttribute('src', 'data:image/png;base64,TkVX')
     await act(async () => late())

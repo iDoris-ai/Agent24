@@ -60,8 +60,10 @@ export function readableSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export default function DocumentDetail({ documentId, onClose, onOpen, onTranslate, onAdded, autoCheck = false, autoTranslate = null, focus = null }: {
+export default function DocumentDetail({ documentId, onClose, onOpen, onTranslate, onAdded, onTitle, autoCheck = false, autoTranslate = null, focus = null }: {
   documentId: string
+  /** The title once read, for a path shown above the details. */
+  onTitle?: (title: string) => void
   /** F3: open at this page, its block highlighted (a source clicked in a card). */
   focus?: DocFocus | null
   onClose: () => void
@@ -410,6 +412,7 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
     setTrNeedEngine(false)
     setTranslateAfterEngine(null)
     setVersionCompare(null)
+    onTitle?.('')
     setLang(autoTranslate ?? 'en')
     heading.current?.focus()
     void api.request({ op: 'get', documentId }).then((res) => {
@@ -419,6 +422,7 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
         return
       }
       setDetail(res.data)
+      onTitle?.(res.data.title ?? '')
       if (!isOffice(res.data.head.media_type)) {
         void read(gen, res.data)
         void show(res.data, 1)

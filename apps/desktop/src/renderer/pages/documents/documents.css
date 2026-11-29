@@ -3,9 +3,15 @@
    详情是一个自足的块：容器够宽时左右两栏，窄时一栏，放在列表上方或独立一页都一样。只用主题变量和六档字号。 */
 
 /* ── 列表页 ── */
-/* 一屏只亮一处金色：详情里有「在对话里问」时，页头的「导入文件」降为描边 */
-.docs-page:has(.doc-ask) .docs-import { background: transparent; border-color: var(--border-strong); color: var(--text); font-weight: 600; }
-.docs-page:has(.doc-ask) .docs-import:where(:hover:not(:disabled)) { background: var(--surface2); border-color: var(--border-stronger); }
+/* 列表和详情是同一页里的两个视图：打开详情时列表只隐藏，回来时状态都在 */
+.docs-view { display: flex; flex-direction: column; gap: 14px; }
+.docs-view[hidden] { display: none; }
+.docs-view > .ui-page-header { margin-bottom: 8px; }
+.docs-view > .tl-group { margin-top: 12px; }
+.tl-page > .docs-view + .docs-view { margin-top: 0; }
+/* 路径「文档 › 名称」：沿用能力页面包屑，贴着页面左缘 */
+.docs-crumb { padding: 0 0 2px; }
+.docs-crumb [aria-current="page"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .docs-notice-title { font-weight: 600; }
 .docs-page code { display: inline-block; overflow-wrap: anywhere; }
 
@@ -60,7 +66,7 @@
 .docs-trash-list > li + li { border-top: 1px solid var(--border); }
 
 /* ── 详情：页头（标题、元信息、动作），下面左右两栏 ── */
-.doc-detail { container-type: inline-size; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 18px 0 6px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.doc-detail { container-type: inline-size; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .doc-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; }
 .doc-head-main { flex: 1 1 260px; min-width: 0; }
 .doc-title { color: var(--text); font-size: var(--fs-title); font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; overflow-wrap: anywhere; }

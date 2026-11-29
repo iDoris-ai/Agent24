@@ -2,7 +2,7 @@
 // see the documents the Documenting OS holds. Everything goes through
 // `window.agent24.documents`, by operation; never `backendProxy`.
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { components } from '@agent24/api-client'
 import { canCancel, canRetry, cancelImport, describeError, getImportState, nudge, retryImport, startImport, subscribeImport } from './importStore'
 import ComparePickup from './ComparePickup'
@@ -14,6 +14,7 @@ import { clearDocFocus, pendingDocFocus, subscribeDocFocus } from './doc-focus'
 import type { TargetLang } from './doc-translate'
 import { getLocale, useT } from '../../i18n'
 import { documentsMessages } from './Documents.i18n'
+import { capabilitiesMessages } from '../../capabilities/capabilities.i18n'
 import type { DocAgentAccess, DocumentsModuleStatus } from '../../../shared/ipc-types'
 import { Button, Dialog, IconButton, Switch } from '../../ui'
 import { Icon } from '../../components/Icon'
@@ -113,6 +114,8 @@ export default function DocumentsPage() {
     return () => { live = false }
   }, [api])
   const [open, setOpen] = useState<string | null>(null)
+  // The open document's title, for the path above it (read by the details).
+  const [openTitle, setOpenTitle] = useState('')
   // F3: a source clicked in the conversation opens its document at that block.
   const docFocus = useSyncExternalStore(subscribeDocFocus, pendingDocFocus)
   const [focus, setFocus] = useState(docFocus)
@@ -267,9 +270,30 @@ export default function DocumentsPage() {
   }
   const uploading = importing && !job && progress && progress.total > 0
   const showImport = Boolean(uploading || job || canCancel(imp) || canRetry(imp))
+  // The details are a page of their own: the list stays mounted, only hidden, so its
+  // scroll, ticks, import and merge state are all there when 「文档」 or 「关闭」 brings it back.
+  const scroller = useRef<HTMLDivElement>(null)
+  const listScroll = useRef(0)
+  const refocus = useRef(false)
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    el.scrollTop = open ? 0 : listScroll.current
+    if (!open && refocus.current) {
+      refocus.current = false
+      ;(opener.current?.isConnected ? opener.current : pageTitle.current)?.focus()
+    }
+  }, [open])
+  const closeDetail = () => {
+    setAutoTranslate(null)
+    setFocus(null)
+    setOpen(null)
+    refocus.current = true
+  }
   const jobActive = job !== null && job !== undefined && ['queued', 'running', 'cancelling'].includes(job.status)
   return (
-    <div className="content tl-page docs-page">
+    <div className="content tl-page docs-page" ref={scroller} onScroll={(e) => { if (!open) listScroll.current = e.currentTarget.scrollTop }}>
+      <div className="docs-view" hidden={open !== null}>
       <header className="ui-page-header">
         <div>
           <h1 tabIndex={-1} ref={pageTitle}>{t('title')}</h1>
@@ -365,23 +389,6 @@ export default function DocumentsPage() {
           left={{ documentId: comparing[0].document_id, label: comparing[0].title }}
           right={{ documentId: comparing[1].document_id, label: comparing[1].title }} />
       )}
-      {open && (
-        <DocumentDetail
-          documentId={open}
-          focus={focus?.documentId === open ? focus : null}
-          autoCheck={autoCheck === open}
-          onAdded={() => void reload()}
-          autoTranslate={autoTranslate?.id === open ? autoTranslate.lang : null}
-          onOpen={(id, check) => { setAutoCheck(check ? id : null); setAutoTranslate(null); setOpen(id) }}
-          onTranslate={(id, lang) => { setAutoCheck(null); setAutoTranslate({ id, lang }); setOpen(id) }}
-          onClose={() => {
-            setAutoTranslate(null)
-            setFocus(null)
-            setOpen(null)
-            ;(opener.current?.isConnected ? opener.current : pageTitle.current)?.focus()
-          }}
-        />
-      )}
       <ToolGroup title={t('list.heading')} titleId="docs-list-title" description={t('list.kinds')} labelled={false}
         actions={(pickedPdfs.length >= 2 || canCompare || composing.working || composing.message) ? (
           <div className="docs-list-actions">
@@ -451,8 +458,36 @@ export default function DocumentsPage() {
       </ToolGroup>
       {deleteNote && <ToolNotice tone="danger" role="alert">{deleteNote}</ToolNotice>}
       <RecentlyDeleted version={trashVersion} onRestored={() => void reload()} />
+      </div>
+      {open && (
+        <div className="docs-view docs-detail-view">
+          <DetailCrumb title={openTitle} t={t} onBack={closeDetail} />
+          <DocumentDetail
+            documentId={open}
+            focus={focus?.documentId === open ? focus : null}
+            autoCheck={autoCheck === open}
+            onAdded={() => void reload()}
+            autoTranslate={autoTranslate?.id === open ? autoTranslate.lang : null}
+            onOpen={(id, check) => { setAutoCheck(check ? id : null); setAutoTranslate(null); setOpen(id) }}
+            onTranslate={(id, lang) => { setAutoCheck(null); setAutoTranslate({ id, lang }); setOpen(id) }}
+            onTitle={setOpenTitle}
+            onClose={closeDetail}
+          />
+        </div>
+      )}
       {asking && <DeleteDialog title={asking.title} t={t} onCancel={() => setAsking(null)} onConfirm={() => { const d = asking; setAsking(null); void remove(d) }} />}
     </div>
+  )
+}
+
+/** The path above the details (as capabilities/Breadcrumb): 「文档」 goes back to the list. */
+function DetailCrumb({ title, t, onBack }: { title: string; t: ReturnType<typeof useT<keyof typeof documentsMessages.en>>; onBack: () => void }) {
+  const c = useT(capabilitiesMessages)
+  return (
+    <nav className="capability-breadcrumb docs-crumb" aria-label={c('breadcrumb')}>
+      <button type="button" onClick={onBack}>{t('title')}</button><span aria-hidden="true">›</span>
+      <span aria-current="page">{title}</span>
+    </nav>
   )
 }
 
