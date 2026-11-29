@@ -381,7 +381,7 @@ page(head('09', '图标与状态', '线条图标，状态看核心。') + f'''
     </div>
     <div class="row" style="gap:14px;margin-top:26px;align-items:center">
       <div class="navdemo"><span class="on">{ico(ICONS[0][1], 18)}总览</span><span>{ico(ICONS[1][1], 18)}助理</span><span>{ico(ICONS[3][1], 18)}知识库</span></div>
-      <p class="note" style="margin:0">当前项：金色图标与文字、金色弱底、左侧一道金条。</p>
+      <p class="note" style="margin:0">当前项：玻璃胶囊、正文色文字、金色图标。</p>
     </div>
   </div>
   <div class="pn dark typ" style="flex:1">
