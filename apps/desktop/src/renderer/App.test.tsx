@@ -262,7 +262,7 @@ describe('App', () => {
       onEvent: () => () => {},
     }
     await act(async () => { render(<App />) })
-    fireEvent.click(screen.getByRole('button', { name: /文档/ }))
+    fireEvent.click(screen.getByRole('button', { name: '文档' }))
     await waitFor(() => expect(screen.getByText('还没有文档。')).toBeInTheDocument())
     expect(request).toHaveBeenCalledWith({ op: 'list' })
     // The page never falls back to the generic proxy for documents.
@@ -382,12 +382,10 @@ describe('App navigation integration', () => {
 
   it('replaces Create with Schedules in the three pinned slots and persists both changes through IPC', async () => {
     await act(async () => { render(<App />) })
-    expect(nav().getAllByRole('button').map(button => button.textContent)).toEqual([
+    expect(nav().getAllByRole('button').map(button => button.textContent).filter(Boolean)).toEqual([
       'Overview', 'Assistant', 'Documents', 'Design', 'Create', 'Capabilities', 'Settings',
     ])
     expect(nav().getByText('Pinned')).toBeInTheDocument()
-    // Three of three: the sidebar offers no "+ Pin" row.
-    expect(nav().queryByRole('button', { name: '+ Pin a capability' })).toBeNull()
     center()
     expect(row('Proactive').getByText('What the assistant does on its own, on schedule; each schedule\'s runs are in its own conversation.')).toBeInTheDocument()
     expect(row('Proactive').getByRole('button', { name: 'Slots full Proactive' })).toBeDisabled()

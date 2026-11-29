@@ -676,7 +676,7 @@ describe('finding a conversation (UI-04 T3)', () => {
     saved.set(r.id, r)
     render(<ChatHistoryList showChat={showChat} />)
     const box = await within(await findHistoryList()).findByRole('searchbox', { name: '搜索对话' })
-    const names = () => within(historyList()).getAllByRole('button').map(b => b.textContent).filter(n => n && !['清空', '+ 分组', '⋯', '▾', '▸'].includes(n))
+    const names = () => within(historyList()).getAllByRole('button').map(b => b.textContent).filter(n => n && !['最近', '清空', '新建分组', '⋯', '▾', '▸'].includes(n))
     fireEvent.change(box, { target: { value: 'ｗｅｅｋｌｙ　ｒｅｐｏｒｔ' } })
     expect(names()).toEqual(['模型起的名'])
     fireEvent.change(box, { target: { value: '话题3' } })

@@ -18,9 +18,11 @@ html.glass-window, html.glass-window body { background: transparent; }
 .sidebar-main { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .sidebar-main[hidden] { display: none; }
 .sidebar-nav { padding: 4px 10px; }
-/* 对话多时只滚历史列表，「已固定」和底部的能力中心、设置一直看得到；窗口太矮放不下时整栏再滚 */
+/* 对话多时只滚历史列表，「已固定」和底部的能力中心、设置一直看得到；窗口太矮放不下时整栏再滚。
+   层次：导航项、分区标题、列表三层；图标都在同一列，文字都从同一条线起 */
 .sidebar-nav > * { flex: none; }
-.sidebar-nav > .chat-history { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+.sidebar-nav > .chat-history { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; }
+.chat-history-body { min-height: 0; overflow-y: auto; }
 .sidebar-nav > .chat-history:has(.chat-history-item) { min-height: 150px; }
 .quick-open {
   display: flex; align-items: center; gap: 8px; flex: none; height: 32px; min-height: 0; margin: 0 10px 8px; padding: 0 12px;
@@ -45,9 +47,19 @@ html.glass-window, html.glass-window body { background: transparent; }
 }
 .nav-item.active .icon-line, .settings-nav [role="tab"][aria-selected="true"] .icon-line { color: var(--accent); }
 .nav-badge { background: var(--lens); }
-.nav-section { padding: 14px 12px 5px; font-size: var(--fs-label); letter-spacing: 0; text-transform: none; color: var(--side-weak); }
-.nav-pin-more { width: 100%; margin: 2px 0; border-radius: 999px; color: var(--side-weak); opacity: 1; }
-.nav-pin-more:hover, .nav-pin-more:focus-visible { background: var(--side-hover); }
+.nav-section-action, .nav-row-action {
+  display: inline-grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; border-radius: 999px; background: none; color: var(--side-weak);
+  -webkit-app-region: no-drag;
+}
+.nav-section-action:hover:not(:disabled), .nav-row-action:hover:not(:disabled) { background: var(--side-hover); color: var(--text); }
+/* 取消固定：指到这一行或键盘走到时才出现 */
+.nav-row { position: relative; }
+.nav-row-action { position: absolute; top: 5px; right: 4px; opacity: 0; }
+.nav-row:hover .nav-row-action, .nav-row-action:focus-visible { opacity: 1; }
+.nav-row:hover .nav-item { padding-right: 32px; }
+.nav-bottom { margin-top: auto; padding-top: 8px; }
+.nav-bottom::before { content: ""; display: block; margin: 0 2px 8px; border-top: 1px solid var(--lens-line); }
+.nav-section { display: flex; align-items: center; justify-content: space-between; height: 28px; margin-top: 12px; padding: 0 4px 0 13px; font-size: var(--fs-label); letter-spacing: 0; text-transform: none; color: var(--side-weak); }
 
 .sidebar-footer { border-top-color: var(--lens-line); }
 .backend-status, .backend-refused-hint { color: var(--side-weak); }

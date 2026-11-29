@@ -442,23 +442,24 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   return (
     <section className="chat-history" aria-label={t('history.label')} ref={sectionRef}>
       <div className={`chat-history-head${over === 'recent' ? ' drop-over' : ''}`} {...dropProps({ kind: 'recent' })}>
-        <button type="button" className="chat-history-fold" aria-expanded={!folded}
+        <button type="button" className="chat-history-fold chat-history-title" aria-expanded={!folded}
           aria-label={t(folded ? 'history.fold.show' : 'history.fold.hide')}
-          onClick={() => void setCollapsed('assistant', !folded)}><Icon name={folded ? 'chevronRight' : 'chevronDown'} size={14} /></button>
-        <span className="chat-history-head-label">{t('history.recent')}</span>
+          onClick={() => void setCollapsed('assistant', !folded)}>
+          <span className="chat-history-head-label">{t('history.recent')}</span>
+          <Icon name={folded ? 'chevronRight' : 'chevronDown'} size={12} /></button>
         {!folded && <>
-          <button type="button" className="chat-history-clear chat-history-new-group" onClick={() => setNaming({ group: null, moving: null })}>
-            {t('history.group.new')}</button>
-          <button type="button" className="chat-history-clear" disabled={busy} onClick={() => {
+          <button type="button" className="chat-history-clear chat-history-new-group" aria-label={t('history.group.new')} title={t('history.group.new')}
+            onClick={() => setNaming({ group: null, moving: null })}><Icon name="folderPlus" size={14} /></button>
+          <button type="button" className="chat-history-clear" aria-label={t('history.clear')} title={t('history.clear')} disabled={busy} onClick={() => {
             const count = going(items.flatMap(item => item.tasks))
             setAsking({
               title: t('dialog.clearTitle'), message: count > 0 ? t('history.clearConfirmTasks', { count: String(count) }) : t('history.clearConfirm'),
               confirmLabel: t('dialog.delete'), onConfirm: () => { void clearConversations().catch(notStopped) },
             })
-          }}>{t('history.clear')}</button>
+          }}><Icon name="trash" size={14} /></button>
         </>}
       </div>
-      {!folded && <div ref={listRef}>
+      {!folded && (searchable || hasWork) && <div className="chat-history-tools">
         {searchable && (
           <input type="search" className="chat-history-search" aria-label={t('history.search')} ref={searchRef}
             placeholder={t('history.search')} value={query} onChange={e => setQuery(e.target.value)}
@@ -468,21 +469,20 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
               if (e.key === 'Escape' && query !== '') { e.preventDefault(); e.stopPropagation(); setQuery('') }
             }} />
         )}
+        {hasWork && (
+          <select className="chat-history-filter" aria-label={t('history.filter.label')} data-on={filtering || undefined}
+            value={filter} onChange={e => setFilter(e.target.value as HistoryFilter)}>
+            {HISTORY_FILTERS.map(f => {
+              const n = f === 'all' ? 0 : count(f)
+              return <option key={f} value={f}>{`${t(`history.filter.${f}`)}${n > 0 ? ` (${n})` : ''}`}</option>
+            })}
+          </select>
+        )}
+      </div>}
+      {!folded && <div className="chat-history-body" ref={listRef}>
         {naming?.group === null && (
           <div className="chat-history-group-head">
             <NameBox label={t('history.group.nameInput')} initial="" onDone={(name, keyboard) => void nameDone(name, keyboard)} />
-          </div>
-        )}
-        {hasWork && (
-          <div className="chat-history-filters" role="group" aria-label={t('history.filter.label')}>
-            {HISTORY_FILTERS.map(f => {
-              const n = f === 'all' ? 0 : count(f)
-              return (
-                <button key={f} type="button" className="chat-history-filter" aria-pressed={filter === f} onClick={() => setFilter(f)}>
-                  {t(`history.filter.${f}`)}{n > 0 && <span className="chat-history-filter-count">({n})</span>}
-                </button>
-              )
-            })}
           </div>
         )}
         {filtering || searching
