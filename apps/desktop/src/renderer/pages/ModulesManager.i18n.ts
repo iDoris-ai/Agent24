@@ -4,7 +4,7 @@ export const modulesManagerMessages = defineMessages({
   en: {
     'title': 'Module management',
     'sub': 'Kernel-mounted domain-OS modules',
-    'refresh': '↻ Refresh',
+    'refresh': 'Refresh',
     'loading': 'Loading…',
     'action.enable': 'enable',
     'action.disable': 'disable',
@@ -36,7 +36,7 @@ export const modulesManagerMessages = defineMessages({
   zh: {
     'title': '模块管理',
     'sub': '内核挂载的 domain-OS 模块',
-    'refresh': '↻ 刷新',
+    'refresh': '刷新',
     'loading': '加载中…',
     'action.enable': '启用',
     'action.disable': '停用',
@@ -68,7 +68,7 @@ export const modulesManagerMessages = defineMessages({
   th: {
     'title': 'จัดการโมดูล',
     'sub': 'โมดูล domain-OS ที่เมานต์โดยเคอร์เนล',
-    'refresh': '↻ รีเฟรช',
+    'refresh': 'รีเฟรช',
     'loading': 'กำลังโหลด…',
     'action.enable': 'เปิดใช้งาน',
     'action.disable': 'ปิดใช้งาน',

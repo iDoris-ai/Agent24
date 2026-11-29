@@ -28,7 +28,7 @@ type Res = { ok: boolean; status: number; data?: unknown; error?: unknown }
 const ok = (data: unknown): Promise<Res> => Promise.resolve({ ok: true, status: 200, data })
 const err = (status: number, code: string, message: string, details?: unknown): Promise<Res> =>
   Promise.resolve({ ok: false, status, error: { code, message, ...(details ? { details } : {}) } })
-const IMPORT = { name: '导入文件（PDF、图片、Word、Excel、PPT）' }
+const IMPORT = { name: '导入文件' }
 
 interface Mock {
   request: ReturnType<typeof vi.fn>
@@ -91,7 +91,7 @@ it('renders the English documents title by default', () => {
   mount({})
   render(<DocumentsPage />)
   expect(screen.getByRole('heading', { name: 'Documents' })).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Allow Agent to use documents' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('switch', { name: 'Allow Agent to use documents' })).not.toBeInTheDocument()
 })
 
 describe('DocumentsPage: Agent access', () => {
@@ -105,9 +105,12 @@ describe('DocumentsPage: Agent access', () => {
     mount({ agentAccess })
     render(<DocumentsPage />)
     await waitFor(() => expect(agentAccess).toHaveBeenCalledWith('state'))
-    fireEvent.click(screen.getByRole('button', { name: '允许 Agent 使用文档' }))
+    const toggle = screen.getByRole('switch', { name: '允许 Agent 使用文档' })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(toggle)
     await waitFor(() => expect(agentAccess).toHaveBeenCalledWith('enable'))
-    expect(await screen.findByRole('button', { name: /Agent 可使用文档（到 .*）· 关闭/ })).toBeInTheDocument()
+    expect(await screen.findByText(/Agent 可使用文档（到 .*）/)).toBeInTheDocument()
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
   })
 })
 
@@ -786,7 +789,7 @@ describe('DocumentsPage: a document and its text', () => {
     const panel = await screen.findByRole('region', { name: '文档详情' })
     expect(within(panel).getByRole('heading')).toHaveFocus()
     await waitFor(() => expect(panel).toHaveTextContent('第三段'))
-    expect(panel).toHaveTextContent('application/pdf · 2.0 KB · 第 2 版')
+    expect(panel).toHaveTextContent('PDF · 2.0 KB · 第 2 版')
     expect(screen.getByRole('note')).toHaveTextContent('部分内容未能识别（涉及 2 页）')
     expect(screen.getAllByText(/^第 \d 页$/).map((e) => e.textContent)).toEqual(['第 1 页', '第 2 页'])
     expect(reads(m)).toEqual([{ op: 'readText', documentId: doc(1).document_id, revision: 2 }])
@@ -797,6 +800,24 @@ describe('DocumentsPage: a document and its text', () => {
     expect(panel).toHaveTextContent('第一段')
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
     expect(screen.queryByRole('region', { name: '文档详情' })).not.toBeInTheDocument()
+    expect(title).toHaveFocus()
+  })
+
+  it('the details replace the list; 「文档」 brings the list back as it was', async () => {
+    const m = mount({ lists: [page([1, 2])] })
+    reading(m, [() => ok(detail(2))], [() => ok(text([block('b1', '第一段', 1)]))])
+    render(<DocumentsPage />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选中「通告 1」用于合并' }))
+    const title = screen.getByRole('button', { name: '通告 2' })
+    title.focus()
+    fireEvent.click(title)
+    await screen.findByRole('region', { name: '文档详情' })
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
+    expect(screen.queryByRole('button', { name: '通告 1' })).toBeNull()
+    expect(within(screen.getByRole('navigation')).getByText('通告 2')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: '文档' }))
+    expect(screen.queryByRole('region', { name: '文档详情' })).toBeNull()
+    expect(screen.getByRole('checkbox', { name: '选中「通告 1」用于合并' })).toBeChecked()
     expect(title).toHaveFocus()
   })
 
@@ -844,6 +865,7 @@ describe('DocumentsPage: a document and its text', () => {
     fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
     await screen.findByRole('button', { name: '加载更多正文' })
     expect(screen.queryByText('这份文档没有读出文字。')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '文档' })) // the details are their own page: back to the list first
     fireEvent.click(screen.getByRole('button', { name: '通告 2' }))
     await waitFor(() => expect(screen.getByRole('note')).toHaveTextContent('涉及 1 页'))
     expect(screen.queryByText('这份文档没有读出文字。')).not.toBeInTheDocument()
@@ -859,6 +881,7 @@ describe('DocumentsPage: a document and its text', () => {
     render(<DocumentsPage />)
     fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
     await waitFor(() => expect(reads(m)).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: '文档' })) // the details are their own page: back to the list first
     fireEvent.click(screen.getByRole('button', { name: '通告 2' }))
     await waitFor(() => expect(screen.getByText('新文档的字')).toBeInTheDocument())
     await act(async () => late())
@@ -875,6 +898,7 @@ describe('DocumentsPage: a document and its text', () => {
     fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('解析失败（parse_failed）'))
     expect(screen.queryByText('这份文档没有读出文字。')).not.toBeInTheDocument() // unread is not empty
+    fireEvent.click(screen.getByRole('button', { name: '文档' })) // the details are their own page: back to the list first
     fireEvent.click(screen.getByRole('button', { name: '通告 2' }))
     await waitFor(() => expect(screen.getByText('这份文档没有读出文字。')).toBeInTheDocument())
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -944,7 +968,7 @@ describe('DocumentsPage: a document and its text', () => {
     focusDocument({ documentId: doc(1).document_id, page: 2, blockId: 'b2' })
     render(<DocumentsPage />)
     expect(await screen.findByRole('img', { name: '第 2 页原图' })).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByText('甲方：张三')).toHaveStyle({ background: 'var(--accent-soft, rgba(255,200,0,0.25))' }))
+    await waitFor(() => expect(screen.getByText('甲方：张三')).toHaveClass('doc-block--hit'))
     expect(reads(m)).toHaveLength(2)
     expect(pendingDocFocus()).toBeNull()
   })
@@ -965,7 +989,8 @@ describe('DocumentsPage: a document and its text', () => {
     })
     render(<DocumentsPage />)
     fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
-    fireEvent.click(await screen.findByRole('button', { name: '抽取字段…' }))
+    fireEvent.click(await screen.findByRole('button', { name: '更多' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '抽取字段…' }))
     fireEvent.change(screen.getByRole('textbox', { name: /字段名/ }), { target: { value: '甲方，开户银行' } })
     fireEvent.click(screen.getByRole('button', { name: '抽取' }))
     await waitFor(() => expect(screen.getByRole('group', { name: '抽取结果' })).toBeInTheDocument())
@@ -989,14 +1014,17 @@ describe('DocumentsPage: a document and its text', () => {
     })
     render(<DocumentsPage />)
     fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
-    fireEvent.click(await screen.findByRole('button', { name: '抽取字段…' }))
+    fireEvent.click(await screen.findByRole('button', { name: '更多' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '抽取字段…' }))
     fireEvent.change(screen.getByRole('textbox', { name: /字段名/ }), { target: { value: '甲方' } })
     fireEvent.click(screen.getByRole('button', { name: '抽取' }))
     expect(await screen.findByText('正在抽取…长文档要几分钟')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '文档' })) // the details are their own page: back to the list first
     fireEvent.click(screen.getByRole('button', { name: '通告 2' }))
     await waitFor(() => expect(screen.getByRole('region', { name: '文档详情' })).toHaveTextContent('通告 2'))
     expect(screen.queryByText('正在抽取…长文档要几分钟')).toBeNull()
-    fireEvent.click(await screen.findByRole('button', { name: '抽取字段…' }))
+    fireEvent.click(await screen.findByRole('button', { name: '更多' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '抽取字段…' }))
     fireEvent.change(screen.getByRole('textbox', { name: /字段名/ }), { target: { value: '乙方' } })
     expect(screen.getByRole('button', { name: '抽取' })).toBeEnabled()
     await act(async () => { finish(); await vi.advanceTimersByTimeAsync(3000) })
@@ -1033,6 +1061,7 @@ describe('DocumentsPage: a document and its text', () => {
     render(<DocumentsPage />)
     fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
     await waitFor(() => expect(renders(m)).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: '文档' })) // the details are their own page: back to the list first
     fireEvent.click(screen.getByRole('button', { name: '通告 2' }))
     expect(await screen.findByRole('img', { name: '第 1 页原图' })).toHaveAttribute('src', 'data:image/png;base64,TkVX')
     await act(async () => late())
@@ -1092,14 +1121,27 @@ it('deletes a document after confirming, lists it as recently deleted, and resto
     }
     return base(req)
   })
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
   render(<DocumentsPage />)
-  fireEvent.click(await screen.findByRole('button', { name: '删除《通告 1》' }))
-  // Not confirmed: nothing is sent.
-  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('7 天内可以在下方「最近删除」里恢复'))
+  const deleteButton = await screen.findByRole('button', { name: '删除《通告 1》' })
+  deleteButton.focus()
+  fireEvent.click(deleteButton)
+  // Not confirmed (取消, Esc, a click outside): nothing is sent.
+  let dialog = screen.getByRole('dialog', { name: '删除《通告 1》？' })
+  expect(dialog).toHaveTextContent('7 天内可以在下方「最近删除」里恢复')
+  expect(within(dialog).getByRole('button', { name: '删除' })).not.toHaveFocus()
+  fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(deleteButton).toHaveFocus()
+  fireEvent.click(deleteButton)
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(deleteButton)
+  fireEvent.mouseDown(document.querySelector('.ui-dialog-backdrop')!)
+  expect(screen.queryByRole('dialog')).toBeNull()
   expect(m.request).not.toHaveBeenCalledWith({ op: 'delete', documentId: doc(1).document_id })
-  confirm.mockReturnValue(true)
-  fireEvent.click(screen.getByRole('button', { name: '删除《通告 1》' }))
+  fireEvent.click(deleteButton)
+  dialog = screen.getByRole('dialog', { name: '删除《通告 1》？' })
+  fireEvent.click(within(dialog).getByRole('button', { name: '删除' }))
   await waitFor(() => expect(m.request).toHaveBeenCalledWith({ op: 'delete', documentId: doc(1).document_id }))
   const trash = await screen.findByRole('region', { name: '最近删除（7 天内可恢复）' })
   expect(within(trash).getByText('通告 1')).toBeInTheDocument()
@@ -1108,7 +1150,6 @@ it('deletes a document after confirming, lists it as recently deleted, and resto
   await waitFor(() => expect(m.request).toHaveBeenCalledWith({ op: 'restore', documentId: doc(1).document_id }))
   expect(await screen.findByRole('button', { name: '删除《通告 1》' })).toBeInTheDocument()
   await waitFor(() => expect(screen.queryByRole('region', { name: '最近删除（7 天内可恢复）' })).toBeNull())
-  confirm.mockRestore()
 })
 
 // General (L6-F2): past 7 days it is never called erased, only past its restore period.
@@ -1123,6 +1164,9 @@ it('a restore past the 7 days says it is past its restore period, never that it 
   })
   render(<DocumentsPage />)
   const trash = await screen.findByRole('region', { name: '最近删除（7 天内可恢复）' })
+  // Folded at first: opened from its title.
+  expect(within(trash).queryByRole('button', { name: '恢复' })).toBeNull()
+  fireEvent.click(within(trash).getByRole('button', { name: /最近删除/ }))
   fireEvent.click(within(trash).getByRole('button', { name: '恢复' }))
   expect(await screen.findByText('《通告 1》已过恢复期，无法恢复。')).toBeInTheDocument()
   expect(document.body.textContent).not.toMatch(/彻底删除|已清除/)

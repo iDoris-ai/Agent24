@@ -243,7 +243,7 @@ describe('App', () => {
     const navBtns = screen.getAllByText('设置')
     fireEvent.click(navBtns[0])
     await waitFor(() => {
-      expect(screen.getByText('配置 AI 模型服务、后端守护进程和应用偏好')).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: '通用' })).toBeInTheDocument()
     })
   })
 
@@ -405,7 +405,7 @@ describe('App navigation integration', () => {
   it('opens Schedules with cmd-K sch Enter without a breadcrumb, and returns from Documents to the center', async () => {
     await act(async () => { render(<App />) })
     await switchTo('sch')
-    expect(screen.getByText('Proactive', { selector: '.page-title' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Proactive' })).toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).not.toBeInTheDocument()
     center()
     for (const button of ['Documents', 'Open']) {
@@ -450,7 +450,7 @@ describe('App navigation integration', () => {
     fireEvent.click(nav().getByRole('button', { name: 'Settings' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Voice' }))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open Voice' })) })
-    expect(screen.getByText('Voice (AgentEar)', { selector: '.page-title' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Voice (AgentEar)' })).toBeInTheDocument()
     expect(screen.getByLabelText('Make it speak')).toBeInTheDocument()
     expect(screen.queryByRole('tablist', { name: 'Settings sections' })).not.toBeInTheDocument()
   })

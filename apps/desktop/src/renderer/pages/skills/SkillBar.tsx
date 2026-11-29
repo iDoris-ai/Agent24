@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Button } from '../../ui'
+import { Icon } from '../../components/Icon'
+import { ToolGroup, ToolNotice } from '../toolParts'
 import { useT } from '../../i18n'
 import { notifySkillsChanged } from '../chat/session-skill'
 import { skillBarMessages } from './SkillBar.i18n'
@@ -105,75 +108,86 @@ export default function SkillBar() {
     run(row, call({ skillId: row.skillId, rollbackActivationId: row.rollbackActivationId }), 'result.rolledBack')
   }
 
+  // P3-C: one row card per skill instead of the eight-column table. The table
+  // semantics stay (role table/row/cell, the column names as hidden headers);
+  // each value carries its column name in the description line.
+  const field = (label: string, value: ReactNode, hint?: string) => (
+    <span role="cell" className="skill-field"><span className="skill-field-label" title={hint}>{label}</span> {value}</span>
+  )
+
   return (
-    <section className="cap-group skill-bar" aria-labelledby={headingId}>
-      <h2 id={headingId}>{t('section.title')}</h2>
-      {loadFailed && <p role="alert" className="skill-dep-bad">{t('section.loadFailed')}</p>}
-      {result && <p role="status" className={result.ok ? 'cap-blurb' : 'skill-dep-bad'}>{result.skillId}: {result.text}</p>}
-      {rows === null || (loadFailed && rows.length === 0) ? null : rows.length === 0 ? <p className="cap-blurb">{t('section.empty')}</p> : (
-        <table className="skill-table">
-          <thead>
-            <tr>
-              <th>{t('col.name')}</th>
-              <th>{t('col.version')}</th>
-              <th>{t('col.origin')}</th>
-              <th title={t('col.depsHint')}>{t('col.deps')}</th>
-              <th>{t('col.mode')}</th>
-              <th>{t('col.consistency')}</th>
-              <th>{t('col.evals')}</th>
-              <th>{t('col.digest')}</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
+    <ToolGroup className="skill-bar" title={t('section.title')} titleId={headingId}>
+      {loadFailed && <ToolNotice tone="danger" role="alert">{t('section.loadFailed')}</ToolNotice>}
+      {result && <ToolNotice tone={result.ok ? 'success' : 'danger'} role="status">{result.skillId}: {result.text}</ToolNotice>}
+      {rows === null || (loadFailed && rows.length === 0) ? null : rows.length === 0 ? <p className="tl-hint">{t('section.empty')}</p> : (
+        <div className="tl-card skill-table" role="table" aria-labelledby={headingId}>
+          <div role="rowgroup" className="tl-sr">
+            <div role="row">
+              <span role="columnheader">{t('col.name')}</span>
+              <span role="columnheader">{t('col.version')}</span>
+              <span role="columnheader">{t('col.origin')}</span>
+              <span role="columnheader" title={t('col.depsHint')}>{t('col.deps')}</span>
+              <span role="columnheader">{t('col.mode')}</span>
+              <span role="columnheader">{t('col.consistency')}</span>
+              <span role="columnheader">{t('col.evals')}</span>
+              <span role="columnheader">{t('col.digest')}</span>
+              <span role="columnheader"></span>
+            </div>
+          </div>
+          <div role="rowgroup">
             {rows.map((row) => {
               const bad = row.requiresUnreadable || row.requires.some((dep) => dep.issue !== null)
               const key = `${row.skillId}:${row.origin}`
               return (
-                <tr key={key} className={bad ? 'skill-row-bad' : undefined} aria-label={`${row.skillId} ${originLabel(row.origin)}`}>
-                  <td>{row.skillId}</td>
-                  <td>{row.semver}</td>
-                  <td>{originLabel(row.origin)}</td>
-                  <td>
-                    {row.requiresUnreadable ? <span className="skill-dep-bad">{t('deps.unreadable')}</span>
-                      : row.requires.length === 0 ? t('deps.none') : row.requires.map((dep, index) => (
-                        <span key={dep.id}>
-                          {index > 0 ? ', ' : null}
-                          <span className={dep.issue ? 'skill-dep-bad' : undefined}>{dep.id}</span>
-                          {dep.issue && <span className="skill-dep-bad"> ({t(dep.issue === 'missing' ? 'dep.missing' : 'dep.ambiguous')})</span>}
-                        </span>
-                      ))}
-                  </td>
-                  <td>{t('mode.manual')}</td>
-                  <td>{row.consistency ? `${row.consistency.consistent}/${row.consistency.total}` : '—'}</td>
-                  <td>{t(row.evals === 'changed' ? 'evals.changed' : row.evals === 'same' ? 'evals.same' : 'evals.none')}</td>
-                  <td>{row.digest8}</td>
-                  <td className="skill-actions">
+                <div role="row" key={key} className={`tl-row skill-row${bad ? ' skill-row-bad' : ''}`} aria-label={`${row.skillId} ${originLabel(row.origin)}`}>
+                  <span className="tl-row-icon"><Icon name="spark" /></span>
+                  <div className="tl-row-main">
+                    <div className="tl-row-title">
+                      <span role="cell">{row.skillId}</span>
+                      <span role="cell" className="tag">{row.semver}</span>
+                      <span role="cell" className="tag">{originLabel(row.origin)}</span>
+                    </div>
+                    <div className="tl-row-desc skill-fields">
+                      {field(t('col.deps'), row.requiresUnreadable ? <span className="skill-dep-bad">{t('deps.unreadable')}</span>
+                        : row.requires.length === 0 ? t('deps.none') : row.requires.map((dep, index) => (
+                          <span key={dep.id}>
+                            {index > 0 ? ', ' : null}
+                            <span className={dep.issue ? 'skill-dep-bad' : undefined}>{dep.id}</span>
+                            {dep.issue && <span className="skill-dep-bad"> ({t(dep.issue === 'missing' ? 'dep.missing' : 'dep.ambiguous')})</span>}
+                          </span>
+                        )), t('col.depsHint'))}
+                      {field(t('col.mode'), <span>{t('mode.manual')}</span>)}
+                      {field(t('col.consistency'), <span className="tl-num">{row.consistency ? `${row.consistency.consistent}/${row.consistency.total}` : '—'}</span>)}
+                      {field(t('col.evals'), <span>{t(row.evals === 'changed' ? 'evals.changed' : row.evals === 'same' ? 'evals.same' : 'evals.none')}</span>)}
+                      {field(t('col.digest'), <span className="tl-mono">{row.digest8}</span>)}
+                    </div>
+                  </div>
+                  <div role="cell" className="tl-row-side skill-actions">
                     {row.activations.length === 0 ? (
-                      <button type="button" className="btn btn-primary" disabled>{t('action.activate')}</button>
+                      <Button type="button" size="sm" disabled>{t('action.activate')}</Button>
                     ) : row.activations.map((step) => (
-                      <button
+                      <Button
                         key={step.side}
                         type="button"
-                        className="btn btn-primary"
+                        size="sm"
                         disabled={busy !== null || stale}
                         onClick={() => activate(row, step)}
                       >
                         {t(step.side === 'body' ? 'action.activateBody' : step.side === 'evals' ? 'action.activateEvals' : 'action.activate')}
-                      </button>
+                      </Button>
                     ))}
                     {row.rollbackActivationId && (
-                      <button type="button" className="btn btn-ghost" disabled={busy !== null || stale} onClick={() => rollback(row)}>
+                      <Button type="button" size="sm" variant="ghost" disabled={busy !== null || stale} onClick={() => rollback(row)}>
                         {t('action.rollback')}
-                      </button>
+                      </Button>
                     )}
-                  </td>
-                </tr>
+                  </div>
+                </div>
               )
             })}
-          </tbody>
-        </table>
+          </div>
+        </div>
       )}
-    </section>
+    </ToolGroup>
   )
 }

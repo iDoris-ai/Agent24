@@ -7,6 +7,8 @@
 import { useState } from 'react'
 import type { DeliverResult } from '../../../shared/ipc-types'
 import type { DeliverCardData } from './doc-deliver'
+import { Icon } from '../../components/Icon'
+import { Badge, Button } from '../../ui'
 
 function outcome(res: DeliverResult): string {
   if (res.ok) {
@@ -32,22 +34,27 @@ export function DeliverCard({ card }: { card: DeliverCardData }) {
   }
   if (!card.cleanable) {
     return (
-      <div role="group" aria-label="发送前检查" className="extract-card">
-        PDF 只能检查，不能清理；要清理请用原来的 Word 文档。
+      <div role="group" aria-label="发送前检查" className="chat-card">
+        <div className="chat-card-title"><Icon name="shield" />发送前检查</div>
+        <p className="chat-card-meta">PDF 只能检查，不能清理；要清理请用原来的 Word 文档。</p>
       </div>
     )
   }
   const order: Array<'docx' | 'pdf'> = card.suggested === 'pdf' ? ['pdf', 'docx'] : ['docx', 'pdf']
   const label = (format: 'docx' | 'pdf'): string => (busy === format ? '正在生成副本…' : format === 'pdf' ? '存成 PDF…' : '存成 Word 副本…')
   return (
-    <div role="group" aria-label="发送前检查" className="extract-card">
-      {order.map((format) => (
-        <button key={format} type="button" className={`btn ${format === card.suggested ? 'btn-primary' : 'btn-ghost'} extract-card-source`} disabled={busy !== null} onClick={() => { save(format) }}>
-          {label(format)}
-        </button>
-      ))}
-      <p className="extract-card-muted">另存一份接受修订、删除批注、清空作者的副本，原文档不动。保存位置由你在系统保存框里选。</p>
-      {note && <p className="extract-card-muted">{note}</p>}
+    <div role="group" aria-label="发送前检查" className="chat-card">
+      <div className="chat-card-title"><Icon name="shield" />发送前检查</div>
+      <p className="chat-card-meta">另存一份接受修订、删除批注、清空作者的副本，原文档不动。保存位置由你在系统保存框里选。</p>
+      <div className="chat-card-actions">
+        {order.map((format) => (
+          <span key={format} className="chat-card-actions">
+            <Button type="button" size="sm" disabled={busy !== null} onClick={() => { save(format) }}>{label(format)}</Button>
+            {format === card.suggested && <Badge>建议</Badge>}
+          </span>
+        ))}
+      </div>
+      {note && <p className="chat-card-meta">{note}</p>}
     </div>
   )
 }

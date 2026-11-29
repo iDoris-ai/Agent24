@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useT } from '../../i18n'
 import { settingsMessages } from '../Settings.i18n'
+import { SettingsGroup } from './parts'
 import { Wordmark } from '../../components/Brand'
 import appIcon from '../../assets/brand/agent24-icon.svg'
 import idorisIdle from '../../assets/brand/idoris-idle.svg'
@@ -23,8 +24,7 @@ export function AboutTab() {
   const open = (url: string) => () => { void window.agent24.openExternal(url) }
   return (
     <div className="about-grid">
-      <div className="settings-section">
-        <h3>{t('about.app')}</h3>
+      <SettingsGroup title={t('about.app')}>
         <section className="about-card about-rows">
           <div className="about-id">
             <img src={appIcon} alt="" />
@@ -42,9 +42,8 @@ export function AboutTab() {
             <button type="button" className="about-link" aria-label={t('about.openSource')} onClick={open(REPO)}>{t('about.open')}</button>
           </div>
         </section>
-      </div>
-      <div className="settings-section">
-        <h3>{t('about.from')}</h3>
+      </SettingsGroup>
+      <SettingsGroup title={t('about.from')}>
         <section className="about-card about-idoris">
           <img className="about-mascot" src={idorisIdle} alt="" />
           <div>
@@ -54,7 +53,7 @@ export function AboutTab() {
             <button type="button" className="about-link" onClick={open('https://idoris.ai')}>idoris.ai</button>
           </div>
         </section>
-      </div>
+      </SettingsGroup>
     </div>
   )
 }

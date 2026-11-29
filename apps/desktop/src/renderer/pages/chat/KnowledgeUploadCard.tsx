@@ -4,6 +4,8 @@
 import { useEffect, useState } from 'react'
 import type { KnowledgeUpload } from '../../../shared/ipc-types'
 import { uploadLine } from './knowledge-onboard'
+import { Icon } from '../../components/Icon'
+import { Button } from '../../ui'
 
 function canCancel(u: KnowledgeUpload): boolean {
   return u.state === 'saved' || u.state === 'processing' || (u.state === 'indexed' && u.enrichment === 'running')
@@ -53,17 +55,24 @@ export function KnowledgeUploadCard({ uploadIds, onPicked }: { uploadIds: string
 
   const shown = uploads.filter((u) => uploadIds.includes(u.uploadId))
   return (
-    <div role="group" aria-label="上传文档" className="extract-card">
-      <button type="button" className="btn btn-primary" onClick={() => { void pick() }}>上传文档</button>
-      <p className="extract-card-muted">支持 .md、.txt，单个不超过 10 MB；PDF、Word 暂不支持，选了也不会上传。</p>
-      {shown.map((u) => (
-        <div key={u.uploadId} className="extract-card-value">
-          <span>{uploadLine(u)}</span>
-          {canCancel(u) && (
-            <button type="button" className="btn btn-ghost" onClick={() => cancel(u.uploadId)}>取消</button>
-          )}
+    <div role="group" aria-label="上传文档" className="chat-card">
+      <p className="chat-card-meta">支持 .md、.txt，单个不超过 10 MB；PDF、Word 暂不支持，选了也不会上传。</p>
+      {shown.length > 0 && (
+        <div className="chat-card-rows">
+          {shown.map((u) => (
+            <div key={u.uploadId} className="chat-card-row">
+              <Icon name="file" />
+              <span className="chat-card-row-main">{uploadLine(u)}</span>
+              {canCancel(u) && (
+                <Button type="button" size="sm" variant="ghost" onClick={() => cancel(u.uploadId)}>取消</Button>
+              )}
+            </div>
+          ))}
         </div>
-      ))}
+      )}
+      <div className="chat-card-actions">
+        <Button type="button" size="sm" onClick={() => { void pick() }}><Icon name="upload" size={14} />上传文档</Button>
+      </div>
     </div>
   )
 }

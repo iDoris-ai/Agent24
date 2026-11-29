@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/design/vi/assets/agent24-lockup-dark.svg">
-    <img src="docs/design/vi/assets/agent24-lockup-light.svg" height="56" alt="Agent24">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/design/vi/assets/agent24-readme-dark.svg">
+    <img src="docs/design/vi/assets/agent24-readme-light.svg" width="100%" alt="Agent24">
   </picture>
 </p>
 

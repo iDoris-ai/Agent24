@@ -15,6 +15,6 @@ export function ProactiveBanner() {
   const n = bannerCount(items)
   if (n === 0) return null
   return <Banner text={t('proactive.banner', { n: bannerNumber(n) })}
-    label={t('proactive.bannerLabel', { n: String(n) })}
+    label={t('proactive.bannerLabel', { n: String(n) })} actionText={t('proactive.view')}
     disabled={busy} onActivate={() => { const id = bannerTarget(items); if (id) openConversation(id) }} />
 }

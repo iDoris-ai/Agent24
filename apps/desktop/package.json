@@ -71,7 +71,7 @@
     "icon": "assets/icon.png",
     "files": [
       "dist/**/*",
-      "assets/trayTemplate*.png",
+      "assets/tray*.png",
       "package.json"
     ],
     "extraResources": [

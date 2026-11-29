@@ -120,7 +120,9 @@ function AppShell(): JSX.Element {
   // Where pages put what goes in the side columns (components/Columns.tsx).
   const [leftHost, setLeftHost] = useState<HTMLElement | null>(null)
   const [rightHost, setRightHost] = useState<HTMLElement | null>(null)
-  const columns = useMemo(() => ({ left: leftHost, right: rightHost }), [leftHost, rightHost])
+  // P4: a page's own path (文档 › 名称) takes the topbar title's place.
+  const [topHost, setTopHost] = useState<HTMLElement | null>(null)
+  const columns = useMemo(() => ({ left: leftHost, right: rightHost, top: topHost }), [leftHost, rightHost, topHost])
   const [rightOpen, setRightOpen] = useState(true)
   const hasRight = page === 'home' || page === 'assistant'
   const inSettings = page === 'settings'
@@ -251,7 +253,7 @@ function AppShell(): JSX.Element {
           {!sidebarOpen && (
             <button className="tool-btn" aria-label={t('sidebar.show')} title={t('sidebar.show')} onClick={() => setSidebarOpen(true)}><Icon name="panelLeft" /></button>
           )}
-          <span className="topbar-title">{pageTitle}</span>
+          <span className="topbar-title"><span className="topbar-page">{pageTitle}</span><span className="topbar-path" ref={setTopHost} /></span>
           {version && <span className="topbar-version">v{version}</span>}
           {(page === 'assistant' || page === 'home') && (
             <span className="topbar-sub">{llmLabel}</span>

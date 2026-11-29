@@ -5,6 +5,9 @@ import { idorisMessages } from '../../components/idoris/IdorisPanel.i18n'
 import { settingsMessages } from '../Settings.i18n'
 import { isChatModelId } from './chatModels'
 import ModelSourcePanel from '../../components/idoris/ModelSourcePanel'
+import { Icon } from '../../components/Icon'
+import { Badge } from '../../ui'
+import { SettingRow, SettingsCard, SettingsGroup, SettingsNotice } from './parts'
 
 const IDORIS_STATE: Record<IdorisStatus['state'], 'state.not_installed' | 'state.not_configured' | 'state.stopped' | 'state.starting' | 'state.recovering' | 'state.running' | 'state.failed' | 'state.instance_conflict'> = {
   not_installed: 'state.not_installed',
@@ -15,6 +18,18 @@ const IDORIS_STATE: Record<IdorisStatus['state'], 'state.not_installed' | 'state
   running: 'state.running',
   failed: 'state.failed',
   instance_conflict: 'state.instance_conflict',
+}
+
+// The status as a tag: state colour on a neutral ground, never gold.
+const IDORIS_TONE: Record<IdorisStatus['state'], 'neutral' | 'success' | 'warning' | 'danger'> = {
+  not_installed: 'neutral',
+  not_configured: 'neutral',
+  stopped: 'neutral',
+  starting: 'warning',
+  degraded: 'warning',
+  running: 'success',
+  failed: 'danger',
+  instance_conflict: 'danger',
 }
 
 const REASONS = {
@@ -137,66 +152,61 @@ export function ModelServiceSettings(): JSX.Element {
     ? [...models, recommendation.modelId] : models
   const reasonKey = Object.entries(REASONS).find(([code]) => code === recommendation?.reason)?.[1]
 
+  const shownState = idorisUnavailable ? null : idorisState
   return (
-    <div className="settings-section">
+    <>
       <ModelSourcePanel />
-      <h3>{t('service.title')}</h3>
-      <p style={{ fontSize: 12, color: 'var(--muted)', margin: '0 0 8px' }}>{t('service.hint')}</p>
-      <p role="status" style={{ fontSize: 12, margin: '0 0 8px' }}>
-        {t('idoris.heading')}: {idorisUnavailable || idorisState === null ? t('idoris.unavailable') : idorisT(IDORIS_STATE[idorisState])}
-      </p>
-      {daemonOffline && (
-        <div style={{ fontSize: 12, color: 'var(--muted)', padding: '4px 0' }}>{t('models.daemonOffline')}</div>
-      )}
-      {saveError && (
-        <div style={{ fontSize: 12, color: '#f44336', padding: '4px 0' }}>{t('models.saveError')}</div>
-      )}
-      <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted)', padding: '8px 0 4px', letterSpacing: '0.6px', textTransform: 'uppercase' }}>
-        {t('models.heading')}
-      </div>
-      {listedModels.length === 0 && (
-        <div className="setting-row">
-          <span style={{ fontSize: 12, color: 'var(--muted)' }}>{t('models.empty')}</span>
-        </div>
-      )}
-      {listedModels.map((model) => {
-        const isActive = active === model
-        const recommended = recommendation?.modelId === model ? recommendation : null
-        const selectable = !daemonOffline && recommended?.installed !== false
-        return (
-          <div key={model} className="setting-row" style={{ marginBottom: 2, alignItems: 'center' }}
-            onClick={() => { if (selectable) void selectDefault(model) }}
-            role={recommended?.installed === false ? 'group' : 'button'}
-            aria-label={model}
-            aria-pressed={recommended?.installed === false ? undefined : isActive}
-            aria-disabled={!selectable}
-            tabIndex={selectable ? 0 : -1}
-            onKeyDown={(e) => { if (selectable && e.key === 'Enter') void selectDefault(model) }}
-          >
-            <span style={{
-              width: 6, height: 6, borderRadius: '50%', flexShrink: 0,
-              background: isActive ? 'var(--accent)' : 'var(--border)',
-            }} />
-            <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-              <span style={{ fontSize: 13, fontWeight: isActive ? 600 : 400, color: isActive ? 'var(--accent)' : 'var(--text)' }}>{model}</span>
-              {recommended && <span style={{ fontSize: 11, color: 'var(--accent)', border: '1px solid var(--accent)', borderRadius: 4, padding: '1px 5px', marginInlineStart: 8 }}>{t('models.recommended')}</span>}
-              {recommended && (
-                <span style={{ display: 'block', fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>
-                  {reasonKey ? t(reasonKey) : recommended.reason}
-                </span>
-              )}
-              {recommended?.installed === false && (
-                <>
-                  <span style={{ display: 'block', fontSize: 12, marginTop: 4 }}>{t('models.notDownloaded', {
-                    size: recommended.sizeBytes === null ? t('models.unknownSize') : t('models.approxSize', { size: (recommended.sizeBytes / 1_000_000_000).toFixed(1) }),
-                  })}</span>
-                  <span style={{ display: 'block', fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>{t('models.downloadSoon')}</span>
-                </>
-              )}
-            </span>
-          </div>
-        )
-      })}
-    </div>
+      <SettingsGroup title={t('service.title')} description={t('service.hint')}>
+        <SettingsCard>
+          <SettingRow title={t('idoris.heading')}
+            control={(
+              <span role="status">
+                <Badge tone={shownState === null ? 'neutral' : IDORIS_TONE[shownState]}>
+                  {shownState === null ? t('idoris.unavailable') : idorisT(IDORIS_STATE[shownState])}
+                </Badge>
+              </span>
+            )} />
+        </SettingsCard>
+        {daemonOffline && <SettingsNotice tone="warning">{t('models.daemonOffline')}</SettingsNotice>}
+        {saveError && <SettingsNotice tone="danger">{t('models.saveError')}</SettingsNotice>}
+        <h4 className="set-subtitle">{t('models.heading')}</h4>
+        <SettingsCard>
+          {listedModels.length === 0 && <p className="set-empty">{t('models.empty')}</p>}
+          {listedModels.map((model) => {
+            const isActive = active === model
+            const recommended = recommendation?.modelId === model ? recommendation : null
+            const selectable = !daemonOffline && recommended?.installed !== false
+            return (
+              <div key={model} className="set-row set-model"
+                onClick={() => { if (selectable) void selectDefault(model) }}
+                role={recommended?.installed === false ? 'group' : 'button'}
+                aria-label={model}
+                aria-pressed={recommended?.installed === false ? undefined : isActive}
+                aria-disabled={!selectable}
+                tabIndex={selectable ? 0 : -1}
+                onKeyDown={(e) => { if (selectable && e.key === 'Enter') void selectDefault(model) }}
+              >
+                <span className="set-model-mark">{isActive && <Icon name="check" />}</span>
+                <div className="set-row-main">
+                  <span className="set-row-title set-model-name">
+                    {model}
+                    {recommended && <Badge>{t('models.recommended')}</Badge>}
+                  </span>
+                  {recommended && <p>{reasonKey ? t(reasonKey) : recommended.reason}</p>}
+                  {recommended?.installed === false && (
+                    <>
+                      <p className="set-model-download">{t('models.notDownloaded', {
+                        size: recommended.sizeBytes === null ? t('models.unknownSize') : t('models.approxSize', { size: (recommended.sizeBytes / 1_000_000_000).toFixed(1) }),
+                      })}</p>
+                      <p>{t('models.downloadSoon')}</p>
+                    </>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </SettingsCard>
+      </SettingsGroup>
+    </>
   )
 }

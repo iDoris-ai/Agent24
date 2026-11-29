@@ -568,7 +568,7 @@ describe('About (VI V1.0 第 17 页)', () => {
     expect(within(panel).getByText('Apache-2.0')).toBeInTheDocument()
     expect(within(panel).getByText('AI Native')).toBeInTheDocument()
     expect(panel.querySelector('.about-mascot')).toHaveAttribute('src', expect.stringContaining('idoris-idle'))
-    expect(panel.querySelector('.btn-primary')).toBeNull()
+    expect(panel.querySelector('.ui-button--primary')).toBeNull()
 
     fireEvent.click(within(panel).getByRole('button', { name: 'idoris.ai' }))
     expect(openExternal).toHaveBeenLastCalledWith('https://idoris.ai')

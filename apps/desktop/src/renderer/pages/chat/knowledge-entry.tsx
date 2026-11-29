@@ -7,7 +7,9 @@ import { useContext, useEffect, useState, useSyncExternalStore } from 'react'
 import type { CapabilityId } from '../../capabilities/types'
 import type { KnowledgeEntryAdmission, KnowledgeEntryDraftCreated, KnowledgeEntryMessagePreview, KnowledgeEntryModelOutcome } from '../../../shared/ipc-types'
 import { CapabilitiesContext } from '../../capabilities/types'
+import { Icon } from '../../components/Icon'
 import { defineMessages, useT, type T } from '../../i18n'
+import { Button } from '../../ui'
 import { openDraft } from '../knowledge-entry-drafts'
 import type { MenuEntry } from './HistoryMenu'
 
@@ -317,20 +319,28 @@ function ChooseRange({ ask }: { ask: Extract<EntryAsk, { state: 'choose' }> }): 
   return (
     <section className="knowledge-confirm" role="dialog" aria-modal="false" aria-label={t('panel.title')}>
       <p className="knowledge-confirm-count">{t('choose.heading')}</p>
-      <label htmlFor="knowledge-entry-from">{t('choose.from')}</label>
-      <select id="knowledge-entry-from" value={from} onChange={(e) => setFrom(Number(e.target.value))}>
-        {ask.messages.map((message, index) => (
-          <option key={index} value={index}>{optionLabel(t, message, index)}</option>
-        ))}
-      </select>
-      <label htmlFor="knowledge-entry-to">{t('choose.to')}</label>
-      <select id="knowledge-entry-to" value={to} onChange={(e) => setTo(Number(e.target.value))}>
-        {ask.messages.map((message, index) => (
-          <option key={index} value={index}>{optionLabel(t, message, index)}</option>
-        ))}
-      </select>
-      <button className="btn btn-primary" type="button" disabled={from > to} onClick={() => beginDraft(from, to)}>{t('choose.generate')}</button>
-      <button className="btn" type="button" onClick={() => requestEntry(null)}>{t('choose.cancel')}</button>
+      <div className="knowledge-fields">
+        <div className="ui-field">
+          <label htmlFor="knowledge-entry-from">{t('choose.from')}</label>
+          <select id="knowledge-entry-from" value={from} onChange={(e) => setFrom(Number(e.target.value))}>
+            {ask.messages.map((message, index) => (
+              <option key={index} value={index}>{optionLabel(t, message, index)}</option>
+            ))}
+          </select>
+        </div>
+        <div className="ui-field">
+          <label htmlFor="knowledge-entry-to">{t('choose.to')}</label>
+          <select id="knowledge-entry-to" value={to} onChange={(e) => setTo(Number(e.target.value))}>
+            {ask.messages.map((message, index) => (
+              <option key={index} value={index}>{optionLabel(t, message, index)}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <div className="knowledge-panel-actions">
+        <Button type="button" variant="primary" size="sm" disabled={from > to} onClick={() => beginDraft(from, to)}>{t('choose.generate')}</Button>
+        <Button type="button" variant="ghost" size="sm" onClick={() => requestEntry(null)}>{t('choose.cancel')}</Button>
+      </div>
     </section>
   )
 }
@@ -342,7 +352,7 @@ export function KnowledgeEntryPanel({ ask }: { ask: EntryAsk }): JSX.Element {
   if (ask.state === 'drafting') {
     return (
       <section className="knowledge-confirm" role="dialog" aria-modal="false" aria-label={t('panel.title')}>
-        <p role="status">{t('panel.drafting')}</p>
+        <p role="status" className="knowledge-panel-busy"><span className="frame-spinner" aria-hidden="true" />{t('panel.drafting')}</p>
       </section>
     )
   }
@@ -355,9 +365,13 @@ export function KnowledgeEntryPanel({ ask }: { ask: EntryAsk }): JSX.Element {
         : t(`refused.${ask.answer.reason}`)
   return (
     <section className="knowledge-confirm" role="dialog" aria-modal="false" aria-label={t('panel.title')}>
-      <p role="status">{text}</p>
+      {ask.state === 'checking'
+        ? <p role="status" className="knowledge-panel-busy"><span className="frame-spinner" aria-hidden="true" />{text}</p>
+        : <p role="status" className="knowledge-panel-note"><Icon name="info" size={14} />{text}</p>}
       {ask.state !== 'checking' && (
-        <button className="btn" type="button" onClick={() => requestEntry(null)}>{t('action.close')}</button>
+        <div className="knowledge-panel-actions">
+          <Button type="button" size="sm" onClick={() => requestEntry(null)}>{t('action.close')}</Button>
+        </div>
       )}
     </section>
   )

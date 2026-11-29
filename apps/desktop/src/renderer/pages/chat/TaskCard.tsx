@@ -24,6 +24,10 @@ import { DocumentsOutcome, documentName, headOf } from './DocumentsOutcome'
 import { deleteTarget } from './delete-card'
 import { askRunAgain, useRunViews, type RunView } from './run-status'
 import type { ChatHistoryRun } from '../../../shared/chat-history'
+import { Icon, type IconName } from '../../components/Icon'
+import { Button } from '../../ui'
+import { Note } from './Note'
+import './chat.css'
 
 const ACTIVE = new Set(['queued', 'running', 'awaiting_approval'])
 const LABELS = {
@@ -31,6 +35,14 @@ const LABELS = {
   completed: 'task.status.completed', failed: 'task.status.failed', cancelled: 'task.status.cancelled',
   missing: 'task.status.missing',
 } as const
+/** P3-A: each state's line icon and colour (VI: status colour and its text,
+ *  never gold). Waiting and running are the warning colour. */
+const LOOKS = {
+  queued: { icon: 'clock', tone: 'warning' }, running: { icon: 'clock', tone: 'warning' }, awaiting_approval: { icon: 'shield', tone: 'warning' },
+  completed: { icon: 'checkCircle', tone: 'success' }, failed: { icon: 'error', tone: 'danger' }, cancelled: { icon: 'stop', tone: 'muted' },
+  missing: { icon: 'search', tone: 'muted' },
+} as const satisfies Record<keyof typeof LABELS, { icon: IconName; tone: string }>
+const LOOK_UNKNOWN = { icon: 'refresh', tone: 'muted' } as const
 const labelOf = (status: string | undefined) =>
   (status !== undefined && status in LABELS ? LABELS[status as keyof typeof LABELS] : 'task.status.unknown')
 
@@ -441,57 +453,69 @@ function TaskCard({ task, view, answered }: { task: ChatHistoryRun; view: RunVie
   // Unread sources still show.
   const facts = status === 'completed' && view?.output ? knowledgeFacts(view.knowledge) : null
   const checked = grounded?.kind === 'notSearched' && (view?.documents?.attempted === true || facts?.kind === 'refused') && grounded.unread.length === 0 ? null : grounded
+  // P3-A: the question as approvalText writes it, its first line bold and
+  // a patch's edits (the lines after it) below; nothing added or dropped.
+  const askText = waiting && asking && !sentBack ? approvalText(asking, t as (key: string, vars?: Record<string, string>) => string, originals, titles, nextVersion) : null
+  const [askHead, ...askEdits] = askText === null ? [''] : askText.split('\n')
+  const look = LOOKS[status as keyof typeof LOOKS] ?? LOOK_UNKNOWN
   return (
     <div className={`task-card${active ? ' active' : ''}${waiting && !sentBack ? ' waiting' : ''}`} role="listitem" aria-label={t('task.card', { status: label })}>
-      <span className="task-card-status">{label}</span>
-      {status !== 'missing' && !Number.isNaN(from) && <span className="task-card-time">{elapsed(to - from)}</span>}
-      {waiting && asking && !sentBack && <span className="task-card-ask">{approvalText(asking, t as (key: string, vars?: Record<string, string>) => string, originals, titles, nextVersion)}</span>}
+      <div className="task-card-head">
+        <span className="task-card-status" data-tone={look.tone}><Icon name={look.icon} size={14} />{label}</span>
+        {status !== 'missing' && !Number.isNaN(from) && <span className="task-card-time">{elapsed(to - from)}</span>}
+      </div>
+      {askText !== null && (
+        <div className="task-card-ask">
+          <div className="task-card-ask-head">{askHead}</div>
+          {askEdits.length > 0 && <div className="task-card-ask-edits">{askEdits.join('\n')}</div>}
+        </div>
+      )}
       {waiting && asking && !sentBack && typeof asking.summary === 'string' && (
         <details className="message-detail"><summary>{t('fail.detail')}</summary>
-          <div className="message-detail-list">{approvalDetail(asking, t as (key: string, vars?: Record<string, string>) => string)}</div></details>
+          <div className="message-detail-list task-card-detail">{approvalDetail(asking, t as (key: string, vars?: Record<string, string>) => string)}</div></details>
       )}
-      {sentBack && <span className="task-card-knowledge" role="note">{t('task.anchorNote', { n: String(sentBack.index + 1) })}</span>}
-      {saveCheck === 'sentBack' && <span className="task-card-knowledge" role="note">{t('task.saveNote')}</span>}
-      {saveCheck === 'unread' && <span className="task-card-knowledge" role="note">{t('task.saveUnread')}</span>}
-      {status === 'failed' && view?.error && <span className="task-card-error">{view.error}</span>}
-      {failed && <span className="task-card-error" role="alert">{failed}</span>}
+      {sentBack && <Note role="note" tone="info" className="task-card-knowledge">{t('task.anchorNote', { n: String(sentBack.index + 1) })}</Note>}
+      {saveCheck === 'sentBack' && <Note role="note" tone="info" className="task-card-knowledge">{t('task.saveNote')}</Note>}
+      {saveCheck === 'unread' && <Note role="note" tone="info" className="task-card-knowledge">{t('task.saveUnread')}</Note>}
+      {status === 'failed' && view?.error && <Note tone="danger" className="task-card-error">{view.error}</Note>}
+      {failed && <Note role="alert" tone="danger" className="task-card-error">{failed}</Note>}
       {status === 'completed' && view?.output && !answered && (
         <div className="task-card-output">
           {withoutToolNames(view.output)}
           <DocumentsOutcome documents={view.documents} />
           <KnowledgeFactsRow facts={facts} />
-          {checked && view.knowledge && <div className="task-card-knowledge">{checked.kind === 'read' ? t('knowledge.via') : t(`knowledge.${checked.kind}`)}</div>}
+          {checked && view.knowledge && <Note tone={checked.kind === 'read' ? 'plain' : 'warning'} className="task-card-knowledge">{checked.kind === 'read' ? t('knowledge.via') : t(`knowledge.${checked.kind}`)}</Note>}
           {checked && checked.unread.length > 0 && (
-            <div className="task-card-knowledge" role="note">{t('knowledge.unread', { ids: checked.unread.join(', ') })}</div>
+            <Note role="note" tone="warning" className="task-card-knowledge">{t('knowledge.unread', { ids: checked.unread.join(', ') })}</Note>
           )}
         </div>
       )}
-      <span className="task-card-actions">
+      <div className="task-card-actions">
         {waiting && offers?.approve && !denying && !sentBack && !askingIncomplete && saveCheck === null && (
-          <button type="button" className="btn btn-primary task-card-button" disabled={busy || reading} onClick={() => void decide({ type: 'approve' })}>{t('task.confirm')}</button>
+          <Button type="button" variant="primary" className="task-card-button" disabled={busy || reading} onClick={() => void decide({ type: 'approve' })}>{t('task.confirm')}</Button>
         )}
         {waiting && offers?.deny && !denying && (
-          <button type="button" className="btn btn-ghost task-card-button" disabled={busy} onClick={() => setDenying(true)}>{t('task.deny')}</button>
+          <Button type="button" className="task-card-button" disabled={busy} onClick={() => setDenying(true)}>{t('task.deny')}</Button>
         )}
         {waiting && offers !== null && !offers.approve && !offers.deny && (
           // FU-152: no approval of the run pending (just confirmed, the run
           // not yet past the state): it goes on, nothing to decide here.
-          <span className="task-card-knowledge" role="note">{t(asking || unread ? 'task.decideInTui' : 'task.proceeding')}</span>
+          <Note role="note" tone="info" className="task-card-knowledge">{t(asking || unread ? 'task.decideInTui' : 'task.proceeding')}</Note>
         )}
         {active && (
           // General 0.6.89: 「停止」 never waits on another action of the card
           // (a confirm still open made it grey): stopping is always offered.
-          <button type="button" className="btn btn-ghost task-card-button" onClick={() => void act(() => cancelRun(task.run_id))}>{t('task.stop')}</button>
+          <Button type="button" variant="ghost" className="task-card-button" onClick={() => void act(() => cancelRun(task.run_id))}><Icon name="stop" size={14} />{t('task.stop')}</Button>
         )}
-      </span>
+      </div>
       {waiting && denying && (
         // Loop 3 FU: a reason is welcome, not required; 「拒绝」 with none sends
         // a plain one, rather than a button that silently does nothing.
         <form className="task-card-deny" onSubmit={e => { e.preventDefault(); void decide({ type: 'deny', reason: reason.trim() || t('task.denyDefault') }) }}>
           <input className="task-card-deny-input" aria-label={t('task.denyReason')} placeholder={t('task.denyReason')} value={reason}
             onChange={e => setReason(e.target.value)} disabled={busy} autoFocus />
-          <button type="submit" className="btn btn-primary task-card-button" disabled={busy}>{t('task.denySend')}</button>
-          <button type="button" className="btn btn-ghost task-card-button" disabled={busy} onClick={() => setDenying(false)}>{t('task.denyCancel')}</button>
+          <Button type="submit" variant="danger" className="task-card-button" disabled={busy}>{t('task.denySend')}</Button>
+          <Button type="button" variant="ghost" className="task-card-button" disabled={busy} onClick={() => setDenying(false)}>{t('task.denyCancel')}</Button>
         </form>
       )}
     </div>

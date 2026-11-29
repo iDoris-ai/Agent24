@@ -3,6 +3,9 @@ import { useLocale, useT } from '../../i18n'
 import { listComponents, type ComponentView } from '../componentApi'
 import { getCandidates, getEngines, getStatus, IdorisError, submitOperation, type IdorisEngine, type IdorisStatus } from './api'
 import { idorisErrors, idorisMessages } from './IdorisPanel.i18n'
+import { Icon } from '../Icon'
+import { Button } from '../../ui'
+import { SettingsNotice } from '../../pages/settings/parts'
 import './idoris.css'
 import { isChatModelId } from '../../pages/settings/chatModels'
 
@@ -21,6 +24,20 @@ function stateText(t: (key: keyof typeof idorisMessages.en, vars?: Record<string
     case 'degraded': return t('state.degraded')
     default: return component.state
   }
+}
+
+type Tone = 'neutral' | 'success' | 'warning' | 'danger'
+// State colour on a neutral tag; never gold (VI「状态」).
+function componentTone(component: ComponentView): Tone {
+  switch (component.state) {
+    case 'ready': return 'success'
+    case 'starting': case 'degraded': return 'warning'
+    case 'failed': return 'danger'
+    default: return 'neutral'
+  }
+}
+const ENGINE_TONE: Record<(typeof engineStates)[number] | 'unknown', Tone> = {
+  starting: 'warning', restarting: 'warning', ready: 'success', absent: 'neutral', failed: 'danger', unavailable: 'danger', stopped: 'neutral', unknown: 'neutral',
 }
 
 /** Core component status is read-only; daemon startup owns install and setup. */
@@ -78,32 +95,45 @@ export default function IdorisPanel() {
   const component = componentState.kind === 'ready' ? componentState.component : null
   const errorCode = error ?? status?.last_error ?? null
   const message = Object.entries(idorisErrors).find(([code]) => code === errorCode)?.[1][locale] ?? t('errorGeneric')
-  return <section className="idoris-panel" aria-labelledby={`${id}-title`}>
-    <h2 id={`${id}-title`}>{t('title')}</h2>
-    {errorCode && <div role="alert">{message}</div>}
-    {!status && componentState.kind === 'loading' ? <p>{t('loading')}</p> : !status ? <p role="alert">{t('component.error')}</p> : <>
-      {componentState.kind === 'ready' && component && <p data-testid="idoris-state" data-state={component.state}>{stateText(t, component)}</p>}
-      {componentState.kind === 'ready' && !component && <p data-testid="idoris-state" data-state="missing">{t('component.missing')}</p>}
-      {componentState.kind === 'error' && <p role="alert">{t('component.error')}</p>}
-      {status.version && <p>{t('version', { version: status.version })}</p>}
-      {(status.data_port !== null || status.admin_port !== null) && <p>{t('ports', { data: status.data_port ?? t('unknown'), admin: status.admin_port ?? t('unknown') })}</p>}
-      {status.last_error && <p role="status">{t('errorGeneric')}</p>}
+  const meta = status ? [
+    status.version ? <span key="v">{t('version', { version: status.version })}</span> : null,
+    status.data_port !== null || status.admin_port !== null ? <span key="p">{t('ports', { data: status.data_port ?? t('unknown'), admin: status.admin_port ?? t('unknown') })}</span> : null,
+  ].filter(Boolean) : []
+  return <section className="ui-card idoris-panel" aria-labelledby={`${id}-title`}>
+    <header className="idoris-head">
+      <div className="idoris-head-main">
+        <h2 id={`${id}-title`}>
+          {t('title')}
+          {status && componentState.kind === 'ready' && component && <span className={`ui-badge ui-badge--${componentTone(component)}`} data-testid="idoris-state" data-state={component.state}>{stateText(t, component)}</span>}
+          {status && componentState.kind === 'ready' && !component && <span className="ui-badge" data-testid="idoris-state" data-state="missing">{t('component.missing')}</span>}
+        </h2>
+        {meta.length > 0 && <p className="idoris-meta">{meta.flatMap((item, index) => index === 0 ? [item] : [' · ', item])}</p>}
+      </div>
+      {status && <div className="idoris-actions">
+        <Button type="button" size="sm" disabled={pending} onClick={() => void reconnect()}>{pending ? t('phase.connecting') : t('connect')}</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={() => void refresh()}><Icon name="refresh" size={14} />{t('retry')}</Button>
+      </div>}
+    </header>
+    {errorCode && <SettingsNotice tone="danger" role="alert">{message}</SettingsNotice>}
+    {!status && componentState.kind === 'loading' ? <p className="idoris-quiet">{t('loading')}</p> : !status ? <SettingsNotice tone="danger" role="alert">{t('component.error')}</SettingsNotice> : <>
+      {componentState.kind === 'error' && <SettingsNotice tone="danger" role="alert">{t('component.error')}</SettingsNotice>}
+      {status.last_error && <SettingsNotice tone="warning" role="status">{t('errorGeneric')}</SettingsNotice>}
       <section className="idoris-engines" aria-labelledby={`${id}-engines`}>
         <h3 id={`${id}-engines`}>{t('engines.title')}</h3>
-        {engines === undefined ? <p>{t('loading')}</p>
-          : engines === null ? <p>{idorisErrors.idoris_unavailable[locale]}</p>
-          : engines.length === 0 ? <p>{t('engines.empty')}</p>
+        {engines === undefined ? <p className="idoris-quiet">{t('loading')}</p>
+          : engines === null ? <p className="idoris-quiet">{idorisErrors.idoris_unavailable[locale]}</p>
+          : engines.length === 0 ? <p className="idoris-quiet">{t('engines.empty')}</p>
           : <ul>{engines.map(engine => {
             const state = engineStates.find(value => value === engine.state) ?? 'unknown'
             return <li key={engine.id}>
-              <strong>{engine.id}</strong>
-              <span className="idoris-engine-state" data-state={state}>{t(`engines.state.${state}`)}</span>
-              {engine.reason && <span className="idoris-engine-reason">{engine.reason}</span>}
+              <div className="idoris-engine-main">
+                <strong>{engine.id}</strong>
+                {engine.reason && <span className="idoris-engine-reason">{engine.reason}</span>}
+              </div>
+              <span className={`ui-badge ui-badge--${ENGINE_TONE[state]} idoris-engine-state`} data-state={state}>{t(`engines.state.${state}`)}</span>
             </li>
           })}</ul>}
       </section>
-      <button className="btn" disabled={pending} onClick={() => void reconnect()}>{pending ? t('phase.connecting') : t('connect')}</button>
-      <button className="btn" disabled={pending} onClick={() => void refresh()}>{t('retry')}</button>
     </>}
   </section>
 }

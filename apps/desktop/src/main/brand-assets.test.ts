@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-// VI V1.0: the icons are rendered from docs/design/vi/assets by
+// VI V1.0: the icons (and the tray images, FU-322) are rendered from docs/design/vi/assets by
 // tools/vi/render_icons.py. This checks what the app ships, not the drawing.
 const desktop = resolve(__dirname, '../..')
 const png = (name: string) => {
@@ -18,13 +18,21 @@ describe('brand assets', () => {
     expect(png('trayTemplate.png')).toMatchObject({ w: 16, h: 16, colour: 6 })
     expect(png('trayTemplate@2x.png')).toMatchObject({ w: 32, h: 32, colour: 6 })
   })
-  it('packs the tray images and loads them as a template in main', () => {
+  it('ships the Windows tray images in both colours at 1x, 1.5x and 2x, and the Linux one (FU-322)', () => {
+    for (const base of ['trayLight', 'trayDark']) {
+      expect(png(`${base}.png`)).toMatchObject({ w: 16, h: 16, colour: 6 })
+      expect(png(`${base}@1.5x.png`)).toMatchObject({ w: 24, h: 24, colour: 6 })
+      expect(png(`${base}@2x.png`)).toMatchObject({ w: 32, h: 32, colour: 6 })
+    }
+    expect(png('trayLinux.png')).toMatchObject({ w: 32, h: 32, colour: 6 })
+  })
+  it('packs the tray images and loads the picked one in main', () => {
     const pkg = JSON.parse(readFileSync(resolve(desktop, 'package.json'), 'utf8'))
-    expect(pkg.build.files).toContain('assets/trayTemplate*.png')
+    expect(pkg.build.files).toContain('assets/tray*.png')
     const main = readFileSync(resolve(desktop, 'src/main/main.ts'), 'utf8')
-    expect(main).toContain("assets/trayTemplate.png")
+    expect(main).toContain('trayImageFor(process.platform')
     expect(main).toContain('setTemplateImage(true)')
-    expect(main).not.toContain('new Tray(nativeImage.createEmpty())')
+    expect(main).not.toContain('nativeImage.createEmpty()')
   })
   it('app icon is the 1024 VI icon and records which drawing it came from', () => {
     expect(png('icon.png')).toMatchObject({ w: 1024, h: 1024 })

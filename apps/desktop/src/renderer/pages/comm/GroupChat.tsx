@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useT } from '../../i18n'
 import { communicationMessages } from './Communication.i18n'
+import { Badge, Button, Dialog, IconButton } from '../../ui'
+import { Icon } from '../../components/Icon'
+import { ToolNotice } from '../toolParts'
 import {
   CommApiError, acceptCommGroupInvite, createCommGroup, getCommGroupMessageStatus, listCommGroupInvites,
   listCommGroupMembers, listCommGroupMessages, retryCommGroupMessage, sendCommGroupMessage,
@@ -39,8 +42,8 @@ export function ConversationList({ contacts, groups, history, conversationHistor
   const groupRows = groups.map(group => ({ kind: 'group' as const, id: group.group_id, name: group.name, at: group.updated_at * 1000, preview: group.state === 'pending' ? t('group.pending') : t('group.label') }))
   const sorted = [...rows, ...groupRows].filter(row => `${row.name} ${row.preview}`.toLowerCase().includes(search.toLowerCase())).sort((a, b) => b.at - a.at)
   return <>{sorted.map(row => <button type="button" key={`${row.kind}:${row.id}`} className={`comm-conversation${selection?.kind === row.kind && selection.id === row.id ? ' selected' : ''}`} onClick={() => onSelect({ kind: row.kind, id: row.id })}>
-    <span className="comm-avatar">{row.name.slice(0, 1).toUpperCase()}</span>
-    <span className="comm-conversation-copy"><strong><span>{row.name}{row.kind === 'group' && <span className="comm-state">{t('group.label')}</span>}</span><time>{row.at ? new Date(row.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</time></strong><small>{row.preview}</small></span>
+    <span className="comm-avatar" aria-hidden="true">{row.name.slice(0, 1).toUpperCase()}</span>
+    <span className="comm-conversation-copy"><strong><span className="comm-conversation-name">{row.name}{row.kind === 'group' && <Badge>{t('group.label')}</Badge>}</span><time>{row.at ? new Date(row.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</time></strong><small>{row.preview}</small></span>
   </button>)}{sorted.length === 0 && <p className="comm-chat-empty">{t('chat.empty')}</p>}</>
 }
 
@@ -57,13 +60,16 @@ export function CreateGroup({ contacts, onCreated, onClose }: { contacts: CommCo
     catch (error) { setError(errorMessage(error)) }
     finally { setBusy(false) }
   }
-  return <form className="comm-card comm-group-create" aria-label={t('group.new')} onSubmit={event => { event.preventDefault(); void submit() }}>
-    <label>{t('group.name')}<input autoFocus maxLength={256} value={name} onChange={event => setName(event.target.value)} /></label>
-    <div className="comm-group-contacts">{contacts.map(contact => <label className="comm-checkbox" key={contact.npub}><input type="checkbox" checked={invitees.includes(contact.npub)} onChange={event => setInvitees(current => event.target.checked ? [...current, contact.npub] : current.filter(npub => npub !== contact.npub))} />{contact.nickname}</label>)}</div>
-    <p className="comm-muted">{t('group.hint')}</p>
-    {error && <p role="alert" className="comm-alert">{error}</p>}
-    <div className="comm-row-actions"><button disabled={busy || !name.trim() || !invitees.length} type="submit">{t('group.create')}</button><button type="button" disabled={busy} onClick={onClose}>{t('group.cancel')}</button></div>
-  </form>
+  // A dialog over the page (docs/ui/glass comm: 新建群表单用对话框写法); closing it is the same as Cancel.
+  return <Dialog title={t('group.new')} closeLabel={t('group.cancel')} onClose={() => { if (!busy) onClose() }}>
+    <form className="comm-form comm-group-create" aria-label={t('group.new')} onSubmit={event => { event.preventDefault(); void submit() }}>
+      <label className="comm-field">{t('group.name')}<input autoFocus maxLength={256} value={name} onChange={event => setName(event.target.value)} /></label>
+      <div className="comm-group-contacts">{contacts.map(contact => <label className="comm-checkbox" key={contact.npub}><input type="checkbox" checked={invitees.includes(contact.npub)} onChange={event => setInvitees(current => event.target.checked ? [...current, contact.npub] : current.filter(npub => npub !== contact.npub))} />{contact.nickname}</label>)}</div>
+      <p className="comm-muted">{t('group.hint')}</p>
+      {error && <p role="alert" className="comm-inline-error">{error}</p>}
+      <div className="comm-dialog-actions"><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onClose}>{t('group.cancel')}</Button><Button disabled={busy || !name.trim() || !invitees.length} type="submit" size="sm">{t('group.create')}</Button></div>
+    </form>
+  </Dialog>
 }
 
 type Delivery = 'sending' | 'sent' | 'failed'
@@ -167,16 +173,17 @@ export function GroupChat({ group, contacts, identities, refreshTick, onRefresh 
   const rows = [...messages.map(message => ({ id: message.id, body: message.plaintext, at: message.created_at, sender: message.sender })), ...outgoing.filter(item => !messages.some(message => message.id === item.id)).map(item => ({ ...item, sender: me ?? '' }))].sort((a, b) => a.at - b.at)
   return <>
     <div className="comm-message-stream" role="log" aria-label={group.name} ref={streamRef} onScroll={event => { const el = event.currentTarget; atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100 }}>
-      {error && <p role="alert" className="comm-alert">{error}</p>}
-      {group.state !== 'active' ? <section className="comm-card">
-        {group.creator_npub === me ? <><p>{t('group.progress')}</p>{members.map(member => <p key={member.npub}>{displayName(member.npub)} · {member.state === 'pending' ? t('group.waiting') : member.state === 'accepted' || member.state === 'active' ? t('group.accepted') : member.state}</p>)}</> : <><p>{t('group.invited', { name: displayName(group.creator_npub), group: group.name })}</p><button type="button" disabled={busy} onClick={() => void join()}>{t('group.join')}</button></>}
+      {error && <ToolNotice role="alert" tone="danger" className="comm-alert">{error}</ToolNotice>}
+      {group.state !== 'active' ? <section className="comm-group-pending">
+        <Icon name={group.creator_npub === me ? 'clock' : 'mail'} />
+        {group.creator_npub === me ? <div className="comm-group-pending-body"><p className="comm-strong">{t('group.progress')}</p>{members.map(member => <p key={member.npub} className="comm-muted">{displayName(member.npub)} · {member.state === 'pending' ? t('group.waiting') : member.state === 'accepted' || member.state === 'active' ? t('group.accepted') : member.state}</p>)}</div> : <><div className="comm-group-pending-body"><p>{t('group.invited', { name: displayName(group.creator_npub), group: group.name })}</p></div><Button type="button" size="sm" disabled={busy} onClick={() => void join()}>{t('group.join')}</Button></>}
       </section> : rows.length ? rows.map(row => {
         const local = outgoing.find(item => item.id === row.id)
         const state = local?.state ?? states[row.id]
         const mine = row.sender === me
-        return <div className={`comm-message-row${mine ? ' mine' : ''}`} key={row.id}><div className={`comm-message-bubble${mine && state === 'failed' ? ' failed' : ''}`}><strong>{displayName(row.sender)}</strong><div>{plaintext(row.body)}</div><small><time>{new Date(row.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>{mine && state && <> · <span>{t(state === 'sent' ? 'group.sent' : state === 'failed' ? 'group.failed' : 'group.sending')}</span></>}</small>{mine && state === 'failed' && <button type="button" disabled={busy} onClick={() => void send(local ?? { id: row.id, body: row.body, at: row.at, state: 'failed', stored: true })}>{t('chat.retry')}</button>}</div></div>
+        return <div className={`comm-message-row${mine ? ' mine' : ''}`} key={row.id}><div className={`comm-message-bubble${mine && state === 'failed' ? ' failed' : ''}`}><strong className="comm-sender">{displayName(row.sender)}</strong><div>{plaintext(row.body)}</div><small><time>{new Date(row.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>{mine && state && <> · <span>{t(state === 'sent' ? 'group.sent' : state === 'failed' ? 'group.failed' : 'group.sending')}</span></>}</small>{mine && state === 'failed' && <span className="comm-bubble-actions"><button type="button" className="comm-link" disabled={busy} onClick={() => void send(local ?? { id: row.id, body: row.body, at: row.at, state: 'failed', stored: true })}>{t('chat.retry')}</button></span>}</div></div>
       }) : <p className="comm-chat-empty">{t('chat.empty')}</p>}
     </div>
-    {group.state === 'active' && <form className="comm-composer" onSubmit={event => { event.preventDefault(); void send() }}><textarea aria-label={t('chat.input')} placeholder={t('chat.input')} value={body} onChange={event => setBody(event.target.value)} onKeyDown={event => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send() } }} /><button type="submit" disabled={busy || !body.trim()}>{t('message.send')}</button></form>}
+    {group.state === 'active' && <form className="comm-composer" onSubmit={event => { event.preventDefault(); void send() }}><textarea aria-label={t('chat.input')} placeholder={t('chat.input')} value={body} onChange={event => setBody(event.target.value)} onKeyDown={event => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send() } }} /><IconButton type="submit" className="comm-send" variant={body.trim() && !busy ? 'primary' : 'secondary'} aria-label={t('message.send')} title={t('message.send')} disabled={busy || !body.trim()}><Icon name="send" /></IconButton></form>}
   </>
 }

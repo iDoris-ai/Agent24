@@ -1,0 +1,125 @@
+/* P3-D 设置各分区（docs/ui/glass「设置」，VI V1.1）。
+   页头 → 分组标题（11/600）→ 一张卡里多行，细线分隔；行左边标题加说明，右边控件。
+   外壳（左栏分区、.settings-page 的宽度）在 shell.css。 */
+
+.settings-page .ui-page-header { margin-bottom: 22px; }
+
+/* ── 分组与卡片 ── */
+.set-group { min-width: 0; margin-bottom: 28px; }
+.set-group-title { margin: 0 2px 8px; color: var(--muted); font-size: var(--fs-label); font-weight: 600; line-height: 1.25; }
+.set-group-desc { margin: -2px 2px 10px; color: var(--muted); font-size: var(--fs-small); line-height: 1.5; overflow-wrap: anywhere; }
+.set-card { min-width: 0; padding: 0 18px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); }
+.set-group > * + * { margin-top: 10px; }
+.set-group > .set-group-title + *, .set-group > .set-group-desc + * { margin-top: 0; }
+.set-subtitle { margin: 18px 2px 8px; color: var(--muted); font-size: var(--fs-label); font-weight: 600; line-height: 1.25; }
+
+/* ── 设置行 ── */
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; padding: 13px 0; }
+.set-card > * + * { border-top: 1px solid var(--border); }
+.set-row-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.set-row-title { display: block; color: var(--text); font-size: var(--fs-body); font-weight: 600; line-height: 1.4; }
+.set-row-hint { margin-top: 2px; color: var(--muted); font-size: var(--fs-small); line-height: 1.5; }
+.set-row-main > :where(p, div):not(.set-row-hint) { margin-top: 4px; font-size: var(--fs-small); line-height: 1.5; color: var(--muted); }
+.set-row-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0; max-width: 60%; }
+.set-row-control :where(input:not([type="checkbox"]):not([type="radio"]), textarea) { width: 280px; max-width: 100%; }
+.set-row--stacked { flex-direction: column; align-items: stretch; gap: 8px; }
+.set-row--stacked .set-row-control { justify-content: flex-start; max-width: none; }
+.set-row--stacked .set-row-control :where(input, textarea) { width: 100%; }
+.set-row-control textarea { resize: vertical; }
+/* 行尾只放按钮的一行（保存）：按钮靠右 */
+.set-row--actions { justify-content: flex-end; }
+.set-row code, .set-mono { font-family: ui-monospace, monospace; font-size: var(--fs-small); color: var(--text); overflow-wrap: anywhere; }
+.set-mono, .set-num { font-variant-numeric: tabular-nums; }
+/* 一行加它下面的提示条（如命令行的修复提示），整组算一行 */
+.set-row-group > .ui-notice { margin: -3px 0 13px; }
+
+/* 原生复选框画成开关：语义仍是复选框，外观同 ui/ 的 Switch（开启态正文色） */
+.set-switch {
+  appearance: none; -webkit-appearance: none; position: relative; flex-shrink: 0; width: 40px; height: 22px; margin: 0;
+  border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface2); cursor: pointer; transition: background .15s, border-color .15s;
+}
+.set-switch::before {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--muted); transition: transform .15s, background .15s;
+}
+.set-switch:checked { background: var(--text); border-color: var(--text); }
+.set-switch:checked::before { transform: translateX(18px); background: var(--bg); }
+.set-switch:disabled { opacity: .4; cursor: not-allowed; }
+.set-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* 单选行 */
+.set-radio { display: flex; align-items: center; gap: 10px; color: var(--text); font-size: var(--fs-body); font-weight: 600; line-height: 1.4; cursor: pointer; }
+.set-radio input { flex: none; margin: 0; accent-color: var(--text); }
+.set-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.set-fieldset > legend { padding: 0; }
+
+/* 提示条（Notice）的外观在 ui/ui.css */
+.set-row .ui-notice { margin-top: 8px; }
+.ui-notice progress { display: block; width: 100%; max-width: 320px; margin-top: 6px; accent-color: var(--text); }
+
+/* ── 通用 › 侧边栏 ── */
+.set-row[data-highlighted] { margin: 0 -10px; padding: 13px 10px; border-radius: var(--radius); outline: 2px solid var(--accent); outline-offset: -2px; }
+.settings-stepper { display: flex; align-items: center; gap: 6px; }
+.settings-stepper output { min-width: 2.2ch; text-align: center; font-size: var(--fs-strong); font-weight: 600; font-variant-numeric: tabular-nums; }
+.settings-slots-link { margin-left: 4px; }
+.settings-slots-link.is-open { color: var(--text); font-weight: 600; }
+.settings-slots-link.is-quiet { color: var(--muted); font-weight: 400; }
+.settings-slots-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.settings-pin-list { margin: 0; padding: 0; list-style: none; }
+.settings-pin-list li { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 9px 0; }
+.settings-pin-list li + li { border-top: 1px solid var(--border); }
+.settings-pin-name { flex: 1; min-width: 0; font-size: var(--fs-body); font-weight: 600; overflow-wrap: anywhere; }
+.settings-pin-name small { color: var(--muted); font-size: var(--fs-small); font-weight: 400; }
+.set-empty { padding: 13px 0; color: var(--muted); font-size: var(--fs-body); }
+
+/* ── 模型 › 对话模型：整行可点，当前项打勾 ── */
+.set-model { cursor: pointer; }
+.set-model[aria-disabled="true"] { cursor: default; }
+.set-model:where(:hover:not([aria-disabled="true"])) .set-row-title { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong); }
+.set-model:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: var(--radius); }
+.set-model-mark { display: grid; place-items: center; flex: none; width: 16px; color: var(--text); }
+.set-model-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 400; }
+.set-model[aria-pressed="true"] .set-model-name { font-weight: 600; }
+.set-model .set-row-main > p.set-model-download { color: var(--text); }
+
+/* ── 活动：四个数字 ── */
+.settings-stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; max-width: 880px; margin: 0 0 24px; }
+.settings-stat { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); }
+.settings-stat dt { color: var(--muted); font-size: var(--fs-small); }
+.settings-stat dd { margin-top: 4px; font-size: var(--fs-title); font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.settings-stat dd[data-tone="warning"] { color: var(--warning); }
+.settings-stat dd[data-tone="danger"] { color: var(--danger); }
+.settings-activity { min-width: 0; }
+.settings-activity > .content { flex: none; padding: 0; overflow: visible; overflow-x: clip; }
+
+/* ── 关于（VI V1.0 第 17 页）：没有主要操作，链接是正文色加下划线 ── */
+.about-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; }
+.about-grid .set-group { margin-bottom: 0; }
+.about-card { padding: 4px 18px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); }
+.about-rows > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-top: 1px solid var(--border); }
+.about-rows > div:first-child { border-top: 0; }
+.about-card b { display: block; font-size: var(--fs-body); font-weight: 600; }
+.about-card small { display: block; margin-top: 2px; color: var(--muted); font-size: var(--fs-small); }
+.about-rows > .about-id { justify-content: flex-start; padding: 16px 0; }
+.about-id img { width: 64px; height: 64px; }
+.about-id .about-wordmark { display: block; height: 22px; }
+.about-id small { margin-top: 8px; }
+.about-link {
+  min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text); font-size: var(--fs-body); font-weight: 400;
+  text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong);
+}
+.about-link:where(:hover:not(:disabled)) { background: none; text-decoration-color: var(--text); }
+.about-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.about-idoris { display: flex; align-items: center; gap: 22px; padding: 20px; }
+.about-mascot { flex-shrink: 0; width: 96px; height: 132px; image-rendering: pixelated; }
+.about-idoris b { font-size: var(--fs-strong); }
+.about-idoris p { color: var(--muted); font-size: var(--fs-body); }
+.about-idoris .about-slogan { margin: 6px 0 10px; color: var(--text); font-size: var(--fs-title); font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; }
+.about-idoris .about-link { margin-top: 12px; }
+
+/* ── 连接 › 知识库 ── */
+.set-reach { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.set-row-main > .set-reach--bad { color: var(--danger); font-weight: 600; }
+.set-group > .set-fieldset > * + * { margin-top: 10px; }
+.set-fieldset > .set-subtitle { margin-top: 0; }
+.set-group > .set-fieldset > legend + * { margin-top: 0; }

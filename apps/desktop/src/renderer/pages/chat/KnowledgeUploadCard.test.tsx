@@ -19,7 +19,7 @@ function up(over: Partial<KnowledgeUpload> & Pick<KnowledgeUpload, 'uploadId' | 
 }
 
 function row(text: string): HTMLElement {
-  const el = screen.getByText(text).closest('.extract-card-value')
+  const el = screen.getByText(text).closest('.chat-card-row')
   if (!el) throw new Error(`no row for ${text}`)
   return el as HTMLElement
 }

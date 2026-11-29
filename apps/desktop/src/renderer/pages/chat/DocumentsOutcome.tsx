@@ -10,14 +10,14 @@ import { CapabilitiesContext } from '../../capabilities/types'
 import { openDocument } from '../documents/doc-focus'
 import { useT } from '../../i18n'
 import { chatMessages } from '../Chat.i18n'
+import { Icon } from '../../components/Icon'
+import { Note } from './Note'
 
 /** L6-F5: `revisions`, the writes saved as a document's next version. */
 export interface RunDocuments { attempted: boolean; jobs: string[]; failed: string[]; revisions?: SavedRevision[] }
 export interface SavedRevision { document_id: string; title: string; revision: number }
 
 type Made = { kind: 'made'; title: string; documentId?: string } | { kind: 'failed' } | { kind: 'pending' }
-
-const LINE = { fontSize: 12, marginTop: 2 } as const
 
 /** A documents record as the daemon gives it, or null. */
 export function runDocumentsOf(v: unknown): RunDocuments | null {
@@ -85,10 +85,11 @@ export async function jobOutcome(
  * page; one that cannot say which (no id) stays a plain line. */
 function DocLine({ documentId, children }: { documentId?: string; children: ReactNode }) {
   const { open } = useContext(CapabilitiesContext)
-  if (!documentId) return <div>{children}</div>
+  if (!documentId) return <div className="chat-doc-line"><Icon name="doc" size={14} /><span>{children}</span></div>
   return (
-    <div>
-      <button type="button" className="btn btn-ghost" onClick={() => { openDocument(documentId); open('documents', 'other') }}>{children}</button>
+    <div className="chat-doc-line">
+      <Icon name="doc" size={14} />
+      <button type="button" className="chat-doc-link" onClick={() => { openDocument(documentId); open('documents', 'other') }}>{children}</button>
     </div>
   )
 }
@@ -120,18 +121,19 @@ export function DocumentsOutcome({ documents }: { documents: RunDocuments | null
   if (!documents?.attempted) return null
   const saved = documents.revisions ?? []
   const unchanged = saved.length === 0 && (documents.jobs.length === 0 || (made !== null && made.every((m) => m.kind === 'failed')))
-  if (unchanged) return <div role="note" style={{ ...LINE, color: 'var(--danger, #c0392b)' }}>{t('task.documentUnchanged')}</div>
+  if (unchanged) return <Note role="note" tone="danger">{t('task.documentUnchanged')}</Note>
   return (
-    <div role="note" style={{ ...LINE, color: 'var(--muted)' }}>
+    <div role="note" className="documents-outcome">
       {saved.map((r, i) => <DocLine key={`s${i}`} documentId={r.document_id}>{t('task.documentSaved', { title: r.title || t('task.documentUntitled'), v: String(r.revision) })}</DocLine>)}
-      {(made ?? documents.jobs.map(() => ({ kind: 'pending' as const }))).map((m, i) => (
-        <DocLine key={i} documentId={m.kind === 'made' ? m.documentId : undefined}>
-          {m.kind === 'made' ? t('task.documentMade', { title: m.title || t('task.documentUntitled') })
-            : m.kind === 'failed' ? t('task.documentFailed') : t('task.documentMaking')}
-        </DocLine>
-      ))}
+      {(made ?? documents.jobs.map(() => ({ kind: 'pending' as const }))).map((m, i) => (m.kind === 'failed'
+        ? <Note key={i} tone="warning">{t('task.documentFailed')}</Note>
+        : (
+          <DocLine key={i} documentId={m.kind === 'made' ? m.documentId : undefined}>
+            {m.kind === 'made' ? t('task.documentMade', { title: m.title || t('task.documentUntitled') }) : t('task.documentMaking')}
+          </DocLine>
+        )))}
       {failed.map((title, i) => (
-        <div key={`f${i}`} style={{ color: 'var(--danger, #c0392b)' }}>{t('task.documentNotChanged', { title })}</div>
+        <Note key={`f${i}`} tone="danger">{t('task.documentNotChanged', { title })}</Note>
       ))}
     </div>
   )

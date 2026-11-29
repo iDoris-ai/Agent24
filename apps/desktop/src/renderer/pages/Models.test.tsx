@@ -24,9 +24,9 @@ describe('ModelsPage', () => {
     expect(screen.getByText('FLUX.1-schnell')).toBeInTheDocument()
   })
 
-  it('renders download button', () => {
+  it('has no download button (no action behind it; David 2026-11-30)', () => {
     render(<ModelsPage />)
-    expect(screen.getByRole('button', { name: '+ 下载模型' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /下载模型/ })).not.toBeInTheDocument()
   })
 
   it('renders model badges', () => {

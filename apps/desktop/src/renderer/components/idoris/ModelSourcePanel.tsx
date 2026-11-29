@@ -4,6 +4,8 @@ import { isChatModelId } from '../../pages/settings/chatModels'
 import { getCandidates, getOperation, getStatus, getUpstreamModels, IdorisError, submitOperation, type IdorisCandidates, type IdorisOperation, type IdorisStatus, type ModelSource } from './api'
 import { idorisErrors } from './IdorisPanel.i18n'
 import { modelSourceMessages } from './ModelSourcePanel.i18n'
+import { Button } from '../../ui'
+import { SettingRow, SettingsCard, SettingsGroup, SettingsNotice } from '../../pages/settings/parts'
 import './idoris.css'
 
 const errorCode = (cause: unknown) => cause instanceof IdorisError ? cause.code : 'invalid_response'
@@ -110,27 +112,32 @@ export default function ModelSourcePanel() {
 
   const message = Object.entries(modelSourceMessages[locale]).find(([code]) => code === error)?.[1]
     ?? Object.entries(idorisErrors).find(([code]) => code === error)?.[1][locale] ?? error
-  return <section className="idoris-panel" aria-labelledby={`${id}-title`}>
-    <h2 id={`${id}-title`}>{t('title')}</h2>
-    <fieldset className="idoris-setup" disabled={pending !== null} aria-labelledby={`${id}-title`}>
-      <label className="idoris-check"><input type="radio" name={`${id}-source`} checked={source === 'omlx'} onChange={() => { setSource('omlx'); setError(null); setSwitched(false) }} />{t('omlx')}</label>
-      <label className="idoris-check"><input type="radio" name={`${id}-source`} checked={source === 'openai_compat'} onChange={() => { setSource('openai_compat'); setError(null); setSwitched(false) }} />{t('compat')}</label>
-      {source === 'openai_compat' && <>
-        <label htmlFor={`${id}-endpoint`}>{t('endpoint')}</label>
-        <input id={`${id}-endpoint`} type="text" placeholder={t('placeholder')} value={endpoint} onChange={event => { setEndpoint(event.target.value); setModels([]); setDaily(''); setError(null); setSwitched(false) }} />
-        <button className="btn" disabled={!endpoint.trim()} onClick={() => void readModels()}>{t('read')}</button>
-        <label htmlFor={`${id}-daily`}>{t('daily')}</label>
-        <select id={`${id}-daily`} value={daily} onChange={event => setDaily(event.target.value)}>
-          <option value="">{t('choose')}</option>
-          {models.map(model => <option key={model} value={model}>{model}</option>)}
-        </select>
-      </>}
-      <button className="btn" disabled={!status || (source === 'openai_compat' && !daily)} onClick={() => void apply()}>{t('apply')}</button>
+  return <SettingsGroup title={t('title')} titleId={`${id}-title`} description={t('hint')}>
+    <fieldset className="set-fieldset" disabled={pending !== null} aria-labelledby={`${id}-title`}>
+      <SettingsCard>
+        <SettingRow title={<label className="set-radio"><input type="radio" name={`${id}-source`} checked={source === 'omlx'} onChange={() => { setSource('omlx'); setError(null); setSwitched(false) }} />{t('omlx')}</label>} />
+        <SettingRow title={<label className="set-radio"><input type="radio" name={`${id}-source`} checked={source === 'openai_compat'} onChange={() => { setSource('openai_compat'); setError(null); setSwitched(false) }} />{t('compat')}</label>} />
+        {source === 'openai_compat' && <>
+          <SettingRow title={t('endpoint')} htmlFor={`${id}-endpoint`}
+            control={<>
+              <input id={`${id}-endpoint`} type="text" placeholder={t('placeholder')} value={endpoint} onChange={event => { setEndpoint(event.target.value); setModels([]); setDaily(''); setError(null); setSwitched(false) }} />
+              <Button type="button" size="sm" disabled={!endpoint.trim()} onClick={() => void readModels()}>{t('read')}</Button>
+            </>} />
+          <SettingRow title={t('daily')} htmlFor={`${id}-daily`}
+            control={(
+              <select id={`${id}-daily`} value={daily} onChange={event => setDaily(event.target.value)}>
+                <option value="">{t('choose')}</option>
+                {models.map(model => <option key={model} value={model}>{model}</option>)}
+              </select>
+            )} />
+        </>}
+        <SettingRow className="set-row--actions"
+          control={<Button type="button" variant="primary" disabled={!status || (source === 'openai_compat' && !daily)} onClick={() => void apply()}>{t('apply')}</Button>} />
+      </SettingsCard>
     </fieldset>
-    {pending && <p role="status">{t(pending)}</p>}
-    {switched && <p role="status">{t('switched')}</p>}
-    {source === 'omlx' && omlxSetup && <p data-testid="omlx-setup">{omlxSetup.endpoint} · {omlxSetup.mode} · {t(omlxSetup.engine.installed ? 'engineInstalled' : 'engineMissing')}</p>}
-    {error && <p role="alert">{message}{error === 'auth_required' && authEndpoint && ` · ${authEndpoint}`}</p>}
-    <p style={{ fontSize: 12, color: 'var(--muted)' }}>{t('hint')}</p>
-  </section>
+    {pending && <SettingsNotice role="status">{t(pending)}</SettingsNotice>}
+    {switched && <SettingsNotice tone="success" role="status">{t('switched')}</SettingsNotice>}
+    {source === 'omlx' && omlxSetup && <SettingsNotice><span data-testid="omlx-setup">{omlxSetup.endpoint} · {omlxSetup.mode} · {t(omlxSetup.engine.installed ? 'engineInstalled' : 'engineMissing')}</span></SettingsNotice>}
+    {error && <SettingsNotice tone="danger" role="alert">{message}{error === 'auth_required' && authEndpoint && ` · ${authEndpoint}`}</SettingsNotice>}
+  </SettingsGroup>
 }

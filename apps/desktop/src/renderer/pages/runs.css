@@ -18,21 +18,18 @@
 }
 .runs-head h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--fs-heading);
   font-weight: 600;
   color: var(--text);
 }
 .runs-head p {
   margin: 0;
-  font-size: 12px;
-  color: var(--weak);
+  font-size: var(--fs-small);
+  color: var(--muted);
 }
 
 .runs-error {
-  color: var(--danger);
-  font-size: 12px;
-  margin-bottom: 8px;
-  overflow-wrap: anywhere;
+  margin-bottom: 12px;
 }
 
 .runs-filters {
@@ -41,16 +38,21 @@
   gap: 8px;
   margin-bottom: 12px;
 }
+/* 筛选：胶囊，当前项表面二底加强边（同 ui/ 的分段控件） */
 .runs-filters button {
   min-width: 0;
-  min-height: 0;
-  padding: 4px 10px;
-  font-size: 12px;
-  font-weight: 500;
+  min-height: 26px;
+  padding: 0 11px;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
   background: transparent;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 999px;
+}
+.runs-filters button:where(:hover:not(:disabled)) {
+  color: var(--text);
 }
 .runs-filters button[aria-pressed="true"] {
   background: var(--surface2);
@@ -59,7 +61,7 @@
 }
 
 .runs-empty {
-  font-size: 12px;
+  font-size: var(--fs-body);
   color: var(--muted);
   padding: 8px 0;
 }
@@ -68,15 +70,15 @@
   margin-top: 16px;
 }
 .runs-group h3 {
-  margin: 0 0 8px;
-  font-size: 12px;
+  margin: 0 2px 8px;
+  font-size: var(--fs-label);
   font-weight: 600;
-  color: var(--weak);
+  color: var(--muted);
 }
 
 .runs-card {
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   background: var(--surface);
   overflow: hidden;
 }
@@ -133,7 +135,8 @@
 }
 .run-row-title {
   display: block;
-  font-size: 14px;
+  font-size: var(--fs-body);
+  font-weight: 600;
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -144,8 +147,9 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--fs-small);
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 .run-row-meta-text {
   min-width: 0;
@@ -159,6 +163,7 @@
   color: var(--muted);
 }
 .run-chevron {
+  display: inline-flex;
   flex: none;
   color: var(--weak);
   transition: transform 0.15s;
@@ -169,8 +174,8 @@
 
 .run-detail {
   padding: 4px 34px 14px 30px;
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: var(--fs-body);
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .run-detail-top {
@@ -180,14 +185,14 @@
   margin-bottom: 8px;
 }
 .run-detail-top code {
-  font-size: 11px;
+  font-family: ui-monospace, monospace;
+  font-size: var(--fs-small);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.run-detail-top .btn {
+.run-detail-top .ui-button {
   margin-left: auto;
   flex: none;
-  font-size: 11px;
 }
 .run-detail-block {
   margin-bottom: 12px;
@@ -195,7 +200,7 @@
 .run-kicker {
   display: block;
   margin-bottom: 2px;
-  font-size: 11px;
+  font-size: var(--fs-label);
   font-weight: 600;
   color: var(--muted);
 }
@@ -220,8 +225,9 @@
   margin-bottom: 8px;
 }
 .run-detail-foot {
-  font-size: 11px;
+  font-size: var(--fs-small);
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .runs-more {
@@ -229,7 +235,7 @@
 }
 
 .runs :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 /* The row fills a clipped card: draw its ring inside. */

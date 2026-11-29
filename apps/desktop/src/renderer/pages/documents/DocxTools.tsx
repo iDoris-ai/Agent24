@@ -9,6 +9,9 @@ import { useT } from '../../i18n'
 import { docxToolsMessages } from './DocxTools.i18n'
 import { makeDocx } from './compose'
 import { describeError } from './importStore'
+import { Button } from '../../ui'
+import { Icon } from '../../components/Icon'
+import { ToolNotice } from '../toolParts'
 
 type Api = Window['agent24']['documents']
 type Para = { index: number; text: string; in_table: boolean }
@@ -102,39 +105,45 @@ export default function DocxTools({ api, documentId, title, onAdded }: {
   }
 
   return (
-    <div style={{ margin: '8px 0' }}>
-      <div style={{ display: 'flex', gap: 8 }}>
-        <button className="btn btn-ghost" disabled={busy} onClick={() => void (mode === 'fill' ? setMode('none') : openFill())}>
-          {mode === 'fill' ? t('close') : t('fill.load')}
-        </button>
-        <button className="btn btn-ghost" disabled={busy} onClick={() => void (mode === 'patch' ? setMode('none') : openPatch())}>
-          {mode === 'patch' ? t('close') : t('patch.load')}
-        </button>
+    <div className="tl-card tl-card--pad doc-card doc-docx-tools">
+      <div className="doc-tabs">
+        <div className="doc-tabs-list">
+          <button type="button" aria-pressed={mode === 'fill'} disabled={busy} onClick={() => void (mode === 'fill' ? setMode('none') : openFill())}>
+            {t('fill.load')}
+          </button>
+          <button type="button" aria-pressed={mode === 'patch'} disabled={busy} onClick={() => void (mode === 'patch' ? setMode('none') : openPatch())}>
+            {t('patch.load')}
+          </button>
+        </div>
+        {mode !== 'none' && (
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setMode('none')}>{t('close')}</Button>
+        )}
       </div>
       {mode === 'fill' && fields !== null && (
-        <section aria-label={t('fill.title')} style={{ marginTop: 8 }}>
-          {fields.length === 0 ? <p>{t('fill.none')}</p> : (
+        <section aria-label={t('fill.title')} className="tl-form">
+          {fields.length === 0 ? <p className="tl-hint">{t('fill.none')}</p> : (
             <>
-              <p style={{ color: 'var(--muted)', fontSize: 12 }}>{t('fill.hint')}</p>
+              <p className="tl-hint">{t('fill.hint')}</p>
               {fields.map((name) => (
-                <label key={name} style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '4px 0' }}>
-                  <span style={{ minWidth: 96 }}>{name}</span>
+                <label key={name} className="doc-fill-field">
+                  <span>{name}</span>
                   <input
                     aria-label={name}
                     value={values[name] ?? ''}
                     onChange={(e) => setValues((prev) => ({ ...prev, [name]: e.target.value }))}
-                    style={{ flex: 1 }}
                   />
                 </label>
               ))}
-              <button className="btn btn-primary" disabled={busy} onClick={fill}>{busy ? t('busy') : t('fill.make')}</button>
+              <div className="tl-form-actions">
+                <Button type="button" disabled={busy} onClick={fill}>{busy ? t('busy') : t('fill.make')}</Button>
+              </div>
             </>
           )}
         </section>
       )}
       {mode === 'patch' && paras !== null && (
-        <section aria-label={t('patch.title')} style={{ marginTop: 8 }}>
-          <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <section aria-label={t('patch.title')} className="tl-form">
+          <label className="tl-field">
             <span>{t('patch.pick')}</span>
             <select
               aria-label={t('patch.pick')}
@@ -144,28 +153,29 @@ export default function DocxTools({ api, documentId, title, onAdded }: {
                 setPick(index)
                 setText(paras.find((p) => p.index === index)?.text ?? '')
               }}
-              style={{ flex: 1, maxWidth: 480 }}
             >
               {paras.map((p) => (
                 <option key={p.index} value={p.index}>{`${p.index + 1}. ${p.text.slice(0, 40)}${p.text.length > 40 ? '…' : ''}`}</option>
               ))}
             </select>
           </label>
-          <textarea aria-label={t('patch.title')} value={text} onChange={(e) => setText(e.target.value)} rows={4} style={{ width: '100%', marginTop: 4 }} />
-          <label style={{ display: 'block', margin: '4px 0' }}>
+          <textarea aria-label={t('patch.title')} value={text} onChange={(e) => setText(e.target.value)} rows={4} className="doc-patch-text" />
+          <label className="doc-check-line">
             <input type="checkbox" checked={tracked} onChange={(e) => setTracked(e.target.checked)} /> {t('patch.tracked')}
           </label>
-          <button className="btn btn-primary" disabled={busy} onClick={patch}>{busy ? t('busy') : t('patch.make')}</button>
+          <div className="tl-form-actions">
+            <Button type="button" disabled={busy} onClick={patch}>{busy ? t('busy') : t('patch.make')}</Button>
+          </div>
         </section>
       )}
-      {note && <p role={note.ok ? 'status' : 'alert'}>{note.text}</p>}
+      {note && <ToolNotice tone={note.ok ? 'success' : 'danger'} role={note.ok ? 'status' : 'alert'}>{note.text}</ToolNotice>}
       {made?.id && (
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <button className="btn btn-ghost" onClick={() => void save()}>{t('save')}</button>
+        <div className="doc-inline">
+          <Button type="button" size="sm" onClick={() => void save()}><Icon name="download" size={14} />{t('save')}</Button>
           {saved && (
             <>
-              <span role="status">{t('saved', { name: saved })}</span>
-              <button className="btn btn-ghost" onClick={() => void api.revealDownload(saved)}>{t('reveal')}</button>
+              <span role="status" className="tl-hint">{t('saved', { name: saved })}</span>
+              <Button type="button" variant="ghost" size="sm" onClick={() => void api.revealDownload(saved)}>{t('reveal')}</Button>
             </>
           )}
         </div>

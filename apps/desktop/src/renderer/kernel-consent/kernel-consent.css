@@ -1,0 +1,26 @@
+/* 内核确认卡（P3-F，效果图 cap 页）：只换外观。签名、来源、版本、隔离四项一组，提示一句，
+   能力逐项复选，「继续」是本卡唯一的金色。复选框勾选态用正文色，不用金色。 */
+.kernel-consent {
+  display: flex; flex-direction: column; gap: 12px; max-width: 640px; margin: 16px 0; padding: 16px 18px;
+  border: 1px solid var(--accent-border); border-radius: var(--radius-card); background: var(--accent-surface);
+  color: var(--text); font-size: var(--fs-body);
+}
+.kernel-consent h2 { display: flex; align-items: center; gap: 8px; font-size: var(--fs-strong); font-weight: 600; line-height: 1.35; }
+.kernel-consent h2 > .icon-line { flex: none; color: var(--muted); }
+.kernel-consent-facts { display: flex; flex-wrap: wrap; gap: 6px; }
+.kernel-consent-facts p {
+  padding: 1px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface2);
+  color: var(--text); font-size: var(--fs-small); line-height: 1.6;
+}
+.kernel-consent-hint { color: var(--muted); font-size: var(--fs-small); line-height: 1.5; }
+.kernel-consent-caps { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--border); }
+.kernel-consent-caps li { border-bottom: 1px solid var(--border); }
+.kernel-consent-caps label { display: flex; align-items: center; gap: 10px; padding: 9px 2px; cursor: pointer; line-height: 1.4; }
+.kernel-consent-caps input[type="checkbox"] { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--text); }
+.kernel-consent-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.kernel-consent-note {
+  display: flex; align-items: flex-start; gap: 8px; max-width: 640px; margin: 12px 0; padding: 10px 14px;
+  border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface);
+  color: var(--text); font-size: var(--fs-body); line-height: 1.5;
+}
+.kernel-consent-note > .icon-line { flex: none; margin-top: 3px; color: var(--muted); }

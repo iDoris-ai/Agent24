@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { MachineFigure } from './home/MachineFigure'
 import { ColumnFacts, ColumnSection, InColumn } from '../components/Columns'
+import { Icon } from '../components/Icon'
+import { Button, IconButton } from '../ui'
 import './home/home.css'
 import { useLocale, useT, type T } from '../i18n'
 import { homeMessages } from './home/home.i18n'
@@ -15,14 +17,6 @@ import { useRunStatuses } from './chat/run-status'
 import type { ChatHistoryPending, ChatHistorySummary } from '../../shared/chat-history'
 
 type HomeKey = keyof typeof homeMessages.en
-
-function StatusGlyph({ children }: { children: ReactNode }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-      {children}
-    </svg>
-  )
-}
 
 /** The readout caption for a machine state — the same words feed aria-valuetext. */
 function captionOf(s: MachineState, t: T<HomeKey>): string {
@@ -135,11 +129,12 @@ function HomeMachine({
             ))}
           </div>
           <div className="home-controls">
-            <button onClick={() => step(-1)} aria-label={t('ctl.prev')}>◀</button>
-            <button onClick={() => setPlaying((p) => !p)} disabled={status !== 'online'}>
+            <IconButton type="button" size="sm" onClick={() => step(-1)} aria-label={t('ctl.prev')}><Icon name="back" size={14} /></IconButton>
+            <Button type="button" size="sm" onClick={() => setPlaying((p) => !p)} disabled={status !== 'online'}>
+              <Icon name={playing ? 'pause' : 'play'} size={14} />
               {playing ? t('ctl.pause') : t('ctl.play')}
-            </button>
-            <button onClick={() => step(1)} aria-label={t('ctl.next')}>▶</button>
+            </Button>
+            <IconButton type="button" size="sm" onClick={() => step(1)} aria-label={t('ctl.next')}><Icon name="chevronRight" size={14} /></IconButton>
           </div>
         </div>
 
@@ -147,6 +142,7 @@ function HomeMachine({
           {STATIONS.map((st) => (
             <li key={st.id}>
               <button
+                type="button"
                 className={`${status === 'online' && s.lit.includes(st.id) ? 'is-lit' : ''}${shown.id === st.id ? ' is-focus' : ''}`}
                 onMouseEnter={() => setFocus(st.id)}
                 onMouseLeave={() => setFocus(null)}
@@ -164,7 +160,7 @@ function HomeMachine({
           <div className="home-detail-name">{shown.n} · {t(`st.${shown.id}.name`)}</div>
           <p>{t(`st.${shown.id}.detail`)}</p>
           {shown.page && (
-            <button className="home-open" onClick={() => onNavigate(shown.page!)}>{t('detail.open')}</button>
+            <Button type="button" size="sm" onClick={() => onNavigate(shown.page!)}>{t('detail.open')}</Button>
           )}
         </div>
       </aside>
@@ -234,12 +230,12 @@ export default function HomePage({ backendOk, refusal = null, moduleCount, defau
           <header className="home-card-head">
             <div className="home-card-titles">
               <div className="home-card-title-row">
-                <h2 id="home-confirm-heading">{t('confirm.title')}{online && mine.length > 0 ? <span className="home-confirm-count">{mine.length}</span> : null}</h2>
+                <h2 id="home-confirm-heading">{t('confirm.title')}{online && mine.length > 0 ? <span className="ui-badge home-confirm-count">{mine.length}</span> : null}</h2>
               </div>
               <p>{t('confirm.sub')}</p>
             </div>
           </header>
-          {!online ? <p>{t('confirm.unavailable')}</p> : mine.length === 0 ? <p>{t('confirm.empty')}</p> : mine.map(item => {
+          {!online ? <p className="home-empty">{t('confirm.unavailable')}</p> : mine.length === 0 ? <p className="home-empty">{t('confirm.empty')}</p> : mine.map((item, index) => {
             const notes = item.pending.flatMap(pending => {
               const label = pendingLabel(pending, item.title)
               return label || pending.at ? [{ id: pending.id, label, at: pending.at }] : []
@@ -247,18 +243,18 @@ export default function HomePage({ backendOk, refusal = null, moduleCount, defau
             const askedAt = notes.map(note => note.at).find(at => Number.isFinite(Date.parse(at)))
             return (
             <div className="home-confirm-item" key={item.id}>
-              <span className="home-confirm-icon" aria-hidden="true">
-                <StatusGlyph><path d="M12 3 5 6v5c0 5 4 8 7 10 3-2 7-5 7-10V6zM12 8v4m0 4h.01" /></StatusGlyph>
-              </span>
+              <span className="home-confirm-icon" aria-hidden="true"><Icon name="shield" /></span>
               <div className="home-confirm-body">
               <h3>{item.title}</h3>
               {notes.map(note => note.label ? <p className="home-confirm-label" key={note.id}>{note.label}</p> : null)}
-              <button
+              {/* VI: one solid gold on the page, the first thing waiting on the user. */}
+              <Button
                 type="button"
+                variant={index === 0 ? 'primary' : 'secondary'}
                 className="home-confirm-open"
                 disabled={history.busy}
                 onClick={() => openConfirm(item.id)}
-              >{t('confirm.open')}</button>
+              >{t('confirm.open')}</Button>
               {askedAt ? <time className="home-confirm-time" dateTime={askedAt}>{when.format(new Date(askedAt))}</time> : null}
               </div>
             </div>
@@ -270,9 +266,7 @@ export default function HomePage({ backendOk, refusal = null, moduleCount, defau
 
       <details className="home-guide" onToggle={(e) => setGuideOpen(e.currentTarget.open)}>
         <summary>
-          <span className="home-guide-icon" aria-hidden="true">
-            <StatusGlyph><circle cx="12" cy="12" r="8" /><path d="M12 11v5m0-8h.01" /></StatusGlyph>
-          </span>
+          <span className="home-guide-icon" aria-hidden="true"><Icon name="info" /></span>
           <span>
             <b>{t('guide.title')}</b>
             <small>{t('guide.sub')}</small>
