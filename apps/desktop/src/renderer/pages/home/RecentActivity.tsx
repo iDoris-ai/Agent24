@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useLocale, useT } from '../../i18n'
 import { listRuns, type Run } from '../agent/api'
 import { runsMessages } from '../Runs.i18n'
+import { userWords } from '../chat/user-words'
 import { homeMessages } from './home.i18n'
 
 function ActivityMark({ status }: { status: string }) {
@@ -53,7 +54,7 @@ export function RecentActivity({ backendOk, onNavigate }: {
             <li key={run.id}>
               <ActivityMark status={run.status} />
               <div>
-                <strong title={run.input.prompt}>{run.input.prompt}</strong>
+                <strong title={userWords(run.input.prompt)}>{userWords(run.input.prompt)}</strong>
                 <small><time dateTime={run.created_at}>{date.format(new Date(run.created_at))}</time></small>
               </div>
               <span className="home-activity-status" data-state={run.status}>

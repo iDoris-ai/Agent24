@@ -148,3 +148,7 @@ html.glass-window, html.glass-window body { background: transparent; }
 .nav-item.active:has(+ .chat-history .chat-history-item.active), .nav-item.active:has(+ .chat-history .chat-history-item.active):hover:not(:disabled) { background: none; border-color: transparent; box-shadow: none; }
 .nav-item:not(.active) + .chat-history .chat-history-item.active { background: none; border-color: transparent; box-shadow: none; }
 .nav-item:not(.active) + .chat-history .chat-history-item.active .chat-history-open { font-weight: 400; }
+/* 列表里的小按钮不吃全局按钮的最小高度和悬停底色 */
+.chat-history-fold, .chat-history-action, .chat-history-clear { min-height: 0; }
+.chat-history-fold { height: 18px; border-radius: 999px; }
+.chat-history-fold:hover:not(:disabled), .chat-history-action:hover:not(:disabled), .chat-history-clear:hover:not(:disabled), .chat-history-open:hover:not(:disabled) { background: none; }
