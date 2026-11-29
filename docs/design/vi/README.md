@@ -195,6 +195,7 @@ python3 tools/vi/build_vi.py
 | 欢迎页 | A 应用图标（`renderer/assets/brand/agent24-icon.svg`） |
 | 助理头像 | 简化符号，不再用 emoji；用户消息不带头像 |
 | 托盘（macOS） | D 单色符号的模板图 `assets/trayTemplate.png`、`@2x` |
+| 托盘（Windows、Linux） | D 单色符号自己上色：Windows 有暖白 `trayLight` 和墨色 `trayDark` 两版（16 px，另有 `@1.5x`、`@2x`），启动时读注册表的 `SystemUsesLightTheme` 跟随任务栏明暗（`main/tray-icon.ts`）；Linux 用 32 px 暖白版 `trayLinux.png`。真机任务栏上还没看过 |
 | 关于 | 设置里的「关于」分区（`pages/settings/AboutTab.tsx`） |
 | 仓库 README | 顶部是节点网格头图 `assets/agent24-readme-dark.svg` / `-light.svg`，用 `<picture>` 跟随 GitHub 明暗；横版组合在左，网格往组合一侧疏到没有，网格里不放金色节点，不写口号 |
 | GitHub 社交预览图 | `assets/agent24-social-preview.png`（1280 × 640，矢量稿同名 `.svg`），只放横版组合和网格；上传要仓库管理员在 Settings → Social preview 里操作，还没传 |
@@ -213,7 +214,7 @@ python3 tools/vi/build_vi.py
 改了 `assets/` 里的 SVG 之后要做两件事，否则桌面端的测试会失败：
 
 ```bash
-python3 tools/vi/render_icons.py     # 重新渲染图标和托盘图（macOS，需要 Playwright 的 chrome-headless-shell）
+python3 tools/vi/render_icons.py     # 重新渲染图标、三个平台的托盘图和社交预览图（macOS，需要 Playwright 的 chrome-headless-shell）
 cp docs/design/vi/assets/agent24-icon.svg docs/design/vi/assets/agent24-wordmark.svg apps/desktop/src/renderer/assets/brand/
 ```
 
@@ -221,7 +222,8 @@ cp docs/design/vi/assets/agent24-icon.svg docs/design/vi/assets/agent24-wordmark
 
 | 位置 | 现状 | 跟进 |
 |---|---|---|
-| 托盘 | Windows / Linux 还没有托盘图标 | FU-322 |
+| 仓库 | 社交预览图要仓库管理员在 Settings 里上传 | FU-321 |
+| 托盘 | Windows / Linux 托盘要在真机任务栏上看一眼；切换任务栏明暗后要重启应用才换图 | P5 真机验收 |
 | 其他 | 改造期间记下的小问题 | `docs/ui/REVAMP-FOLLOWUPS.md` |
 
 ## 商标

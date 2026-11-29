@@ -516,9 +516,10 @@ files = [
     ('agent24-readme-dark.svg / -light.svg', 'README 头图'), ('agent24-social-preview.svg / .png', 'GitHub 社交预览图，1280 × 640'),
 ]
 todo = [
-    ('托盘', 'Windows / Linux 托盘图标', '现在只有 macOS 的模板图（FU-322）'),
+    ('社交预览图', 'agent24-social-preview.png', '文件已出，要仓库管理员在 Settings 里上传'),
+    ('真机验收', 'Windows / Linux 托盘', '图和选择已做，要在真机任务栏上看一眼'),
 ]
-page(head('13', '资产与落地', '文件在这里，界面已按它改了第一批。', '规范已确认，新老页面都按它来。标志、图标、托盘、对话气泡、开关和「关于」页已经落地，下表是还没做的。') + f'''
+page(head('13', '资产与落地', '文件在这里，界面已按它改了第一批。', '规范已确认，新老页面都按它来。标志、图标、三个平台的托盘、README 头图、全部页面已经落地，下表是还剩的两件。') + f'''
 <div class="row" style="gap:40px;margin-top:30px;align-items:flex-start">
   <div style="flex:1">
     <div class="tok-h">资产 · docs/design/vi/assets/</div>

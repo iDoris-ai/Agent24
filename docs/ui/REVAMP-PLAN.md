@@ -26,7 +26,7 @@
 | 基础件 | `ui/` 一套：按钮、图标按钮、卡片、标签、开关、分区标签、分段、列表行、空态、错误条、提示条（Notice）、对话框、确认对话框、菜单、页头；`.btn`、`.tag`、`.tool-btn` 等旧类名和组件同一外观 |
 | 写法 | 行内样式 3 处（都是动态宽度或位置），散落颜色 0，非六档字号 0，emoji 0；`Chat.i18n.ts` 不再带 ⚠️ |
 | 统一核对 | 深浅、三种窗宽、中英泰、mac 玻璃与减弱透明度、减弱动态、键盘焦点、对比度都核过（P4） |
-| 还没做的 | 见 `docs/ui/REVAMP-FOLLOWUPS.md`；VI 页面更新成 V1.1、真机验收在 P5 |
+| 还没做的 | 见 `docs/ui/REVAMP-FOLLOWUPS.md`；真机验收在 P5（VI 页面、README 头图、Windows/Linux 托盘已做） |
 
 改造前的数字（`c1b42313`，#2152 的 head，不含测试文件）：274 处行内样式；字号 23 种写法；`Chat.i18n.ts` 63 行带 ⚠️；`ui/` 只有 Sin90、通信两处在用。
 
@@ -44,7 +44,7 @@
 | P3-E ✅ | Sin90、通信 | P1、P2 | `pages/sin90/`、`pages/comm/` |
 | P3-F ✅ | 总览机器图、知识库外框、创作外框、启动与降级、内核确认卡 | P1 | `pages/home/`、`Knowledge`、`Creative`、`startup/`、`kernel-consent/` |
 | P4 ✅ | 统一核对：深浅主题、中英泰、窄窗、减弱透明度、键盘焦点、对比度；清掉没人用的样式 | P3 全部 | 全局 |
-| P5 | 出包真机验收；VI 页面更新成 V1.1；README 头图（FU-321）、Windows/Linux 托盘（FU-322） | P4 | 文档、资产 |
+| P5 | 出包真机验收；VI 页面更新成 V1.1；README 头图（FU-321）、Windows/Linux 托盘（FU-322）。**已完成（11-30）**：VI 第 13–18 页按 V1.1 重画；README 头图、社交预览图（文件）；Windows/Linux 托盘图和按平台选图。**待做**：出包真机验收（含 Windows/Linux 托盘）；社交预览图由仓库管理员上传 | P4 | 文档、资产 |
 
 P3 六片按 A 到 F 依次做。`styles.css`、`shell.css`、`ui/` 在 P3 期间只由 P1 的会话改；各片样式写在自己的 css 里。知识库（WeKnora）与 Open Design 嵌入页的内部不在范围内。
 

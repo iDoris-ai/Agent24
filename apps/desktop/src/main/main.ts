@@ -23,6 +23,7 @@ import { OfficeEngine, realOfficeEngineDeps } from './office-engine'
 import { PdfWordEngine, realPdfWordEngineDeps } from './pdf-word-engine'
 import { getMainLocale, initMainLocale, mt, onMainLocaleChange } from './main-i18n'
 import { buildTrayView, type TrayAction } from './tray-menu'
+import { trayImageFor, windowsTaskbarIsLight } from './tray-icon'
 import { glassWindowOptions } from './window-glass'
 import { createAppUrlPolicy, createIpcGuard, installNavigationGuards } from './ipc/guard'
 import { BackendManager, daemonAuthMode, daemonCliEndpoint, daemonConnection, daemonElevation, launchAgentPlistExists, onDaemonReady, processAlive, readExternalDaemonState, resolveBundledRustBinary, resolveRustBinary, setBundledPackaged } from './backend-manager'
@@ -1132,10 +1133,10 @@ app.whenReady().then(async () => {
   })
 
   // ── System tray (M2 base; F1b: live daemon status + start/stop/restart) ────
-  // macOS: the VI's single-colour symbol as a Template Image
-  // (assets/trayTemplate{,@2x}.png, made by tools/vi/render_icons.py) next to
-  // the status title; the system colours it for a light or dark menu bar.
-  // Windows / Linux have no tray image yet and stay empty.
+  // The VI's single-colour symbol (tray-icon.ts picks the file; made by
+  // tools/vi/render_icons.py). macOS: a Template Image next to the status title,
+  // coloured by the system; Windows: light or dark to match the taskbar; Linux:
+  // the warm-white one.
   tray = new Tray(trayIcon())
   tray.on('double-click', () => showOrCreateWindow())
   refreshTray()
@@ -1247,9 +1248,9 @@ async function quitStoppingService(): Promise<void> {
 }
 
 function trayIcon(): Electron.NativeImage {
-  if (process.platform !== 'darwin') return nativeImage.createEmpty()
-  const icon = nativeImage.createFromPath(path.join(__dirname, '../../assets/trayTemplate.png'))
-  icon.setTemplateImage(true)
+  const pick = trayImageFor(process.platform, process.platform === 'win32' && windowsTaskbarIsLight())
+  const icon = nativeImage.createFromPath(path.join(__dirname, '../../assets', pick.file))
+  if (pick.template) icon.setTemplateImage(true)
   return icon
 }
 

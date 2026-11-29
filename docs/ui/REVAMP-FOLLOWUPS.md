@@ -35,4 +35,4 @@
 ## 已有编号的
 
 - FU-321：README 节点网格头图和 GitHub 社交预览图。P5 已出图、README 已换；社交预览图等仓库管理员上传。
-- FU-322：Windows / Linux 托盘图标。
+- FU-322：Windows / Linux 托盘图标。P5 已出图、按平台选图；Windows 只在启动时读任务栏明暗，切换后要重启才换；Linux 一律暖白，浅色面板（如部分 KDE）上看不清，真机验收时看。像素小人旧素材还没挪（见 followups 原记录）。

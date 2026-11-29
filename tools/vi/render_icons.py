@@ -6,7 +6,7 @@
     python3 tools/vi/render_icons.py
 
 写出 apps/desktop/assets/ 下的 icon.icns、icon.png、trayTemplate.png、
-trayTemplate@2x.png 和 brand-source.json，以及 docs/design/vi/assets/ 下的
+trayTemplate@2x.png（macOS），trayLight*.png、trayDark*.png（Windows）、trayLinux.png 和 brand-source.json，以及 docs/design/vi/assets/ 下的
 GitHub 社交预览图 agent24-social-preview.png（1280 × 640，矢量稿由 build_vi.py 生成）（记下所用 SVG 的 sha256，测试据此
 发现「改了 SVG 却没重新渲染」）。
 
@@ -55,6 +55,16 @@ def shot(tmp, name, body, px, h=None):
     return out
 
 
+# 托盘符号的颜色：文件名里的 Light / Dark 指符号本身的明暗（VI 的正文色），不是底色。
+TRAY_COLORS = {'light': '#F0F0E8', 'dark': '#1A1A16'}
+
+
+def mono_svg(mono, px, color=None):
+    """单色符号放进 px 高的画布；color 为空时保持黑色（模板图由系统上色）。"""
+    svg = mono.replace('height="64"', f'height="{px}" style="display:block;margin:0 auto"', 1)
+    return svg.replace('color="#000"', f'color="{color}"', 1) if color else svg
+
+
 def img(src, size, offset=0):
     return f'<img src="file://{os.path.join(ROOT, src)}" style="display:block;width:{size}px;height:{size}px;margin:{offset}px">'
 
@@ -82,8 +92,15 @@ def main():
         mono = open(os.path.join(ROOT, MONO)).read()
         for scale, name in ((1, 'trayTemplate.png'), (2, 'trayTemplate@2x.png')):
             px = 16 * scale
-            svg = mono.replace('height="64"', f'height="{px}" style="display:block;margin:0 auto"', 1)
-            shutil.move(shot(tmp, f'tray{scale}', svg, px), os.path.join(OUT, name))
+            shutil.move(shot(tmp, f'tray{scale}', mono_svg(mono, px), px), os.path.join(OUT, name))
+        # Windows / Linux 托盘（FU-322）：同一个单色符号，没有模板图，自己按底色上色。
+        # Windows 按任务栏明暗二选一（main/tray-icon.ts 读注册表）：深色任务栏用暖白，浅色任务栏用墨色；
+        # 16 px 一档，另出 @1.5x、@2x 给高分屏。Linux 只有一张 32 px 的暖白版（常见面板是深色）。
+        for color, base in ((TRAY_COLORS['light'], 'trayLight'), (TRAY_COLORS['dark'], 'trayDark')):
+            for scale, suffix in ((1, ''), (1.5, '@1.5x'), (2, '@2x')):
+                px = int(16 * scale)
+                shutil.move(shot(tmp, f'{base}{scale}', mono_svg(mono, px, color), px), os.path.join(OUT, f'{base}{suffix}.png'))
+        shutil.move(shot(tmp, 'trayLinux', mono_svg(mono, 32, TRAY_COLORS['light']), 32), os.path.join(OUT, 'trayLinux.png'))
         # GitHub 社交预览图（FU-321）：上传要仓库管理员在 Settings 里操作，这里只出文件。
         social = f'<img src="file://{os.path.join(ROOT, SOCIAL)}" style="display:block;width:1280px;height:640px">'
         shutil.move(shot(tmp, 'social', social, 1280, 640), os.path.join(ROOT, SOCIAL[:-4] + '.png'))
