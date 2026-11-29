@@ -103,10 +103,13 @@ const menuOf = (title: string) => {
 }
 const deleteItem = (title: string) => within(menuOf(title)).getByRole('menuitem', { name: '删除…' })
 function deleteFromMenu(title: string) {
-  vi.spyOn(window, 'confirm').mockReturnValueOnce(true)
   fireEvent.click(deleteItem(title))
+  answerDialog(true)
 }
 const renameFromMenu = (title: string) => fireEvent.click(within(menuOf(title)).getByRole('menuitem', { name: '重命名' }))
+
+/** P3-A: deleting asks in ui/'s Dialog (was window.confirm): answer it. */
+const answerDialog = (yes: boolean) => fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: yes ? '删除' : '取消' }))
 
 beforeEach(() => {
   setLocale('zh')
@@ -188,12 +191,12 @@ describe('chat history', () => {
     saved.set('chat_a_1', stored('chat_a_1', '话题甲', '2026-11-07T10:00:02.000Z'))
     renderBoth()
     await within(await findHistoryList()).findByRole('button', { name: '话题甲' })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
     fireEvent.click(within(historyList()).getByRole('button', { name: '清空' }))
+    answerDialog(false)
     expect(chatHistory.clear).not.toHaveBeenCalled()
     fireEvent.click(within(historyList()).getByRole('button', { name: '清空' }))
+    answerDialog(true)
     await waitFor(() => expect(chatHistory.clear).toHaveBeenCalledTimes(1))
-    expect(confirm).toHaveBeenCalledTimes(2)
     await waitFor(() => expect(screen.queryByRole('region', { name: '历史对话' })).toBeNull())
   })
 
@@ -359,7 +362,7 @@ describe('chat history', () => {
 
   it.each([
     ['deleted', (title: string) => deleteFromMenu(title)],
-    ['cleared', () => { vi.spyOn(window, 'confirm').mockReturnValue(true); fireEvent.click(within(historyList()).getByRole('button', { name: '清空' })) }],
+    ['cleared', () => { fireEvent.click(within(historyList()).getByRole('button', { name: '清空' })); answerDialog(true) }],
   ])('the last save, failing and waiting to retry, stays gone once %s (L4)', async (_name, remove) => {
     // The reply's save (the second) fails and waits to retry.
     failSave(2)

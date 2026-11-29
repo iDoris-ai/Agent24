@@ -77,13 +77,14 @@ describe('ChatColumn', () => {
   })
 
   it('asks before deleting, saying which tasks stop', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     await show()
     await screen.findByText('等你确认')
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '删除…' })) })
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('1 个进行中的任务会一并停止'))
+    // P3-A: asked in ui/'s Dialog (was window.confirm); 「取消」 deletes nothing.
+    expect(screen.getByRole('dialog')).toHaveTextContent('1 个进行中的任务会一并停止')
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
     expect(del).not.toHaveBeenCalled()
-    confirm.mockRestore()
   })
 
   it('archives on request', async () => {

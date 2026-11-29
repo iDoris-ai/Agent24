@@ -10,6 +10,7 @@ import { archiveConversation, deleteConversation, getHistoryState, moveConversat
 import { useRunViews } from './run-status'
 import { DocumentsOutcome, type RunDocuments } from './DocumentsOutcome'
 import type { KnowledgeFacts } from '../knowledge-grounding'
+import { ConfirmDialog, type ConfirmAsk } from './ConfirmDialog'
 
 const GOING = ['queued', 'running', 'awaiting_approval']
 const LABELS = {
@@ -43,14 +44,21 @@ export function ChatColumn({ conversation, model, document, facts, documents }: 
   const made = [...documents, ...tasks.flatMap(task => views.get(task.run_id)?.documents ?? [])].filter(d => d.attempted)
   const date = (iso: string) => (Number.isFinite(Date.parse(iso)) ? when.format(new Date(iso)) : '—')
 
+  // P3-A: asked in ui/'s Dialog (was window.confirm); deleted only on its 「删除」.
+  const [asking, setAsking] = useState<ConfirmAsk | null>(null)
   const remove = () => {
     if (!item) return
+    const id = item.id
     const ask = going > 0
       ? t('history.deleteConfirmTasks', { title: item.title, count: String(going) })
       : t('history.deleteConfirm', { title: item.title })
-    if (!window.confirm(ask)) return
-    deleteConversation(item.id).catch((err: unknown) => {
-      if (err instanceof Error && err.message === TASKS_NOT_STOPPED) window.alert(t('history.tasksNotStopped'))
+    setAsking({
+      title: t('dialog.deleteTitle'), message: ask, confirmLabel: t('dialog.delete'),
+      onConfirm: () => {
+        deleteConversation(id).catch((err: unknown) => {
+          if (err instanceof Error && err.message === TASKS_NOT_STOPPED) window.alert(t('history.tasksNotStopped'))
+        })
+      },
     })
   }
   const rename = () => {
@@ -115,6 +123,7 @@ export function ChatColumn({ conversation, model, document, facts, documents }: 
             <Icon name="trash" />{t('history.menu.delete')}</button>
         </ColumnSection>
       )}
+      {asking && <ConfirmDialog ask={asking} onDone={() => setAsking(null)} />}
     </>
   )
 }
