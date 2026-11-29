@@ -232,66 +232,8 @@ button { cursor: pointer; font-family: var(--font); }
 /* .model-badge 和 .badge-* 是标签，外观在 ui/ui.css */
 .model-mem { font-size: var(--fs-small); color: var(--muted); flex-shrink: 0; min-width: 56px; text-align: right; }
 
-/* ── Settings page ── */
-.settings-section { margin-bottom: 28px; }
-.settings-section h3 { font-size: var(--fs-label); font-weight: 600; color: var(--muted); margin-bottom: 10px; }
-.settings-note { font-size: var(--fs-body); color: var(--muted); line-height: 1.5; }
-.settings-status { font-size: var(--fs-body); margin-top: 8px; }
+/* ── Settings page：各分区的样式在 pages/settings/settings.css ── */
 .nav-prefs-notice { position: fixed; bottom: 24px; right: 24px; z-index: 100; max-width: min(480px, calc(100vw - 48px)); padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: var(--fs-body); }
-.settings-slots-go { margin: -2px 2px 12px; font-size: var(--fs-small); line-height: 1.5; color: var(--muted); }
-.settings-slots-link.is-open { color: var(--accent); font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
-.settings-slots-link.is-quiet { color: var(--muted); font-weight: 400; text-decoration: underline; text-underline-offset: 2px; }
-.settings-slots-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.setting-row[data-highlighted] {
-  border-color: var(--accent);
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.settings-stepper { display: flex; align-items: center; gap: 8px; }
-.settings-stepper output { min-width: 1.5em; text-align: center; font-size: var(--fs-strong); font-weight: 600; }
-.settings-stepper .btn:disabled, .settings-pin-list .btn:disabled { opacity: 0.35; cursor: not-allowed; }
-.settings-pin-order { margin-bottom: 12px; font-size: var(--fs-body); }
-.settings-pin-order p { margin: 4px 0 10px; color: var(--muted); font-size: var(--fs-small); }
-.settings-pin-list { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 0; margin: 0; }
-.settings-pin-list li {
-  display: flex; align-items: center; gap: 8px;
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card);
-  padding: 8px 12px;
-}
-.settings-pin-name { flex: 1; font-size: var(--fs-body); }
-/* .settings-switch 是开关，外观在 ui/ui.css */
-/* VI V1.0 第 17 页：关于。没有主要操作，链接是正文色加下划线。 */
-.about-grid h3 { text-transform: none; }
-.about-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; }
-.about-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 4px 18px; }
-.about-rows > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-top: 1px solid var(--border); }
-.about-rows > div:first-child { border-top: 0; }
-.about-card b { display: block; font-size: var(--fs-body); font-weight: 600; }
-.about-card small { display: block; font-size: var(--fs-small); color: var(--muted); margin-top: 2px; }
-.about-rows > .about-id { justify-content: flex-start; padding: 16px 0; }
-.about-id img { width: 64px; height: 64px; }
-.about-id .about-wordmark { display: block; height: 22px; }
-.about-id small { margin-top: 8px; }
-.about-link { min-height: 0; padding: 0; border: 0; background: none; color: var(--text); font-size: var(--fs-body); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong); }
-.about-link:hover { text-decoration-color: var(--text); }
-.about-idoris { display: flex; align-items: center; gap: 22px; padding: 20px; }
-.about-mascot { width: 96px; height: 132px; flex-shrink: 0; image-rendering: pixelated; }
-.about-idoris b { font-size: var(--fs-strong); }
-.about-idoris p { font-size: var(--fs-body); color: var(--muted); }
-.about-idoris .about-slogan { font-size: var(--fs-title); font-weight: 700; letter-spacing: -0.02em; color: var(--text); margin: 6px 0 10px; line-height: 1.2; }
-.about-idoris .about-link { margin-top: 12px; }
-.settings-stat-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 16px 0 24px; max-width: 880px;
-}
-.settings-stat {
-  min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 12px 14px;
-}
-.settings-stat dt { font-size: var(--fs-small); color: var(--muted); }
-.settings-stat dd { font-size: var(--fs-title); font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
-.settings-stat dd[data-tone="warning"] { color: var(--warning); }
-.settings-stat dd[data-tone="danger"] { color: var(--danger); }
-.settings-activity { min-width: 0; }
-.settings-activity > .content { padding: 0; overflow: visible; overflow-x: clip; flex: none; }
 /* .setting-row 是列表行，外观在 ui/ui.css */
 .setting-row { justify-content: space-between; margin-bottom: 8px; }
 .setting-row label { font-size: var(--fs-body); }

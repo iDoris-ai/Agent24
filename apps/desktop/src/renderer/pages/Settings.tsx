@@ -3,7 +3,9 @@ import { CapabilitiesContext } from '../capabilities/types'
 import { LOCALES, isLocale, setLocale, useLocale, useT } from '../i18n'
 import { InColumn } from '../components/Columns'
 import { Icon, type IconName } from '../components/Icon'
+import { Button, PageHeader } from '../ui'
 import { settingsMessages } from './Settings.i18n'
+import { SettingRow, SettingsCard, SettingsGroup } from './settings/parts'
 import { ActivityTab } from './settings/ActivityTab'
 import { CliToolSettings } from './settings/CliToolSettings'
 import { ResidentServiceSettings } from './settings/ResidentServiceSettings'
@@ -85,8 +87,7 @@ export default function SettingsPage({ initialTab }: { initialTab?: string } = {
 
   return (
     <div className="content settings-page">
-      <h1 className="page-title">{t(TAB_LABEL[tab])}</h1>
-      {tab !== 'activity' && <div className="page-sub">{t('page.subtitle')}</div>}
+      <PageHeader title={t(TAB_LABEL[tab])} subtitle={tab !== 'activity' ? t('page.subtitle') : undefined} />
 
       <InColumn side="left">
       <div className="settings-tabs" role="tablist" aria-label={t('tabs.label')} onKeyDown={onTabKeyDown}>
@@ -131,16 +132,17 @@ function GeneralTab() {
   const locale = useLocale()
   return (
     <>
-      <div className="settings-section">
-        <h3>{t('appearance.title')}</h3>
-        <div className="setting-row">
-          <div><label htmlFor="settings-language">{t('appearance.language')}</label><p>{t('appearance.languageHint')}</p></div>
-          <select id="settings-language" value={locale}
-            onChange={(e) => { if (isLocale(e.target.value)) setLocale(e.target.value) }}>
-            {LOCALES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
-          </select>
-        </div>
-      </div>
+      <SettingsGroup title={t('appearance.title')}>
+        <SettingsCard>
+          <SettingRow title={t('appearance.language')} htmlFor="settings-language" hint={t('appearance.languageHint')}
+            control={(
+              <select id="settings-language" value={locale}
+                onChange={(e) => { if (isLocale(e.target.value)) setLocale(e.target.value) }}>
+                {LOCALES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+              </select>
+            )} />
+        </SettingsCard>
+      </SettingsGroup>
       <ResidentServiceSettings />
       <SidebarPrefs />
     </>
@@ -151,14 +153,12 @@ function VoiceTab() {
   const t = useT(settingsMessages)
   const { open } = useContext(CapabilitiesContext)
   return (
-    <div className="settings-section">
-      <h3>{t('voice.title')}</h3>
-      <p className="settings-note">{t('voice.none')}</p>
-      <button type="button" className="btn btn-ghost" style={{ marginTop: 12 }}
-        onClick={() => open('voice', 'other')}>
-        {t('voice.open')}
-      </button>
-    </div>
+    <SettingsGroup title={t('voice.title')}>
+      <SettingsCard>
+        <SettingRow hint={t('voice.none')}
+          control={<Button type="button" onClick={() => open('voice', 'other')}>{t('voice.open')}</Button>} />
+      </SettingsCard>
+    </SettingsGroup>
   )
 }
 
@@ -169,11 +169,12 @@ function ConnectionsTab() {
 function AdvancedTab() {
   const t = useT(settingsMessages)
   return (
-    <div className="settings-section">
-      <h3>{t('advanced.title')}</h3>
+    <SettingsGroup title={t('advanced.title')}>
       {/* Daemon port, Save and Reset were unwired and removed (AUDIT-2).
           Do not put those dead controls back. */}
-      <p className="settings-note">{t('advanced.empty')}</p>
-    </div>
+      <SettingsCard>
+        <p className="set-empty">{t('advanced.empty')}</p>
+      </SettingsCard>
+    </SettingsGroup>
   )
 }
