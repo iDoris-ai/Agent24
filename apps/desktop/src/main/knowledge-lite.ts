@@ -148,6 +148,12 @@ export class LiteKnowledge {
     await this.deps.host.stop()
   }
 
+  /** Stop and launch again (self-repair): a new process, a new key. */
+  async restart(): Promise<void> {
+    await this.disable()
+    await this.enable()
+  }
+
   private async installThenStart(): Promise<void> {
     try {
       let install = this.deps.installer.status()

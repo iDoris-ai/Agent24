@@ -15,6 +15,7 @@
 // logged or sent to a renderer (decision 2026-11-27-lite-host-credential-instance).
 
 import type { ChildProcess, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
@@ -170,6 +171,12 @@ export function weknoraLiteChildEnvironment(base: NodeJS.ProcessEnv, plan: Wekno
   env[WEKNORA_LITE_EMBED_KEY_ENV] = plan.embedding.apiKey
   env.SSRF_WHITELIST = '127.0.0.1'
   env.AGENT24_KNOWLEDGE_POLICY = weknoraLitePolicy(plan.embedding)
+  // FU-271: without both, the Lite has no UI session routes and no page, and the knowledge page can only fail.
+  // The session key is new for every launch: sessions never outlive the process.
+  if (plan.pageDir) {
+    env.AGENT24_KNOWLEDGE_UI_SESSION_KEY = randomBytes(32).toString('base64')
+    env.AGENT24_KNOWLEDGE_EMBED_ADMIN_DIR = plan.pageDir
+  }
   return env
 }
 
@@ -184,6 +191,8 @@ export interface WeknoraLiteLaunchPlan {
   /** Lite's stdout/stderr (no keys: WeKnora#180 keeps them out of its logs). */
   readonly logPath: string
   readonly embedding: WeknoraLiteEmbedding
+  /** The knowledge page the Lite serves (absolute, holds embed-admin.html); absent: it serves none. */
+  readonly pageDir?: string
   readonly environment: NodeJS.ProcessEnv
   readonly readyPhaseTimeoutMs: number
 }

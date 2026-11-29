@@ -73,6 +73,8 @@ import { WeknoraLiteHost, installedWeknoraLiteProgram } from './weknora-lite-hos
 import { WeknoraLiteInstaller } from './weknora-lite-component'
 import { LiteKnowledge, fetchLiteEmbedding } from './knowledge-lite'
 import { OpenDesignStatusReporter, mapOpenDesignReport, postOpenDesignReport } from './open-design-report'
+import { knowledgePageDir } from './knowledge-page'
+import { KnowledgeRepair } from './knowledge-repair'
 import { fileAppliedStore, KnowledgeHost } from './knowledge-host'
 import { serviceDaemonOf } from './service-daemon'
 import { fetchOsPackageRelease, OsInstallPauseError, performOsPackageInstall } from './os-package-install'
@@ -574,6 +576,7 @@ app.whenReady().then(async () => {
   let liteEmbeddingProblem: string | null = null
   weknoraLite = new WeknoraLiteHost({
     program: installedWeknoraLiteProgram,
+    pageDir: () => knowledgePageDir(app.isPackaged, process.resourcesPath, app.getAppPath()),
     embedding: async () => {
       try {
         const embedding = await fetchLiteEmbedding(daemonConnection())
@@ -763,6 +766,12 @@ app.whenReady().then(async () => {
   })
 
   onChatHistoryChange(summary => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.ChatHistoryChanged, summary) })
+  // The knowledge page did not open: find out why and fix what the App can.
+  const knowledgeRepair = new KnowledgeRepair({
+    controller: () => knowledge,
+    lite: () => knowledgeLite,
+    fetch: (url, init) => net.fetch(url, init),
+  })
   // L7-K2: the activation file lives in userData. The code and the key stay in main.
   const knowledgeOnboard = knowledgeOnboarding({
     dir: app.getPath('userData'),
@@ -808,6 +817,7 @@ app.whenReady().then(async () => {
     guard,
     knowledge: () => knowledge,
     ...(knowledgeLite ? { knowledgeLite } : {}),
+    knowledgeRepair: (manual) => knowledgeRepair.run(manual),
     knowledgeOnboard,
     knowledgeUpload,
     scheduleConversation: (scheduleId) => scheduleConversations().conversationOf(scheduleId),

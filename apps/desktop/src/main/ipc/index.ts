@@ -47,6 +47,7 @@ import type {
   KnowledgeOnboardPreflight,
   KnowledgeOnboardResult,
   KnowledgeUpload,
+  KnowledgeRepairReport,
   KnowledgeSettingsResult,
   KnowledgeStatus,
   LiteKnowledgeStatus,
@@ -654,6 +655,8 @@ export function registerIpcHandlers(options: {
     enable: () => Promise<void>
     disable: () => Promise<void>
   }
+  /** The knowledge page's self-repair. */
+  knowledgeRepair?: (manual: boolean) => Promise<KnowledgeRepairReport>
   /** L7-K2: mock onboarding, built in main with the userData dir and net.fetch. */
   knowledgeOnboard?: {
     preflight: () => Promise<KnowledgeOnboardPreflight>
@@ -920,6 +923,8 @@ export function registerIpcHandlers(options: {
   handle(IpcChannels.KnowledgeLiteRetry, async (): Promise<void> => {
     if (knowledgeLite && knowledge()?.status().source === 'local') await knowledgeLite.enable()
   })
+  handle(IpcChannels.KnowledgeRepair, (_event, manual: unknown): Promise<KnowledgeRepairReport | null> =>
+    options.knowledgeRepair ? options.knowledgeRepair(manual === true) : Promise.resolve(null))
   handle(IpcChannels.KnowledgeConfigure, (_event, input: unknown): Promise<KnowledgeSettingsResult> => {
     const controller = knowledge()
     if (!controller || typeof input !== 'object' || input === null) {

@@ -26,6 +26,7 @@ import { runToWord } from './chat/pdf-word-chat'
 import { askWithProxy, checkDocument, readAllCheckBlocks, reportMarkdown } from './documents/doc-check'
 import { paragraphsOf, translateParagraphs, type TargetLang } from './documents/doc-translate'
 import { convertedPdf } from './documents/compose'
+import { pendingHandoff, subscribeHandoff, takeHandoff } from './chat/handoff'
 import { bindPendingDocument, documentOf, documentText, pendingDocument, subscribeDocContext, unbindDocument, withDocument, type DocumentRef } from './chat/doc-context'
 import { HandOver, TaskCards } from './chat/TaskCard'
 import { ExtractCard } from './chat/ExtractCard'
@@ -784,6 +785,17 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     if (messages.length > 0) startNewChat(null)
     else bindPendingDocument(sessionId)
   }, [askedDocument, sessionId, messages.length])
+
+  // A page handed its trouble over (chat/handoff.ts): a new conversation with it in the input box, not sent.
+  const handedOver = useSyncExternalStore(subscribeHandoff, pendingHandoff)
+  useEffect(() => {
+    if (handedOver === null || loading || requestInFlight.current) return
+    const text = takeHandoff()
+    if (text === null) return
+    if (messages.length > 0) startNewChat(null)
+    setInput(text)
+    textareaRef.current?.focus()
+  }, [handedOver, loading])
 
   const setDelivery = (index: number, delivery: Delivery) => {
     setMessages(prev => prev.map((m, i) => i === index && m.role === 'user' ? { ...m, delivery } : m))
