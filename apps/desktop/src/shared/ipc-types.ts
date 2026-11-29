@@ -39,6 +39,7 @@ export const IpcChannels = {
   AppLocale: 'app:locale',
   AppPing: 'app:ping',
   AppVersion: 'app:version',
+  AppSetTheme: 'app:set-theme',
   AppSetLocale: 'app:set-locale',
   ShellOpenExternal: 'shell:open-external',
   BackendProxy: 'backend:proxy',

@@ -49,7 +49,7 @@ describe('brand assets shipped with the renderer', () => {
 })
 
 describe('styles.css follows the VI', () => {
-  const css = read('apps/desktop/src/renderer/styles.css')
+  const css = read('apps/desktop/src/renderer/styles.css') + read('apps/desktop/src/renderer/shell.css')
   const rule = (selector: string) => {
     const at = css.indexOf(`${selector} {`)
     expect(at, selector).toBeGreaterThanOrEqual(0)

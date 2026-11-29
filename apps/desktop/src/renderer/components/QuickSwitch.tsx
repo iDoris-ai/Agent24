@@ -5,6 +5,9 @@ import { useT } from '../i18n'
 import { quickSwitchMessages } from './QuickSwitch.i18n'
 import './QuickSwitch.css'
 
+/** Opens it, as ⌘K does. */
+export const QUICK_SWITCH_EVENT = 'agent24:quick-switch'
+
 export function QuickSwitch(): JSX.Element | null {
   const { defs, open } = useContext(CapabilitiesContext)
   const { prefs } = useContext(NavPrefsContext)
@@ -45,8 +48,13 @@ export function QuickSwitch(): JSX.Element | null {
       setIndex(0)
       setVisible(current => !current)
     }
+    const onOpen = () => { setQuery(''); setIndex(0); setVisible(true) }
     window.addEventListener('keydown', onShortcut, true)
-    return () => window.removeEventListener('keydown', onShortcut, true)
+    window.addEventListener(QUICK_SWITCH_EVENT, onOpen)
+    return () => {
+      window.removeEventListener('keydown', onShortcut, true)
+      window.removeEventListener(QUICK_SWITCH_EVENT, onOpen)
+    }
   }, [])
 
   useEffect(() => {

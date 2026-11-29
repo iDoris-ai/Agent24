@@ -74,7 +74,7 @@ describe('App', () => {
 
   it('keeps the installed version in the top bar when the sidebar is collapsed', async () => {
     await act(async () => { render(<App />) })
-    fireEvent.click(screen.getByRole('button', { name: '‹' }))
+    fireEvent.click(screen.getByRole('button', { name: '收起侧栏' }))
     expect(screen.getByText('v1.0.0').closest('.topbar')).toBeInTheDocument()
   })
 
@@ -271,10 +271,10 @@ describe('App', () => {
 
   it('toggles sidebar collapse', async () => {
     await act(async () => { render(<App />) })
-    const collapseBtn = screen.getByText('‹')
+    const collapseBtn = screen.getByRole('button', { name: '收起侧栏' })
     fireEvent.click(collapseBtn)
     await waitFor(() => {
-      expect(screen.getByText('›')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '展开侧栏' })).toBeInTheDocument()
     })
   })
 
@@ -518,7 +518,7 @@ describe('App language', () => {
     await act(async () => {
       fireEvent.change(screen.getByLabelText('Language'), { target: { value: 'th' } })
     })
-    expect(screen.getByRole('button', { name: 'ผู้ช่วย' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'ผู้ช่วย', hidden: true })).toBeInTheDocument()
     expect(screen.getAllByText('ตั้งค่า').length).toBeGreaterThan(0)
     expect(window.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe('th')
     expect(document.documentElement.lang).toBe('th')
@@ -545,5 +545,63 @@ describe('extractDaemonDefaultModel', () => {
     expect(extractDaemonDefaultModel({ ok: true, data: { default_model: null } })).toBeNull()
     expect(extractDaemonDefaultModel({ ok: true, data: { default_model: '  ' } })).toBeNull()
     expect(extractDaemonDefaultModel({ ok: true, data: null })).toBeNull()
+  })
+})
+
+describe('three columns (VI V1.1)', () => {
+  beforeEach(() => { setLocale('zh') })
+
+  it('puts the settings sections in the left column, and Back returns to the page before', async () => {
+    await act(async () => { render(<App />) })
+    fireEvent.click(screen.getByRole('button', { name: '文档' }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '设置' })) })
+    const tabs = await screen.findByRole('tablist', { name: '设置分区' })
+    expect(tabs.closest('.sidebar')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: '能力中心' })).not.toBeInTheDocument()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '返回' })) })
+    expect(screen.queryByRole('tablist', { name: '设置分区' })).not.toBeInTheDocument()
+    expect(document.querySelector('.topbar-title')).toHaveTextContent('文档')
+  })
+
+  it('shows the right column on the overview and the assistant only, and hides it on request', async () => {
+    await act(async () => { render(<App />) })
+    const column = () => screen.queryByRole('complementary', { name: '详情' })
+    expect(within(column()!).getByText('默认模型')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '收起右栏' }))
+    expect(column()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '展开右栏' }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '助理' })) })
+    expect(within(column()!).getByText('新对话，还没有内容。')).toBeInTheDocument()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '文档' })) })
+    expect(column()).toBeNull()
+    expect(screen.queryByRole('button', { name: '收起右栏' })).not.toBeInTheDocument()
+  })
+
+  it('tells main the theme, so the window material follows it', async () => {
+    const setUiTheme = vi.fn(() => Promise.resolve())
+    Object.assign(window.agent24, { setUiTheme })
+    await act(async () => { render(<App />) })
+    expect(setUiTheme).toHaveBeenLastCalledWith('dark')
+    fireEvent.click(screen.getByTitle('切换白天模式'))
+    expect(setUiTheme).toHaveBeenLastCalledWith('light')
+  })
+
+  it('is see-through only where the window has a material (macOS)', async () => {
+    const spy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32')
+    const other = await act(async () => render(<App />))
+    expect(document.documentElement).not.toHaveClass('glass-window')
+    other.unmount()
+    spy.mockReturnValue('MacIntel')
+    const mac = await act(async () => render(<App />))
+    expect(document.documentElement).toHaveClass('glass-window')
+    mac.unmount()
+    expect(document.documentElement).not.toHaveClass('glass-window')
+    spy.mockRestore()
+  })
+
+  it('opens the quick switch from the left column', async () => {
+    await act(async () => { render(<App />) })
+    fireEvent.click(screen.getByRole('button', { name: /快速打开/ }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 })

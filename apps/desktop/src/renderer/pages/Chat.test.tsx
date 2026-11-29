@@ -272,7 +272,7 @@ describe('ChatPage', () => {
 
   it('send button is disabled when input is empty', () => {
     render(<ChatPage />)
-    const btn = screen.getByRole('button', { name: '↑' })
+    const btn = screen.getByRole('button', { name: '发送' })
     expect(btn).toBeDisabled()
   })
 

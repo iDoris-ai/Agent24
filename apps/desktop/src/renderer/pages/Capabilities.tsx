@@ -176,7 +176,7 @@ export default function CapabilitiesPage({ statusFor, grantsFor, isolationFor, c
                       <div className="cap-actions">
                         <IsolationTag isolation={isolationFor?.(def.id)} />
                         <span className="tag cap-status">{statusText(def)}</span>
-                        <button type="button" className="btn btn-primary" onClick={() => open(def.id, 'capabilities')}>
+                        <button type="button" className="btn btn-ghost" onClick={() => open(def.id, 'capabilities')}>
                           {t('action.open')}
                         </button>
                         {canStop && (

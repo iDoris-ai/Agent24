@@ -1,6 +1,8 @@
 import { useContext, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { CapabilitiesContext } from '../capabilities/types'
 import { LOCALES, isLocale, setLocale, useLocale, useT } from '../i18n'
+import { InColumn } from '../components/Columns'
+import { Icon, type IconName } from '../components/Icon'
 import { settingsMessages } from './Settings.i18n'
 import { ActivityTab } from './settings/ActivityTab'
 import { CliToolSettings } from './settings/CliToolSettings'
@@ -29,6 +31,10 @@ const TAB_LABEL: Record<SettingsTab, 'tabs.general' | 'tabs.models' | 'tabs.voic
   connections: 'tabs.connections',
   advanced: 'tabs.advanced',
   about: 'tabs.about',
+}
+
+const TAB_ICON: Record<SettingsTab, IconName> = {
+  general: 'sliders', models: 'spark', voice: 'mic', activity: 'pulse', cli: 'term', connections: 'plug', advanced: 'box', about: 'info',
 }
 
 function isSettingsTab(v: string | null | undefined): v is SettingsTab {
@@ -70,18 +76,19 @@ export default function SettingsPage({ initialTab }: { initialTab?: string } = {
   function onTabKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const i = SETTINGS_TABS.indexOf(tab)
     let nextIndex = -1
-    if (e.key === 'ArrowRight') nextIndex = (i + 1) % SETTINGS_TABS.length
-    else if (e.key === 'ArrowLeft') nextIndex = (i - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIndex = (i + 1) % SETTINGS_TABS.length
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIndex = (i - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length
     else return
     e.preventDefault()
     activate(SETTINGS_TABS[nextIndex], true)
   }
 
   return (
-    <div className="content">
+    <div className="content settings-page">
       <div className="page-title">{t('page.title')}</div>
       <div className="page-sub">{t('page.subtitle')}</div>
 
+      <InColumn side="left">
       <div className="settings-tabs" role="tablist" aria-label={t('tabs.label')} onKeyDown={onTabKeyDown}>
         {SETTINGS_TABS.map((id) => (
           <button
@@ -95,10 +102,11 @@ export default function SettingsPage({ initialTab }: { initialTab?: string } = {
             tabIndex={tab === id ? 0 : -1}
             onClick={() => activate(id, false)}
           >
-            {t(TAB_LABEL[id])}
+            <Icon name={TAB_ICON[id]} />{t(TAB_LABEL[id])}
           </button>
         ))}
       </div>
+      </InColumn>
 
       <div role="tabpanel" id="settings-panel" aria-labelledby={`settings-tab-${tab}`}>
         {tab === 'general' && <GeneralTab />}

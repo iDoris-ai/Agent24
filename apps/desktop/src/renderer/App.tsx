@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { Agent24API } from '../main/preload'
 import type { DaemonStartupFailure } from '../shared/ipc-types'
 
@@ -32,7 +32,9 @@ import { capabilitiesMessages } from './capabilities/capabilities.i18n'
 import { BrandMark, Wordmark } from './components/Brand'
 import { useT } from './i18n'
 import { appMessages } from './App.i18n'
-import { QuickSwitch } from './components/QuickSwitch'
+import { QuickSwitch, QUICK_SWITCH_EVENT } from './components/QuickSwitch'
+import { ColumnsContext } from './components/Columns'
+import { Icon } from './components/Icon'
 
 /** ME4-desktop-model-ui: `GET /api/v1/models`'s `default_model` field
  * (`rust/apps/agent24d/src/routes.rs`) — the daemon's own `DEFAULT_MODEL`
@@ -115,6 +117,30 @@ function AppShell(): JSX.Element {
   const [daemonDefaultModel, setDaemonDefaultModel] = useState<string | null>(null)
   const [backendPort, setBackendPort] = useState<number | null>(null)
   const initDone = useRef(false)
+  // Where pages put what goes in the side columns (components/Columns.tsx).
+  const [leftHost, setLeftHost] = useState<HTMLElement | null>(null)
+  const [rightHost, setRightHost] = useState<HTMLElement | null>(null)
+  const columns = useMemo(() => ({ left: leftHost, right: rightHost }), [leftHost, rightHost])
+  const [rightOpen, setRightOpen] = useState(true)
+  const hasRight = page === 'home' || page === 'assistant'
+  const inSettings = page === 'settings'
+  // Back from Settings goes to the page it was opened from.
+  const before = useRef(route)
+  if (!inSettings) before.current = route
+  const leaveSettings = () => {
+    const to = before.current
+    if (to.kind === 'capability') open(to.id, to.origin)
+    else navigate(to.page === 'settings' ? 'home' : to.page)
+  }
+  const mac = isMacPlatform()
+  // The window's material takes the page's theme; the page is see-through
+  // only where the window has a material.
+  useEffect(() => { void window.agent24.setUiTheme?.(darkMode ? 'dark' : 'light') }, [darkMode])
+  useEffect(() => {
+    if (!mac) return
+    document.documentElement.classList.add('glass-window')
+    return () => document.documentElement.classList.remove('glass-window')
+  }, [mac])
 
   // The top bar names only the daemon's default model. No local probe.
   const t = useT(appMessages)
@@ -173,11 +199,9 @@ function AppShell(): JSX.Element {
   const activeId = selected?.id ?? page ?? ''
 
   return (
-    <div className={`app${darkMode ? '' : ' light'}${isMacPlatform() ? ' mac' : ''}`}>
+    <div className={`app${darkMode ? '' : ' light'}${mac ? ' mac' : ''}`}>
+      <ColumnsContext.Provider value={columns}>
       <QuickSwitch />
-      {!sidebarOpen && (
-        <button className="sidebar-expand-btn" onClick={() => setSidebarOpen(true)}>›</button>
-      )}
 
       {/* ── Sidebar ── */}
       <aside className={`sidebar${sidebarOpen ? '' : ' collapsed'}`}>
@@ -186,10 +210,21 @@ function AppShell(): JSX.Element {
           <div className="sidebar-logo-text">
             <Wordmark className="sidebar-wordmark" />
           </div>
-          <button className="sidebar-collapse-btn" onClick={() => setSidebarOpen(false)}>‹</button>
+          <button className="tool-btn" aria-label={t('sidebar.hide')} title={t('sidebar.hide')} onClick={() => setSidebarOpen(false)}><Icon name="panelLeft" /></button>
         </div>
 
-        <Sidebar activeId={activeId} navigate={navigate} />
+        <button className="quick-open" onClick={() => window.dispatchEvent(new Event(QUICK_SWITCH_EVENT))}>
+          <Icon name="search" size={14} /><span>{t('quickOpen')}</span><kbd>{mac ? '⌘K' : 'Ctrl K'}</kbd>
+        </button>
+        {inSettings && (
+          <div className="sidebar-nav settings-nav">
+            <button className="nav-item" onClick={leaveSettings}><Icon name="back" /><span className="nav-label">{t('settings.back')}</span></button>
+            <div className="nav-section">{t('nav.settings')}</div>
+            <div ref={setLeftHost} />
+          </div>
+        )}
+        {/* Kept mounted: a rename or a search in it is not lost. */}
+        <div className="sidebar-main" hidden={inSettings}><Sidebar activeId={activeId} navigate={navigate} /></div>
 
         <div className="sidebar-footer">
           <div className="backend-status">
@@ -213,18 +248,25 @@ function AppShell(): JSX.Element {
       {/* ── Main ── */}
       <div className={`main${sidebarOpen ? '' : ' sidebar-hidden'}`}>
         <div className="topbar">
+          {!sidebarOpen && (
+            <button className="tool-btn" aria-label={t('sidebar.show')} title={t('sidebar.show')} onClick={() => setSidebarOpen(true)}><Icon name="panelLeft" /></button>
+          )}
           <span className="topbar-title">{pageTitle}</span>
           {version && <span className="topbar-version">v{version}</span>}
           {(page === 'assistant' || page === 'home') && (
             <span className="topbar-sub">{llmLabel}</span>
           )}
           <button
-            className="theme-toggle-btn"
+            className="tool-btn"
             onClick={() => setDarkMode(d => !d)}
             title={darkMode ? t('theme.toLight') : t('theme.toDark')}
           >
-            {darkMode ? '🌙' : '☀️'}
+            <Icon name={darkMode ? 'moon' : 'sun'} />
           </button>
+          {hasRight && (
+            <button className="tool-btn column-toggle" aria-label={t(rightOpen ? 'column.hide' : 'column.show')} title={t(rightOpen ? 'column.hide' : 'column.show')}
+              aria-expanded={rightOpen} onClick={() => setRightOpen(o => !o)}><Icon name="panelRight" /></button>
+          )}
         </div>
 
         {selected && route.kind === 'capability' && <Breadcrumb capability={selected} origin={route.origin} onBack={() => navigate('capabilities')} />}
@@ -247,12 +289,12 @@ function AppShell(): JSX.Element {
         >
           {/* M6 C2: "The assistant has something to say (n)". */}
           <ProactiveBanner />
-          <ChatPage />
+          <ChatPage shown={page === 'assistant'} />
         </div>
         {page === 'home' && (
           <HomePage
             backendOk={backendOk}
-            backendPort={backendPort}
+            defaultModel={daemonDefaultModel}
             refusal={refusal}
             moduleCount={osModuleCount}
             onNavigate={(target) => {
@@ -278,6 +320,13 @@ function AppShell(): JSX.Element {
         {selected && !['assistant', 'documents', 'schedules', 'communication', 'voice', 'creative', 'knowledgeBase', 'models', 'memory', 'modules-manager'].includes(selected.page)
           && <CapabilityPage capability={selected} />}
       </div>
+
+      {/* ── Right column ── */}
+      <aside className="column-right" aria-label={t('column.label')} hidden={!hasRight || !rightOpen}>
+        <div className="column-head">{t(page === 'assistant' ? 'column.conversation' : 'column.status')}</div>
+        <div className="column-body" ref={setRightHost} />
+      </aside>
+      </ColumnsContext.Provider>
     </div>
   )
 }

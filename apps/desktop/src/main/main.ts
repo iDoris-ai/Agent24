@@ -23,6 +23,7 @@ import { OfficeEngine, realOfficeEngineDeps } from './office-engine'
 import { PdfWordEngine, realPdfWordEngineDeps } from './pdf-word-engine'
 import { getMainLocale, initMainLocale, mt, onMainLocaleChange } from './main-i18n'
 import { buildTrayView, type TrayAction } from './tray-menu'
+import { glassWindowOptions } from './window-glass'
 import { createAppUrlPolicy, createIpcGuard, installNavigationGuards } from './ipc/guard'
 import { BackendManager, daemonAuthMode, daemonCliEndpoint, daemonConnection, daemonElevation, launchAgentPlistExists, onDaemonReady, processAlive, readExternalDaemonState, resolveBundledRustBinary, resolveRustBinary, setBundledPackaged } from './backend-manager'
 import { SERVICE_LABEL, serviceDaemonCopyPath, upgradeServiceByLaunchd } from './resident-service'
@@ -463,6 +464,7 @@ function createMainWindow(): BrowserWindow {
     width: 1280,
     height: 800,
     titleBarStyle: 'hiddenInset',
+    ...glassWindowOptions(process.platform),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
