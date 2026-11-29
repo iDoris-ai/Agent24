@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { Badge, Button, Card, Dialog, EmptyState, ErrorNotice, IconButton, ListRow, PageHeader, SegmentedTabs, Select, Switch, Tabs, TextArea, TextField } from './index'
+import { Badge, Button, Card, Dialog, EmptyState, ErrorNotice, IconButton, ListRow, MenuButton, PageHeader, SegmentedTabs, Select, Switch, Tabs, TextArea, TextField } from './index'
 
 describe('shared UI components', () => {
   it('renders and activates Button variants', () => {
@@ -67,5 +67,23 @@ describe('shared UI components', () => {
     fireEvent.keyDown(dialog, { key: 'Escape' })
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(close).toHaveBeenCalledTimes(2)
+  })
+  it('opens MenuButton, moves with arrows, closes on Esc and runs a chosen item', () => {
+    const pick = vi.fn()
+    render(<MenuButton label="More" sections={[{ items: [{ label: 'One', onSelect: pick }, { label: 'Off', onSelect: pick, disabled: true }] }, { label: 'Group', items: [{ label: 'Two', onSelect: pick }] }]} />)
+    const button = screen.getByRole('button', { name: 'More' })
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(button)
+    expect(screen.getByRole('menuitem', { name: 'One' })).toHaveFocus()
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'One' }), { key: 'ArrowDown' })
+    expect(screen.getByRole('menuitem', { name: 'Two' })).toHaveFocus()
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Two' }), { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(button).toHaveFocus()
+    expect(pick).not.toHaveBeenCalled()
+    fireEvent.click(button)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Two' }))
+    expect(pick).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 })

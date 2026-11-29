@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { Icon } from '../components/Icon'
 import './ui.css'
 
@@ -72,6 +72,66 @@ export function Dialog({ title, children, actions, onClose, closeLabel }: { titl
         <div className="ui-dialog-body">{children}</div>
         {actions != null && <footer className="ui-dialog-actions">{actions}</footer>}
       </div>
+    </div>
+  )
+}
+
+// 菜单：一个按钮加一张弹出的项目表。Esc 关闭并把焦点还给按钮，上下方向键、Home、End 在项目间移动，
+// Tab 或点到别处时关闭。选中一项先关菜单再执行。项目可按 sections 分组（组间一条细线，组名只给读屏）。
+export type MenuItem = { label: string; onSelect: () => void; disabled?: boolean }
+export type MenuSection = { label?: string; items: MenuItem[] }
+export function MenuButton({ label, sections, children, variant = 'secondary', size = 'md', className = '' }: {
+  label: string
+  sections: MenuSection[]
+  /** 按钮上显示的内容，默认是 label 加向下箭头。 */
+  children?: ReactNode
+  variant?: ButtonProps['variant']
+  size?: ButtonProps['size']
+  className?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const menuId = useId()
+  const wrap = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const items = () => Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])
+  useEffect(() => {
+    if (!open) return
+    items()[0]?.focus()
+    const away = (event: MouseEvent) => { if (!wrap.current?.contains(event.target as Node)) setOpen(false) }
+    document.addEventListener('mousedown', away)
+    return () => document.removeEventListener('mousedown', away)
+  }, [open])
+  const close = (refocus: boolean) => { setOpen(false); if (refocus) button.current?.focus() }
+  const onKeyDown = (event: KeyboardEvent) => {
+    const list = items()
+    const at = list.indexOf(document.activeElement as HTMLButtonElement)
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true) }
+    else if (event.key === 'Tab') setOpen(false)
+    else if (event.key === 'ArrowDown') { event.preventDefault(); list[(at + 1) % list.length]?.focus() }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); list[(at - 1 + list.length) % list.length]?.focus() }
+    else if (event.key === 'Home') { event.preventDefault(); list[0]?.focus() }
+    else if (event.key === 'End') { event.preventDefault(); list[list.length - 1]?.focus() }
+  }
+  return (
+    <div ref={wrap} className={`ui-menu-wrap ${className}`.trim()} onKeyDown={open ? onKeyDown : undefined}>
+      <button ref={button} type="button" className={`ui-button ui-button--${variant} ui-button--${size}`} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(event) => { if (!open && event.key === 'ArrowDown') { event.preventDefault(); setOpen(true) } }}>
+        {children ?? <>{label}<Icon name="chevronDown" size={14} /></>}
+      </button>
+      {open && (
+        <div ref={menu} id={menuId} className="ui-menu" role="menu" aria-label={label}>
+          {sections.filter((s) => s.items.length > 0).map((section, i) => (
+            <div key={i} className="ui-menu-section" role="group" aria-label={section.label}>
+              {section.items.map((item) => (
+                <button key={item.label} type="button" role="menuitem" className="ui-menu-item" disabled={item.disabled}
+                  onClick={() => { close(true); item.onSelect() }}>{item.label}</button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

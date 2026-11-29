@@ -136,3 +136,17 @@
 .ui-page-header h1, .page-title { font-size: var(--fs-title); font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; }
 .ui-page-header p { margin-top: 4px; color: var(--muted); font-size: var(--fs-body); }
 @media (max-width: 600px) { .ui-page-header { align-items: flex-start; flex-direction: column; } }
+
+/* ── 菜单：按钮下方右对齐的一张卡，项目是整行，悬停和焦点用表面二 ── */
+.ui-menu-wrap { position: relative; display: inline-flex; }
+.ui-menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 50; min-width: 180px; padding: 4px;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-card); box-shadow: 0 12px 40px var(--shadow);
+}
+.ui-menu-section + .ui-menu-section { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
+.ui-menu-item {
+  display: flex; align-items: center; width: 100%; min-height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius);
+  background: none; color: var(--text); font: 400 var(--fs-body)/1.35 var(--font); text-align: left; white-space: nowrap;
+}
+.ui-menu-item:where(:hover:not(:disabled), :focus-visible) { background: var(--surface2); outline: none; }
+.ui-menu-item:disabled { opacity: .48; cursor: not-allowed; }
