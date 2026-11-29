@@ -22,8 +22,8 @@ for th in ('dark', 'light'):
     asset(f'agent24-symbol-small-{th}.svg', mark(th, False), vb_of(False, 2), h=64)
     inner, vb = lockup_h(th); asset(f'agent24-lockup-{th}.svg', inner, vb, h=96)
     inner, vb = lockup_v(th); asset(f'agent24-lockup-vertical-{th}.svg', inner, vb, h=408, defs=icon_defs())
-MONO = dict(core='currentColor', node='currentColor', link='currentColor')
-asset('agent24-symbol-mono.svg', mark('dark', False, MONO), vb_of(False, 2), h=64, extra='color="#000"')
+MONO_C = dict(core='currentColor', node='currentColor', link='currentColor')
+asset('agent24-symbol-mono.svg', mark('dark', False, MONO_C, geo=MONO, link_opacity=.55), vb_of(False, 2, geo=MONO), h=64, extra='color="#000"')
 wm, ww = wordmark(0, 1490 * .02, 1490 * .02, 'currentColor')
 asset('agent24-wordmark.svg', wm, (0, -1, ww, 1490 * .02 + 432 * .02 + 2), h=64, extra='color="#000"')
 
@@ -47,7 +47,7 @@ def word(cap=40, fill='currentColor', style=''):
     return svg(inner, (0, 0, w, cap + 432 * s), h=f(cap + 432 * s), extra=f'style="display:block;{style}"')
 
 def mono(h=18, color='currentColor'):
-    return svg(mark('dark', False, MONO), vb_of(False), h=h, extra=f'style="display:block;color:{color}"')
+    return svg(mark('dark', False, MONO_C, geo=MONO, link_opacity=.55), vb_of(False, geo=MONO), h=h, extra=f'style="display:block;color:{color}"')
 
 PAGES = []
 def page(html, cls='', kicker=None):
@@ -101,9 +101,9 @@ page(head('01', '标志 · 释义', '一个核心，三个连接。', '标志已
 # ───────────────────────── 03 构造 ─────────────────────────
 def construction():
     s = '<g stroke="#22221F" stroke-width=".25">' + ''.join(f'<path d="M{i} 0V100M0 {i}H100"/>' for i in range(0, 101, 10)) + '</g>'
-    s += '<rect x=".3" y=".3" width="99.4" height="99.4" rx="22.5" fill="none" stroke="#4A4A42" stroke-width=".5"/>'
+    s += f'<rect x=".3" y=".3" width="99.4" height="99.4" rx="{PLATE_RX}" fill="none" stroke="#4A4A42" stroke-width=".5"/>'
     s += f'<circle cx="50" cy="50" r="{D}" fill="none" stroke="#6B6853" stroke-width=".35" stroke-dasharray="1.2 1.2"/>'
-    s += f'<circle cx="50" cy="50" r="27" fill="none" stroke="#6B6853" stroke-width=".25" stroke-dasharray=".6 1"/>'
+    s += f'<circle cx="50" cy="50" r="{GLOW_R[True]}" fill="none" stroke="#6B6853" stroke-width=".25" stroke-dasharray=".6 1"/>'
     for a in ANG:
         x = 50 + 47 * math.cos(math.radians(a)); y = 50 - 47 * math.sin(math.radians(a))
         s += f'<path d="M50 50L{f(x)} {f(y)}" stroke="#6B6853" stroke-width=".3"/>'
@@ -117,11 +117,11 @@ def construction():
     s += dim(50, 50 + 21.5, 67, 50 + 21.5, '17', 58.5, 76)
     s += f'<path d="M50 50V72.5M67 50V72.5" stroke="{g}" stroke-width=".2" stroke-dasharray=".8 .8"/>'
     # 节点中心距
-    s += dim(50, 91, 50 + D, 91, '32.2', 66, 95.3)
+    s += dim(50, 91, 50 + D, 91, '32', 66, 95.3)
     s += f'<path d="M50 67V92M{f(50 + D)} 55.6V92" stroke="{g}" stroke-width=".2" stroke-dasharray=".8 .8"/>'
     # 节点半径
     nx, ny = NODES[0]
-    s += dim(nx, ny - 9, nx + 5.6, ny - 9, '5.6', nx + 2.8, ny - 11)
+    s += dim(nx, ny - 9, nx + FULL['rn'], ny - 9, '5.6', nx + 2.8, ny - 11)
     s += f'<path d="M{f(nx)} {f(ny)}V{f(ny - 10)}M{f(nx + 5.6)} {f(ny)}V{f(ny - 10)}" stroke="{g}" stroke-width=".2" stroke-dasharray=".8 .8"/>'
     # 夹角
     r = 9.5
@@ -131,22 +131,22 @@ def construction():
     s += f'<text x="63" y="28" font-size="2.7" font-weight="600" fill="{g}">120°</text>'
     # 连线宽
     lx, ly = 50 + 25 * math.cos(math.radians(240)), 50 - 25 * math.sin(math.radians(240))
-    s += f'<text x="{f(lx + 5)}" y="{f(ly + 1)}" font-size="2.7" font-weight="600" fill="{g}">3.9</text><path d="M{f(lx + 1.2)} {f(ly + .7)}L{f(lx + 4.3)} {f(ly + .3)}" stroke="{g}" stroke-width=".3"/>'
+    s += f'<text x="{f(lx + 5)}" y="{f(ly + 1)}" font-size="2.7" font-weight="600" fill="{g}">3.6</text><path d="M{f(lx + 1.2)} {f(ly + .7)}L{f(lx + 4.3)} {f(ly + .3)}" stroke="{g}" stroke-width=".3"/>'
     # 圆角
     s += f'<text x="5" y="8.5" font-size="2.7" font-weight="600" fill="{g}">R 22.5</text>'
     s += '<text x="2" y="98.2" font-size="2.2" fill="#8A8A80">0</text><text x="94.5" y="98.2" font-size="2.2" fill="#8A8A80">100</text>'
     return svg(s, '-1 -1 102 102', 600, 600, extra='style="display:block"')
 
 spec_rows = [
-    ('底板', '边长 100，圆角 22.5', '炭黑渐变 #24241F → #0C0C0B'),
+    ('底板', '边长 100，圆角 22.5', '炭黑渐变 #24241F → #0B0B0A，内侧一圈 #3A3A33 细描边'),
     ('核心', '半径 17，居中', '信号金 #E8C547'),
-    ('数字 24', '字高 13.8，居中', '墨 #17150D，粗体，已转曲'),
-    ('节点 × 3', '半径 5.6，中心距 32.2', '暖白 #F0F0E8'),
+    ('数字 24', '字号 18.2（字高 13.5），居中', '墨 #16160F，等宽粗体，已转曲'),
+    ('节点 × 3', '半径 5.6，中心距 32', '暖白 #F0F0E8'),
     ('方向', '0° / 120° / 240°', '一个节点朝正右，不旋转'),
-    ('连线', '宽 3.9', '暖白 40%（深底上约 #6B6853）'),
-    ('光晕', '外径 27', '信号金 24% → 0，只在底板上用'),
+    ('连线', '宽 3.6，圆头', '底板上 #5A5A50；不带底板时 #8A8A80'),
+    ('光晕', '外径 27.9', '信号金从中心 50% 渐隐到 0，只在底板上用'),
 ]
-page(head('02', '标志 · 构造', '所有尺寸都从边长算。', '把应用图标的边长当作 100 个单位。几何从定稿图量取，重画时按下表，不凭目测。') + f'''
+page(head('02', '标志 · 构造', '所有尺寸都从边长算。', '把应用图标的边长当作 100 个单位。数值取自标志原稿的生成脚本，重画时按下表，不凭目测。') + f'''
 <div class="row" style="gap:72px;margin-top:28px;align-items:center">
   <div style="flex:none">{construction()}</div>
   <div style="flex:1">
@@ -236,18 +236,18 @@ def chip(name, hx, tok='', light=False, wide=False):
     return (f'<div class="chip{" wide" if wide else ""}" style="background:{hx};color:{fg};{"border:1px solid #DDDDD8;" if light and lum(hx) > .8 else ""}{"border:1px solid #2C2B26;" if (not light) and lum(hx) < .02 else ""}">'
             f'<span>{name}</span><code>{hx.upper()}</code>' + (f'<em>{tok}</em>' if tok else '') + '</div>')
 
-dark_tok = [('背景', '#0A0A09', '--bg'), ('表面', '#131311', '--surface'), ('表面二', '#1A1A17', '--surface2'), ('边框', '#33332E', '--border-strong'),
-            ('弱文字', '#78786E', '--weak'), ('次文字', '#B8B8AE', '--muted'), ('正文', '#F2F2EA', '--text'), ('信号金', '#E8C547', '--accent')]
+dark_tok = [('背景', '#0B0B0A', '--bg'), ('表面', '#131311', '--surface'), ('表面二', '#161614', '--surface2'), ('边框', '#2C2B26', '--border-strong'),
+            ('弱文字', '#8A8A80', '--weak'), ('次文字', '#A8A89E', '--muted'), ('正文', '#F0F0E8', '--text'), ('信号金', '#E8C547', '--accent')]
 light_tok = [('背景', '#F4F4EF', '--bg'), ('表面', '#FFFFFF', '--surface'), ('表面二', '#ECECE7', '--surface2'), ('边框', '#C9C9C1', '--border-strong'),
-             ('弱文字', '#888880', '--weak'), ('次文字', '#666666', '--muted'), ('正文', '#1A1A16', '--text'), ('沉金', '#B89A10', '--accent')]
-sem = [('成功', '#5FBE7A', '#247A43'), ('警告', '#E0A35A', '#9A5E16'), ('错误', '#E07A6A', '#B74436'), ('信息', '#6BA4E0', '#3B7BC4')]
+             ('弱文字', '#888880', '--weak'), ('次文字', '#777777', '--muted'), ('正文', '#1A1A16', '--text'), ('沉金', '#B89A10', '--accent')]
+sem = [('成功', '#5FBF7A', '#247A43'), ('警告', '#E0A35A', '#9A5E16'), ('错误', '#E07A6A', '#B74436')]
 cr = lambda a, b: f'{contrast(a, b):.1f} : 1'
-page(head('06', '色彩', '炭黑做底，金色只点一处。', '色值全部取自现有界面主题（ab/ui 最新一版），不新增颜色。深色与浅色两套等价。') + f'''
+page(head('06', '色彩', '炭黑做底，金色只点一处。', '色值全部取自现有界面主题，不新增颜色。深色与浅色两套等价。') + f'''
 <div class="row" style="gap:28px;margin-top:30px;align-items:stretch">
   <div class="hero-sw" style="background:#E8C547;color:#17150D"><h3>信号金</h3><code>#E8C547</code><p>RGB 232 197 71</p><p class="use">深色主题的强调色。核心、主要按钮、当前项。</p></div>
   <div class="hero-sw" style="background:#B89A10;color:#17150D"><h3>沉金</h3><code>#B89A10</code><p>RGB 184 154 16</p><p class="use">浅色主题的强调色。同一个角色，压暗以保证对比。</p></div>
-  <div class="hero-sw" style="background:#0A0A09;color:#F2F2EA;border:1px solid #33332E"><h3>炭黑</h3><code>#0A0A09</code><p>RGB 10 10 9</p><p class="use">深色主题的底。带一点暖，不用纯黑。</p></div>
-  <div class="hero-sw" style="background:#F2F2EA;color:#1A1A16"><h3>暖白</h3><code>#F2F2EA</code><p>RGB 242 242 234</p><p class="use">深色底上的正文。不用纯白。标志节点是定稿值 #F0F0E8。</p></div>
+  <div class="hero-sw" style="background:#0B0B0A;color:#F0F0E8;border:1px solid #2C2B26"><h3>炭黑</h3><code>#0B0B0A</code><p>RGB 11 11 10</p><p class="use">深色主题的底。带一点暖，不用纯黑。</p></div>
+  <div class="hero-sw" style="background:#F0F0E8;color:#1A1A16"><h3>暖白</h3><code>#F0F0E8</code><p>RGB 240 240 232</p><p class="use">深色底上的正文，也是标志节点的颜色。不用纯白。</p></div>
 </div>
 <div class="row" style="gap:28px;margin-top:22px;align-items:flex-start">
   <div style="flex:1">
@@ -255,13 +255,13 @@ page(head('06', '色彩', '炭黑做底，金色只点一处。', '色值全部�
     <div class="tok-h" style="margin-top:16px">浅色主题</div><div class="chips">{''.join(chip(n, h, t, True) for n, h, t in light_tok)}</div>
   </div>
   <div style="width:404px;flex:none">
-    <div class="tok-h">状态色与信息色（深 / 浅）</div>
+    <div class="tok-h">状态色（深 / 浅）</div>
     <div class="sem">{''.join(f'<div><i style="background:{d}"></i><i style="background:{l}"></i><span>{n}</span><code>{d} / {l}</code></div>' for n, d, l in sem)}</div>
     <div class="tok-h" style="margin-top:18px">用量</div>
-    <div class="ratio"><i style="flex:86;background:#131311;border:1px solid #33332E"></i><i style="flex:10;background:#F2F2EA"></i><i style="flex:4;background:#E8C547"></i></div>
+    <div class="ratio"><i style="flex:86;background:#131311;border:1px solid #2C2B26"></i><i style="flex:10;background:#F0F0E8"></i><i style="flex:4;background:#E8C547"></i></div>
     <div class="ratio-cap"><span>底与表面 约 86%</span><span>文字 约 10%</span><span>金 ≤ 4%</span></div>
     <div class="tok-h" style="margin-top:18px">对比度</div>
-    <p class="note">金底墨字 {cr('#17150D', '#E8C547')}　·　深底正文 {cr('#F2F2EA', '#131311')}<br>浅底正文 {cr('#1A1A16', '#F4F4EF')}　·　沉金底墨字 {cr('#17150D', '#B89A10')}</p>
+    <p class="note">金底墨字 {cr('#17150D', '#E8C547')}　·　深底正文 {cr('#F0F0E8', '#131311')}<br>浅底正文 {cr('#1A1A16', '#F4F4EF')}　·　沉金底墨字 {cr('#17150D', '#B89A10')}</p>
   </div>
 </div>
 ''')
@@ -269,21 +269,21 @@ page(head('06', '色彩', '炭黑做底，金色只点一处。', '色值全部�
 # ───────────────────────── 08 字体 ─────────────────────────
 scale = [('22 / 700', '页面标题', 22, 700, 'Agent24 总览'), ('16 / 600', '卡片标题', 16, 600, '需要你确认'), ('14 / 600', '强调正文', 14, 600, '默认模型 Qwen3-8B'),
          ('13 / 400', '正文', 13, 400, '确认之前，助理不会执行这项操作。'), ('12 / 400', '辅助说明', 12, 400, '任务的执行结果与当前进度'), ('11 / 600', '分组标签', 11, 600, '主导航 · 已固定 · 系统')]
-page(head('07', '字体', '界面和名字都用 Inter。') + f'''
+page(head('07', '字体', '界面用系统字体，名字用 Inter。') + f'''
 <div class="row" style="gap:28px;margin-top:34px;align-items:stretch">
   <div class="pn dark typ" style="flex:1.05">
     <div class="tok-h">字标</div>
     {word(84, D_['text'], 'margin:26px 0 22px')}
     <p class="note">Inter Bold · 字距 −2.5% · 已转曲<br>「24」和「Agent」同字体、同颜色、同字重。</p>
     <div class="tok-h" style="margin-top:34px">标志里的 24</div>
-    <div class="row" style="gap:22px;align-items:center;margin-top:14px">{svg('<circle cx="50" cy="50" r="17" fill="#E8C547"/>' + num24(), '33 33 34 34', h=84)}<p class="note" style="margin:0">人文风格的粗体数字（Open Sans Bold 转曲）。<br>只在核心里出现，不拿来排别的字。</p></div>
+    <div class="row" style="gap:22px;align-items:center;margin-top:14px">{svg('<circle cx="50" cy="50" r="17" fill="#E8C547"/>' + num24(), '33 33 34 34', h=84)}<p class="note" style="margin:0">等宽粗体数字。原稿是 Menlo Bold，这里用同源的<br>DejaVu Sans Mono Bold 转曲。只在核心里出现。</p></div>
     <div class="tok-h" style="margin-top:34px">字标的三种颜色</div>
     <div class="wm3"><div style="background:#0B0B0A">{word(22, D_['core'])}</div><div style="background:#0B0B0A">{word(22, D_['text'])}</div><div style="background:#F4F4EF">{word(22, L_['text'])}</div></div>
   </div>
   <div class="pn dark typ" style="flex:1">
     <div class="tok-h">西文与数字</div>
     <div class="spec-latin">Aa Gg 0123456789</div>
-    <p class="note">界面与对外物料：Inter，没装时回退到系统字体。<br>等宽：JetBrains Mono，回退 SF Mono。</p>
+    <p class="note">界面：系统字体（macOS 为 SF Pro，Windows 为 Segoe UI）。<br>对外物料：Inter。等宽：ui-monospace / SF Mono / Menlo。</p>
     <div class="tok-h" style="margin-top:30px">中文</div>
     <div class="spec-cjk">全天在线的个人助理</div>
     <p class="note">苹方（PingFang SC）。没有苹方的平台用思源黑体。<br>字重只用 400 / 600 / 700 三档。</p>
@@ -452,7 +452,7 @@ example('助理 · 对话', '金色留给要你点的那一下。', mock.chat('d
     ('助理头像就是简化符号', '不另画头像，不用字母方块。'),
     ('待确认卡片', '金色细边加弱底，逐项列出要改什么。按钮组里只有一个主要按钮。'),
     ('发送键平时不亮', '输入框是空的，而且上面有待确认的操作，发送键保持中性色。'),
-    ('引用用信息蓝', '引用是「出处」，不是「操作」，用小标签和蓝色序号，与金色分开。'),
+    ('引用用中性小标签', '引用是「出处」，不是「操作」：序号放在中性的小圆里，不用金色。'),
 ])
 example('能力中心', '没有主要操作，就不加金色。', mock.caps('dark', [(200, 570), (268, 190), (429, 156), (470, 258)]), [
     ('金色只在当前导航项', '这一页是用来挑选的，没有唯一的下一步，所以不硬放一个金色按钮。'),
@@ -490,7 +490,6 @@ files = [
     ('agent24-lockup-vertical-dark.svg / -light.svg', '竖版组合'), ('agent24-wordmark.svg', '字标（currentColor）'),
 ]
 todo = [
-    ('字体', 'Inter、JetBrains Mono', '字体栈里写了，但还没随应用打包（FU-320）'),
     ('仓库', '节点网格头图、社交预览图', '按第 11 节出图；README 顶部已放横版组合（FU-321）'),
     ('托盘', 'Windows / Linux 托盘图标', '现在只有 macOS 的模板图（FU-322）'),
 ]
@@ -507,7 +506,7 @@ page(head('13', '资产与落地', '文件在这里，界面已按它改了第�
     <ul class="rules">
       <li><b>像素女孩（已定）。</b>她是 iDoris 的角色，不是 Agent24 的标志。标志位全部换成新标志；她和口号、官网链接一起放在「关于」页。</li>
       <li><b>口号原文（待定）。</b>示例里写的「AI Native」是占位，正式文案等 jason 给。</li>
-      <li><b>数字字体（待定）。</b>定稿只有位图。「24」按外形用 Open Sans Bold 重描，和原图略有出入；如果有原始矢量文件，以它为准。</li>
+      <li><b>数字字体（已定）。</b>原稿在 ab/brand 分支上，「24」是 Menlo Bold。规范用同源的开源字体 DejaVu Sans Mono Bold 转曲，几何也改成取原稿数值。</li>
     </ul>
   </div>
 </div>

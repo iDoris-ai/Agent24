@@ -1,30 +1,54 @@
-# Agent24 VI —— 标志几何与公共图形（几何从定稿位图 D1 量取，边长 = 100）
+# Agent24 VI —— 标志几何与公共图形。
+# 几何取自标志原稿（origin/ab/brand 的 docs/brand/src/gen-svg.py，VI-05「菌丝节点」）：
+# 原稿画在 1024 画布、824 底板上；这里把底板边长换算成 100 个单位（除以 8.24）。
 import json, math, os, random
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# glyphs.json：「24」取自 Open Sans Bold，「Agent24」取自 Inter Bold（字距 -2.5%），都已转成轮廓
+# glyphs.json：「24」取自 DejaVu Sans Mono Bold（原稿是 Menlo Bold，两者同源），字距 -8/150 em；
+# 「Agent24」取自 Inter Bold（字距 -2.5%）。都已转成轮廓
 G = json.load(open(HERE + '/glyphs.json'))
 
-D = 32.2                      # 节点中心到核心中心
+U = 8.24                      # 原稿像素 / 单位
 ANG = (0, 120, 240)
-NODES = [(50 + D * math.cos(math.radians(a)), 50 - D * math.sin(math.radians(a))) for a in ANG]
-FULL = dict(rc=17.0, rn=5.6, lw=3.9)      # 标准符号（带 24）
-SMALL = dict(rc=14.6, rn=7.3, lw=4.7)     # 简化符号（不带 24）
+
+
+def _pts(d):
+    return [(50 + d * math.cos(math.radians(a)), 50 - d * math.sin(math.radians(a))) for a in ANG]
+
+
+# 原稿数值（括号里是 gen-svg.py 的参数）
+FULL = dict(rc=140 / U, rn=46 / U, lw=30 / U, d=264 / U)            # 标准符号，带 24（app-icon）
+ICON_SMALL = dict(rc=112 / U, rn=64 / U, lw=46 / U, d=258 / U)      # 小尺寸应用图标，不带 24（app-icon-small）
+_K = (264 / U) / 92                                                 # 主标原稿画在 256 画布上，伸出 92
+SMALL = dict(rc=38 * _K, rn=20 * _K, lw=14 * _K, d=92 * _K)         # 简化符号（mark-dark / mark-light）
+_T = (264 / U) / 11                                                 # 托盘原稿画在 32 画布上，伸出 11
+MONO = dict(rc=4.6 * _T, rn=2.8 * _T, lw=2.2 * _T, d=11 * _T)       # 单色符号（tray-template），连线 55%
+for _g in (FULL, ICON_SMALL, SMALL, MONO):
+    for _k in _g:
+        _g[_k] = round(_g[_k], 2)
+D = FULL['d']                 # 节点中心到核心中心
+NODES = _pts(D)
+EM = round(150 / U, 3)        # 数字字号
+BASELINE = round((566 - 100) / U, 3)
 TH = {
-    'dark': dict(core='#E8C547', node='#F0F0E8', link='#6B6853', ink='#17150D', text='#F0F0E8'),
-    'light': dict(core='#B89A10', node='#1A1A16', link='#A3A398', ink='#17150D', text='#1A1A16'),
+    'dark': dict(core='#E8C547', node='#F0F0E8', link='#8A8A80', ink='#16160F', text='#F0F0E8'),
+    'light': dict(core='#B89A10', node='#1A1A16', link='#888880', ink='#16160F', text='#1A1A16'),
 }
+LINK_ON_PLATE = {True: '#5A5A50', False: '#6A6A60'}   # 底板上的连线：带 24 的图标 / 小尺寸图标
 
 
 def f(v):
     return ('%.2f' % v).rstrip('0').rstrip('.')
 
 
-def num24(cx=50, cy=50, h=13.8, fill='#17150D'):
+def num24(cx=50, baseline=BASELINE, em=EM, fill='#16160F'):
     x0, y0, x1, y1 = G['num24']['bounds']
-    s = h / (-y0)
-    return (f'<path transform="translate({f(cx - s * (x0 + x1) / 2)} {f(cy + h / 2)}) scale({s:.5f})" '
+    s = em / G['num24']['upm']
+    return (f'<path transform="translate({f(cx - s * (x0 + x1) / 2)} {f(baseline)}) scale({s:.5f})" '
             f'd="{G["num24"]["d"]}" fill="{fill}"/>')
+
+
+DIGIT_H = round(-G['num24']['bounds'][1] * EM / G['num24']['upm'], 2)
 
 
 def wordmark(x, baseline, cap, fill):
@@ -35,10 +59,12 @@ def wordmark(x, baseline, cap, fill):
             f'd="{G["wordmark"]["d"]}" fill="{fill}"/>'), (x1 - x0) * s
 
 
-def mark(theme='dark', full=True, colors=None, nodes=NODES, geo=None):
+def mark(theme='dark', full=True, colors=None, nodes=None, geo=None, link_opacity=None):
     t = dict(TH[theme]); t.update(colors or {})
     g = geo or (FULL if full else SMALL)
-    s = ''.join(f'<line x1="50" y1="50" x2="{f(x)}" y2="{f(y)}" stroke="{t["link"]}" stroke-width="{g["lw"]}"/>' for x, y in nodes)
+    nodes = nodes or _pts(g['d'])
+    op = f' stroke-opacity="{link_opacity}"' if link_opacity else ''
+    s = ''.join(f'<line x1="50" y1="50" x2="{f(x)}" y2="{f(y)}" stroke="{t["link"]}" stroke-width="{g["lw"]}" stroke-linecap="round"{op}/>' for x, y in nodes)
     s += ''.join(f'<circle cx="{f(x)}" cy="{f(y)}" r="{g["rn"]}" fill="{t["node"]}"/>' for x, y in nodes)
     s += f'<circle cx="50" cy="50" r="{g["rc"]}" fill="{t["core"]}"/>'
     if full and t.get('ink'):
@@ -46,33 +72,41 @@ def mark(theme='dark', full=True, colors=None, nodes=NODES, geo=None):
     return s
 
 
-def bbox(full=True):
-    g = FULL if full else SMALL
-    xs = [x for x, _ in NODES]; ys = [y for _, y in NODES]
+def bbox(full=True, geo=None):
+    g = geo or (FULL if full else SMALL)
+    pts = _pts(g['d']); xs = [x for x, _ in pts]; ys = [y for _, y in pts]
     return (min(min(xs) - g['rn'], 50 - g['rc']), min(ys) - g['rn'], max(xs) + g['rn'], max(ys) + g['rn'])
 
 
-def vb_of(full=True, pad=0.0):
-    x0, y0, x1, y1 = bbox(full)
+def vb_of(full=True, pad=0.0, geo=None):
+    x0, y0, x1, y1 = bbox(full, geo)
     return f'{f(x0 - pad)} {f(y0 - pad)} {f(x1 - x0 + 2 * pad)} {f(y1 - y0 + 2 * pad)}'
 
 
-ICON_DEFS = ('<linearGradient id="{p}bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#24241F"/>'
-             '<stop offset="1" stop-color="#0C0C0B"/></linearGradient>'
-             '<radialGradient id="{p}glow" gradientUnits="userSpaceOnUse" cx="50" cy="50" r="{r}">'
-             '<stop offset="{o}" stop-color="#E8C547" stop-opacity=".24"/><stop offset="1" stop-color="#E8C547" stop-opacity="0"/></radialGradient>')
+PLATE_RX = round(185 / U, 2)                       # 底板圆角
+GLOW_R = {True: round(230 / U, 2), False: round(190 / U, 2)}
+_GLOW = ('<radialGradient id="{p}{n}" gradientUnits="userSpaceOnUse" cx="50" cy="50" r="{r}">'
+         '<stop offset="0" stop-color="#E8C547" stop-opacity=".5"/><stop offset="1" stop-color="#E8C547" stop-opacity="0"/></radialGradient>')
 
 
 def icon_body(p='a24', full=True):
-    g = 'glow' if full else 'glows'
-    return (f'<rect width="100" height="100" rx="22.5" fill="url(#{p}bg)"/>'
-            f'<circle cx="50" cy="50" r="{27 if full else 24}" fill="url(#{p}{g})"/>' + mark('dark', full))
+    # 顺序同原稿：底板、内描边、连线、节点、光晕、核心、数字
+    geo = FULL if full else ICON_SMALL
+    t = dict(TH['dark'], link=LINK_ON_PLATE[full])
+    pts = _pts(geo['d'])
+    s = (f'<rect width="100" height="100" rx="{PLATE_RX}" fill="url(#{p}bg)"/>'
+         f'<rect x=".12" y=".12" width="99.76" height="99.76" rx="{round(184 / U, 2)}" fill="none" stroke="#3A3A33" stroke-width=".24"/>')
+    s += ''.join(f'<line x1="50" y1="50" x2="{f(x)}" y2="{f(y)}" stroke="{t["link"]}" stroke-width="{geo["lw"]}" stroke-linecap="round"/>' for x, y in pts)
+    s += ''.join(f'<circle cx="{f(x)}" cy="{f(y)}" r="{geo["rn"]}" fill="{t["node"]}"/>' for x, y in pts)
+    s += f'<circle cx="50" cy="50" r="{GLOW_R[full]}" fill="url(#{p}{"glow" if full else "glows"})"/>'
+    s += f'<circle cx="50" cy="50" r="{geo["rc"]}" fill="{t["core"]}"/>'
+    return s + (num24(fill=t['ink']) if full else '')
 
 
 def icon_defs(p='a24'):
-    return (ICON_DEFS.format(p=p, r=27, o=.6)
-            + f'<radialGradient id="{p}glows" gradientUnits="userSpaceOnUse" cx="50" cy="50" r="24">'
-              '<stop offset=".58" stop-color="#E8C547" stop-opacity=".24"/><stop offset="1" stop-color="#E8C547" stop-opacity="0"/></radialGradient>')
+    return (f'<linearGradient id="{p}bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#24241F"/>'
+            '<stop offset="1" stop-color="#0B0B0A"/></linearGradient>'
+            + _GLOW.format(p=p, n='glow', r=GLOW_R[True]) + _GLOW.format(p=p, n='glows', r=GLOW_R[False]))
 
 
 def lockup_h(theme='dark', wm=None):
