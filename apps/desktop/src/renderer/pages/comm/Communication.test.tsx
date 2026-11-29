@@ -447,7 +447,7 @@ describe('CommunicationPage English default', () => {
     success()
     renderSettingsPage()
     expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '← Back to chats' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Back to chats' })).toBeInTheDocument()
   })
 })
 
@@ -643,9 +643,9 @@ describe('CommunicationPage usability', () => {
   it('returns from settings to chats and removes the duplicate message form', async () => {
     success()
     renderSettingsPage()
-    expect(await screen.findByRole('button', { name: '← Back to chats' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Back to chats' })).toBeInTheDocument()
     expect(screen.queryByLabelText('To')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '← Back to chats' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to chats' }))
     expect(await screen.findByRole('region', { name: 'Messages' })).toBeInTheDocument()
   })
 
@@ -660,7 +660,7 @@ describe('CommunicationPage usability', () => {
     expect(screen.getByRole('form')).toContainElement(screen.getByRole('alert'))
     vi.mocked(listCommContacts).mockResolvedValue([contact, { nickname: 'carol', npub: 'npub1carol', role: '' }])
     fireEvent.click(screen.getByRole('button', { name: 'Add contact' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: '← Back to chats' })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Back to chats' })).toBeNull())
     expect(screen.getByLabelText('Write a message')).toBeEnabled()
     expect(screen.getAllByText('carol').length).toBeGreaterThan(0)
   })
@@ -834,9 +834,9 @@ describe('CommunicationPage usability', () => {
     renderSettingsPage()
     const card = await screen.findByTestId('comm-setup')
     expect(card.querySelectorAll('.comm-step-mark')).toHaveLength(3)
-    expect(card.textContent).toContain('Download Hyphae ✓')
-    expect(card.textContent).toContain('Create identity ✓')
-    expect(card.textContent).toContain('Connect relay ✓')
+    expect(card.textContent).toContain('Download Hyphaedone')
+    expect(card.textContent).toContain('Create identitydone')
+    expect(card.textContent).toContain('Connect relaydone')
   })
 
   const restoreAndStop = () => ({

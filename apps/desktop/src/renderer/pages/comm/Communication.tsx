@@ -30,7 +30,9 @@ import {
 import { translate, useT } from '../../i18n'
 import { communicationMessages } from './Communication.i18n'
 import './communication.css'
-import { ErrorNotice } from '../../ui'
+import { Badge, Button, ErrorNotice, IconButton } from '../../ui'
+import { Icon } from '../../components/Icon'
+import { ToolLoading, ToolNotice } from '../toolParts'
 import { RELAY_SELF_HOST_GUIDE_URL, getDefaultRelays } from './relayDefaults'
 import { parseRelayList } from '../../../shared/relay-list'
 import { listComponents, type ComponentView } from '../../components/componentApi'
@@ -143,7 +145,7 @@ function DaemonStatusView({ status, phase, fresh }: { status: CommDaemonStatus |
       <section className="comm-status-item">
         <h3>{t('process.title')}</h3>
         <p><span className={`comm-state${fresh && running ? ' comm-state-running' : ''}`} data-state={dataState} aria-busy={spinning || undefined}>
-          {spinning && <span className="comm-spinner" data-testid="comm-spinner" aria-hidden="true">⟳</span>}
+          {spinning ? <span className="comm-spinner" data-testid="comm-spinner" aria-hidden="true" /> : <i className="comm-dot" aria-hidden="true" />}
           {headline}
         </span></p>
         {process?.reason && <p className="comm-muted">{t('process.reason', { code: process.reason, reason: reasonLabel(process.reason) })}</p>}
@@ -188,15 +190,15 @@ function ContactActions({ contact, disabled, onRename, onRemove }: {
         if (event.key === 'Escape') { event.preventDefault(); setMode('closed') }
         if (event.key === 'Enter') { event.preventDefault(); void save() }
       }} />
-    <button type="submit" disabled={disabled || !draft.trim()}>{t('contact.save')}</button>
-    <button type="button" disabled={disabled} onClick={() => setMode('closed')}>{t('contact.cancel')}</button>
+    <Button type="submit" size="sm" disabled={disabled || !draft.trim()}>{t('contact.save')}</Button>
+    <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => setMode('closed')}>{t('contact.cancel')}</Button>
   </form>
   return <div className="comm-contact-actions">
-    <button type="button" aria-label={t('contact.actions', { name: contact.nickname })} aria-expanded={mode === 'menu'} disabled={disabled}
-      onClick={() => setMode(mode === 'menu' ? 'closed' : 'menu')}>⋯</button>
-    {mode === 'menu' && <div className="comm-contact-menu">
-      <button type="button" disabled={disabled} onClick={() => { setDraft(contact.nickname); setMode('rename') }}>{t('contact.rename')}</button>
-      <button type="button" disabled={disabled} title={t('contact.removeDetail')} onClick={() => { setMode('closed'); void onRemove(contact.nickname) }}>{t('contact.remove')}</button>
+    <IconButton type="button" size="sm" variant="ghost" aria-label={t('contact.actions', { name: contact.nickname })} title={t('contact.actions', { name: contact.nickname })} aria-expanded={mode === 'menu'} disabled={disabled}
+      onClick={() => setMode(mode === 'menu' ? 'closed' : 'menu')}><Icon name="more" /></IconButton>
+    {mode === 'menu' && <div className="comm-menu comm-contact-menu">
+      <button type="button" disabled={disabled} onClick={() => { setDraft(contact.nickname); setMode('rename') }}><Icon name="edit" />{t('contact.rename')}</button>
+      <button type="button" className="comm-menu-danger" disabled={disabled} title={t('contact.removeDetail')} onClick={() => { setMode('closed'); void onRemove(contact.nickname) }}><Icon name="trash" />{t('contact.remove')}</button>
     </div>}
   </div>
 }
@@ -552,13 +554,15 @@ export default function CommunicationPage() {
   }
 
   const restoreUi = <>
-    <button type="button" disabled={pending !== null} onClick={() => void chooseBackup()}>{t('restore.button')}</button>
-    {restore && <form className="comm-setup-form" aria-label={t('restore.button')} onSubmit={(event) => { event.preventDefault(); void submitRestore() }}>
-      <p className="comm-muted">{t('restore.file', { file: restore.fileName })}</p>
-      <label>{t('restore.nickname')}<input value={restoreNickname} onChange={(event) => setRestoreNickname(event.target.value)} /></label>
+    <Button type="button" size="sm" disabled={pending !== null} onClick={() => void chooseBackup()}><Icon name="upload" />{t('restore.button')}</Button>
+    {restore && <form className="comm-form comm-form-box" aria-label={t('restore.button')} onSubmit={(event) => { event.preventDefault(); void submitRestore() }}>
+      <p className="comm-muted"><Icon name="lock" />{t('restore.file', { file: restore.fileName })}</p>
+      <label className="comm-field">{t('restore.nickname')}<input value={restoreNickname} onChange={(event) => setRestoreNickname(event.target.value)} /></label>
       <label className="comm-checkbox"><input type="checkbox" checked={restoreDefault} onChange={(event) => setRestoreDefault(event.target.checked)} />{t('restore.makeDefault')}</label>
-      <button type="submit" disabled={pending !== null || !restoreNickname.trim()}>{t('restore.submit')}</button>
-      <button type="button" onClick={() => setRestore(null)}>{t('restore.cancel')}</button>
+      <div className="comm-actions">
+        <Button type="submit" size="sm" disabled={pending !== null || !restoreNickname.trim()}>{t('restore.submit')}</Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setRestore(null)}>{t('restore.cancel')}</Button>
+      </div>
     </form>}
   </>
 
@@ -749,55 +753,64 @@ export default function CommunicationPage() {
       ? !identities.some((identity) => identity.default) ? 'no_identity'
         : !relays.configured ? 'no_relay' : 'ready'
       : null
-  return (
-    <main className={`content comm-page${settingsOpen ? ' settings-open' : ''}`}>
-      {loadError && <ErrorNotice className="comm-alert" message={loadError} actionLabel={t('action.retry')} detailsLabel={t('error.details')} onAction={() => void refresh()} details={loadErrorDetails} />}
-      {pending === 'install' && <p role="status">{t('action.installing')}</p>}
-      {notice && <div role="status" className="comm-notice">
-        <span>{notice}</span>
-        {exportedPath && <button type="button" onClick={() => void revealExported(exportedPath)}>{revealLabel}</button>}
-      </div>}
-      {warnings.map((warning) => <div key={warning} role="status" className="comm-warning">{warning}</div>)}
-
-      {setupState && (setupState !== 'ready' || settingsOpen) && <section className="comm-card" data-testid="comm-setup" data-state={setupState} aria-label={t('wizard.title')}>
-        {actionError && setupState !== 'ready' && <div role="alert" className="comm-alert">{t('error.action', { message: actionError })}</div>}
+  const peerName = selectedGroup?.name ?? contacts?.find((c) => c.npub === selectedPeer)?.nickname ?? (selectedPeer ? shortNpub(selectedPeer) : '')
+  const online = daemon?.process.state === 'running' && daemon.relay_probe?.connected !== false
+  const stepMark = <span className="comm-step-mark"><Icon name="check" size={12} /><span className="tl-sr">{t('wizard.stepDone')}</span></span>
+  const wizardShown = setupState && (setupState !== 'ready' || settingsOpen)
+  // With the settings panel open the wizard sits under its heading (docs/ui/glass comm-set).
+  const settingsInPanel = settingsOpen && !setupOnly
+  const wizardCard = <section className="comm-card" data-testid="comm-setup" data-state={setupState} aria-label={t('wizard.title')}>
+        {actionError && setupState !== 'ready' && <ToolNotice role="alert" tone="danger" className="comm-alert">{t('error.action', { message: actionError })}</ToolNotice>}
         <h2>{t('wizard.title')}</h2>
         <ol className="comm-steps">
-          <li aria-current={setupState === 'not_installed' || setupState === 'installing' ? 'step' : undefined}>{t('wizard.download')}{setupState !== 'not_installed' && setupState !== 'installing' ? <span className="comm-step-mark"> ✓</span> : null}</li>
-          <li aria-current={setupState === 'no_identity' ? 'step' : undefined}>{t('wizard.identity')}{setupState === 'no_relay' || setupState === 'ready' ? <span className="comm-step-mark"> ✓</span> : null}</li>
-          <li aria-current={setupState === 'no_relay' ? 'step' : undefined}>{t('wizard.relay')}{setupState === 'ready' && !handshakeFailed ? <span className="comm-step-mark"> ✓</span> : null}</li>
+          <li aria-current={setupState === 'not_installed' || setupState === 'installing' ? 'step' : undefined} data-done={setupState !== 'not_installed' && setupState !== 'installing' || undefined}>{t('wizard.download')}{setupState !== 'not_installed' && setupState !== 'installing' ? stepMark : null}</li>
+          <li aria-current={setupState === 'no_identity' ? 'step' : undefined} data-done={setupState === 'no_relay' || setupState === 'ready' || undefined}>{t('wizard.identity')}{setupState === 'no_relay' || setupState === 'ready' ? stepMark : null}</li>
+          <li aria-current={setupState === 'no_relay' ? 'step' : undefined} data-done={setupState === 'ready' && !handshakeFailed || undefined}>{t('wizard.relay')}{setupState === 'ready' && !handshakeFailed ? stepMark : null}</li>
         </ol>
         {setupState === 'no_identity' && <>
-          <form className="comm-setup-form" onSubmit={(event) => { event.preventDefault(); void runAction('create') }}>
-            <label>{t('wizard.name')}<input value={nickname} onChange={(event) => setNickname(event.target.value)} /></label>
-            <button disabled={pending !== null || refreshing || !nickname.trim()}>{t('wizard.identity')}</button>
+          <form className="comm-form comm-form-row" onSubmit={(event) => { event.preventDefault(); void runAction('create') }}>
+            <label className="comm-field">{t('wizard.name')}<input value={nickname} onChange={(event) => setNickname(event.target.value)} /></label>
+            <Button type="submit" variant="primary" disabled={pending !== null || refreshing || !nickname.trim()}>{t('wizard.identity')}</Button>
           </form>
-          <button type="button" disabled={pending !== null} onClick={() => setImportOpen(!importOpen)}>{t('wizard.importKey')}</button>
-          {restoreUi}
-          {importOpen && <div className="comm-setup-form">
+          <div className="comm-actions">
+            <Button type="button" size="sm" disabled={pending !== null} onClick={() => setImportOpen(!importOpen)}><Icon name="lock" />{t('wizard.importKey')}</Button>
+            {restoreUi}
+          </div>
+          {importOpen && <div className="comm-form comm-form-box">
             <p className="comm-muted">{t('wizard.importGuide')}</p>
-            <button type="button" disabled={pending !== null || refreshing} onClick={() => void runAction('import')}>{t('wizard.import')}</button>
+            <div className="comm-actions"><Button type="button" size="sm" disabled={pending !== null || refreshing} onClick={() => void runAction('import')}><Icon name="folder" />{t('wizard.import')}</Button></div>
           </div>}
         </>}
-        {(setupState === 'no_relay' || setupState === 'ready') && <form className="comm-setup-form" onSubmit={(event) => { event.preventDefault(); void runAction('relay') }}>
-          <label>{t('wizard.relayServer')}<select value={relayUrl} onChange={(event) => setSelectedRelay(event.target.value)}>
+        {(setupState === 'no_relay' || setupState === 'ready') && <form className="comm-form comm-form-row" onSubmit={(event) => { event.preventDefault(); void runAction('relay') }}>
+          <label className="comm-field comm-field-wide">{t('wizard.relayServer')}<select value={relayUrl} onChange={(event) => setSelectedRelay(event.target.value)}>
             {defaults.map((relay) => <option key={relay.name} value={relay.url}>{relay.name} · {relay.url}</option>)}
             {relays?.relays.filter((url) => !defaults.some((relay) => relay.url === url)).map((url) => <option key={url} value={url}>{url}</option>)}
           </select></label>
-          <button disabled={pending !== null || refreshing || !relayUrl}>{t('wizard.relay')}</button>
+          <Button type="submit" variant={setupState === 'no_relay' ? 'primary' : 'secondary'} disabled={pending !== null || refreshing || !relayUrl}>{t('wizard.relay')}</Button>
         </form>}
         {setupState === 'ready' && <p className="comm-muted">{handshakeFailed ? t('wizard.relaySavedFailed') : t('wizard.ready')}</p>}
-      </section>}
+      </section>
+  return (
+    <main className={`content comm-page${settingsOpen ? ' settings-open' : ''}`}>
+      {loadError && <ErrorNotice className="comm-alert" message={loadError} actionLabel={t('action.retry')} detailsLabel={t('error.details')} onAction={() => void refresh()} details={loadErrorDetails} />}
+      {pending === 'install' && <ToolLoading>{t('action.installing')}</ToolLoading>}
+      {notice && <ToolNotice role="status" tone="success" className="comm-notice"
+        action={exportedPath ? <Button type="button" size="sm" onClick={() => void revealExported(exportedPath)}><Icon name="folder" />{revealLabel}</Button> : undefined}>
+        <span>{notice}</span>
+      </ToolNotice>}
+      {warnings.map((warning) => <ToolNotice key={warning} role="status" tone="warning" className="comm-warning">{warning}</ToolNotice>)}
+
+      {wizardShown && !settingsInPanel && wizardCard}
 
       {notConfigured && (
-        <section className="comm-card" role="status" aria-label={t(notConfigured.kind === 'config' ? 'setup.configTitle' : 'setup.title')}>
-          <h2>{t(notConfigured.kind === 'config' ? 'setup.configTitle' : 'setup.title')}</h2>
+        <section className="comm-card comm-unconfigured" role="status" aria-label={t(notConfigured.kind === 'config' ? 'setup.configTitle' : 'setup.title')}>
+          <h2><Icon name={notConfigured.kind === 'config' ? 'warning' : 'mail'} />{t(notConfigured.kind === 'config' ? 'setup.configTitle' : 'setup.title')}</h2>
           {notConfigured.kind === 'config' ? <p className="comm-muted">{t('setup.configGuide')}</p> : notConfigured.kind === 'binary' ? <>
             <p className="comm-muted">{t('setup.binaryGuide')}</p>
-            {daemon?.installable === true ? <button type="button" disabled={pending !== null}
+            {daemon?.installable === true ? <div className="comm-actions"><Button type="button" disabled={pending !== null}
               onClick={() => void runAction('install')}>
-              {pending === 'install' ? t('action.installing') : t('action.install')}
-            </button> : <p className="comm-muted">{t('setup.unsupported')}</p>}
+              <Icon name="download" />{pending === 'install' ? t('action.installing') : t('action.install')}
+            </Button></div> : <p className="comm-muted">{t('setup.unsupported')}</p>}
           </> : <>
             <p className="comm-muted">{t('setup.guide')}</p>
             <p><code>{t('setup.command')}</code></p>
@@ -807,26 +820,33 @@ export default function CommunicationPage() {
       )}
 
       {!settingsOpen && <section className="comm-chat-shell" aria-label={t('chat.title')}>
-        {actionError && setupState === 'ready' && <div role="alert" className="comm-alert comm-chat-action-alert">{t('error.action', { message: actionError })}</div>}
+        {actionError && setupState === 'ready' && <ToolNotice role="alert" tone="danger" className="comm-alert comm-chat-action-alert">{t('error.action', { message: actionError })}</ToolNotice>}
         <aside className="comm-chat-sidebar" aria-label={t('chat.conversations')}>
           <div className="comm-chat-sidebar-head"><h1>{t('chat.title')}</h1><div className="comm-add-menu">
-            <button type="button" aria-label={t('group.newConversation')} aria-expanded={addOpen} disabled={setupOnly} onClick={() => setAddOpen(open => !open)}>+</button>
-            {addOpen && <div className="comm-add-popover" onKeyDown={event => { if (event.key === 'Escape') setAddOpen(false) }}>
-              <button type="button" onClick={() => { setAddOpen(false); setSettingsOpen(true); setTimeout(() => contactNameRef.current?.focus(), 0) }}>{t('contact.add')}</button>
-              <button type="button" onClick={() => { setAddOpen(false); setCreateGroupOpen(true) }}>{t('group.new')}</button>
+            <IconButton type="button" size="sm" variant="ghost" aria-label={t('group.newConversation')} title={t('group.newConversation')} aria-expanded={addOpen} disabled={setupOnly} onClick={() => setAddOpen(open => !open)}><Icon name="plus" /></IconButton>
+            {addOpen && <div className="comm-menu comm-add-popover" onKeyDown={event => { if (event.key === 'Escape') setAddOpen(false) }}>
+              <button type="button" onClick={() => { setAddOpen(false); setSettingsOpen(true); setTimeout(() => contactNameRef.current?.focus(), 0) }}><Icon name="plus" />{t('contact.add')}</button>
+              <button type="button" onClick={() => { setAddOpen(false); setCreateGroupOpen(true) }}><Icon name="chat" />{t('group.new')}</button>
             </div>}
           </div></div>
           {createGroupOpen && <CreateGroup contacts={contacts ?? []} onClose={() => setCreateGroupOpen(false)} onCreated={id => { setSelection({ kind: 'group', id }); setCreateGroupOpen(false); void loadGroups() }} />}
-          <input aria-label={t('chat.search')} placeholder={t('chat.search')} value={contactSearch} onChange={(event) => setContactSearch(event.target.value)} />
-          {groupError && <p role="alert" className="comm-alert">{t('group.loadFailed', { message: groupError })}</p>}
+          <label className="comm-search"><Icon name="search" /><input aria-label={t('chat.search')} placeholder={t('chat.search')} value={contactSearch} onChange={(event) => setContactSearch(event.target.value)} /></label>
+          {groupError && <ToolNotice role="alert" tone="danger" className="comm-alert comm-side-alert">{t('group.loadFailed', { message: groupError })}</ToolNotice>}
           <div className="comm-conversation-list"><ConversationList contacts={contacts ?? []} groups={groups} history={history ?? []} conversationHistory={conversationHistory} identities={identities ?? []} selection={selection} search={contactSearch} onSelect={setSelection} /></div>
-          <div className="comm-my-address"><span className={daemon?.process.state === 'running' && daemon.relay_probe?.connected !== false ? 'online-dot' : 'offline-dot'} />
-            <div><strong>{t('chat.myAddress')}</strong><small>{shortNpub(identities?.find((item) => item.default)?.npub ?? '')} · {daemon?.process.state === 'running' && daemon.relay_probe?.connected !== false ? t('chat.connected') : t('chat.disconnected')}</small>{copyFeedback && <small role={copyFeedback === t('identity.copyFailed') ? 'alert' : 'status'} className={copyFeedback === t('identity.copyFailed') ? 'comm-copy-feedback failed' : 'comm-copy-feedback'}>{copyFeedback}</small>}</div>
-            <button type="button" disabled={!identities?.find((item) => item.default)} onClick={() => { const me = identities?.find((item) => item.default); if (me) void copyNpub(me.npub) }}>{t('identity.copy')}</button>
+          <div className="comm-my-address"><span className={online ? 'online-dot' : 'offline-dot'} />
+            <div><strong>{t('chat.myAddress')}</strong><small>{shortNpub(identities?.find((item) => item.default)?.npub ?? '')} · {online ? t('chat.connected') : t('chat.disconnected')}</small>{copyFeedback && <small role={copyFeedback === t('identity.copyFailed') ? 'alert' : 'status'} className={copyFeedback === t('identity.copyFailed') ? 'comm-copy-feedback failed' : 'comm-copy-feedback'}>{copyFeedback}</small>}</div>
+            <IconButton type="button" size="sm" variant="ghost" aria-label={t('identity.copy')} title={t('identity.copy')} disabled={!identities?.find((item) => item.default)} onClick={() => { const me = identities?.find((item) => item.default); if (me) void copyNpub(me.npub) }}><Icon name="copy" /></IconButton>
           </div>
         </aside>
         <div className="comm-chat-main">
-          <header className="comm-chat-header"><span className="comm-avatar">{(selectedGroup?.name ?? contacts?.find((c) => c.npub === selectedPeer)?.nickname ?? (selectedPeer ? shortNpub(selectedPeer) : '•')).slice(0, 1).toUpperCase()}</span><div>{selectedGroup ? <h2>{selectedGroup.name}</h2> : <strong>{selectedPeer ? contacts?.find((c) => c.npub === selectedPeer)?.nickname ?? shortNpub(selectedPeer) : t('chat.select')}</strong>}<small>{selectedGroup ? t('group.label') : selectedPeer ? t('chat.encrypted') : ''}</small></div>{!selectedGroup && contacts?.filter((c) => c.npub === selectedPeer).map(contactActions)}{selectedPeer && !contacts?.some((c) => c.npub === selectedPeer) && <button type="button" onClick={() => { setContactNpub(selectedPeer); setContactError(null); setSettingsOpen(true); setTimeout(() => contactNameRef.current?.focus(), 0) }}>{t('message.addContact')}</button>}<button type="button" onClick={() => void refresh()} disabled={refreshing || pending !== null}>{refreshing ? t('action.refreshing') : t('action.refresh')}</button>{!setupOnly && <button type="button" onClick={() => setSettingsOpen((open) => !open)}>{t('chat.settings')}</button>}</header>
+          <header className="comm-chat-header">
+            {(selectedGroup || selectedPeer) && <span className="comm-avatar" aria-hidden="true">{peerName.slice(0, 1).toUpperCase()}</span>}
+            <div>{selectedGroup ? <h2>{selectedGroup.name}</h2> : <strong>{selectedPeer ? contacts?.find((c) => c.npub === selectedPeer)?.nickname ?? shortNpub(selectedPeer) : t('chat.select')}</strong>}<small>{selectedGroup ? t('group.label') : selectedPeer ? t('chat.encrypted') : ''}</small></div>
+            {selectedPeer && !contacts?.some((c) => c.npub === selectedPeer) && <Button type="button" size="sm" onClick={() => { setContactNpub(selectedPeer); setContactError(null); setSettingsOpen(true); setTimeout(() => contactNameRef.current?.focus(), 0) }}><Icon name="plus" />{t('message.addContact')}</Button>}
+            <IconButton type="button" size="sm" variant="ghost" aria-label={refreshing ? t('action.refreshing') : t('action.refresh')} title={refreshing ? t('action.refreshing') : t('action.refresh')} onClick={() => void refresh()} disabled={refreshing || pending !== null}><Icon name="refresh" /></IconButton>
+            {!selectedGroup && contacts?.filter((c) => c.npub === selectedPeer).map(contactActions)}
+            {!setupOnly && <Button type="button" size="sm" onClick={() => setSettingsOpen((open) => !open)}><Icon name="sliders" />{t('chat.settings')}</Button>}
+          </header>
           {selectedGroup ? <GroupChat key={selectedGroup.group_id} group={selectedGroup} contacts={contacts ?? []} identities={identities ?? []} refreshTick={groupRefreshTick} onRefresh={() => void loadGroups()} /> : <>
           <div className="comm-message-stream" ref={streamRef} onScroll={(event) => { const el = event.currentTarget; streamWasAtBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100 }}>
             {selectedPeer ? (() => {
@@ -846,34 +866,36 @@ export default function CommunicationPage() {
                 return <div key={item.id} className={`comm-message-row${isMine ? ' mine' : ''}`}>{newDay && <span className="comm-day-label">{dayLabel}</span>}<div className="comm-message-bubble">{item.content}<small>{item.id.startsWith('pending-') ? t('message.sending') : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div></div>
               })
               const localMessages = localOutgoing.filter((item) => item.peer === selectedPeer)
-              return messages.length || localMessages.length ? [...rendered, ...localMessages.map((item) => <div key={item.id} className="comm-message-row mine"><div className={`comm-message-bubble${item.state === 'failed' ? ' failed' : ''}`}>{item.content}<small>{item.state === 'sending' ? t('message.sending') : item.state === 'failed' ? item.error : new Date(item.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small>{item.state === 'failed' && <><button type="button" onClick={() => void submitMessage(item)}>{t('message.retry')}</button><button type="button" onClick={() => setLocalOutgoing((items) => items.filter((entry) => entry.id !== item.id))}>{t('message.delete')}</button></>}</div></div>)] : <p className="comm-chat-empty">{t('chat.empty')}</p>
+              return messages.length || localMessages.length ? [...rendered, ...localMessages.map((item) => <div key={item.id} className="comm-message-row mine"><div className={`comm-message-bubble${item.state === 'failed' ? ' failed' : ''}`}>{item.content}<small>{item.state === 'sending' ? t('message.sending') : item.state === 'failed' ? <><Icon name="error" size={12} />{item.error}</> : new Date(item.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small>{item.state === 'failed' && <span className="comm-bubble-actions"><button type="button" className="comm-link" onClick={() => void submitMessage(item)}>{t('message.retry')}</button><button type="button" className="comm-link" onClick={() => setLocalOutgoing((items) => items.filter((entry) => entry.id !== item.id))}>{t('message.delete')}</button></span>}</div></div>)] : <p className="comm-chat-empty">{t('chat.empty')}</p>
             })() : <p className="comm-chat-empty">{t('chat.empty')}</p>}
           </div>
-          <form className="comm-composer" onSubmit={(event) => { event.preventDefault(); void submitMessage() }}><textarea aria-label={t('chat.input')} value={messageText} onChange={(event) => setMessageText(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submitMessage() } }} placeholder={t('chat.input')} disabled={!selectedPeer} /><button type="submit" disabled={!selectedPeer || !messageText.trim() || pending === 'send'}>{pending === 'send' ? t('message.sending') : t('message.send')}</button></form>
+          <form className="comm-composer" onSubmit={(event) => { event.preventDefault(); void submitMessage() }}><textarea aria-label={t('chat.input')} value={messageText} onChange={(event) => setMessageText(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submitMessage() } }} placeholder={t('chat.input')} disabled={!selectedPeer} /><IconButton type="submit" className="comm-send" variant={messageText.trim() && selectedPeer && pending !== 'send' ? 'primary' : 'secondary'} aria-label={pending === 'send' ? t('message.sending') : t('message.send')} title={pending === 'send' ? t('message.sending') : t('message.send')} disabled={!selectedPeer || !messageText.trim() || pending === 'send'}><Icon name="send" /></IconButton></form>
           </>}
         </div>
       </section>}
 
-      {settingsOpen && !setupOnly && <section className="comm-settings-panel" aria-label={t('chat.settings')}>{actionError && <div role="alert" className="comm-alert">{t('error.action', { message: actionError })}</div>}<div className="comm-section-heading"><button type="button" className="comm-back-button" onClick={() => setSettingsOpen(false)}>← {t('chat.backToChats')}</button><h2>{t('chat.settings')}</h2><div className="comm-actions"><button type="button" onClick={() => void refresh()} disabled={refreshing || pending !== null}>{refreshing ? t('action.refreshing') : t('action.refresh')}</button></div></div>
+      {settingsOpen && !setupOnly && <section className="comm-settings-panel" aria-label={t('chat.settings')}>{actionError && <ToolNotice role="alert" tone="danger" className="comm-alert">{t('error.action', { message: actionError })}</ToolNotice>}<div className="comm-section-heading"><Button type="button" size="sm" variant="ghost" className="comm-back-button" onClick={() => setSettingsOpen(false)}><Icon name="back" />{t('chat.backToChats')}</Button><h2>{t('chat.settings')}</h2><div className="comm-actions"><Button type="button" size="sm" onClick={() => void refresh()} disabled={refreshing || pending !== null}><Icon name="refresh" />{refreshing ? t('action.refreshing') : t('action.refresh')}</Button></div></div>
+      {wizardShown && wizardCard}
+      <div className="comm-settings-grid">
       <section className="comm-card">
         <h2>{t('section.identities')}</h2>
         {identities === null ? <p className="comm-muted">{t('empty.data')}</p> : identities.length === 0 ? <p className="comm-muted">{t('empty.identities')}</p> : (
           <div className="comm-table-wrap"><table><thead><tr><th>{t('table.nickname')}</th><th>{t('table.publicKey')}</th><th>{t('table.default')}</th><th>{t('table.keystore')}</th><th>{t('identity.actions')}</th></tr></thead><tbody>
             {identities.map((identity) => <tr key={identity.nickname}>
-              <td>{identity.nickname}</td><td className="comm-key">{identity.npub}</td>
-              <td>{identity.default ? t('table.default') : '—'}</td><td>{identity.encrypted ? t('value.encrypted') : t('value.unencrypted')}</td>
+              <td className="comm-strong">{identity.nickname}</td><td className="comm-key">{identity.npub}</td>
+              <td>{identity.default ? <Badge>{t('table.default')}</Badge> : '—'}</td><td>{identity.encrypted ? <span className="comm-with-icon"><Icon name="lock" size={12} />{t('value.encrypted')}</span> : <span className="comm-bad">{t('value.unencrypted')}</span>}</td>
               <td className="comm-row-actions">
-                <button type="button" onClick={() => void copyNpub(identity.npub)} aria-label={`${t('identity.copy')} ${identity.nickname}`}>
-                  {copied === identity.npub ? t('identity.copied') : t('identity.copy')}
-                </button>
-                <button type="button" disabled={pending !== null} onClick={() => void exportKey(identity.nickname)} aria-label={`${t('export.button')} ${identity.nickname}`}>
-                  {t('export.button')}
-                </button>
+                <Button type="button" size="sm" onClick={() => void copyNpub(identity.npub)} aria-label={`${t('identity.copy')} ${identity.nickname}`}>
+                  <Icon name={copied === identity.npub ? 'check' : 'copy'} />{copied === identity.npub ? t('identity.copied') : t('identity.copy')}
+                </Button>
+                <Button type="button" size="sm" variant="danger" disabled={pending !== null} onClick={() => void exportKey(identity.nickname)} aria-label={`${t('export.button')} ${identity.nickname}`}>
+                  <Icon name="download" />{t('export.button')}
+                </Button>
               </td>
             </tr>)}
           </tbody></table></div>
         )}
-        {identities !== null && identities.length > 0 && <div className="comm-row-actions">{restoreUi}</div>}
+        {identities !== null && identities.length > 0 && <div className="comm-row-actions comm-restore">{restoreUi}</div>}
         {identities?.some((identity) => identity.default) && <p className="comm-muted">{t('identity.myAddress')}</p>}
       </section>
 
@@ -884,7 +906,7 @@ export default function CommunicationPage() {
         {contacts === null ? <p className="comm-muted">{t('empty.data')}</p> : contacts.length === 0 ? <p className="comm-muted">{t('empty.contacts')}</p> : (
           <div className="comm-table-wrap"><table><thead><tr><th>{t('table.nickname')}</th><th>{t('table.publicKey')}</th><th>{t('table.role')}</th></tr></thead><tbody>
             {contacts.map((contact) => <tr key={`${contact.nickname}:${contact.npub}`}>
-              <td><div className="comm-contact-name"><span>{contact.nickname}</span>{contactActions(contact)}</div></td><td className="comm-key">{contact.npub}</td><td>{contact.role || '—'}</td>
+              <td><div className="comm-contact-name"><span className="comm-strong">{contact.nickname}</span>{contactActions(contact)}</div></td><td className="comm-key">{contact.npub}</td><td>{contact.role || '—'}</td>
             </tr>)}
           </tbody></table></div>
         )}
@@ -892,57 +914,58 @@ export default function CommunicationPage() {
 
       <section className="comm-card" aria-label={t('contact.add')}>
         <h2>{t('contact.add')}</h2>
-        <form aria-label={t('contact.add')} className="comm-setup-form" onSubmit={(event) => { event.preventDefault(); void submitContact() }}>
-          <label>{t('contact.nickname')}<input ref={contactNameRef} value={contactName} onChange={(event) => setContactName(event.target.value)} /></label>
-          <label>{t('contact.npub')}<input value={contactNpub} placeholder="npub1…" onChange={(event) => { setContactNpub(event.target.value); setContactError(null) }} /></label>
-          <label>{t('contact.role')}<input value={contactRole} onChange={(event) => setContactRole(event.target.value)} /></label>
-          <button type="submit" disabled={pending !== null || !contactName.trim() || !contactNpub.trim()}>{t('contact.add')}</button>
-          {contactError && <p role="alert" className="comm-alert">{contactError}</p>}
-          {contactNotice && <p role="status" className="comm-notice">{contactNotice}</p>}
+        <form aria-label={t('contact.add')} className="comm-form comm-form-row" onSubmit={(event) => { event.preventDefault(); void submitContact() }}>
+          <label className="comm-field">{t('contact.nickname')}<input ref={contactNameRef} value={contactName} onChange={(event) => setContactName(event.target.value)} /></label>
+          <label className="comm-field comm-field-wide">{t('contact.npub')}<input value={contactNpub} placeholder="npub1…" onChange={(event) => { setContactNpub(event.target.value); setContactError(null) }} /></label>
+          <label className="comm-field">{t('contact.role')}<input value={contactRole} onChange={(event) => setContactRole(event.target.value)} /></label>
+          <Button type="submit" size="sm" disabled={pending !== null || !contactName.trim() || !contactNpub.trim()}><Icon name="plus" />{t('contact.add')}</Button>
+          {contactError && <p role="alert" className="comm-inline-error">{contactError}</p>}
+          {contactNotice && <p role="status" className="comm-inline-notice">{contactNotice}</p>}
         </form>
       </section>
 
       <section className="comm-card">
         <h2>{t('section.relay')}</h2>
         {relays === null ? <p className="comm-muted">{t('empty.data')}</p> : <>
-          <p>{t('relay.source', { source: relays.source, status: relays.configured ? t('value.configured') : t('value.notConfigured') })}</p>
-          {relays.relays.length ? <ul>{relays.relays.map((relay) => <li key={relay}>{relay}</li>)}</ul> : <p className="comm-muted">{t('empty.relay')}</p>}
+          <p className="comm-muted">{t('relay.source', { source: relays.source, status: relays.configured ? t('value.configured') : t('value.notConfigured') })}</p>
+          {relays.relays.length ? <ul className="comm-relay-list">{relays.relays.map((relay) => <li key={relay}>{relay}</li>)}</ul> : <p className="comm-muted">{t('empty.relay')}</p>}
         </>}
         <form className="comm-relay-form" onSubmit={(event) => {
           event.preventDefault()
           if (!hasValidRelayList(relayDraft)) return
           void saveRelays()
         }}>
-          <label>{t('relay.lines')}<textarea rows={4} value={relayDraft} onChange={(event) => {
+          <label className="comm-field">{t('relay.lines')}<textarea rows={4} value={relayDraft} onChange={(event) => {
             relayDraftDirty.current = true
             setRelayDraft(event.target.value)
           }} /></label>
           <div className="comm-actions">
-            <button type="submit" disabled={pending !== null || !hasValidRelayList(relayDraft)}>
+            <Button type="submit" size="sm" disabled={pending !== null || !hasValidRelayList(relayDraft)}>
               {pending === 'relaySave' ? t('relay.saving') : t('relay.save')}
-            </button>
-            <button type="button" onClick={() => void probeRelay()} disabled={pending !== null}>
-              {pending === 'relayProbe' ? t('relay.probing') : t('relay.probe')}
-            </button>
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => void probeRelay()} disabled={pending !== null}>
+              <Icon name="pulse" />{pending === 'relayProbe' ? t('relay.probing') : t('relay.probe')}
+            </Button>
+            <a className="comm-link comm-self-host" href={RELAY_SELF_HOST_GUIDE_URL} target="_blank" rel="noreferrer">{t('relay.selfHost')}<Icon name="external" size={12} /></a>
           </div>
         </form>
-        <p className="comm-muted"><a href={RELAY_SELF_HOST_GUIDE_URL} target="_blank" rel="noreferrer">{t('relay.selfHost')}</a></p>
       </section>
 
-      <section className="comm-card">
+      <section className="comm-card comm-service-card">
         <div className="comm-section-heading"><h2>{t('section.service')}</h2><span className={isFresh && hyphae?.state === 'ready' ? 'comm-fresh-indicator' : 'comm-muted'}>{isFresh ? t('data.fresh') : t('data.stale')}</span></div>
         <DaemonStatusView status={daemon} phase={hyphaePhase} fresh={isFresh} />
         <div className="comm-actions">
-          <button type="button" onClick={() => void runAction('start')} disabled={pending !== null}>{t('action.start')}</button>
-          <button type="button" onClick={() => void runAction('stop')} disabled={pending !== null || !serviceStoppable} title={stopTitle}>{t('action.stop')}</button>
+          <Button type="button" size="sm" onClick={() => void runAction('start')} disabled={pending !== null}><Icon name="play" />{t('action.start')}</Button>
+          <Button type="button" size="sm" onClick={() => void runAction('stop')} disabled={pending !== null || !serviceStoppable} title={stopTitle}><Icon name="stop" />{t('action.stop')}</Button>
         </div>
         {showUnlock && <form className="comm-unlock" aria-label={t('unlock.title')} onSubmit={(event) => { event.preventDefault(); void runAction('unlock') }}>
-          <p className="comm-muted comm-unlock-explain">{t('unlock.explain')}</p>
+          <p className="comm-muted comm-unlock-explain"><Icon name="lock" />{t('unlock.explain')}</p>
           <label className="comm-checkbox"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />{t('password.remember')}</label>
-          <button type="submit" disabled={pending !== null}>{pending === 'unlock' ? t('action.unlocking') : t('action.unlock')}</button>
+          <Button type="submit" size="sm" disabled={pending !== null}>{pending === 'unlock' ? t('action.unlocking') : t('action.unlock')}</Button>
           {unlockError && <p role="alert" className="comm-unlock-error">{unlockError}</p>}
         </form>}
       </section>
+      </div>
       </section>}
     </main>
   )
