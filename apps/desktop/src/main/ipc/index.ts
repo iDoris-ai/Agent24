@@ -10,6 +10,9 @@ import { createNavPrefsStore } from '../nav-prefs'
 import { createChatHistoryStore } from '../chat-history'
 import { withDocumentsDelegation } from '../documents-delegation'
 import { daemonCliEndpoint, daemonConnection, daemonElevation, getBackendEndpoint, getDaemonStartupFailure } from '../backend-manager'
+import { tryDataDir } from '../data-dir'
+import { revealDaemonLog } from '../startup-log'
+import { startupSnapshot } from '../../shared/startup-gate'
 import { findAllowedRoute, proxyError, timeoutFor, withKnowledgeBinding } from '../backend-proxy'
 import { approvalConfirmShown } from '../elevated-request'
 import { sendModuleWrite } from '../module-delegation'
@@ -48,6 +51,7 @@ import type {
   LiteKnowledgeStatus,
   BackendEndpointResult,
   BackendRefusalResult,
+  BackendStartupResult,
   BackendProxyRequest,
   BackendProxyResponse,
   OmlxStartResult,
@@ -821,6 +825,19 @@ export function registerIpcHandlers(options: {
     return startupFailure ? { port, startupFailure } : { port }
   })
   handle(IpcChannels.BackendRefusal, (): BackendRefusalResult | null => options.backendRefusal?.() ?? null)
+  handle(IpcChannels.BackendStartup, (): BackendStartupResult => startupSnapshot({
+    connection: daemonConnection(),
+    startupFailure: getDaemonStartupFailure(),
+    refusal: options.backendRefusal?.() ?? null,
+  }))
+  handle(IpcChannels.BackendRevealLog, (): boolean => revealDaemonLog({
+    dataDir: tryDataDir,
+    stat: (file) => {
+      const info = fs.statSync(file, { throwIfNoEntry: false })
+      return info ? { mtimeMs: info.mtimeMs, isFile: info.isFile() } : null
+    },
+    show: (file) => { shell.showItemInFolder(file) },
+  }))
   handle(IpcChannels.DocumentsRequest, (_event, req: unknown) =>
     withDocumentsDelegation(() => documentsCall(req, daemonCliEndpoint)),
   )

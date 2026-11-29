@@ -43,6 +43,11 @@ export const IpcChannels = {
   ShellOpenExternal: 'shell:open-external',
   BackendProxy: 'backend:proxy',
   BackendEndpoint: 'backend:endpoint',
+  // Usable daemon connection (port + credential), not "a process is alive".
+  BackendStartup: 'backend:startup',
+  BackendReady: 'backend:ready',
+  // Reveal the daemon log main already writes. The renderer passes no path.
+  BackendRevealLog: 'backend:reveal-log',
   // QA 0.6.1 §3c: why the service daemon did not take this app, if it did not.
   BackendRefusal: 'backend:refusal',
   // A1: elevated daemon operations the generic `backendProxy` no longer
@@ -511,6 +516,13 @@ export interface DaemonStartupFailure {
 export interface BackendEndpointResult {
   port: number | null
   startupFailure?: DaemonStartupFailure
+}
+
+/** Whether main can call the daemon. `connected` is never "the process is alive". */
+export interface BackendStartupResult {
+  connected: boolean
+  startupFailure: DaemonStartupFailure | null
+  refusal: BackendRefusalResult | null
 }
 
 /** The service daemon did not enrol this app: its code, and whether retrying
