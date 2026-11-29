@@ -11,6 +11,9 @@ import type { DocumentsModuleStatus } from '../../shared/ipc-types'
 import { useT } from '../i18n'
 import { modulesManagerMessages } from './ModulesManager.i18n'
 import { KernelConsentCard } from '../kernel-consent/KernelConsentCard'
+import { Badge, Button, PageHeader } from '../ui'
+import { Icon } from '../components/Icon'
+import { ToolGroup, ToolLoading, ToolNotice } from './toolParts'
 
 // REV-01 (ADR-037 decision 1): the node-daemon-era npm module list / install /
 // marketplace sections are gone; this page now manages only the kernel-mounted
@@ -107,25 +110,16 @@ export default function ModulesManagerPage() {
     mod.name === DOCUMENTS && docStatus !== null && !docStatus.installed
 
   const restartHint = (): string => t(docStatus?.externalDaemon ? 'docmod.restartCli' : 'docmod.restartTray')
-  const PILL = { fontSize: 12, fontWeight: 600, padding: '5px 14px', borderRadius: 20, cursor: 'pointer' } as const
-  const NOTE_BADGE = {
-    fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 12,
-    background: 'rgba(224,160,32,0.12)', color: '#e0a020', border: '1px solid rgba(224,160,32,0.25)',
-  } as const
 
   /** The documents row's own controls: Uninstall while installed; once
    *  removed, what the daemon still lists goes away when it restarts. */
   function documentsControls(mod: DomainOsView) {
     if (mod.name !== DOCUMENTS || docStatus === null) return null
-    if (!docStatus.installed) return <span title={restartHint()} style={NOTE_BADGE}>{t('docmod.removedPending')}</span>
+    if (!docStatus.installed) return <span title={restartHint()} className="ui-badge ui-badge--warning">{t('docmod.removedPending')}</span>
     return (
-      <button
-        onClick={() => void documentsAction('uninstall')}
-        disabled={docBusy}
-        style={{ ...PILL, background: 'rgba(244,67,54,0.08)', color: '#f44336', border: '1px solid rgba(244,67,54,0.3)' }}
-      >
+      <Button type="button" size="sm" variant="danger" onClick={() => void documentsAction('uninstall')} disabled={docBusy}>
         {docBusy ? '…' : t('docmod.uninstallButton')}
-      </button>
+      </Button>
     )
   }
 
@@ -135,144 +129,103 @@ export default function ModulesManagerPage() {
     if (docStatus === null || osModules.some((m) => m.name === DOCUMENTS)) return null
     if (!docStatus.installed && !docStatus.bundled) return null
     return (
-      <div key={DOCUMENTS} style={{ background: 'var(--surface2)', borderRadius: 10, padding: '14px 18px', border: '1px dashed var(--border)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>{DOCUMENTS}</div>
-            <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+      <div key={DOCUMENTS} className="tl-card tl-card--dashed">
+        <div className="tl-row">
+          <span className="tl-row-icon"><Icon name="box" /></span>
+          <div className="tl-row-main">
+            <div className="tl-row-title">{DOCUMENTS}</div>
+            <div className="tl-row-desc">
               {docStatus.installed ? t('docmod.installedPending') : t('docmod.notInstalled')}
             </div>
+            {docStatus.installed && <div className="tl-row-desc">{restartHint()}</div>}
           </div>
-          {docStatus.installed ? (
-            <span title={restartHint()} style={NOTE_BADGE}>{t('os.restartRequired')}</span>
-          ) : (
-            <button
-              onClick={() => void documentsAction('install')}
-              disabled={docBusy}
-              style={{ ...PILL, background: 'rgba(76,175,80,0.15)', color: '#4caf50', border: '1px solid #4caf5066' }}
-            >
-              {docBusy ? '…' : t('docmod.installButton')}
-            </button>
-          )}
+          <div className="tl-row-side">
+            {docStatus.installed ? (
+              <span title={restartHint()} className="ui-badge ui-badge--warning">{t('os.restartRequired')}</span>
+            ) : (
+              <Button type="button" size="sm" onClick={() => void documentsAction('install')} disabled={docBusy}>
+                {docBusy ? '…' : t('docmod.installButton')}
+              </Button>
+            )}
+          </div>
         </div>
-        {docStatus.installed && <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 8 }}>{restartHint()}</div>}
       </div>
     )
   }
 
-  const OS_STATE_META: Record<string, { label: string; color: string }> = {
-    mounted: { label: t('os.state.mounted'), color: '#4caf50' },
-    disabled: { label: t('os.state.disabled'), color: '#888' },
-    degraded: { label: t('os.state.degraded'), color: '#ff9800' },
-    refused: { label: t('os.state.refused'), color: '#f44336' },
+  const OS_STATE_META: Record<string, { label: string; tone: 'success' | 'neutral' | 'warning' | 'danger' }> = {
+    mounted: { label: t('os.state.mounted'), tone: 'success' },
+    disabled: { label: t('os.state.disabled'), tone: 'neutral' },
+    degraded: { label: t('os.state.degraded'), tone: 'warning' },
+    refused: { label: t('os.state.refused'), tone: 'danger' },
   }
 
   function renderOsModule(mod: DomainOsView) {
-    const meta = OS_STATE_META[mod.state] ?? { label: mod.state, color: '#888' }
+    const meta = OS_STATE_META[mod.state] ?? { label: mod.state, tone: 'neutral' as const }
     return (
-      <div key={mod.name} style={{
-        background: 'var(--surface2)', borderRadius: 10, padding: '14px 18px',
-        border: `1px solid ${mod.enabled ? 'var(--border)' : 'rgba(255,255,255,0.05)'}`,
-        opacity: mod.enabled ? 1 : 0.6, transition: 'opacity 0.2s',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>{mod.name}</div>
-            <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>{mod.namespace} · v{mod.version}</div>
+      <li key={mod.name} className={`tl-row tl-row--top${mod.enabled ? '' : ' tl-row--muted'}`}>
+        <span className="tl-row-icon"><Icon name="box" /></span>
+        <div className="tl-row-main">
+          <div className="tl-row-title">
+            <span>{mod.name}</span>
+            <Badge tone={meta.tone}>{meta.label}</Badge>
+            {mod.restart_required && <span title={t('os.restartTitle')} className="ui-badge ui-badge--warning">{t('os.restartRequired')}</span>}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {mod.restart_required && (
-              <span title={t('os.restartTitle')} style={{
-                fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 12,
-                background: 'rgba(224,160,32,0.12)', color: '#e0a020', border: '1px solid rgba(224,160,32,0.25)',
-              }}>{t('os.restartRequired')}</span>
-            )}
-            <span style={{
-              fontSize: 10, fontWeight: 700, padding: '2px 8px', borderRadius: 12,
-              background: `${meta.color}22`, color: meta.color, border: `1px solid ${meta.color}44`,
-            }}>{meta.label}</span>
-            {documentsControls(mod)}
-            {!removedPending(mod) && <button
-              onClick={() => void toggleOs(mod)}
-              disabled={osToggling === mod.name}
-              style={{
-                fontSize: 12, fontWeight: 600, padding: '5px 14px', borderRadius: 20, cursor: 'pointer',
-                background: mod.enabled ? 'rgba(76,175,80,0.15)' : 'rgba(255,255,255,0.05)',
-                color: mod.enabled ? '#4caf50' : 'var(--muted)',
-                border: mod.enabled ? '1px solid #4caf5066' : '1px solid var(--border)',
-              }}
-            >
-              {osToggling === mod.name ? '…' : mod.enabled ? t('os.disable') : t('os.enable')}
-            </button>}
-          </div>
+          <div className="tl-row-desc">{mod.namespace} · v{mod.version}</div>
+          {mod.detail && <div className="tl-row-desc">{mod.detail}</div>}
+          {mod.name === DOCUMENTS && docStatus !== null && !docStatus.installed && (
+            <div className="tl-row-desc">{restartHint()}</div>
+          )}
+          {mod.granted.length > 0 && (
+            <div className="tl-row-tags">
+              {mod.granted.map((g) => <span key={g} title={t('os.grantedTitle')} className="tag">{g}</span>)}
+            </div>
+          )}
+          {mod.missing_models.length > 0 && (
+            <div className="tl-row-desc tl-bad">
+              {t('os.missingModels', { models: mod.missing_models.join(', ') })}
+            </div>
+          )}
         </div>
-        {mod.detail && <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 8 }}>{mod.detail}</div>}
-        {mod.name === DOCUMENTS && docStatus !== null && !docStatus.installed && (
-          <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 8 }}>{restartHint()}</div>
-        )}
-        {mod.granted.length > 0 && (
-          <div style={{ marginTop: 6, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-            {mod.granted.map((g) => (
-              <span key={g} title={t('os.grantedTitle')} style={{
-                fontSize: 10, padding: '1px 7px', borderRadius: 8,
-                background: 'rgba(255,255,255,0.06)', color: 'var(--muted)', border: '1px solid var(--border)',
-              }}>{g}</span>
-            ))}
-          </div>
-        )}
-        {mod.missing_models.length > 0 && (
-          <div style={{ fontSize: 11, color: '#f44336', marginTop: 6 }}>
-            {t('os.missingModels', { models: mod.missing_models.join(', ') })}
-          </div>
-        )}
-      </div>
+        <div className="tl-row-side">
+          {documentsControls(mod)}
+          {!removedPending(mod) && (
+            <Button type="button" size="sm" variant={mod.enabled ? 'danger' : 'secondary'}
+              onClick={() => void toggleOs(mod)} disabled={osToggling === mod.name}>
+              {osToggling === mod.name ? '…' : mod.enabled ? t('os.disable') : t('os.enable')}
+            </Button>
+          )}
+        </div>
+      </li>
     )
   }
 
+  const refresh = <Button type="button" size="sm" variant="ghost" onClick={() => void loadOs()}><Icon name="refresh" />{t('refresh')}</Button>
+  const absent = !osLoading && !osError ? renderDocumentsAbsent() : null
+
   return (
-    <div className="content">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-        <div className="page-title">{t('title')}</div>
-        <button className="btn btn-ghost" onClick={() => void loadOs()} style={{ fontSize: 12 }}>{t('refresh')}</button>
-      </div>
-      <div className="page-sub">{t('sub')}</div>
+    <div className="content tl-page">
+      <PageHeader title={t('title')} subtitle={t('sub')} actions={refresh} />
 
       {/* ── FU-90: OS 模块（内核挂载的进程外 domain-OS 模块，如 Sin90）── */}
-      <div style={{ marginTop: 16, padding: '14px 18px', background: 'var(--surface2)', borderRadius: 10, border: '1px solid var(--border)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-          <div style={{ fontWeight: 600, fontSize: 13 }}>{t('os.title')}</div>
-          <button className="btn btn-ghost" onClick={() => void loadOs()} style={{ fontSize: 11 }}>{t('refresh')}</button>
-        </div>
-        {osError && (
-          <div style={{ color: '#f44336', fontSize: 12, padding: '8px 12px', marginBottom: 8, background: 'rgba(244,67,54,0.1)', borderRadius: 6, border: '1px solid rgba(244,67,54,0.3)' }}>
-            {osError}
-          </div>
-        )}
-        {docError && (
-          <div role="alert" style={{ color: '#f44336', fontSize: 12, padding: '8px 12px', marginBottom: 8, background: 'rgba(244,67,54,0.1)', borderRadius: 6, border: '1px solid rgba(244,67,54,0.3)', whiteSpace: 'pre-line' }}>
-            {docError}
-          </div>
-        )}
-        {osRegistryError && (
-          <div style={{ color: '#ff9800', fontSize: 12, padding: '8px 12px', marginBottom: 8, background: 'rgba(255,152,0,0.1)', borderRadius: 6, border: '1px solid rgba(255,152,0,0.3)' }}>
-            {osRegistryError}
-          </div>
-        )}
+      <ToolGroup title={t('os.title')}>
+        {osError && <ToolNotice tone="danger">{osError}</ToolNotice>}
+        {docError && <ToolNotice tone="danger" role="alert" className="tl-pre-line">{docError}</ToolNotice>}
+        {osRegistryError && <ToolNotice tone="warning">{osRegistryError}</ToolNotice>}
         {osLoading ? (
-          <div style={{ color: 'var(--muted)', fontSize: 12, padding: '12px 0', textAlign: 'center' }}>{t('loading')}</div>
+          <ToolLoading>{t('loading')}</ToolLoading>
         ) : (
           <>
-            {osModules.length === 0 && (
-              <div style={{ color: 'var(--muted)', fontSize: 12, padding: '12px 0' }}>{t('os.empty')}</div>
+            {osModules.length === 0 ? (
+              <div className="tl-card"><p className="tl-empty">{t('os.empty')}</p></div>
+            ) : (
+              <ul className="tl-card tl-list">{osModules.map((m) => renderOsModule(m))}</ul>
             )}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {osModules.map((m) => renderOsModule(m))}
-              {!osError && renderDocumentsAbsent()}
-            </div>
+            {absent}
             {asking && <KernelConsentCard name={asking} onDecided={() => setAsking(null)} />}
           </>
         )}
-      </div>
+      </ToolGroup>
     </div>
   )
 }

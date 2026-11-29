@@ -145,3 +145,4 @@
 .cap-progress .tl-row-title .icon-line { color: var(--muted); }
 .cap-mounted-head { margin-bottom: 14px; }
 .cap-mounted-actions { display: flex; justify-content: flex-end; }
+.tl-pre-line .tl-notice-body { white-space: pre-line; }
