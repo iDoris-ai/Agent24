@@ -146,11 +146,6 @@ button { cursor: pointer; font-family: var(--font); }
   -webkit-app-region: no-drag;
 }
 .nav-pin-more:hover, .nav-pin-more:focus-visible { opacity: 1; color: var(--text); background: var(--surface2); }
-.capability-breadcrumb { display: flex; align-items: center; gap: 8px; padding: 12px 24px; font-size: var(--fs-body); }
-.capability-breadcrumb button { background: none; border: 0; color: var(--accent); padding: 4px 0; }
-.capability-list { padding-left: 20px; }
-.capability-list li { margin: 12px 0; }
-.capability-list p { color: var(--muted); font-size: var(--fs-body); margin-top: 6px; }
 
 .nav-section { font-size: var(--fs-label); font-weight: 600; color: var(--muted); padding: 14px 20px 4px; letter-spacing: 0.8px; text-transform: uppercase; }
 
@@ -241,38 +236,6 @@ button { cursor: pointer; font-family: var(--font); }
 .voice-row-error { border-color: var(--danger); }
 .voice-row-error .voice-row-badge { color: var(--danger); }
 
-/* ── Capabilities page ── */
-.cap-overview { margin-bottom: 14px; }
-.cap-banner {
-  font-size: var(--fs-body); line-height: 1.5; background: var(--accent-dim);
-  border: 1px solid var(--border); border-radius: var(--radius);
-  padding: 10px 14px; margin-bottom: 18px;
-}
-.cap-groups { display: flex; flex-direction: column; gap: 22px; }
-.cap-group h2 {
-  font-size: var(--fs-label); font-weight: 600; color: var(--muted); margin-bottom: 4px;
-}
-.cap-blurb { font-size: var(--fs-small); color: var(--muted); margin-bottom: 10px; }
-.cap-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
-/* .cap-row 是列表行，外观在 ui/ui.css */
-.cap-copy { flex: 1; min-width: 0; }
-.cap-titleline { display: flex; align-items: center; gap: 8px; }
-.cap-name {
-  background: none; border: none; padding: 0; font-size: var(--fs-body); font-weight: 600;
-  color: var(--text); text-align: left;
-}
-.cap-name:hover { color: var(--accent); }
-.cap-desc { font-size: var(--fs-small); color: var(--muted); margin-top: 2px; }
-.cap-grants { font-size: var(--fs-small); color: var(--muted); margin-top: 2px; }
-.cap-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.cap-actions .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.cap-count { font-weight: 700; color: var(--text); }
-.skill-table { width: 100%; border-collapse: collapse; font-size: var(--fs-body); }
-.skill-table th, .skill-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-.skill-table th { font-size: var(--fs-small); color: var(--muted); font-weight: 600; }
-.skill-row-bad { color: var(--danger); }
-.skill-dep-bad { color: var(--danger); font-weight: 700; }
-.skill-actions { display: flex; gap: 6px; white-space: nowrap; }
 
 /* Assistant replies rendered from Markdown (components/Markdown.tsx). */
 .md { white-space: normal; }

@@ -17,6 +17,10 @@ import type { ComponentIsolation } from '../components/componentApi'
 import type { KernelConsentClass } from '../kernel-consent/kernelConsentApi'
 import { kernelCapabilityPhrase } from '../kernel-consent/KernelConsentCard'
 import { kernelConsentMessages } from '../kernel-consent/kernelConsent.i18n'
+import { Button, PageHeader } from '../ui'
+import { Icon } from '../components/Icon'
+import { NAV_ICON } from '../capabilities/icons'
+import { ToolGroup, ToolNotice } from './toolParts'
 
 /** Row that shows the pending-approval count. Matches the capability id. */
 
@@ -108,25 +112,27 @@ export default function CapabilitiesPage({ statusFor, grantsFor, isolationFor, c
     .filter((group) => group.items.length > 0)
 
   return (
-    <main className="content">
-      <h1 className="page-title">{t('page.title')}</h1>
-      <p className="page-sub">{t('page.subtitle')}</p>
+    <main className="content tl-page">
+      <PageHeader title={t('page.title')} subtitle={t('page.subtitle')} />
 
-      <div className="setting-row cap-overview">
-        <label htmlFor={`${baseId}-overview`}>{t('overview.show')}</label>
-        <input
-          id={`${baseId}-overview`}
-          type="checkbox"
-          checked={prefs.showOverview}
-          onChange={(event) => {
-            const showOverview = event.target.checked
-            commit(prev => ({ ...prev, showOverview }))
-          }}
-        />
+      <div className="tl-card">
+        <div className="tl-row">
+          <label className="tl-row-main tl-row-title" htmlFor={`${baseId}-overview`}>{t('overview.show')}</label>
+          <input
+            id={`${baseId}-overview`}
+            type="checkbox"
+            className="tl-switch"
+            checked={prefs.showOverview}
+            onChange={(event) => {
+              const showOverview = event.target.checked
+              commit(prev => ({ ...prev, showOverview }))
+            }}
+          />
+        </div>
       </div>
 
       {slotsFull && (
-        <p className="cap-banner">
+        <ToolNotice icon="pin" className="cap-banner">
           {t('banner.before')}
           <a
             href="#settings"
@@ -138,74 +144,72 @@ export default function CapabilitiesPage({ statusFor, grantsFor, isolationFor, c
             {t('banner.settings')}
           </a>
           {t('banner.after')}
-        </p>
+        </ToolNotice>
       )}
 
-      <div className="cap-groups">
-        {groups.map(({ group, items }) => {
-          const copy = GROUP_COPY[group]
-          const headingId = `${baseId}-${group}`
-          return (
-            <section key={group} className="cap-group" role="region" aria-labelledby={headingId}>
-              <h2 id={headingId}>{t(copy.title)}</h2>
-              <p className="cap-blurb">{t(copy.blurb)}</p>
-              <ul className="cap-list">
-                {items.map((def) => {
-                  const name = c(def.nameKey)
-                  const pin = pinOf(def)
-                  const grants = grantsFor?.(def.id)
-                  const grantText = grants === undefined ? undefined
-                    : t('grants.line', {
-                      grants: grants.length === 0
-                        ? t('grants.none')
-                        : grants.map((id) => kernelCapabilityPhrase(consentText, id)).join(t('grants.sep')),
-                    })
-                  const consent = consentFor?.(def.id)
-                  const canStop = consent === 'granted' || consent === 'missing'
-                  return (
-                    <li key={def.id} className="cap-row" aria-label={name}>
-                      <div className="cap-copy">
-                        <div className="cap-titleline">
-                          <button type="button" className="cap-name" onClick={() => open(def.id, 'capabilities')}>
-                            {name}
-                          </button>
-                        </div>
-                        <p className="cap-desc">{c(def.descKey)}</p>
-                        {grantText !== undefined && <p className="cap-grants">{grantText}</p>}
-                      </div>
-                      <div className="cap-actions">
-                        <IsolationTag isolation={isolationFor?.(def.id)} />
-                        <span className="tag cap-status">{statusText(def)}</span>
-                        <button type="button" className="btn btn-ghost" onClick={() => open(def.id, 'capabilities')}>
-                          {t('action.open')}
-                        </button>
-                        {canStop && (
-                          <button type="button" className="btn btn-ghost" onClick={() => onRevoke?.(def.id)}>
-                            {consentText('stop')}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          aria-pressed={pin.pressed}
-                          aria-label={`${pin.label} ${name}`}
-                          disabled={pin.disabled}
-                          onClick={() => {
-                            if (pin.disabled || !pin.next) return
-                            commit(pin.next)
-                          }}
-                        >
-                          {pin.label}
-                        </button>
-                      </div>
-                    </li>
-                  )
-                })}
-              </ul>
-            </section>
-          )
-        })}
-      </div>
+      {groups.map(({ group, items }) => {
+        const copy = GROUP_COPY[group]
+        const headingId = `${baseId}-${group}`
+        return (
+          <ToolGroup key={group} role="region" title={t(copy.title)} titleId={headingId} description={t(copy.blurb)}>
+            <ul className="tl-card tl-list">
+              {items.map((def) => {
+                const name = c(def.nameKey)
+                const pin = pinOf(def)
+                const grants = grantsFor?.(def.id)
+                const grantText = grants === undefined ? undefined
+                  : t('grants.line', {
+                    grants: grants.length === 0
+                      ? t('grants.none')
+                      : grants.map((id) => kernelCapabilityPhrase(consentText, id)).join(t('grants.sep')),
+                  })
+                const consent = consentFor?.(def.id)
+                const canStop = consent === 'granted' || consent === 'missing'
+                return (
+                  <li key={def.id} className="tl-row" aria-label={name}>
+                    <span className="tl-row-icon"><Icon name={NAV_ICON[def.id] ?? 'box'} /></span>
+                    <div className="tl-row-main">
+                      <button type="button" className="tl-title-button" onClick={() => open(def.id, 'capabilities')}>
+                        {name}
+                      </button>
+                      <p className="tl-row-desc">{c(def.descKey)}</p>
+                      {grantText !== undefined && <p className="tl-row-desc">{grantText}</p>}
+                    </div>
+                    <div className="tl-row-side">
+                      <IsolationTag isolation={isolationFor?.(def.id)} />
+                      <span className="tag cap-status">{statusText(def)}</span>
+                      <Button type="button" size="sm" onClick={() => open(def.id, 'capabilities')}>
+                        {t('action.open')}
+                      </Button>
+                      {canStop && (
+                        <Button type="button" size="sm" variant="ghost" onClick={() => onRevoke?.(def.id)}>
+                          {consentText('stop')}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="tl-pin"
+                        aria-pressed={pin.pressed}
+                        aria-label={`${pin.label} ${name}`}
+                        disabled={pin.disabled}
+                        onClick={() => {
+                          if (pin.disabled || !pin.next) return
+                          commit(pin.next)
+                        }}
+                      >
+                        <Icon name="pin" filled={pin.pressed} />
+                        {pin.label}
+                      </Button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </ToolGroup>
+        )
+      })}
       <SkillBar />
     </main>
   )
