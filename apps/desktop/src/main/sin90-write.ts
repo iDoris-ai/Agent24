@@ -85,7 +85,16 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
     case 'evaluatePriority': {
       const advice = req['advice']
       if (advice !== undefined && typeof advice !== 'string') return bad()
-      return caller.request(route('POST', '/api/v1/sin90/ai/priority/evaluate', advice === undefined ? {} : { advice }), human)
+      // A present id is targeted. Dropping a bad id would evaluate every unfinished task.
+      if ('taskIds' in req || 'task_ids' in req) return bad()
+      const body: Record<string, unknown> = {}
+      if ('id' in req) {
+        const task = id(req['id'])
+        if (!task) return bad()
+        body['task_ids'] = [task]
+      }
+      if (advice !== undefined) body['advice'] = advice
+      return caller.request(route('POST', '/api/v1/sin90/ai/priority/evaluate', body), human)
     }
     case 'overridePriority': {
       const task = id(req['id'])
@@ -304,7 +313,8 @@ export function defaultBackupFileName(now: Date = new Date()): string {
   const y = now.getFullYear()
   const m = String(now.getMonth() + 1).padStart(2, '0')
   const d = String(now.getDate()).padStart(2, '0')
-  return `sin90-backup-${y}${m}${d}.json`
+  const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(value => String(value).padStart(2, '0')).join('')
+  return `sin90-backup-${y}${m}${d}-${time}.json`
 }
 
 export interface Sin90DialogBridge {
@@ -334,8 +344,20 @@ export const defaultFsBridge: Sin90FsBridge = {
     return readFile(p, enc)
   },
   writeFile: async (p, c, enc) => {
-    const { writeFile } = await import('node:fs/promises')
-    return writeFile(p, c, enc)
+    const { open, rename, rm } = await import('node:fs/promises')
+    const temp = `${p}.${randomBytes(8).toString('hex')}.tmp`
+    const file = await open(temp, 'wx', 0o600)
+    try {
+      try {
+        await file.writeFile(c, enc)
+        await file.sync()
+      } finally {
+        await file.close()
+      }
+      await rename(temp, p)
+    } finally {
+      await rm(temp, { force: true })
+    }
   },
 }
 

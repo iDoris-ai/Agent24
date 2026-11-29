@@ -1,3 +1,6 @@
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { BackendProxyRequest, BackendProxyResponse } from '../shared/ipc-types'
 import {
@@ -126,6 +129,30 @@ describe('performSin90Write', () => {
 
   })
 
+  it('replaces the selected backup with a complete, importable snapshot', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sin90-export-'))
+    try {
+      const file = join(dir, 'backup.json')
+      await writeFile(file, 'previous backup')
+      const dialogs = {
+        showSaveDialog: async () => ({ canceled: false, filePath: file }),
+        showOpenDialog: async () => ({ canceled: false, filePaths: [file] }),
+      }
+      const { api, request } = caller(true)
+      const snapshot = { format: 'sin90-backup', tables: { sin90_tasks: [{ id: 't1', status: 'done' }] } }
+      request.mockResolvedValueOnce({ ok: true, status: 200, data: snapshot })
+      expect((await exportSin90ToFile(api, dialogs)).ok).toBe(true)
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(snapshot)
+      expect(await readdir(dir)).toEqual(['backup.json'])
+      expect((await importSin90FromFile(api, dialogs)).ok).toBe(true)
+      expect(request).toHaveBeenLastCalledWith({
+        method: 'POST', path: '/api/v1/sin90/data/import', body: { backup: snapshot },
+      }, HUMAN)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('exportSin90ToFile handles success, cancel, and failures', async () => {
     const { api, request } = caller(true)
     const written: Record<string, string> = {}
@@ -231,6 +258,28 @@ describe('Sin90 loop contract writes', () => {
   it('rejects non-string evaluation advice before sending a request', async () => {
     const { api, request } = caller(true)
     expect((await performSin90Write({ op: 'evaluatePriority', advice: 42 }, api)).ok).toBe(false)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('evaluates only the captured task ids and still attaches the human key', async () => {
+    const { api, request } = caller(true)
+    await performSin90Write({ op: 'evaluatePriority', id: 'task_1' }, api)
+    await performSin90Write({ op: 'evaluatePriority', id: 'task_1', advice: '先安排用户访谈' }, api)
+    expect(request.mock.calls).toEqual([
+      [{ method: 'POST', path: '/api/v1/sin90/ai/priority/evaluate', body: { task_ids: ['task_1'] } }, HUMAN],
+      [{ method: 'POST', path: '/api/v1/sin90/ai/priority/evaluate', body: { task_ids: ['task_1'], advice: '先安排用户访谈' } }, HUMAN],
+    ])
+  })
+
+  it('refuses a targeted evaluation that would fall back to every unfinished task', async () => {
+    const { api, request } = caller(true)
+    for (const body of [
+      { op: 'evaluatePriority', id: '' },
+      { op: 'evaluatePriority', id: '../x' },
+      { op: 'evaluatePriority', id: 'task_1', taskIds: ['task_2'] },
+      { op: 'evaluatePriority', taskIds: [] },
+      { op: 'evaluatePriority', task_ids: [] },
+    ]) expect((await performSin90Write(body, api)).ok).toBe(false)
     expect(request).not.toHaveBeenCalled()
   })
 

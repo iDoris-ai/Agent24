@@ -91,7 +91,7 @@ button { cursor: pointer; font-family: var(--font); }
   -webkit-app-region: drag;
 }
 .sidebar-logo span { font-size: 11px; font-weight: 400; color: var(--muted); display: block; margin-top: 2px; }
-.sidebar-logo-text { flex: 1; white-space: nowrap; }
+.sidebar-logo-text { flex: 1; white-space: nowrap; align-self: center; }
 .sidebar-logo-img { width: 27px; height: 30px; margin-right: 10px; flex-shrink: 0; }
 .sidebar-wordmark { display: block; height: 16px; }
 
@@ -636,3 +636,5 @@ button { cursor: pointer; font-family: var(--font); }
 .compare-ins { color: var(--success); text-decoration: none; background: var(--accent-dim); }
 .compare-note, .compare-where { color: var(--muted); font-size: 12px; }
 .compare-wheres { display: flex; gap: 8px; align-items: center; margin-top: 2px; }
+
+.topbar-version { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }

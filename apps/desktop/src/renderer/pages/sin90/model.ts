@@ -47,6 +47,8 @@ export interface Sin90Task {
   week_id: string | null
   title: string
   status: string
+  /** Present on `GET /tasks`. Today slices may omit it. */
+  created_at?: string
 }
 
 export interface Sin90Block {
@@ -129,7 +131,8 @@ export function parseTask(v: unknown): Sin90Task | null {
   const title = str(v['title'])
   const status = str(v['status'])
   if (!id || !title || !status) return null
-  return { id, direction_id: optStr(v['direction_id']), week_id: optStr(v['week_id']), title, status }
+  const created = str(v['created_at'])
+  return { id, direction_id: optStr(v['direction_id']), week_id: optStr(v['week_id']), title, status, ...(created ? { created_at: created } : {}) }
 }
 
 export function parseBlock(v: unknown): Sin90Block | null {

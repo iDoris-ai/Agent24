@@ -46,6 +46,47 @@ export function readPriority(value: unknown): Priority {
   const human_override = 'human_override' in value ? decision(value.human_override) : null
   return { task_id: value.task_id, evaluation_status: value.evaluation_status, ai, human_override, effective: human_override ?? ai }
 }
+export const ALL_TASKS_PAGE_SIZE = 10
+
+export function taskCreatedAt(task: { created_at?: string }): number | null {
+  if (!task.created_at) return null
+  const time = Date.parse(task.created_at)
+  return Number.isNaN(time) ? null : time
+}
+
+/** Newest created_at first. Tasks without a usable timestamp stay at the end, ordered by id. */
+export function tasksByCreatedDesc<T extends { id: string; created_at?: string }>(tasks: readonly T[]): T[] {
+  return tasks.slice().sort((a, b) => {
+    const later = taskCreatedAt(b) ?? Number.NEGATIVE_INFINITY
+    const earlier = taskCreatedAt(a) ?? Number.NEGATIVE_INFINITY
+    if (later !== earlier) return later - earlier
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
+}
+
+/** Inclusive created_at bounds. Null when no task has a usable timestamp. */
+export function createdDateRange(tasks: readonly { created_at?: string }[]): { from: string; to: string } | null {
+  let min = Infinity
+  let max = -Infinity
+  let from = ''
+  let to = ''
+  for (const task of tasks) {
+    const time = taskCreatedAt(task)
+    if (time === null || !task.created_at) continue
+    if (time < min) { min = time; from = task.created_at }
+    if (time > max) { max = time; to = task.created_at }
+  }
+  return from && to ? { from, to } : null
+}
+
+export function pageCount(total: number, size = ALL_TASKS_PAGE_SIZE): number {
+  if (size < 1) return 1
+  return Math.max(1, Math.ceil(total / size))
+}
+
+export function countTasksById(rows: readonly { task_id: string }[]): number {
+  return new Set(rows.map((row) => row.task_id)).size
+}
 export function readCompletedTasks(value: unknown): CompletionEvidence[] | null {
   if (typeof value !== 'object' || value === null || !('completed_tasks' in value) || !Array.isArray(value.completed_tasks)) return null
   return value.completed_tasks.flatMap((row: unknown) => {

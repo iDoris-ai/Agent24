@@ -1,12 +1,22 @@
 import { useEffect, useState } from 'react'
 import { Button, Select, TextArea } from '../../ui'
-import { useT } from '../../i18n'
-import { fetchCompletionMaterial, fetchPriority, fetchTasks } from './api'
+import { useLocale, useT } from '../../i18n'
+import { fetchCompletionMaterial, fetchPriority, taskCatalogFor } from './api'
 import { isoWeekUTC, type Sin90Task, type Sin90Today } from './model'
-import { isQuadrant, quadrants, type CompletionEvidence, type Priority } from './loop-model'
+import { ALL_TASKS_PAGE_SIZE, countTasksById, createdDateRange, isQuadrant, pageCount, quadrants, tasksByCreatedDesc, type CompletionEvidence, type Priority, type Quadrant } from './loop-model'
 import { sin90Messages } from './Sin90.i18n'
 
 type Write = (body: Record<string, unknown>) => void
+
+function useWeeklyCompletions(revision: Sin90Today | null) {
+  const [rows, setRows] = useState<CompletionEvidence[] | null>(null)
+  useEffect(() => {
+    let live = true
+    void fetchCompletionMaterial(isoWeekUTC(new Date())).catch(() => null).then((value) => { if (live) setRows(value) })
+    return () => { live = false }
+  }, [revision])
+  return rows
+}
 
 export function PriorityBoard({ today, enabled, write, complete }: {
   today: Sin90Today; enabled: boolean; write: Write; complete: (task: Sin90Task) => void
@@ -15,13 +25,13 @@ export function PriorityBoard({ today, enabled, write, complete }: {
   const [tasks, setTasks] = useState<Sin90Task[]>([])
   const [priorities, setPriorities] = useState<Map<string, Priority | null>>(new Map())
   const [loading, setLoading] = useState(true)
-  const [advice, setAdvice] = useState('')
+  const completions = useWeeklyCompletions(today)
   useEffect(() => {
     let live = true
     setLoading(true)
     void (async () => {
-      const all = await fetchTasks().catch(() => [])
-      const rows = [...new Map([...all, ...today.must_do, ...today.inbox, ...today.carry_over_candidates].map((task) => [task.id, task])).values()]
+      const all = await taskCatalogFor(today)
+      const rows = [...new Map([...(all ?? []), ...today.must_do, ...today.inbox, ...today.carry_over_candidates].map((task) => [task.id, task])).values()]
         .filter((task) => !['done', 'dropped', 'carried_over'].includes(task.status))
       const records = await Promise.all(rows.map(async (task): Promise<[string, Priority | null]> => [task.id, await fetchPriority(task.id).catch(() => null)]))
       if (live) { setTasks(rows); setPriorities(new Map(records)); setLoading(false) }
@@ -29,51 +39,186 @@ export function PriorityBoard({ today, enabled, write, complete }: {
     return () => { live = false }
   }, [today])
   const supported = [...priorities.values()].some((priority) => priority !== null)
+  const quadrantOf = (task: Sin90Task): Quadrant | null => priorities.get(task.id)?.effective?.quadrant ?? null
+  const tasksIn = (quadrant: Quadrant | null) => tasks.filter((task) => quadrantOf(task) === quadrant)
+  const shown = (count: number | null) => count === null ? '—' : String(count)
+  const counts = [
+    ...quadrants.map((quadrant) => ({ label: t(`q.${quadrant}`), count: loading ? null : tasksIn(quadrant).length })),
+    { label: t('unevaluated'), count: loading ? null : tasksIn(null).length },
+    { label: t('completedTaskCount'), count: completions === null ? null : countTasksById(completions) },
+  ]
   return <section aria-label={t('priorityBoard')} className="sin90-stack">
-    <div className="sin90-row"><h2>{t('priorityBoard')}</h2><Button disabled={!enabled || loading || !supported} onClick={() => write({ op: 'evaluatePriority', ...(advice.trim() ? { advice } : {}) })}>{t('evaluatePriority')}</Button></div>
-    <TextArea id="priority-advice" label={t('priorityAdvice')} value={advice} disabled={!enabled || loading || !supported} onChange={(event) => setAdvice(event.target.value)} />
+    <header className="sin90-priority-heading">
+      <h2>{t('priorityBoard')}</h2>
+      <ul className="sin90-priority-counts" aria-label={t('priorityBoard')}>
+        {counts.map((item) => <li key={item.label}><span>{item.label}</span><strong>{shown(item.count)}</strong></li>)}
+      </ul>
+    </header>
     {loading ? <p role="status">{t('loading')}</p> : <>
-      {!supported && <p className="sin90-muted">{t('priorityUnavailable')}</p>}
-      <div className="sin90-quadrants">{[...quadrants, 'unevaluated' as const].map((quadrant) => {
-        const rows = tasks.filter((task) => (priorities.get(task.id)?.effective?.quadrant ?? 'unevaluated') === quadrant)
-        const title = quadrant === 'unevaluated' ? t('unevaluated') : t(`q.${quadrant}`)
+      {tasks.length > 0 && !supported && <p className="sin90-muted">{t('priorityUnavailable')}</p>}
+      <div className="sin90-quadrants">{quadrants.map((quadrant) => {
+        const rows = tasksIn(quadrant)
+        const title = t(`q.${quadrant}`)
         return <section aria-label={title} className={`sin90-quadrant sin90-quadrant-${quadrant}`} key={quadrant}>
-          <h3>{title}</h3>{quadrant !== 'unevaluated' && <p>{t(`qAction.${quadrant}`)}</p>}
-          <ul className="sin90-queue">{rows.map((task) => <li key={task.id} aria-label={task.title} className="sin90-quadrant-task">
-            <div className="sin90-row"><Button size="sm" disabled={!enabled} onClick={() => complete(task)}>{t('action.done')}</Button><strong>{task.title}</strong></div>
-            <PriorityEditor task={task} priority={priorities.get(task.id) ?? null} enabled={enabled} write={write} />
-          </li>)}</ul>{rows.length === 0 && <p className="sin90-muted">{t('none')}</p>}
+          <h3>{title}</h3><p>{t(`qAction.${quadrant}`)}</p>
+          <ul className="sin90-queue">{rows.map((task) => {
+            const priority = priorities.get(task.id) ?? null
+            return <li key={task.id} aria-label={task.title} className="sin90-quadrant-task">
+              <div className="sin90-classified-row">
+                <strong>{task.title}</strong>
+                <span className="sin90-priority-source">{priority?.human_override ? t('priorityHuman') : t('prioritySystem')}</span>
+                <Button size="sm" disabled={!enabled} onClick={() => complete(task)}>{t('action.done')}</Button>
+              </div>
+            </li>
+          })}</ul>{rows.length === 0 && <p className="sin90-muted">{t('none')}</p>}
         </section>
       })}</div>
     </>}
+    <div className="sin90-priority-split">
+      <section aria-label={t('unevaluated')} className="sin90-priority-column">
+        <h3>{t('unevaluated')}</h3>
+        {loading ? <p role="status">{t('loading')}</p> : <>
+          <ul className="sin90-queue">{tasksIn(null).map((task) => <UnevaluatedTask key={task.id} task={task} priority={priorities.get(task.id) ?? null} enabled={enabled} write={write} complete={complete} />)}</ul>
+          {tasksIn(null).length === 0 && <p className="sin90-muted">{t('none')}</p>}
+        </>}
+      </section>
+      <CompletedWeek rows={completions} />
+    </div>
   </section>
 }
-function PriorityEditor({ task, priority, enabled, write }: { task: Sin90Task; priority: Priority | null; enabled: boolean; write: Write }) {
+
+function UnevaluatedTask({ task, priority, enabled, write, complete }: {
+  task: Sin90Task; priority: Priority | null; enabled: boolean; write: Write; complete: (task: Sin90Task) => void
+}) {
   const t = useT(sin90Messages)
-  const [quadrant, setQuadrant] = useState(priority?.effective?.quadrant ?? 'schedule')
-  const [reason, setReason] = useState(priority?.human_override?.rationale ?? '')
-  return <details><summary>{t('priorityDetails')}</summary>
-    <p>{t('aiAssessment')}：{priority?.ai ? `${t(`q.${priority.ai.quadrant}`)} · ${priority.ai.rationale}` : t('noAssessment')}</p>
-    {priority?.human_override && <p>{t('myDecision')}：{t(`q.${priority.human_override.quadrant}`)} · {priority.human_override.rationale}</p>}
-    <Select id={`priority-${task.id}`} label={t('myDecision')} value={quadrant} disabled={!enabled || !priority} onChange={(event) => { if (isQuadrant(event.target.value)) setQuadrant(event.target.value) }}>{quadrants.map((value) => <option key={value} value={value}>{t(`q.${value}`)}</option>)}</Select>
-    <TextArea id={`priority-reason-${task.id}`} label={t('priorityReason')} value={reason} maxLength={2000} disabled={!enabled || !priority} onChange={(event) => setReason(event.target.value)} />
-    <div className="sin90-actions"><Button disabled={!enabled || !priority} onClick={() => write({ op: 'overridePriority', id: task.id, quadrant, rationale: reason })}>{t('saveDecision')}</Button><Button disabled={!enabled || !priority?.human_override} onClick={() => write({ op: 'clearPriorityOverride', id: task.id })}>{t('clearDecision')}</Button></div>
-  </details>
+  return <li aria-label={task.title} className="sin90-quadrant-task">
+    <div className="sin90-row"><strong>{task.title}</strong><Button size="sm" disabled={!enabled} onClick={() => complete(task)}>{t('action.done')}</Button></div>
+    <Select id={`priority-${task.id}`} className="sin90-unevaluated-pick" label={t('chooseQuadrant')} value="" disabled={!enabled || !priority} onChange={(event) => {
+      const quadrant = event.target.value
+      if (!isQuadrant(quadrant)) return
+      write({ op: 'overridePriority', id: task.id, quadrant, rationale: '' })
+    }}>
+      <option value="">{t('chooseQuadrantPrompt')}</option>
+      {quadrants.map((value) => <option key={value} value={value}>{t(`q.${value}`)}</option>)}
+    </Select>
+  </li>
+}
+
+function CompletedWeek({ rows }: { rows: CompletionEvidence[] | null }) {
+  const t = useT(sin90Messages)
+  return <section aria-label={t('completedThisWeek')} className="sin90-priority-column sin90-completed">
+    <header className="sin90-completed-heading"><h3>{t('completedThisWeek')}</h3><small>{t('weekOnly')}</small></header>
+    {rows === null ? <p>{t('completionUnavailable')}</p> : rows.length === 0 ? <p className="sin90-muted">{t('noCompletions')}</p> : <ul className="sin90-completed-scroll">{rows.slice().reverse().map((row) => <CompletedRecord key={`${row.task_id}-${row.completed_at}`} row={row} />)}</ul>}
+  </section>
+}
+
+function CompletedRecord({ row }: { row: CompletionEvidence }) {
+  const t = useT(sin90Messages)
+  const [open, setOpen] = useState(false)
+  const locale = useLocale()
+  const when = new Date(row.completed_at)
+  const shortTime = when.toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  return <li className="sin90-completed-item">
+    <button type="button" className="sin90-completed-toggle" aria-expanded={open} title={row.title} onClick={() => setOpen((value) => !value)}>
+      <span className="sin90-completed-title">{row.title}</span>
+      <time dateTime={row.completed_at}>{shortTime}</time>
+    </button>
+    {open && <div className="sin90-completed-detail">
+      <p>{t('completionQuadrant')}：{row.quadrant ? t(`q.${row.quadrant}`) : t('unevaluated')}</p>
+      <strong>{row.title}</strong>
+      {row.note && <p>{row.note}</p>}
+      <p>{t('completedAt', { time: when.toLocaleString(locale) })}</p>
+    </div>}
+  </li>
 }
 
 export function CompletionMaterial({ revision, enabled, write }: { revision: Sin90Today | null; enabled: boolean; write: Write }) {
   const t = useT(sin90Messages)
-  const [rows, setRows] = useState<CompletionEvidence[] | null>(null)
-  useEffect(() => {
-    let live = true
-    void fetchCompletionMaterial(isoWeekUTC(new Date())).catch(() => null).then((value) => { if (live) setRows(value) })
-    return () => { live = false }
-  }, [revision])
+  const rows = useWeeklyCompletions(revision)
   return <section aria-label={t('completionMaterial')} className="sin90-stack"><h2>{t('completionMaterial')}</h2>
     <p className="sin90-muted">{t('reviewProposalOnly')}</p>
     {rows === null ? <p>{t('completionUnavailable')}</p> : rows.length === 0 ? <p>{t('noCompletions')}</p> : rows.map((row) => <CompletionRow key={`${row.task_id}-${row.note}`} row={row} enabled={enabled} write={write} />)}
   </section>
 }
+function useTaskCatalog(today: Sin90Today) {
+  const [state, setState] = useState<'loading' | 'missing' | 'ready'>('loading')
+  const [tasks, setTasks] = useState<Sin90Task[]>([])
+  useEffect(() => {
+    let live = true
+    setState('loading')
+    void taskCatalogFor(today).then((rows) => {
+      if (!live) return
+      if (rows === null) { setTasks([]); setState('missing') }
+      else { setTasks(rows); setState('ready') }
+    })
+    return () => { live = false }
+  }, [today])
+  return { state, tasks }
+}
+
+function archiveStatus(status: string) {
+  switch (status) {
+    case 'done': case 'dropped': case 'carried_over': return status
+    default: return 'backlog'
+  }
+}
+
+function formatCreatedDay(iso: string, locale: string): string {
+  const time = Date.parse(iso)
+  if (Number.isNaN(time)) return ''
+  return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'numeric', day: 'numeric' }).format(time)
+}
+
+/** Full task list at the bottom of Today. Collapsed until the user opens it. */
+export function TaskInbox({ today, onExport, enabled, savedPath }: { today: Sin90Today; onExport: () => void; enabled: boolean; savedPath: string | null }) {
+  const t = useT(sin90Messages)
+  const locale = useLocale()
+  const { state, tasks } = useTaskCatalog(today)
+  const [open, setOpen] = useState(false)
+  const [page, setPage] = useState(1)
+  useEffect(() => { setPage(1) }, [today])
+  const sorted = tasksByCreatedDesc(tasks)
+  const pages = pageCount(sorted.length)
+  const current = Math.min(page, pages)
+  const slice = sorted.slice((current - 1) * ALL_TASKS_PAGE_SIZE, current * ALL_TASKS_PAGE_SIZE)
+  const totals = { backlog: 0, done: 0, dropped: 0, carried_over: 0 }
+  for (const task of tasks) totals[archiveStatus(task.status)]++
+  const statuses = ['backlog', 'done', 'dropped', 'carried_over'] as const
+  const range = createdDateRange(sorted)
+  const rangeText = range ? t('allTasksRange', { from: formatCreatedDay(range.from, locale), to: formatCreatedDay(range.to, locale) }) : t('allTasksNoRange')
+  const count = state === 'ready' ? String(sorted.length) : '—'
+  return <section aria-label={t('allTasks')} className="sin90-all-tasks">
+    <div className="sin90-archive-header">
+      <button type="button" className="sin90-all-tasks-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <span className="sin90-all-tasks-title">{t('allTasksTitle', { count })}</span>
+        {state === 'ready' && <span className="sin90-archive-counts">{statuses.filter(status => status === 'backlog' || status === 'done' || totals[status] > 0).map(status =>
+          <span key={status} className={`sin90-status-pill sin90-status-${status}`}>{t(`task.${status}`)} {totals[status]}</span>)}</span>}
+        <span className="sin90-all-tasks-range">{state === 'missing' ? t('allTasksUnavailable') : t('allTasksScope', { range: rangeText })}</span>
+        {!open && state === 'ready' && sorted.length > 0 && <small>{t('allTasksPage', { page: current, pages })}</small>}
+        <span className="sin90-disclosure" aria-hidden="true">›</span>
+      </button>
+      <Button size="sm" onClick={onExport} disabled={!enabled}>{t('fullBackup')}</Button>
+    </div>
+    {savedPath && <p role="status" className="sin90-export-result">{t('backupSaved', { path: savedPath })}</p>}
+    {open && <div className="sin90-all-tasks-body">
+      {state === 'loading' ? <p role="status">{t('loading')}</p> : state === 'missing' ? <p>{t('allTasksUnavailable')}</p> : <>
+        {sorted.length === 0 ? <p className="sin90-muted">{t('none')}</p> : <ul className="sin90-queue sin90-all-tasks-list" aria-label={t('allTasks')}>
+          {slice.map((task) => <li key={task.id} aria-label={task.title} className="sin90-all-tasks-row">
+            <strong>{task.title}</strong>
+            <span className={`sin90-status-pill sin90-status-${archiveStatus(task.status)}`}>{t(`task.${archiveStatus(task.status)}`)}</span>
+            <time dateTime={task.created_at ?? ''}>{task.created_at ? formatCreatedDay(task.created_at, locale) : t('allTasksNoRange')}</time>
+          </li>)}
+        </ul>}
+        <div className="sin90-all-tasks-pager">
+          <Button size="sm" disabled={current <= 1} onClick={() => setPage(current - 1)}>{t('allTasksPrev')}</Button>
+          <span>{t('allTasksPage', { page: current, pages })}</span>
+          <Button size="sm" disabled={current >= pages} onClick={() => setPage(current + 1)}>{t('allTasksNext')}</Button>
+        </div>
+      </>}
+    </div>}
+  </section>
+}
+
 function CompletionRow({ row, enabled, write }: { row: CompletionEvidence; enabled: boolean; write: Write }) {
   const t = useT(sin90Messages)
   const [note, setNote] = useState(row.note ?? '')

@@ -44,9 +44,22 @@ const samePage = (a: Route, b: Route) =>
     ? a.page === (b as typeof a).page && a.key === (b as typeof a).key
     : a.id === (b as typeof a).id)
 
-export function CapabilitiesProvider({ children }: { children: ReactNode }) {
+const lastPageKey = 'agent24.lastPage'
+
+function lastRoute(remember: boolean): Route {
+  const home: Route = { kind: 'page', page: 'home' }
+  if (!remember) return home
+  try {
+    const saved = localStorage.getItem(lastPageKey)
+    if (saved?.startsWith('cap:') && saved.length > 4) return { kind: 'capability', id: saved.slice(4), origin: 'other' }
+    if (saved === 'settings' || saved === 'capabilities') return { kind: 'page', page: saved }
+  } catch { /* Storage may be unavailable at launch. */ }
+  return home
+}
+
+export function CapabilitiesProvider({ children, rememberPage = false }: { children: ReactNode; rememberPage?: boolean }) {
   const [{ defs, moduleInventory }, setRegistry] = useState<Pick<CapabilitiesApi, 'defs' | 'moduleInventory'>>({ defs: CAPABILITIES })
-  const [route, setRoute] = useState<Route>({ kind: 'page', page: 'home' })
+  const [route, setRoute] = useState<Route>(() => lastRoute(rememberPage))
   const settingsVisit = useRef(0)
   const t = useT(capabilitiesMessages)
   const [guards] = useState(() => new Set<LeaveGuard>())
@@ -57,8 +70,11 @@ export function CapabilitiesProvider({ children }: { children: ReactNode }) {
   const go = useCallback((next: Route) => {
     const dirty = samePage(current.current, next) ? [] : [...guards].filter(g => g.dirty())
     if (dirty.length > 0 && !window.confirm(dirty.map(g => g.message()).find(Boolean) ?? t('leave.unsaved'))) return
+    if (rememberPage) {
+      try { localStorage.setItem(lastPageKey, next.kind === 'page' ? next.page : 'cap:' + next.id) } catch { /* Navigation still works without storage. */ }
+    }
     setRoute(next)
-  }, [guards, t])
+  }, [guards, t, rememberPage])
   const navigate = useCallback((page: string) => go({ kind: 'page', page }), [go])
   const open = useCallback((id: CapabilityId, origin: OpenOrigin, options?: OpenOptions) => {
     if (id === 'settings/general' || id === 'settings/activity' || id === 'settings/connections') {
@@ -72,8 +88,8 @@ export function CapabilitiesProvider({ children }: { children: ReactNode }) {
   }, [defs, go])
   useEffect(() => {
     // The module is gone, and its page with it: nothing to ask.
-    if (route.kind === 'capability' && !defs.some(d => d.id === route.id)) setRoute({ kind: 'page', page: 'capabilities' })
-  }, [defs, route])
+    if (moduleInventory && route.kind === 'capability' && !defs.some(d => d.id === route.id)) setRoute({ kind: 'page', page: 'capabilities' })
+  }, [defs, route, moduleInventory])
   useEffect(() => {
     let disposed = false
     let modulesBusy = false

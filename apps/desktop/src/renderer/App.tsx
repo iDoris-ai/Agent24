@@ -80,8 +80,8 @@ function BackendOffline({ failure, reasonOpen, onToggleReason, onRetry }: {
   )
 }
 
-export function App(): JSX.Element {
-  return <CapabilitiesProvider><NavPrefsProvider><AppShell /></NavPrefsProvider></CapabilitiesProvider>
+export function App({ rememberPage = false }: { rememberPage?: boolean } = {}): JSX.Element {
+  return <CapabilitiesProvider rememberPage={rememberPage}><NavPrefsProvider><AppShell /></NavPrefsProvider></CapabilitiesProvider>
 }
 
 function AppShell(): JSX.Element {
@@ -182,7 +182,6 @@ function AppShell(): JSX.Element {
           <BrandMark className="sidebar-logo-img" />
           <div className="sidebar-logo-text">
             <Wordmark className="sidebar-wordmark" />
-            <span>v{version || '…'}</span>
           </div>
           <button className="sidebar-collapse-btn" onClick={() => setSidebarOpen(false)}>‹</button>
         </div>
@@ -212,6 +211,7 @@ function AppShell(): JSX.Element {
       <div className={`main${sidebarOpen ? '' : ' sidebar-hidden'}`}>
         <div className="topbar">
           <span className="topbar-title">{pageTitle}</span>
+          {version && <span className="topbar-version">v{version}</span>}
           {(page === 'assistant' || page === 'home') && (
             <span className="topbar-sub">{llmLabel}</span>
           )}
