@@ -114,6 +114,23 @@
 .ui-error-notice summary { width: fit-content; cursor: pointer; font-size: var(--fs-small); }
 .ui-error-notice pre { max-height: 180px; overflow: auto; margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-small)/1.5 ui-monospace, monospace; }
 
+/* ── 提示条（Notice）：图标加一句话，右边可放动作；danger 和错误条同一个外观 ── */
+.ui-notice {
+  display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 10px 14px;
+  border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface);
+  color: var(--text); font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere;
+}
+.ui-notice > .icon-line { flex: none; margin-top: 2px; color: var(--muted); }
+.ui-notice-body { flex: 1; min-width: 0; }
+.ui-notice-body > * + * { margin-top: 4px; }
+.ui-notice-action { display: flex; flex-wrap: wrap; flex: none; align-items: center; gap: 8px; }
+.ui-notice--success > .icon-line { color: var(--success); }
+.ui-notice--warning > .icon-line { color: var(--warning); }
+.ui-notice--danger { border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); background: color-mix(in srgb, var(--danger) 8%, var(--surface)); }
+.ui-notice--danger > .icon-line { color: var(--danger); }
+.ui-notice a { text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.ui-notice a:hover { text-decoration-color: var(--text); }
+
 /* ── 对话框：遮罩加一张卡片；快速切换（QuickSwitch）也用这一套 ── */
 .ui-dialog-backdrop, .quick-switch-backdrop {
   position: fixed; inset: 0; z-index: 1000; display: flex; justify-content: center; align-items: flex-start;

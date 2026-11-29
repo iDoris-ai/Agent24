@@ -1,5 +1,5 @@
 /* P3-B 文档：列表、删除确认、详情（docs/ui/glass docs、docs-del、doc-pdf、doc-docx）。
-   页面骨架沿用 tools.css 的 tl-page / tl-card / tl-row / tl-notice；这里只写文档页自己的部分。
+   页面骨架沿用 tools.css 的 tl-page / tl-card / tl-row 和 ui/ 的 Notice；这里只写文档页自己的部分。
    详情是一个自足的块：容器够宽时左右两栏，窄时一栏，放在列表上方或独立一页都一样。只用主题变量和六档字号。 */
 
 /* ── 列表页 ── */
@@ -94,7 +94,7 @@
 .doc-card .tl-loading { padding: 4px 0; }
 .doc-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .doc-inline > .tl-hint { flex-basis: 100%; }
-.tl-notice-body .doc-inline { margin-top: 8px; }
+.ui-notice-body .doc-inline { margin-top: 8px; }
 
 /* 左栏：翻页一行居中，原页面放白底框里，下面是分段正文 */
 .doc-preview { display: flex; flex-direction: column; gap: 10px; margin: 0; }

@@ -5,7 +5,6 @@
 // section's own.
 
 import { forwardRef, type HTMLAttributes, type ReactNode } from 'react'
-import { Icon, type IconName } from '../../components/Icon'
 import './settings.css'
 
 export function SettingsGroup({ title, titleId, description, children, className = '', labelled = true }: {
@@ -64,23 +63,5 @@ export const SettingRow = forwardRef<HTMLDivElement, RowProps>(function SettingR
   )
 })
 
-export type NoticeTone = 'info' | 'success' | 'warning' | 'danger'
-const NOTICE_ICON: Record<NoticeTone, IconName> = { info: 'info', success: 'checkCircle', warning: 'warning', danger: 'error' }
-
-/** The one-line notice: an icon and the text, an optional action on the right.
- *  `danger` looks like ui/'s ErrorNotice, for an error that has no action of its own. */
-export function SettingsNotice({ tone = 'info', role, action, children, className = '' }: {
-  tone?: NoticeTone
-  role?: 'status' | 'alert'
-  action?: ReactNode
-  children: ReactNode
-  className?: string
-}) {
-  return (
-    <div role={role} className={`set-notice set-notice--${tone} ${className}`.trim()}>
-      <Icon name={NOTICE_ICON[tone]} />
-      <div className="set-notice-body">{children}</div>
-      {action != null && <div className="set-notice-action">{action}</div>}
-    </div>
-  )
-}
+// 提示条合进了 ui/ 的 Notice（P4），这里保留原名。
+export { Notice as SettingsNotice, type NoticeTone } from '../../ui'

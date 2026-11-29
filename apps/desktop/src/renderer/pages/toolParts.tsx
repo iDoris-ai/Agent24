@@ -4,7 +4,6 @@
 // pages keep their own state, text and controls. Styles in tools.css.
 
 import type { ReactNode } from 'react'
-import { Icon, type IconName } from '../components/Icon'
 import './tools.css'
 
 export function ToolGroup({ title, titleId, description, actions, children, className = '', labelled = true, role }: {
@@ -32,26 +31,8 @@ export function ToolGroup({ title, titleId, description, actions, children, clas
   )
 }
 
-export type ToolNoticeTone = 'info' | 'success' | 'warning' | 'danger'
-const NOTICE_ICON: Record<ToolNoticeTone, IconName> = { info: 'info', success: 'checkCircle', warning: 'warning', danger: 'error' }
-
-/** One line with an icon; `danger` looks like ui/'s ErrorNotice for an error without an action of its own. */
-export function ToolNotice({ tone = 'info', icon, role, action, children, className = '' }: {
-  tone?: ToolNoticeTone
-  icon?: IconName
-  role?: 'status' | 'alert' | 'note'
-  action?: ReactNode
-  children: ReactNode
-  className?: string
-}) {
-  return (
-    <div role={role} className={`tl-notice tl-notice--${tone} ${className}`.trim()}>
-      <Icon name={icon ?? NOTICE_ICON[tone]} />
-      <div className="tl-notice-body">{children}</div>
-      {action != null && <div className="tl-notice-action">{action}</div>}
-    </div>
-  )
-}
+// 提示条合进了 ui/ 的 Notice（P4），这里保留原名。
+export { Notice as ToolNotice, type NoticeTone as ToolNoticeTone } from '../ui'
 
 export function ToolLoading({ children, role = 'status' }: { children: ReactNode; role?: 'status' }) {
   return <p role={role} className="tl-loading">{children}</p>

@@ -71,26 +71,13 @@
 .tl-switch:disabled { opacity: .4; cursor: not-allowed; }
 .tl-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* ── 提示条：图标加一句话；danger 和 ErrorNotice 同一个外观 ── */
-.tl-notice {
-  display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 10px 14px;
-  border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface);
-  color: var(--text); font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere;
-}
-.tl-notice > .icon-line { flex: none; margin-top: 2px; color: var(--muted); }
-.tl-notice-body { flex: 1; min-width: 0; }
-.tl-notice-body > * + * { margin-top: 4px; }
-.tl-notice-action { display: flex; flex-wrap: wrap; flex: none; align-items: center; gap: 8px; }
-.tl-notice--success > .icon-line { color: var(--success); }
-.tl-notice--warning > .icon-line { color: var(--warning); }
-.tl-notice--danger { border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); background: color-mix(in srgb, var(--danger) 8%, var(--surface)); }
-.tl-notice--danger > .icon-line { color: var(--danger); }
-.tl-notice a, .tl-link {
+/* 提示条（Notice）的外观在 ui/ui.css */
+.tl-link {
   min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text); font: inherit;
   text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong);
 }
-.tl-notice a:hover, .tl-link:where(:hover:not(:disabled)) { background: none; text-decoration-color: var(--text); }
-.tl-row .tl-notice { margin-top: 8px; }
+.tl-link:where(:hover:not(:disabled)) { background: none; text-decoration-color: var(--text); }
+.tl-row .ui-notice { margin-top: 8px; }
 
 /* ── 加载：细圈加一句话 ── */
 .tl-loading { display: flex; align-items: center; gap: 10px; padding: 14px 2px; color: var(--muted); font-size: var(--fs-body); }
@@ -148,7 +135,7 @@
 .cap-progress .tl-row-title .icon-line { color: var(--muted); }
 .cap-mounted-head { margin-bottom: 14px; }
 .cap-mounted-actions { display: flex; justify-content: flex-end; }
-.tl-pre-line .tl-notice-body { white-space: pre-line; }
+.tl-pre-line .ui-notice-body { white-space: pre-line; }
 
 /* ── 主动：类型分段（按钮带 aria-pressed）、表单底行、说明行用点隔开、已完成折叠卡 ── */
 .ui-segmented.sched-types { align-self: flex-start; }

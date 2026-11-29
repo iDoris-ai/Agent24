@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
-import { Icon } from '../components/Icon'
+import { Icon, type IconName } from '../components/Icon'
 import './ui.css'
 
 // 基础件。样式在 ui.css，旧类名（.btn、.tag、.tool-btn…）和这里的组件是同一套外观。
@@ -40,6 +40,26 @@ export function EmptyState({ description, action }: { description: string; actio
 export function ErrorNotice({ message, actionLabel, detailsLabel = 'Details', onAction, details, className = '' }: { message: string; actionLabel: string; detailsLabel?: string; onAction: () => void; details?: ReactNode; className?: string }) {
   return <div className={`ui-error-notice ${className}`.trim()} role="alert"><Icon name="warning" /><p>{message}</p><Button type="button" variant="secondary" size="sm" onClick={onAction}>{actionLabel}</Button>{details != null && <details><summary>{detailsLabel}</summary><pre>{details}</pre></details>}</div>
 }
+// 提示条：图标加一句话，右边可放动作；danger 和 ErrorNotice 同一个外观，用于没有自己动作的错误。
+// 设置页的 SettingsNotice、工具页的 ToolNotice 都是它。
+export type NoticeTone = 'info' | 'success' | 'warning' | 'danger'
+const NOTICE_ICON: Record<NoticeTone, IconName> = { info: 'info', success: 'checkCircle', warning: 'warning', danger: 'error' }
+export function Notice({ tone = 'info', icon, role, action, children, className = '' }: {
+  tone?: NoticeTone
+  icon?: IconName
+  role?: 'status' | 'alert' | 'note'
+  action?: ReactNode
+  children: ReactNode
+  className?: string
+}) {
+  return (
+    <div role={role} className={`ui-notice ui-notice--${tone} ${className}`.trim()}>
+      <Icon name={icon ?? NOTICE_ICON[tone]} />
+      <div className="ui-notice-body">{children}</div>
+      {action != null && <div className="ui-notice-action">{action}</div>}
+    </div>
+  )
+}
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
   return <header className="ui-page-header"><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{actions && <div className="ui-page-header-actions">{actions}</div>}</header>
 }
@@ -60,10 +80,15 @@ export function ListRow({ title, description, actions, className = '' }: { title
 }
 
 // 对话框：遮罩加卡片，Esc 或点遮罩关闭。按钮组里最多一个主要按钮。
+// 打开时焦点在面板上，关上后回到打开前的位置（那个元素还在的话）。
 export function Dialog({ title, children, actions, onClose, closeLabel }: { title: ReactNode; children: ReactNode; actions?: ReactNode; onClose: () => void; closeLabel: string }) {
   const titleId = useId()
   const panel = useRef<HTMLDivElement>(null)
+  const [back] = useState(() => document.activeElement)
   useEffect(() => { panel.current?.focus() }, [])
+  useEffect(() => () => {
+    if (back instanceof HTMLElement && back.isConnected) back.focus()
+  }, [back])
   return (
     <div className="ui-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <div ref={panel} className="ui-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
@@ -73,6 +98,30 @@ export function Dialog({ title, children, actions, onClose, closeLabel }: { titl
         {actions != null && <footer className="ui-dialog-actions">{actions}</footer>}
       </div>
     </div>
+  )
+}
+
+// 确认对话框：一句话加「取消」和红色描边的确认。只有点确认才执行；取消、关闭、Esc、点遮罩都不执行。
+// 焦点先在对话框上，不在危险按钮上。busy 时两个按钮都禁用，也不能关。
+export function ConfirmDialog({ title, message, confirmLabel, cancelLabel, closeLabel, busy = false, onCancel, onConfirm, messageClassName }: {
+  title: ReactNode
+  message: ReactNode
+  confirmLabel: string
+  cancelLabel: string
+  closeLabel: string
+  busy?: boolean
+  onCancel: () => void
+  onConfirm: () => void
+  messageClassName?: string
+}) {
+  return (
+    <Dialog title={title} closeLabel={closeLabel} onClose={() => { if (!busy) onCancel() }}
+      actions={<>
+        <Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>{cancelLabel}</Button>
+        <Button type="button" variant="danger" disabled={busy} onClick={onConfirm}>{confirmLabel}</Button>
+      </>}>
+      <p className={messageClassName}>{message}</p>
+    </Dialog>
   )
 }
 

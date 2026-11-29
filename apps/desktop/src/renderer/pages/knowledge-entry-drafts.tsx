@@ -22,7 +22,7 @@ import type {
 import { useLeaveGuard } from '../capabilities/providers'
 import { Icon } from '../components/Icon'
 import { defineMessages, useT, type T } from '../i18n'
-import { Button, Dialog } from '../ui'
+import { Button, ConfirmDialog } from '../ui'
 
 const draftMessages = defineMessages({
   en: {
@@ -860,25 +860,20 @@ function DraftDetail({ id, created }: { id: string; created?: CreatedNote }): JS
         <Button type="button" variant="ghost" size="sm" onClick={() => leave(closeDrafts)}>{t('action.close')}</Button>
       </div>
       {asking && (
-        <Dialog
+        <ConfirmDialog
           title={t(asking === 'withdraw' ? 'action.withdraw' : 'action.retract')}
+          message={t(asking === 'withdraw' ? 'withdraw.confirm' : 'retract.confirm')}
+          confirmLabel={t(asking === 'withdraw' ? 'action.withdraw' : 'action.retract')}
+          cancelLabel={t('action.cancel')}
           closeLabel={t('action.close')}
-          onClose={() => setAsking(null)}
-          actions={<>
-            <Button type="button" variant="ghost" onClick={() => setAsking(null)}>{t('action.cancel')}</Button>
-            <Button
-              type="button"
-              variant="danger"
-              onClick={() => {
-                const go = asking === 'withdraw' ? onWithdraw : onRetract
-                setAsking(null)
-                go()
-              }}
-            >{t(asking === 'withdraw' ? 'action.withdraw' : 'action.retract')}</Button>
-          </>}
-        >
-          <p className="knowledge-dialog-text">{t(asking === 'withdraw' ? 'withdraw.confirm' : 'retract.confirm')}</p>
-        </Dialog>
+          messageClassName="knowledge-dialog-text"
+          onCancel={() => setAsking(null)}
+          onConfirm={() => {
+            const go = asking === 'withdraw' ? onWithdraw : onRetract
+            setAsking(null)
+            go()
+          }}
+        />
       )}
     </Shell>
   )

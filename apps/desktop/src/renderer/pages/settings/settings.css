@@ -31,7 +31,7 @@
 .set-row code, .set-mono { font-family: ui-monospace, monospace; font-size: var(--fs-small); color: var(--text); overflow-wrap: anywhere; }
 .set-mono, .set-num { font-variant-numeric: tabular-nums; }
 /* 一行加它下面的提示条（如命令行的修复提示），整组算一行 */
-.set-row-group > .set-notice { margin: -3px 0 13px; }
+.set-row-group > .ui-notice { margin: -3px 0 13px; }
 
 /* 原生复选框画成开关：语义仍是复选框，外观同 ui/ 的 Switch（开启态正文色） */
 .set-switch {
@@ -53,22 +53,9 @@
 .set-fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .set-fieldset > legend { padding: 0; }
 
-/* ── 提示条：图标加一句话；danger 和 ErrorNotice 同一个外观 ── */
-.set-notice {
-  display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 10px 14px;
-  border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface);
-  color: var(--text); font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere;
-}
-.set-notice > .icon-line { flex: none; margin-top: 2px; color: var(--muted); }
-.set-notice-body { flex: 1; min-width: 0; }
-.set-notice-body p + p { margin-top: 4px; }
-.set-notice-action { display: flex; flex: none; gap: 8px; }
-.set-notice--success > .icon-line { color: var(--success); }
-.set-notice--warning > .icon-line { color: var(--warning); }
-.set-notice--danger { border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); background: color-mix(in srgb, var(--danger) 8%, var(--surface)); }
-.set-notice--danger > .icon-line { color: var(--danger); }
-.set-row .set-notice { margin-top: 8px; }
-.set-notice progress { display: block; width: 100%; max-width: 320px; margin-top: 6px; accent-color: var(--text); }
+/* 提示条（Notice）的外观在 ui/ui.css */
+.set-row .ui-notice { margin-top: 8px; }
+.ui-notice progress { display: block; width: 100%; max-width: 320px; margin-top: 6px; accent-color: var(--text); }
 
 /* ── 通用 › 侧边栏 ── */
 .set-row[data-highlighted] { margin: 0 -10px; padding: 13px 10px; border-radius: var(--radius); outline: 2px solid var(--accent); outline-offset: -2px; }

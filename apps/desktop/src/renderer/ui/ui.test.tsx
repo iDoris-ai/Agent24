@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { Badge, Button, Card, Dialog, EmptyState, ErrorNotice, IconButton, ListRow, MenuButton, PageHeader, SegmentedTabs, Select, Switch, Tabs, TextArea, TextField } from './index'
+import { Badge, Button, Card, ConfirmDialog, Dialog, EmptyState, ErrorNotice, IconButton, ListRow, MenuButton, Notice, PageHeader, SegmentedTabs, Select, Switch, Tabs, TextArea, TextField } from './index'
 
 describe('shared UI components', () => {
   it('renders and activates Button variants', () => {
@@ -85,5 +85,36 @@ describe('shared UI components', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Two' }))
     expect(pick).toHaveBeenCalledOnce()
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+  it('Dialog gives focus back to where it was when it closes', () => {
+    function Host({ open }: { open: boolean }) {
+      return <><button>Opener</button>{open && <Dialog title="T" closeLabel="Close" onClose={() => {}}>Body</Dialog>}</>
+    }
+    const { rerender } = render(<Host open={false} />)
+    screen.getByRole('button', { name: 'Opener' }).focus()
+    rerender(<Host open />)
+    expect(screen.getByRole('dialog')).toHaveFocus()
+    rerender(<Host open={false} />)
+    expect(screen.getByRole('button', { name: 'Opener' })).toHaveFocus()
+  })
+  it('ConfirmDialog runs only on its confirm button, and cannot be closed while busy', () => {
+    const cancel = vi.fn(); const confirm = vi.fn()
+    const { rerender } = render(<ConfirmDialog title="Delete?" message="Gone for good." confirmLabel="Delete" cancelLabel="Cancel" closeLabel="Close" onCancel={cancel} onConfirm={confirm} />)
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(cancel).toHaveBeenCalledTimes(2)
+    expect(confirm).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(confirm).toHaveBeenCalledOnce()
+    rerender(<ConfirmDialog busy title="Delete?" message="Gone for good." confirmLabel="Delete" cancelLabel="Cancel" closeLabel="Close" onCancel={cancel} onConfirm={confirm} />)
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    expect(cancel).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled()
+  })
+  it('Notice shows its icon, text and action', () => {
+    render(<Notice tone="warning" role="status" action={<button>Retry</button>}>Restart needed</Notice>)
+    expect(screen.getByRole('status')).toHaveClass('ui-notice--warning')
+    expect(screen.getByRole('status')).toHaveTextContent('Restart needed')
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
   })
 })

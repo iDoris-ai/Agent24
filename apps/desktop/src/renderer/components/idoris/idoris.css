@@ -6,7 +6,7 @@
 .idoris-head h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--fs-heading); font-weight: 600; line-height: 1.25; }
 .idoris-meta { margin-top: 4px; color: var(--muted); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
 .idoris-actions { display: flex; flex: none; gap: 8px; }
-.idoris-panel > .set-notice { margin-top: 12px; }
+.idoris-panel > .ui-notice { margin-top: 12px; }
 .idoris-quiet { padding: 10px 0; color: var(--muted); font-size: var(--fs-body); }
 .idoris-engines { margin-top: 14px; }
 .idoris-engines h3 { margin-bottom: 2px; color: var(--muted); font-size: var(--fs-label); font-weight: 600; line-height: 1.25; }

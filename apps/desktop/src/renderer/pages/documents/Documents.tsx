@@ -17,7 +17,7 @@ import { getLocale, useT } from '../../i18n'
 import { documentsMessages } from './Documents.i18n'
 import { capabilitiesMessages } from '../../capabilities/capabilities.i18n'
 import type { DocAgentAccess, DocumentsModuleStatus } from '../../../shared/ipc-types'
-import { Button, Dialog, IconButton, Switch } from '../../ui'
+import { Button, ConfirmDialog, IconButton, Switch } from '../../ui'
 import { Icon } from '../../components/Icon'
 import { ToolGroup, ToolNotice, ToolProgress } from '../toolParts'
 import './documents.css'
@@ -498,17 +498,8 @@ function DetailCrumb({ title, t, onBack }: { title: string; t: ReturnType<typeof
 
 /** The question before a delete (docs-del): the red outlined 「删除」 is not focused first. */
 function DeleteDialog({ title, t, onCancel, onConfirm }: { title: string; t: ReturnType<typeof useT<keyof typeof documentsMessages.en>>; onCancel: () => void; onConfirm: () => void }) {
-  const [back] = useState(() => document.activeElement)
-  useEffect(() => () => {
-    if (back instanceof HTMLElement && back.isConnected) back.focus()
-  }, [back])
   return (
-    <Dialog title={t('delete.title', { title })} closeLabel={t('detail.close')} onClose={onCancel}
-      actions={<>
-        <Button type="button" variant="ghost" onClick={onCancel}>{t('delete.cancel')}</Button>
-        <Button type="button" variant="danger" onClick={onConfirm}>{t('delete.button')}</Button>
-      </>}>
-      <p>{t('delete.body')}</p>
-    </Dialog>
+    <ConfirmDialog title={t('delete.title', { title })} message={t('delete.body')} confirmLabel={t('delete.button')}
+      cancelLabel={t('delete.cancel')} closeLabel={t('detail.close')} onCancel={onCancel} onConfirm={onConfirm} />
   )
 }

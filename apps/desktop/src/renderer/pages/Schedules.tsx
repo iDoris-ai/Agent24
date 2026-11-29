@@ -15,7 +15,7 @@ import { formatDateTime, useT, useLocale, type T } from '../i18n'
 import { schedulesMessages } from './Schedules.i18n'
 import { CapabilitiesContext } from '../capabilities/types'
 import { getHistoryState, openConversation, subscribeHistory } from './chat/history'
-import { Badge, Button, Dialog, ErrorNotice, IconButton, PageHeader } from '../ui'
+import { Badge, Button, ConfirmDialog, ErrorNotice, IconButton, PageHeader } from '../ui'
 import { Icon } from '../components/Icon'
 import { ToolGroup, ToolNotice } from './toolParts'
 
@@ -388,19 +388,9 @@ export default function SchedulesPage() {
         </div>
       )}
       {fired.length > 0 && confirmingClear && (
-        <Dialog
-          title={t('fired.clear')}
-          closeLabel={t('error.close')}
-          onClose={() => { if (!clearing) setConfirmingClear(false) }}
-          actions={<>
-            <Button type="button" variant="ghost" disabled={clearing} onClick={() => setConfirmingClear(false)}>{t('fired.cancel')}</Button>
-            <Button type="button" variant="danger" disabled={clearing} onClick={() => onClearFired(fired.map((f) => f.id))}>
-              {t('fired.confirmAction')}
-            </Button>
-          </>}
-        >
-          <p>{t('fired.confirm', { n: fired.length })}</p>
-        </Dialog>
+        <ConfirmDialog title={t('fired.clear')} message={t('fired.confirm', { n: fired.length })} confirmLabel={t('fired.confirmAction')}
+          cancelLabel={t('fired.cancel')} closeLabel={t('error.close')} busy={clearing}
+          onCancel={() => setConfirmingClear(false)} onConfirm={() => onClearFired(fired.map((f) => f.id))} />
       )}
     </div>
   )
