@@ -1,0 +1,48 @@
+.startup-gate {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: var(--bg);
+  color: var(--text);
+  text-align: center;
+  padding: 24px;
+}
+.startup-brand {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+}
+.startup-brand img { width: 54px; height: 54px; object-fit: contain; }
+.startup-mark {
+  position: relative;
+  width: 64px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--accent-border);
+}
+.startup-mark::after {
+  content: '';
+  display: block;
+  width: 24px;
+  height: 100%;
+  background: var(--accent);
+  border-radius: inherit;
+  animation: startup-sweep 1.35s ease-in-out infinite alternate;
+}
+.startup-copy { color: var(--muted); font-size: 13px; max-width: 360px; line-height: 1.5; }
+.startup-detail { color: var(--text); font-size: 12px; max-width: 420px; word-break: break-word; }
+.startup-actions { display: flex; gap: 8px; }
+@keyframes startup-sweep { to { transform: translateX(40px); } }
+.startup-gate--reduced .startup-mark::after { animation: none; transform: translateX(20px); }
+@media (prefers-reduced-motion: reduce) {
+  .startup-mark::after { animation: none; transform: translateX(20px); }
+}

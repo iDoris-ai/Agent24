@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { App } from './App'
+import { StartupGate } from './startup/StartupGate'
 import './styles.css'
 import { reportLocaleToMain } from './i18n'
 
@@ -14,6 +14,6 @@ if (!rootElement) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    <App />
+    <StartupGate />
   </StrictMode>,
 )
