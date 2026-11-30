@@ -6,6 +6,7 @@ import KnowledgePage from './Knowledge'
 import { CapabilitiesContext } from '../capabilities/types'
 import { setLocale } from '../i18n'
 import type { KnowledgeEntryDraftSummary, KnowledgeViewCitation, KnowledgeViewConfirmAsk, KnowledgeViewState } from '../../shared/ipc-types'
+import { takeHandoff } from './chat/handoff'
 import { requestEntry } from './chat/knowledge-entry'
 import { closeDrafts, openDraft, openDraftList } from './knowledge-entry-drafts'
 
@@ -56,6 +57,83 @@ beforeEach(() => {
     disconnect() {}
     unobserve() {}
   } as unknown as typeof ResizeObserver
+})
+
+describe('KnowledgePage: self-repair', () => {
+  const repair = vi.fn()
+  const failed = { state: 'closed', code: 'probe_failed' } as const
+  beforeEach(() => {
+    repair.mockReset()
+    ;(window.agent24 as unknown as Record<string, unknown>).knowledge = { repair }
+  })
+  const openPage = async () => {
+    const open = vi.fn()
+    render(<CapabilitiesContext.Provider value={{ defs: [], open }}><KnowledgePage /></CapabilitiesContext.Provider>)
+    await waitFor(() => expect(show).toHaveBeenCalled())
+    return open
+  }
+
+  it('looks into a page that cannot be reached at once, and opens it again when nothing is wrong', async () => {
+    let answer!: (r: unknown) => void
+    repair.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    await openPage()
+    act(() => stateListener?.(failed))
+    expect(screen.getByText(/Checking why/)).toBeTruthy()
+    expect(screen.queryByText(/could not be reached/)).toBeNull()
+    expect(repair).toHaveBeenCalledWith(false)
+    await act(async () => answer({ cause: null, tried: ['unreachable'], local: true, reopen: true }))
+    expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not reopen a page that came back by itself meanwhile', async () => {
+    let answer!: (r: unknown) => void
+    repair.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    await openPage()
+    act(() => stateListener?.(failed))
+    act(() => stateListener?.({ state: 'ready' }))
+    await act(async () => answer({ cause: null, tried: [], local: true, reopen: true }))
+    expect(reload).not.toHaveBeenCalled()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('what it cannot fix: the cause, what was tried, where to go, and the assistant with all of it', async () => {
+    repair.mockResolvedValue({ cause: 'local_embedding', tried: ['local_embedding'], local: true, reopen: false })
+    const open = await openPage()
+    act(() => stateListener?.(failed))
+    expect(await screen.findByText(/local model service \(iDoris\)/)).toBeTruthy()
+    expect(screen.getByText('Tried: started the local knowledge base.')).toBeTruthy()
+    expect(reload).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Open Local models' }))
+    expect(open).toHaveBeenCalledWith('localModels', 'other')
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the assistant' }))
+    expect(open).toHaveBeenLastCalledWith('assistant', 'other')
+    const text = takeHandoff()
+    expect(text).toMatch(/iDoris/)
+    expect(text).toMatch(/started the local knowledge base/)
+  })
+
+  it('Check again is the user asking', async () => {
+    repair.mockResolvedValue({ cause: 'page_missing', tried: [], local: true, reopen: false })
+    await openPage()
+    act(() => stateListener?.(failed))
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(repair).toHaveBeenLastCalledWith(true))
+  })
+
+  it.each(['session_rejected', 'revocation_mismatch', 'crash_loop', 'bridge_closed', 'empty_scope'] as const)('%s stays the user’s to reopen', async (code) => {
+    await openPage()
+    act(() => stateListener?.({ state: 'closed', code }))
+    expect(await screen.findByRole('button', { name: 'Reload' })).toBeTruthy()
+    expect(repair).not.toHaveBeenCalled()
+  })
+
+  it('Off is not a fault: the plain message stays', async () => {
+    repair.mockResolvedValue({ cause: 'off', tried: [], local: false, reopen: false })
+    show.mockResolvedValue({ ok: false, code: 'knowledge_off' })
+    await openPage()
+    expect(await screen.findByText(/not connected yet/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Ask the assistant' })).toBeNull()
+  })
 })
 
 describe('KnowledgePage', () => {

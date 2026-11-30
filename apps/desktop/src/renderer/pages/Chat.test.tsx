@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { KNOWLEDGE_HINT } from './chat-knowledge'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import ChatPage from './Chat'
 import { setLocale } from '../i18n'
 import { chatMessages } from './Chat.i18n'
@@ -1457,6 +1457,34 @@ describe('ChatPage: reading the document before the turn', () => {
     expect(chats).toHaveLength(1)
     expect(chats[0][0].body.messages.at(-1).content).toContain('付款期限是多少')
     resetDocContextForTests()
+  })
+})
+
+// A page that could not repair itself hands what it found to the assistant.
+describe('ChatPage: a page hands over', () => {
+  beforeEach(() => { setLocale('zh') })
+  it('puts the text in the input box and sends nothing', async () => {
+    const { handOffToAssistant, pendingHandoff } = await import('./chat/handoff')
+    Object.defineProperty(window, 'agent24', { value: { backendProxy: aside(mockBackendProxy) }, writable: true, configurable: true })
+    render(<ChatPage />)
+    act(() => handOffToAssistant('知识库页打不开'))
+    expect(screen.getByPlaceholderText(/输入消息/)).toHaveValue('知识库页打不开')
+    expect(pendingHandoff()).toBeNull()
+    expect(mockBackendProxy.mock.calls.filter(([req]) => req.path === '/api/v1/chat')).toHaveLength(0)
+  })
+
+  it('with a conversation open, starts a new one for it', async () => {
+    const { handOffToAssistant } = await import('./chat/handoff')
+    Object.defineProperty(window, 'agent24', { value: { backendProxy: aside(mockBackendProxy) }, writable: true, configurable: true })
+    mockBackendProxy.mockResolvedValue({ ok: true, status: 200, data: { message: { content: 'earlier answer' } } })
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: '之前的问题' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    await waitFor(() => expect(screen.getByText('earlier answer')).toBeInTheDocument())
+    act(() => handOffToAssistant('知识库页打不开'))
+    await waitFor(() => expect(screen.queryByText('earlier answer')).toBeNull())
+    expect(screen.getByPlaceholderText(/输入消息/)).toHaveValue('知识库页打不开')
   })
 })
 

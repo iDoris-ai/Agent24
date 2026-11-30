@@ -104,6 +104,21 @@ describe('LiteKnowledge', () => {
     expect(host.starts).toBe(2)
   })
 
+  it('restart stops and launches again; turned off while it is stopping, it stays off', async () => {
+    const installer = new FakeInstaller()
+    installer.current = { state: 'installed', dir: '/x' }
+    const host = new FakeHost()
+    const lite = new LiteKnowledge({ installer, host })
+    await lite.enable()
+    await lite.restart()
+    expect(host.starts).toBe(2)
+    const again = lite.restart()
+    await lite.disable()
+    await again
+    expect(host.starts).toBe(2)
+    expect(lite.status()).toEqual({ phase: 'off' })
+  })
+
   it('says when it gave up, and whether the embedding (iDoris) was the reason', async () => {
     const installer = new FakeInstaller()
     installer.current = { state: 'installed', dir: '/x' }

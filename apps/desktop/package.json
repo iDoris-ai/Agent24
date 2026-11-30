@@ -119,6 +119,13 @@
           "filter": [
             "idoris-*.tar.gz"
           ]
+        },
+        {
+          "from": "assets/knowledge-page",
+          "to": "knowledge-page",
+          "filter": [
+            "**/*"
+          ]
         }
       ],
       "identity": "Huifeng Jiao (HYAP444FN9)",

@@ -86,6 +86,8 @@ import { WeknoraLiteHost, installedWeknoraLiteProgram } from './weknora-lite-hos
 import { WeknoraLiteInstaller } from './weknora-lite-component'
 import { LiteKnowledge, fetchLiteEmbedding } from './knowledge-lite'
 import { OpenDesignStatusReporter, mapOpenDesignReport, postOpenDesignReport } from './open-design-report'
+import { knowledgePageDir } from './knowledge-page'
+import { KnowledgeRepair } from './knowledge-repair'
 import { fileAppliedStore, KnowledgeHost } from './knowledge-host'
 import { serviceDaemonOf } from './service-daemon'
 import { fetchOsPackageRelease, OsInstallPauseError, performOsPackageInstall } from './os-package-install'
@@ -670,6 +672,7 @@ app.whenReady().then(async () => {
   // The shell calls these before the first paint. Objects built later are read
   // through getters; the bundled-module gate still holds the daemon start.
   let bundledGate: Promise<BundledModuleOutcome[]> | null = null
+  let knowledgeRepair: KnowledgeRepair | null = null
   let knowledgeOnboard: ReturnType<typeof knowledgeOnboarding> | null = null
   let knowledgeUpload: ReturnType<typeof knowledgeUploads> | null = null
 
@@ -700,6 +703,7 @@ app.whenReady().then(async () => {
     guard,
     knowledge: () => knowledge,
     knowledgeLite: () => knowledgeLite,
+    knowledgeRepair: () => { const repair = knowledgeRepair; return repair && ((manual) => repair.run(manual)) },
     knowledgeOnboard: () => knowledgeOnboard,
     knowledgeUpload: () => knowledgeUpload,
     scheduleConversation: (scheduleId) => scheduleConversations().conversationOf(scheduleId),
@@ -805,6 +809,7 @@ app.whenReady().then(async () => {
   let liteEmbeddingProblem: string | null = null
   weknoraLite = new WeknoraLiteHost({
     program: installedWeknoraLiteProgram,
+    pageDir: () => knowledgePageDir(app.isPackaged, process.resourcesPath, app.getAppPath()),
     embedding: async () => {
       try {
         const embedding = await fetchLiteEmbedding(daemonConnection())
@@ -977,6 +982,12 @@ app.whenReady().then(async () => {
     controller.attachReachability(reachability)
     reachability.start()
   }
+  // The knowledge page did not open: find out why and fix what the App can.
+  knowledgeRepair = new KnowledgeRepair({
+    controller: () => knowledge,
+    lite: () => knowledgeLite,
+    fetch: (url, init) => net.fetch(url, init),
+  })
   knowledgeOnboard = knowledgeOnboarding({
     dir: app.getPath('userData'),
     controller: () => knowledge,

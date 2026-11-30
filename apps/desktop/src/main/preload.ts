@@ -24,6 +24,7 @@ import {
   type KnowledgeOnboardResult,
   type KnowledgeUpload,
   type KnowledgeSettingsResult,
+  type KnowledgeRepairReport,
   type KnowledgeStatus,
   type KnowledgeViewBounds,
   type KnowledgeViewResult,
@@ -298,6 +299,8 @@ const api = {
       ipcRenderer.invoke(IpcChannels.KnowledgeSetSource, source),
     /** Loop 9 3c: install or launch the local Lite again. */
     liteRetry: (): Promise<void> => ipcRenderer.invoke(IpcChannels.KnowledgeLiteRetry),
+    /** The knowledge page did not open: main looks into it. `manual`: the user asked. */
+    repair: (manual: boolean): Promise<KnowledgeRepairReport | null> => ipcRenderer.invoke(IpcChannels.KnowledgeRepair, manual),
     /** L7-K2: mock onboarding. The activation code and the key stay in main. */
     onboardPreflight: (): Promise<KnowledgeOnboardPreflight> =>
       ipcRenderer.invoke(IpcChannels.KnowledgeOnboardPreflight),

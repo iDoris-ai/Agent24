@@ -175,8 +175,9 @@
 - #30 WebRTC 的 TCP（TURN over TCP、ICE-TCP active）既不经 webRequest，也不受 CSP 约束，`disable_non_proxied_udp` 只管 UDP。宿主给每个 KnowledgeView 分区设固定代理：`proxyRules` 指向 main 自己监听、来连接就断开的本机端口（死代理），不写 DIRECT；`proxyBypassRules` 为 `<-loopback>;<允许 origin 的精确 host:port>`，主机名只能是普通主机名或 IP 字面量，端口不得为 0（bypass 里 0 表示任意端口）；页面的首次加载等代理设好之后才发。允许 origin 是 IPv6 字面量时，CSP 的源写 `'self'`，因为 Chromium 的 CSP 不接受方括号主机。真机读数（2026-11-08 第三包，提交 34c87c4e，`127.0.0.1:port` 与 `[::1]:port` 各跑一遍，均 33/33）：TURN 与 ICE-TCP 的连接数都是 0；同一构建去掉死代理的对照组里，TURN 连上 1 次、ICE-TCP 连上 2 次，说明 0 来自代理；第二个分区同样是 0；没有死代理的对照组里，外部 origin 仍被 webRequest 与 CSP 共同挡住。残余，不在保证范围内：TURN 主机名与 dns-prefetch 的 DNS 解析发生在代理之前；允许的服务端本身可以充当中继。David 2026-11-08 确认修正版 B（经 General 转达；证据裁决大档，三家裁判都把它排第一）。
 
 ### 9.2 宿主侧 KnowledgeView `closed` 的 `code`（闭集）
-`session_rejected`、`revocation_mismatch`、`probe_failed`、`empty_scope`、`crash_loop`、`bridge_closed`。`closed` 不自动恢复；binding 级销毁也使它结束。各码的出口（用户操作后新建 view 实例，仍按 U2.1 取得会话）：
+`session_rejected`、`revocation_mismatch`、`probe_failed`、`empty_scope`、`crash_loop`、`bridge_closed`。`closed` 不自动恢复（`probe_failed` 有一处例外，见下）；binding 级销毁也使它结束。各码的出口（用户操作后新建 view 实例，仍按 U2.1 取得会话）：
 - `session_rejected`、`revocation_mismatch`、`probe_failed`、`crash_loop`：用户点重新加载，或从 Knowledge 设置重新打开。
+- `probe_failed` 的例外（David 2026-11-30）：宿主自查（`knowledge-repair.ts`）确认 Knowledge 已打开、服务就绪、页面与会话入口都在之后，可自己重开一次；同一 binding 10 分钟内至多一次，其余仍由用户点。其他各码不适用。
 - `empty_scope`：用户点重新加载、重新登录或修改配置，签发不再得到 `forbidden/empty_scope` 时离开，否则仍为 `empty_scope`。
 - `bridge_closed`：用户点重新加载；10 分钟内第 3 次后只能从 Knowledge 设置重新打开（U6.6）。
 
