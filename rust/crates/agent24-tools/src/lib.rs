@@ -62,7 +62,7 @@ impl PinnedOutsideDir {
 /// Returned, before any approval is asked, for a call the run's source
 /// policy is certain to refuse (scene-1 S1). Read by the model, which is to
 /// relay it to the user in plain words.
-pub const RESTRICTED_SOURCES_DENIAL: &str = "本对话用到了知识库等来源受限的资料，为防止资料外传，联网、运行命令等会把内容送出本机的工具在本对话里已停用，批准了也不会执行。请如实告诉用户这个原因，不要换别的工具重试，也不要编造结果。";
+pub const RESTRICTED_SOURCES_DENIAL: &str = "本对话用到了来源受限的资料（例如知识库、命令输出或部分记忆），为防止资料外传，联网、运行命令等会把内容送出本机的工具在本对话里已停用，批准了也不会执行。请如实告诉用户这个原因，不要换别的工具重试，也不要编造结果。";
 
 /// Per-call execution context.
 #[derive(Clone)]
