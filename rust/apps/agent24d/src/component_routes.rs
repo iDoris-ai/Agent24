@@ -966,12 +966,7 @@ fn documents_item(state: &AppState) -> Item {
     // is not Documents; it is listed on its own row by `os_module_items`.
     let report = documents_report(state);
     let outcome = report.map(|report| state.os_outcome(&report.name, &report.outcome));
-    let live = report.and_then(|_| {
-        state
-            .module_status
-            .get("documents")
-            .map(|rx| rx.borrow().clone())
-    });
+    let live = report.and_then(|_| state.live_module_status("documents"));
     let mut item = documents_shown(
         report,
         outcome.as_ref(),
@@ -1051,10 +1046,7 @@ fn os_module_items(state: &AppState) -> Vec<Item> {
     reports
         .into_iter()
         .map(|report| {
-            let live = state
-                .module_status
-                .get(&report.name)
-                .map(|rx| rx.borrow().clone());
+            let live = state.live_module_status(&report.name);
             let outcome = state.os_outcome(&report.name, &report.outcome);
             let (mapped, reason, message) = os_mapped(&outcome, live);
             let d9 = report.d9.as_ref();

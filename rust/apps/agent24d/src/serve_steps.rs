@@ -1042,6 +1042,9 @@ pub(super) fn start_process_host(
     params: crate::lifecycle::Params,
     shutdown: &Shutdown,
     module_tool_supervisors: &Arc<std::sync::OnceLock<Arc<crate::domain::Supervisors>>>,
+    module_tool_activation: &Arc<
+        std::sync::OnceLock<Arc<crate::component_activation::ComponentActivation>>,
+    >,
 ) -> Result<crate::domain::ProcessHost, String> {
     let host = process_host(
         if ephemeral { &os_root } else { &state_dir },
@@ -1050,6 +1053,9 @@ pub(super) fn start_process_host(
     );
     if let Ok(host) = &host {
         let _ = module_tool_supervisors.set(StdArc::clone(&host.supervisors));
+        if let Some(activation) = &host.activation {
+            let _ = module_tool_activation.set(StdArc::clone(activation));
+        }
     }
     if let Err(why) = &host {
         tracing::error!("out-of-process domain OS modules cannot be started: {why}");
@@ -1476,6 +1482,9 @@ pub(super) fn arm_scheduler_after_mount(
     // rows are unaffected.
     if let Ok(h) = &host {
         state.deliverer.set_supervisors(h.supervisors.clone());
+        if let Some(activation) = &h.activation {
+            state.deliverer.set_activation(activation.clone());
+        }
     }
 
     // Scheduler tick loop: polls due schedules, pre-advances, and fires
@@ -1615,6 +1624,7 @@ pub(super) async fn publish_mount_and_attach(
     // Includes integrity refusals, keyed by the component name, so enable can
     // rescan a package that never entered the catalogue.
     state.package_dirs = Arc::new(package_dirs);
+    state.activation = host.as_ref().ok().and_then(|h| h.activation.clone());
     state.module_status = Arc::new(
         host.as_ref()
             .map(|h| h.supervisors.statuses())

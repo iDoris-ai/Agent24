@@ -141,6 +141,7 @@ pub struct AppState {
     /// The live status of each out-of-process module, by name: what `agent24
     /// os list` reports beyond the startup verdict (a package can be mounted
     /// and since have given up).
+    pub activation: Option<Arc<crate::component_activation::ComponentActivation>>,
     pub module_status: Arc<
         std::collections::HashMap<
             String,
@@ -239,6 +240,13 @@ pub struct AppDeps {
 }
 
 impl AppState {
+    pub fn live_module_status(&self, name: &str) -> Option<agent24_os_proto::supervisor::Status> {
+        self.activation
+            .as_ref()
+            .and_then(|a| a.live_status(name))
+            .or_else(|| self.module_status.get(name).map(|rx| rx.borrow().clone()))
+    }
+
     /// Build from [`AppDeps`]. Grouped into a struct rather than a long
     /// parameter list: the collaborators grew with each milestone (guardian,
     /// session memory, MCP servers) and positional args of the same shape are
@@ -389,6 +397,7 @@ impl AppState {
             // above — see that field's comment.
             package_dirs: Arc::new(std::collections::HashMap::new()),
             os_signing_teams: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            activation: None,
             module_status: Arc::new(std::collections::HashMap::new()),
             supervisors: None,
             module_tool_cards: None,

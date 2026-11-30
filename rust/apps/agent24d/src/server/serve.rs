@@ -157,6 +157,7 @@ pub async fn serve(
     )
     .await;
     let (listener, local) = serve_steps::bind_loopback(&startup, port).await?;
+    let module_tool_activation = module_tool_runtime.activation_slot();
     let host = serve_steps::start_process_host(
         ephemeral,
         &os_root,
@@ -164,6 +165,7 @@ pub async fn serve(
         params,
         &shutdown,
         &module_tool_supervisors,
+        &module_tool_activation,
     );
     let (attach_registry_cell, comm_daemon_slot, stopping) =
         serve_steps::spawn_ordered_shutdown(&shutdown, &host, ephemeral, idoris_stopping, marker);
@@ -228,6 +230,7 @@ pub async fn serve(
     // The user-directory scan runs after the listener is accepting. It must
     // not sit on the path that publishes the ready line.
     let skill_scan_store = state.store.clone();
+    let warmup_store = state.store.clone();
     let model_router = embed_backfill.as_ref().map(|_| Arc::clone(&state.router));
     let router = build_router_with_modules(state, module_routes.merge(comm_router));
 
@@ -254,6 +257,7 @@ pub async fn serve(
     let Some(still) = still else {
         return Ok(());
     };
+    crate::component_activation::spawn_after_ready(&host, warmup_store, cancel.clone());
     // After the ready line. Awaiting the probe here would hold startup on the
     // embedding server (cold load, or a connection that never answers).
     if let (Some(backfill), Some(model_router)) = (embed_backfill, model_router) {

@@ -354,6 +354,7 @@ fn a_sigterm_drains_the_packages_request_and_stops_it() {
     let home = tmp_home();
     install(home.path());
     let mut d = start(home.path());
+    assert_remote_cold(&d);
     let pid = serving(&mut d, home.path());
     let slow = slow_in_flight(&d, home.path());
 
@@ -550,6 +551,22 @@ fn an_ephemeral_daemon_leaves_the_shutdown_evidence_alone() {
     );
 }
 
+/// Installed, enabled, and not started. `GET /api/v1/os` does not start it.
+fn assert_remote_cold(d: &Daemon) {
+    let (status, list) = get(d.port, &d.token, "/api/v1/os").expect("the list");
+    assert_eq!(status, 200, "{list}");
+    let m = remote(&list);
+    assert_eq!(
+        (
+            m["enabled"].as_bool(),
+            m["state"].as_str(),
+            m["detail"].as_str()
+        ),
+        (Some(true), Some("degraded"), Some("stopped")),
+        "remote must stay cold until a real request: {m}"
+    );
+}
+
 /// The module named `remote` in an `/api/v1/os` list.
 fn remote(list: &str) -> serde_json::Value {
     let list: serde_json::Value = serde_json::from_str(list).expect("the list");
@@ -571,6 +588,7 @@ fn a_disable_drains_and_stops_the_running_package() {
     let home = tmp_home();
     install(home.path());
     let mut d = start(home.path());
+    assert_remote_cold(&d);
     let pid = serving(&mut d, home.path());
     let slow = slow_in_flight(&d, home.path());
 
@@ -649,6 +667,7 @@ fn a_sigterm_during_a_disables_drain_stops_the_module_in_bound() {
     let home = tmp_home();
     install(home.path());
     let mut d = start(home.path());
+    assert_remote_cold(&d);
     let pid = serving(&mut d, home.path());
     // Never released: the module holds it until its own 5s deadline.
     let _slow = slow_in_flight(&d, home.path());

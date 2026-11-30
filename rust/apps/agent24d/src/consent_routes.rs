@@ -370,7 +370,8 @@ struct CardView {
 /// grant of. No card for a module on an older protocol (§2.6), or whose
 /// running package has no identity (not running, not yet observed by this
 /// start, or an ephemeral daemon): nothing could be granted against it
-/// (§2.1, fail closed).
+/// (§2.1, fail closed). A registered module on this protocol is started
+/// first, so an installed package can be granted before its first call.
 pub async fn card(
     Path((module, tool)): Path<(String, String)>,
     State(state): State<AppState>,
@@ -384,6 +385,7 @@ pub async fn card(
     if !found.takes_grants {
         return protocol_too_old(&module);
     }
+    ensure_registered_identity(&state, &module).await;
     let Some(artifact) = (cards.artifact)(&module) else {
         return no_package_identity(&module);
     };
@@ -425,6 +427,23 @@ fn protocol_too_old(module: &str) -> Response {
             agent24_domain::GRANT_END_REFS_PROTOCOL
         ),
     )
+}
+
+/// Start `module` when this daemon registered it, so the identity read below
+/// sees the package that would actually run. Auth, the tool's registration,
+/// the grants protocol, and (for a decision) the enabled check have already
+/// run. A module this did not register, or that does not come up, stays on
+/// the existing identity path: no grant is written here.
+async fn ensure_registered_identity(state: &AppState, module: &str) {
+    let Some(activation) = &state.activation else {
+        return;
+    };
+    if !activation.knows(module) {
+        return;
+    }
+    if let Err(err) = activation.ensure(module).await {
+        tracing::debug!(module, %err, "module tool identity was not reached");
+    }
 }
 
 fn no_package_identity(module: &str) -> Response {
@@ -642,6 +661,7 @@ pub async fn decide(
             );
         }
     }
+    ensure_registered_identity(&state, &module).await;
     let Some(artifact) = (cards.artifact)(&module) else {
         return no_package_identity(&module);
     };
@@ -822,6 +842,7 @@ pub async fn decide_tools(
             );
         }
     }
+    ensure_registered_identity(&state, &module).await;
     let Some(artifact) = (cards.artifact)(&module) else {
         return no_package_identity(&module);
     };

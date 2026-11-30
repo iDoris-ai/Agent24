@@ -919,6 +919,11 @@ impl ModuleToolAuthorization for DenyModuleToolAuthorization {
 
 #[async_trait]
 pub trait ModuleToolRuntime: Send + Sync {
+    /// Whether checking availability can start a previously dormant process.
+    fn needs_activation(&self, _module: &str) -> bool {
+        false
+    }
+
     /// `module`'s run now, which a call is then bound to (K1-6a-G §2.5.1);
     /// `None`: no run, or a runtime that binds none.
     fn current_run(&self, _module: &str) -> Option<ModuleRun> {
@@ -1471,6 +1476,27 @@ impl Tool for ModuleTool {
             ApprovalBinding::Bound(_) => ToolError::ApprovalStale,
             _ => ToolError::Failed(module_error_json(permission_denied())),
         };
+        if self.runtime.needs_activation(&self.module) {
+            // Re-read the grant before starting a process. One that does not
+            // hold never reaches `check_available`.
+            watch.recheck = true;
+            let holds = tokio::select! {
+                biased;
+                () = cancel.cancelled() => None,
+                holds = self.grant_holds(&mut watch, ctx, &authorization_ref) => Some(holds),
+            };
+            if holds != Some(true) {
+                self.finish_audit(&relation, ModuleToolResultCode::Cancelled, started)
+                    .await?;
+                execution_guard.mark_completed();
+                return Err(holds.map_or_else(
+                    || ToolError::Failed(module_error_json(ModuleToolCallError::Cancelled)),
+                    |_| ended(),
+                ));
+            }
+        }
+        // A grant that ends while the module starts cancels this call.
+        // Unavailability is reported only after the recheck above.
         let available = tokio::select! {
             biased;
             () = self.grant_ended(&mut watch, ctx, &authorization_ref) => {
@@ -1481,18 +1507,11 @@ impl Tool for ModuleTool {
             }
             available = self.runtime.check_available(&self.module, &self.operation) => available,
         };
-        // K1-6a-G §2.5.1: the run is taken, then the grant is re-read
-        // whatever the feed holds (`recheck`: is this grant reference still
-        // current): an end is announced only after it commits, an expiry
-        // never. An end told to a run before it was taken had committed, so
-        // the re-read fails; one told later reaches this run, or the call
-        // goes to none.
+        // K1-6a-G §2.5.1: the run is the one just started, then the grant is
+        // re-read. An end that committed before this run was taken fails the
+        // re-read; one that commits during the send is the select below.
         let run = self.runtime.current_run(&self.module);
         watch.recheck = true;
-        // The wait above may have taken a change and been dropped before it
-        // re-read the grant: settle it here, still before anything is sent
-        // and before the module's own unavailability is reported.
-        // A cancellation still wins while this waits on a re-check.
         let holds = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
@@ -2769,6 +2788,87 @@ mod tests {
         ) -> Result<ModuleToolResult, ModuleToolCallError> {
             Err(ModuleToolCallError::ModuleUnavailable)
         }
+    }
+
+    /// A grant that no longer holds does not reach `check_available`. One
+    /// that still holds does, and only then.
+    #[tokio::test]
+    async fn a_module_tool_starts_only_after_the_grant_still_holds() {
+        struct Hold(bool);
+        #[async_trait]
+        impl ModuleToolAuthorization for Hold {
+            async fn authorize(
+                &self,
+                _: &str,
+                _: &str,
+                _: &ToolContext,
+            ) -> Result<ModuleToolGrantContext, ModuleToolCallError> {
+                Ok(ModuleToolGrantContext {
+                    authorized_resources: Vec::new(),
+                    authorization_ref: "grant:probe".to_owned(),
+                    per_call_approval: false,
+                    valid_for: None,
+                    artifact: None,
+                })
+            }
+
+            async fn still_current(&self, _: &str, _: &str, _: &ToolContext, _: &str) -> bool {
+                self.0
+            }
+        }
+
+        struct Hits(std::sync::atomic::AtomicUsize);
+        #[async_trait]
+        impl ModuleToolRuntime for Hits {
+            fn needs_activation(&self, _: &str) -> bool {
+                true
+            }
+
+            async fn check_available(&self, _: &str, _: &str) -> Result<(), ModuleToolCallError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+
+            async fn invoke(
+                &self,
+                _: ModuleToolContext,
+                _: Map<String, Value>,
+                _: Duration,
+                _: CancellationToken,
+            ) -> Result<ModuleToolResult, ModuleToolCallError> {
+                Ok(ModuleToolResult::Completed {
+                    payload: serde_json::json!({}),
+                    replayed: false,
+                })
+            }
+        }
+
+        let hits = Arc::new(Hits(std::sync::atomic::AtomicUsize::new(0)));
+        let call = |holds: bool, hits: Arc<Hits>| async move {
+            let store = Store::open_memory().await.unwrap();
+            let tool = ModuleTool::new(
+                "documents",
+                "ping",
+                "ping",
+                serde_json::json!({"type":"object"}),
+                Duration::from_secs(2),
+                Duration::from_secs(1),
+                RiskClass::Read,
+                Arc::new(DenyAdvertView),
+                Arc::new(Hold(holds)),
+                hits,
+                store,
+                "agent24-tools-test",
+            )
+            .unwrap();
+            tool.call(&ctx(), &Map::new(), &CancellationToken::new())
+                .await
+        };
+        let denied = call(false, Arc::clone(&hits)).await;
+        assert!(denied.is_err(), "{denied:?}");
+        assert_eq!(hits.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        call(true, Arc::clone(&hits)).await.unwrap();
+        assert_eq!(hits.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     async fn module_fixture(name: &str, operation: &str, risk: RiskClass) -> Arc<dyn Tool> {

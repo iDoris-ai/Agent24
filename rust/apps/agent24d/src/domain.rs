@@ -947,6 +947,10 @@ pub struct ProcessHost {
     /// Daemon shutdown. `recheck` hashes on this token so a shutdown stops
     /// the hash and does not spawn the next run.
     pub shutdown: tokio_util::sync::CancellationToken,
+    /// When `Some`, out-of-process packages are registered cold at mount and
+    /// `supervise`d later through [`crate::component_activation::ComponentActivation::ensure`].
+    /// `None` keeps the historical eager start (existing domain tests).
+    pub activation: Option<std::sync::Arc<crate::component_activation::ComponentActivation>>,
 }
 
 /// The daemon's supervised modules: a list the shutdown closes and takes.
@@ -1798,6 +1802,13 @@ pub async fn mount_all_with_refusals(
         });
     }
 
+    let app = match host.ok().and_then(|h| h.activation.clone()) {
+        Some(activation) => app.layer(axum::middleware::from_fn(move |req, next| {
+            let activation = activation.clone();
+            async move { crate::component_activation::admit(activation, req, next).await }
+        })),
+        None => app,
+    };
     (app, reports, partitions)
 }
 
@@ -2311,24 +2322,64 @@ async fn mount_package(
             ),
         );
     }
-    // First spawn is not covered by the scan hash. Recheck here, before any
-    // route exists. The supervisor repeats the check on attempt 1 (the gap
-    // after this gate) and again before every restart.
-    let checked = {
-        let dir = spec.package_dir.clone();
-        let digest = spec.manifest_digest.clone();
-        let shutdown = host.shutdown.clone();
-        let signature = host.signature.clone();
-        tokio::task::spawn_blocking(move || {
-            agent24_os_packages::discovery::recheck_with_policy(
-                &dir, &digest, &shutdown, &signature,
-            )
-        })
-        .await
-    };
-    match checked {
-        Ok(Ok(())) => {}
-        Ok(Err(agent24_os_packages::discovery::RecheckError::Cancelled)) => {
+    // First spawn is not covered by the scan hash. An eager mount rechecks
+    // here, before any route exists. A deferred mount leaves that hash to
+    // `package_check` (attempt 1, before the process, and again before every
+    // restart). `retain_rechecked` already ran before tools were registered.
+    // Admission, the resource check, the data directory, and grants stay here.
+    if host.activation.is_none() {
+        let checked = {
+            let dir = spec.package_dir.clone();
+            let digest = spec.manifest_digest.clone();
+            let shutdown = host.shutdown.clone();
+            let signature = host.signature.clone();
+            tokio::task::spawn_blocking(move || {
+                agent24_os_packages::discovery::recheck_with_policy(
+                    &dir, &digest, &shutdown, &signature,
+                )
+            })
+            .await
+        };
+        match checked {
+            Ok(Ok(())) => {}
+            Ok(Err(agent24_os_packages::discovery::RecheckError::Cancelled)) => {
+                return (
+                    app,
+                    report(
+                        MountOutcome::Degraded(SHUTTING_DOWN.to_owned()),
+                        ResourceStatus::NotChecked,
+                    ),
+                );
+            }
+            Ok(Err(agent24_os_packages::discovery::RecheckError::Failed {
+                integrity,
+                message,
+            })) => {
+                let outcome = match integrity {
+                    Some(reason) => {
+                        MountOutcome::RefusedFor(RefusalReason::PackageIntegrity(reason), message)
+                    }
+                    None => MountOutcome::Refused(message),
+                };
+                tracing::error!("domain OS {name:?} not mounted: {outcome:?}");
+                return (app, report(outcome, ResourceStatus::NotChecked));
+            }
+            Err(err) => {
+                return (
+                    app,
+                    report(
+                        MountOutcome::Degraded(format!("the package check panicked: {err}")),
+                        ResourceStatus::NotChecked,
+                    ),
+                );
+            }
+        }
+    }
+    // Activation defers `supervise` until warmup or first use. Admission,
+    // resources, the data directory, and the proxy route are already done.
+    // `None` keeps the eager start below.
+    if let Some(activation) = host.activation.clone() {
+        if host.shutdown.is_cancelled() {
             return (
                 app,
                 report(
@@ -2337,25 +2388,43 @@ async fn mount_package(
                 ),
             );
         }
-        Ok(Err(agent24_os_packages::discovery::RecheckError::Failed { integrity, message })) => {
-            let outcome = match integrity {
-                Some(reason) => {
-                    MountOutcome::RefusedFor(RefusalReason::PackageIntegrity(reason), message)
-                }
-                None => MountOutcome::Refused(message),
-            };
-            tracing::error!("domain OS {name:?} not mounted: {outcome:?}");
-            return (app, report(outcome, ResourceStatus::NotChecked));
-        }
-        Err(err) => {
+        let memory = memory_lend.as_ref().map(|(_, partition, _, lease)| {
+            crate::component_activation::MemoryMark {
+                partition: partition.clone(),
+                kv: lease.kv.clone(),
+            }
+        });
+        activation.register(crate::component_activation::StartPlan {
+            name: name.clone(),
+            spec,
+            callback_dir: host.callback_dir.clone(),
+            current: current.clone(),
+            methods: methods_for,
+            offer,
+            timings: host.timings,
+            package_check,
+            shutdown: host.shutdown.clone(),
+            supervisors: host.supervisors.clone(),
+            memory,
+        });
+        #[cfg(test)]
+        note_before_route_publish(&name);
+        if host.shutdown.is_cancelled() {
             return (
                 app,
                 report(
-                    MountOutcome::Degraded(format!("the package check panicked: {err}")),
+                    MountOutcome::Degraded(SHUTTING_DOWN.to_owned()),
                     ResourceStatus::NotChecked,
                 ),
             );
         }
+        tracing::info!(
+            "domain OS {name:?} routed at {namespace}; process starts on warmup or first use (grants: {granted_names:?})"
+        );
+        let app = agent24_os_proto::proxy::mount(app, &namespace, current);
+        let mut mounted = report(MountOutcome::Mounted, resources);
+        mounted.granted = granted_names;
+        return (app, mounted);
     }
     // Started and registered in one step, unless the shutdown has closed the
     // list — which it may have while the directory was being prepared.
@@ -2946,6 +3015,7 @@ while f.readline():
             },
             supervisors: Arc::new(Supervisors::default()),
             shutdown: tokio_util::sync::CancellationToken::new(),
+            activation: None,
         }
     }
 
@@ -7895,5 +7965,539 @@ while f.readline():
             Some(agent24_os_proto::rpc::ErrorKind::Unavailable),
             "a fresh module's first call must not be rate-limited: {err_other:?}"
         );
+    }
+
+    fn logged_script(log: &std::path::Path, name: &str, crash: bool) -> String {
+        let mark = format!(
+            "import os\n_fd = os.open({log:?}, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)\n\
+             os.write(_fd, ({name:?} + \"\\n\").encode())\nos.close(_fd)\n"
+        );
+        if crash {
+            format!("{mark}raise SystemExit(1)\n")
+        } else {
+            let body =
+                PACKAGE_MODULE.replace("os.environ[\"A24_MODULE_NAME\"]", &format!("{name:?}"));
+            format!("{mark}{body}")
+        }
+    }
+
+    fn write_logged(packages: &Path, name: &str, log: &std::path::Path, crash: bool) {
+        write_package_with(packages, name, "[]", &logged_script(log, name, crash));
+    }
+
+    async fn ready_body(app: &Router, uri: &str) -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let res = get(app, uri).await;
+            if res.status() == StatusCode::OK {
+                let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+                return String::from_utf8_lossy(&bytes).into_owned();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{uri} never became ready ({})",
+                res.status()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Cold packages stay down until warmup, an admitted call, an authorized
+    /// tool check, or a due delivery. Disabled and missing names are not started.
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn warmup_and_first_use_share_one_start_and_skip_disabled() {
+        use crate::component_activation::{ActivateError, ActivationPhase};
+        use agent24_tools::ModuleToolRuntime;
+
+        let tmp = tempfile::Builder::new()
+            .prefix("a24")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let packages = tmp.path().join("packages");
+        let log = tmp.path().join("launch.log");
+        for name in [
+            "sin90",
+            "documents",
+            "forms",
+            "other",
+            "listener",
+            "pager",
+            "duebox",
+            "tooled",
+        ] {
+            write_logged(&packages, name, &log, false);
+        }
+        write_logged(&packages, "email", &log, true);
+        amend_manifest(&packages, "sin90", "requires_models:\n  - missing-model\n");
+        let sin90_yaml =
+            std::fs::read_to_string(packages.join("sin90").join("domain-os.yml")).unwrap();
+        assert!(DomainOsManifest::from_yaml(&sin90_yaml).is_ok());
+
+        let cfg = config_from(r#"{"domainOs":{"forms":{"enabled":false}}}"#);
+        let mut host = test_host(tmp.path());
+        let activation =
+            crate::component_activation::ComponentActivation::new(host.shutdown.clone());
+        host.activation = Some(std::sync::Arc::clone(&activation));
+        let hub = crate::events::EventsHub::default();
+        let (app, reports, _) = mount_all(
+            &discovered(&packages),
+            &tmp.path().join("os"),
+            &hub,
+            Ok(&cfg),
+            &no_models(),
+            None,
+            Ok(&host),
+            &test_approval_broker(&hub).await,
+            test_callback_deps().await,
+        )
+        .await;
+
+        for name in [
+            "sin90",
+            "documents",
+            "other",
+            "listener",
+            "pager",
+            "duebox",
+            "tooled",
+            "email",
+        ] {
+            assert_eq!(activation.phase(name), ActivationPhase::Cold, "{name}");
+        }
+        assert_eq!(activation.phase("forms"), ActivationPhase::Absent);
+        assert!(!activation.knows("forms"));
+        assert!(activation.launch_order().is_empty());
+        let sin90 = reports.iter().find(|r| r.name == "sin90").unwrap();
+        assert_eq!(sin90.outcome, MountOutcome::Mounted);
+        assert_eq!(
+            sin90.resources,
+            ResourceStatus::MissingModels(vec!["missing-model".to_owned()])
+        );
+        assert_eq!(
+            reports.iter().find(|r| r.name == "forms").unwrap().outcome,
+            MountOutcome::Disabled
+        );
+
+        let forms = get(&app, "/api/v1/forms/hi").await;
+        assert_eq!(forms.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body_json(forms).await["error"]["code"], "module_disabled");
+        let missing = get(&app, "/api/v1/not-installed/hi").await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            activation.ensure("not-installed").await,
+            Err(ActivateError::NotInstalled)
+        );
+        assert_eq!(
+            activation.ensure("forms").await,
+            Err(ActivateError::NotInstalled)
+        );
+        assert!(activation.launch_order().is_empty());
+        assert!(!cfg.is_enabled("forms"));
+
+        let runtime = crate::module_tool_runtime::AgentModuleToolRuntime::new(
+            std::collections::HashSet::from([("tooled".to_owned(), "ping".to_owned())]),
+        );
+        runtime
+            .supervisors_slot()
+            .set(std::sync::Arc::clone(&host.supervisors))
+            .unwrap_or_else(|_| panic!("slot must be empty"));
+        runtime
+            .activation_slot()
+            .set(std::sync::Arc::clone(&activation))
+            .unwrap_or_else(|_| panic!("slot must be empty"));
+        assert!(runtime.current_run("tooled").is_none());
+        assert!(runtime.check_available("tooled", "nope").await.is_err());
+        assert!(!activation.launch_order().iter().any(|n| n == "tooled"));
+        runtime.check_available("tooled", "ping").await.unwrap();
+        assert_eq!(activation.phase("tooled"), ActivationPhase::Up);
+
+        assert_eq!(
+            ready_body(&app, "/api/v1/other/hi").await,
+            "hello from other"
+        );
+
+        let (first, second) = tokio::join!(activation.ensure("pager"), activation.ensure("pager"));
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(
+            activation
+                .launch_order()
+                .iter()
+                .filter(|n| n.as_str() == "pager")
+                .count(),
+            1
+        );
+        let written = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(written.lines().filter(|line| *line == "pager").count(), 1);
+
+        let deliverer = crate::scheduler_deliver::ModuleDeliverer::new(
+            crate::scheduler_deliver::PRODUCTION_LIMITS,
+        );
+        deliverer.set_supervisors(std::sync::Arc::clone(&host.supervisors));
+        deliverer.set_activation(std::sync::Arc::clone(&activation));
+        let forms_fire = deliverer
+            .deliver(
+                &agent24_scheduler::ModuleScheduleKey {
+                    owner_module: "forms".to_owned(),
+                    module_key: "k".to_owned(),
+                },
+                &agent24_scheduler::FireId::from_stored("fire_forms".to_owned()),
+                "tick",
+                "2026-09-23T09:00:00Z",
+                "2026-09-23T09:00:00Z",
+            )
+            .await;
+        assert_eq!(
+            forms_fire,
+            agent24_scheduler::FireOutcome::Deferred {
+                reason: agent24_scheduler::DeferReason::NotRunning,
+            }
+        );
+        assert!(!activation.launch_order().iter().any(|n| n == "forms"));
+        let due = deliverer
+            .deliver(
+                &agent24_scheduler::ModuleScheduleKey {
+                    owner_module: "duebox".to_owned(),
+                    module_key: "k".to_owned(),
+                },
+                &agent24_scheduler::FireId::from_stored("fire_due".to_owned()),
+                "tick",
+                "2026-09-23T09:00:00Z",
+                "2026-09-23T09:00:00Z",
+            )
+            .await;
+        assert!(
+            matches!(due, agent24_scheduler::FireOutcome::ModuleDelivered { .. }),
+            "{due:?}"
+        );
+        assert!(activation.launch_order().iter().any(|n| n == "duebox"));
+
+        let mut resident = std::collections::HashSet::new();
+        resident.insert("listener".to_owned());
+        resident.insert("forms".to_owned());
+        resident.insert("duebox".to_owned());
+        activation.run_boot(resident).await;
+        assert_eq!(
+            activation.launch_order(),
+            [
+                "tooled",
+                "other",
+                "pager",
+                "duebox",
+                "sin90",
+                "documents",
+                "email",
+                "listener",
+            ]
+        );
+        assert!(matches!(
+            activation.phase("email"),
+            ActivationPhase::Failed | ActivationPhase::Starting
+        ));
+        assert_eq!(activation.phase("listener"), ActivationPhase::Up);
+        assert_eq!(activation.phase("sin90"), ActivationPhase::Up);
+        assert_eq!(activation.phase("documents"), ActivationPhase::Up);
+        assert!(!activation.launch_order().iter().any(|n| n == "forms"));
+        assert!(!cfg.is_enabled("forms"));
+        assert_eq!(
+            activation
+                .launch_order()
+                .iter()
+                .filter(|n| n.as_str() == "duebox")
+                .count(),
+            1
+        );
+        assert_eq!(
+            ready_body(&app, "/api/v1/sin90/hi").await,
+            "hello from sin90"
+        );
+
+        for s in host.supervisors.close().running {
+            let _ = s.handle.stop().await;
+        }
+    }
+
+    /// A cancelled token does not replace a cold registration, and a module
+    /// that did start stops through the supervisor list.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_cancels_a_cold_start_and_stops_a_live_module() {
+        use crate::component_activation::{ActivateError, ActivationPhase};
+
+        let tmp = tempfile::Builder::new()
+            .prefix("a24")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let packages = tmp.path().join("packages");
+        write_package(&packages, "solo");
+        let mut host = test_host(tmp.path());
+        let activation =
+            crate::component_activation::ComponentActivation::new(host.shutdown.clone());
+        host.activation = Some(std::sync::Arc::clone(&activation));
+        let hub = crate::events::EventsHub::default();
+        let _ = mount_all(
+            &discovered(&packages),
+            &tmp.path().join("os"),
+            &hub,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Ok(&host),
+            &test_approval_broker(&hub).await,
+            test_callback_deps().await,
+        )
+        .await;
+        host.shutdown.cancel();
+        assert_eq!(
+            activation.ensure("solo").await,
+            Err(ActivateError::ShuttingDown)
+        );
+        assert!(activation.launch_order().is_empty());
+        assert_eq!(activation.phase("solo"), ActivationPhase::Cold);
+
+        let tmp2 = tempfile::Builder::new()
+            .prefix("a24")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let packages2 = tmp2.path().join("packages");
+        write_package(&packages2, "solo2");
+        let mut host2 = test_host(tmp2.path());
+        let activation2 =
+            crate::component_activation::ComponentActivation::new(host2.shutdown.clone());
+        host2.activation = Some(std::sync::Arc::clone(&activation2));
+        let hub2 = crate::events::EventsHub::default();
+        let _ = mount_all(
+            &discovered(&packages2),
+            &tmp2.path().join("os"),
+            &hub2,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Ok(&host2),
+            &test_approval_broker(&hub2).await,
+            test_callback_deps().await,
+        )
+        .await;
+        activation2.ensure("solo2").await.unwrap();
+        assert_eq!(activation2.phase("solo2"), ActivationPhase::Up);
+        for s in host2.supervisors.close().running {
+            s.handle.stop().await.expect("a clean stop");
+        }
+    }
+
+    /// A cold package that is stopped or disabled after mount does not start
+    /// on first use, warmup, an admitted call, an authorized tool check, or a
+    /// due delivery. An enable of a sibling still starts that sibling.
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cold_stop_or_disable_does_not_start_and_an_enable_still_does() {
+        use crate::component_activation::{ActivateError, ActivationPhase};
+        use agent24_tools::ModuleToolRuntime;
+
+        let tmp = tempfile::Builder::new()
+            .prefix("a24")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let packages = tmp.path().join("packages");
+        let log = tmp.path().join("launch.log");
+        for name in ["coldbox", "offbox", "staybox"] {
+            write_logged(&packages, name, &log, false);
+        }
+        let mut host = test_host(tmp.path());
+        let activation =
+            crate::component_activation::ComponentActivation::new(host.shutdown.clone());
+        host.activation = Some(std::sync::Arc::clone(&activation));
+        let hub = crate::events::EventsHub::default();
+        let (app, reports, _) = mount_all(
+            &discovered(&packages),
+            &tmp.path().join("os"),
+            &hub,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Ok(&host),
+            &test_approval_broker(&hub).await,
+            test_callback_deps().await,
+        )
+        .await;
+        for name in ["coldbox", "offbox", "staybox"] {
+            assert_eq!(activation.phase(name), ActivationPhase::Cold, "{name}");
+        }
+        assert!(std::fs::read_to_string(&log).unwrap_or_default().is_empty());
+
+        let mut state = crate::server::tests::state().await;
+        state.activation = Some(std::sync::Arc::clone(&activation));
+        state.supervisors = Some(std::sync::Arc::clone(&host.supervisors));
+        state.os_reports = std::sync::Arc::new(reports);
+        let cfg_path = tmp.path().join("os.json");
+        let stopped = crate::os_routes::stop_now_os(
+            axum::extract::State(state.clone()),
+            axum::extract::Path("coldbox".to_owned()),
+        )
+        .await;
+        assert!(stopped.status().is_success(), "{}", stopped.status());
+        assert!(!cfg_path.exists(), "uninstall stop must not write os.json");
+        let disable = crate::os_routes::patch_os_at(
+            axum::extract::State(state.clone()),
+            axum::extract::Path("offbox".to_owned()),
+            axum::http::Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/os/offbox")
+                .body(axum::body::Body::from(r#"{"enabled":false}"#))
+                .unwrap(),
+            Some(cfg_path.clone()),
+        )
+        .await;
+        assert!(disable.status().is_success(), "{}", disable.status());
+        let enable = crate::os_routes::patch_os_at(
+            axum::extract::State(state.clone()),
+            axum::extract::Path("staybox".to_owned()),
+            axum::http::Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/os/staybox")
+                .body(axum::body::Body::from(r#"{"enabled":true}"#))
+                .unwrap(),
+            Some(cfg_path.clone()),
+        )
+        .await;
+        assert!(enable.status().is_success(), "{}", enable.status());
+
+        let cfg = crate::os_config::OsConfig::load(&cfg_path).unwrap();
+        assert!(cfg.is_enabled("coldbox"));
+        assert!(!cfg.is_enabled("offbox"));
+        assert!(cfg.is_enabled("staybox"));
+        assert_eq!(activation.phase("coldbox"), ActivationPhase::Failed);
+        assert_eq!(activation.phase("offbox"), ActivationPhase::Failed);
+        assert_eq!(activation.phase("staybox"), ActivationPhase::Cold);
+
+        for name in ["coldbox", "offbox"] {
+            assert_eq!(
+                activation.ensure(name).await,
+                Err(ActivateError::Failed("disabled".to_owned())),
+                "{name}"
+            );
+        }
+        let cold_http = get(&app, "/api/v1/coldbox/hi").await;
+        assert_eq!(cold_http.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body_json(cold_http).await["error"]["code"],
+            "module_not_ready"
+        );
+        let runtime = crate::module_tool_runtime::AgentModuleToolRuntime::new(
+            std::collections::HashSet::from([("coldbox".to_owned(), "ping".to_owned())]),
+        );
+        runtime
+            .supervisors_slot()
+            .set(std::sync::Arc::clone(&host.supervisors))
+            .unwrap_or_else(|_| panic!("slot must be empty"));
+        runtime
+            .activation_slot()
+            .set(std::sync::Arc::clone(&activation))
+            .unwrap_or_else(|_| panic!("slot must be empty"));
+        assert!(runtime.check_available("coldbox", "ping").await.is_err());
+        let deliverer = crate::scheduler_deliver::ModuleDeliverer::new(
+            crate::scheduler_deliver::PRODUCTION_LIMITS,
+        );
+        deliverer.set_supervisors(std::sync::Arc::clone(&host.supervisors));
+        deliverer.set_activation(std::sync::Arc::clone(&activation));
+        let due = deliverer
+            .deliver(
+                &agent24_scheduler::ModuleScheduleKey {
+                    owner_module: "offbox".to_owned(),
+                    module_key: "k".to_owned(),
+                },
+                &agent24_scheduler::FireId::from_stored("fire_off".to_owned()),
+                "tick",
+                "2026-09-23T09:00:00Z",
+                "2026-09-23T09:00:00Z",
+            )
+            .await;
+        assert_eq!(
+            due,
+            agent24_scheduler::FireOutcome::Deferred {
+                reason: agent24_scheduler::DeferReason::NotReady,
+            }
+        );
+        assert!(std::fs::read_to_string(&log).unwrap_or_default().is_empty());
+
+        activation.ensure("staybox").await.unwrap();
+        assert_eq!(activation.phase("staybox"), ActivationPhase::Up);
+        let mut resident = std::collections::HashSet::new();
+        resident.insert("coldbox".to_owned());
+        resident.insert("offbox".to_owned());
+        resident.insert("staybox".to_owned());
+        activation.run_boot(resident).await;
+        assert_eq!(activation.launch_order(), ["staybox"]);
+        let written = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(written.lines().filter(|line| *line == "staybox").count(), 1);
+        assert!(
+            !written
+                .lines()
+                .any(|line| line == "coldbox" || line == "offbox")
+        );
+        let cfg = crate::os_config::OsConfig::load(&cfg_path).unwrap();
+        assert!(cfg.is_enabled("coldbox"));
+        assert!(!cfg.is_enabled("offbox"));
+        assert!(cfg.is_enabled("staybox"));
+
+        for s in host.supervisors.close().running {
+            let _ = s.handle.stop().await;
+        }
+    }
+
+    /// Deferred mount publishes the route without hashing again. A byte that
+    /// changed after the tool-registration check still does not run: the
+    /// supervisor hashes immediately before spawn.
+    #[tokio::test]
+    async fn deferred_mount_skips_the_pre_route_recheck_and_still_checks_before_spawn() {
+        use crate::component_activation::ActivationPhase;
+
+        let tmp = tempfile::Builder::new()
+            .prefix("a24")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let packages = tmp.path().join("packages");
+        let dir = write_integrity_marker(&packages, "remote");
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let policy = agent24_os_packages::test_support::signature_policy();
+        let scan = agent24_os_packages::test_support::scan(&packages, &shutdown);
+        let mut catalogue = catalogue_from_found(scan.found);
+        assert!(retain_rechecked(&mut catalogue, &shutdown, &policy).is_empty());
+        let bin = dir.join("bin/mod");
+        agent24_os_packages::test_support::make_writable(&bin).unwrap();
+        let mut bytes = std::fs::read(&bin).unwrap();
+        bytes.push(1);
+        std::fs::write(&bin, bytes).unwrap();
+
+        let mut host = test_host(tmp.path());
+        let activation =
+            crate::component_activation::ComponentActivation::new(host.shutdown.clone());
+        host.activation = Some(std::sync::Arc::clone(&activation));
+        let hub = crate::events::EventsHub::default();
+        let root = tmp.path().join("os");
+        let (_app, reports, _) = mount_all(
+            &catalogue,
+            &root,
+            &hub,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Ok(&host),
+            &test_approval_broker(&hub).await,
+            test_callback_deps().await,
+        )
+        .await;
+        assert_eq!(reports[0].outcome, MountOutcome::Mounted);
+        assert_eq!(reports[0].resources, ResourceStatus::Satisfied);
+        assert!(root.join("remote").is_dir());
+        assert_eq!(activation.phase("remote"), ActivationPhase::Cold);
+        assert!(host.supervisors.statuses().is_empty());
+
+        let started = activation.ensure("remote").await;
+        assert!(started.is_err(), "{started:?}");
+        assert!(!root.join("remote").join("executed").exists());
+        for s in host.supervisors.close().running {
+            let _ = s.handle.stop().await;
+        }
     }
 }
