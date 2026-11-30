@@ -247,6 +247,24 @@ async fn earlier_knowledge_results_do_not_hold_back_another_knowledge_call() {
     }
 }
 
+#[test]
+fn knowledge_tools_are_refused_by_foreign_sources_not_their_own() {
+    let own = ctx().with_egress_resources(vec![
+        result_of("tool:knowledge_search", "tc_1"),
+        result_of("tool:knowledge_read", "tc_2"),
+    ]);
+    let foreign = ctx().with_egress_resources(vec![
+        result_of("tool:knowledge_search", "tc_1"),
+        result_of("tool:reader", "tc_2"),
+    ]);
+    let (search, _) = tool(Kind::Search, None);
+    let (read, _) = tool(Kind::Read, None);
+    assert!(!search.refused_by_sources(&own));
+    assert!(!read.refused_by_sources(&own));
+    assert!(search.refused_by_sources(&foreign));
+    assert!(read.refused_by_sources(&foreign));
+}
+
 #[tokio::test]
 async fn any_other_source_still_holds_it_back() {
     for other in [

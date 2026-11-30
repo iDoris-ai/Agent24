@@ -211,7 +211,26 @@ async fn drive(manager: &Arc<RunManager>, store: &Store, run_id: &str) -> Run {
 fn first_send(provider: &RecordingProvider) -> Vec<Msg> {
     let seen = provider.seen.lock().unwrap();
     assert!(!seen.is_empty(), "provider was never called");
-    seen[0].clone()
+    without_restricted_tools_notice(seen[0].clone())
+}
+
+/// The send as shaped from the thread, without the request-only note that
+/// names tools withheld for this run's sources (scene-1 S1): a resumed
+/// shell_exec's result is Unknown, so these runs' next send carries it.
+/// Shaping is what these tests check; the note has its own tests.
+fn without_restricted_tools_notice(mut sent: Vec<Msg>) -> Vec<Msg> {
+    let head = "[宿主说明] 本对话用到了知识库等来源受限的资料。";
+    if let Some(first) = sent.first_mut()
+        && first.role == "system"
+        && let Some(content) = first.content.as_deref()
+    {
+        if content.starts_with(head) {
+            sent.remove(0);
+        } else if let Some(at) = content.find(&format!("\n{head}")) {
+            first.content = Some(content[..at].to_owned());
+        }
+    }
+    sent
 }
 
 fn count_eq(messages: &[Msg], text: &str) -> usize {

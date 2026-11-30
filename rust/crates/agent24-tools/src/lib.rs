@@ -59,6 +59,11 @@ impl PinnedOutsideDir {
     }
 }
 
+/// Returned, before any approval is asked, for a call the run's source
+/// policy is certain to refuse (scene-1 S1). Read by the model, which is to
+/// relay it to the user in plain words.
+pub const RESTRICTED_SOURCES_DENIAL: &str = "本对话用到了知识库等来源受限的资料，为防止资料外传，联网、运行命令等会把内容送出本机的工具在本对话里已停用。请如实告诉用户这个原因；需要这些功能时，建议用户新开一个不使用知识库的对话。";
+
 /// Per-call execution context.
 #[derive(Clone)]
 pub struct ToolContext {
@@ -189,6 +194,25 @@ impl ToolContext {
             return Ok(());
         }
         self.authorize_egress(purpose, destination).await
+    }
+
+    /// Whether this run carries anything the source policy restricts: a
+    /// non-Ordinary source, or a policy that could not be read. A tool whose
+    /// destination cannot be bounded (shell_exec) is refused whenever this
+    /// holds (scene-1 S1).
+    #[must_use]
+    pub fn egress_restricted(&self) -> bool {
+        self.egress_policy_unavailable || !self.egress_resources.is_empty()
+    }
+
+    /// Whether [`Self::authorize_egress_if_restricted`] is certain to refuse
+    /// on this context, whatever the purpose and destination: the policy is
+    /// unavailable, or the run is restricted and no live gate is bound. With
+    /// a gate bound the answer is the gate's, so this is `false` (scene-1 S1).
+    #[must_use]
+    pub fn egress_certainly_refused(&self) -> bool {
+        self.egress_policy_unavailable
+            || (!self.egress_resources.is_empty() && self.egress.is_none())
     }
 
     /// This context without the results `module` itself returned.
@@ -666,6 +690,16 @@ pub trait Tool: Send + Sync {
 
     async fn advertisable(&self) -> bool {
         true
+    }
+
+    /// Whether this call is certain to be refused by the run's source policy
+    /// at the tool's own egress boundary (scene-1 S1). `ctx` is the context
+    /// the call would run with, the registry's live gate already bound.
+    /// The registry neither advertises such a tool nor asks the user to
+    /// approve it. This is a prediction only: the check inside `call` stays
+    /// and remains the boundary. Default `false` (the tool sends nothing out).
+    fn refused_by_sources(&self, _ctx: &ToolContext) -> bool {
+        false
     }
 
     /// JSON Schema for the input object
@@ -1189,6 +1223,15 @@ impl Tool for ModuleTool {
         // Enforced dynamically at invocation time via
         // `ToolContext::authorize_egress_if_restricted`.
         false
+    }
+
+    fn refused_by_sources(&self, ctx: &ToolContext) -> bool {
+        let egress = if self.declared_outbound {
+            ctx.clone()
+        } else {
+            ctx.without_results_of_module(&self.module)
+        };
+        egress.egress_certainly_refused()
     }
 
     async fn advertisable(&self) -> bool {
@@ -2115,6 +2158,42 @@ impl ToolRegistry {
         adverts
     }
 
+    /// Whether a call to `name` on `ctx` is certain to be refused by the
+    /// run's source policy: [`Tool::refused_by_sources`] asked on `ctx` with
+    /// this registry's live gate bound, exactly as `dispatch` would run it.
+    /// An unknown name is `false` (dispatch reports it as unknown instead).
+    #[must_use]
+    pub fn refused_by_sources(&self, name: &str, ctx: &ToolContext) -> bool {
+        let Some(tool) = self.tools.get(name.trim()) else {
+            return false;
+        };
+        match &self.outbound_gate {
+            Some(gate) => tool.refused_by_sources(&ctx.clone().with_egress_gate(Arc::clone(gate))),
+            None => tool.refused_by_sources(ctx),
+        }
+    }
+
+    /// `adverts` split into those offered on `ctx` and the names left out
+    /// because [`Self::refused_by_sources`] holds for them (scene-1 S1).
+    /// Order of the kept adverts is preserved.
+    #[must_use]
+    pub fn withhold_refused_by_sources(
+        &self,
+        adverts: Vec<ToolAdvert>,
+        ctx: &ToolContext,
+    ) -> (Vec<ToolAdvert>, Vec<String>) {
+        let mut kept = Vec::new();
+        let mut withheld = Vec::new();
+        for advert in adverts {
+            if self.refused_by_sources(&advert.name, ctx) {
+                withheld.push(advert.name);
+            } else {
+                kept.push(advert);
+            }
+        }
+        (kept, withheld)
+    }
+
     pub async fn live_plan_adverts(&self, knowledge_bound: bool) -> Vec<ToolAdvert> {
         self.live_adverts(knowledge_bound)
             .await
@@ -2177,6 +2256,11 @@ impl ToolRegistry {
             return Err(ToolError::Denied(format!(
                 "tool {name} is not in the capability whitelist"
             )));
+        }
+
+        if self.refused_by_sources(name, ctx) {
+            tool.audit_denied(ctx).await?;
+            return Err(ToolError::Denied(RESTRICTED_SOURCES_DENIAL.into()));
         }
 
         // 3. approval gate — every requires-approval dispatch consults the
@@ -2325,6 +2409,9 @@ impl ToolRegistry {
             return Err(ToolError::Denied(format!(
                 "tool {name} is not in the capability whitelist"
             )));
+        }
+        if self.refused_by_sources(name, ctx) {
+            return Err(ToolError::Denied(RESTRICTED_SOURCES_DENIAL.into()));
         }
         if tool.requires_outbound_policy() && self.outbound_gate.is_none() {
             return Err(ToolError::Denied("outbound policy unavailable".into()));
@@ -3431,5 +3518,160 @@ mod tests {
         assert!(t.starts_with('中'));
         assert!(t.contains("truncated"));
         assert_eq!(truncate("short", 100), "short");
+    }
+
+    fn unknown_resource() -> EgressResource {
+        EgressResource::local_only("unknown", "rev-1")
+    }
+
+    fn restricted_ctx() -> ToolContext {
+        ctx().with_egress_resources(vec![unknown_resource()])
+    }
+
+    fn builtin_registry() -> (tempfile::TempDir, ToolRegistry) {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = ToolRegistry::builtin(dir.path().to_path_buf());
+        (dir, registry)
+    }
+
+    struct AllowEgress;
+    #[async_trait]
+    impl EgressGate for AllowEgress {
+        async fn check(
+            &self,
+            _request: &EgressRequest,
+        ) -> Result<(), agent24_domain::EgressDecision> {
+            Ok(())
+        }
+    }
+
+    struct CountingApproval(std::sync::atomic::AtomicUsize);
+    #[async_trait]
+    impl ApprovalGate for CountingApproval {
+        async fn check(
+            &self,
+            _info: &ToolInfo,
+            _ctx: &ToolContext,
+            _input: &Map<String, Value>,
+            _standing_target: Option<&str>,
+            _cancel: &CancellationToken,
+        ) -> GateDecision {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            GateDecision::Allow
+        }
+    }
+
+    fn touch(marker: &std::path::Path) -> Map<String, Value> {
+        let mut input = Map::new();
+        input.insert(
+            "argv".to_owned(),
+            serde_json::json!(["/usr/bin/touch", marker]),
+        );
+        input
+    }
+
+    fn advert(name: &str) -> ToolAdvert {
+        ToolAdvert {
+            name: name.to_owned(),
+            description: String::new(),
+            parameters: Value::Null,
+        }
+    }
+
+    #[test]
+    fn refused_by_sources_matches_each_builtin_egress_boundary() {
+        let (_dir, registry) = builtin_registry();
+        let restricted = restricted_ctx();
+        assert!(registry.refused_by_sources("shell_exec", &restricted));
+        assert!(registry.refused_by_sources("http_fetch", &restricted));
+        assert!(!registry.refused_by_sources("fs_write", &restricted));
+        assert!(!registry.refused_by_sources("fs_read", &restricted));
+        let ordinary = ctx();
+        assert!(!registry.refused_by_sources("shell_exec", &ordinary));
+        assert!(!registry.refused_by_sources("http_fetch", &ordinary));
+        assert!(!registry.refused_by_sources("fs_write", &ordinary));
+        assert!(!registry.refused_by_sources("fs_read", &ordinary));
+    }
+
+    #[test]
+    fn an_allowing_egress_gate_clears_http_fetch_but_not_shell_exec() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry =
+            ToolRegistry::builtin(dir.path().to_path_buf()).with_egress_gate(Arc::new(AllowEgress));
+        let restricted = restricted_ctx();
+        assert!(!registry.refused_by_sources("http_fetch", &restricted));
+        assert!(registry.refused_by_sources("shell_exec", &restricted));
+    }
+
+    #[tokio::test]
+    async fn restricted_shell_exec_is_denied_before_approval_and_does_not_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("child-ran");
+        let gate = Arc::new(CountingApproval(std::sync::atomic::AtomicUsize::new(0)));
+        let registry = ToolRegistry::builtin(dir.path().to_path_buf()).with_gate(gate.clone());
+        let err = registry
+            .dispatch(
+                "shell_exec",
+                &restricted_ctx(),
+                &touch(&marker),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        match err {
+            ToolError::Denied(message) => assert_eq!(message, RESTRICTED_SOURCES_DENIAL),
+            other => panic!("expected Denied, got {other}"),
+        }
+        assert_eq!(gate.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!marker.exists(), "a refused shell_exec must not spawn");
+
+        let ordinary_gate = Arc::new(CountingApproval(std::sync::atomic::AtomicUsize::new(0)));
+        let ordinary_registry =
+            ToolRegistry::builtin(dir.path().to_path_buf()).with_gate(ordinary_gate.clone());
+        let _ = ordinary_registry
+            .dispatch(
+                "shell_exec",
+                &ctx(),
+                &touch(&dir.path().join("ordinary")),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(ordinary_gate.0.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    }
+
+    #[tokio::test]
+    async fn execute_preapproved_denies_restricted_shell_exec_without_spawning() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("child-ran");
+        let registry = ToolRegistry::builtin(dir.path().to_path_buf());
+        let err = registry
+            .execute_preapproved(
+                "shell_exec",
+                &restricted_ctx(),
+                &touch(&marker),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        match err {
+            ToolError::Denied(message) => assert_eq!(message, RESTRICTED_SOURCES_DENIAL),
+            other => panic!("expected Denied, got {other}"),
+        }
+        assert!(!marker.exists(), "a refused shell_exec must not spawn");
+    }
+
+    #[test]
+    fn withhold_refused_by_sources_keeps_order_and_names_the_rest() {
+        let (_dir, registry) = builtin_registry();
+        let adverts = vec![
+            advert("fs_read"),
+            advert("shell_exec"),
+            advert("http_fetch"),
+            advert("fs_write"),
+        ];
+        let (kept, withheld) = registry.withhold_refused_by_sources(adverts, &restricted_ctx());
+        let kept_names: Vec<&str> = kept.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(kept_names, ["fs_read", "fs_write"]);
+        assert_eq!(withheld, ["shell_exec", "http_fetch"]);
     }
 }

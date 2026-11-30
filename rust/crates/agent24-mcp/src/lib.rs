@@ -288,6 +288,10 @@ impl Tool for McpTool {
         false
     }
 
+    fn refused_by_sources(&self, ctx: &ToolContext) -> bool {
+        ctx.egress_certainly_refused()
+    }
+
     fn info(&self) -> ToolInfo {
         ToolInfo::new(
             self.name.clone(),
@@ -814,5 +818,15 @@ for line in sys.stdin:
             assert!(matches!(err, ToolError::Denied(_)), "{what}: {err}");
         }
         assert_eq!(fixture.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_restricted_run_without_a_gate_refuses_the_mcp_tool_by_sources() {
+        let fixture = Fixture::start().await;
+        let restricted = ToolContext::legacy("run_test", None, None, "tc_test")
+            .with_egress_resources(vec![granted_resource()]);
+        assert!(fixture.tool.refused_by_sources(&restricted));
+        let ordinary = ToolContext::legacy("run_test", None, None, "tc_test");
+        assert!(!fixture.tool.refused_by_sources(&ordinary));
     }
 }

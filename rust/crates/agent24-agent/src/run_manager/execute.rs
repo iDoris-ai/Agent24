@@ -8,6 +8,7 @@ use agent24_protocol::{
 use agent24_store::{
     MessageOrigin, MessageOriginLookup, OriginatedRunMessage, RunPatch, SnapshotRunMessage,
 };
+use agent24_tools::ToolContext;
 use tokio_util::sync::CancellationToken;
 
 use super::{PROPOSE_PLAN, ParkedCallStop, PlanOutcome, RunManager};
@@ -824,7 +825,8 @@ impl RunManager {
             // re-validated against the CURRENT ledger and reshaped fresh
             // every iteration via `request_messages_for` — request-only,
             // never applied back to `messages` itself.
-            let Some(send_messages) = self.request_messages_for(&messages, &run_id).await else {
+            let Some(mut send_messages) = self.request_messages_for(&messages, &run_id).await
+            else {
                 self.finish_failed(&run_id, SOURCE_UNPROVEN_CODE, SOURCE_UNPROVEN_MESSAGE)
                     .await;
                 return;
@@ -833,7 +835,7 @@ impl RunManager {
             // called fs_write to save it to a file. Personal memory takes the
             // turn itself (retain.rs) after the answer; the model only says so,
             // so a remember turn is offered no tools.
-            let tools = if self.memory.is_some()
+            let mut tools = if self.memory.is_some()
                 && retain::explicit_remember(&run.input.prompt).is_some()
             {
                 Vec::new()
@@ -847,6 +849,39 @@ impl RunManager {
                     .filter(|spec| !(searched_first && spec.name == FIRST_SEARCH))
                     .collect()
             };
+            let ctx = self
+                .apply_source_policy(
+                    &run_id,
+                    ToolContext::legacy(
+                        run.id.clone(),
+                        run.session_id.clone(),
+                        run.schedule_id.clone(),
+                        "advertise",
+                    ),
+                )
+                .await;
+            let mut withheld = Vec::new();
+            tools.retain(|spec| {
+                if self.tools.refused_by_sources(&spec.name, &ctx) {
+                    withheld.push(spec.name.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if !withheld.is_empty() {
+                let notice = RESTRICTED_TOOLS_NOTICE.replace("{tools}", &withheld.join("、"));
+                match send_messages.first_mut() {
+                    Some(first) if first.role == "system" => match &mut first.content {
+                        Some(content) => {
+                            content.push('\n');
+                            content.push_str(&notice);
+                        }
+                        None => first.content = Some(notice),
+                    },
+                    _ => send_messages.insert(0, Msg::system(notice)),
+                }
+            }
             let request = CompletionRequest {
                 messages: send_messages,
                 model: run.input.model_override.clone(),
@@ -1117,6 +1152,11 @@ impl RunManager {
 }
 
 /// The tool a turn is searched with first.
+/// Request-only host note (scene-1 S1) when tools were left out of this
+/// turn because the run's sources restrict them; `{tools}` is replaced with
+/// their names. Never persisted.
+pub(crate) const RESTRICTED_TOOLS_NOTICE: &str = "[宿主说明] 本对话用到了知识库等来源受限的资料。为防止资料外传，以下会把内容送出本机的工具在本对话里已停用：{tools}。用户要做需要这些工具的事时，直接说明这个原因，并建议用户新开一个不使用知识库的对话；不要假装已经执行，也不要编造结果。";
+
 const FIRST_SEARCH: &str = "knowledge_search";
 /// The id prefix of that call, which marks a turn searched first.
 const FIRST_CALL_PREFIX: &str = "call_kbfirst_";

@@ -97,6 +97,11 @@ impl Tool for KnowledgeTool {
         false
     }
 
+    fn refused_by_sources(&self, ctx: &ToolContext) -> bool {
+        ctx.without_results_from(&KNOWLEDGE_ORIGINS)
+            .egress_certainly_refused()
+    }
+
     fn needs_knowledge_binding(&self) -> bool {
         true
     }
