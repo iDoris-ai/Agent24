@@ -25,7 +25,8 @@ import { getMainLocale, initMainLocale, mt, onMainLocaleChange } from './main-i1
 import { buildTrayView, type TrayAction } from './tray-menu'
 import { trayImageFor, windowsTaskbarIsLight } from './tray-icon'
 import { glassWindowOptions } from './window-glass'
-import { runAfterWindowShown, startupTiming } from './startup-timing'
+import { createDaemonRetry, createFirstFrameWait, type FirstFrameWait } from './first-frame-boot'
+import { startupTiming } from './startup-timing'
 import { createAppUrlPolicy, createIpcGuard, installNavigationGuards } from './ipc/guard'
 import { BackendManager, daemonAuthMode, daemonCliEndpoint, daemonConnection, daemonElevation, launchAgentPlistExists, onDaemonReady, processAlive, readExternalDaemonState, resolveBundledRustBinary, resolveRustBinary, setBundledPackaged } from './backend-manager'
 import { SERVICE_LABEL, serviceDaemonCopyPath, upgradeServiceByLaunchd } from './resident-service'
@@ -321,7 +322,7 @@ let tray: Tray | null = null
 // Mutable reference so tray handlers always point to the current window
 let mainWin: BrowserWindow | null = null
 // A replacement window can also deliver the first frame (e.g. from the Dock).
-let onFirstFrame: (() => void) | undefined
+let firstFrameWait: FirstFrameWait | null = null
 // A3: wraps every ipcMain.handle — the call must come from mainWin's main frame
 // while it shows the app's own page. The Creative WebContentsView (a different
 // WebContents, remote content) therefore can never reach these handlers.
@@ -481,11 +482,20 @@ function createMainWindow(): BrowserWindow {
     },
   })
 
-  // FU: a window that never reaches ready-to-show does not start the deferred startup.
-  win.once('ready-to-show', () => {
-    startupTiming.mark('ready-to-show')
-    runAfterWindowShown(() => win.show(), () => { onFirstFrame?.() })
-  })
+  // Bounded: ready-to-show continues startup next turn; a main-frame load
+  // failure or FIRST_FRAME_BOUND_MS releases it too. -3 is an aborted load.
+  const frame = firstFrameWait
+  if (frame) {
+    const paint = frame.bind(() => { if (!win.isDestroyed()) win.show() })
+    win.once('ready-to-show', () => {
+      startupTiming.mark('ready-to-show')
+      paint.shown()
+    })
+    win.webContents.on('did-fail-load', (_event, errorCode, _desc, _url, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3) return
+      paint.failed()
+    })
+  }
 
   // A3: the main window only ever shows the app itself. Navigation elsewhere is
   // blocked; http(s) targets open in the system browser, window.open is denied.
@@ -607,6 +617,14 @@ app.whenReady().then(async () => {
     if (!external && backendManager.status() !== 'stopped') await daemonReady(30_000)
     return result
   }
+  const firstFrame = createFirstFrameWait()
+  firstFrameWait = firstFrame
+  // Installed only after holdStartUntil. Until then restart() would spawn
+  // ahead of the bundled-module gate (gateOpen still defaults to open).
+  const daemonRetry = createDaemonRetry({
+    restart: () => backendManager.restart(),
+    refreshTray: () => refreshTray(),
+  })
   app.on('before-quit', () => knowledgeUpload?.dispose())
   registerIpcHandlers({
     guard,
@@ -672,14 +690,11 @@ app.whenReady().then(async () => {
     // 5s / 2s: the same bounds as ipc/index.ts OMLX_STOP_GRACE_MS / OMLX_KILL_FALLBACK_MS
     // (FU-114 terminateOwnedOmlx), inside the same OMLX_QUIT_STOP_BUDGET_MS.
     stopKeptOmlx: async () => { const dir = tryDataDir(); if (dir !== null) await stopKeptOmlx(keptOmlxPath(dir), realOmlxProcessProbe(), { graceMs: 5_000, killMs: 2_000 }) },
-    retryDaemon: () => { backendManager.restart(); refreshTray() },
+    retryDaemon: () => daemonRetry.retry(),
   })
   app.on('activate', () => showOrCreateWindow())
-  await new Promise<void>((resolve) => {
-    onFirstFrame = resolve
-    mainWin = createMainWindow()
-  })
-  onFirstFrame = undefined
+  mainWin = createMainWindow()
+  await firstFrame.released
 
   // Owner decision 2026-10-05: Open Design is downloaded on demand (see
   // open-design-component.ts) instead of being bundled in the installer.
@@ -775,6 +790,7 @@ app.whenReady().then(async () => {
   ])
   bundledGate = bundledModulesReady
   backendManager.holdStartUntil(bundledModulesReady)
+  daemonRetry.install()
   // Service mode: the LaunchAgent's daemon holds the store, so a newer bundled
   // module (documents, Sin90) could not replace the installed one above. Once
   // enrolled with that daemon, stop it (the presence box once), replace every
