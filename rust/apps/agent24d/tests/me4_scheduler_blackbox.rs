@@ -360,7 +360,9 @@ fn try_raw_request(
 ) -> Result<(u16, HashMap<String, String>, String), RawIoError> {
     use RawIoError::{BeforeResponse, WhileReading};
     let mut s = TcpStream::connect(("127.0.0.1", port)).map_err(BeforeResponse)?;
-    s.set_read_timeout(Some(Duration::from_secs(10)))
+    // Boot 2 sleeps up to its 8s budget before handshake. The wake below
+    // stays on this socket until the module is Running, so 10s is too tight.
+    s.set_read_timeout(Some(Duration::from_secs(20)))
         .map_err(BeforeResponse)?;
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nauthorization: Bearer {token}\r\n\
@@ -512,38 +514,27 @@ fn os_state(port: u16, token: &str, name: &str) -> serde_json::Value {
         .unwrap_or_else(|| panic!("{name} in the list: {body}"))
 }
 
-/// Bounded poll for `mounted` — same reasoning `me3f_blackbox.rs` documents
-/// on its own retry loop: `os list` can report `mounted` slightly before the
-/// module can actually serve a proxied request, but here we only need the
-/// state, not a live HTTP round trip through it (the module never answers
-/// plain GETs — only fired POSTs).
-fn wait_mounted(port: u16, token: &str, name: &str, stderr: impl Fn() -> String) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let state = os_state(port, token, name);
-        if state["state"] == "mounted" {
-            return;
-        }
-        // ME4-1.5.1 review, L6: `degraded`/`refused` are states this module
-        // will never come back from on its own (a crash loop that gave up, a
-        // manifest the daemon refused to mount) — waiting out the full 30s
-        // deadline before failing only hides the real cause behind a
-        // generic timeout message. Fail now, with the `detail` the daemon
-        // itself already computed.
-        assert!(
-            !matches!(state["state"].as_str(), Some("degraded" | "refused")),
-            "{name} reached a terminal state while waiting for \"mounted\": {state} \
-             (detail: {}); daemon stderr:\n{}",
-            state["detail"],
-            stderr()
-        );
-        assert!(
-            Instant::now() < deadline,
-            "{name} never reached state \"mounted\": {state}; daemon stderr:\n{}",
-            stderr()
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+/// Installed, enabled, and not started. `GET /api/v1/os` does not start it.
+fn assert_stays_cold(port: u16, token: &str, name: &str) {
+    let state = os_state(port, token, name);
+    assert_eq!(
+        (
+            state["enabled"].as_bool(),
+            state["state"].as_str(),
+            state["detail"].as_str(),
+        ),
+        (Some(true), Some("degraded"), Some("stopped")),
+        "{name} must stay cold until a real request: {state}"
+    );
+}
+
+/// First use, sent before the module has handshaken. The body has to be
+/// JSON: the module `json.loads` every accepted body. `{}` records one
+/// probe entry whose `trigger` is null, so the tick / `run_now` counts
+/// below still see only real fires.
+fn wake_blackbox(port: u16, token: &str) {
+    let (status, body) = post(port, token, "/api/v1/blackbox/hi", "{}");
+    assert_eq!(status, 200, "first use of blackbox: {body}");
 }
 
 fn data_dir(home: &Path) -> std::path::PathBuf {
@@ -627,7 +618,8 @@ fn scheduler_callback_blackbox_round_trip() {
 
     // ── boot 1 ────────────────────────────────────────────────────────────
     let d1 = start(home.path());
-    wait_mounted(d1.port, &d1.token, "blackbox", || d1.recent_stderr());
+    assert_stays_cold(d1.port, &d1.token, "blackbox");
+    wake_blackbox(d1.port, &d1.token);
 
     let startup_1 = wait_for_probe(
         home.path(),
@@ -693,7 +685,7 @@ fn scheduler_callback_blackbox_round_trip() {
 
     // ── boot 2 (restart) ─────────────────────────────────────────────────
     let d2 = start(home.path());
-    wait_mounted(d2.port, &d2.token, "blackbox", || d2.recent_stderr());
+    // The persisted schedule wakes its owner without a client request.
 
     // ── scenario 3: re-upsert on restart -> still exactly one row, and the
     //    handshake time is on record so scenario 2's delay proof can use it.

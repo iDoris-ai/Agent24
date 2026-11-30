@@ -348,6 +348,21 @@ impl Store {
             .await?;
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
+
+    /// Distinct schedule owners. A read error is the caller's problem;
+    /// this does not invent owners.
+    ///
+    /// # Errors
+    /// Storage.
+    pub async fn schedule_owner_modules(&self) -> Result<Vec<String>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT owner_module FROM schedules \
+             WHERE owner_module IS NOT NULL ORDER BY owner_module",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows)
+    }
 }
 
 // ── §2.3/§4.2 tick pre-advance + fire recording (ME4-1.2.1b) ────────────────

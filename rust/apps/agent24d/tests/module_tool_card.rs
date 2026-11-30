@@ -1,6 +1,7 @@
 //! K1-6a-G §2.1, through the real binary: a module tool's card is made from
 //! what `serve` assembled for it, and carries the identity of the package
-//! actually running — none before it runs.
+//! that would run. Opening the card starts a registered module on this
+//! protocol. One that exits immediately (`idle`) still has no identity.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -149,7 +150,9 @@ fn get(d: &Daemon, path: &str) -> (u16, serde_json::Value) {
 
 fn send(d: &Daemon, method: &str, path: &str, body: &str) -> (u16, serde_json::Value) {
     let mut s = TcpStream::connect(("127.0.0.1", d.port)).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    // The first card read starts the module and stays on this socket until
+    // it is running, so this has to cover that start, not just a fast 409.
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     write!(
         s,
         "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\nauthorization: Bearer {}\r\n\
@@ -169,7 +172,8 @@ fn send(d: &Daemon, method: &str, path: &str, body: &str) -> (u16, serde_json::V
 const CARD: &str = "/api/v1/module-consents/modules/noted/tools/list-notes/card";
 const DECIDE: &str = "/api/v1/module-consents/modules/noted/tools/list-notes";
 
-/// The card, once the module runs: before then there is none (409).
+/// The card of a registered module. The first read starts it; until that
+/// package has an identity the answer is 409.
 fn running_card(d: &Daemon) -> serde_json::Value {
     let by = Instant::now() + Duration::from_secs(30);
     loop {

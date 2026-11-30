@@ -75,6 +75,9 @@ pub struct AgentModuleToolRuntime {
     /// Modules whose enable epoch this daemon has brought up to date
     /// (K1-6a-G §2.1 F3); a grant holds for no other.
     epoch_observed: std::sync::RwLock<HashSet<String>>,
+    /// Set once the process host exists. Unset keeps the eager path: nothing
+    /// is started from `check_available`.
+    activation: Arc<OnceLock<Arc<crate::component_activation::ComponentActivation>>>,
     /// Runs a test puts in place of the supervisors' slots.
     #[cfg(test)]
     test_slots: std::sync::Mutex<HashMap<String, Arc<agent24_os_proto::drain::Current>>>,
@@ -87,6 +90,7 @@ impl AgentModuleToolRuntime {
             operations: Arc::new(operations),
             request_ids: KernelRequestIds::new_random(),
             epoch_observed: std::sync::RwLock::default(),
+            activation: Arc::new(OnceLock::new()),
             #[cfg(test)]
             test_slots: std::sync::Mutex::default(),
         })
@@ -94,6 +98,12 @@ impl AgentModuleToolRuntime {
 
     pub fn supervisors_slot(&self) -> Arc<OnceLock<Arc<Supervisors>>> {
         Arc::clone(&self.supervisors)
+    }
+
+    pub fn activation_slot(
+        &self,
+    ) -> Arc<OnceLock<Arc<crate::component_activation::ComponentActivation>>> {
+        Arc::clone(&self.activation)
     }
 
     fn generation(&self, module: &str) -> Result<Arc<Generation>, ModuleToolCallError> {
@@ -219,6 +229,12 @@ impl AgentModuleToolRuntime {
 
 #[async_trait]
 impl ModuleToolRuntime for AgentModuleToolRuntime {
+    fn needs_activation(&self, module: &str) -> bool {
+        self.activation
+            .get()
+            .is_some_and(|runtime| runtime.needs_activation(module))
+    }
+
     fn current_run(&self, module: &str) -> Option<ModuleRun> {
         self.generation(module).ok().map(ModuleRun::new)
     }
@@ -233,6 +249,23 @@ impl ModuleToolRuntime for AgentModuleToolRuntime {
             .contains(&(module.to_owned(), operation.to_owned()))
         {
             return Err(Self::unavailable());
+        }
+        if let Some(activation) = self.activation.get() {
+            match activation.ensure(module).await {
+                Ok(()) => {}
+                Err(crate::component_activation::ActivateError::NotInstalled)
+                | Err(crate::component_activation::ActivateError::ShuttingDown) => {
+                    return Err(Self::unavailable());
+                }
+                Err(crate::component_activation::ActivateError::Failed(_)) => {
+                    return Err(ModuleToolCallError::Module {
+                        code: ModuleToolErrorCode::ModuleUnavailable,
+                        retryable: true,
+                        details: None,
+                        unknown_code: None,
+                    });
+                }
+            }
         }
         self.generation(module).map(|_| ())
     }

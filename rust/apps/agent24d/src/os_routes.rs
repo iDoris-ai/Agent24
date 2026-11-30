@@ -328,10 +328,7 @@ pub(crate) fn render_at(state: &AppState, path: Option<std::path::PathBuf>) -> R
         .os_reports
         .iter()
         .map(|r| {
-            let live = state
-                .module_status
-                .get(&r.name)
-                .map(|rx| rx.borrow().clone());
+            let live = state.live_module_status(&r.name);
             let mut shown = r.clone();
             shown.outcome = state.os_outcome(&r.name, &r.outcome);
             view(
@@ -643,6 +640,9 @@ async fn apply(
             .await
     {
         tracing::error!(module = name, error = %e, "enablement not recorded for the enable epoch");
+    }
+    if !enabled && let Some(activation) = state.activation.as_ref() {
+        activation.retire(name);
     }
     let handed = if enabled {
         None
@@ -1296,6 +1296,9 @@ pub async fn stop_now_os(State(state): State<AppState>, Path(name): Path<String>
     // the epoch advances, or while the module still runs, would outlive it.
     let _control = state.os_control.lock().await;
     let revoked = state.store.invalidate_module_consents(&name).await;
+    if let Some(activation) = state.activation.as_ref() {
+        activation.retire(&name);
+    }
     let handed = hand_off(
         state.supervisors.as_deref(),
         state.shutdown.modules_cut_off(),

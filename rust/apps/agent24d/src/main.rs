@@ -21,6 +21,7 @@ mod first_party_reads;
 )]
 mod capabilities;
 mod comm_routes;
+mod component_activation;
 mod component_manifest;
 mod component_routes;
 mod consent_routes;
