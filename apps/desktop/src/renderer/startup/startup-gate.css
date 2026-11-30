@@ -23,6 +23,23 @@
 .startup-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
 @keyframes startup-sweep { to { transform: translateX(40px); } }
 .startup-gate--reduced .startup-mark::after { animation: none; transform: translateX(20px); }
+.startup-pending {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: 0;
+  padding: 24px;
+  text-align: center;
+}
+.startup-pending-title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-body);
+  font-weight: 650;
+}
 @media (prefers-reduced-motion: reduce) {
   .startup-mark::after { animation: none; transform: translateX(20px); }
 }
