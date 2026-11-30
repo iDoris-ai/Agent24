@@ -13,7 +13,6 @@ import RecentlyDeleted from './RecentlyDeleted'
 import { compose } from './compose'
 import type { Doc } from './doc-list'
 import { clearDocFocus, pendingDocFocus, subscribeDocFocus } from './doc-focus'
-import type { TargetLang } from './doc-translate'
 import { getLocale, useT } from '../../i18n'
 import { documentsMessages } from './Documents.i18n'
 import { capabilitiesMessages } from '../../capabilities/capabilities.i18n'
@@ -127,10 +126,6 @@ export default function DocumentsPage() {
     setFocus(docFocus)
     setOpen(docFocus.documentId)
   }, [docFocus])
-  // D3: the document opened to be checked straight away (an Office one's PDF).
-  const [autoCheck, setAutoCheck] = useState<string | null>(null)
-  // D4: the PDF opened to be translated straight away, and into which language.
-  const [autoTranslate, setAutoTranslate] = useState<{ id: string; lang: TargetLang } | null>(null)
   // The title that opened the details, given focus back when they close;
   // the page's title if a reload has since taken its row away (a document
   // from a later page is not on the new first one).
@@ -294,7 +289,6 @@ export default function DocumentsPage() {
     }
   }, [open])
   const closeDetail = () => {
-    setAutoTranslate(null)
     setFocus(null)
     setOpen(null)
     refocus.current = true
@@ -421,7 +415,6 @@ export default function DocumentsPage() {
           onPick={(id, on) => setPicked((p) => on ? [...p, id] : p.filter((x) => x !== id))}
           onOpen={(d, hit, from) => {
             opener.current = from
-            setAutoTranslate(null)
             setFocus(hit?.blockId ? { documentId: d.document_id, page: hit.page, blockId: hit.blockId } : null)
             setOpen(d.document_id)
           }}
@@ -436,11 +429,7 @@ export default function DocumentsPage() {
           <DocumentDetail
             documentId={open}
             focus={focus?.documentId === open ? focus : null}
-            autoCheck={autoCheck === open}
             onAdded={() => void reload()}
-            autoTranslate={autoTranslate?.id === open ? autoTranslate.lang : null}
-            onOpen={(id, check) => { setAutoCheck(check ? id : null); setAutoTranslate(null); setOpen(id) }}
-            onTranslate={(id, lang) => { setAutoCheck(null); setAutoTranslate({ id, lang }); setOpen(id) }}
             onTitle={setOpenTitle}
             onClose={closeDetail}
           />

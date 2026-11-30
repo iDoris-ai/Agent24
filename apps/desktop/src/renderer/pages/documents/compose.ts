@@ -17,8 +17,9 @@ export function pagesOk(spec: string): boolean {
   return spec === 'all' || new RegExp(`^${n}(-(${n})?)?(,${n}(-(${n})?)?)*$`).test(spec)
 }
 
+/** `made`: `convertedPdf` had to make the document now; it was not there before. */
 export type ComposeOutcome =
-  | { ok: true; documentId: string | null }
+  | { ok: true; documentId: string | null; made?: true }
   | { ok: false; message: string; engineMissing?: true; engine?: string; code?: string }
 
 async function waitJob(api: Api, job: Job, sleep: Sleep): Promise<ComposeOutcome> {
@@ -76,6 +77,10 @@ export function convertedTitle(title: string, revision = 1): string {
   return `${title.replace(/\.(docx?|xlsx?|pptx?)$/i, '')}（${version}转换）.pdf`.slice(0, 500)
 }
 
+/** Conversions under way, by document and title: opening a page twice, or a
+ * page and a check at once, makes one PDF, not two of the same title. */
+const converting = new Map<string, Promise<ComposeOutcome>>()
+
 /** D3/D4: the PDF of an Office document's current version, the one
  * converted before if there is one (newest), else converted now under
  * {@link convertedTitle}, so neither the original's own PDF nor a heap of
@@ -90,5 +95,13 @@ export async function convertedPdf(api: Api, documentId: string, title: string):
       .sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
     if (done) return { ok: true, documentId: done.document_id }
   }
-  return convert(api, documentId, want)
+  const key = `${documentId}\n${want}`
+  let under = converting.get(key)
+  if (!under) {
+    under = convert(api, documentId, want)
+      .then((out): ComposeOutcome => (out.ok ? { ...out, made: true } : out))
+      .finally(() => converting.delete(key))
+    converting.set(key, under)
+  }
+  return under
 }

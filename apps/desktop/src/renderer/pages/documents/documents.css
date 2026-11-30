@@ -134,7 +134,7 @@
   .doc-body { grid-template-columns: minmax(0, 1fr) 280px; }
   .doc-body:has(> .doc-side:empty) { grid-template-columns: minmax(0, 1fr); }
 }
-.doc-main, .doc-side, .doc-stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.doc-main, .doc-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .doc-side:empty { display: none; }
 .doc-card.tl-card--pad > * + * { margin-top: 10px; }
 .doc-card .tl-loading { padding: 4px 0; }

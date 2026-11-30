@@ -18,8 +18,20 @@ describe('L6-F5: the PDF an Office document is read from is its current version\
       return { ok: false, error: { code: 'x', message: 'x' } }
     })
     const out = await convertedPdf({ request } as unknown as Window['agent24']['documents'], 'doc_docx', '合同.docx')
-    expect(out).toEqual({ ok: true, documentId: 'doc_v2pdf' })
+    expect(out).toEqual({ ok: true, documentId: 'doc_v2pdf', made: true })
     expect(request).toHaveBeenCalledWith({ op: 'convert', documentId: 'doc_docx', title: '合同（第 2 版，转换）.pdf' })
+  })
+
+  it('asked twice at once, converts once', async () => {
+    const request = vi.fn(async (req: { op: string }) => {
+      if (req.op === 'get') return { ok: true, data: { head_revision: 1 } }
+      if (req.op === 'list') return { ok: true, data: { documents: [] } }
+      return { ok: true, data: { job_id: 'job_1', status: 'succeeded', result: { document_id: 'doc_pdf' } } }
+    })
+    const api = { request } as unknown as Window['agent24']['documents']
+    const both = await Promise.all([convertedPdf(api, 'doc_docx', '合同.docx'), convertedPdf(api, 'doc_docx', '合同.docx')])
+    expect(both.map((o) => o.ok && o.documentId)).toEqual(['doc_pdf', 'doc_pdf'])
+    expect(request.mock.calls.filter(([r]) => r.op === 'convert')).toHaveLength(1)
   })
 })
 

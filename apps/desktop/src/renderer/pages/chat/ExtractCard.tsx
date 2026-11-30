@@ -5,12 +5,13 @@
 import { useContext } from 'react'
 import { CapabilitiesContext } from '../../capabilities/types'
 import type { ExtractCardData } from '../documents/doc-extract'
+import type { Source } from '../documents/doc-check'
 import { focusDocument } from '../documents/doc-focus'
 import { Icon } from '../../components/Icon'
 import { Button } from '../../ui'
 
 /** `onAnswer`: not an extraction after all; the model answers the same words. */
-export function ExtractCard({ card, onAnswer }: { card: ExtractCardData; onAnswer?: () => void }) {
+export function ExtractCard({ card, onAnswer, onSource }: { card: ExtractCardData; onAnswer?: () => void; onSource?: (s: Source) => void }) {
   const { open } = useContext(CapabilitiesContext)
   return (
     <div role="group" aria-label="抽取结果" className="chat-card">
@@ -31,7 +32,7 @@ export function ExtractCard({ card, onAnswer }: { card: ExtractCardData; onAnswe
                     {f.value}
                     {f.sources.map((s, j) => (
                       <Button type="button" key={`${s.block_id}-${j}`} size="sm" variant="ghost" title={s.quote}
-                        onClick={() => { focusDocument({ documentId: card.documentId, page: s.page, blockId: s.block_id }); open('documents', 'other') }}>
+                        onClick={() => { if (onSource) onSource(s); else { focusDocument({ documentId: card.documentId, page: s.page, blockId: s.block_id }); open('documents', 'other') } }}>
                         {s.page !== undefined ? `${card.converted ? '转换后' : ''}第 ${s.page} 页` : '原文'}
                       </Button>
                     ))}
