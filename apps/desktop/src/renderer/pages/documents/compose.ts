@@ -77,6 +77,11 @@ export function convertedTitle(title: string, revision = 1): string {
   return `${title.replace(/\.(docx?|xlsx?|pptx?)$/i, '')}（${version}转换）.pdf`.slice(0, 500)
 }
 
+/** The name {@link convertedTitle} was made from, without its extension; null for any other title. */
+export function convertedStem(title: string): string | null {
+  return /^(.+)（(?:第 \d+ 版，)?转换）\.pdf$/.exec(title)?.[1] ?? null
+}
+
 /** Conversions under way, by document and title: opening a page twice, or a
  * page and a check at once, makes one PDF, not two of the same title. */
 const converting = new Map<string, Promise<ComposeOutcome>>()

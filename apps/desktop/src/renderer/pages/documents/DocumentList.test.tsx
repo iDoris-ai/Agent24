@@ -127,3 +127,26 @@ it('reads every page before it narrows, and stops when one fails', async () => {
   fireEvent.click(screen.getByRole('button', { name: '加载更多' }))
   expect(await screen.findByText('乙.pdf')).toBeInTheDocument()
 })
+
+it('leaves out the PDFs made by opening Office documents, and shows them on their own', async () => {
+  mount([doc('合同.docx', DOCX), doc('合同（转换）.pdf'), doc('合同（第 2 版，转换）.pdf'), doc('合同.pdf'), doc('原件已删（转换）.pdf')])
+  await screen.findByText('合同.docx')
+  expect(titles().sort()).toEqual(['合同.docx', '合同.pdf', '原件已删（转换）.pdf'].sort())
+  expect(screen.getByRole('button', { name: /^全部/ })).toHaveTextContent('全部3')
+  expect(screen.getByRole('button', { name: /^PDF/ })).toHaveTextContent('PDF2')
+  fireEvent.click(screen.getByRole('button', { name: /^自动转换/ }))
+  expect(titles().sort()).toEqual(['合同（转换）.pdf', '合同（第 2 版，转换）.pdf'].sort())
+})
+
+it('finds a spreadsheet by the text of its PDF, and a Word document only once', async () => {
+  const sheet = doc('报价.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), word = doc('说明.docx', DOCX)
+  const sheetPdf = doc('报价（转换）.pdf'), wordPdf = doc('说明（转换）.pdf')
+  mount([sheet, word, sheetPdf, wordPdf], (req) =>
+    req.op === 'find' ? ok({ parse_status: 'complete', next_cursor: null, matches: [{ quote: '税率', page: 1, block_id: 'b1' }] })
+    : req.op === 'paragraphs' ? ok({ document_id: word.document_id, revision: 1, paragraphs: [{ index: 0, text: '税率 6%', in_table: false }] })
+    : undefined)
+  await screen.findByText('说明.docx')
+  search('税率')
+  await screen.findByText('找到 2 份')
+  expect(titles().sort()).toEqual(['报价（转换）.pdf', '说明.docx'].sort())
+})

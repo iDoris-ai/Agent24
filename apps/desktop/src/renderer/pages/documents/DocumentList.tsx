@@ -6,7 +6,7 @@ import { Icon } from '../../components/Icon'
 import { useLocale, useT } from '../../i18n'
 import { Button, IconButton, SegmentedTabs } from '../../ui'
 import { shortFormat } from './DocumentDetail'
-import { DOC_KINDS, byDate, byName, kindOf, searchBodies, titleMatches, type BodyHit, type Doc, type DocGroup, type DocKind } from './doc-list'
+import { DOC_KINDS, bodySearchable, byDate, byName, convertedFrom, kindOf, searchBodies, titleMatches, type BodyHit, type Doc, type DocGroup, type DocKind } from './doc-list'
 import { documentsMessages } from './Documents.i18n'
 
 type Arrange = 'date' | 'name'
@@ -41,7 +41,7 @@ export default function DocumentList({ api, docs, open, picked, onPick, onOpen, 
   const locale = useLocale()
   const tag = TAGS[locale] ?? 'en'
   const [query, setQuery] = useState('')
-  const [kind, setKind] = useState<DocKind | 'all'>('all')
+  const [kind, setKind] = useState<DocKind | 'all' | 'converted'>('all')
   const [arrange, setArrange] = useState<Arrange>(savedArrange)
   // 手动开合过的组；没动过的按默认（时间组展开，同名组收起）
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map())
@@ -69,18 +69,25 @@ export default function DocumentList({ api, docs, open, picked, onPick, onOpen, 
   }, [api, docs, trimmed, loadingAll])
   const hits = body.query === trimmed ? body.hits : NO_BODY.hits
 
-  const found = useMemo(
+  const matched = useMemo(
     () => searching ? docs.filter((d) => titleMatches(d.title, trimmed) || hits.has(d.document_id)) : docs,
     [docs, searching, trimmed, hits])
+  // David 11-30：自动转出来的 PDF 默认不列，在「自动转换」里看。
+  // 表格和演示文稿自己的正文搜不了，只能靠它的 PDF 搜到，所以搜到时列出来。
+  const converted = useMemo(() => convertedFrom(docs, more), [docs, more])
+  const found = useMemo(() => matched.filter((d) => {
+    const original = converted.get(d.document_id)
+    return original === undefined || (hits.has(d.document_id) && original !== null && !bodySearchable(original))
+  }), [matched, converted, hits])
   const counts = useMemo(() => {
     const n = new Map<DocKind, number>()
     for (const d of found) n.set(kindOf(d.media_type), (n.get(kindOf(d.media_type)) ?? 0) + 1)
     return n
   }, [found])
-  const kinds = DOC_KINDS.filter((k) => docs.some((d) => kindOf(d.media_type) === k))
+  const kinds = DOC_KINDS.filter((k) => docs.some((d) => !converted.has(d.document_id) && kindOf(d.media_type) === k))
   // 删掉最后一份后，那个格式就没有了
-  const shownKind = kind !== 'all' && kinds.includes(kind) ? kind : 'all'
-  const shown = shownKind === 'all' ? found : found.filter((d) => kindOf(d.media_type) === shownKind)
+  const shownKind = kind === 'converted' ? (converted.size > 0 ? kind : 'all') : kind !== 'all' && kinds.includes(kind) ? kind : 'all'
+  const shown = shownKind === 'all' ? found : shownKind === 'converted' ? matched.filter((d) => converted.has(d.document_id)) : found.filter((d) => kindOf(d.media_type) === shownKind)
   const now = new Date()
   const groups = arrange === 'name' ? byName(shown, tag) : byDate(shown, now)
 
@@ -179,11 +186,11 @@ export default function DocumentList({ api, docs, open, picked, onPick, onOpen, 
       <SegmentedTabs label={t('arrange.label')} value={arrange} onChange={(v) => choose(v as Arrange)}
         tabs={[{ value: 'date', label: t('arrange.date') }, { value: 'name', label: t('arrange.name') }]} />
     </div>
-    {kinds.length > 1 && (
+    {(kinds.length > 1 || converted.size > 0) && (
       <div className="docs-kinds" role="group" aria-label={t('kind.label')}>
-        {(['all', ...kinds] as const).map((k) => (
+        {(['all', ...kinds, ...(converted.size > 0 ? ['converted'] as const : [])] as const).map((k) => (
           <button key={k} type="button" className="docs-kind" aria-pressed={shownKind === k} onClick={() => setKind(k)}>
-            {t(`kind.${k}`)}{!more && <span className="docs-kind-count">{k === 'all' ? found.length : counts.get(k) ?? 0}</span>}
+            {t(`kind.${k}`)}{!more && <span className="docs-kind-count">{k === 'all' ? found.length : k === 'converted' ? matched.filter((d) => converted.has(d.document_id)).length : counts.get(k) ?? 0}</span>}
           </button>
         ))}
       </div>

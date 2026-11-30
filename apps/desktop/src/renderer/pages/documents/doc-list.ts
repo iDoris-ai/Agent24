@@ -2,6 +2,7 @@
 
 import type { components } from '@agent24/api-client'
 import { searchFold, searchSnippet, searchWords } from '../../../shared/chat-search'
+import { convertedStem } from './compose'
 
 export type Doc = components['schemas']['Document']
 type Api = Window['agent24']['documents']
@@ -58,6 +59,23 @@ export const stemOf = (title: string): string => title.replace(/\.[A-Za-z0-9]{1,
 /** 按名称排；同名的归成一组。 */
 export const byName = (docs: readonly Doc[], locale: string): DocGroup[] =>
   grouped(docs, (d) => stemOf(d.title)).sort((a, b) => a.key.localeCompare(b.key, locale, { numeric: true }))
+
+/** 打开 Office 文档时自动转出来的 PDF → 它的原文档。原文档不在了的不算，照常列出来，才删得掉；
+ *  还有没取的页时，原文档可能在后面，先当作在（null）。 */
+export function convertedFrom(docs: readonly Doc[], more: boolean): Map<string, Doc | null> {
+  const originals = new Map<string, Doc>()
+  for (const d of docs) {
+    if (['word', 'excel', 'ppt'].includes(kindOf(d.media_type))) originals.set(d.title.replace(/\.(docx?|xlsx?|pptx?)$/i, ''), d)
+  }
+  const found = new Map<string, Doc | null>()
+  for (const d of docs) {
+    const stem = d.media_type === 'application/pdf' ? convertedStem(d.title) : null
+    if (stem === null) continue
+    const original = originals.get(stem)
+    if (original || more) found.set(d.document_id, original ?? null)
+  }
+  return found
+}
 
 /** 正文里的一处命中。 */
 export interface BodyHit { snippet: string; page?: number; blockId?: string }
