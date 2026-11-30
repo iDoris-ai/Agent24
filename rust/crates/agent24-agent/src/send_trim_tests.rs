@@ -219,7 +219,7 @@ fn first_send(provider: &RecordingProvider) -> Vec<Msg> {
 /// shell_exec's result is Unknown, so these runs' next send carries it.
 /// Shaping is what these tests check; the note has its own tests.
 fn without_restricted_tools_notice(mut sent: Vec<Msg>) -> Vec<Msg> {
-    let head = "[宿主说明] 本对话用到了知识库等来源受限的资料。";
+    let head = "[宿主说明] 本对话用到了来源受限的资料（例如知识库、命令输出或部分记忆）。";
     if let Some(first) = sent.first_mut()
         && first.role == "system"
         && let Some(content) = first.content.as_deref()
