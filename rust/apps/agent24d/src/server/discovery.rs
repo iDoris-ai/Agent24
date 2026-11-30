@@ -81,7 +81,7 @@ pub(crate) fn module_tools_if_live(
 
 /// Team of the package executable on macOS. `None` elsewhere, or when the
 /// team cannot be read. A relative spawn path only; anything else is unread.
-fn signing_team_of(
+pub(super) fn signing_team_of(
     policy: &agent24_os_packages::signature::Policy,
     manifest: &agent24_domain::DomainOsManifest,
     dir: &std::path::Path,

@@ -138,6 +138,7 @@ pub async fn serve(
         ephemeral,
     )
     .await?;
+    state.module_tool_runtime = Some(Arc::clone(&module_tool_runtime));
     let os_config = serve_steps::recover_durable_runs(
         &state,
         ephemeral,
@@ -156,6 +157,8 @@ pub async fn serve(
         memory_base,
     )
     .await;
+    state.os_data_root = Arc::new(os_root.clone());
+    state.model_inventory = Arc::new(inventory.snapshot());
     let (listener, local) = serve_steps::bind_loopback(&startup, port).await?;
     let module_tool_activation = module_tool_runtime.activation_slot();
     let host = serve_steps::start_process_host(
@@ -232,6 +235,11 @@ pub async fn serve(
     let skill_scan_store = state.store.clone();
     let warmup_store = state.store.clone();
     let model_router = embed_backfill.as_ref().map(|_| Arc::clone(&state.router));
+    let module_routes = crate::late_adopt::nest_unmounted(
+        module_routes,
+        &state.module_namespaces,
+        &state.late_board,
+    );
     let router = build_router_with_modules(state, module_routes.merge(comm_router));
 
     let still = serve_steps::advertise_readiness(

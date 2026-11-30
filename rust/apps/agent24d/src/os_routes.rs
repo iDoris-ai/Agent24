@@ -309,6 +309,7 @@ fn render(state: &AppState) -> Response {
 pub(crate) fn render_at(state: &AppState, path: Option<std::path::PathBuf>) -> Response {
     // Read the config fresh: it may have been changed since startup, by this very
     // process, and the point of the view is to show that divergence.
+    let reports = state.late_board.reports(&state.os_reports);
     let cfg = path
         .ok_or_else(|| "HOME not set".to_owned())
         .and_then(|p| crate::os_config::OsConfig::load(&p));
@@ -322,10 +323,8 @@ pub(crate) fn render_at(state: &AppState, path: Option<std::path::PathBuf>) -> R
             );
         }
     };
-    let registry_error =
-        semantic_registry_error(&cfg, state.os_reports.iter().map(|r| r.name.as_str()));
-    let modules = state
-        .os_reports
+    let registry_error = semantic_registry_error(&cfg, reports.iter().map(|r| r.name.as_str()));
+    let modules = reports
         .iter()
         .map(|r| {
             let live = state.live_module_status(&r.name);
@@ -1126,8 +1125,9 @@ pub(crate) async fn patch_os_at(
     // Refuse a name this daemon does not provide, BEFORE writing anything. This is
     // the reason the daemon owns the file: ME-2a can only report a typo'd entry at
     // the next start, by which point the registry is already broken.
-    if !state.os_reports.iter().any(|r| r.name == name) {
-        let known: Vec<&str> = state.os_reports.iter().map(|r| r.name.as_str()).collect();
+    let reports = state.late_board.reports(&state.os_reports);
+    if !reports.iter().any(|r| r.name == name) {
+        let known: Vec<&str> = reports.iter().map(|r| r.name.as_str()).collect();
         return error_response(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -1158,12 +1158,15 @@ pub(crate) async fn patch_os_at(
     let control = state.os_control.clone().lock_owned().await;
     if update.enabled {
         let admission = {
-            let same_name: Vec<&MountReport> =
-                state.os_reports.iter().filter(|r| r.name == name).collect();
+            let same_name: Vec<&MountReport> = reports.iter().filter(|r| r.name == name).collect();
             match same_name.as_slice() {
                 [only] => {
                     let outcome = state.os_outcome(&name, &only.outcome);
-                    let dir = state.package_dirs.get(&name).cloned();
+                    let dir = state
+                        .package_dirs
+                        .get(&name)
+                        .cloned()
+                        .or_else(|| state.late_board.published_dir(&name));
                     Some((outcome, only.outcome.clone(), dir))
                 }
                 _ => None,
@@ -1284,8 +1287,9 @@ pub(crate) async fn patch_os_at(
 /// to be unreadable at that instant, which would make a fully successful
 /// stop look like a failure for a reason that has nothing to do with it.
 pub async fn stop_now_os(State(state): State<AppState>, Path(name): Path<String>) -> Response {
-    if !state.os_reports.iter().any(|r| r.name == name) {
-        let known: Vec<&str> = state.os_reports.iter().map(|r| r.name.as_str()).collect();
+    let reports = state.late_board.reports(&state.os_reports);
+    if !reports.iter().any(|r| r.name == name) {
+        let known: Vec<&str> = reports.iter().map(|r| r.name.as_str()).collect();
         return error_response(
             StatusCode::NOT_FOUND,
             "not_found",

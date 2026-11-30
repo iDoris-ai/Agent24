@@ -248,6 +248,27 @@ describe('BackendManager daemon reuse (DEP-A5)', () => {
     }
     const absent = () => withProbe({ read: () => null, checkHealth: vi.fn().mockResolvedValue(false) })
 
+    it('attaches to a running daemon without waiting for the install gate', async () => {
+      const spawnProcess = vi.fn(() => fakeChild(111))
+      const gate = new Promise<void>(() => {})
+      const external: ExternalDaemonSource = {
+        ...launchAgent(),
+        read: () => ({ port: 5555, token: 'tok', pid: 4242, authMode: 'legacy', protocolVersion: CLIENT_PROTOCOL_VERSION }),
+        checkHealth: vi.fn().mockResolvedValue(true),
+        fetchHealth: vi.fn().mockResolvedValue({ ok: true, protocolVersion: CLIENT_PROTOCOL_VERSION }),
+      }
+      const manager = new BackendManager({ external, spawnProcess, authMode: 'legacy' })
+      manager.holdStartUntil(gate)
+      const started = await Promise.race([
+        manager.start().then(() => 'started' as const),
+        new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 500)),
+      ])
+      expect(started).toBe('started')
+      expect(manager.isExternalDaemon()).toBe(true)
+      expect(spawnProcess).not.toHaveBeenCalled()
+      manager.stop()
+    })
+
     it('spawns only after the gate opens', async () => {
       const spawnProcess = vi.fn(() => fakeChild(111))
       const manager = new BackendManager({ external: absent(), spawnProcess })

@@ -9,7 +9,7 @@ describe('Open Design report wiring in main', () => {
   it('the snapshot calls headlessPhaseForReport with the install state', () => {
     const source = fs.readFileSync(path.join(__dirname, 'main.ts'), 'utf8')
     const start = source.indexOf('snapshot: () =>')
-    const end = source.indexOf('connection: daemonConnection')
+    const end = source.indexOf('connection: daemonConnection', start)
     expect(start).toBeGreaterThan(-1)
     expect(end).toBeGreaterThan(start)
     const snapshot = source.slice(start, end)

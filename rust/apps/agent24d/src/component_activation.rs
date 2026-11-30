@@ -1,6 +1,16 @@
 //! Out-of-process component activation.
 //!
-//! Only packages admitted by `mount_package` may start.
+//! The registry is filled only from `mount_package`. Startup does that for the
+//! catalogue `serve` scanned. A package installed later is registered the same
+//! way by [`crate::domain::admit_late_package`], on the `Current` already nested
+//! for that name. Disabled, refused, and missing packages are never registered:
+//! [`ComponentActivation::ensure`]
+//! returns [`ActivateError::NotInstalled`] and does not write `os.json`.
+//!
+//! `ProcessHost::activation == None` keeps the historical eager `supervise` at
+//! mount. Production sets `Some` and starts a process only from [`Self::ensure`]:
+//! warmup after the ready line, an admitted module HTTP call, an authorized tool
+//! `check_available`, or a due module delivery.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};

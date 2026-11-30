@@ -182,6 +182,7 @@ pub(crate) struct OsKernelDeclaration {
 }
 
 pub(crate) fn os_kernel_declaration(state: &AppState, name: &str) -> Option<OsKernelDeclaration> {
+    let reports = state.late_board.reports(&state.os_reports);
     let teams = state
         .os_signing_teams
         .read()
@@ -191,8 +192,7 @@ pub(crate) fn os_kernel_declaration(state: &AppState, name: &str) -> Option<OsKe
         == crate::kernel_consent::KernelConsentClass::Exempt;
     if name == "documents" {
         let catalog = documents_catalog::DocumentsCatalog::embedded().ok();
-        let report = state
-            .os_reports
+        let report = reports
             .iter()
             .find(|report| report.name == "documents" && !squats_builtin_name(&report.outcome));
         let kernel = if let Some(d9) = report.and_then(|report| report.d9.as_ref()) {
@@ -217,7 +217,7 @@ pub(crate) fn os_kernel_declaration(state: &AppState, name: &str) -> Option<OsKe
             exempt,
         });
     }
-    let report = state.os_reports.iter().find(|report| report.name == name)?;
+    let report = reports.iter().find(|report| report.name == name)?;
     let d9 = report.d9.as_ref()?;
     if d9.in_process {
         return None;
@@ -961,10 +961,10 @@ pub(crate) fn documents_provide_ids() -> Vec<String> {
 
 /// The Documents package. State comes from the mount report and its supervisor.
 /// Not mounted at all is `absent`. Provides and version come from the D9 catalog.
-fn documents_item(state: &AppState) -> Item {
+fn documents_item(state: &AppState, reports: &[MountReport]) -> Item {
     // A package that only borrowed the name (refused as `reserved_component_name`)
     // is not Documents; it is listed on its own row by `os_module_items`.
-    let report = documents_report(state);
+    let report = documents_report(reports);
     let outcome = report.map(|report| state.os_outcome(&report.name, &report.outcome));
     let live = report.and_then(|_| state.live_module_status("documents"));
     let mut item = documents_shown(
@@ -1021,17 +1021,15 @@ fn is_refused(outcome: &MountOutcome) -> bool {
 
 /// The report [`documents_item`] describes: the first one named `documents`
 /// that is not a name squatter.
-fn documents_report(state: &AppState) -> Option<&MountReport> {
-    state
-        .os_reports
+fn documents_report(reports: &[MountReport]) -> Option<&MountReport> {
+    reports
         .iter()
         .find(|r| r.name == "documents" && !squats_builtin_name(&r.outcome))
 }
 
-fn os_module_items(state: &AppState) -> Vec<Item> {
-    let documents = documents_report(state).map(std::ptr::from_ref);
-    let mut reports: Vec<_> = state
-        .os_reports
+fn os_module_items(state: &AppState, reports: &[MountReport]) -> Vec<Item> {
+    let documents = documents_report(reports).map(std::ptr::from_ref);
+    let mut reports: Vec<_> = reports
         .iter()
         // A refused package keeps its row even when it carries a builtin name
         // (a squatter, or a second directory with the same name), so a refusal
@@ -1223,8 +1221,9 @@ fn desktop_item(state: &AppState, id: &str, now: Instant) -> Item {
 async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
     let mut items = vec![idoris_item(state).await, hyphae_item(state)];
     items.extend(attach_items(state));
-    items.push(documents_item(state));
-    items.extend(os_module_items(state));
+    let reports = state.late_board.reports(&state.os_reports);
+    items.push(documents_item(state, &reports));
+    items.extend(os_module_items(state, &reports));
     items.push(knowledge_item(&state.knowledge_host, now).await);
     items.push(desktop_item(state, "open-design", now));
     items.push(desktop_item(state, "weknora-lite", now));

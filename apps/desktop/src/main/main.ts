@@ -41,10 +41,18 @@ import { sendElevating } from './elevated-request'
 import { sin90Event } from './sin90-event'
 import { cliBinary } from './documents-cli'
 import {
+  adoptInstalledModules,
+  bundledInstallCall,
+  bundledWarmupQueue,
+  missingFromDaemon,
+  shouldHoldDaemonFor,
+} from './bundled-warmup'
+import {
   CODESIGN,
   DOCUMENTS_OS,
   SIN90_OS,
   type BundledModuleDeps,
+  type CliResult,
   type BundledModuleOutcome,
   documentsModuleOnDisk,
   ensureBundledOsModules,
@@ -102,6 +110,66 @@ import { knowledgeEntrySubmission } from './knowledge-entry-submit'
 import { newUlid } from './knowledge-bridge'
 import { entryTarget } from './knowledge-entry-extract'
 import { CHAT_TIMEOUT_MS, proxyError, proxyRequest } from './backend-proxy'
+
+const CAPABILITY_INSTALL_WAIT_MS = 20_000
+
+function capabilityConnectionReady(): boolean {
+  return daemonAuthMode() === 'capabilities' && daemonConnection() !== null
+}
+
+/** Subscribe first, then look again, so a ready event that already fired is not missed. */
+function waitForCapabilityConnection(timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false
+    let stop = (): void => {}
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      stop()
+      resolve(capabilityConnectionReady())
+    }, timeoutMs)
+    stop = onDaemonReady(() => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      stop()
+      resolve(capabilityConnectionReady())
+    })
+    if (!capabilityConnectionReady()) return
+    settled = true
+    clearTimeout(timer)
+    stop()
+    resolve(true)
+  })
+}
+
+/**
+ * Capability daemon: ask it to install the fixed staging slot. ProductHost is
+ * not put on a child. A service shell elevates through the real presence dialog.
+ * Null means this process has no usable daemon, and the CLI path remains.
+ */
+async function requestBundledInstall(name: string, waitForChild = false): Promise<CliResult | null> {
+  const call = bundledInstallCall(name)
+  if (call === null) return null
+  if (!capabilityConnectionReady()) {
+    const external = readExternalDaemonState()
+    const serviceLive = external?.authMode === 'capabilities'
+      && typeof external.enrollEndpoint === 'string'
+      && external.enrollEndpoint.length > 0
+      && external.rejected === undefined
+      && processAlive(external.pid)
+    if (!serviceLive && !waitForChild) return null
+    if (!await waitForCapabilityConnection(CAPABILITY_INSTALL_WAIT_MS)) return null
+  }
+  const res = await sendElevating(call, { host: '127.0.0.1' }, {
+    connection: daemonConnection,
+    elevation: daemonElevation,
+  })
+  if (res.status === 200) return { code: 0, output: `installed ${name}\n` }
+  const body = res.data as { error?: { code?: unknown } } | null
+  const detail = typeof body?.error?.code === 'string' ? body.error.code : String(res.status)
+  return { code: res.status, output: detail }
+}
 
 /** A documents job, read until it ends or `ms` pass. */
 async function documentsJobEnd(job: DocumentsResults['job'], ms: number): Promise<{ ok: true; job: DocumentsResults['job'] } | { ok: false; code?: string; message: string }> {
@@ -594,6 +662,8 @@ app.whenReady().then(async () => {
     runCli: execCli(cliBinary()),
     warn: (message) => console.warn(message),
     info: (message) => console.log(message),
+    daemonDataDir: tryDataDir(),
+    installBundled: requestBundledInstall,
   })
   const documentsDeps = bundledDeps('documents-module')
   const sin90Deps = bundledDeps('sin90-module')
@@ -646,7 +716,16 @@ app.whenReady().then(async () => {
     // the page reloads once it is ready again.
     documentsModuleActions: {
       uninstall: () => documentsModuleAction(() => uninstallDocumentsModule({ ...documentsDeps, now: () => new Date() })),
-      install: () => documentsModuleAction(() => installBundledDocumentsModule(documentsDeps)),
+      install: async () => {
+        const prepared = bundledGate
+        if (!prepared) return { ok: false, code: 'daemon_running', message: 'bundled modules have not started' }
+        await prepared
+        return (
+        capabilityConnectionReady()
+          ? installBundledDocumentsModule(documentsDeps)
+          : documentsModuleAction(() => installBundledDocumentsModule(documentsDeps))
+      )
+      },
     },
     // OSI-1: a child daemon is stopped around `os install` (the documents
     // path). An enrolled LaunchAgent daemon is shut down, then kickstarted,
@@ -780,24 +859,48 @@ app.whenReady().then(async () => {
   // read `backendManager.status()` / `getBackendEndpoint()` live, so this
   // resolving a beat later than the old synchronous spawn is harmless.
   //
-  // T1-1 (#1159 Q1 = A) and OSI-2: the documents and Sin90 packages the mac
-  // app carries are installed, in that order, before the daemon starts, so
-  // this start mounts them. Never rejects; a failure is a warning and the
-  // daemon starts all the same. Sin90 does not replace an equal or newer install.
-  const bundledModulesReady = ensureBundledOsModules([
-    { spec: DOCUMENTS_OS, deps: documentsDeps },
-    { spec: SIN90_OS, deps: sin90Deps },
-  ])
+  // A fresh packaged Mac installs through the running daemon. If a package
+  // needs replacement, an owned child waits until the offline work finishes.
+  // A service already holding the store can still be attached immediately.
+  const warmupQueue = bundledWarmupQueue({
+    sin90: { spec: SIN90_OS, deps: sin90Deps },
+    documents: { spec: DOCUMENTS_OS, deps: documentsDeps },
+  })
+  // The packaged Mac starts a capability-mode Rust daemon. An upgrade still
+  // needs the old package quiescent. A new package can wait for this child.
+  const canInstallWhileRunning = app.isPackaged && process.platform === 'darwin'
+  const holdForPackages = shouldHoldDaemonFor(warmupQueue, canInstallWhileRunning)
+  const initialQueue = canInstallWhileRunning && !holdForPackages
+    ? warmupQueue.map((item) => ({
+      ...item, deps: { ...item.deps, installBundled: (name: string) => requestBundledInstall(name, true) },
+    }))
+    : warmupQueue
+  const bundledModulesReady = ensureBundledOsModules(initialQueue)
   bundledGate = bundledModulesReady
-  backendManager.holdStartUntil(bundledModulesReady)
+  if (holdForPackages) backendManager.holdStartUntil(bundledModulesReady)
   daemonRetry.install()
+  onDaemonReady(() => {
+    void bundledModulesReady.then(async () => {
+      const host = { host: '127.0.0.1' }
+      const auth = { connection: daemonConnection, elevation: daemonElevation }
+      const catalogue = await sendElevating({ method: 'GET', path: '/api/v1/os' }, host, auth)
+      if (catalogue.status !== 200) return
+      await adoptInstalledModules(
+        missingFromDaemon(warmupQueue, catalogue.data),
+        (req) => sendElevating(req, host, auth),
+        (message) => console.warn(message),
+      )
+    }).catch((error: unknown) => {
+      console.warn('[bundled-warmup] adopt failed:', error instanceof Error ? error.message : String(error))
+    })
+  })
   // Service mode: the LaunchAgent's daemon holds the store, so a newer bundled
-  // module (documents, Sin90) could not replace the installed one above. Once
-  // enrolled with that daemon, stop it (the presence box once), replace every
-  // module that failed, and start it again.
+  // module could not replace the installed one above. Once enrolled with that
+  // daemon, stop it (the presence box once), replace every module that failed,
+  // and start it again. This is the upgrade fallback, not how a fresh install
+  // becomes visible.
   void bundledModulesReady.then(async (outcomes) => {
-    const carried = [{ spec: DOCUMENTS_OS, deps: documentsDeps }, { spec: SIN90_OS, deps: sin90Deps }]
-    const failed = modulesToReplaceWhileStopped(carried, outcomes)
+    const failed = modulesToReplaceWhileStopped(warmupQueue, outcomes)
     if (failed.length === 0) return
     if (!launchAgentPlistExists()) {
       const again = await replaceAfterDaemonStart(failed, {

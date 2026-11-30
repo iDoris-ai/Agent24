@@ -14,6 +14,7 @@ mod attached_routes;
 mod authz;
 mod first_party_reads;
 // Remaining public capability primitives are staged for the next endpoints.
+mod bundled_install;
 #[allow(
     dead_code,
     unused_imports,
@@ -55,6 +56,7 @@ mod kernel_consent_routes;
 mod knowledge_backend;
 mod knowledge_routes;
 mod knowledge_tools;
+mod late_adopt;
 #[cfg(not(unix))]
 mod host_bootstrap {
     #![allow(

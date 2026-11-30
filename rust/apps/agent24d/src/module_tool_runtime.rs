@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use crate::domain::Supervisors;
@@ -70,7 +71,11 @@ pub struct GrantEnd {
 
 pub struct AgentModuleToolRuntime {
     supervisors: Arc<OnceLock<Arc<Supervisors>>>,
-    operations: Arc<HashSet<(String, String)>>,
+    operations: Arc<RwLock<HashSet<(String, String)>>>,
+    /// Persistent daemons record enable epochs. Ephemeral ones never do,
+    /// so a grant cannot hold (K1-6a-G §2.1 F6). Late install uses the same
+    /// switch `serve` set.
+    epochs_open: AtomicBool,
     request_ids: KernelRequestIds,
     /// Modules whose enable epoch this daemon has brought up to date
     /// (K1-6a-G §2.1 F3); a grant holds for no other.
@@ -87,7 +92,8 @@ impl AgentModuleToolRuntime {
     pub fn new(operations: HashSet<(String, String)>) -> Arc<Self> {
         Arc::new(Self {
             supervisors: Arc::new(OnceLock::new()),
-            operations: Arc::new(operations),
+            operations: Arc::new(RwLock::new(operations)),
+            epochs_open: AtomicBool::new(false),
             request_ids: KernelRequestIds::new_random(),
             epoch_observed: std::sync::RwLock::default(),
             activation: Arc::new(OnceLock::new()),
@@ -104,6 +110,33 @@ impl AgentModuleToolRuntime {
         &self,
     ) -> Arc<OnceLock<Arc<crate::component_activation::ComponentActivation>>> {
         Arc::clone(&self.activation)
+    }
+
+    /// A package mounted after startup contributes its declared operations.
+    /// Names already admitted stay. This does not grant anything.
+    pub fn admit_operations(&self, operations: impl IntoIterator<Item = (String, String)>) {
+        self.operations
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(operations);
+    }
+
+    #[must_use]
+    pub fn operation_admitted(&self, module: &str, operation: &str) -> bool {
+        self.operations
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&(module.to_owned(), operation.to_owned()))
+    }
+
+    /// `serve` calls this once for a daemon that records enable epochs.
+    pub fn open_enable_epochs(&self) {
+        self.epochs_open.store(true, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn enable_epochs_open(&self) -> bool {
+        self.epochs_open.load(Ordering::Acquire)
     }
 
     fn generation(&self, module: &str) -> Result<Arc<Generation>, ModuleToolCallError> {
@@ -244,10 +277,7 @@ impl ModuleToolRuntime for AgentModuleToolRuntime {
         module: &str,
         operation: &str,
     ) -> Result<(), ModuleToolCallError> {
-        if !self
-            .operations
-            .contains(&(module.to_owned(), operation.to_owned()))
-        {
+        if !self.operation_admitted(module, operation) {
             return Err(Self::unavailable());
         }
         if let Some(activation) = self.activation.get() {
@@ -277,10 +307,7 @@ impl ModuleToolRuntime for AgentModuleToolRuntime {
         timeout: Duration,
         cancel: CancellationToken,
     ) -> Result<ModuleToolResult, ModuleToolCallError> {
-        if !self
-            .operations
-            .contains(&(context.module_id.clone(), context.operation.clone()))
-        {
+        if !self.operation_admitted(&context.module_id, &context.operation) {
             return Err(Self::unavailable());
         }
         let generation = self
@@ -388,9 +415,7 @@ impl ModuleToolAdvertView for AgentModuleToolAdvertView {
     }
 
     async fn operation_available(&self, module: &str, operation: &str) -> bool {
-        self.runtime
-            .operations
-            .contains(&(module.to_owned(), operation.to_owned()))
+        self.runtime.operation_admitted(module, operation)
     }
 
     async fn has_current_consent(&self, module: &str, operation: &str) -> bool {
@@ -480,6 +505,29 @@ pub(crate) fn register_module_tools(
     store: &agent24_store::Store,
     host_reads: &std::collections::HashSet<(String, String)>,
 ) {
+    register_assembled_module_tools(
+        modules,
+        authorizations,
+        advert_view,
+        runtime,
+        store,
+        host_reads,
+        &mut |tool| tools.register_module_tool(tool),
+    );
+}
+
+/// Same assembly as [`register_module_tools`]. `register` is how the tool
+/// joins the registry: startup writes the map directly, a later mount writes
+/// the shared map on the registry the router already holds.
+pub(crate) fn register_assembled_module_tools(
+    modules: &agent24_domain::tool::ModuleToolRegistry,
+    authorizations: &HashMap<(String, String), Arc<dyn ModuleToolAuthorization>>,
+    advert_view: &Arc<dyn ModuleToolAdvertView>,
+    runtime: &Arc<dyn ModuleToolRuntime>,
+    store: &agent24_store::Store,
+    host_reads: &std::collections::HashSet<(String, String)>,
+    register: &mut dyn FnMut(Arc<dyn agent24_tools::Tool>) -> Result<(), String>,
+) {
     for (_, registered) in modules.iter() {
         let module = registered.module();
         let declaration = registered.declaration();
@@ -505,7 +553,7 @@ pub(crate) fn register_module_tools(
             store.clone(),
         ) {
             Ok(tool) => {
-                if let Err(error) = tools.register_module_tool(Arc::new(tool)) {
+                if let Err(error) = register(Arc::new(tool)) {
                     tracing::warn!(
                         module,
                         operation = declaration.operation(),

@@ -43,6 +43,7 @@ mod state;
 pub(crate) use discovery::{module_tools_if_live, register_discovered_module_tools};
 pub use host_guard::{READY_SENT, generate_token, guard_host_origin};
 pub use serve::serve;
+pub(crate) use serve_steps::publish_mounted_package_tools;
 pub use shutdown::Shutdown;
 pub use startup::{AlreadyRunning, StartupMode};
 pub use state::{AppDeps, AppState};
@@ -171,14 +172,20 @@ async fn establish_module_delegation(
             "Delegation requires capabilities mode",
         );
     }
-    let Some(surface) = state.module_surfaces.iter().find(|s| s.name == name) else {
+    let surface = state
+        .module_surfaces
+        .iter()
+        .find(|s| s.name == name)
+        .cloned()
+        .or_else(|| state.late_board.surface_named(&name));
+    let Some(surface) = surface else {
         return error_response(
             StatusCode::NOT_FOUND,
             "not_found",
             "No registered module surface",
         );
     };
-    match state.delegations.establish(surface) {
+    match state.delegations.establish(&surface) {
         Ok(()) => (
             StatusCode::OK,
             axum::Json(serde_json::json!({"delegated":true,"name":name})),
@@ -199,6 +206,15 @@ mod first_party_http_tests;
 #[cfg(test)]
 #[path = "tests/elevation_summaries_http.rs"]
 mod elevation_summaries_http_tests;
+
+/// Team of a package executable, using the same reader as startup discovery.
+pub(crate) fn package_signing_team(
+    policy: &agent24_os_packages::signature::Policy,
+    manifest: &agent24_domain::DomainOsManifest,
+    dir: &std::path::Path,
+) -> Option<String> {
+    discovery::signing_team_of(policy, manifest, dir)
+}
 
 /// The kernel router with NO domain OS mounted. Test-only since ME-1b: the real
 /// startup path always goes through [`build_router_with_modules`], and a
@@ -472,6 +488,18 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         .route(
             "/api/v1/os/{name}/stop",
             axum::routing::post(crate::os_routes::stop_now_os),
+        )
+        // Fresh install from <data>/bundled-install-staging/<name>.
+        // ModuleAdmin Elevated. Empty body. No path and no command.
+        .route(
+            "/api/v1/os/{name}/bundled-install",
+            axum::routing::post(crate::bundled_install::bundled_install),
+        )
+        // Allowlisted bundled package that was not on disk at startup.
+        // ModuleAdmin Elevated, same as stop. Empty body, no path.
+        .route(
+            "/api/v1/os/{name}/adopt",
+            axum::routing::post(crate::late_adopt::adopt),
         )
         // A3-3 (`docs/design/A3-ATTACHED-MODULE.md` §6): reverse commands to
         // an attached module, on the SAME connection it registered over —

@@ -674,6 +674,37 @@ pub enum ResourceStatus {
     Unknown(String),
 }
 
+/// A startup snapshot of model ids. Late adopt reads this instead of probing
+/// providers again. `Err` is [`ResourceStatus::Unknown`], never "missing".
+#[derive(Clone)]
+pub struct FixedInventory(pub std::result::Result<Vec<String>, String>);
+
+impl Default for FixedInventory {
+    fn default() -> Self {
+        Self(Err("model inventory was not probed".to_owned()))
+    }
+}
+
+impl ModelInventory for FixedInventory {
+    fn available(&self) -> std::result::Result<&[String], String> {
+        match &self.0 {
+            Ok(ids) => Ok(ids),
+            Err(why) => Err(why.clone()),
+        }
+    }
+}
+
+/// Callback directory, trampoline, and timings for a package adopted after
+/// startup. The activation, supervisor list, and shutdown token stay on
+/// `AppState`: a [`crate::component_activation::StartPlan`] must not own the
+/// process host or the board that holds its `Current`.
+#[derive(Clone)]
+pub struct OsSpawn {
+    pub callback_dir: Arc<agent24_os_proto::endpoint::CallbackDir>,
+    pub trampoline: agent24_os_proto::launch::Trampoline,
+    pub timings: agent24_os_proto::supervisor::Timings,
+}
+
 /// Answers "is this model available?" for the mount-time resource check.
 ///
 /// A trait rather than a direct `ModelRouter` call so the mounter stays testable
@@ -1366,20 +1397,7 @@ pub async fn mount_all_with_refusals(
     // `attached_names` stays whatever it already was (empty, on the first
     // failure), which matches this pass's existing behaviour for a missing
     // file and is no worse than A3-2b not existing at all for this one boot.
-    let attached_names: BTreeSet<String> = match agent24_attach::attached::config_path() {
-        Some(path) => match agent24_attach::attached::list(&path) {
-            Ok(views) => views.into_iter().map(|v| v.name).collect(),
-            Err(e) => {
-                tracing::error!(
-                    "could not read {path:?} to check for attached-module name clashes ({e}); \
-                     proceeding as if none are registered — a package that happens to share a \
-                     live attach registration's name will NOT be refused this boot"
-                );
-                BTreeSet::new()
-            }
-        },
-        None => BTreeSet::new(),
-    };
+    let attached_names = read_attached_names();
 
     for entry in catalogue {
         let name = entry.name.clone();
@@ -1595,6 +1613,7 @@ pub async fn mount_all_with_refusals(
                     approval_broker,
                     &deps,
                     narrowed,
+                    None,
                 )
                 .await;
                 app = next;
@@ -2070,6 +2089,9 @@ async fn mount_package(
     // `None` keeps the resolver grant (exempt, or no consent store).
     // `Some` is the only set of kernel names this package may hold.
     kernel_allowed: Option<BTreeSet<String>>,
+    // `Some` is the proxy already nested for this name. Do not build a second
+    // `Current` and do not nest another route. `None` is the startup mount.
+    bound: Option<Arc<agent24_os_proto::drain::Current>>,
 ) -> (Router, MountReport) {
     let MountTarget {
         name,
@@ -2270,8 +2292,13 @@ async fn mount_package(
         assistant_grant,
     );
 
-    let current =
-        agent24_os_proto::drain::Current::new(agent24_os_proto::drain::Generation::starting());
+    let (current, prebound) = match bound {
+        Some(current) => (current, true),
+        None => (
+            agent24_os_proto::drain::Current::new(agent24_os_proto::drain::Generation::starting()),
+            false,
+        ),
+    };
     let spec = agent24_os_proto::supervisor::ModuleSpec {
         name: name.clone(),
         command: command.clone(),
@@ -2421,7 +2448,11 @@ async fn mount_package(
         tracing::info!(
             "domain OS {name:?} routed at {namespace}; process starts on warmup or first use (grants: {granted_names:?})"
         );
-        let app = agent24_os_proto::proxy::mount(app, &namespace, current);
+        let app = if prebound {
+            app
+        } else {
+            agent24_os_proto::proxy::mount(app, &namespace, current)
+        };
         let mut mounted = report(MountOutcome::Mounted, resources);
         mounted.granted = granted_names;
         return (app, mounted);
@@ -2495,7 +2526,11 @@ async fn mount_package(
         "domain OS {name:?} started from {} and proxied at {namespace} (grants: {granted_names:?})",
         package.dir.display()
     );
-    let app = agent24_os_proto::proxy::mount(app, &namespace, current);
+    let app = if prebound {
+        app
+    } else {
+        agent24_os_proto::proxy::mount(app, &namespace, current)
+    };
     // Only THIS branch — a module actually started — carries `granted_names`;
     // `report`'s own default (used by `refused`/`degraded` above) stays
     // `Vec::new()` (Codex round 2 High 2). The D9 list is the manifest's, on
@@ -2503,6 +2538,130 @@ async fn mount_package(
     let mut mounted = report(MountOutcome::Mounted, resources);
     mounted.granted = granted_names;
     (app, mounted)
+}
+
+/// Names registered as attached modules. A read failure is logged and treated
+/// as empty, the same way the startup pass does: a missing file is empty, and
+/// a broken file must not be invented into a refusal list.
+fn read_attached_names() -> BTreeSet<String> {
+    match agent24_attach::attached::config_path() {
+        Some(path) => match agent24_attach::attached::list(&path) {
+            Ok(views) => views.into_iter().map(|v| v.name).collect(),
+            Err(err) => {
+                tracing::error!(
+                    "could not read {path:?} to check for attached-module name clashes ({err}); \
+                     proceeding as if none are registered — a package that happens to share a \
+                     live attach registration's name will NOT be refused this boot"
+                );
+                BTreeSet::new()
+            }
+        },
+        None => BTreeSet::new(),
+    }
+}
+
+/// One package installed after startup. The checks are the package half of
+/// [`mount_all_with_refusals`]: name, reserved segment, attached-module clash,
+/// capability ids, consent narrowing, then [`mount_package`] on `current`.
+///
+/// `current` is the proxy nested at startup. This does not nest a second one.
+/// When the host has an activation, the package is registered cold; the caller
+/// starts it with `ensure` and only then publishes the namespace. The plan
+/// holds the host's shutdown token and supervisor list by clone, not the host.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_late_package(
+    package: &Package,
+    root: &Path,
+    events: &crate::events::EventsHub,
+    inventory: &dyn ModelInventory,
+    memory: Option<&MemoryLease>,
+    host: &ProcessHost,
+    approval_broker: &Arc<crate::module_approval_broker::ModuleApprovalBroker>,
+    deps: &CallbackDeps,
+    kernel_store: Option<&agent24_store::Store>,
+    current: Arc<agent24_os_proto::drain::Current>,
+    prior: &[MountReport],
+) -> MountReport {
+    let name = package.manifest.name().to_owned();
+    let version = package.manifest.version().to_owned();
+    let namespace = package.manifest.route_namespace().to_owned();
+    let d9 = Some(crate::component_manifest::OsD9::from_manifest(
+        &package.manifest,
+    ));
+    let report = |outcome: MountOutcome| MountReport {
+        name: name.clone(),
+        namespace: namespace.clone(),
+        version: version.clone(),
+        enabled_at_start: Some(true),
+        outcome,
+        granted: Vec::new(),
+        resources: ResourceStatus::NotChecked,
+        d9: d9.clone(),
+    };
+    if version.trim().is_empty() || !agent24_domain::is_valid_module_name(&name) {
+        return report(MountOutcome::Refused(
+            "the package name or version cannot be routed".to_owned(),
+        ));
+    }
+    if !component_name_allowed(&name) {
+        return report(MountOutcome::RefusedFor(
+            RefusalReason::ReservedComponentName,
+            format!("the package name {name:?} is a builtin component id"),
+        ));
+    }
+    if is_reserved_kernel_segment(&name) {
+        return report(MountOutcome::Refused(format!(
+            "the name {name:?} is a kernel route segment"
+        )));
+    }
+    if read_attached_names().contains(&name) {
+        return report(MountOutcome::Refused(
+            "registered as an attached module".to_owned(),
+        ));
+    }
+    if let Some(d9) = &d9
+        && let Some((reason, why)) = capability_refusal(d9, prior)
+    {
+        return report(MountOutcome::RefusedFor(reason, why));
+    }
+    let kernel_names: Vec<String> = package
+        .manifest
+        .kernel_capabilities()
+        .iter()
+        .map(|cap| cap.as_str().to_owned())
+        .collect();
+    let operations = crate::component_routes::kernel_consent_operations(&name);
+    let narrowed = crate::kernel_consent::narrow_for_mount(
+        kernel_store,
+        &name,
+        package.signing_team.as_deref(),
+        &kernel_names,
+        &operations,
+    )
+    .await;
+    let host_ref = std::result::Result::<&ProcessHost, &str>::Ok(host);
+    mount_package(
+        Router::new(),
+        package,
+        MountTarget {
+            name,
+            namespace,
+            version,
+            enabled_at_start: Some(true),
+        },
+        root,
+        events,
+        inventory,
+        memory,
+        &mut crate::os_memory::OsMemoryCatalog::default(),
+        host_ref,
+        approval_broker,
+        deps,
+        narrowed,
+        Some(current),
+    )
+    .await
+    .1
 }
 
 #[cfg(test)]

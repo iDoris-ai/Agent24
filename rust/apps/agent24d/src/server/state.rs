@@ -118,6 +118,23 @@ pub struct AppState {
     /// (`nest_service` / fallback nests). Refused mounts are absent. Empty
     /// until `serve` fills it, same ordering as `os_reports`.
     pub module_namespaces: Arc<BTreeSet<String>>,
+    /// Allowlisted bundled proxies nested at startup. The namespace stays
+    /// unpublished until the verified component has completed its handshake. Every clone shares this board.
+    pub late_board: Arc<crate::late_adopt::LateBoard>,
+    /// Callback directory and trampoline captured at startup. `None` until
+    /// `serve` publishes the process host. Late adopt does not build a second
+    /// host: activation and supervisors stay the fields below.
+    pub os_spawn: Option<Arc<crate::domain::OsSpawn>>,
+    /// Module data root (`<state>/os`, or the ephemeral throwaway). Empty until
+    /// `serve` sets it. Late adopt prepares a package directory under this root.
+    pub os_data_root: Arc<std::path::PathBuf>,
+    /// The model-id snapshot from startup. Not a second probe.
+    pub model_inventory: Arc<crate::domain::FixedInventory>,
+    /// Model callback deps, cloned for a late grant. Dropped with this state,
+    /// which the HTTP server releases before the usage writer is stopped.
+    /// `None` in tests that do not wire models: a request for `models` is then
+    /// withheld, the same as a startup mount with no deps.
+    pub model_deps: Option<crate::model_callback::ModelCallbackDeps>,
     /// Where installed (out-of-process) packages live on disk (ME-3a). Computed
     /// once at startup (`agent24_os_packages::packages_root`, same call `serve`
     /// already made) and injected through [`AppDeps`] — unlike `os_reports`, this
@@ -214,6 +231,10 @@ pub struct AppState {
     /// Never accepted from a request: the daemon injects it from session
     /// identity, per `docs/research/MEMORY-STRATEGY.md` §4.1's T10 row.
     pub memory_owner: Option<String>,
+    /// Module-tool runtime from startup. Late install admits tools into this
+    /// same runtime (operations, epoch, supervisor slot). `None` until `serve`
+    /// sets it, and in tests that never register module tools.
+    pub module_tool_runtime: Option<Arc<crate::module_tool_runtime::AgentModuleToolRuntime>>,
 }
 
 /// Everything [`AppState::new`] needs. The guardian and session memory are
@@ -392,6 +413,11 @@ impl AppState {
             os_reports: Arc::new(Vec::new()),
             os_outcome_overrides: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             module_namespaces: Arc::new(BTreeSet::new()),
+            late_board: Arc::new(crate::late_adopt::LateBoard::new()),
+            os_spawn: None,
+            os_data_root: Arc::new(std::path::PathBuf::new()),
+            model_inventory: Arc::new(crate::domain::FixedInventory::default()),
+            model_deps: None,
             packages_root,
             // Empty for the same reason and until the same moment as `os_reports`
             // above — see that field's comment.
@@ -417,6 +443,7 @@ impl AppState {
             attach_registry,
             memory_kv,
             memory_owner,
+            module_tool_runtime: None,
         }
     }
 }
