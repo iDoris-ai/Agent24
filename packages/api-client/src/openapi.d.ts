@@ -6277,7 +6277,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The staged package has been verified and installed */
+            /** @description The staged package is installed. `activation` is `live` when it is serving, `none` when it is disabled, `startup` when this daemon already mounted it, and `retryable` when installation succeeded and activation did not. A retry adopts the installed package; it does not install again. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6287,6 +6287,8 @@ export interface operations {
                         /** @enum {string} */
                         status: "installed";
                         name: string;
+                        /** @enum {string} */
+                        activation: "live" | "none" | "startup" | "retryable";
                     };
                 };
             };

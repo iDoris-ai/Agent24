@@ -3268,6 +3268,11 @@ fn consume_late_package(
             if status != "installed" || body["name"].as_str() != Some(name) {
                 return Err("daemon returned an unexpected bundled install result".to_owned());
             }
+            if body["activation"] == "retryable" {
+                return Err(format!(
+                    "{name} was installed but could not start; retry with `agent24 os adopt {name}`"
+                ));
+            }
             println!("installed {name} from the desktop staging slot");
             Ok(())
         }

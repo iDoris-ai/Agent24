@@ -12,6 +12,7 @@ import {
   mightNeedBundledInstall,
   userUninstalled,
   type BundledModuleDeps,
+  type BundledModuleOutcome,
   type BundledOsSpec,
 } from './documents-module'
 
@@ -62,6 +63,23 @@ export function missingFromDaemon(queue: readonly WarmupModule[], data: unknown)
     typeof row === 'object' && row !== null && 'name' in row && typeof row.name === 'string' ? [row.name] : [],
   ))
   return queue.filter(({ spec }) => !known.has(spec.id))
+}
+
+/**
+ * Packages the catalogue does not list, plus one this launch installed with
+ * `activation: retryable` even when the catalogue already shows it.
+ * The follow-up is adopt, not bundled-install: the package is already on
+ * disk, so this does not revoke consent again.
+ */
+export function modulesNeedingAdopt(
+  queue: readonly Pick<WarmupModule, 'spec' | 'deps'>[],
+  data: unknown,
+  outcomes: readonly BundledModuleOutcome[],
+): Pick<WarmupModule, 'spec' | 'deps'>[] {
+  const missing = new Set(missingFromDaemon(queue, data).map((item) => item.spec.id))
+  return queue.filter((item, index) => (
+    outcomes[index] === 'installed_activation_retryable' || missing.has(item.spec.id)
+  ))
 }
 
 export interface AdoptCall {

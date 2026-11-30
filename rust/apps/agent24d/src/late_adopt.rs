@@ -137,6 +137,9 @@ impl LateBoard {
         self.lock().registry_override = Some(path);
     }
 
+    /// Startup rows plus packages adopted after startup. A late row replaces
+    /// every startup row of the same name, so a stale `Refused` cannot stay
+    /// beside the package that was just admitted.
     pub(crate) fn reports<'a>(
         &self,
         startup: &'a [crate::domain::MountReport],
@@ -145,7 +148,11 @@ impl LateBoard {
         if inner.reports.is_empty() {
             return std::borrow::Cow::Borrowed(startup);
         }
-        let mut reports = startup.to_vec();
+        let mut reports: Vec<_> = startup
+            .iter()
+            .filter(|report| !inner.reports.contains_key(&report.name))
+            .cloned()
+            .collect();
         reports.extend(inner.reports.values().cloned());
         std::borrow::Cow::Owned(reports)
     }
@@ -397,7 +404,9 @@ pub async fn adopt(
             "adopt takes an empty body",
         );
     }
-    let _control = state.os_control.clone().lock_owned().await;
+    // Held until activation finishes, including after the client disconnects.
+    // Dropping it with the request would let stop run against a half-started module.
+    let control = state.os_control.clone().lock_owned().await;
     let names = startup_names(&state);
     let registry = load_enabled(&state.late_board, &names, &name);
     let job = AdoptJob {
@@ -423,10 +432,25 @@ pub async fn adopt(
         Reply::Body(value) => value
             .get("status")
             .and_then(Value::as_str)
-            .unwrap_or("registered"),
-        _ => "registered",
+            .unwrap_or("registered")
+            .to_owned(),
+        _ => "registered".to_owned(),
     };
-    finish_activation(state, &name, status).await
+    // The client may time out after the process is live and before this
+    // handler returns. The task keeps the control lock and finishes the
+    // handshake and the catalogue row.
+    let task = tokio::spawn(async move {
+        let _control = control;
+        finish_activation(state, &name, &status).await
+    });
+    match task.await {
+        Ok(response) => response,
+        Err(_) => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "activation_failed",
+            "activation stopped before it could register",
+        ),
+    }
 }
 
 /// Run the mount admission on the pre-nested `Current`, start the process, and
@@ -520,7 +544,12 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
     let version = report.version.clone();
     let digest = package.digest.clone();
     match report.outcome.clone() {
-        crate::domain::MountOutcome::Mounted => {}
+        crate::domain::MountOutcome::Mounted => {
+            // Visible to stop and disable before the handshake. A failure
+            // below leaves this row so the supervisor cannot outlive the
+            // control plane. The namespace stays hidden until publish.
+            remember_report(&state, name, report);
+        }
         crate::domain::MountOutcome::Refused(message)
         | crate::domain::MountOutcome::RefusedFor(_, message) => {
             return reply_response(Reply::Rejected(message));
@@ -556,11 +585,6 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         );
     }
     state
-        .late_board
-        .lock()
-        .reports
-        .insert(name.to_owned(), report);
-    state
         .scheduler
         .installed_owners()
         .record_installed(name.to_owned());
@@ -577,6 +601,14 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         "digest": digest,
         "granted": granted,
     })))
+}
+
+fn remember_report(state: &AppState, name: &str, report: crate::domain::MountReport) {
+    state
+        .late_board
+        .lock()
+        .reports
+        .insert(name.to_owned(), report);
 }
 
 fn load_package(
@@ -1004,55 +1036,7 @@ mod tests {
     }
 
     fn write_serving_package(packages: &Path, name: &str) {
-        let dir = packages.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("domain-os.yml"),
-            format!(
-                "name: {name}\nversion: \"0.1.0\"\nroute_namespace: /api/v1/{name}\n\
-                 event_module: {name}\ndata_dir: ~/.agent24/os/{name}/\n\
-                 kernel_capabilities: []\nimpl_kind: out_of_process_provider\n\
-                 spawn:\n  command: bin/launch\n"
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("mod.py"),
-            format!(
-                r#"import hashlib, json, os, socket, threading
-name = {name:?}
-with open("domain-os.yml", "rb") as f:
-    digest = "sha256:" + hashlib.sha256(f.read()).hexdigest()
-listener = socket.socket(fileno=int(os.environ["A24_LISTEN_FD"]))
-def serve():
-    while True:
-        conn, _ = listener.accept()
-        head = b""
-        while b"\r\n\r\n" not in head:
-            chunk = conn.recv(4096)
-            if not chunk:
-                break
-            head += chunk
-        body = ("hello from " + name).encode()
-        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
-        conn.close()
-threading.Thread(target=serve, daemon=True).start()
-cb = socket.socket(socket.AF_UNIX)
-cb.connect(os.environ["A24_CALLBACK_SOCK"])
-req = {{"jsonrpc": "2.0", "id": "1", "method": "initialize", "params": {{
-    "protocol_versions": {{"min": 1, "max": 1000}}, "module": name,
-    "manifest_digest": digest, "auth_token": os.environ["A24_HANDSHAKE_TOKEN"],
-    "capabilities": []}}}}
-cb.sendall((json.dumps(req) + "\n").encode())
-f = cb.makefile("rb")
-f.readline()
-while f.readline():
-    pass
-"#
-            ),
-        )
-        .unwrap();
-        agent24_os_packages::test_support::seal_python_script(&dir).unwrap();
+        write_serving_package_gated(packages, name, None);
     }
 
     fn shell_trampoline(tmp: &Path) -> agent24_os_proto::launch::Trampoline {
@@ -1189,5 +1173,282 @@ while f.readline():
         for supervised in supervisors.close().running {
             supervised.handle.stop().await.expect("a clean stop");
         }
+    }
+
+    fn sample_report(
+        name: &str,
+        outcome: crate::domain::MountOutcome,
+    ) -> crate::domain::MountReport {
+        crate::domain::MountReport {
+            name: name.to_owned(),
+            namespace: format!("/api/v1/{name}"),
+            version: "0.0.1".to_owned(),
+            enabled_at_start: Some(true),
+            outcome,
+            granted: Vec::new(),
+            resources: crate::domain::ResourceStatus::NotChecked,
+            d9: None,
+        }
+    }
+
+    #[test]
+    fn a_late_report_replaces_every_startup_report_of_the_same_name() {
+        let board = LateBoard::new();
+        let startup = vec![
+            sample_report(
+                "documents",
+                crate::domain::MountOutcome::Refused("uninstalled".to_owned()),
+            ),
+            sample_report(
+                "documents",
+                crate::domain::MountOutcome::RefusedFor(
+                    crate::domain::RefusalReason::ReservedComponentName,
+                    "squatter".to_owned(),
+                ),
+            ),
+            sample_report("sin90", crate::domain::MountOutcome::Mounted),
+        ];
+        board.lock().reports.insert(
+            "documents".to_owned(),
+            sample_report("documents", crate::domain::MountOutcome::Mounted),
+        );
+        let merged = board.reports(&startup);
+        let documents: Vec<_> = merged.iter().filter(|r| r.name == "documents").collect();
+        assert_eq!(documents.len(), 1);
+        assert!(matches!(
+            documents[0].outcome,
+            crate::domain::MountOutcome::Mounted
+        ));
+        assert_eq!(merged.iter().filter(|r| r.name == "sin90").count(), 1);
+        let alone = board.reports(&[]);
+        assert_eq!(alone.len(), 1);
+    }
+
+    async fn running_daemon(
+        tmp: &Path,
+        reports: Vec<crate::domain::MountReport>,
+        timings: agent24_os_proto::supervisor::Timings,
+    ) -> (Router, Arc<LateBoard>, Arc<crate::domain::Supervisors>) {
+        let packages = tmp.join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        let mut state = crate::server::tests::state().await;
+        let shutdown = state.shutdown.token().clone();
+        let activation = crate::component_activation::ComponentActivation::new(shutdown);
+        let supervisors = Arc::new(crate::domain::Supervisors::default());
+        state.activation = Some(activation);
+        state.supervisors = Some(Arc::clone(&supervisors));
+        state.packages_root = Arc::new(packages);
+        state.os_data_root = Arc::new(tmp.join("os"));
+        state.os_signature = agent24_os_packages::test_support::signature_policy();
+        state.os_spawn = Some(Arc::new(crate::domain::OsSpawn {
+            callback_dir: Arc::new(agent24_os_proto::endpoint::CallbackDir::create(tmp).unwrap()),
+            trampoline: shell_trampoline(tmp),
+            timings,
+        }));
+        state.os_reports = Arc::new(reports);
+        state.module_namespaces = Arc::new(BTreeSet::new());
+        let registry = tmp.join("os.json");
+        std::fs::write(
+            &registry,
+            r#"{"domainOs":{"sin90":{"enabled":true},"documents":{"enabled":true},"email":{"enabled":true},"forms":{"enabled":true}}}"#,
+        )
+        .unwrap();
+        state.late_board.set_registry_override(registry);
+        let board = Arc::clone(&state.late_board);
+        let modules = nest_unmounted(Router::new(), &state.module_namespaces, &board);
+        let app = crate::server::build_router_with_modules(state, modules);
+        (app, board, supervisors)
+    }
+
+    async fn stop_running(supervisors: &crate::domain::Supervisors) {
+        for supervised in supervisors.close().running {
+            supervised.handle.stop().await.expect("a clean stop");
+        }
+    }
+
+    /// The process starts, then the client is gone. Releasing the handshake
+    /// still publishes the namespace: registration is not tied to the request.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_adopt_still_finishes_the_handshake_and_registers() {
+        let tmp = tempfile::Builder::new()
+            .prefix("a24")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let (app, board, supervisors) = running_daemon(
+            tmp.path(),
+            Vec::new(),
+            agent24_os_proto::supervisor::Timings::default(),
+        )
+        .await;
+        let gate = tmp.path().join("gate");
+        let release = tmp.path().join("release");
+        write_serving_package_gated(
+            &tmp.path().join("packages"),
+            "sin90",
+            Some((&gate, &release)),
+        );
+        let app_for_call = app.clone();
+        let request = tokio::spawn(async move {
+            call(
+                &app_for_call,
+                "POST",
+                "/api/v1/os/sin90/adopt",
+                Some("testtoken"),
+                "{}",
+            )
+            .await
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !gate.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the module never reached the handshake"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        request.abort();
+        let _ = request.await;
+        std::fs::write(&release, b"go").unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        while board.hides("/api/v1/sin90/hi", &BTreeSet::new()) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "dropping the client left the namespace hidden"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let (status, _) = call(&app, "GET", "/api/v1/sin90/hi", Some("testtoken"), "").await;
+        assert_eq!(status, StatusCode::OK);
+        let (stop_status, stop_body) = call(
+            &app,
+            "POST",
+            "/api/v1/os/sin90/stop",
+            Some("testtoken"),
+            "{}",
+        )
+        .await;
+        assert_ne!(stop_status, StatusCode::NOT_FOUND, "{stop_body}");
+        stop_running(&supervisors).await;
+    }
+
+    /// Admission succeeded and the process failed its handshake. Stop still
+    /// finds the module, and the stale startup refusal is gone. The namespace
+    /// stays hidden.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_activation_stays_stoppable_and_replaces_the_startup_report() {
+        let tmp = tempfile::Builder::new()
+            .prefix("a24")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let startup = vec![sample_report(
+            "sin90",
+            crate::domain::MountOutcome::Refused("offline uninstall".to_owned()),
+        )];
+        let (app, board, supervisors) = running_daemon(
+            tmp.path(),
+            startup.clone(),
+            agent24_os_proto::supervisor::Timings {
+                startup: std::time::Duration::from_millis(200),
+                stop_grace: std::time::Duration::from_millis(200),
+                backoff_base: std::time::Duration::from_millis(20),
+                ..agent24_os_proto::supervisor::Timings::default()
+            },
+        )
+        .await;
+        seal_named(&tmp.path().join("packages").join("sin90"), "sin90");
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/api/v1/os/sin90/adopt",
+            Some("testtoken"),
+            "{}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"]["code"], "activation_failed");
+        let merged = board.reports(&startup);
+        let named: Vec<_> = merged
+            .iter()
+            .filter(|report| report.name == "sin90")
+            .collect();
+        assert_eq!(named.len(), 1);
+        assert!(matches!(
+            named[0].outcome,
+            crate::domain::MountOutcome::Mounted
+        ));
+        assert!(board.hides("/api/v1/sin90/hi", &BTreeSet::new()));
+        let (stop_status, stop_body) = call(
+            &app,
+            "POST",
+            "/api/v1/os/sin90/stop",
+            Some("testtoken"),
+            "{}",
+        )
+        .await;
+        assert_ne!(stop_status, StatusCode::NOT_FOUND, "{stop_body}");
+        assert_ne!(stop_body["error"]["code"], "not_found");
+        stop_running(&supervisors).await;
+    }
+
+    fn write_serving_package_gated(packages: &Path, name: &str, gate: Option<(&Path, &Path)>) {
+        let dir = packages.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("domain-os.yml"),
+            format!(
+                "name: {name}\nversion: \"0.1.0\"\nroute_namespace: /api/v1/{name}\n\
+                 event_module: {name}\ndata_dir: ~/.agent24/os/{name}/\n\
+                 kernel_capabilities: []\nimpl_kind: out_of_process_provider\n\
+                 spawn:\n  command: bin/launch\n"
+            ),
+        )
+        .unwrap();
+        let prelude = match gate {
+            Some((gate, release)) => {
+                let gate = serde_json::to_string(&gate.display().to_string()).unwrap();
+                let release = serde_json::to_string(&release.display().to_string()).unwrap();
+                format!(
+                    "open({gate}, 'w').close()\nwhile not os.path.exists({release}):\n    time.sleep(0.02)\n"
+                )
+            }
+            None => String::new(),
+        };
+        std::fs::write(
+            dir.join("mod.py"),
+            format!(
+                r#"import hashlib, json, os, socket, threading, time
+name = {name:?}
+{prelude}with open("domain-os.yml", "rb") as f:
+    digest = "sha256:" + hashlib.sha256(f.read()).hexdigest()
+listener = socket.socket(fileno=int(os.environ["A24_LISTEN_FD"]))
+def serve():
+    while True:
+        conn, _ = listener.accept()
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            head += chunk
+        body = ("hello from " + name).encode()
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+        conn.close()
+threading.Thread(target=serve, daemon=True).start()
+cb = socket.socket(socket.AF_UNIX)
+cb.connect(os.environ["A24_CALLBACK_SOCK"])
+req = {{"jsonrpc": "2.0", "id": "1", "method": "initialize", "params": {{
+    "protocol_versions": {{"min": 1, "max": 1000}}, "module": name,
+    "manifest_digest": digest, "auth_token": os.environ["A24_HANDSHAKE_TOKEN"],
+    "capabilities": []}}}}
+cb.sendall((json.dumps(req) + "\n").encode())
+f = cb.makefile("rb")
+f.readline()
+while f.readline():
+    pass
+"#
+            ),
+        )
+        .unwrap();
+        agent24_os_packages::test_support::seal_python_script(&dir).unwrap();
     }
 }

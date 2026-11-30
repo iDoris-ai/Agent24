@@ -1211,18 +1211,26 @@ paths:
               additionalProperties: false
       responses:
         "200":
-          description: The staged package has been verified and installed
+          description: >
+            The staged package is installed. `activation` is `live` when it is
+            serving, `none` when it is disabled, `startup` when this daemon
+            already mounted it, and `retryable` when installation succeeded
+            and activation did not. A retry adopts the installed package; it
+            does not install again.
           content:
             application/json:
               schema:
                 type: object
-                required: [status, name]
+                required: [status, name, activation]
                 properties:
                   status:
                     type: string
                     enum: [installed]
                   name:
                     type: string
+                  activation:
+                    type: string
+                    enum: [live, none, startup, retryable]
         "400":
           description: Invalid body or staged package
         "401":

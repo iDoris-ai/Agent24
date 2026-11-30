@@ -162,6 +162,15 @@ mod tests {
     }
 
     #[test]
+    fn installed_package_with_failed_activation_points_to_adopt() {
+        let body =
+            serde_json::json!({"status":"installed","name":"documents","activation":"retryable"});
+        let message = consume_late_package(LatePackage::Install, "documents", &body).unwrap_err();
+        assert!(message.contains("was installed"));
+        assert!(message.contains("agent24 os adopt documents"));
+    }
+
+    #[test]
     fn a_name_outside_the_four_packages_builds_no_request() {
         for name in ["sin90", "documents", "email", "forms"] {
             assert_eq!(bundled_os_name(name).unwrap(), name);

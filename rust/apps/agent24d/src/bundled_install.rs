@@ -17,7 +17,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::server::{AppState, error_response};
@@ -65,17 +65,15 @@ pub async fn bundled_install(
     match install_allowlisted(&state, &data_dir, &name).await {
         Reply::Installed(name) => {
             // File installation has committed. Use the same named authority to activate it.
+            // A failed activation stays `installed`: the bytes are in place, so a
+            // retry adopts again and does not revoke consent a second time.
             let response =
                 crate::late_adopt::adopt(State(state), AxumPath(name.to_owned()), Bytes::new())
                     .await;
             if !response.status().is_success() {
                 tracing::warn!(module = name, status = %response.status(), "installed package could not be activated");
             }
-            (
-                StatusCode::OK,
-                axum::Json(json!({"status": "installed", "name": name})),
-            )
-                .into_response()
+            installed_response(name, response).await
         }
         Reply::AlreadyInstalled => error_response(
             StatusCode::CONFLICT,
@@ -100,6 +98,37 @@ pub async fn bundled_install(
             "install_unavailable",
             "could not finish the bundled install",
         ),
+    }
+}
+
+/// `activation` is `live`, `none` (disabled), `startup` (already mounted),
+/// or `retryable` when the package is on disk and activation did not finish.
+async fn installed_response(name: &str, response: Response) -> Response {
+    let adopt_status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap_or_default();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (
+        StatusCode::OK,
+        axum::Json(json!({
+            "status": "installed",
+            "name": name,
+            "activation": installed_activation(adopt_status, &body),
+        })),
+    )
+        .into_response()
+}
+
+fn installed_activation(status: StatusCode, body: &Value) -> &'static str {
+    if !status.is_success() {
+        return "retryable";
+    }
+    match body.get("activation").and_then(Value::as_str) {
+        Some("none") => "none",
+        Some("startup") => "startup",
+        Some("live") => "live",
+        _ => "retryable",
     }
 }
 
@@ -325,6 +354,25 @@ mod tests {
         assert!(elevation_summary("sin90/../../tmp").is_none());
         assert!(name_from_install_path("/api/v1/os/other/bundled-install").is_none());
         assert!(name_from_install_path("/api/v1/os/sin90/adopt").is_none());
+    }
+
+    #[test]
+    fn install_success_keeps_a_disabled_module_disabled_and_a_failed_activation_retryable() {
+        let live = json!({"status": "registered", "activation": "live"});
+        assert_eq!(installed_activation(StatusCode::OK, &live), "live");
+        let disabled = json!({"status": "disabled", "activation": "none"});
+        assert_eq!(installed_activation(StatusCode::OK, &disabled), "none");
+        let startup = json!({"status": "already_mounted", "activation": "startup"});
+        assert_eq!(installed_activation(StatusCode::OK, &startup), "startup");
+        let failed = json!({"error": {"code": "activation_failed"}});
+        assert_eq!(
+            installed_activation(StatusCode::SERVICE_UNAVAILABLE, &failed),
+            "retryable"
+        );
+        assert_eq!(
+            installed_activation(StatusCode::CONFLICT, &json!({})),
+            "retryable"
+        );
     }
 
     #[tokio::test]

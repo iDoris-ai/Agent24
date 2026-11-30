@@ -99,6 +99,8 @@ export type BundledModuleOutcome =
   /** Something is installed under the name but its manifest is unreadable: left alone. */
   | 'installed_unreadable'
   | 'installed'
+  /** The package is on disk and activation can be retried. Do not install again. */
+  | 'installed_activation_retryable'
   | 'upgraded'
   | 'install_failed'
   /** The capability daemon answered and refused. Do not stop it and retry offline. */
@@ -107,7 +109,37 @@ export type BundledModuleOutcome =
 export interface CliResult {
   code: number | null
   output: string
+  activation?: BundledInstallActivation
 }
+
+type BundledInstallActivation = 'live' | 'none' | 'startup' | 'retryable'
+
+/**
+ * Read a bundled-install response. HTTP 200 with `activation: retryable` is
+ * installed, not a refusal: the caller must not run `os install` again.
+ * Any other status is the daemon's refusal. A 200 without `activation`
+ * (an older daemon) is `live`.
+ */
+export function bundledInstallResult(name: string, status: number, data: unknown): CliResult {
+  const activation = bundledInstallActivation(status, data)
+  if (activation === null) {
+    const body = data as { error?: { code?: unknown } } | null
+    const detail = typeof body?.error?.code === 'string' ? body.error.code : String(status)
+    return { code: status, output: detail }
+  }
+  return { code: 0, output: `installed ${name}\n`, activation }
+}
+
+function bundledInstallActivation(status: number, data: unknown): BundledInstallActivation | null {
+  if (status !== 200) return null
+  if (typeof data !== 'object' || data === null || !('activation' in data)) return 'live'
+  const activation = (data as { activation?: unknown }).activation
+  if (activation === 'live' || activation === 'none' || activation === 'startup' || activation === 'retryable') {
+    return activation
+  }
+  return 'live'
+}
+
 /** Runs the app's `agent24` CLI with these arguments. */
 export type RunCli = (args: string[]) => Promise<CliResult>
 
@@ -449,6 +481,10 @@ export async function ensureBundledModule(spec: BundledOsSpec, deps: BundledModu
       return 'install_failed'
     }
     const where = /^installed .*$/m.exec(added.result.output)?.[0] ?? lastLine(added.result.output)
+    if (added.via === 'daemon' && added.result.activation === 'retryable') {
+      deps.info(`[${tag}] installed ${spec.id} ${want}; activation can be retried: ${where}`)
+      return 'installed_activation_retryable'
+    }
     deps.info(`[${tag}] ${upgrading ? 'upgraded to' : 'installed'} ${spec.id} ${want}: ${where}`)
     return upgrading ? 'upgraded' : 'installed'
   } catch (error) {

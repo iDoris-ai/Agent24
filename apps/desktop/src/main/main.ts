@@ -44,13 +44,14 @@ import {
   adoptInstalledModules,
   bundledInstallCall,
   bundledWarmupQueue,
-  missingFromDaemon,
+  modulesNeedingAdopt,
   shouldHoldDaemonFor,
 } from './bundled-warmup'
 import {
   CODESIGN,
   DOCUMENTS_OS,
   SIN90_OS,
+  bundledInstallResult,
   type BundledModuleDeps,
   type CliResult,
   type BundledModuleOutcome,
@@ -165,10 +166,7 @@ async function requestBundledInstall(name: string, waitForChild = false): Promis
     connection: daemonConnection,
     elevation: daemonElevation,
   })
-  if (res.status === 200) return { code: 0, output: `installed ${name}\n` }
-  const body = res.data as { error?: { code?: unknown } } | null
-  const detail = typeof body?.error?.code === 'string' ? body.error.code : String(res.status)
-  return { code: res.status, output: detail }
+  return bundledInstallResult(name, res.status, res.data)
 }
 
 /** A documents job, read until it ends or `ms` pass. */
@@ -880,13 +878,13 @@ app.whenReady().then(async () => {
   if (holdForPackages) backendManager.holdStartUntil(bundledModulesReady)
   daemonRetry.install()
   onDaemonReady(() => {
-    void bundledModulesReady.then(async () => {
+    void bundledModulesReady.then(async (outcomes) => {
       const host = { host: '127.0.0.1' }
       const auth = { connection: daemonConnection, elevation: daemonElevation }
       const catalogue = await sendElevating({ method: 'GET', path: '/api/v1/os' }, host, auth)
       if (catalogue.status !== 200) return
       await adoptInstalledModules(
-        missingFromDaemon(warmupQueue, catalogue.data),
+        modulesNeedingAdopt(warmupQueue, catalogue.data, outcomes),
         (req) => sendElevating(req, host, auth),
         (message) => console.warn(message),
       )

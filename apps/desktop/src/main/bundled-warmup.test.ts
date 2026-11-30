@@ -6,6 +6,7 @@ import {
   adoptInstalledModules,
   bundledInstallCall,
   missingFromDaemon,
+  modulesNeedingAdopt,
   bundledWarmupQueue,
   shouldHoldDaemonFor,
   WARMUP_ORDER,
@@ -159,6 +160,29 @@ describe('shouldHoldDaemonFor', () => {
       documents: item(DOCUMENTS_OS, { bundleDir: null }),
     })
     expect(shouldHoldDaemonFor(queue)).toBe(false)
+  })
+})
+
+describe('modulesNeedingAdopt', () => {
+  it('adopts a missing package, and adopts a retryable one the catalogue already lists', () => {
+    const sin90 = item(SIN90_OS, {})
+    const docs = item(DOCUMENTS_OS, {})
+    const ids = (queue: ReturnType<typeof modulesNeedingAdopt>) => queue.map((entry) => entry.spec.id)
+    expect(ids(modulesNeedingAdopt(
+      [sin90, docs],
+      { modules: [{ name: 'documents' }] },
+      ['installed', 'installed'],
+    ))).toEqual(['sin90'])
+    expect(ids(modulesNeedingAdopt(
+      [sin90, docs],
+      { modules: [{ name: 'sin90' }, { name: 'documents' }] },
+      ['installed_activation_retryable', 'installed'],
+    ))).toEqual(['sin90'])
+    expect(ids(modulesNeedingAdopt(
+      [sin90, docs],
+      { modules: [] },
+      ['installed_activation_retryable', 'up_to_date'],
+    ))).toEqual(['sin90', 'documents'])
   })
 })
 
