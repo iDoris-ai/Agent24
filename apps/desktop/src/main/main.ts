@@ -25,6 +25,7 @@ import { getMainLocale, initMainLocale, mt, onMainLocaleChange } from './main-i1
 import { buildTrayView, type TrayAction } from './tray-menu'
 import { trayImageFor, windowsTaskbarIsLight } from './tray-icon'
 import { glassWindowOptions } from './window-glass'
+import { runAfterWindowShown, startupTiming } from './startup-timing'
 import { createAppUrlPolicy, createIpcGuard, installNavigationGuards } from './ipc/guard'
 import { BackendManager, daemonAuthMode, daemonCliEndpoint, daemonConnection, daemonElevation, launchAgentPlistExists, onDaemonReady, processAlive, readExternalDaemonState, resolveBundledRustBinary, resolveRustBinary, setBundledPackaged } from './backend-manager'
 import { SERVICE_LABEL, serviceDaemonCopyPath, upgradeServiceByLaunchd } from './resident-service'
@@ -43,6 +44,7 @@ import {
   DOCUMENTS_OS,
   SIN90_OS,
   type BundledModuleDeps,
+  type BundledModuleOutcome,
   documentsModuleOnDisk,
   ensureBundledOsModules,
   modulesToReplaceWhileStopped,
@@ -318,6 +320,8 @@ const isAppUrl = createAppUrlPolicy({
 let tray: Tray | null = null
 // Mutable reference so tray handlers always point to the current window
 let mainWin: BrowserWindow | null = null
+// A replacement window can also deliver the first frame (e.g. from the Dock).
+let onFirstFrame: (() => void) | undefined
 // A3: wraps every ipcMain.handle — the call must come from mainWin's main frame
 // while it shows the app's own page. The Creative WebContentsView (a different
 // WebContents, remote content) therefore can never reach these handlers.
@@ -477,7 +481,11 @@ function createMainWindow(): BrowserWindow {
     },
   })
 
-  win.once('ready-to-show', () => win.show())
+  // FU: a window that never reaches ready-to-show does not start the deferred startup.
+  win.once('ready-to-show', () => {
+    startupTiming.mark('ready-to-show')
+    runAfterWindowShown(() => win.show(), () => { onFirstFrame?.() })
+  })
 
   // A3: the main window only ever shows the app itself. Navigation elsewhere is
   // blocked; http(s) targets open in the system browser, window.open is denied.
@@ -536,6 +544,7 @@ app.on('second-instance', () => {
 })
 
 app.whenReady().then(async () => {
+  startupTiming.mark('whenReady')
   if (app.isPackaged && process.platform === 'darwin') {
     process.env['AGENT24_IDORIS_BUNDLE'] = path.join(process.resourcesPath, 'idoris-component')
   }
@@ -544,6 +553,134 @@ app.whenReady().then(async () => {
   // otherwise (the renderer reports its setting; the system locale is ignored).
   initMainLocale(app.getPath('userData'))
   onMainLocaleChange(() => refreshTray())
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [
+          "default-src 'self'; " +
+          "script-src 'self'" + (isDev ? ` 'unsafe-inline' 'unsafe-eval' ${DEV_SERVER_ORIGIN}` : "") + "; " +
+          "style-src 'self' 'unsafe-inline'; " +
+          "img-src 'self' data:; " +
+          "connect-src 'self'" + (isDev ? ` ${DEV_SERVER_ORIGIN} ${DEV_SERVER_WS_ORIGIN} http://localhost:8765` : "") + "; " +
+          "font-src 'self'",
+        ],
+      },
+    })
+  })
+
+  onChatHistoryChange(summary => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.ChatHistoryChanged, summary) })
+
+  const bundledDeps = (resourceName: string): BundledModuleDeps => ({
+    bundleDir: app.isPackaged && process.platform === 'darwin'
+      ? path.join(process.resourcesPath, resourceName)
+      : null,
+    // Contents/Resources → the .app whose signature sets the rule.
+    appBundle: app.isPackaged ? path.resolve(process.resourcesPath, '..', '..') : null,
+    codesign: execCli(CODESIGN),
+    packagesRoot: packagesRootFor(process.env, tryDataDir()),
+    userDataDir: app.getPath('userData'),
+    runCli: execCli(cliBinary()),
+    warn: (message) => console.warn(message),
+    info: (message) => console.log(message),
+  })
+  const documentsDeps = bundledDeps('documents-module')
+  const sin90Deps = bundledDeps('sin90-module')
+  // The shell calls these before the first paint. Objects built later are read
+  // through getters; the bundled-module gate still holds the daemon start.
+  let bundledGate: Promise<BundledModuleOutcome[]> | null = null
+  let knowledgeOnboard: ReturnType<typeof knowledgeOnboarding> | null = null
+  let knowledgeUpload: ReturnType<typeof knowledgeUploads> | null = null
+
+  const documentsModuleAction = async (run: () => Promise<ModuleActionResult>): Promise<ModuleActionResult> => {
+    const gate = bundledGate
+    if (gate === null) return { ok: false, code: 'daemon_running', message: 'bundled modules have not started' }
+    await gate
+    const external = backendManager.isExternalDaemon()
+    let result: ModuleActionResult
+    try {
+      result = await backendManager.whileStopped(run)
+    } catch (error) {
+      result = { ok: false, code: 'daemon_running', message: error instanceof Error ? error.message : String(error) }
+    }
+    if (!external && backendManager.status() !== 'stopped') await daemonReady(30_000)
+    return result
+  }
+  app.on('before-quit', () => knowledgeUpload?.dispose())
+  registerIpcHandlers({
+    guard,
+    knowledge: () => knowledge,
+    knowledgeLite: () => knowledgeLite,
+    knowledgeOnboard: () => knowledgeOnboard,
+    knowledgeUpload: () => knowledgeUpload,
+    scheduleConversation: (scheduleId) => scheduleConversations().conversationOf(scheduleId),
+    backendRefusal: () => enrolRefusal(backendManager.statusDetail()),
+    // T1-1/T1-2: what is on disk now. A daemon reads installed packages only
+    // when it starts, so the pages compare this with what it serves (§9 Q2).
+    documentsModule: () => ({
+      ...documentsModuleOnDisk(documentsDeps.bundleDir, documentsDeps.packagesRoot),
+      externalDaemon: backendManager.externalDaemonPid() !== null,
+    }),
+    // T1-2: after the launch check, never alongside it. The daemon this app
+    // spawned is stopped around the CLI run (it holds the database lock the
+    // CLI needs to revoke consent) and comes back with the change applied;
+    // the page reloads once it is ready again.
+    documentsModuleActions: {
+      uninstall: () => documentsModuleAction(() => uninstallDocumentsModule({ ...documentsDeps, now: () => new Date() })),
+      install: () => documentsModuleAction(() => installBundledDocumentsModule(documentsDeps)),
+    },
+    // OSI-1: a child daemon is stopped around `os install` (the documents
+    // path). An enrolled LaunchAgent daemon is shut down, then kickstarted,
+    // and whileServiceRestarts keeps this app from spawning its own child
+    // so it enrols with the service again. Any other daemon is left running.
+    osPackageLatest: (id) => fetchOsPackageRelease(id, process.arch),
+    osPackageInstall: (id, confirm, onProgress) => performOsPackageInstall(id, {
+      platform: process.platform,
+      arch: process.arch,
+      userDataDir: app.getPath('userData'),
+      packagesRoot: packagesRootFor(process.env, tryDataDir()),
+      runCli: execCli(cliBinary(), 120_000),
+      confirm,
+      onProgress,
+      leavesDaemonRunning: () => {
+        const service = serviceDaemonOf(backendManager)
+        return backendManager.isExternalDaemon() || (process.platform === 'darwin' && launchAgentPlistExists() && service === null)
+      },
+      withDaemonStopped: async <T>(work: () => Promise<T>): Promise<T> => {
+        const service = serviceDaemonOf(backendManager)
+        if (process.platform === 'darwin' && launchAgentPlistExists() && service) {
+          const paused = await backendManager.whileServiceRestarts(() => runWhileServiceStopped(realOsServicePause(service.pid), work))
+          if (!paused.ok) {
+            throw new OsInstallPauseError(
+              paused.stage === 'shutdown' ? 'service_shutdown' : 'daemon_running',
+              paused.code,
+            )
+          }
+          return paused.value
+        }
+        if (backendManager.isExternalDaemon() || (process.platform === 'darwin' && launchAgentPlistExists())) return work()
+        return backendManager.whileStopped(work)
+      },
+    }),
+    keepOwnedOmlxOnQuit: () => {
+      // Read first: it also clears a record whose plist is gone.
+      const left = plistLeftByStop()
+      return !stopsOwnedOmlxOnQuit({ platform: process.platform, serviceInstalled: launchAgentPlistExists() && !left })
+    },
+    rememberKeptOmlx: (k) => { const dir = tryDataDir(); if (dir !== null) rememberKeptOmlx(keptOmlxPath(dir), k, realOmlxProcessProbe()) },
+    // 5s / 2s: the same bounds as ipc/index.ts OMLX_STOP_GRACE_MS / OMLX_KILL_FALLBACK_MS
+    // (FU-114 terminateOwnedOmlx), inside the same OMLX_QUIT_STOP_BUDGET_MS.
+    stopKeptOmlx: async () => { const dir = tryDataDir(); if (dir !== null) await stopKeptOmlx(keptOmlxPath(dir), realOmlxProcessProbe(), { graceMs: 5_000, killMs: 2_000 }) },
+    retryDaemon: () => { backendManager.restart(); refreshTray() },
+  })
+  app.on('activate', () => showOrCreateWindow())
+  await new Promise<void>((resolve) => {
+    onFirstFrame = resolve
+    mainWin = createMainWindow()
+  })
+  onFirstFrame = undefined
+
   // Owner decision 2026-10-05: Open Design is downloaded on demand (see
   // open-design-component.ts) instead of being bundled in the installer.
   // CreativeServeWeb only ever reads this accessor's current status — it
@@ -611,6 +748,7 @@ app.whenReady().then(async () => {
   // Ready lands after start(), and a restarted daemon has not seen the last
   // payload. reportNow skips dedupe and ends a 403/404 suspension.
   stopDaemonReady = onDaemonReady(() => {
+    startupTiming.mark('backend-ready')
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.BackendReady)
     openDesignReporter?.reportNow()
   })
@@ -631,25 +769,11 @@ app.whenReady().then(async () => {
   // app carries are installed, in that order, before the daemon starts, so
   // this start mounts them. Never rejects; a failure is a warning and the
   // daemon starts all the same. Sin90 does not replace an equal or newer install.
-  const bundledDeps = (resourceName: string): BundledModuleDeps => ({
-    bundleDir: app.isPackaged && process.platform === 'darwin'
-      ? path.join(process.resourcesPath, resourceName)
-      : null,
-    // Contents/Resources → the .app whose signature sets the rule.
-    appBundle: app.isPackaged ? path.resolve(process.resourcesPath, '..', '..') : null,
-    codesign: execCli(CODESIGN),
-    packagesRoot: packagesRootFor(process.env, tryDataDir()),
-    userDataDir: app.getPath('userData'),
-    runCli: execCli(cliBinary()),
-    warn: (message) => console.warn(message),
-    info: (message) => console.log(message),
-  })
-  const documentsDeps = bundledDeps('documents-module')
-  const sin90Deps = bundledDeps('sin90-module')
   const bundledModulesReady = ensureBundledOsModules([
     { spec: DOCUMENTS_OS, deps: documentsDeps },
     { spec: SIN90_OS, deps: sin90Deps },
   ])
+  bundledGate = bundledModulesReady
   backendManager.holdStartUntil(bundledModulesReady)
   // Service mode: the LaunchAgent's daemon holds the store, so a newer bundled
   // module (documents, Sin90) could not replace the installed one above. Once
@@ -682,18 +806,6 @@ app.whenReady().then(async () => {
     const done = await whileServiceStopped(deps, () => moduleNeedsServiceStop?.() ?? Promise.resolve('up_to_date'))
     console.log('[bundled-modules] replaced with the service daemon stopped:', done.ok ? done.value : done.code)
   })
-  const documentsModuleAction = async (run: () => Promise<ModuleActionResult>): Promise<ModuleActionResult> => {
-    await bundledModulesReady
-    const external = backendManager.isExternalDaemon()
-    let result: ModuleActionResult
-    try {
-      result = await backendManager.whileStopped(run)
-    } catch (error) {
-      result = { ok: false, code: 'daemon_running', message: error instanceof Error ? error.message : String(error) }
-    }
-    if (!external && backendManager.status() !== 'stopped') await daemonReady(30_000)
-    return result
-  }
   void backendManager.start()
   // CORE-2 AgentEar S3: native confirmation for elevated operations. Idle until
   // the daemon runs in capabilities mode (main then holds the ProductHost
@@ -746,32 +858,14 @@ app.whenReady().then(async () => {
     controller.attachReachability(reachability)
     reachability.start()
   }
-  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-    callback({
-      responseHeaders: {
-        ...details.responseHeaders,
-        'Content-Security-Policy': [
-          "default-src 'self'; " +
-          "script-src 'self'" + (isDev ? ` 'unsafe-inline' 'unsafe-eval' ${DEV_SERVER_ORIGIN}` : "") + "; " +
-          "style-src 'self' 'unsafe-inline'; " +
-          "img-src 'self' data:; " +
-          "connect-src 'self'" + (isDev ? ` ${DEV_SERVER_ORIGIN} ${DEV_SERVER_WS_ORIGIN} http://localhost:8765` : "") + "; " +
-          "font-src 'self'",
-        ],
-      },
-    })
-  })
-
-  onChatHistoryChange(summary => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.ChatHistoryChanged, summary) })
-  // L7-K2: the activation file lives in userData. The code and the key stay in main.
-  const knowledgeOnboard = knowledgeOnboarding({
+  knowledgeOnboard = knowledgeOnboarding({
     dir: app.getPath('userData'),
     controller: () => knowledge,
     lite: () => knowledgeLite,
     fetch: (url, init) => net.fetch(url, init),
   })
   // L7-K2 A3: same origin and credential as the entry submission, for the default base.
-  const knowledgeUpload = knowledgeUploads({
+  knowledgeUpload = knowledgeUploads({
     provider: () => {
       if (!knowledge) return null
       const binding = knowledge.viewBinding()
@@ -802,73 +896,6 @@ app.whenReady().then(async () => {
         mainWin.webContents.send(IpcChannels.KnowledgeUploadChanged, uploads)
       }
     },
-  })
-  app.on('before-quit', () => knowledgeUpload.dispose())
-  registerIpcHandlers({
-    guard,
-    knowledge: () => knowledge,
-    ...(knowledgeLite ? { knowledgeLite } : {}),
-    knowledgeOnboard,
-    knowledgeUpload,
-    scheduleConversation: (scheduleId) => scheduleConversations().conversationOf(scheduleId),
-    backendRefusal: () => enrolRefusal(backendManager.statusDetail()),
-    // T1-1/T1-2: what is on disk now. A daemon reads installed packages only
-    // when it starts, so the pages compare this with what it serves (§9 Q2).
-    documentsModule: () => ({
-      ...documentsModuleOnDisk(documentsDeps.bundleDir, documentsDeps.packagesRoot),
-      externalDaemon: backendManager.externalDaemonPid() !== null,
-    }),
-    // T1-2: after the launch check, never alongside it. The daemon this app
-    // spawned is stopped around the CLI run (it holds the database lock the
-    // CLI needs to revoke consent) and comes back with the change applied;
-    // the page reloads once it is ready again.
-    documentsModuleActions: {
-      uninstall: () => documentsModuleAction(() => uninstallDocumentsModule({ ...documentsDeps, now: () => new Date() })),
-      install: () => documentsModuleAction(() => installBundledDocumentsModule(documentsDeps)),
-    },
-    // OSI-1: a child daemon is stopped around `os install` (the documents
-    // path). An enrolled LaunchAgent daemon is shut down, then kickstarted,
-    // and whileServiceRestarts keeps this app from spawning its own child
-    // so it enrols with the service again. Any other daemon is left running.
-    osPackageLatest: (id) => fetchOsPackageRelease(id, process.arch),
-    osPackageInstall: (id, confirm, onProgress) => performOsPackageInstall(id, {
-      platform: process.platform,
-      arch: process.arch,
-      userDataDir: app.getPath('userData'),
-      packagesRoot: packagesRootFor(process.env, tryDataDir()),
-      runCli: execCli(cliBinary(), 120_000),
-      confirm,
-      onProgress,
-      leavesDaemonRunning: () => {
-        const service = serviceDaemonOf(backendManager)
-        return backendManager.isExternalDaemon() || (process.platform === 'darwin' && launchAgentPlistExists() && service === null)
-      },
-      withDaemonStopped: async <T>(work: () => Promise<T>): Promise<T> => {
-        const service = serviceDaemonOf(backendManager)
-        if (process.platform === 'darwin' && launchAgentPlistExists() && service) {
-          const paused = await backendManager.whileServiceRestarts(() => runWhileServiceStopped(realOsServicePause(service.pid), work))
-          if (!paused.ok) {
-            throw new OsInstallPauseError(
-              paused.stage === 'shutdown' ? 'service_shutdown' : 'daemon_running',
-              paused.code,
-            )
-          }
-          return paused.value
-        }
-        if (backendManager.isExternalDaemon() || (process.platform === 'darwin' && launchAgentPlistExists())) return work()
-        return backendManager.whileStopped(work)
-      },
-    }),
-    keepOwnedOmlxOnQuit: () => {
-      // Read first: it also clears a record whose plist is gone.
-      const left = plistLeftByStop()
-      return !stopsOwnedOmlxOnQuit({ platform: process.platform, serviceInstalled: launchAgentPlistExists() && !left })
-    },
-    rememberKeptOmlx: (k) => { const dir = tryDataDir(); if (dir !== null) rememberKeptOmlx(keptOmlxPath(dir), k, realOmlxProcessProbe()) },
-    // 5s / 2s: the same bounds as ipc/index.ts OMLX_STOP_GRACE_MS / OMLX_KILL_FALLBACK_MS
-    // (FU-114 terminateOwnedOmlx), inside the same OMLX_QUIT_STOP_BUDGET_MS.
-    stopKeptOmlx: async () => { const dir = tryDataDir(); if (dir !== null) await stopKeptOmlx(keptOmlxPath(dir), realOmlxProcessProbe(), { graceMs: 5_000, killMs: 2_000 }) },
-    retryDaemon: () => { backendManager.restart(); refreshTray() },
   })
   cliTool = registerCliTool({
     guard, executable: process.execPath, resources: process.resourcesPath, packaged: app.isPackaged,
@@ -984,7 +1011,6 @@ app.whenReady().then(async () => {
       }
     },
   })
-  mainWin = createMainWindow()
   void autoInstallResidentService(bundledModulesReady).catch((err) => console.error('[main] resident service auto-install', err))
   // KB-C2-04a: main is the UI session's Provider in M2 (design §6).
   const knowledgeBindingTag = bindingTag(knowledgeAppInstanceId(app.getPath('userData')), KNOWLEDGE_BINDING)
@@ -1153,9 +1179,6 @@ app.whenReady().then(async () => {
     void knowledge?.tick()
   }, 4_000)
   // ─────────────────────────────────────────────────────────────────────────
-
-  // macOS: re-open window when dock icon clicked with no windows open
-  app.on('activate', () => showOrCreateWindow())
 })
 
 // M5 B4b/B4c: the install and the stop, shared by the first-launch box, the
