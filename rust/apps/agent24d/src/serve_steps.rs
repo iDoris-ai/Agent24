@@ -580,18 +580,15 @@ pub(super) async fn register_startup_tools(
         let entry = catalogue.iter().find(|entry| entry.name == module);
         // K1-6a-G §2.1: the card and the gate are made from one summary, so
         // a grant's fingerprint and the gate's agree byte for byte.
-        let source = crate::consent_routes::ToolCardSource {
-            summary: agent24_policy::tool_summary::module_tool_summary(
-                &module,
-                &entry.map_or_else(String::new, |entry| entry.version.clone()),
-                declaration,
-            ),
-            resource_kinds: declaration.resource_kinds().to_vec(),
-            takes_grants: entry.is_some_and(|entry| {
+        let source = module_card_source(
+            &module,
+            &entry.map_or_else(String::new, |entry| entry.version.clone()),
+            declaration,
+            entry.is_some_and(|entry| {
                 matches!(&entry.build, crate::domain::Build::Package(p) if p.manifest.takes_grants())
             }),
-            host_read: host_reads.contains(&(module.clone(), operation.clone())),
-        };
+            &host_reads,
+        );
         let authorization = crate::module_tool_runtime::tool_authorization(
             &source,
             &store,
@@ -603,7 +600,7 @@ pub(super) async fn register_startup_tools(
         }
     }
     let module_tool_cards = crate::consent_routes::ModuleToolCards {
-        tools: StdArc::new(card_sources),
+        tools: StdArc::new(std::sync::RwLock::new(card_sources)),
         artifact: module_tool_runtime.artifact_source(),
         notice: {
             let runtime = module_tool_runtime.clone();
@@ -691,6 +688,134 @@ pub(super) async fn register_startup_tools(
         mcp_servers,
         mcp_roster,
     )
+}
+
+fn module_card_source(
+    module: &str,
+    version: &str,
+    declaration: &agent24_domain::tool::ToolDeclaration,
+    takes_grants: bool,
+    host_reads: &std::collections::HashSet<(String, String)>,
+) -> crate::consent_routes::ToolCardSource {
+    crate::consent_routes::ToolCardSource {
+        summary: agent24_policy::tool_summary::module_tool_summary(module, version, declaration),
+        resource_kinds: declaration.resource_kinds().to_vec(),
+        takes_grants,
+        host_read: host_reads.contains(&(module.to_owned(), declaration.operation().to_owned())),
+    }
+}
+
+/// Register tools and grant cards for one package `mount` has already accepted.
+/// An empty tool list registers nothing. Calls go through the runtime, consent
+/// gate, advert view and supervisor `serve` already built. A duplicate name is
+/// left as it was. This does not widen a tool to `Read` unless
+/// [`crate::first_party_reads`] already would at startup.
+pub(crate) async fn publish_mounted_package_tools(
+    state: &AppState,
+    package: &crate::domain::Package,
+) {
+    if state.shutdown.token().is_cancelled() {
+        tracing::info!("not registering late module tools: shutdown already cancelled");
+        return;
+    }
+    if package.manifest.tools().is_empty() {
+        return;
+    }
+    let Some(runtime) = state.module_tool_runtime.clone() else {
+        tracing::error!(
+            module = package.manifest.name(),
+            "late module tools were not registered: the module tool runtime is absent"
+        );
+        return;
+    };
+    let Some(cards) = state.module_tool_cards.clone() else {
+        tracing::error!(
+            module = package.manifest.name(),
+            "late module tools were not registered: module tool cards are absent"
+        );
+        return;
+    };
+    let name = package.manifest.name().to_owned();
+    let version = package.manifest.version().to_owned();
+    let installed = [crate::domain::Installed {
+        name: name.clone(),
+        version: version.clone(),
+        build: crate::domain::Build::Package(Box::new(crate::domain::Package {
+            manifest: package.manifest.clone(),
+            dir: package.dir.clone(),
+            digest: package.digest.clone(),
+            signing_team: package.signing_team.clone(),
+        })),
+    }];
+    let cancel = state.shutdown.token().clone();
+    let mut registry = agent24_domain::tool::ModuleToolRegistry::new();
+    let mut operations = std::collections::HashSet::new();
+    register_discovered_module_tools(&installed, &cancel, &mut registry, &mut operations);
+    (registry, operations) = module_tools_if_live(&cancel, registry, operations);
+    if registry.is_empty() {
+        return;
+    }
+    runtime.admit_operations(operations);
+    let spawn = package.manifest.spawn().cloned();
+    let host_reads = crate::first_party_reads::host_reads(
+        spawn.as_ref().map(|spawn| (package.dir.as_path(), spawn)),
+        crate::first_party_reads::bundled_program().as_deref(),
+    );
+    let takes_grants = package.manifest.takes_grants();
+    let mut authorizations = std::collections::HashMap::new();
+    for (_, registered) in registry.iter() {
+        let module = registered.module().to_owned();
+        let declaration = registered.declaration();
+        let operation = declaration.operation().to_owned();
+        let source = module_card_source(&module, &version, declaration, takes_grants, &host_reads);
+        let authorization = crate::module_tool_runtime::tool_authorization(
+            &source,
+            &state.store,
+            runtime.artifact_source(),
+        );
+        cards.insert_card(module.clone(), operation.clone(), source);
+        if let Some(authorization) = authorization {
+            authorizations.insert((module, operation), authorization);
+        }
+    }
+    let advert_view = crate::module_tool_runtime::AgentModuleToolAdvertView::new(
+        StdArc::clone(&runtime),
+        authorizations.clone(),
+    );
+    let advert_view_dyn: StdArc<dyn agent24_domain::tool::ModuleToolAdvertView> = advert_view;
+    let runtime_dyn: StdArc<dyn agent24_tools::ModuleToolRuntime> = runtime.clone();
+    crate::module_tool_runtime::register_assembled_module_tools(
+        &registry,
+        &authorizations,
+        &advert_view_dyn,
+        &runtime_dyn,
+        &state.store,
+        &host_reads,
+        &mut |tool| state.tools.register_shared_module_tool(tool),
+    );
+    if runtime.enable_epochs_open()
+        && let Some(path) = crate::os_config::config_path()
+    {
+        match crate::os_config::OsConfig::load(&path) {
+            Ok(config) => {
+                crate::module_tool_runtime::observe_enable_epochs(
+                    &state.store,
+                    &runtime,
+                    &config,
+                    &path,
+                    std::iter::once(name.as_str()),
+                )
+                .await;
+            }
+            Err(error) => {
+                tracing::error!(
+                    module = name,
+                    %error,
+                    "enable epoch not observed; its grants stay stale"
+                );
+            }
+        }
+    }
 }
 
 #[allow(clippy::needless_borrow, clippy::ptr_arg)]
@@ -938,6 +1063,10 @@ pub(super) async fn recover_durable_runs(
     // K1-6a-G §2.1 F3: what this start sees of each module with tools,
     // before a grant of it can hold. A module this fails for keeps none;
     // an ephemeral daemon sees none, so honours no grant (F6).
+    // Late install observes a package the same way only when this is open.
+    if !ephemeral {
+        module_tool_runtime.open_enable_epochs();
+    }
     if !ephemeral && let Ok(config) = &os_config {
         crate::module_tool_runtime::observe_enable_epochs(
             &state.store,
@@ -1042,6 +1171,9 @@ pub(super) fn start_process_host(
     params: crate::lifecycle::Params,
     shutdown: &Shutdown,
     module_tool_supervisors: &Arc<std::sync::OnceLock<Arc<crate::domain::Supervisors>>>,
+    module_tool_activation: &Arc<
+        std::sync::OnceLock<Arc<crate::component_activation::ComponentActivation>>,
+    >,
 ) -> Result<crate::domain::ProcessHost, String> {
     let host = process_host(
         if ephemeral { &os_root } else { &state_dir },
@@ -1050,6 +1182,9 @@ pub(super) fn start_process_host(
     );
     if let Ok(host) = &host {
         let _ = module_tool_supervisors.set(StdArc::clone(&host.supervisors));
+        if let Some(activation) = &host.activation {
+            let _ = module_tool_activation.set(StdArc::clone(activation));
+        }
     }
     if let Err(why) = &host {
         tracing::error!("out-of-process domain OS modules cannot be started: {why}");
@@ -1476,6 +1611,9 @@ pub(super) fn arm_scheduler_after_mount(
     // rows are unaffected.
     if let Ok(h) = &host {
         state.deliverer.set_supervisors(h.supervisors.clone());
+        if let Some(activation) = &h.activation {
+            state.deliverer.set_activation(activation.clone());
+        }
     }
 
     // Scheduler tick loop: polls due schedules, pre-advances, and fires
@@ -1615,6 +1753,15 @@ pub(super) async fn publish_mount_and_attach(
     // Includes integrity refusals, keyed by the component name, so enable can
     // rescan a package that never entered the catalogue.
     state.package_dirs = Arc::new(package_dirs);
+    if let Ok(ready) = host.as_ref() {
+        state.os_spawn = Some(StdArc::new(crate::domain::OsSpawn {
+            callback_dir: ready.callback_dir.clone(),
+            trampoline: ready.trampoline.clone(),
+            timings: ready.timings,
+        }));
+    }
+    state.model_deps = Some(model_deps.clone());
+    state.activation = host.as_ref().ok().and_then(|h| h.activation.clone());
     state.module_status = Arc::new(
         host.as_ref()
             .map(|h| h.supervisors.statuses())
@@ -2145,6 +2292,192 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    const DOCUMENTS_YAML: &str = "\
+name: documents
+version: \"0.2.0\"
+route_namespace: /api/v1/documents
+event_module: documents
+data_dir: ~/.agent24/os/documents/
+kernel_capabilities: [events]
+impl_kind: out_of_process_provider
+min_daemon_protocol: 4
+spawn:
+  command: bin/agent24-documents
+tools:
+  - operation: list
+    description: lists documents
+    input_schema: {type: object, properties: {}}
+    risk: read
+    output_privacy: local_only
+    resource_kinds: [doc]
+    timeout_ms: 30000
+    inline_wait_ms: 25000
+  - operation: get
+    description: gets one document
+    input_schema: {type: object, properties: {}}
+    risk: read
+    output_privacy: local_only
+    resource_kinds: [doc]
+    timeout_ms: 30000
+    inline_wait_ms: 25000
+";
+
+    const SIN90_YAML: &str = "\
+name: sin90
+version: \"0.1.0\"
+route_namespace: /api/v1/sin90
+event_module: sin90
+data_dir: ~/.agent24/os/sin90/
+kernel_capabilities: [events]
+impl_kind: out_of_process_provider
+spawn:
+  command: bin/mod
+";
+
+    fn package_of(yaml: &str) -> crate::domain::Package {
+        let manifest = agent24_domain::DomainOsManifest::from_yaml(yaml).unwrap();
+        crate::domain::Package {
+            manifest,
+            dir: std::path::PathBuf::from("/tmp/a24-late-tools"),
+            digest: "sha256:abc".to_owned(),
+            signing_team: None,
+        }
+    }
+
+    fn module_tool_names(registry: &agent24_tools::ToolRegistry, module: &str) -> Vec<String> {
+        let prefix = format!("{module}.");
+        let mut names: Vec<_> = registry
+            .list()
+            .into_iter()
+            .map(|info| info.name)
+            .filter(|name| name.starts_with(&prefix))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Empty start, then a mounted documents package: `list` and `get` match
+    /// the startup registration. sin90 declares no tools, so it adds none.
+    /// A second publish does not duplicate or invent `compose`.
+    #[tokio::test]
+    async fn late_mounted_documents_tools_match_startup_and_sin90_adds_none() {
+        let store = Store::open_memory().await.unwrap();
+        let router = Arc::new(ModelRouter::with_defaults(vec![]));
+        let startup_package = package_of(DOCUMENTS_YAML);
+        let catalogue = vec![crate::domain::Installed {
+            name: startup_package.manifest.name().to_owned(),
+            version: startup_package.manifest.version().to_owned(),
+            build: crate::domain::Build::Package(Box::new(startup_package)),
+        }];
+        let (startup_tools, _, startup_runtime, _, _, _, startup_cards, _, _, _, _) =
+            register_startup_tools(
+                std::env::temp_dir(),
+                &store,
+                &router,
+                &catalogue,
+                &CancellationToken::new(),
+            )
+            .await;
+
+        let mut state = AppState::new(AppDeps {
+            token: "testtoken".to_owned(),
+            router,
+            tools: agent24_tools::ToolRegistry::new(),
+            store: Store::open_memory().await.unwrap(),
+            shutdown: Shutdown::new(CancellationToken::new()),
+            guardian: None,
+            memory: None,
+            workspace_service: None,
+            mcp_servers: Vec::new(),
+            risk_overrides: StdArc::new(agent24_policy::overrides::RiskOverrideStore::from_rows(
+                Vec::new(),
+            )),
+            packages_root: Arc::new(std::env::temp_dir()),
+        });
+        let runtime = crate::module_tool_runtime::AgentModuleToolRuntime::new(
+            std::collections::HashSet::new(),
+        );
+        state.module_tool_runtime = Some(Arc::clone(&runtime));
+        state.module_tool_cards = Some(crate::consent_routes::ModuleToolCards {
+            tools: StdArc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            artifact: runtime.artifact_source(),
+            notice: StdArc::new(|_| {
+                Box::pin(async { crate::module_tool_runtime::RevocationStop::NotRunning })
+                    as futures::future::BoxFuture<'static, _>
+            }),
+        });
+        let documents = package_of(DOCUMENTS_YAML);
+        publish_mounted_package_tools(&state, &documents).await;
+        publish_mounted_package_tools(&state, &package_of(SIN90_YAML)).await;
+
+        let late_names = module_tool_names(&state.tools, "documents");
+        assert_eq!(late_names, module_tool_names(&startup_tools, "documents"));
+        assert_eq!(
+            late_names,
+            vec!["documents.get".to_owned(), "documents.list".to_owned()]
+        );
+        assert!(module_tool_names(&state.tools, "sin90").is_empty());
+        assert!(state.tools.tool_risk_class("documents.compose").is_none());
+        for operation in ["list", "get"] {
+            let name = format!("documents.{operation}");
+            assert_eq!(
+                startup_tools.tool_risk_class(&name),
+                state.tools.tool_risk_class(&name),
+                "{name}"
+            );
+            assert_eq!(
+                startup_tools.tool_requires_approval(&name),
+                state.tools.tool_requires_approval(&name),
+                "{name}"
+            );
+            let startup_card = startup_cards.card_of("documents", operation).unwrap();
+            let late_card = state
+                .module_tool_cards
+                .as_ref()
+                .unwrap()
+                .card_of("documents", operation)
+                .unwrap();
+            assert_eq!(
+                startup_card.summary.scope_fingerprint(),
+                late_card.summary.scope_fingerprint()
+            );
+            assert_eq!(startup_card.takes_grants, late_card.takes_grants);
+            assert!(late_card.takes_grants);
+            assert!(startup_runtime.operation_admitted("documents", operation));
+            assert!(runtime.operation_admitted("documents", operation));
+        }
+        assert!(!runtime.operation_admitted("documents", "compose"));
+        assert!(!runtime.operation_admitted("sin90", "list"));
+        assert!(
+            state
+                .module_tool_cards
+                .as_ref()
+                .unwrap()
+                .on_grants_protocol("documents")
+        );
+        assert!(
+            !state
+                .module_tool_cards
+                .as_ref()
+                .unwrap()
+                .on_grants_protocol("sin90")
+        );
+        let live = state.tools.live_adverts(false).await;
+        assert!(
+            live.iter()
+                .all(|advert| !advert.name.starts_with("documents."))
+        );
+        let startup_live = startup_tools.live_adverts(false).await;
+        assert!(
+            startup_live
+                .iter()
+                .all(|advert| !advert.name.starts_with("documents."))
+        );
+
+        publish_mounted_package_tools(&state, &documents).await;
+        assert_eq!(late_names, module_tool_names(&state.tools, "documents"));
     }
 }
 

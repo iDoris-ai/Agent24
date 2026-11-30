@@ -667,7 +667,7 @@
         old.module = "old-module".to_owned();
         state.module_tool_cards = Some(crate::consent_routes::ModuleToolCards {
             notice: answering(crate::module_tool_runtime::RevocationStop::NotRunning),
-            tools: StdArc::new(std::collections::HashMap::from([
+            tools: StdArc::new(std::sync::RwLock::new(std::collections::HashMap::from([
                 (
                     ("doc-module".to_owned(), "read_document".to_owned()),
                     source(true),
@@ -679,7 +679,7 @@
                         ..source(false)
                     },
                 ),
-            ])),
+            ]))),
             artifact: {
                 let running = StdArc::clone(&running);
                 StdArc::new(move |_: &str| {

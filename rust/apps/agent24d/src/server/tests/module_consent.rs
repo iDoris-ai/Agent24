@@ -457,7 +457,7 @@
         let running = StdArc::clone(running);
         state.module_tool_cards = Some(crate::consent_routes::ModuleToolCards {
             notice: answering(crate::module_tool_runtime::RevocationStop::NotRunning),
-            tools: StdArc::new(std::collections::HashMap::from([
+            tools: StdArc::new(std::sync::RwLock::new(std::collections::HashMap::from([
                 (
                     ("doc-module".to_owned(), "read_document".to_owned()),
                     source("doc-module", true),
@@ -466,7 +466,7 @@
                     ("old-module".to_owned(), "read_document".to_owned()),
                     source("old-module", false),
                 ),
-            ])),
+            ]))),
             artifact: StdArc::new(move |_: &str| {
                 running
                     .load(std::sync::atomic::Ordering::SeqCst)

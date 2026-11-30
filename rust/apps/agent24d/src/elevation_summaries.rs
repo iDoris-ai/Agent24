@@ -386,11 +386,7 @@ fn module_consent(state: &AppState, path: &str, body: &[u8]) -> Option<String> {
     let (module, tool) = (plain(module)?, plain(tool)?);
     state.module_grants.as_ref()?;
     let cards = state.module_tool_cards.as_ref()?;
-    if !cards
-        .tools
-        .get(&(module.to_owned(), tool.to_owned()))?
-        .takes_grants
-    {
+    if !cards.card_of(module, tool)?.takes_grants {
         return None;
     }
     let request = crate::consent_routes::parse_decision_request(body)?;
@@ -427,11 +423,7 @@ fn module_consents(state: &AppState, path: &str, body: &[u8]) -> Option<String> 
     let mut tools = Vec::new();
     for tool in request.tool_names() {
         let tool = plain(tool)?;
-        if !cards
-            .tools
-            .get(&(module.to_owned(), tool.to_owned()))?
-            .takes_grants
-        {
+        if !cards.card_of(module, tool)?.takes_grants {
             return None;
         }
         tools.push(tool);

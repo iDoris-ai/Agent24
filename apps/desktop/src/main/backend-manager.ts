@@ -729,28 +729,36 @@ export class BackendManager {
     this.authMode = deps.authMode ?? selectedAuthMode(this.kind)
   }
 
-  /** T1-1: start() waits for `gate` (which must not reject) before it does
-   * anything. Call before start(). */
+  /** T1-1: a child this manager spawns waits for `gate` (which must not reject).
+   * An already-running daemon is attached without waiting; adopt follows install.
+   * Call before start(). */
   holdStartUntil(gate: Promise<unknown>): void {
     this.startGate = gate
     this.gateOpen = false
   }
 
   async start(): Promise<void> {
-    if (this.startGate) {
-      await this.startGate.catch(() => {})
-      this.gateOpen = true
-      if (this.disposed) return
-    }
-    // A tray stop while start() was held: stay down until the user starts it
-    // (the health loop below already leaves a user-stopped daemon alone).
+    if (this.disposed) return
+    // Probe first. Holding here used to delay attach to a daemon that was
+    // already up, so a fresh install could not be adopted until the gate
+    // opened. A child we spawn waits only for package work requiring downtime. An upgrade of a package that scan already mounted still uses
+    // the stop-and-replace path.
     if (!this.userStopped) {
-      // Only "nothing to reuse" may spawn. An incompatible or foreign daemon
-      // already holds the singleton lock; spawning fails and the health loop
-      // would retry forever.
       const reuse = await this.tryReuseExternal()
       if (this.disposed) return
-      if (reuse === 'absent') this.spawnChild()
+      if (reuse === 'absent') {
+        if (this.startGate) {
+          await this.startGate.catch(() => {})
+          this.gateOpen = true
+          if (this.disposed) return
+        }
+        if (!this.userStopped) this.spawnChild()
+      } else {
+        this.gateOpen = true
+      }
+    } else if (this.startGate) {
+      await this.startGate.catch(() => {})
+      this.gateOpen = true
     }
     this.healthTimer = setInterval(() => { void this.tick() }, HEALTH_INTERVAL_MS)
   }

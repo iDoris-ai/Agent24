@@ -98,6 +98,14 @@ async fn legacy_auth(state: AppState, req: Request<Body>, next: Next) -> Respons
     if bearer
         .is_some_and(|presented| constant_time_eq(presented.as_bytes(), state.token.as_bytes()))
     {
+        // A pre-nested bundled proxy is not a route until publish_for_start.
+        // Legacy auth has no catalog check, so this is what keeps it at 404.
+        if state
+            .late_board
+            .hides(req.uri().path(), &state.module_namespaces)
+        {
+            return error_response(StatusCode::NOT_FOUND, "not_found", "No v1 route");
+        }
         if host_only_route(req.method(), req.uri().path())
             || legacy_unelevatable(req.method(), req.uri().path())
         {
@@ -151,8 +159,13 @@ async fn capability_auth(state: AppState, req: Request<Body>, next: Next) -> Res
         .extensions()
         .get::<MatchedPath>()
         .map(|matched| matched.as_str().to_owned());
-    match crate::capabilities::decide(&method, matched.as_deref(), &path, &state.module_namespaces)
-    {
+    let (matched_for_decide, namespaces) = crate::late_adopt::decide_view(
+        &state.late_board,
+        &state.module_namespaces,
+        &path,
+        matched.as_deref(),
+    );
+    match crate::capabilities::decide(&method, matched_for_decide, &path, &namespaces) {
         crate::capabilities::RouteDecision::UnknownPath => {
             if let Some(denied) = capability_token_rejected(&state, &req) {
                 return finish_rejection(&state, denied).await;
@@ -413,14 +426,18 @@ async fn authorize(
                 && method != Method::HEAD
             {
                 let path = req.uri().path();
-                let delegated = state
-                    .module_surfaces
-                    .iter()
-                    .find(|surface| {
+                let delegated = if let Some(surface) =
+                    state.module_surfaces.iter().find(|surface| {
                         path.strip_prefix(&surface.namespace)
                             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                    })
-                    .is_some_and(|surface| state.delegations.permits(surface));
+                    }) {
+                    state.delegations.permits(surface)
+                } else {
+                    state
+                        .late_board
+                        .surface_for_path(path)
+                        .is_some_and(|surface| state.delegations.permits(&surface))
+                };
                 if !delegated {
                     return error_response(
                         StatusCode::FORBIDDEN,

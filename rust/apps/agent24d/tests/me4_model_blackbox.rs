@@ -462,11 +462,10 @@ fn call_model(port: u16, token: &str, name: &str, body_overrides: &str) -> serde
 /// anything close to the per-module disable's own drain bound (a wrong
 /// assumption an earlier version of this test made — see
 /// `DISABLE_REVOCATION_BOUND` below for what that bound is actually for).
-/// Still retries on `module_not_ready` like [`call_model`] does (a fresh
-/// restart, `d2`, may not yet have this proxied route ready the instant
-/// `wait_mounted` returns — same race `call_model` itself documents) — every
+/// Still retries on `module_not_ready` like [`call_model`] does — every
 /// attempt uses `timeout`, harmless for the fast 503 retries and necessary
-/// for the one that actually reaches the (hung) local stub.
+/// for the one that actually reaches the (hung) local stub. That POST is
+/// also the first use: nothing starts `m_local` before it.
 fn call_model_bg(
     port: u16,
     token: &str,
@@ -627,29 +626,19 @@ fn os_state(port: u16, token: &str, name: &str) -> serde_json::Value {
         .unwrap_or_else(|| panic!("{name} in the list: {body}"))
 }
 
-/// Bounded poll for `mounted` — same reasoning `me4_scheduler_blackbox.rs`
-/// documents on its own copy of this helper.
-fn wait_mounted(port: u16, token: &str, name: &str, stderr: impl Fn() -> String) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let state = os_state(port, token, name);
-        if state["state"] == "mounted" {
-            return;
-        }
-        assert!(
-            !matches!(state["state"].as_str(), Some("degraded" | "refused")),
-            "{name} reached a terminal state while waiting for \"mounted\": {state} \
-             (detail: {}); daemon stderr:\n{}",
-            state["detail"],
-            stderr()
-        );
-        assert!(
-            Instant::now() < deadline,
-            "{name} never reached state \"mounted\": {state}; daemon stderr:\n{}",
-            stderr()
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+/// Installed, enabled, and not started. A custom module stays here until a
+/// real request on its own namespace; `/api/v1/os` does not start it.
+fn assert_stays_cold(port: u16, token: &str, name: &str) {
+    let state = os_state(port, token, name);
+    assert_eq!(
+        (
+            state["enabled"].as_bool(),
+            state["state"].as_str(),
+            state["detail"].as_str(),
+        ),
+        (Some(true), Some("mounted"), Some("standby")),
+        "{name} must stay cold until a real request: {state}"
+    );
 }
 
 /// `GET /api/v1/usage?module=<name>`, parsed. No polling here — callers that
@@ -824,11 +813,13 @@ fn model_complete_blackbox_round_trip() {
     kernel_consent_fixture::allow_kernel(home.path(), "m_remote", &["models"]);
 
     let d1 = start(home.path(), &omlx_url, &ollama_url, &[]);
-    wait_mounted(d1.port, &d1.token, "m_local", || d1.recent_stderr());
-    wait_mounted(d1.port, &d1.token, "m_remote", || d1.recent_stderr());
-    wait_mounted(d1.port, &d1.token, "m_none", || d1.recent_stderr());
+    assert_stays_cold(d1.port, &d1.token, "m_local");
+    assert_stays_cold(d1.port, &d1.token, "m_remote");
+    assert_stays_cold(d1.port, &d1.token, "m_none");
 
-    // ── scenario 1: normal LocalOnly success ────────────────────────────
+    // ── scenario 1: normal LocalOnly success. This POST is the first use
+    //    of `m_local`: the module handshakes, then this body is its one
+    //    `_a24/model/complete`. ───────────────────────────────────────────
     let r1 = call_model(d1.port, &d1.token, "m_local", "{}");
     assert!(r1.get("error").is_none(), "{r1}");
     assert_eq!(r1["result"]["tier"], "local", "{r1}");
@@ -976,7 +967,9 @@ fn model_complete_blackbox_round_trip() {
     // ── restart persistence: the counts are STORED, not merely
     //    in-memory (design J11/J14) — same $HOME, no rebuild. ────────────
     let d2 = start(home.path(), &omlx_url, &ollama_url, &[]);
-    wait_mounted(d2.port, &d2.token, "m_local", || d2.recent_stderr());
+    assert_stays_cold(d2.port, &d2.token, "m_local");
+    assert_stays_cold(d2.port, &d2.token, "m_remote");
+    assert_stays_cold(d2.port, &d2.token, "m_none");
     let usage_after_restart = get_usage(d2.port, &d2.token, "m_local");
     assert_eq!(
         usage_after_restart["totals"]["calls_ok"], 1,
@@ -1169,7 +1162,7 @@ fn real_omlx_smoke() {
     // instead of quietly, non-deterministically succeeding against a real
     // local Ollama this smoke test never asked for.
     let d = start(home.path(), &omlx_url, "http://127.0.0.1:1", &extra_env);
-    wait_mounted(d.port, &d.token, "m_local", || d.recent_stderr());
+    assert_stays_cold(d.port, &d.token, "m_local");
     let r = call_model(d.port, &d.token, "m_local", "{}");
     assert!(
         r.get("error").is_none(),
