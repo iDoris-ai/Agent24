@@ -109,7 +109,7 @@ fn assert_probe_cold(port: u16, token: &str) {
             probe["state"].as_str(),
             probe["detail"].as_str(),
         ),
-        (Some(true), Some("degraded"), Some("stopped")),
+        (Some(true), Some("mounted"), Some("standby")),
         "probe must stay cold until a real request: {probe}"
     );
 }

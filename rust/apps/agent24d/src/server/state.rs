@@ -240,11 +240,20 @@ pub struct AppDeps {
 }
 
 impl AppState {
-    pub fn live_module_status(&self, name: &str) -> Option<agent24_os_proto::supervisor::Status> {
-        self.activation
+    pub fn live_module_status(
+        &self,
+        name: &str,
+    ) -> Option<crate::component_activation::ModuleReading> {
+        if let Some(reading) = self
+            .activation
             .as_ref()
-            .and_then(|a| a.live_status(name))
-            .or_else(|| self.module_status.get(name).map(|rx| rx.borrow().clone()))
+            .and_then(|activation| activation.live_status(name))
+        {
+            return Some(reading);
+        }
+        self.module_status
+            .get(name)
+            .map(|rx| crate::component_activation::ModuleReading::Status(rx.borrow().clone()))
     }
 
     /// Build from [`AppDeps`]. Grouped into a struct rather than a long

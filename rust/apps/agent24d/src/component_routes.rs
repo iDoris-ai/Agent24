@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use crate::capabilities::requires::{self, Consent, DenyReason, GrantForm};
 use crate::capabilities::{Audience, Authorization};
 use crate::comm_routes::BuildMark;
+use crate::component_activation::ModuleReading;
 use crate::domain::{MountOutcome, MountReport};
 use crate::server::AppState;
 use agent24_components::{ComponentState, Form};
@@ -966,13 +967,23 @@ fn documents_item(state: &AppState) -> Item {
     // is not Documents; it is listed on its own row by `os_module_items`.
     let report = documents_report(state);
     let outcome = report.map(|report| state.os_outcome(&report.name, &report.outcome));
-    let live = report.and_then(|_| state.live_module_status("documents"));
+    let reading = report.and_then(|_| state.live_module_status("documents"));
+    let live = match &reading {
+        Some(ModuleReading::Status(status)) => Some(status),
+        _ => None,
+    };
     let mut item = documents_shown(
         report,
         outcome.as_ref(),
-        live.as_ref(),
+        live,
         documents_catalog::DocumentsCatalog::embedded(),
     );
+    if matches!(reading, Some(ModuleReading::Standby))
+        && matches!(outcome, Some(MountOutcome::Mounted))
+    {
+        item.state = ComponentState::Installed;
+        item.reason = Some("standby".to_owned());
+    }
     item.kernel_consent = Some(kernel_consent_of(state, "documents"));
     item
 }
@@ -1046,9 +1057,15 @@ fn os_module_items(state: &AppState) -> Vec<Item> {
     reports
         .into_iter()
         .map(|report| {
-            let live = state.live_module_status(&report.name);
+            let reading = state.live_module_status(&report.name);
             let outcome = state.os_outcome(&report.name, &report.outcome);
-            let (mapped, reason, message) = os_mapped(&outcome, live);
+            let (mapped, reason, message) = match &reading {
+                Some(ModuleReading::Standby) if matches!(outcome, MountOutcome::Mounted) => {
+                    (ComponentState::Installed, Some("standby"), None)
+                }
+                Some(ModuleReading::Status(status)) => os_mapped(&outcome, Some(status.clone())),
+                _ => os_mapped(&outcome, None),
+            };
             let d9 = report.d9.as_ref();
             let provides = d9
                 .map(|d| {

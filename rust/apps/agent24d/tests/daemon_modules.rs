@@ -562,7 +562,7 @@ fn assert_remote_cold(d: &Daemon) {
             m["state"].as_str(),
             m["detail"].as_str()
         ),
-        (Some(true), Some("degraded"), Some("stopped")),
+        (Some(true), Some("mounted"), Some("standby")),
         "remote must stay cold until a real request: {m}"
     );
 }

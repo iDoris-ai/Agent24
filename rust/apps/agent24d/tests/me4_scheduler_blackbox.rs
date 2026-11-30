@@ -523,7 +523,7 @@ fn assert_stays_cold(port: u16, token: &str, name: &str) {
             state["state"].as_str(),
             state["detail"].as_str(),
         ),
-        (Some(true), Some("degraded"), Some("stopped")),
+        (Some(true), Some("mounted"), Some("standby")),
         "{name} must stay cold until a real request: {state}"
     );
 }

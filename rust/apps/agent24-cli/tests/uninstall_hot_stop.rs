@@ -227,7 +227,7 @@ fn assert_listed_cold(out: &str, name: &str) {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        block.contains("[degraded]") && block.contains("stopped") && !block.contains("[mounted]"),
+        block.contains("[mounted]") && block.contains("standby") && !block.contains("[degraded]"),
         "{name} must stay cold until a real request:\n{block}\nfull list:\n{out}"
     );
 }
