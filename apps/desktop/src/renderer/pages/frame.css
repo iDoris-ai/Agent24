@@ -10,6 +10,8 @@
   gap: 12px; padding: 24px; color: var(--text); font-size: var(--fs-body); text-align: center;
 }
 .frame-state-text { max-width: 440px; line-height: 1.5; overflow-wrap: anywhere; }
+.frame-state-note { color: var(--muted); font-size: var(--fs-small); }
+.frame-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .frame-state-icon {
   display: grid; place-items: center; width: 44px; height: 44px;
   border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface2); color: var(--muted);

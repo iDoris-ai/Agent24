@@ -89,6 +89,16 @@ describe('Lite configuration', () => {
     expect(env.A24LITE_EMBED_KEY).toBe(embedding.apiKey)
   })
 
+  it('with a page (FU-271): names it, with a UI session key that is new for every launch', () => {
+    const plan = { modelsConfigPath: '/d/m.yaml', embedding, pageDir: '/app/knowledge-page' } as unknown as WeknoraLiteLaunchPlan
+    const first = weknoraLiteChildEnvironment({}, plan)
+    const second = weknoraLiteChildEnvironment({ AGENT24_KNOWLEDGE_UI_SESSION_KEY: 'inherited' }, plan)
+    expect(first.AGENT24_KNOWLEDGE_EMBED_ADMIN_DIR).toBe('/app/knowledge-page')
+    expect(Buffer.from(first.AGENT24_KNOWLEDGE_UI_SESSION_KEY as string, 'base64')).toHaveLength(32)
+    expect(second.AGENT24_KNOWLEDGE_UI_SESSION_KEY).not.toBe(first.AGENT24_KNOWLEDGE_UI_SESSION_KEY)
+    expect(second.AGENT24_KNOWLEDGE_UI_SESSION_KEY).not.toBe('inherited')
+  })
+
   it.each([
     { ...embedding, baseUrl: 'https://api.example.com/v1' },
     { ...embedding, baseUrl: 'http://10.0.0.2:18300/v1' },

@@ -185,6 +185,8 @@ export const IpcChannels = {
   KnowledgeSetSource: 'knowledge:set-source',
   /** Loop 9 3c: install or launch the local Lite again after it failed. */
   KnowledgeLiteRetry: 'knowledge:lite-retry',
+  /** The knowledge page did not open: find out why and fix what can be fixed (main/knowledge-repair.ts). */
+  KnowledgeRepair: 'knowledge:repair',
   /** L7-K2: whether mock onboarding can start, and whether the server answers. */
   KnowledgeOnboardPreflight: 'knowledge:onboard-preflight',
   /** L7-K2: run mock onboarding. The activation code and the key never come back. */
@@ -271,6 +273,23 @@ export type LiteKnowledgeStatus =
   | { phase: 'install_failed'; failure: 'network' | 'integrity' | 'other' }
   /** Gave up starting; `embedding_unavailable`: iDoris (the embedding) was not ready. */
   | { phase: 'failed'; reason: 'embedding_unavailable' | 'start_failed' }
+
+/** Why the knowledge page cannot open, as main found it (main/knowledge-repair.ts). */
+export type KnowledgeRepairCause =
+  | 'off'
+  | 'local_unavailable' | 'local_install_failed' | 'local_embedding' | 'local_start_failed' | 'local_downloading' | 'local_starting'
+  | 'unauthorized' | 'not_found' | 'unreachable'
+  | 'page_missing' | 'page_failed'
+
+export interface KnowledgeRepairReport {
+  /** null: the service and its page are fine (again). */
+  cause: KnowledgeRepairCause | null
+  /** What a fix was run for, in order. */
+  tried: KnowledgeRepairCause[]
+  local: boolean
+  /** Nothing is wrong and the page may be opened again now. */
+  reopen: boolean
+}
 
 /** The key is optional: left out, the saved one is kept. */
 export interface KnowledgeConfigureInput {

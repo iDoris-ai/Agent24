@@ -4,14 +4,16 @@
 // sidebar entry that opens this page comes with #1625.
 
 import { useContext, useEffect, useRef, useState } from 'react'
-import type { KnowledgeViewCitation, KnowledgeViewConfirmAsk, KnowledgeViewResult, KnowledgeViewState, KnowledgeViewTheme } from '../../shared/ipc-types'
+import type { KnowledgeRepairCause, KnowledgeRepairReport, KnowledgeViewCitation, KnowledgeViewConfirmAsk, KnowledgeViewResult, KnowledgeViewState, KnowledgeViewTheme } from '../../shared/ipc-types'
 import { CapabilitiesContext } from '../capabilities/types'
 import { Icon } from '../components/Icon'
-import { useT } from '../i18n'
+import { useSelfRepair } from '../components/useSelfRepair'
+import { useT, type T } from '../i18n'
 import { Button } from '../ui'
 import { embedRect, onModalChange } from '../ui/modal'
 import './frame.css'
 import { knowledgeViewMessages } from './Knowledge.i18n'
+import { handOffToAssistant } from './chat/handoff'
 import { getHistoryState } from './chat/history'
 import { KnowledgeEntryPanel, usePendingEntry } from './chat/knowledge-entry'
 import { KnowledgeEntryDraftsBar, KnowledgeEntryDraftsPanel, useDraftsPanel } from './knowledge-entry-drafts'
@@ -34,6 +36,44 @@ const CLOSED_CODES = new Set<string>(['crash_loop', 'session_rejected', 'revocat
 
 /** Not bound yet, or Off: the way out is the Knowledge binding in Settings (KB-C1). */
 const SETTINGS_KEYS = new Set(['unavailable.knowledge_off', 'unavailable.not_configured', 'closed.bridge_closed_final'])
+
+/**
+ * What main looks into before the user is asked anything. The other closings
+ * are limits on a misbehaving page or a key that sees nothing (§9.2): the way
+ * out of those is the user's.
+ */
+const REPAIRABLE = new Set(['closed.probe_failed', 'degraded.load_failed', 'degraded.session_unavailable', 'unavailable.knowledge_off', 'unavailable.not_configured'])
+
+type ViewKey = keyof (typeof knowledgeViewMessages)['en']
+
+function causeLine(report: KnowledgeRepairReport, t: T<ViewKey>): string {
+  const { cause, local } = report
+  if (cause === null) return t('repair.ok')
+  if (local && (cause === 'unreachable' || cause === 'page_missing')) return t(`repair.${cause}_local`)
+  return t(`repair.${cause}`)
+}
+
+function triedLine(report: KnowledgeRepairReport, t: T<ViewKey>): string {
+  const step = (cause: KnowledgeRepairCause): string => {
+    if (cause === 'local_starting' || cause === 'local_downloading') return t('repair.step.wait')
+    if (cause === 'unreachable' || cause === 'unauthorized') return t(report.local ? 'repair.step.restart' : 'repair.step.retry')
+    return t('repair.step.start')
+  }
+  const steps = [...new Set(report.tried.map(step))]
+  return steps.length === 0 ? '' : t('repair.tried', { steps: steps.join(t('repair.step.join')) })
+}
+
+/** The one place to go for a cause the App cannot fix, if there is one. */
+function nextFor(report: KnowledgeRepairReport): { target: string; label: ViewKey } | null {
+  switch (report.cause) {
+    case 'local_embedding': return { target: 'localModels', label: 'repair.openModels' }
+    case 'local_unavailable':
+    case 'unauthorized':
+    case 'not_found': return { target: 'settings/connections', label: 'action.openSettings' }
+    case 'unreachable': return report.local ? null : { target: 'settings/connections', label: 'action.openSettings' }
+    default: return null
+  }
+}
 
 function shownFor(result: KnowledgeViewResult | null, state: KnowledgeViewState | null): Shown {
   if (state) {
@@ -143,10 +183,42 @@ export default function KnowledgePage(): JSX.Element {
   }
 
   const shown = shownFor(result, state)
+  const { repair, retry } = useSelfRepair<KnowledgeRepairReport>(
+    shown && REPAIRABLE.has(shown.key) ? shown.key : null,
+    (manual) => window.agent24.knowledge?.repair?.(manual) ?? null,
+    reload,
+  )
+  const repairing = shown !== null && REPAIRABLE.has(shown.key) && repair.state === 'running'
+  // Off is not a fault: the message for it already says what to do.
+  const report = shown !== null && REPAIRABLE.has(shown.key) && repair.state === 'done' && repair.report.cause !== 'off' ? repair.report : null
+  const next = report && nextFor(report)
+  const handOff = (): void => {
+    if (!report) return
+    handOffToAssistant(t('repair.handOffText', { cause: causeLine(report, t), tried: triedLine(report, t) }))
+    open('assistant', 'other')
+  }
   return (
     <div className="knowledge-page">
       <div ref={hostRef} className="knowledge-host">
-        {shown && (
+        {shown && repairing && (
+          <div className="knowledge-message frame-state" role="status">
+            <span className="frame-spinner frame-spinner--large" aria-hidden="true" />
+            <div className="frame-state-text">{t('repair.running')}</div>
+          </div>
+        )}
+        {report && (
+          <div className="knowledge-message frame-state" role="status">
+            <span className="frame-state-icon frame-state-icon--danger" aria-hidden="true"><Icon name="warning" size={20} /></span>
+            <div className="frame-state-text">{causeLine(report, t)}</div>
+            {report.tried.length > 0 && <div className="frame-state-text frame-state-note">{triedLine(report, t)}</div>}
+            <div className="frame-state-actions">
+              {next && <Button type="button" variant="primary" onClick={() => open(next.target, 'other')}>{t(next.label)}</Button>}
+              <Button type="button" variant={next ? undefined : 'primary'} onClick={retry}><Icon name="refresh" size={14} />{t('repair.again')}</Button>
+              <Button type="button" onClick={handOff}><Icon name="chat" size={14} />{t('repair.handOff')}</Button>
+            </div>
+          </div>
+        )}
+        {shown && !repairing && !report && (
           <div className="knowledge-message frame-state" role="status">
             {toneOf(shown.key) === 'loading'
               ? <span className="frame-spinner frame-spinner--large" aria-hidden="true" />
