@@ -65,6 +65,22 @@ describe('chat history on disk', () => {
     expect(fs.readdirSync(path.join(dir, 'chat-history'))).toEqual(['notes.txt'])
   })
 
+  it('searches message content: every word in one message, case and width alike, the latest match quoted', () => {
+    const store = createChatHistoryStore(dir)
+    const say = (id: string, ...texts: string[]) => store.save({
+      ...record(id, '2026-11-08T01:00:00.000Z'),
+      messages: texts.map(content => ({ role: 'user', content, at: '2026-11-08T00:00:00.000Z', delivered: true })),
+    })
+    say('chat_a', '帮我看 Weekly Report 的格式', '再看看 weekly report 的第二段')
+    say('chat_b', '只有 weekly', '另一条才有 report')
+    say('chat_c', `${'长'.repeat(200)}Budget ${'尾'.repeat(400)}`)
+    fs.writeFileSync(path.join(dir, 'chat-history', 'chat_d.json'), '{bad')
+    expect(store.search('ｗｅｅｋｌｙ　REPORT')).toEqual([{ id: 'chat_a', role: 'user', snippet: '再看看 weekly report 的第二段', hits: 2 }])
+    const [hit] = store.search('budget')
+    expect(hit.snippet).toMatch(/^…长+Budget 尾+…$/)
+    for (const q of ['', '  ', 3, null, 'x'.repeat(1001)]) expect(store.search(q)).toEqual([])
+  })
+
   it.each(['../evil', 'chat_A', 'chat_', 'x', 'chat_a/../b', 3, null])('refuses id %s', id => {
     const store = createChatHistoryStore(dir)
     expect(() => store.get(id)).toThrow('Invalid chat history id')

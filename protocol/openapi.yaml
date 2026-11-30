@@ -1135,6 +1135,117 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /os/{name}/adopt:
+    post:
+      operationId: adoptBundledDomainOs
+      tags: [system]
+      summary: Activate a verified bundled package installed after startup
+      description: Requires ModuleAdmin authority. The daemon uses its configured package directory.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [sin90, documents, email, forms]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Registration result for the requested package
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                  activation:
+                    type: string
+                  version:
+                    type: string
+                  digest:
+                    type: string
+                  granted:
+                    type: array
+                    items:
+                      type: string
+        "400":
+          description: Unexpected request body
+        "401":
+          description: Missing or invalid bearer token
+        "403":
+          description: Insufficient authority
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Package changed or admission failed
+        "503":
+          description: Component activation or registry unavailable
+
+  /os/{name}/bundled-install:
+    post:
+      operationId: installStagedBundledDomainOs
+      tags: [system]
+      summary: Install and activate a bundled package from the desktop staging directory
+      description: Requires ModuleAdmin authority. The daemon uses its configured package directory.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [sin90, documents, email, forms]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: >
+            The staged package is installed. `activation` is `live` when it is
+            serving, `none` when it is disabled, `startup` when this daemon
+            already mounted it, and `retryable` when installation succeeded
+            and activation did not. A retry adopts the installed package; it
+            does not install again.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, name, activation]
+                properties:
+                  status:
+                    type: string
+                    enum: [installed]
+                  name:
+                    type: string
+                  activation:
+                    type: string
+                    enum: [live, none, startup, retryable]
+        "400":
+          description: Invalid body or staged package
+        "401":
+          description: Missing or invalid bearer token
+        "403":
+          description: Insufficient authority
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Package is already installed
+        "500":
+          description: Could not complete consent revocation or package installation
+        "503":
+          description: Installation service unavailable
+
   /os/{name}/stop:
     post:
       operationId: stopDomainOs

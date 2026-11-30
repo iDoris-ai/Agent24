@@ -4,7 +4,7 @@ import { render, screen, fireEvent, waitFor, act, within } from '@testing-librar
 import SchedulesPage from './Schedules'
 import { CapabilitiesContext } from '../capabilities/types'
 import { registerChatPage, resetHistoryStore } from './chat/history'
-import { setLocale } from '../i18n'
+import { formatDateTime, setLocale } from '../i18n'
 
 const SCHEDULE = {
   id: 'sch_1',
@@ -148,7 +148,8 @@ describe('SchedulesPage', () => {
     render(<SchedulesPage />)
     await waitFor(() => expect(screen.getByText('A')).toBeInTheDocument())
     expect(screen.getByText('每 300s')).toBeInTheDocument()
-    expect(screen.getByText(/一次性 2026-08-01/)).toBeInTheDocument()
+    // P4: shown in the UI's language and local time, not as the ISO string
+    expect(screen.getByText(`一次性 ${formatDateTime('2026-08-01T00:00:00Z', 'zh')}`, { exact: false })).toBeInTheDocument()
     expect(screen.getByText('cron 0 8 * * *')).toBeInTheDocument()
     // failure counter + "no further trigger" branch
     expect(screen.getByText('连续失败 2')).toBeInTheDocument()

@@ -812,6 +812,23 @@ impl Store {
             .collect())
     }
 
+    /// Sources that have an allowlist row or a watermark. One source in both
+    /// tables is returned once.
+    ///
+    /// # Errors
+    /// Storage.
+    pub async fn inbound_subscription_sources(&self) -> Result<Vec<String>> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT source FROM inbound_allowlist \
+             UNION \
+             SELECT source FROM inbound_source_watermark \
+             ORDER BY source",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows)
+    }
+
     /// The allowlist and the effective accept mode, read in one transaction.
     ///
     /// No policy row means `accept_mode` is `observe` and `updated_at` is

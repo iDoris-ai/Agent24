@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react'
+import { Icon } from '../components/Icon'
 import { useT, type T } from '../i18n'
+import { Button } from '../ui'
+import './kernel-consent.css'
 import { kernelConsentMessages } from './kernelConsent.i18n'
 import {
   errorCode,
@@ -45,7 +48,7 @@ export function KernelConsentCard({ name, onDecided }: { name: string; onDecided
   }, [name])
 
   if (!view) return null
-  if (hidden) return note ? <p role="status">{note}</p> : null
+  if (hidden) return note ? <p role="status" className="kernel-consent-note"><Icon name="info" size={14} />{note}</p> : null
 
   async function agree(): Promise<void> {
     if (!view) return
@@ -78,13 +81,16 @@ export function KernelConsentCard({ name, onDecided }: { name: string; onDecided
 
   return (
     <section className="kernel-consent" aria-label={t('title', { name: view.module })}>
-      <h2>{t('title', { name: view.module })}</h2>
-      <p>{view.team ? t('team.present', { team: view.team }) : t('team.missing')}</p>
-      <p>{view.origin === 'bundled' ? t('origin.bundled') : t('origin.local')}</p>
-      <p>{t('version', { version: view.version })}</p>
-      <p>{view.isolated ? t('isolated') : t('notIsolated')}</p>
-      <p>{t('hint')}</p>
-      <ul>
+      <h2><Icon name="shield" />{t('title', { name: view.module })}</h2>
+      {/* P3-F: the same four facts, in one group. Words and sources unchanged. */}
+      <div className="kernel-consent-facts">
+        <p>{view.team ? t('team.present', { team: view.team }) : t('team.missing')}</p>
+        <p>{view.origin === 'bundled' ? t('origin.bundled') : t('origin.local')}</p>
+        <p>{t('version', { version: view.version })}</p>
+        <p>{view.isolated ? t('isolated') : t('notIsolated')}</p>
+      </div>
+      <p className="kernel-consent-hint">{t('hint')}</p>
+      <ul className="kernel-consent-caps">
         {view.capabilities.map((id) => (
           <li key={id}>
             <label>
@@ -102,9 +108,11 @@ export function KernelConsentCard({ name, onDecided }: { name: string; onDecided
           </li>
         ))}
       </ul>
-      {note && <p role="status">{note}</p>}
-      <button type="button" disabled={busy} onClick={() => void agree()}>{t('agree')}</button>
-      <button type="button" disabled={busy} onClick={() => setHidden(true)}>{t('later')}</button>
+      {note && <p role="status" className="kernel-consent-note"><Icon name="info" size={14} />{note}</p>}
+      <div className="kernel-consent-actions">
+        <Button type="button" variant="primary" disabled={busy} onClick={() => void agree()}>{t('agree')}</Button>
+        <Button type="button" variant="secondary" disabled={busy} onClick={() => setHidden(true)}>{t('later')}</Button>
+      </div>
     </section>
   )
 }

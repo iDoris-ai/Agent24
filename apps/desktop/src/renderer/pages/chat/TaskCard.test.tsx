@@ -360,7 +360,8 @@ describe('task cards (M4 A4)', () => {
     await waitFor(() => expect(within(c).getByRole('button', { name: '拒绝' })).toBeInTheDocument())
     if (withPayload) {
       await waitFor(() => expect(within(c).getByRole('button', { name: '确认' })).toBeEnabled())
-      expect(within(c).getByText(/3 段/)).toBeInTheDocument()
+      // P3-A: the question's first line is its own line now; the edits below say 「第 13 段」.
+      expect(within(c).getByText(/的 3 段/)).toBeInTheDocument()
     } else {
       await new Promise(r => setTimeout(r, 50))
       expect(within(c).queryByRole('button', { name: '确认' })).toBeNull()
@@ -378,12 +379,18 @@ describe('task cards (M4 A4)', () => {
     await show()
     const waitingCard = await waitFor(() => card('等你确认'))
     expect(waitingCard).toHaveClass('waiting')
-    expect(await within(waitingCard).findByRole('button', { name: '确认' })).toHaveClass('btn-primary')
-    expect(within(waitingCard).getByRole('button', { name: '拒绝' })).not.toHaveClass('btn-primary')
+    // P3-A: ui/'s Button; 「确认」 the one gold primary, 「拒绝」 outlined.
+    expect(await within(waitingCard).findByRole('button', { name: '确认' })).toHaveClass('ui-button--primary')
+    expect(within(waitingCard).getByRole('button', { name: '拒绝' })).not.toHaveClass('ui-button--primary')
     fireEvent.click(within(waitingCard).getByRole('button', { name: '拒绝' }))
     const input = await within(waitingCard).findByRole('textbox')
     expect(input).toHaveClass('task-card-deny-input')
     expect(input.getAttribute('style')).toBeNull()
+    // P3-A: denying is outlined red, not gold; 「取消」 does not send the form.
+    expect(within(waitingCard).getByRole('button', { name: '拒绝' })).toHaveClass('ui-button--danger')
+    fireEvent.click(within(waitingCard).getByRole('button', { name: '取消' }))
+    expect(within(waitingCard).queryByRole('textbox')).toBeNull()
+    expect(approvalDecide).not.toHaveBeenCalled()
   })
 
   it.each([

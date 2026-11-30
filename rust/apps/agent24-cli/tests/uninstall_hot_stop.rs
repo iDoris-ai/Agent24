@@ -218,6 +218,20 @@ fn wait_for_running_pid(home: &Path, name: &str) -> i32 {
         .unwrap()
 }
 
+/// The `os list` block for `name`, while it is installed and not started.
+fn assert_listed_cold(out: &str, name: &str) {
+    let block = out
+        .lines()
+        .skip_while(|line| line.split_whitespace().next() != Some(name))
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        block.contains("[mounted]") && block.contains("standby") && !block.contains("[degraded]"),
+        "{name} must stay cold until a real request:\n{block}\nfull list:\n{out}"
+    );
+}
+
 /// Kills the daemon this test started, whatever happens — a failing
 /// assertion must not leave a daemon holding the singleton lock or running
 /// a module process. Tries a clean `daemon stop` first; if that does not
@@ -306,10 +320,14 @@ fn uninstall_hot_stops_a_running_module_and_leaves_no_tombstone() {
     stage_package(home.path(), &survivor_src);
 
     let _daemon = Daemon::start(home.path());
+    let (ok, listed) = run(home.path(), &["os", "list"]);
+    assert!(ok, "{listed}");
+    assert_listed_cold(&listed, "fu61demo");
+    assert_listed_cold(&listed, "survivor");
 
     // Proof the module is genuinely running (handshake completed), not
     // merely `Status::Starting` — which `os list` also renders as
-    // `[mounted]`.
+    // `[mounted]`. These GETs are the first use.
     let pid = wait_for_running_pid(home.path(), "fu61demo");
     assert!(
         alive(pid),
@@ -354,9 +372,8 @@ fn uninstall_hot_stops_a_running_module_and_leaves_no_tombstone() {
 
     // Restart: the uninstalled package is gone from the catalogue, and the
     // registry is genuinely healthy — `survivor` (an unrelated package that
-    // was never touched) mounts and reports `[mounted]`, not merely "no
-    // error string appeared somewhere in the output" (round-2 code review
-    // Medium 2).
+    // was never touched) stays cold, then a real request mounts it and
+    // `os list` reports `[mounted]` (round-2 code review Medium 2).
     let (ok, _) = run(home.path(), &["daemon", "stop"]);
     assert!(ok);
     let _daemon2 = Daemon::start(home.path());
@@ -366,9 +383,13 @@ fn uninstall_hot_stops_a_running_module_and_leaves_no_tombstone() {
         !out.contains("fu61demo"),
         "the uninstalled package must be gone from the catalogue: {out}"
     );
+    assert_listed_cold(&out, "survivor");
+    wait_for_running_pid(home.path(), "survivor");
+    let (ok, out) = run(home.path(), &["os", "list"]);
+    assert!(ok, "{out}");
     assert!(
         out.contains("survivor") && out.contains("[mounted]"),
-        "an unrelated package must still mount cleanly after the restart: {out}"
+        "an unrelated package must mount once a real request starts it: {out}"
     );
 }
 
@@ -438,6 +459,9 @@ fn daemon_stop_waits_for_the_lock_before_reporting_success() {
     let src = write_package(home.path(), "fu61demo", true);
     stage_package(home.path(), &src);
     let _daemon = Daemon::start(home.path());
+    let (ok, listed) = run(home.path(), &["os", "list"]);
+    assert!(ok, "{listed}");
+    assert_listed_cold(&listed, "fu61demo");
     wait_for_running_pid(home.path(), "fu61demo");
 
     let (ok, out) = run(home.path(), &["daemon", "stop"]);

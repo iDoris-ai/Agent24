@@ -1,0 +1,188 @@
+/* P3-C 能力中心、能力页、技能、工具（模块管理）、主动、记忆、本地模型、语音（docs/ui/glass，VI V1.1）。
+   页头 → 分区标题（14/600）加一行说明 → 一张行卡片，行与行细线分隔；行左边标题加说明，右边标签和动作。
+   提示条、错误条、空态、加载态在这里统一一种写法。只用主题变量和六档字号。 */
+
+/* ── 页面 ── */
+.tl-page > :not(.ui-dialog-backdrop) { max-width: 920px; margin-left: auto; margin-right: auto; }
+.tl-page > .ui-page-header { margin-bottom: 22px; }
+.tl-page > * + :not(.ui-dialog-backdrop) { margin-top: 14px; }
+.tl-page > .ui-page-header + * { margin-top: 0; }
+
+/* ── 分区：标题、一行说明、一张卡 ── */
+.tl-group { min-width: 0; }
+.tl-page > .tl-group { margin-top: 26px; }
+.tl-page > .ui-page-header + .tl-group { margin-top: 0; }
+.tl-group-title { margin: 0 2px; color: var(--text); font-size: var(--fs-strong); font-weight: 600; line-height: 1.4; }
+.tl-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.tl-group-head > div { min-width: 0; }
+.tl-group-desc { margin: 2px 2px 0; color: var(--muted); font-size: var(--fs-small); line-height: 1.5; overflow-wrap: anywhere; }
+.tl-group > * + * { margin-top: 10px; }
+.tl-group > .tl-group-head + * { margin-top: 0; }
+
+/* ── 卡片 ── */
+.tl-card { min-width: 0; padding: 0 18px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); }
+.tl-card--pad { padding: 16px 18px; }
+.tl-card--pad > * + * { margin-top: 12px; }
+.tl-card--dashed { border-style: dashed; }
+.tl-card > .tl-row + .tl-row, .tl-list > li + li { border-top: 1px solid var(--border); }
+.tl-list { margin: 0; padding: 0; list-style: none; }
+.tl-card.tl-list { padding: 0 18px; }
+.tl-card-title { color: var(--text); font-size: var(--fs-heading); font-weight: 600; line-height: 1.25; }
+
+/* ── 行 ── */
+.tl-row { display: flex; align-items: center; gap: 14px; min-width: 0; padding: 13px 0; }
+.tl-row--top { align-items: flex-start; }
+.tl-row--muted { opacity: .55; }
+.tl-row-icon { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: var(--radius); background: var(--surface2); color: var(--muted); }
+.tl-row-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tl-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--text); font-size: var(--fs-body); font-weight: 600; line-height: 1.4; }
+.tl-row-desc { margin-top: 2px; color: var(--muted); font-size: var(--fs-small); line-height: 1.5; }
+.tl-row-desc + .tl-row-desc { margin-top: 1px; }
+.tl-row-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.tl-row-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0; max-width: 60%; }
+.tl-row-side > .ui-button--ghost { padding-left: 8px; padding-right: 8px; }
+/* 标题本身可点（能力名）：正文色，悬停加下划线，不用金色 */
+.tl-title-button {
+  min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text);
+  font: 600 var(--fs-body)/1.4 var(--font); text-align: left;
+}
+.tl-title-button:where(:hover:not(:disabled)) { background: none; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong); }
+.tl-title-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.tl-mono { font-family: ui-monospace, monospace; font-size: var(--fs-small); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tl-num { font-variant-numeric: tabular-nums; }
+.tl-bad { color: var(--danger); }
+
+/* 固定按钮：定宽对齐；已固定是实心正文色图钉，可固定是空心 */
+.tl-pin { min-width: 96px; justify-content: flex-start; }
+.tl-pin[aria-pressed="true"] { color: var(--text); }
+.tl-pin .icon-line { flex: none; }
+
+/* 原生复选框画成开关：语义仍是复选框，外观同 ui/ 的 Switch（开启态正文色） */
+.tl-switch {
+  appearance: none; -webkit-appearance: none; position: relative; flex-shrink: 0; width: 40px; height: 22px; min-height: 0; margin: 0; padding: 0;
+  border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface2); cursor: pointer; transition: background .15s, border-color .15s;
+}
+.tl-switch::before {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--muted); transition: transform .15s, background .15s;
+}
+.tl-switch:checked { background: var(--text); border-color: var(--text); }
+.tl-switch:checked::before { transform: translateX(18px); background: var(--bg); }
+.tl-switch:disabled { opacity: .4; cursor: not-allowed; }
+.tl-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* 提示条（Notice）的外观在 ui/ui.css */
+.tl-link {
+  min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text); font: inherit;
+  text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--border-strong);
+}
+.tl-link:where(:hover:not(:disabled)) { background: none; text-decoration-color: var(--text); }
+.tl-row .ui-notice { margin-top: 8px; }
+
+/* ── 加载：细圈加一句话 ── */
+.tl-loading { display: flex; align-items: center; gap: 10px; padding: 14px 2px; color: var(--muted); font-size: var(--fs-body); }
+.tl-loading::before {
+  content: ''; flex: none; width: 14px; height: 14px; border: 1.5px solid var(--border-strong); border-top-color: var(--text);
+  border-radius: 50%; animation: tl-spin .9s linear infinite;
+}
+@keyframes tl-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .tl-loading::before { animation: none; } }
+
+/* ── 空态：卡片里的一句话 ── */
+.tl-empty { padding: 28px 16px; color: var(--muted); font-size: var(--fs-body); text-align: center; }
+
+/* ── 表单 ── */
+.tl-form { display: grid; gap: 12px; }
+.tl-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--text); font-size: var(--fs-body); }
+/* 固定行高：中英混排的标签（「名称」「Prompt」）不再差出 2px */
+.tl-field > span:first-child { font-weight: 600; line-height: 18px; }
+.tl-field :where(input, textarea, select) { width: 100%; }
+.tl-field textarea { resize: vertical; }
+.tl-field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.tl-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tl-hint { color: var(--muted); font-size: var(--fs-small); line-height: 1.5; }
+
+/* ── 进度条：原生 progress，正文色；没有总量时是一段来回移动的条 ── */
+.tl-progress { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 4px; margin-top: 10px; overflow: hidden; border: 0; border-radius: 999px; background: var(--surface2); color: var(--text); }
+.tl-progress::-webkit-progress-bar { border-radius: 999px; background: var(--surface2); }
+.tl-progress::-webkit-progress-value { border-radius: 999px; background: var(--text); transition: width .2s; }
+.tl-progress::-moz-progress-bar { border-radius: 999px; background: var(--text); }
+.tl-progress:indeterminate { background: linear-gradient(90deg, var(--text) 0 30%, var(--surface2) 30%) no-repeat; background-size: 140% 100%; animation: tl-slide 1.2s ease-in-out infinite; }
+.tl-progress:indeterminate::-webkit-progress-bar { background: transparent; }
+@keyframes tl-slide { from { background-position: 140% 0; } to { background-position: -40% 0; } }
+@media (prefers-reduced-motion: reduce) { .tl-progress:indeterminate { animation: none; } }
+
+@media (max-width: 760px) {
+  .tl-row { flex-wrap: wrap; }
+  .tl-row-side { max-width: 100%; justify-content: flex-start; }
+}
+
+/* 只给读屏的内容（技能表的列名） */
+.tl-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* ── 技能：一行一张行卡；说明行按原列顺序，依赖有问题只把那一段标红 ── */
+.skill-fields { display: flex; flex-wrap: wrap; gap: 2px 0; }
+.skill-field + .skill-field::before { content: '·'; margin: 0 6px; color: var(--weak); }
+.skill-field { color: var(--text); }
+.skill-field-label { color: var(--muted); }
+.skill-dep-bad { color: var(--danger); font-weight: 600; }
+
+/* ── 能力页：面包屑（正文色，不用金色）、状态卡、已挂载页上方的更新与进度 ── */
+.capability-breadcrumb { display: flex; align-items: center; gap: 8px; padding: 12px 24px; color: var(--muted); font-size: var(--fs-body); }
+.capability-breadcrumb button { min-height: 0; padding: 4px 0; border: 0; border-radius: 0; background: none; color: var(--muted); font: inherit; }
+.capability-breadcrumb button:where(:hover:not(:disabled)) { background: none; color: var(--text); }
+.capability-breadcrumb [aria-current="page"] { color: var(--text); font-weight: 600; }
+.cap-progress .tl-row-title .icon-line { color: var(--muted); }
+.cap-mounted-head { margin-bottom: 14px; }
+.cap-mounted-actions { display: flex; justify-content: flex-end; }
+.tl-pre-line .ui-notice-body { white-space: pre-line; }
+
+/* ── 主动：类型分段（按钮带 aria-pressed）、表单底行、说明行用点隔开、已完成折叠卡 ── */
+.ui-segmented.sched-types { align-self: flex-start; }
+.sched-types button {
+  min-height: 28px; padding: 0 14px; border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: var(--fs-small); font-weight: 600; white-space: nowrap;
+}
+.sched-types button:where(:hover:not(:disabled)) { color: var(--text); background: none; }
+.sched-types button[aria-pressed="true"] { color: var(--text); background: var(--surface2); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.sched-form-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.sched-form-foot .tl-hint { flex: 1 1 280px; }
+.sched-desc { display: flex; flex-wrap: wrap; }
+.sched-desc > * + *::before { content: '·'; margin: 0 6px; color: var(--weak); }
+.sched-fired-list { border-top: 1px solid var(--border); }
+
+/* ── 搜索框：放大镜在框里 ── */
+.tl-search { position: relative; display: block; }
+.tl-search > .icon-line { position: absolute; top: 50%; left: 12px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.tl-search input { width: 100%; padding-left: 34px; }
+
+/* ── 记忆：正文 13，撤回在行内展开 ── */
+.mem-text { color: var(--text); font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere; }
+.mem-confirm { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface2); font-size: var(--fs-small); }
+.mem-confirm > * + * { margin-top: 8px; }
+
+/* ── 本地模型：运行点用状态色，内存列等宽数字 ── */
+.models-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--weak); }
+.models-dot.is-loaded { background: var(--success); }
+.models-mem { flex: none; min-width: 56px; color: var(--muted); font-size: var(--fs-small); text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ── 语音：状态卡、说一句、事件流（左）和最近模型调用（右） ── */
+.voice-dot { width: 8px; height: 8px; }
+.voice-meta { display: flex; flex-wrap: wrap; }
+.voice-meta > * + *::before { content: '·'; margin: 0 6px; color: var(--weak); }
+.voice-pairing ol { margin: 0; padding-inline-start: 22px; font-size: var(--fs-body); line-height: 2; }
+.voice-speak { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.voice-speak select { flex: none; }
+.voice-speak input { flex: 1 1 200px; min-width: 160px; }
+.voice-columns { display: grid; gap: 16px; align-items: start; }
+.voice-columns.has-calls { grid-template-columns: minmax(0, 1fr) 260px; }
+.tl-page > .voice-columns { margin-top: 26px; }
+.voice-events { max-height: 520px; overflow-y: auto; }
+.voice-row { display: flex; align-items: baseline; gap: 10px; padding: 10px 0; font-size: var(--fs-body); }
+.voice-row + .voice-row { border-top: 1px solid var(--border); }
+.voice-row-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.voice-row-truncated, .voice-row-note { color: var(--muted); font-size: var(--fs-small); }
+.voice-row-note { flex: none; }
+.voice-row-hint { display: block; margin-top: 4px; color: var(--muted); font-size: var(--fs-small); }
+.voice-row-error .voice-row-badge { color: var(--danger); }
+.voice-call { padding: 10px 0; color: var(--muted); font-size: var(--fs-small); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .voice-columns.has-calls { grid-template-columns: minmax(0, 1fr); } }

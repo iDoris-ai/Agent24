@@ -7,8 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CODESIGN,
   MARKER_FILE,
+  BUNDLED_INSTALL_STAGING,
+  commitBundledInstallSource,
   documentsModuleOnDisk,
   ensureBundledDocumentsModule,
+  bundledInstallResult,
   installBundledDocumentsModule,
   uninstallDocumentsModule,
   userUninstalled,
@@ -95,6 +98,8 @@ function deps(over: Partial<BundledModuleDeps> & { results?: CliResult[] } = {})
     runCli,
     warn,
     info: vi.fn(),
+    daemonDataDir: over.daemonDataDir,
+    installBundled: over.installBundled,
   }
   return { d, runCli, warn, codesign }
 }
@@ -578,6 +583,158 @@ describe('installBundledDocumentsModule', () => {
   it('no bundle, or no packages root → refused', async () => {
     expect(await installBundledDocumentsModule(deps({ bundleDir: null }).d)).toMatchObject({ ok: false, code: 'no_bundle' })
     expect(await installBundledDocumentsModule(deps({ packagesRoot: null }).d)).toMatchObject({ ok: false, code: 'no_packages_root' })
+  })
+
+  it('a fresh install asks the daemon and does not run os install', async () => {
+    const data = path.join(root, 'agent24')
+    const installBundled = vi.fn(async (name: string) => {
+      const slot = path.join(data, BUNDLED_INSTALL_STAGING, name)
+      expect(fs.existsSync(path.join(slot, 'domain-os.yml'))).toBe(true)
+      return { code: 0, output: `installed ${name}\n` }
+    })
+    const { d, runCli } = deps({ daemonDataDir: data, installBundled })
+    expect(await ensureBundledDocumentsModule(d)).toBe('installed')
+    expect(installBundled).toHaveBeenCalledWith('documents')
+    expect(runCli.mock.calls.map((call) => call[0][0])).toEqual(['package-integrity'])
+    expect(fs.existsSync(path.join(data, BUNDLED_INSTALL_STAGING, 'documents'))).toBe(false)
+  })
+
+  it('a missing daemon falls back to os install of the fixed slot', async () => {
+    const data = path.join(root, 'agent24')
+    const { d, runCli } = deps({
+      daemonDataDir: data,
+      installBundled: async () => null,
+    })
+    expect(await ensureBundledDocumentsModule(d)).toBe('installed')
+    const install = runCli.mock.calls.map((call) => call[0]).find((args) => args[0] === 'os')
+    expect(install).toEqual(['os', 'install', path.join(data, BUNDLED_INSTALL_STAGING, 'documents')])
+    expect(fs.existsSync(path.join(data, BUNDLED_INSTALL_STAGING, 'documents'))).toBe(false)
+  })
+
+  it('a live activation is installed, and a failed one is retryable without another install', async () => {
+    const data = path.join(root, 'agent24')
+    const live = vi.fn(async () => bundledInstallResult('documents', 200, {
+      status: 'installed', name: 'documents', activation: 'live',
+    }))
+    const { d: liveDeps, runCli: liveCli } = deps({ daemonDataDir: data, installBundled: live })
+    expect(await ensureBundledDocumentsModule(liveDeps)).toBe('installed')
+    expect(liveCli.mock.calls.map((call) => call[0][0])).toEqual(['package-integrity'])
+
+    const retryable = vi.fn(async () => bundledInstallResult('documents', 200, {
+      status: 'installed', name: 'documents', activation: 'retryable',
+    }))
+    const { d, runCli } = deps({ daemonDataDir: data, installBundled: retryable })
+    expect(await ensureBundledDocumentsModule(d)).toBe('installed_activation_retryable')
+    expect(runCli.mock.calls.map((call) => call[0][0])).toEqual(['package-integrity'])
+    expect(modulesToReplaceWhileStopped(['documents'], ['installed_activation_retryable'])).toEqual([])
+  })
+
+  it('a disabled activation is installed and is not a retry', async () => {
+    const data = path.join(root, 'agent24')
+    const installBundled = vi.fn(async () => bundledInstallResult('documents', 200, {
+      status: 'installed', name: 'documents', activation: 'none',
+    }))
+    const { d, runCli } = deps({ daemonDataDir: data, installBundled })
+    expect(await ensureBundledDocumentsModule(d)).toBe('installed')
+    expect(bundledInstallResult('documents', 200, { status: 'installed', name: 'documents', activation: 'none' }).output)
+      .toBe('installed documents\n')
+    expect(runCli.mock.calls.map((call) => call[0][0])).toEqual(['package-integrity'])
+  })
+
+  it('an install refusal is not reported as installed', async () => {
+    const data = path.join(root, 'agent24')
+    const refused = bundledInstallResult('documents', 503, { error: { code: 'install_unavailable' } })
+    expect(refused).toEqual({ code: 503, output: 'install_unavailable' })
+    const { d, runCli } = deps({ daemonDataDir: data, installBundled: async () => refused })
+    expect(await ensureBundledDocumentsModule(d)).toBe('install_rejected')
+    expect(runCli.mock.calls.map((call) => call[0][0])).toEqual(['package-integrity'])
+  })
+
+  it('a daemon refusal does not fall through to os install or a service stop', async () => {
+    const data = path.join(root, 'agent24')
+    const { d, runCli } = deps({
+      daemonDataDir: data,
+      installBundled: async () => ({ code: 403, output: 'presence_required\n' }),
+    })
+    expect(await ensureBundledDocumentsModule(d)).toBe('install_rejected')
+    expect(runCli.mock.calls.map((call) => call[0][0])).toEqual(['package-integrity'])
+    expect(modulesToReplaceWhileStopped(['documents'], ['install_rejected'])).toEqual([])
+  })
+
+  it('a user uninstall skips the daemon', async () => {
+    fs.writeFileSync(path.join(root, MARKER_FILE), '{"uninstalledByUser": true}')
+    const installBundled = vi.fn()
+    const { d, runCli } = deps({ daemonDataDir: path.join(root, 'agent24'), installBundled })
+    expect(await ensureBundledDocumentsModule(d)).toBe('skipped_user_uninstalled')
+    expect(installBundled).not.toHaveBeenCalled()
+    expect(runCli).not.toHaveBeenCalled()
+  })
+
+  it('an upgrade still uses os uninstall and does not ask the daemon', async () => {
+    const installBundled = vi.fn()
+    const { d, runCli } = deps({
+      packagesRoot: installed('0.1.0'),
+      daemonDataDir: path.join(root, 'agent24'),
+      installBundled,
+    })
+    expect(await ensureBundledDocumentsModule(d)).toBe('upgraded')
+    expect(installBundled).not.toHaveBeenCalled()
+    expectInstallCalls(runCli.mock.calls, true)
+  })
+
+  it('a manual install whose activation can be retried still clears the marker and does not install again', async () => {
+    fs.writeFileSync(path.join(root, MARKER_FILE), '{"uninstalledByUser": true}')
+    const data = path.join(root, 'agent24')
+    const { d, runCli } = deps({
+      daemonDataDir: data,
+      installBundled: async () => bundledInstallResult('documents', 200, {
+        status: 'installed', name: 'documents', activation: 'retryable',
+      }),
+    })
+    expect(await installBundledDocumentsModule(d)).toEqual({ ok: true })
+    expect(runCli.mock.calls.map((call) => call[0][0])).toEqual(['package-integrity'])
+    expect(fs.existsSync(path.join(root, MARKER_FILE))).toBe(false)
+  })
+
+  it('a manual install uses the daemon answer and does not stop for the CLI', async () => {
+    fs.writeFileSync(path.join(root, MARKER_FILE), '{"uninstalledByUser": true}')
+    const data = path.join(root, 'agent24')
+    const { d, runCli } = deps({
+      daemonDataDir: data,
+      installBundled: async () => ({ code: 0, output: 'installed documents\n' }),
+    })
+    expect(await installBundledDocumentsModule(d)).toEqual({ ok: true })
+    expect(runCli.mock.calls.map((call) => call[0][0])).toEqual(['package-integrity'])
+    expect(fs.existsSync(path.join(root, MARKER_FILE))).toBe(false)
+  })
+
+  it('a manual daemon refusal stays failed and keeps the marker', async () => {
+    fs.writeFileSync(path.join(root, MARKER_FILE), '{"uninstalledByUser": true}')
+    const { d, runCli } = deps({
+      daemonDataDir: path.join(root, 'agent24'),
+      installBundled: async () => ({ code: 403, output: 'presence_required\n' }),
+    })
+    expect(await installBundledDocumentsModule(d)).toEqual({
+      ok: false,
+      code: 'cli_failed',
+      message: 'bundled install refused (rc=403): presence_required',
+    })
+    expect(runCli.mock.calls.map((call) => call[0][0])).toEqual(['package-integrity'])
+    expect(userUninstalled(root)).toBe(true)
+  })
+})
+
+describe('commitBundledInstallSource', () => {
+  it('renames into the fixed slot and refuses another name', () => {
+    const from = path.join(root, 'from')
+    const data = path.join(root, 'data')
+    fs.mkdirSync(from)
+    fs.writeFileSync(path.join(from, 'domain-os.yml'), 'name: documents\n')
+    const dest = commitBundledInstallSource(from, data, 'documents')
+    expect(dest).toBe(path.join(data, BUNDLED_INSTALL_STAGING, 'documents'))
+    expect(fs.existsSync(path.join(dest, 'domain-os.yml'))).toBe(true)
+    expect(fs.existsSync(from)).toBe(false)
+    expect(() => commitBundledInstallSource(dest, data, '../documents')).toThrow(/not allowed/)
   })
 })
 

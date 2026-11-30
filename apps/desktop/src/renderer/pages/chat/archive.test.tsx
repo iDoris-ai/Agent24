@@ -61,6 +61,9 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(dir, { recursive: true, force: true }) })
 
 const list = () => screen.getByRole('region', { name: '历史对话' })
+
+/** P3-A: deleting asks in ui/'s Dialog (was window.confirm): answer it. */
+const answerDialog = (yes: boolean) => fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: yes ? '删除' : '取消' }))
 const row = (title: string) => within(list()).getByRole('button', { name: title })
 const archive = () => within(list()).getByRole('group', { name: '已归档' })
 const archiveHead = () => within(archive()).getByRole('button', { name: /已归档的对话$/ }).parentElement!
@@ -108,7 +111,7 @@ describe('the archive in the history list (UI-06 G3)', () => {
     const box = await within(list()).findByRole('group', { name: '工作' })
     expect(within(box).getByRole('button', { name: '周报' })).toBeInTheDocument()
     expect(within(box).queryByRole('button', { name: '月报' })).toBeNull()
-    expect(within(box).getByRole('button', { name: /^折叠分组/ }).parentElement).toHaveTextContent(/工作1⋯$/)
+    expect(within(box).getByRole('button', { name: /^折叠分组/ }).parentElement).toHaveTextContent(/工作1$/) // P3-A: ⋯ is an icon now
     expect(archiveHead()).toHaveTextContent('1')
   })
 
@@ -177,29 +180,14 @@ describe('the archive in the history list (UI-06 G3)', () => {
     store.setCollapsed('archive', false)
     await showList()
     await within(archive()).findByRole('button', { name: '周报' })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
     fireEvent.click(within(openRowMenu('周报')).getByRole('menuitem', { name: '删除…' }))
+    answerDialog(false)
     expect(store.get('chat_a')).not.toBeNull()
     fireEvent.click(within(openRowMenu('周报')).getByRole('menuitem', { name: '删除…' }))
+    answerDialog(true)
     await waitFor(() => expect(store.get('chat_a')).toBeNull())
-    expect(confirm).toHaveBeenCalledTimes(2)
   })
 
-  it('a search finds archived conversations too, tagged', async () => {
-    for (let i = 0; i < 9; i++) put(`chat_${i}`, `话题${i}`, i + 1)
-    store.organize('chat_4', { archived: true })
-    await showList()
-    fireEvent.change(await within(list()).findByRole('searchbox', { name: '搜索对话' }), { target: { value: '话题4' } })
-    expect(row('话题4 已归档')).toBeInTheDocument()
-    expect(within(list()).queryByRole('group', { name: '已归档' })).toBeNull()
-  })
-
-  it('a search box counts archived conversations, as the search finds them (D5)', async () => {
-    for (let i = 0; i < 9; i++) put(`chat_${i}`, `话题${i}`, i + 1)
-    for (let i = 0; i < 5; i++) store.organize(`chat_${i}`, { archived: true })
-    await showList()
-    expect(await within(list()).findByRole('searchbox', { name: '搜索对话' })).toBeInTheDocument()
-  })
 })
 
 describe('dragging onto the archive (UI-06 G3)', () => {

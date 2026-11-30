@@ -1,7 +1,7 @@
 {
   "name": "@agent24/desktop",
   "homepage": "https://github.com/iDoris-ai/Agent24",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "description": "Agent24 Electron desktop shell",
   "author": {
@@ -71,6 +71,7 @@
     "icon": "assets/icon.png",
     "files": [
       "dist/**/*",
+      "assets/tray*.png",
       "package.json"
     ],
     "extraResources": [

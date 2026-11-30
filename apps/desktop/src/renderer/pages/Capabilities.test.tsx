@@ -230,10 +230,10 @@ describe('CapabilitiesPage', () => {
     act(() => setLocale('en'))
   })
 
-  it('labels builtin rows Built-in, other rows Open, and lets statusFor replace either', () => {
+  it('labels builtin rows Built-in, hides the default Open label (same word as the Open button), and lets statusFor replace either', () => {
     renderPage({ statusFor: (id) => (id === 'design' ? 'Downloaded' : undefined) })
     expect(within(row('Documents')).getByText('Built-in', { selector: '.cap-status' })).toBeInTheDocument()
-    expect(within(row('Translate')).getByText('Open', { selector: '.cap-status' })).toBeInTheDocument()
+    expect(within(row('Translate')).queryByText('Open', { selector: '.cap-status' })).not.toBeInTheDocument()
     expect(within(row('Design')).getByText('Downloaded', { selector: '.cap-status' })).toBeInTheDocument()
   })
 

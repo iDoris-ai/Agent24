@@ -12,6 +12,8 @@ import { useT } from '../../i18n'
 import type { RunKnowledge } from '../knowledge-grounding'
 import { citationMessages } from './KnowledgeCitationCard.i18n'
 import { libraryLabel, loadKbNames, type KbNames } from './kb-names'
+import { Icon } from '../../components/Icon'
+import { Button } from '../../ui'
 
 type Found = NonNullable<RunKnowledge['found']>
 
@@ -71,12 +73,14 @@ export default function KnowledgeCitationCard({ found, bound: given, names: give
     } catch { /* the clipboard is not available: nothing to say it copied */ }
   }
   return (
-    <div role="group" aria-label={t('title')} className="task-card-knowledge">
-      <div>{t('title')}</div>
-      <ul>{lines.map((l, i) => <li key={i}>{text(l)}</li>)}</ul>
-      <div>{local ? t('noteLocal') : t('note')}</div>
-      {!local && <button type="button" className="btn btn-ghost" onClick={() => void openPage()}>{t('open')}</button>}
-      <button type="button" className="btn btn-ghost" onClick={() => void copy()}>{copied ? t('copied') : t('copy')}</button>
+    <div role="group" aria-label={t('title')} className="chat-card">
+      <div className="chat-card-title"><Icon name="book" />{t('title')}</div>
+      <ul className="chat-card-rows">{lines.map((l, i) => <li key={i} className="chat-card-row"><span className="chat-card-row-title">{text(l)}</span></li>)}</ul>
+      <div className="chat-card-meta">{local ? t('noteLocal') : t('note')}</div>
+      <div className="chat-card-actions">
+        {!local && <Button type="button" size="sm" onClick={() => void openPage()}>{t('open')}</Button>}
+        <Button type="button" size="sm" variant="ghost" onClick={() => void copy()}><Icon name={copied ? 'check' : 'copy'} size={14} />{copied ? t('copied') : t('copy')}</Button>
+      </div>
     </div>
   )
 }

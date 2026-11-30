@@ -99,13 +99,47 @@ export type BundledModuleOutcome =
   /** Something is installed under the name but its manifest is unreadable: left alone. */
   | 'installed_unreadable'
   | 'installed'
+  /** The package is on disk and activation can be retried. Do not install again. */
+  | 'installed_activation_retryable'
   | 'upgraded'
   | 'install_failed'
+  /** The capability daemon answered and refused. Do not stop it and retry offline. */
+  | 'install_rejected'
 
 export interface CliResult {
   code: number | null
   output: string
+  activation?: BundledInstallActivation
 }
+
+type BundledInstallActivation = 'live' | 'none' | 'startup' | 'retryable'
+
+/**
+ * Read a bundled-install response. HTTP 200 with `activation: retryable` is
+ * installed, not a refusal: the caller must not run `os install` again.
+ * Any other status is the daemon's refusal. A 200 without `activation`
+ * (an older daemon) is `live`.
+ */
+export function bundledInstallResult(name: string, status: number, data: unknown): CliResult {
+  const activation = bundledInstallActivation(status, data)
+  if (activation === null) {
+    const body = data as { error?: { code?: unknown } } | null
+    const detail = typeof body?.error?.code === 'string' ? body.error.code : String(status)
+    return { code: status, output: detail }
+  }
+  return { code: 0, output: `installed ${name}\n`, activation }
+}
+
+function bundledInstallActivation(status: number, data: unknown): BundledInstallActivation | null {
+  if (status !== 200) return null
+  if (typeof data !== 'object' || data === null || !('activation' in data)) return 'live'
+  const activation = (data as { activation?: unknown }).activation
+  if (activation === 'live' || activation === 'none' || activation === 'startup' || activation === 'retryable') {
+    return activation
+  }
+  return 'live'
+}
+
 /** Runs the app's `agent24` CLI with these arguments. */
 export type RunCli = (args: string[]) => Promise<CliResult>
 
@@ -122,6 +156,53 @@ export interface BundledModuleDeps {
   runCli: RunCli
   warn: (message: string) => void
   info: (message: string) => void
+  /**
+   * The daemon's data directory (`AGENT24_DATA_DIR` or `~/.agent24`).
+   * Absent: install stays on `os install`.
+   */
+  daemonDataDir?: string | null
+  /**
+   * POST the fixed bundled-install route. `null` means no usable capability
+   * daemon, so the caller falls back to `os install`. Any other result is final.
+   */
+  installBundled?: (name: string) => Promise<CliResult | null>
+}
+
+/** Fixed slot under the daemon data directory. The request cannot choose another. */
+export const BUNDLED_INSTALL_STAGING = 'bundled-install-staging'
+
+const PACKAGE_NAME = /^[a-z0-9][a-z0-9_-]*$/
+
+/**
+ * Move a generated package into `<dataDir>/bundled-install-staging/<name>`.
+ * Same-directory rename. Across volumes, copy to a sibling then rename.
+ */
+export function commitBundledInstallSource(fromDir: string, dataDir: string, name: string): string {
+  if (!PACKAGE_NAME.test(name) || name.includes('..')) {
+    throw new Error(`bundled install name is not allowed: ${name}`)
+  }
+  const parent = path.join(dataDir, BUNDLED_INSTALL_STAGING)
+  try {
+    if (fs.lstatSync(parent).isSymbolicLink()) {
+      throw new Error('bundled install staging is not a real directory')
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 })
+  const dest = path.join(parent, name)
+  fs.rmSync(dest, { recursive: true, force: true })
+  try {
+    fs.renameSync(fromDir, dest)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
+    const incoming = path.join(parent, `.${name}.incoming`)
+    fs.rmSync(incoming, { recursive: true, force: true })
+    fs.cpSync(fromDir, incoming, { recursive: true })
+    fs.renameSync(incoming, dest)
+    fs.rmSync(fromDir, { recursive: true, force: true })
+  }
+  return dest
 }
 
 /** The manifest's top-level `version:` (quoted or not), or null. */
@@ -286,8 +367,25 @@ function stagingDir(userDataDir: string, name: string): string {
   return path.join(userDataDir, name)
 }
 
+interface FreshOnline {
+  dataDir: string
+  install: (name: string) => Promise<CliResult | null>
+}
+
+function freshOnline(deps: BundledModuleDeps): FreshOnline | undefined {
+  if (!deps.daemonDataDir || !deps.installBundled) return undefined
+  return { dataDir: deps.daemonDataDir, install: deps.installBundled }
+}
+
 /** Called only after signatures pass. Keep the old installation until generate succeeds. */
-async function installWithIntegrity(spec: BundledOsSpec, bundleDir: string, userDataDir: string, runCli: RunCli, beforeInstall?: () => Promise<void>): Promise<CliResult> {
+async function installWithIntegrity(
+  spec: BundledOsSpec,
+  bundleDir: string,
+  userDataDir: string,
+  runCli: RunCli,
+  beforeInstall?: () => Promise<void>,
+  online?: FreshOnline,
+): Promise<{ result: CliResult; via: 'cli' | 'daemon' }> {
   const tmp = stagingDir(userDataDir, spec.stagingName)
   fs.mkdirSync(userDataDir, { recursive: true })
   fs.rmSync(tmp, { recursive: true, force: true })
@@ -305,7 +403,17 @@ async function installWithIntegrity(spec: BundledOsSpec, bundleDir: string, user
       throw new Error(`package-integrity generate failed (rc=${generated.code}): ${lastLine(generated.output)}`)
     }
     await beforeInstall?.()
-    return await runCli(['os', 'install', tmp])
+    if (online) {
+      const slot = commitBundledInstallSource(tmp, online.dataDir, spec.id)
+      try {
+        const answered = await online.install(spec.id)
+        if (answered !== null) return { result: answered, via: 'daemon' }
+        return { result: await runCli(['os', 'install', slot]), via: 'cli' }
+      } finally {
+        fs.rmSync(slot, { recursive: true, force: true })
+      }
+    }
+    return { result: await runCli(['os', 'install', tmp]), via: 'cli' }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
@@ -363,12 +471,20 @@ export async function ensureBundledModule(spec: BundledOsSpec, deps: BundledModu
       if (removed.code !== 0) {
         throw new Error(`replacing ${have} with ${want}: os uninstall failed (rc=${removed.code}): ${lastLine(removed.output)}`)
       }
-    })
-    if (added.code !== 0) {
-      deps.warn(`[${tag}] os install failed (rc=${added.code}): ${lastLine(added.output)}`)
+    }, upgrading ? undefined : freshOnline(deps))
+    if (added.result.code !== 0) {
+      if (added.via === 'daemon') {
+        deps.warn(`[${tag}] bundled install refused (rc=${added.result.code}): ${lastLine(added.result.output)}`)
+        return 'install_rejected'
+      }
+      deps.warn(`[${tag}] os install failed (rc=${added.result.code}): ${lastLine(added.result.output)}`)
       return 'install_failed'
     }
-    const where = /^installed .*$/m.exec(added.output)?.[0] ?? lastLine(added.output)
+    const where = /^installed .*$/m.exec(added.result.output)?.[0] ?? lastLine(added.result.output)
+    if (added.via === 'daemon' && added.result.activation === 'retryable') {
+      deps.info(`[${tag}] installed ${spec.id} ${want}; activation can be retried: ${where}`)
+      return 'installed_activation_retryable'
+    }
     deps.info(`[${tag}] ${upgrading ? 'upgraded to' : 'installed'} ${spec.id} ${want}: ${where}`)
     return upgrading ? 'upgraded' : 'installed'
   } catch (error) {
@@ -380,6 +496,31 @@ export async function ensureBundledModule(spec: BundledOsSpec, deps: BundledModu
 /** Documents keeps its byte-compare rule. One call, as before. */
 export function ensureBundledDocumentsModule(deps: BundledModuleDeps): Promise<BundledModuleOutcome> {
   return ensureBundledModule(DOCUMENTS_OS, deps)
+}
+
+/** Sync precheck for the daemon gate. True when this launch would install or
+ * upgrade. Does not codesign and does not run the CLI. A missing bundle, a
+ * user uninstall, an unreadable install, or an already-current install does
+ * not hold the daemon. */
+export function mightNeedBundledInstall(
+  spec: BundledOsSpec,
+  deps: Pick<BundledModuleDeps, 'bundleDir' | 'packagesRoot' | 'userDataDir'>,
+): boolean {
+  if (deps.bundleDir === null) return false
+  const bundled = readText(path.join(deps.bundleDir, MANIFEST))
+  if (bundled === null) return false
+  const want = manifestVersion(bundled)
+  if (want === null) return false
+  if (userUninstalled(deps.userDataDir, spec.markerFile)) return false
+  if (deps.packagesRoot === null) return false
+  const installedDir = joinLiteral(deps.packagesRoot, spec.id)
+  if (!entryExists(installedDir)) return true
+  const text = readText(joinLiteral(installedDir, MANIFEST))
+  const have = text === null ? null : manifestVersion(text)
+  if (have === null) return false
+  if (spec.whenInstalled === 'bytes') return !sameFiles(deps.bundleDir, installedDir)
+  const cmp = compareVersions(have, want)
+  return !Number.isNaN(cmp) && cmp < 0
 }
 
 /** Before the daemon starts: each carried module, in order. One failure does not skip the rest. */
@@ -554,16 +695,21 @@ export async function installBundledDocumentsModule(deps: BundledModuleDeps): Pr
     deps.warn(`[documents-module] not installing the bundled documents: ${problem}`)
     return { ok: false, code: 'signature_invalid', message: problem }
   }
-  let r: CliResult
+  let attempt: { result: CliResult; via: 'cli' | 'daemon' }
   try {
-    r = await installWithIntegrity(DOCUMENTS_OS, deps.bundleDir, deps.userDataDir, deps.runCli)
+    attempt = await installWithIntegrity(
+      DOCUMENTS_OS, deps.bundleDir, deps.userDataDir, deps.runCli, undefined, freshOnline(deps),
+    )
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     deps.warn(`[documents-module] ${message}`)
     return { ok: false, code: 'cli_failed', message }
   }
+  const r = attempt.result
   if (r.code !== 0) {
-    const message = `agent24 os install (rc=${r.code}): ${lastLine(r.output)}`
+    const message = attempt.via === 'daemon'
+      ? `bundled install refused (rc=${r.code}): ${lastLine(r.output)}`
+      : `agent24 os install (rc=${r.code}): ${lastLine(r.output)}`
     deps.warn(`[documents-module] ${message}`)
     return { ok: false, code: 'cli_failed', message }
   }

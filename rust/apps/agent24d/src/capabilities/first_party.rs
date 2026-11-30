@@ -397,6 +397,28 @@ impl FirstPartyAuthority {
                 .remembered_dialog(token_id, target)
                 .map(|(summary, _)| summary);
         }
+        // `{}` is not the empty digest. The desktop proxy sends exactly those
+        // two bytes. A body that names a path or a command has no summary.
+        if target.template == "/api/v1/os/{name}/adopt" {
+            let name = target
+                .path
+                .strip_prefix("/api/v1/os/")?
+                .strip_suffix("/adopt")?;
+            if !crate::late_adopt::BUNDLED_NAMES.contains(&name)
+                || (target.body_sha256 != body_digest(b"")
+                    && target.body_sha256 != body_digest(b"{}"))
+            {
+                return None;
+            }
+            return Some(format!("activate the verified bundled {name} package"));
+        }
+        if target.template == "/api/v1/os/{name}/bundled-install" {
+            let name = crate::bundled_install::name_from_install_path(&target.path)?;
+            if target.body_sha256 != body_digest(b"") && target.body_sha256 != body_digest(b"{}") {
+                return None;
+            }
+            return crate::bundled_install::elevation_summary(name);
+        }
         if target.body_sha256 != body_digest(b"") {
             return None;
         }
@@ -743,6 +765,8 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
             ("POST", "/api/v1/attached")
                 | ("POST", "/api/v1/os/{name}/delegation")
                 | ("POST", "/api/v1/os/{name}/kernel-consent")
+                | ("POST", "/api/v1/os/{name}/adopt")
+                | ("POST", "/api/v1/os/{name}/bundled-install")
                 | ("PUT", "/api/v1/os/trusted-teams/{team}")
                 | ("DELETE", "/api/v1/os/trusted-teams/{team}")
         ))
@@ -1970,6 +1994,48 @@ mod tests {
             body_sha256: body_digest(body),
             client_summary: "CLIENT SECRET".into(),
         }
+    }
+
+    #[test]
+    fn first_party_shell_can_elevate_a_named_bundled_adoption() {
+        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
+        for (path, body, allowed) in [
+            ("/api/v1/os/documents/adopt", b"{}".as_slice(), true),
+            (
+                "/api/v1/os/documents/adopt",
+                br#"{"path":"/tmp/x"}"#.as_slice(),
+                false,
+            ),
+            ("/api/v1/os/other/adopt", b"{}".as_slice(), false),
+        ] {
+            let summary = resolve_target(&idoris("POST", path, body))
+                .ok()
+                .and_then(|target| authority.target_summary("id", &target));
+            assert_eq!(summary.is_some(), allowed, "{path}");
+        }
+    }
+
+    #[test]
+    fn bundled_install_is_elevatable_only_for_an_empty_allowlisted_body() {
+        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
+        for body in [b"".as_slice(), b"{}".as_slice()] {
+            let target =
+                resolve_target(&idoris("POST", "/api/v1/os/sin90/bundled-install", body)).unwrap();
+            assert_eq!(target.operation, Operation::ModuleAdmin);
+            let summary = authority.target_summary("id", &target).unwrap();
+            assert!(summary.contains("sin90"), "{summary}");
+            assert!(!summary.contains('/'), "{summary}");
+        }
+        let with_path = resolve_target(&idoris(
+            "POST",
+            "/api/v1/os/sin90/bundled-install",
+            br#"{"path":"/tmp/x"}"#,
+        ))
+        .unwrap();
+        assert!(authority.target_summary("id", &with_path).is_none());
+        let other =
+            resolve_target(&idoris("POST", "/api/v1/os/other/bundled-install", b"{}")).unwrap();
+        assert!(authority.target_summary("id", &other).is_none());
     }
 
     #[test]

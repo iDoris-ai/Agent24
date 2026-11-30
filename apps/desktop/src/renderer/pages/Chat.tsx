@@ -1,6 +1,10 @@
 import { useState, useRef, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { formatReplySuffix, extractServerReported, type ReplyLatency } from './chat-latency'
-import logoWelcome from '../assets/logo-welcome.png'
+import logoWelcome from '../assets/brand/agent24-icon.svg'
+import { BrandMark } from '../components/Brand'
+import { InColumn } from '../components/Columns'
+import { Icon } from '../components/Icon'
+import { ChatColumn } from './chat/ChatColumn'
 import { useT } from '../i18n'
 import { chatMessages } from './Chat.i18n'
 import type { components } from '@agent24/api-client'
@@ -44,6 +48,8 @@ import {
   setActiveConversation, setChatBusy, subscribeHistory, titleConversation,
 } from './chat/history'
 import { SkillPicker } from './chat/SkillPicker'
+import { Note, warnedText } from './chat/Note'
+import './chat/chat.css'
 import { setConversationSkill, skillForConversation } from './chat/session-skill'
 
 /** M1-T14: what `/api/v1/chat` ACTUALLY did with an explicit "记住…" turn —
@@ -84,6 +90,9 @@ interface AssistantMessage {
   runId?: string
   /** M3: a failure's internal code, shown only under 「详情」. */
   detail?: string
+  /** P3-A: a failure the App says (not a reply), shown with the warning
+   *  icon its text no longer starts with. On the page only, not in the history. */
+  warning?: boolean
   /** M1: what the run's document writes came to, from the daemon's record. */
   documents?: RunDocuments | null
   /** F3: the 「抽取结果」 card; the history keeps its text only. */
@@ -151,7 +160,8 @@ export function genChatSessionId(): string {
 
 type KnowledgeDown = 'unreachable' | 'unauthorized' | 'not_found'
 
-export default function ChatPage() {
+/** `shown`: the assistant is the page showing, so the right column is its. */
+export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   const t = useT(chatMessages)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
@@ -889,7 +899,7 @@ export default function ChatPage() {
       const content = (e as { code?: string } | null)?.code === 'backend_not_ready'
         ? t('reply.backendNotReady', { error: String(e) })
         : t('reply.connectionError', { error: String(e) })
-      setMessages(prev => [...prev, { role: 'assistant', content }])
+      setMessages(prev => [...prev, { role: 'assistant', content, warning: true }])
     } finally {
       requestInFlight.current = false
       setLoading(false)
@@ -939,7 +949,7 @@ export default function ChatPage() {
         const gone = skillForConversation(conversation)
         setConversationSkill(conversation, null)
         setDelivery(index, { kind: 'notSent' })
-        setMessages(prev => [...prev, { role: 'assistant', content: t('skill.notActive', { name: gone ?? '' }) }])
+        setMessages(prev => [...prev, { role: 'assistant', content: t('skill.notActive', { name: gone ?? '' }), warning: true }])
         return
       }
       if (turn.kind === 'answer') {
@@ -962,7 +972,7 @@ export default function ChatPage() {
           forgetPromotion(conversation, turn.runId)
           await proxy({ method: 'POST', path: `/api/v1/runs/${encodeURIComponent(turn.runId)}/cancel` }).catch(() => {})
           setDelivery(index, { kind: 'notSent' })
-          setMessages(prev => [...prev, { role: 'assistant', content: t('fail.timeout'), detail: 'run_timeout' }])
+          setMessages(prev => [...prev, { role: 'assistant', content: t('fail.timeout'), detail: 'run_timeout', warning: true }])
           return
         }
         setDelivery(index, { kind: 'sent' })
@@ -978,11 +988,11 @@ export default function ChatPage() {
         // came of it (the model unavailable, a timeout, stopped); only one
         // that never started is 「未发送」.
         setDelivery(index, { kind: kind === 'notStarted' ? 'notSent' : 'sent' })
-        setMessages(prev => [...prev, { role: 'assistant', content: t(`fail.${kind}`), detail: turn.code === turn.message ? turn.code : `${turn.code}: ${turn.message}` }])
+        setMessages(prev => [...prev, { role: 'assistant', content: t(`fail.${kind}`), detail: turn.code === turn.message ? turn.code : `${turn.code}: ${turn.message}`, warning: true }])
       }
     } catch (e) {
       setDelivery(index, { kind: 'notSent' })
-      setMessages(prev => [...prev, { role: 'assistant', content: t('fail.other'), detail: String(e) }])
+      setMessages(prev => [...prev, { role: 'assistant', content: t('fail.other'), detail: String(e), warning: true }])
     } finally {
       setAwaitingApproval(false)
       requestInFlight.current = false
@@ -1020,10 +1030,20 @@ export default function ChatPage() {
     }
   }
 
+  const lastReply = [...messages].reverse().find(m => m.role === 'assistant')
   return (
     <div className="chat-layout">
+      {shown && (
+        <InColumn side="right">
+          <ChatColumn conversation={sessionId}
+            model={[...messages].reverse().flatMap(m => (m.role === 'assistant' && m.suffix?.modelName ? [m.suffix.modelName] : []))[0] ?? null}
+            document={boundDocument?.title ?? null}
+            facts={lastReply?.role === 'assistant' ? lastReply.facts ?? null : null}
+            documents={messages.flatMap(m => (m.role === 'assistant' && m.documents ? [m.documents] : []))} />
+        </InColumn>
+      )}
       <div className="chat-toolbar">
-        <button className="btn" disabled={loading} onClick={newChat}>{t('newChat')}</button>
+        <button className="btn ui-button--sm" disabled={loading} onClick={newChat}><Icon name="plus" size={14} />{t('newChat')}</button>
         <SkillPicker conversation={sessionId} hasMessages={messages.length > 0} busy={loading} onStartWithSkill={startNewChat} />
       </div>
       {turns.length >= 2 && <TurnRail turns={turns} active={currentTurn} onSelect={jumpToTurn} />}
@@ -1046,9 +1066,7 @@ export default function ChatPage() {
           <div key={i} className={`message ${m.role}`} ref={m.role === 'user'
             ? (el: HTMLDivElement | null) => { if (el) promptRefs.current.set(i, el); else promptRefs.current.delete(i) }
             : undefined}>
-            <div className="message-avatar">
-              {m.role === 'user' ? '👤' : '🤖'}
-            </div>
+            {m.role !== 'user' && <div className="message-avatar"><BrandMark /></div>}
             <div className="message-bubble">
               {m.role === 'assistant' && m.extraction ? <ExtractCard card={m.extraction} onAnswer={loading || archived ? undefined : () => {
                 const asked = messages.slice(0, i).reverse().find(p => p.role === 'user')
@@ -1070,12 +1088,15 @@ export default function ChatPage() {
                     ? { ...p, knowledgeUpload: { uploadIds: [...p.knowledgeUpload.uploadIds, ...ids] } }
                     : p)))
                 }} /></>
+                : m.role === 'assistant' && (m.warning || warnedText(m.content) !== null) ? (
+                  <div className="message-warning"><Icon name="warning" /><Markdown text={withoutToolNames(warnedText(m.content) ?? m.content)} /></div>
+                )
                 : m.role === 'assistant' ? <Markdown text={withoutToolNames(m.content)} /> : m.content}
               {m.role === 'assistant' && m.detail && (
                 <details className="message-detail"><summary>{t('fail.detail')}</summary>{m.detail}</details>
               )}
               {m.role === 'user' && m.delivery.kind === 'headroom' && (
-                <div role="group" aria-label={t('headroom.explanation')} style={{ marginTop: 8 }}>
+                <div role="group" aria-label={t('headroom.explanation')} className="message-headroom">
                   <p role="status">{t('headroom.explanation')}</p>
                   <button className="btn" disabled={loading || m.delivery.request.idoris_headroom_confirmed === true}
                     onClick={() => {
@@ -1086,36 +1107,36 @@ export default function ChatPage() {
                   <button className="btn" disabled={loading} onClick={() => setDelivery(i, { kind: 'notSent' })}>{t('headroom.cancel')}</button>
                 </div>
               )}
-              {m.role === 'user' && m.delivery.kind === 'notSent' && <div role="status">{t('status.notSent')}</div>}
+              {m.role === 'user' && m.delivery.kind === 'notSent' && <div role="status" className="message-status">{t('status.notSent')}</div>}
               {m.role === 'user' && m.delivery.kind === 'sent' && !archived && !loading && <HandOver conversation={sessionId} prompt={m.content} />}
               {m.role === 'assistant' && m.suffix && (
-                <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>{formatReplySuffix(m.suffix)}</div>
+                <div className="message-meta">{formatReplySuffix(m.suffix)}</div>
               )}
               {/* Lines the daemon's record of the run backs, not the reply:
                   the reply may name sources the run never read. */}
               {m.role === 'assistant' && m.knowledge && (
-                <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                <Note tone={m.knowledge.kind === 'read' ? 'plain' : 'warning'}>
                   {m.knowledge.kind === 'read' ? t('knowledge.via') : t(`knowledge.${m.knowledge.kind}`)}
-                </div>
+                </Note>
               )}
               {m.role === 'assistant' && m.facts && <KnowledgeFactsRow facts={m.facts} />}
               {m.role === 'assistant' && m.cited && m.cited.length > 0 && <KnowledgeCitationCard found={m.cited} />}
               {m.role === 'assistant' && m.knowledgeInactive && (
-                <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>{t('knowledge.inactive')}</div>
+                <Note tone="warning">{t('knowledge.inactive')}</Note>
               )}
               {m.role === 'assistant' && m.documents && <DocumentsOutcome documents={m.documents} />}
               {m.role === 'assistant' && m.knowledgeDown && (
-                <div role="note" style={{ fontSize: 12, color: 'var(--danger, #c0392b)', marginTop: 2 }}>{t(`knowledge.down.${m.knowledgeDown}`)}</div>
+                <Note role="note" tone="danger">{t(`knowledge.down.${m.knowledgeDown}`)}</Note>
               )}
               {m.role === 'assistant' && m.knowledge && m.knowledge.unread.length > 0 && (
-                <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                <Note tone="warning">
                   {t('knowledge.unread', { ids: m.knowledge.unread.join(', ') })}
-                </div>
+                </Note>
               )}
               {/* M1-T14: a deterministic system line, visually distinct from
                   (and never mistaken for) the model's own reply text. */}
               {m.role === 'assistant' && m.memoryReceipt && (
-                <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                <div className="message-meta">
                   {t(`memory.${m.memoryReceipt}`)}
                 </div>
               )}
@@ -1124,8 +1145,8 @@ export default function ChatPage() {
         ))}
         {loading && (
           <div className="message assistant">
-            <div className="message-avatar">🤖</div>
-            <div className="message-bubble" style={{ color: 'var(--muted)' }}>
+            <div className="message-avatar"><BrandMark /></div>
+            <div className="message-bubble message-thinking">
               {awaitingApproval ? t('knowledge.awaitingApproval') : t('status.thinking')}
             </div>
           </div>
@@ -1138,8 +1159,8 @@ export default function ChatPage() {
       {!archived && boundDocument && (
         <div className="chat-draft">
           <div className="chat-draft-chip" title={t('doc.context')}>
-            {'📄 '}{boundDocument.title}{' · '}{t('doc.context')}
-            <button className="chat-draft-remove" type="button" aria-label={t('doc.remove')} onClick={() => unbindDocument(sessionId)}>{'×'}</button>
+            <Icon name="doc" size={14} />{boundDocument.title}{' · '}{t('doc.context')}
+            <button className="chat-draft-remove" type="button" aria-label={t('doc.remove')} onClick={() => unbindDocument(sessionId)}><Icon name="close" size={14} /></button>
           </div>
         </div>
       )}
@@ -1162,10 +1183,11 @@ export default function ChatPage() {
         />
         <button
           className="send-btn"
+          aria-label={t('send')}
           disabled={!input.trim() || loading || awaitingConfirmation}
           onClick={() => void send(input)}
         >
-          ↑
+          <Icon name="send" />
         </button>
       </div>}
     </div>

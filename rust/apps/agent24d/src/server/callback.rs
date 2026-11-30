@@ -217,6 +217,9 @@ pub(super) fn process_host(
             ..agent24_os_proto::supervisor::Timings::default()
         },
         supervisors: StdArc::new(crate::domain::Supervisors::default()),
+        activation: Some(crate::component_activation::ComponentActivation::new(
+            shutdown.clone(),
+        )),
         shutdown,
     })
 }

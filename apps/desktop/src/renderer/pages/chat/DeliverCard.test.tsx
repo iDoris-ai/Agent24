@@ -20,8 +20,9 @@ describe('L8 DOC-4: the delivery card', () => {
     render(<DeliverCard card={card} />)
     const buttons = screen.getAllByRole('button')
     expect(buttons[0]).toHaveTextContent('存成 PDF')
-    expect(buttons[0]).toHaveClass('btn-primary')
-    expect(screen.getByRole('button', { name: /存成 Word/ })).toHaveClass('btn-ghost')
+    // P3-A: the format asked first is marked 「建议」, not gold; both buttons look alike.
+    expect(buttons[0]!.nextElementSibling).toHaveTextContent('建议')
+    expect(screen.getByRole('button', { name: /存成 Word/ }).nextElementSibling).toBeNull()
     expect(screen.getByRole('group')).toHaveTextContent('原文档不动')
     await act(async () => { fireEvent.click(buttons[0]!) })
     expect(deliver).toHaveBeenCalledWith({ documentId: DOC, revision: 3, format: 'pdf', title: '合同.docx' })

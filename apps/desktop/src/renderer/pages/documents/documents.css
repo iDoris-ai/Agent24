@@ -1,0 +1,206 @@
+/* P3-B 文档：列表、删除确认、详情（docs/ui/glass docs、docs-del、doc-pdf、doc-docx）。
+   页面骨架沿用 tools.css 的 tl-page / tl-card / tl-row 和 ui/ 的 Notice；这里只写文档页自己的部分。
+   详情是一个自足的块：容器够宽时左右两栏，窄时一栏，放在列表上方或独立一页都一样。只用主题变量和六档字号。 */
+
+/* ── 列表页 ── */
+/* 列表和详情是同一页里的两个视图：打开详情时列表只隐藏，回来时状态都在 */
+.docs-view { display: flex; flex-direction: column; gap: 14px; }
+.docs-view[hidden] { display: none; }
+.docs-page > .ui-page-header[hidden] { display: none; }
+/* 从对话来的对比（ComparePickup）在页头和列表之间；打开详情时排在详情上方 */
+.docs-page > .compare-view { margin-bottom: 14px; }
+.docs-view > .tl-group { margin-top: 12px; }
+.tl-page > .docs-view + .docs-view { margin-top: 0; }
+/* 路径「文档 › 名称」：在外壳里放进顶栏（shell.css 的 .topbar-path）；单独渲染时留在页内，贴着页面左缘 */
+.docs-crumb { padding: 0 0 2px; }
+.docs-crumb [aria-current="page"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.docs-notice-title { font-weight: 600; }
+.docs-page code { display: inline-block; overflow-wrap: anywhere; }
+
+/* 导入卡：图标、状态一行、右侧取消/重试，下方进度条 */
+.docs-import-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.docs-import-row > .icon-line { flex: none; color: var(--muted); }
+.docs-import-status { display: block; color: var(--text); font-size: var(--fs-body); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.docs-import-status.tl-bad { color: var(--danger); }
+.docs-import-card .tl-progress { margin-top: 12px; }
+
+/* 列表标题右侧：勾选后出现的合并、对比和它们的结果 */
+.docs-list-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+
+/* 找文档：搜索框和排列方式一行，格式一行 */
+.docs-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.docs-search {
+  display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 0; min-height: 34px; padding: 0 6px 0 12px;
+  border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); color: var(--muted);
+}
+.docs-search:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+.docs-search > .icon-line { flex: none; }
+.docs-search input {
+  flex: 1; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text);
+  font: var(--fs-body)/1.4 var(--font); outline: none; box-shadow: none;
+}
+.docs-search button {
+  display: flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; min-height: 0; padding: 0;
+  border: 0; border-radius: 999px; background: none; color: var(--muted);
+}
+.docs-search button:where(:hover:not(:disabled)) { background: var(--surface2); color: var(--text); }
+.docs-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.docs-kind {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 12px; border: 1px solid transparent; border-radius: 999px;
+  background: none; color: var(--muted); font-size: var(--fs-small); font-weight: 600;
+}
+.docs-kind:where(:hover:not(:disabled)) { color: var(--text); background: var(--surface2); }
+.docs-kind[aria-pressed="true"] { border-color: var(--border-strong); background: var(--surface); color: var(--text); }
+.docs-kind-count, .docs-group-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.tl-group > .docs-search-status { margin: 10px 2px 0; color: var(--muted); font-size: var(--fs-small); }
+
+/* 组头：时间组是一行小标题；同名组是一行文件夹，底下的缩进 */
+.docs-table th[scope="rowgroup"] { padding: 14px 12px 6px 0; white-space: normal; }
+.docs-table .docs-group--name th[scope="rowgroup"] { padding: 10px 12px 10px 0; }
+.docs-group-toggle {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 0; padding: 0; border: 0; border-radius: 4px; background: none;
+  color: var(--text); font: 600 var(--fs-small)/1.4 var(--font); text-align: left;
+}
+.docs-group--name .docs-group-toggle { font-size: var(--fs-body); }
+.docs-group-toggle:where(:hover:not(:disabled)) { background: none; }
+.docs-group-toggle:disabled { opacity: 1; }
+.docs-group-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.docs-group-toggle > .icon-line { flex: none; color: var(--muted); }
+.docs-group-toggle > .icon-line:first-child { margin-right: 6px; }
+.docs-group-name { overflow-wrap: anywhere; }
+.docs-table .tl-title-button { font-weight: 500; }
+.docs-table .is-nested .docs-title-cell { padding-left: 22px; }
+.docs-title-text { display: flex; flex-direction: column; min-width: 0; }
+.docs-hit { margin-top: 2px; color: var(--muted); font-size: var(--fs-small); line-height: 1.45; overflow-wrap: anywhere; }
+
+/* 表格收进一张卡：表头 11/600 次文字，行间细线，无竖线 */
+.docs-table-card { padding: 4px 18px; overflow-x: auto; }
+.docs-table { width: 100%; border-collapse: collapse; font-size: var(--fs-body); }
+.docs-table th {
+  padding: 10px 12px 8px 0; border-bottom: 1px solid var(--border); color: var(--muted);
+  font-size: var(--fs-label); font-weight: 600; text-align: left; white-space: nowrap;
+}
+.docs-table td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--border); color: var(--text); vertical-align: middle; }
+.docs-table tbody:last-child tr:last-child :is(td, th) { border-bottom: 0; }
+.docs-table tr.is-open td { background: var(--surface2); }
+.docs-col-pick { width: 28px; }
+.docs-col-format { width: 88px; color: var(--muted); white-space: nowrap; }
+.docs-table td.docs-col-format { color: var(--muted); }
+.docs-col-time { width: 150px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.docs-table td.docs-col-time { color: var(--muted); }
+.docs-col-act { width: 40px; padding-right: 0; text-align: right; }
+.docs-table th.docs-col-act { padding-right: 0; }
+.docs-title-cell { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.docs-title-cell > .icon-line { flex: none; color: var(--muted); }
+.docs-title-cell .tl-title-button { overflow-wrap: anywhere; }
+.docs-table-card > .ui-empty { padding: 32px 16px; }
+.docs-table-card > .ui-empty .icon-line { color: var(--weak); }
+.docs-more, .doc-more { display: flex; justify-content: center; padding: 8px 0 6px; }
+.docs-table-card > .docs-more { border-top: 1px solid var(--border); }
+@media (max-width: 760px) { .docs-col-time { width: auto; white-space: normal; } }
+
+/* 最近删除：可折叠的卡片，标题行是开关 */
+.docs-trash { padding: 0 18px; }
+.docs-trash-toggle {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 0; padding: 13px 0; border: 0; border-radius: 0;
+  background: none; color: var(--text); font: 600 var(--fs-body)/1.4 var(--font); text-align: left;
+}
+.docs-trash-toggle:where(:hover:not(:disabled)) { background: none; }
+.docs-trash-toggle > .icon-line { flex: none; color: var(--muted); }
+.docs-trash-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.docs-trash-title { flex: 1; min-width: 0; }
+.docs-trash-error { margin-bottom: 12px; }
+.docs-trash-list { border-top: 1px solid var(--border); }
+.docs-trash-list > li + li { border-top: 1px solid var(--border); }
+
+/* ── 详情：页头（标题、元信息、动作），下面左右两栏 ── */
+.doc-detail { container-type: inline-size; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.doc-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; }
+.doc-head-main { flex: 1 1 260px; min-width: 0; }
+.doc-title { color: var(--text); font-size: var(--fs-title); font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.doc-title:focus { outline: none; }
+.doc-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.doc-meta { margin-top: 4px; color: var(--muted); font-size: var(--fs-body); overflow-wrap: anywhere; }
+.doc-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+
+/* 菜单展开的表单（抽取字段、拆分）：一行输入加按钮 */
+.doc-tool-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.doc-tool-form.tl-card--pad > * + * { margin-top: 0; }
+.doc-extract-input { flex: 1 1 280px; min-width: 0; }
+.doc-split-input { flex: 0 1 180px; min-width: 120px; }
+
+.doc-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+@container (min-width: 760px) {
+  .doc-body { grid-template-columns: minmax(0, 1fr) 280px; }
+  .doc-body:has(> .doc-side:empty) { grid-template-columns: minmax(0, 1fr); }
+}
+.doc-main, .doc-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.doc-side:empty { display: none; }
+.doc-card.tl-card--pad > * + * { margin-top: 10px; }
+.doc-card .tl-loading { padding: 4px 0; }
+.doc-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.doc-inline > .tl-hint { flex-basis: 100%; }
+.ui-notice-body .doc-inline { margin-top: 8px; }
+
+/* 左栏：翻页一行居中，原页面放白底框里，下面是分段正文 */
+.doc-preview { display: flex; flex-direction: column; gap: 10px; margin: 0; }
+.doc-pager { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.doc-pager-label { color: var(--muted); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
+.doc-page-img { display: block; max-width: 100%; max-height: 75vh; margin: 0 auto; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface2); }
+.doc-text { color: var(--text); font-size: var(--fs-body); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.doc-page-sep { margin: 14px 0 4px; color: var(--muted); font-size: var(--fs-small); font-weight: 600; }
+.doc-page-sep:first-child { margin-top: 0; }
+.doc-block { margin: 4px 0; padding: 1px 4px; border: 1px solid transparent; border-radius: 4px; }
+/* 跳转高亮：金色弱底加细边 */
+.doc-block--hit { background: var(--accent-dim); border-color: var(--accent-border); }
+
+/* 右栏「总结并检查」：小节名 11/600，条目正文，来源页码在右 */
+.doc-check { display: flex; flex-direction: column; gap: 12px; }
+.doc-check-section { min-width: 0; }
+.doc-check-label { padding-bottom: 6px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: var(--fs-label); font-weight: 600; }
+.doc-check-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 8px 0; color: var(--text); font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere; }
+.doc-check-row + .doc-check-row { border-top: 1px solid var(--border); }
+.doc-check-text { flex: 1; min-width: 0; font-weight: 600; }
+.doc-check-missing { color: var(--muted); }
+.doc-check-sources { display: flex; flex-wrap: wrap; justify-content: flex-end; flex: none; gap: 2px; }
+.doc-check-sources .ui-button { padding: 0 6px; color: var(--muted); }
+
+/* PDF 转 Word 卡 */
+.doc-word { display: flex; flex-direction: column; gap: 10px; }
+
+/* ── Word 工具：两个入口画成分区标签（按钮带 aria-pressed，再点一次收起） ── */
+.doc-tabs { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); }
+.doc-tabs-list { display: flex; gap: 20px; }
+.doc-tabs-list button {
+  min-height: 0; margin-bottom: -1px; padding: 8px 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: none; color: var(--muted); font-size: var(--fs-body); font-weight: 600;
+}
+.doc-tabs-list button:where(:hover:not(:disabled)) { color: var(--text); background: none; }
+.doc-tabs-list button[aria-pressed="true"] { color: var(--text); border-bottom-color: var(--text); }
+.doc-fill-field { display: grid; grid-template-columns: minmax(80px, 140px) minmax(0, 1fr); align-items: center; gap: 10px; font-size: var(--fs-body); }
+.doc-fill-field > span { color: var(--muted); overflow-wrap: anywhere; }
+.doc-patch-text { width: 100%; resize: vertical; }
+.doc-check-line { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: var(--fs-body); }
+
+/* ── 版本卡（右栏）：勾选、第 n 版加「当前」标签、时间来源、动作 ── */
+.doc-versions-list { margin: 0; padding: 0; list-style: none; }
+.doc-version { display: flex; align-items: flex-start; gap: 10px; padding: 10px 0; }
+.doc-version + .doc-version { border-top: 1px solid var(--border); }
+.doc-version > input { margin-top: 3px; }
+.doc-version-main { flex: 1; min-width: 0; }
+.doc-version-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--text); font-size: var(--fs-body); font-weight: 600; }
+.doc-version-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; margin-left: -8px; }
+.doc-version-actions .ui-button { padding: 0 8px; }
+
+/* ── 对比：删除红色删除线、新增绿色下划线，不借金色底 ── */
+.compare-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.compare-head > div { min-width: 0; }
+.compare-head .tl-hint { margin-top: 4px; }
+.compare-list { margin: 0; padding: 0; list-style: none; }
+.compare-change { padding: 10px 0; color: var(--text); font-size: var(--fs-body); line-height: 1.6; overflow-wrap: anywhere; }
+.compare-change + .compare-change { border-top: 1px solid var(--border); }
+.compare-del { color: var(--danger); text-decoration: line-through; }
+.compare-ins { color: var(--success); text-decoration: underline; text-underline-offset: 3px; }
+.compare-note, .compare-where { color: var(--muted); font-size: var(--fs-small); }
+.compare-wheres { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 2px; }
+button.compare-where { text-decoration-color: var(--border-strong); }

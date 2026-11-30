@@ -1,0 +1,43 @@
+import { defineMessages } from '../i18n'
+
+export const appUpdateMessages = defineMessages({
+  en: {
+    'ready': 'Update to {version}', 'updated': 'Updated to {version}', 'dismiss': 'Dismiss',
+    'title': 'Agent24 {version} is ready', 'body': 'It is downloaded and verified. If you do not restart now, it is put in place the next time you quit.',
+    'busy': '{n} task(s) are running. Restarting may interrupt them.',
+    'later': 'Later', 'restart': 'Restart and update', 'restarting': 'Restarting…', 'close': 'Close',
+    'row': 'Updates', 'check': 'Check for updates', 'checking': 'Checking…', 'downloading': 'Downloading {version}…',
+    'hint': 'New versions are downloaded in the background from GitHub. You are told when one is ready; otherwise it is put in place when you quit.',
+    'readyRow': '{version} is ready',
+    'error.check_failed': 'Could not check for updates.', 'error.download_failed': 'The new version could not be downloaded.',
+    'error.verify_failed': 'The new version did not pass verification and was not installed.',
+    'error.signature_mismatch': 'The new version is not signed as this app is and was not installed.',
+    'error.no_permission': 'Agent24 cannot replace itself where it is installed. Download the new version and install it yourself.',
+  },
+  zh: {
+    'ready': '更新到 {version}', 'updated': '已更新到 {version}', 'dismiss': '知道了',
+    'title': 'Agent24 {version} 已准备好', 'body': '新版本已经下载并核对过。现在不重启的话，下次退出时自动换上。',
+    'busy': '有 {n} 个任务在跑，重启可能会中断它们。',
+    'later': '稍后', 'restart': '重启并更新', 'restarting': '正在重启…', 'close': '关闭',
+    'row': '更新', 'check': '检查更新', 'checking': '正在检查…', 'downloading': '正在下载 {version}…',
+    'hint': '新版本在后台从 GitHub 下载，准备好了会提示；没有重启的话，退出时自动换上。',
+    'readyRow': '{version} 已准备好',
+    'error.check_failed': '没能检查更新。', 'error.download_failed': '新版本下载失败。',
+    'error.verify_failed': '新版本没有通过核对，没有安装。',
+    'error.signature_mismatch': '新版本的签名和现在的不一致，没有安装。',
+    'error.no_permission': '没有权限替换现在的安装位置，请自行下载新版本安装。',
+  },
+  th: {
+    'ready': 'อัปเดตเป็น {version}', 'updated': 'อัปเดตเป็น {version} แล้ว', 'dismiss': 'รับทราบ',
+    'title': 'Agent24 {version} พร้อมแล้ว', 'body': 'ดาวน์โหลดและตรวจสอบเวอร์ชันใหม่แล้ว หากยังไม่รีสตาร์ต ระบบจะเปลี่ยนให้เมื่อออกจากแอปครั้งถัดไป',
+    'busy': 'มีงานกำลังทำอยู่ {n} งาน การรีสตาร์ตอาจทำให้งานหยุดกลางคัน',
+    'later': 'ภายหลัง', 'restart': 'รีสตาร์ตและอัปเดต', 'restarting': 'กำลังรีสตาร์ต…', 'close': 'ปิด',
+    'row': 'การอัปเดต', 'check': 'ตรวจหาการอัปเดต', 'checking': 'กำลังตรวจสอบ…', 'downloading': 'กำลังดาวน์โหลด {version}…',
+    'hint': 'ดาวน์โหลดเวอร์ชันใหม่จาก GitHub ในเบื้องหลัง เมื่อพร้อมจะแจ้งให้ทราบ หากไม่รีสตาร์ต ระบบจะเปลี่ยนให้เมื่อออกจากแอป',
+    'readyRow': '{version} พร้อมแล้ว',
+    'error.check_failed': 'ตรวจหาการอัปเดตไม่สำเร็จ', 'error.download_failed': 'ดาวน์โหลดเวอร์ชันใหม่ไม่สำเร็จ',
+    'error.verify_failed': 'เวอร์ชันใหม่ไม่ผ่านการตรวจสอบและไม่ได้ติดตั้ง',
+    'error.signature_mismatch': 'ลายเซ็นของเวอร์ชันใหม่ไม่ตรงกับแอปนี้และไม่ได้ติดตั้ง',
+    'error.no_permission': 'ไม่มีสิทธิ์แทนที่แอปในตำแหน่งที่ติดตั้ง โปรดดาวน์โหลดและติดตั้งเวอร์ชันใหม่ด้วยตนเอง',
+  },
+})

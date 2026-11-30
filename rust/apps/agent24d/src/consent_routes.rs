@@ -92,9 +92,10 @@ async fn authorization_views(state: &AppState) -> Result<Vec<AuthorizationView>,
         // the grants protocol (never dispatched, §2.6), has neither; its own
         // version and fingerprint still tell revoked, expired and denied
         // apart, and a grant of it is stale.
-        let key = (record.module.clone(), record.op.clone());
         let mounted = cards.and_then(|cards| {
-            let tool = cards.tools.get(&key).filter(|tool| tool.takes_grants)?;
+            let tool = cards
+                .card_of(&record.module, &record.op)
+                .filter(|tool| tool.takes_grants)?;
             Some((cards, tool))
         });
         let (version, fingerprint, running) = match mounted {
@@ -334,19 +335,44 @@ impl ToolCardSource {
 
 /// Every module tool's card source, and the identity of each module's
 /// running package, read per request: what the gate compares a grant with.
+pub(crate) type CardMap = std::collections::HashMap<(String, String), ToolCardSource>;
+
 #[derive(Clone)]
 pub struct ModuleToolCards {
-    pub tools: std::sync::Arc<std::collections::HashMap<(String, String), ToolCardSource>>,
+    pub tools: std::sync::Arc<std::sync::RwLock<CardMap>>,
     pub artifact: agent24_policy::consent_gate::ArtifactSource,
     pub notice: RevocationNotice,
 }
 
 impl ModuleToolCards {
+    fn cards(&self) -> std::sync::RwLockReadGuard<'_, CardMap> {
+        self.tools
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The card for `module.tool`, if this daemon registered that operation.
+    #[must_use]
+    pub fn card_of(&self, module: &str, tool: &str) -> Option<ToolCardSource> {
+        self.cards()
+            .get(&(module.to_owned(), tool.to_owned()))
+            .cloned()
+    }
+
+    /// Record a card. A second publish of the same operation replaces it with
+    /// the summary built the same way.
+    pub fn insert_card(&self, module: String, operation: String, source: ToolCardSource) {
+        self.tools
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((module, operation), source);
+    }
+
     /// Whether `module` is on the grants protocol (§2.6): a tool of it
     /// takes grants. One with no tool here is not.
     #[must_use]
     pub fn on_grants_protocol(&self, module: &str) -> bool {
-        self.tools
+        self.cards()
             .iter()
             .any(|((of, _), source)| of == module && source.takes_grants)
     }
@@ -370,7 +396,8 @@ struct CardView {
 /// grant of. No card for a module on an older protocol (§2.6), or whose
 /// running package has no identity (not running, not yet observed by this
 /// start, or an ephemeral daemon): nothing could be granted against it
-/// (§2.1, fail closed).
+/// (§2.1, fail closed). A registered module on this protocol is started
+/// first, so an installed package can be granted before its first call.
 pub async fn card(
     Path((module, tool)): Path<(String, String)>,
     State(state): State<AppState>,
@@ -378,12 +405,13 @@ pub async fn card(
     let Some(cards) = &state.module_tool_cards else {
         return no_such_tool(&module, &tool);
     };
-    let Some(found) = cards.tools.get(&(module.clone(), tool.clone())) else {
+    let Some(found) = cards.card_of(&module, &tool) else {
         return no_such_tool(&module, &tool);
     };
     if !found.takes_grants {
         return protocol_too_old(&module);
     }
+    ensure_registered_identity(&state, &module).await;
     let Some(artifact) = (cards.artifact)(&module) else {
         return no_package_identity(&module);
     };
@@ -425,6 +453,23 @@ fn protocol_too_old(module: &str) -> Response {
             agent24_domain::GRANT_END_REFS_PROTOCOL
         ),
     )
+}
+
+/// Start `module` when this daemon registered it, so the identity read below
+/// sees the package that would actually run. Auth, the tool's registration,
+/// the grants protocol, and (for a decision) the enabled check have already
+/// run. A module this did not register, or that does not come up, stays on
+/// the existing identity path: no grant is written here.
+async fn ensure_registered_identity(state: &AppState, module: &str) {
+    let Some(activation) = &state.activation else {
+        return;
+    };
+    if !activation.knows(module) {
+        return;
+    }
+    if let Err(err) = activation.ensure(module).await {
+        tracing::debug!(module, %err, "module tool identity was not reached");
+    }
 }
 
 fn no_package_identity(module: &str) -> Response {
@@ -604,7 +649,7 @@ pub async fn decide(
     let Some(cards) = &state.module_tool_cards else {
         return no_such_tool(&module, &tool);
     };
-    let Some(found) = cards.tools.get(&(module.clone(), tool.clone())) else {
+    let Some(found) = cards.card_of(&module, &tool) else {
         return no_such_tool(&module, &tool);
     };
     if !found.takes_grants {
@@ -642,6 +687,7 @@ pub async fn decide(
             );
         }
     }
+    ensure_registered_identity(&state, &module).await;
     let Some(artifact) = (cards.artifact)(&module) else {
         return no_package_identity(&module);
     };
@@ -783,7 +829,7 @@ pub async fn decide_tools(
     let now = Utc::now();
     let mut checked = Vec::with_capacity(request.tools.len());
     for tool in &request.tools {
-        let Some(found) = cards.tools.get(&(module.clone(), tool.tool.clone())) else {
+        let Some(found) = cards.card_of(&module, &tool.tool) else {
             return no_such_tool(&module, &tool.tool);
         };
         if !found.takes_grants {
@@ -822,6 +868,7 @@ pub async fn decide_tools(
             );
         }
     }
+    ensure_registered_identity(&state, &module).await;
     let Some(artifact) = (cards.artifact)(&module) else {
         return no_package_identity(&module);
     };

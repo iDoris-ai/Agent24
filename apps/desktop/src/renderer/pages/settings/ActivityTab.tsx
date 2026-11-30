@@ -47,12 +47,19 @@ export function ActivityTab() {
   return (
     <div>
       <dl className="settings-stat-grid" role="group" aria-label={t('activity.summary')}>
-        {cards.map((card) => (
-          <div key={card.label} className="settings-stat">
-            <dt>{t(card.label)}</dt>
-            <dd>{showCount(card.value)}</dd>
-          </div>
-        ))}
+        {cards.map((card) => {
+          const tone = card.value != null && card.value > 0
+            ? card.label === 'activity.waiting' ? 'warning'
+              : card.label === 'activity.failedToday' ? 'danger'
+                : undefined
+            : undefined
+          return (
+            <div key={card.label} className="settings-stat">
+              <dt>{t(card.label)}</dt>
+              <dd data-tone={tone}>{showCount(card.value)}</dd>
+            </div>
+          )
+        })}
       </dl>
       <div className="settings-activity">
         <RunsPage />

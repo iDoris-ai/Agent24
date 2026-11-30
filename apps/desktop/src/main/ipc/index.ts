@@ -5,7 +5,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { execFile, type ChildProcess } from 'node:child_process'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron'
+import { themeSourceOf } from '../window-glass'
 import { createNavPrefsStore } from '../nav-prefs'
 import { createChatHistoryStore } from '../chat-history'
 import { withDocumentsDelegation } from '../documents-delegation'
@@ -647,23 +648,24 @@ export function registerIpcHandlers(options: {
   guard: IpcGuard
   /** The Knowledge settings, once main has built them. */
   knowledge?: () => KnowledgeController | null
-  /** Loop 9 3c: the local knowledge base (WeKnora Lite): install, launch, stop. */
-  knowledgeLite?: {
+  /** Loop 9 3c: the local knowledge base (WeKnora Lite): install, launch, stop.
+   *  Read at call time: the shell's IPC is registered before this exists. */
+  knowledgeLite?: () => {
     status: () => LiteKnowledgeStatus
     enable: () => Promise<void>
     disable: () => Promise<void>
-  }
+  } | null
   /** L7-K2: mock onboarding, built in main with the userData dir and net.fetch. */
-  knowledgeOnboard?: {
+  knowledgeOnboard?: () => {
     preflight: () => Promise<KnowledgeOnboardPreflight>
     run: (input: { localOnly: boolean }) => Promise<KnowledgeOnboardResult>
-  }
+  } | null
   /** L7-K2 A3: uploads into the default knowledge base. Paths stay in main. */
-  knowledgeUpload?: {
+  knowledgeUpload?: () => {
     add: (paths: string[]) => Promise<KnowledgeUpload[]>
     list: () => KnowledgeUpload[]
     cancel: (uploadId: string) => Promise<KnowledgeUpload | null>
-  }
+  } | null
   /** QA 0.6.1 §3c: why the service daemon did not enrol this app, if it did not. */
   backendRefusal?: () => BackendRefusalResult | null
   /** M4 A6: the conversation a schedule's runs go to (schedule-conversations.ts). */
@@ -716,9 +718,9 @@ export function registerIpcHandlers(options: {
   const promptHomeImportPassword = options.promptHomeImportPassword ?? openHomeImportPasswordWindow
   const exportTimeout = options.exportTimeoutMs ?? { current: EXPORT_TIMEOUT_MS }
   const knowledge = options.knowledge ?? (() => null)
-  const knowledgeOnboard = options.knowledgeOnboard ?? null
-  const knowledgeUpload = options.knowledgeUpload ?? null
-  const knowledgeLite = options.knowledgeLite ?? null
+  const knowledgeOnboard = () => options.knowledgeOnboard?.() ?? null
+  const knowledgeUpload = () => options.knowledgeUpload?.() ?? null
+  const knowledgeLite = () => options.knowledgeLite?.() ?? null
   const documentsModule = options.documentsModule
     ?? ((): DocumentsModuleStatus => ({ bundled: false, installed: false, externalDaemon: false }))
   const documentsModuleActions = options.documentsModuleActions ?? null
@@ -787,6 +789,7 @@ export function registerIpcHandlers(options: {
   const chatHistory = () => createChatHistoryStore(app.getPath('userData'))
   handle(IpcChannels.ChatHistoryList, () => chatHistory().list())
   handle(IpcChannels.ChatHistoryGet, (_event, id: unknown) => chatHistory().get(id))
+  handle(IpcChannels.ChatHistorySearch, (_event, query: unknown) => chatHistory().search(query))
   handle(IpcChannels.ChatHistorySave, (_event, record: unknown) => chatHistory().save(record))
   handle(IpcChannels.ChatHistoryDelete, (_event, id: unknown) => chatHistory().delete(id))
   handle(IpcChannels.ChatHistoryClear, () => chatHistory().clear())
@@ -806,6 +809,10 @@ export function registerIpcHandlers(options: {
 
   handle(IpcChannels.AppPing, () => 'pong')
   handle(IpcChannels.AppVersion, () => app.getVersion())
+  handle(IpcChannels.AppSetTheme, (_event, theme: unknown): void => {
+    const source = themeSourceOf(theme)
+    if (source) nativeTheme.themeSource = source
+  })
   handle(IpcChannels.ShellOpenExternal, (_event, url: unknown) => {
     if (typeof url !== 'string') return
     const allowed = EXTERNAL_URL_ALLOWLIST.some((prefix) => url.startsWith(prefix))
@@ -897,23 +904,27 @@ export function registerIpcHandlers(options: {
     return proxyToBackend(forwarded, timeoutFor(route))
   })
 
-  const withLocal = (status: KnowledgeStatus | null): KnowledgeStatus | null =>
-    status && knowledgeLite ? { ...status, local: knowledgeLite.status() } : status
+  const withLocal = (status: KnowledgeStatus | null): KnowledgeStatus | null => {
+    const lite = knowledgeLite()
+    return status && lite ? { ...status, local: lite.status() } : status
+  }
   handle(IpcChannels.KnowledgeStatus, (): KnowledgeStatus | null => withLocal(knowledge()?.status() ?? null))
   handle(IpcChannels.KnowledgeCheck, async (): Promise<KnowledgeStatus | null> => withLocal(await (knowledge()?.checkReachability() ?? Promise.resolve(null))))
   handle(IpcChannels.KnowledgeSetSource, async (_event, source: unknown): Promise<KnowledgeSettingsResult> => {
     const controller = knowledge()
-    if (!controller || !knowledgeLite || (source !== 'remote' && source !== 'local')) {
-      return { ok: false, reason: controller && knowledgeLite ? 'invalid' : 'unavailable' }
+    const lite = knowledgeLite()
+    if (!controller || !lite || (source !== 'remote' && source !== 'local')) {
+      return { ok: false, reason: controller && lite ? 'invalid' : 'unavailable' }
     }
     const result = await controller.setSource(source)
     // Saved or not, the Lite follows what is in effect: the local one runs only while it is the source.
-    if (controller.status().source === 'local') void knowledgeLite.enable()
-    else void knowledgeLite.disable()
+    if (controller.status().source === 'local') void lite.enable()
+    else void lite.disable()
     return result
   })
   handle(IpcChannels.KnowledgeLiteRetry, async (): Promise<void> => {
-    if (knowledgeLite && knowledge()?.status().source === 'local') await knowledgeLite.enable()
+    const lite = knowledgeLite()
+    if (lite && knowledge()?.status().source === 'local') await lite.enable()
   })
   handle(IpcChannels.KnowledgeConfigure, (_event, input: unknown): Promise<KnowledgeSettingsResult> => {
     const controller = knowledge()
@@ -931,14 +942,15 @@ export function registerIpcHandlers(options: {
     const result = controller.setEnabled(enabled)
     // Loop 9 3c: the local Lite runs only while Knowledge is On with it as the source.
     void result.then(() => {
-      if (!knowledgeLite || controller.status().source !== 'local') return
-      if (controller.status().enabled) void knowledgeLite.enable()
-      else void knowledgeLite.disable()
+      const lite = knowledgeLite()
+      if (!lite || controller.status().source !== 'local') return
+      if (controller.status().enabled) void lite.enable()
+      else void lite.disable()
     })
     return result
   })
   handle(IpcChannels.KnowledgeOnboardPreflight, (): Promise<KnowledgeOnboardPreflight> => (
-    knowledgeOnboard?.preflight() ?? Promise.resolve({
+    knowledgeOnboard()?.preflight() ?? Promise.resolve({
       activated: false,
       invalidActivation: false,
       alreadyBound: false,
@@ -949,12 +961,14 @@ export function registerIpcHandlers(options: {
     })
   ))
   handle(IpcChannels.KnowledgeOnboardRun, (_event, input: unknown): Promise<KnowledgeOnboardResult> => {
-    if (!knowledgeOnboard || !isKnowledgeOnboardRun(input)) return Promise.resolve({ ok: false, code: 'unavailable' })
-    return knowledgeOnboard.run(input)
+    const onboard = knowledgeOnboard()
+    if (!onboard || !isKnowledgeOnboardRun(input)) return Promise.resolve({ ok: false, code: 'unavailable' })
+    return onboard.run(input)
   })
   // The dialog stays in main. The renderer gets statuses, never the paths.
   handle(IpcChannels.KnowledgeUploadPick, async (event): Promise<KnowledgeUpload[]> => {
-    if (!knowledgeUpload) return []
+    const uploads = knowledgeUpload()
+    if (!uploads) return []
     const win = BrowserWindow.fromWebContents(event.sender)
     const options: Electron.OpenDialogOptions = { properties: ['openFile', 'multiSelections'] }
     let picked: Electron.OpenDialogReturnValue
@@ -964,14 +978,15 @@ export function registerIpcHandlers(options: {
       return []
     }
     if (picked.canceled || picked.filePaths.length === 0) return []
-    return knowledgeUpload.add(picked.filePaths)
+    return uploads.add(picked.filePaths)
   })
-  handle(IpcChannels.KnowledgeUploadList, (): KnowledgeUpload[] => knowledgeUpload?.list() ?? [])
+  handle(IpcChannels.KnowledgeUploadList, (): KnowledgeUpload[] => knowledgeUpload()?.list() ?? [])
   handle(IpcChannels.KnowledgeUploadCancel, (_event, uploadId: unknown): Promise<KnowledgeUpload | null> => {
-    if (!knowledgeUpload || typeof uploadId !== 'string' || uploadId.length < 1 || uploadId.length > 64) {
+    const uploads = knowledgeUpload()
+    if (!uploads || typeof uploadId !== 'string' || uploadId.length < 1 || uploadId.length > 64) {
       return Promise.resolve(null)
     }
-    return knowledgeUpload.cancel(uploadId)
+    return uploads.cancel(uploadId)
   })
 
   // Executable installation is elevated and must never use the generic proxy.

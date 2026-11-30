@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetConvertedForTest } from './compose'
 import { extractFields, extractText } from './doc-extract'
+
+beforeEach(() => resetConvertedForTest())
 
 const anchor = (block_id: string, page: number, quote: string) => ({ block_id, page, quote })
 const job = (status: string, extraction?: string) => ({ job_id: 'job_1', kind: 'extract', status, ...(extraction ? { result: { extraction_id: extraction } } : {}) })
@@ -9,8 +12,8 @@ function fakeApi(media: string, values: unknown[], first = 'running') {
   const request = vi.fn(async (req: Record<string, unknown>) => {
     calls.push(req)
     switch (req.op) {
-      case 'get': return { ok: true, data: { document_id: 'doc_a', title: media === 'application/pdf' ? '合同.pdf' : '合同.docx', head: { revision: 2, media_type: media } } }
-      case 'list': return { ok: true, data: { documents: [{ document_id: 'doc_pdf', title: '合同（转换）.pdf', media_type: 'application/pdf', created_at: '2026-11-22' }], next_cursor: null } }
+      case 'get': return { ok: true, data: { document_id: 'doc_a', title: media === 'application/pdf' ? '合同.pdf' : '合同.docx', head_revision: 2, head: { revision: 2, media_type: media } } }
+      case 'convert': return { ok: true, data: { job_id: 'job_c', kind: 'convert', status: 'succeeded', result: { document_id: 'doc_pdf' } } }
       case 'extract': return { ok: true, data: job(first) }
       case 'job': return { ok: true, data: job('succeeded', 'ext_1') }
       case 'getExtraction': return { ok: true, data: { values, next_cursor: null } }
@@ -54,7 +57,8 @@ describe('F3 extractFields', () => {
     expect(calls.find((c) => c.op === 'extract')).toMatchObject({ documentId: 'doc_pdf', revision: 1 })
     expect(card).toMatchObject({ documentId: 'doc_pdf', converted: true, rows: [{ name: '甲方', found: [] }] })
     // The PDF converted before is used again: no new document in the library.
-    expect(calls.some((c) => c.op === 'convert')).toBe(false)
+    await extractFields(api, 'doc_a', ['甲方'], async () => {})
+    expect(calls.filter((c) => c.op === 'convert')).toHaveLength(1)
   })
 
   it('runs again a replayed job that had failed', async () => {

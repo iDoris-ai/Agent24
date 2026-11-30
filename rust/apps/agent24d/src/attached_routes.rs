@@ -90,7 +90,8 @@ pub(crate) async fn post_attached_at(
     // socket to a name, is the one place that sees both worlds live and
     // rejects the clash then, as a fallback to this check rather than a
     // replacement for it.
-    let name_taken = |name: &str| state.os_reports.iter().any(|r| r.name == name);
+    let reports = state.late_board.reports(&state.os_reports);
+    let name_taken = |name: &str| reports.iter().any(|r| r.name == name);
     let consent = match &confirmed {
         // Service mode: the consumed grant's scope is the whole confirmation.
         Some(PresenceConfirmed(Some(shown))) => attached::RelaxConsent::Exactly(shown),

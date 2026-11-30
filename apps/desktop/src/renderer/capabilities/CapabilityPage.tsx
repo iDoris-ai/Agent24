@@ -9,6 +9,9 @@ import { Sin90Page } from '../pages/sin90/Sin90Page'
 import { capabilitiesMessages } from './capabilities.i18n'
 import { KernelConsentCard } from '../kernel-consent/KernelConsentCard'
 import type { CapabilityDef } from './types'
+import { Button, PageHeader } from '../ui'
+import { Icon } from '../components/Icon'
+import { ToolNotice, ToolProgress } from '../pages/toolParts'
 
 function versionLabel(version: string): string {
   return version.replace(/^v/, '')
@@ -24,11 +27,17 @@ function Placeholder({ capability }: { capability: CapabilityDef }) {
   const c = useT(capabilitiesMessages)
   const next = capability.id === 'mediaBase' ? 'next.mediaBase'
     : capability.id === 'create' ? 'next.create' : 'next.service'
-  return <main className="content">
-    <h1 className="page-title">{c(capability.nameKey)}</h1>
-    <p className="page-sub">{c(capability.descKey)}</p>
-    <p role="status">{c('status.notSetUp')}</p>
-    <p>{c(next)}</p>
+  return <main className="content tl-page">
+    <PageHeader title={c(capability.nameKey)} subtitle={c(capability.descKey)} />
+    <div className="tl-card">
+      <div className="tl-row tl-row--top">
+        <span className="tl-row-icon"><Icon name="info" /></span>
+        <div className="tl-row-main">
+          <p role="status" className="tl-row-title">{c('status.notSetUp')}</p>
+          <p className="tl-row-desc">{c(next)}</p>
+        </div>
+      </div>
+    </div>
   </main>
 }
 
@@ -108,43 +117,55 @@ function DomainOsPage({ capability, whenMounted }: { capability: CapabilityDef; 
   else if (modules && !mounted) status = c('os.notInstalled')
   else if (osError) status = c('status.unavailable')
 
+  const ratio = progress && progress.phase === 'download' && progress.total ? progress.received / progress.total : null
+  const progressCard = phaseLabel && (
+    <div className="tl-card tl-card--pad cap-progress">
+      <div className="tl-row-title"><Icon name="download" /><span role="status">{phaseLabel}</span></div>
+      <ToolProgress ratio={ratio} />
+    </div>
+  )
+  const failureNotice = failure && <ToolNotice tone="danger" role="alert">{failure}</ToolNotice>
+  const installButton = (label: string) => (
+    <Button type="button" size="sm" disabled={busy} onClick={() => void install()}><Icon name="download" />{label}</Button>
+  )
+  const updateButton = registered && newer && latest && installButton(c('os.updateTo', { version: versionLabel(latest) }))
+
   if (mounted && whenMounted) {
-    if (capability.id === 'sin90') return <main className="content">
-      {registered && newer && latest && <button type="button" disabled={busy} onClick={() => void install()}>{c('os.updateTo', { version: versionLabel(latest) })}</button>}
-      {phaseLabel && <p role="status">{phaseLabel}</p>}
-      {failure && <p role="alert">{failure}</p>}
-      {component?.kernel_consent === 'missing' && <KernelConsentCard name={capability.id} />}
+    if (capability.id === 'sin90') return <main className="content cap-mounted">
+      {(updateButton || progressCard || failureNotice || component?.kernel_consent === 'missing') && (
+        <div className="tl-page cap-mounted-head">
+          {updateButton && <div className="cap-mounted-actions">{updateButton}</div>}
+          {progressCard}
+          {failureNotice}
+          {component?.kernel_consent === 'missing' && <KernelConsentCard name={capability.id} />}
+        </div>
+      )}
       {whenMounted()}
     </main>
-    return <main className="content">
-      <h1 className="page-title">{c(capability.nameKey)}</h1>
-      <p className="page-sub">{c(capability.descKey)}</p>
-      {registered && newer && latest && (
-        <button type="button" disabled={busy} onClick={() => void install()}>{c('os.updateTo', { version: versionLabel(latest) })}</button>
-      )}
-      {phaseLabel && <p role="status">{phaseLabel}</p>}
-      {failure && <p role="alert">{failure}</p>}
+    return <main className="content tl-page">
+      <PageHeader title={c(capability.nameKey)} subtitle={c(capability.descKey)} actions={updateButton || undefined} />
+      {progressCard}
+      {failureNotice}
       {component?.kernel_consent === 'missing' && <KernelConsentCard name={capability.id} />}
       {whenMounted()}
     </main>
   }
 
-  return <main className="content">
-    <h1 className="page-title">{c(capability.nameKey)}</h1>
-    <p className="page-sub">{c(capability.descKey)}</p>
-    <p role="status">{status}</p>
-    {registered && !mounted && !integrity && modules && (
-      <button type="button" disabled={busy} onClick={() => void install()}>{c('os.installLatest')}</button>
-    )}
-    {registered && integrity && (
-      <button type="button" disabled={busy} onClick={() => void install()}>{c('os.installLatest')}</button>
-    )}
-    {registered && newer && latest && (
-      <button type="button" disabled={busy} onClick={() => void install()}>{c('os.updateTo', { version: versionLabel(latest) })}</button>
-    )}
-    {!registered && <p>{c('os.notOffered')}</p>}
-    {phaseLabel && <p role="status">{phaseLabel}</p>}
-    {failure && <p role="alert">{failure}</p>}
+  const canInstall = registered && ((!mounted && !integrity && modules) || integrity)
+  return <main className="content tl-page">
+    <PageHeader title={c(capability.nameKey)} subtitle={c(capability.descKey)}
+      actions={canInstall || updateButton ? <>{canInstall && installButton(c('os.installLatest'))}{updateButton}</> : undefined} />
+    <div className="tl-card">
+      <div className="tl-row">
+        <span className="tl-row-icon"><Icon name={integrity ? 'warning' : mounted ? 'checkCircle' : 'box'} /></span>
+        <div className="tl-row-main">
+          <p role="status" className={`tl-row-title${integrity ? ' tl-bad' : ''}`}>{status}</p>
+          {!registered && <p className="tl-row-desc">{c('os.notOffered')}</p>}
+        </div>
+      </div>
+    </div>
+    {progressCard}
+    {failureNotice}
     {component?.kernel_consent === 'missing' && <KernelConsentCard name={capability.id} />}
   </main>
 }

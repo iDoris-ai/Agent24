@@ -1,0 +1,28 @@
+{
+  "totals": {
+    "inlineStyle": 3,
+    "color": 0,
+    "fontSize": 0,
+    "emoji": 0
+  },
+  "files": {
+    "pages/chat/HistoryMenu.tsx": {
+      "inlineStyle": 1,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/chat/TurnRail.tsx": {
+      "inlineStyle": 1,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    },
+    "pages/sin90/Sin90Page.tsx": {
+      "inlineStyle": 1,
+      "color": 0,
+      "fontSize": 0,
+      "emoji": 0
+    }
+  }
+}

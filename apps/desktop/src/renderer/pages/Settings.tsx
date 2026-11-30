@@ -1,13 +1,18 @@
 import { useContext, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { CapabilitiesContext } from '../capabilities/types'
 import { LOCALES, isLocale, setLocale, useLocale, useT } from '../i18n'
+import { InColumn } from '../components/Columns'
+import { Icon, type IconName } from '../components/Icon'
+import { Button, PageHeader } from '../ui'
 import { settingsMessages } from './Settings.i18n'
+import { SettingRow, SettingsCard, SettingsGroup } from './settings/parts'
 import { ActivityTab } from './settings/ActivityTab'
 import { CliToolSettings } from './settings/CliToolSettings'
 import { ResidentServiceSettings } from './settings/ResidentServiceSettings'
 import { KnowledgeSettings } from './settings/KnowledgeSettings'
 import { ModelServiceSettings } from './settings/ModelServiceSettings'
 import { SidebarPrefs } from './settings/SidebarPrefs'
+import { AboutTab } from './settings/AboutTab'
 
 // Tab ownership of the blocks that used to be one scrolling page:
 // General — language. Models — AI model service. Command line tool — the
@@ -15,11 +20,11 @@ import { SidebarPrefs } from './settings/SidebarPrefs'
 // Voice links to that capability, Connections holds the Knowledge (WeKnora)
 // settings, and Advanced says it has none.
 
-export const SETTINGS_TABS = ['general', 'models', 'voice', 'activity', 'cli', 'connections', 'advanced'] as const
+export const SETTINGS_TABS = ['general', 'models', 'voice', 'activity', 'cli', 'connections', 'advanced', 'about'] as const
 export type SettingsTab = (typeof SETTINGS_TABS)[number]
 export const SETTINGS_TAB_STORAGE_KEY = 'agent24:settings-tab'
 
-const TAB_LABEL: Record<SettingsTab, 'tabs.general' | 'tabs.models' | 'tabs.voice' | 'tabs.activity' | 'tabs.cli' | 'tabs.connections' | 'tabs.advanced'> = {
+const TAB_LABEL: Record<SettingsTab, 'tabs.general' | 'tabs.models' | 'tabs.voice' | 'tabs.activity' | 'tabs.cli' | 'tabs.connections' | 'tabs.advanced' | 'tabs.about'> = {
   general: 'tabs.general',
   models: 'tabs.models',
   voice: 'tabs.voice',
@@ -27,6 +32,11 @@ const TAB_LABEL: Record<SettingsTab, 'tabs.general' | 'tabs.models' | 'tabs.voic
   cli: 'tabs.cli',
   connections: 'tabs.connections',
   advanced: 'tabs.advanced',
+  about: 'tabs.about',
+}
+
+const TAB_ICON: Record<SettingsTab, IconName> = {
+  general: 'sliders', models: 'spark', voice: 'mic', activity: 'pulse', cli: 'term', connections: 'plug', advanced: 'box', about: 'info',
 }
 
 function isSettingsTab(v: string | null | undefined): v is SettingsTab {
@@ -68,18 +78,18 @@ export default function SettingsPage({ initialTab }: { initialTab?: string } = {
   function onTabKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const i = SETTINGS_TABS.indexOf(tab)
     let nextIndex = -1
-    if (e.key === 'ArrowRight') nextIndex = (i + 1) % SETTINGS_TABS.length
-    else if (e.key === 'ArrowLeft') nextIndex = (i - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIndex = (i + 1) % SETTINGS_TABS.length
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIndex = (i - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length
     else return
     e.preventDefault()
     activate(SETTINGS_TABS[nextIndex], true)
   }
 
   return (
-    <div className="content">
-      <div className="page-title">{t('page.title')}</div>
-      <div className="page-sub">{t('page.subtitle')}</div>
+    <div className="content settings-page">
+      <PageHeader title={t(TAB_LABEL[tab])} />
 
+      <InColumn side="left">
       <div className="settings-tabs" role="tablist" aria-label={t('tabs.label')} onKeyDown={onTabKeyDown}>
         {SETTINGS_TABS.map((id) => (
           <button
@@ -93,10 +103,11 @@ export default function SettingsPage({ initialTab }: { initialTab?: string } = {
             tabIndex={tab === id ? 0 : -1}
             onClick={() => activate(id, false)}
           >
-            {t(TAB_LABEL[id])}
+            <Icon name={TAB_ICON[id]} />{t(TAB_LABEL[id])}
           </button>
         ))}
       </div>
+      </InColumn>
 
       <div role="tabpanel" id="settings-panel" aria-labelledby={`settings-tab-${tab}`}>
         {tab === 'general' && <GeneralTab />}
@@ -110,6 +121,7 @@ export default function SettingsPage({ initialTab }: { initialTab?: string } = {
         {tab === 'cli' && <CliToolSettings />}
         {tab === 'connections' && <ConnectionsTab />}
         {tab === 'advanced' && <AdvancedTab />}
+        {tab === 'about' && <AboutTab />}
       </div>
     </div>
   )
@@ -120,16 +132,17 @@ function GeneralTab() {
   const locale = useLocale()
   return (
     <>
-      <div className="settings-section">
-        <h3>{t('appearance.title')}</h3>
-        <div className="setting-row">
-          <div><label htmlFor="settings-language">{t('appearance.language')}</label><p>{t('appearance.languageHint')}</p></div>
-          <select id="settings-language" value={locale}
-            onChange={(e) => { if (isLocale(e.target.value)) setLocale(e.target.value) }}>
-            {LOCALES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
-          </select>
-        </div>
-      </div>
+      <SettingsGroup title={t('appearance.title')}>
+        <SettingsCard>
+          <SettingRow title={t('appearance.language')} htmlFor="settings-language" hint={t('appearance.languageHint')}
+            control={(
+              <select id="settings-language" value={locale}
+                onChange={(e) => { if (isLocale(e.target.value)) setLocale(e.target.value) }}>
+                {LOCALES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+              </select>
+            )} />
+        </SettingsCard>
+      </SettingsGroup>
       <ResidentServiceSettings />
       <SidebarPrefs />
     </>
@@ -140,14 +153,12 @@ function VoiceTab() {
   const t = useT(settingsMessages)
   const { open } = useContext(CapabilitiesContext)
   return (
-    <div className="settings-section">
-      <h3>{t('voice.title')}</h3>
-      <p className="settings-note">{t('voice.none')}</p>
-      <button type="button" className="btn btn-ghost" style={{ marginTop: 12 }}
-        onClick={() => open('voice', 'other')}>
-        {t('voice.open')}
-      </button>
-    </div>
+    <SettingsGroup title={t('voice.title')}>
+      <SettingsCard>
+        <SettingRow hint={t('voice.none')}
+          control={<Button type="button" onClick={() => open('voice', 'other')}>{t('voice.open')}</Button>} />
+      </SettingsCard>
+    </SettingsGroup>
   )
 }
 
@@ -158,11 +169,12 @@ function ConnectionsTab() {
 function AdvancedTab() {
   const t = useT(settingsMessages)
   return (
-    <div className="settings-section">
-      <h3>{t('advanced.title')}</h3>
+    <SettingsGroup title={t('advanced.title')}>
       {/* Daemon port, Save and Reset were unwired and removed (AUDIT-2).
           Do not put those dead controls back. */}
-      <p className="settings-note">{t('advanced.empty')}</p>
-    </div>
+      <SettingsCard>
+        <p className="set-empty">{t('advanced.empty')}</p>
+      </SettingsCard>
+    </SettingsGroup>
   )
 }

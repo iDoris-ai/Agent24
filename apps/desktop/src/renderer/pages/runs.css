@@ -1,0 +1,242 @@
+.runs {
+  width: 100%;
+  max-width: 880px;
+  min-width: 0;
+  overflow-x: clip;
+}
+
+.runs :where(.runs-head, .runs-filters, .runs-group, .runs-card, .run-item, .run-row, .run-row-body, .run-detail, .run-detail-top, .run-detail-block) {
+  min-width: 0;
+}
+
+.runs-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.runs-head h2 {
+  margin: 0;
+  font-size: var(--fs-heading);
+  font-weight: 600;
+  color: var(--text);
+}
+.runs-head p {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.runs-error {
+  margin-bottom: 12px;
+}
+
+.runs-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+/* 筛选：胶囊，当前项表面二底加强边（同 ui/ 的分段控件） */
+.runs-filters button {
+  min-width: 0;
+  min-height: 26px;
+  padding: 0 11px;
+  font-size: var(--fs-small);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.runs-filters button:where(:hover:not(:disabled)) {
+  color: var(--text);
+}
+.runs-filters button[aria-pressed="true"] {
+  background: var(--surface2);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.runs-empty {
+  font-size: var(--fs-body);
+  color: var(--muted);
+  padding: 8px 0;
+}
+
+.runs-group {
+  margin-top: 16px;
+}
+.runs-group h3 {
+  margin: 0 2px 8px;
+  font-size: var(--fs-label);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.runs-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.run-item + .run-item {
+  border-top: 1px solid var(--border);
+}
+.run-item.is-open {
+  background: var(--surface2);
+}
+
+.run-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.run-row:hover:not(:disabled) {
+  background: var(--surface2);
+  border-color: transparent;
+}
+.run-item.is-open .run-row {
+  background: var(--surface2);
+}
+
+.run-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--weak);
+}
+.run-dot[data-state="failed"] { background: var(--danger); }
+.run-dot[data-state="completed"] { background: var(--success); }
+.run-dot[data-state="running"],
+.run-dot[data-state="awaiting_approval"] { background: var(--warning); }
+
+.run-row-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.run-row-title {
+  display: block;
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.run-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.run-row-meta-text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.run-clock {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted);
+}
+.run-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--weak);
+  transition: transform 0.15s;
+}
+.run-row[aria-expanded="true"] .run-chevron {
+  transform: rotate(180deg);
+}
+
+.run-detail {
+  padding: 4px 34px 14px 30px;
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.run-detail-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.run-detail-top code {
+  font-family: ui-monospace, monospace;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.run-detail-top .ui-button {
+  margin-left: auto;
+  flex: none;
+}
+.run-detail-block {
+  margin-bottom: 12px;
+}
+.run-kicker {
+  display: block;
+  margin-bottom: 2px;
+  font-size: var(--fs-label);
+  font-weight: 600;
+  color: var(--muted);
+}
+.run-detail details {
+  margin-bottom: 8px;
+}
+.run-detail summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.runs pre,
+.run-output {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow: auto;
+  font: inherit;
+}
+.run-detail-error {
+  color: var(--danger);
+  margin-bottom: 8px;
+}
+.run-detail-foot {
+  font-size: var(--fs-small);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.runs-more {
+  margin-top: 12px;
+}
+
+.runs :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+/* The row fills a clipped card: draw its ring inside. */
+.runs .run-row:focus-visible { outline-offset: -2px; }

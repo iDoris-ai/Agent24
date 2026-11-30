@@ -9,7 +9,10 @@ import { useEffect, useState } from 'react'
 import { defineMessages, useT } from '../../i18n'
 import type { DocumentVersions as Versions } from '../../../shared/ipc-types'
 import { localTime } from '../chat/delete-card'
-import DocumentCompare from './DocumentCompare'
+import DocumentCompare, { type CompareSource } from './DocumentCompare'
+import { Badge, Button } from '../../ui'
+import { ToolNotice } from '../toolParts'
+import './documents.css'
 
 type Api = Window['agent24']['documents']
 
@@ -48,11 +51,13 @@ export function versionFileTitle(title: string, revision: number): string {
   return `${title.replace(/\.(docx?|xlsx?|pptx?|pdf)$/i, '')}（第 ${revision} 版）`
 }
 
-export default function DocumentVersions({ api, documentId, title, onChanged }: {
+export default function DocumentVersions({ api, documentId, title, onChanged, onCompare }: {
   api: Api
   documentId: string
   title: string
   onChanged?: () => void
+  /** Show the comparison somewhere wider than this card; without it, it shows here. */
+  onCompare?: (left: CompareSource, right: CompareSource) => void
 }) {
   const t = useT(versionMessages)
   const [versions, setVersions] = useState<Versions | null>(null)
@@ -95,34 +100,45 @@ export default function DocumentVersions({ api, documentId, title, onChanged }: 
   }
 
   const pick = (n: number) => setPicked((p) => (p.includes(n) ? p.filter((x) => x !== n) : [...p.slice(-1), n]))
-  if (unread) return <p role="alert">{t('unread')}</p>
+  if (unread) return <ToolNotice tone="danger" role="alert">{t('unread')}</ToolNotice>
   if (!versions || versions.revisions.length < 2) return null
   const head = versions.head_revision
   return (
-    <section aria-label={t('title')} style={{ marginTop: 12 }}>
-      <h3 style={{ fontSize: 14, margin: '4px 0' }}>{t('title')}</h3>
-      <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+    <section aria-label={t('title')} className="tl-card tl-card--pad doc-card doc-versions">
+      <div className="tl-card-title">{t('title')}</div>
+      <ul className="doc-versions-list">
         {versions.revisions.map((r) => (
-          <li key={r.revision} style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '4px 0' }}>
+          <li key={r.revision} className="doc-version">
             <input type="checkbox" aria-label={t('pick', { n: String(r.revision) })} checked={picked.includes(r.revision)} onChange={() => pick(r.revision)} />
-            <span>{t('version', { n: String(r.revision) })}</span>
-            <span style={{ color: 'var(--muted)' }}>{localTime(r.created_at)} · {r.origin === 'import' ? t('original') : t('change')}</span>
-            {r.revision === head && <strong>{t('current')}</strong>}
-            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void open(r.revision)}>{t('open')}</button>
-            {r.revision !== head && (
-              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void restore(r.revision, head)}>{t('restore')}</button>
-            )}
+            <div className="doc-version-main">
+              <div className="doc-version-name">
+                <span>{t('version', { n: String(r.revision) })}</span>
+                {r.revision === head && <Badge>{t('current')}</Badge>}
+              </div>
+              <div className="tl-row-desc">{localTime(r.created_at)} · {r.origin === 'import' ? t('original') : t('change')}</div>
+              <div className="doc-version-actions">
+                <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void open(r.revision)}>{t('open')}</Button>
+                {r.revision !== head && (
+                  <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void restore(r.revision, head)}>{t('restore')}</Button>
+                )}
+              </div>
+            </div>
           </li>
         ))}
       </ul>
-      <button type="button" className="btn btn-ghost" disabled={picked.length !== 2} onClick={() => setComparing([Math.min(...picked), Math.max(...picked)] as [number, number])}>{t('compare')}</button>
+      <Button type="button" size="sm" disabled={picked.length !== 2} onClick={() => {
+        const pair = [Math.min(...picked), Math.max(...picked)] as [number, number]
+        const side = (n: number): CompareSource => ({ documentId, revision: n, label: t('version', { n: String(n) }) })
+        if (onCompare) onCompare(side(pair[0]), side(pair[1]))
+        else setComparing(pair)
+      }}>{t('compare')}</Button>
       {comparing && (
         <DocumentCompare api={api} onClose={() => setComparing(null)}
           left={{ documentId, revision: comparing[0], label: t('version', { n: String(comparing[0]) }) }}
           right={{ documentId, revision: comparing[1], label: t('version', { n: String(comparing[1]) }) }} />
       )}
-      {busy && <p role="status">{t('busy')}</p>}
-      {note && <p role={note.ok ? 'status' : 'alert'}>{note.text}</p>}
+      {busy && <p role="status" className="tl-hint">{t('busy')}</p>}
+      {note && <ToolNotice tone={note.ok ? 'success' : 'danger'} role={note.ok ? 'status' : 'alert'}>{note.text}</ToolNotice>}
     </section>
   )
 }

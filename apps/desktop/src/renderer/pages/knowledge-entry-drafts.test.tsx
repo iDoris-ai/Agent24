@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { StrictMode, useContext } from 'react'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type {
@@ -31,6 +31,16 @@ const submit = vi.fn()
 const submitStatus = vi.fn()
 const retractSubmission = vi.fn()
 let confirmSpy: { mockRestore: () => void } | null = null
+
+/** P3-F: 删除草稿、撤回提交改在 ui/ 的 Dialog 里问（原来是 window.confirm）。
+ *  点面板上的按钮，再点对话框里的同名按钮（yes）或「取消」（no）。返回对话框里的说明文字。 */
+function answerDialog(action: string, yes: boolean): string {
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  const dialog = screen.getByRole('dialog', { name: action })
+  const text = dialog.querySelector('.knowledge-dialog-text')?.textContent ?? ''
+  fireEvent.click(within(dialog).getByRole('button', { name: yes ? action : '取消' }))
+  return text
+}
 
 function summary(over: Partial<KnowledgeEntryDraftSummary> = {}): KnowledgeEntryDraftSummary {
   return {
@@ -145,13 +155,12 @@ describe('the drafts list and the bar', () => {
       rows.splice(0, rows.length)
       return true
     })
-    confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     render(<Frame />)
     expect(await screen.findByText('知识条目草稿：1 份')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '查看' }))
     fireEvent.click(await screen.findByRole('button', { name: '甲 笔记' }))
     expect(await screen.findByLabelText('标题')).toHaveValue('甲')
-    fireEvent.click(screen.getByRole('button', { name: '删除草稿' }))
+    answerDialog('删除草稿', true)
     expect(await screen.findByText('知识条目草稿：0 份')).toBeTruthy()
     expect(screen.queryByLabelText('标题')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
@@ -320,23 +329,25 @@ describe('one draft', () => {
   it('deletes the draft only after confirm, and says so when the reply is false', async () => {
     render(<KnowledgeEntryDraftsPanel />)
     await shown(view({ id: 'd1', title: '甲' }))
-    confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    fireEvent.click(screen.getByRole('button', { name: '删除草稿' }))
-    expect(window.confirm).toHaveBeenCalledWith('确定从本机删除这份草稿？删除后不能恢复。已经提交审阅的内容不会因此撤回，需要的话请先撤回提交。')
+    expect(answerDialog('删除草稿', false)).toBe('确定从本机删除这份草稿？删除后不能恢复。已经提交审阅的内容不会因此撤回，需要的话请先撤回提交。')
+    expect(screen.queryByRole('dialog', { name: '删除草稿' })).toBeNull()
     expect(withdrawDraft).not.toHaveBeenCalled()
     expect(screen.getByLabelText('标题')).toHaveValue('甲')
-
-    confirmSpy.mockRestore()
-    confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    withdrawDraft.mockResolvedValueOnce(false)
+    // Esc closes the question too, and runs nothing.
     fireEvent.click(screen.getByRole('button', { name: '删除草稿' }))
+    fireEvent.keyDown(screen.getByRole('dialog', { name: '删除草稿' }), { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: '删除草稿' })).toBeNull()
+    expect(withdrawDraft).not.toHaveBeenCalled()
+
+    withdrawDraft.mockResolvedValueOnce(false)
+    answerDialog('删除草稿', true)
     expect(await screen.findByRole('status')).toHaveTextContent('没能删除草稿，请稍后再试。')
     expect(withdrawDraft).toHaveBeenCalledWith('d1')
     expect(screen.getByLabelText('标题')).toHaveValue('甲')
 
     listDrafts.mockResolvedValue([])
     withdrawDraft.mockResolvedValueOnce(true)
-    fireEvent.click(screen.getByRole('button', { name: '删除草稿' }))
+    answerDialog('删除草稿', true)
     expect(await screen.findByText('知识条目草稿：0 份')).toBeTruthy()
     expect(screen.queryByLabelText('标题')).toBeNull()
   })
@@ -638,15 +649,11 @@ describe('H2: submitting a draft for review', () => {
   it('withdraws a submission only after confirm and keeps the draft', async () => {
     render(<KnowledgeEntryDraftsPanel />)
     await shown(ready({ submission: sub({ candidate: candidate() }) }))
-    confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    fireEvent.click(screen.getByRole('button', { name: '撤回提交' }))
-    expect(window.confirm).toHaveBeenCalledWith('确定撤回这次提交？草稿仍保留在本机。')
+    expect(answerDialog('撤回提交', false)).toBe('确定撤回这次提交？草稿仍保留在本机。')
     expect(retractSubmission).not.toHaveBeenCalled()
 
-    confirmSpy.mockRestore()
-    confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     retractSubmission.mockResolvedValueOnce({ ok: true, submission: sub({ candidate: candidate({ status: 'withdrawn' }) }) })
-    fireEvent.click(screen.getByRole('button', { name: '撤回提交' }))
+    answerDialog('撤回提交', true)
     expect(await screen.findByText('你已撤回这次提交，可以重新提交这份草稿。')).toBeTruthy()
     expect(retractSubmission).toHaveBeenCalledWith('d1')
     expect(withdrawDraft).not.toHaveBeenCalled()
@@ -656,9 +663,8 @@ describe('H2: submitting a draft for review', () => {
   it('deleting the draft never talks to the knowledge base', async () => {
     render(<KnowledgeEntryDraftsPanel />)
     await shown(ready({ submission: sub({ candidate: candidate() }) }))
-    confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     withdrawDraft.mockResolvedValueOnce(true)
-    fireEvent.click(screen.getByRole('button', { name: '删除草稿' }))
+    answerDialog('删除草稿', true)
     await waitFor(() => expect(withdrawDraft).toHaveBeenCalledWith('d1'))
     expect(retractSubmission).not.toHaveBeenCalled()
     expect(submit).not.toHaveBeenCalled()
@@ -772,9 +778,8 @@ describe('H2: submitting a draft for review', () => {
     submitStatus.mockResolvedValueOnce({ ok: false, reason: 'local_storage', submission: sub({ candidate: candidate() }) })
     fireEvent.click(screen.getByRole('button', { name: '查看状态' }))
     expect(await screen.findByRole('status')).toHaveTextContent(notRecorded)
-    confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     retractSubmission.mockResolvedValueOnce({ ok: false, reason: 'local_storage', submission: sub({ candidate: candidate() }) })
-    fireEvent.click(screen.getByRole('button', { name: '撤回提交' }))
+    answerDialog('撤回提交', true)
     await waitFor(() => expect(retractSubmission).toHaveBeenCalledTimes(1))
     expect(await screen.findByRole('status')).toHaveTextContent(notRecorded)
     submitStatus.mockResolvedValueOnce({ ok: false, reason: 'local_storage' })

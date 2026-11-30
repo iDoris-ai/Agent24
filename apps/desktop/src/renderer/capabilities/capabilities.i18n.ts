@@ -41,7 +41,7 @@ const messages = defineMessages({
     'next.domainOs': 'Enable this domain OS in Tools to get started.',
     'next.tools': 'Open Tools',
     'breadcrumb': 'Breadcrumb', 'navigation': 'Main navigation',
-    'pinned': 'Pinned', 'pinMore': '+ Pin a capability',
+    'pinned': 'Pinned', 'pinMore': 'Pin a capability', 'unpin': 'Unpin {name}', 'pinMax': 'Up to {n} can be pinned. Unpin one first.', 'pinManage': 'Manage in Capabilities…',
     'leave.unsaved': 'This page has changes that are not saved. Leave it and lose them?',
   },
   zh: {
@@ -84,7 +84,7 @@ const messages = defineMessages({
     'next.domainOs': '前往工具，启用此领域 OS。',
     'next.tools': '打开工具',
     'breadcrumb': '面包屑', 'navigation': '主导航',
-    'pinned': '已固定', 'pinMore': '+ 固定能力',
+    'pinned': '已固定', 'pinMore': '固定能力', 'unpin': '取消固定 {name}', 'pinMax': '最多固定 {n} 项，先取消一项', 'pinManage': '在能力中心管理…',
     'leave.unsaved': '这一页有没保存的修改。离开的话，这些修改会丢掉。确定离开吗？',
   },
   th: {
@@ -127,7 +127,7 @@ const messages = defineMessages({
     'next.domainOs': 'เปิดใช้งาน Domain OS นี้ในเครื่องมือเพื่อเริ่มต้น',
     'next.tools': 'เปิดเครื่องมือ',
     'breadcrumb': 'เส้นทางนำทาง', 'navigation': 'การนำทางหลัก',
-    'pinned': 'ปักหมุด', 'pinMore': '+ ปักหมุดความสามารถ',
+    'pinned': 'ปักหมุด', 'pinMore': 'ปักหมุดความสามารถ', 'unpin': 'เลิกปักหมุด {name}', 'pinMax': 'ปักหมุดได้สูงสุด {n} รายการ เลิกปักหมุดหนึ่งรายการก่อน', 'pinManage': 'จัดการในศูนย์ความสามารถ…',
     'leave.unsaved': 'หน้านี้มีการแก้ไขที่ยังไม่ได้บันทึก ออกจากหน้านี้แล้วการแก้ไขจะหายไป ต้องการออกหรือไม่',
   },
 })

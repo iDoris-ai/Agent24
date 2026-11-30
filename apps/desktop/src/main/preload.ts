@@ -4,6 +4,7 @@
 
 import { contextBridge, ipcRenderer } from 'electron'
 import type { NavPrefs } from '../renderer/capabilities/types'
+import type { ChatHistoryHit } from '../shared/chat-search'
 import type { ChatGroupsState, ChatHistoryOrganize, ChatHistoryRecord, ChatHistorySummary } from '../shared/chat-history'
 import {
   IpcChannels,
@@ -53,6 +54,7 @@ import {
   type CreativeViewResult,
   type ModelCallEnvelope,
   type RunEvent,
+  type AppUpdateState,
   type OpenDesignComponentStatusResult,
   type OmlxStartResult,
   type OmlxStopResult,
@@ -65,6 +67,7 @@ const api = {
   chatHistory: {
     list: (): Promise<ChatHistorySummary[]> => ipcRenderer.invoke(IpcChannels.ChatHistoryList),
     get: (id: string): Promise<ChatHistoryRecord | null> => ipcRenderer.invoke(IpcChannels.ChatHistoryGet, id),
+    search: (query: string): Promise<ChatHistoryHit[]> => ipcRenderer.invoke(IpcChannels.ChatHistorySearch, query),
     save: (record: ChatHistoryRecord): Promise<ChatHistorySummary> => ipcRenderer.invoke(IpcChannels.ChatHistorySave, record),
     delete: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryDelete, id),
     clear: (): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryClear),
@@ -107,6 +110,18 @@ const api = {
   setAppLocale: (locale: import('../shared/i18n').Locale): Promise<void> => ipcRenderer.invoke(IpcChannels.AppLocale, locale),
   ping: (): Promise<string> => ipcRenderer.invoke(IpcChannels.AppPing),
   setUiLocale: (locale: string): Promise<void> => ipcRenderer.invoke(IpcChannels.AppSetLocale, locale),
+  setUiTheme: (theme: 'dark' | 'light'): Promise<void> => ipcRenderer.invoke(IpcChannels.AppSetTheme, theme),
+  appUpdate: {
+    status: (): Promise<AppUpdateState> => ipcRenderer.invoke(IpcChannels.AppUpdateStatus),
+    check: (): Promise<AppUpdateState> => ipcRenderer.invoke(IpcChannels.AppUpdateCheck),
+    restart: (): Promise<boolean> => ipcRenderer.invoke(IpcChannels.AppUpdateRestart),
+    dismissUpdated: (): Promise<void> => ipcRenderer.invoke(IpcChannels.AppUpdateDismissUpdated),
+    onChange: (cb: (state: AppUpdateState) => void): (() => void) => {
+      const listener = (_event: unknown, state: AppUpdateState): void => cb(state)
+      ipcRenderer.on(IpcChannels.AppUpdateChanged, listener)
+      return () => ipcRenderer.removeListener(IpcChannels.AppUpdateChanged, listener)
+    },
+  },
   getAppVersion: (): Promise<string> => ipcRenderer.invoke(IpcChannels.AppVersion),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IpcChannels.ShellOpenExternal, url),
   backendProxy: (req: BackendProxyRequest): Promise<BackendProxyResponse> =>

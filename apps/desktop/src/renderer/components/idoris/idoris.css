@@ -1,35 +1,19 @@
-.idoris-panel {
-  margin: 12px 0 16px;
-  padding: 16px;
-  background: var(--surface2);
-  border-radius: 8px;
-  overflow-wrap: anywhere;
-}
-.idoris-panel h2 { margin: 0 0 12px; font-size: 16px; }
-.idoris-panel p { margin: 8px 0; }
-.idoris-panel button, .idoris-panel a { margin: 8px 12px 0 0; }
-.idoris-setup { display: grid; gap: 8px; border: 0; padding: 8px 0; min-width: 0; }
-.idoris-setup select, .idoris-setup input[type="text"] {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  padding: 8px;
-  font: inherit;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-}
-.idoris-check { display: flex; gap: 8px; align-items: flex-start; }
-.idoris-check input { flex-shrink: 0; margin-top: 4px; }
-.idoris-progress { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-.idoris-panel :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.idoris-candidates { padding-inline-start: 20px; }
-.idoris-candidates li { margin-block: 8px; }
-.idoris-engines h3 { margin: 12px 0 8px; font-size: 14px; }
-.idoris-engines ul { list-style: none; margin: 0; padding: 0; }
-.idoris-engines li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 6px 0; }
-.idoris-engine-state, .idoris-engine-reason { color: var(--muted); }
-.idoris-engine-state[data-state="ready"] { color: var(--success); }
-.idoris-engine-state:is([data-state="starting"], [data-state="restarting"]) { color: var(--warning); }
-.idoris-engine-state:is([data-state="failed"], [data-state="unavailable"]) { color: var(--danger); }
+/* iDoris 面板（模型页）：一张卡，标题旁是状态标签，版本和端口一行，连接、刷新在右上；
+   引擎是卡里的行，状态用标签。状态色文字加中性底，不用金色。 */
+.idoris-panel { min-width: 0; margin-bottom: 16px; overflow-wrap: anywhere; }
+.idoris-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.idoris-head-main { flex: 1 1 240px; min-width: 0; }
+.idoris-head h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: var(--fs-heading); font-weight: 600; line-height: 1.25; }
+.idoris-meta { margin-top: 4px; color: var(--muted); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
+.idoris-actions { display: flex; flex: none; gap: 8px; }
+.idoris-panel > .ui-notice { margin-top: 12px; }
+.idoris-quiet { padding: 10px 0; color: var(--muted); font-size: var(--fs-body); }
+.idoris-engines { margin-top: 14px; }
+.idoris-engines h3 { margin-bottom: 2px; color: var(--muted); font-size: var(--fs-label); font-weight: 600; line-height: 1.25; }
+.idoris-engines ul { margin: 0; padding: 0; list-style: none; }
+.idoris-engines li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 11px 0; }
+.idoris-engines li + li { border-top: 1px solid var(--border); }
+.idoris-engine-main { min-width: 0; }
+.idoris-engine-main strong { display: block; font-size: var(--fs-body); font-weight: 600; }
+.idoris-engine-reason { display: block; margin-top: 2px; color: var(--muted); font-size: var(--fs-small); }
+.idoris-panel :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

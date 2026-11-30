@@ -17,7 +17,7 @@
 // because it was never this component's state to lose — this component
 // just pulls a snapshot on mount and mirrors new arrivals from then on.
 
-import { Component, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useId, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { truncateForDisplay } from './display'
 import {
   AgentEarAdminError,
@@ -38,6 +38,9 @@ import { formatMs } from '../../../shared/format-latency'
 import { MAX_EVENTS_IN_MEMORY, pushCapped } from '../../../shared/agentearSequencer'
 import { translate, useLocale, useT } from '../../i18n'
 import { voicePanelMessages } from './VoicePanel.i18n'
+import { Button, PageHeader } from '../../ui'
+import { Icon } from '../../components/Icon'
+import { ToolGroup, ToolNotice } from '../toolParts'
 
 /** Mirrors main/model-call-log.ts's own cap — the main process never sends
  *  more than this many anyway, but a defensive local cap keeps this
@@ -167,7 +170,7 @@ function EventRow({ envelope }: { envelope: AgentEarEventEnvelope }): JSX.Elemen
     const { shown, truncated, fullLength } = truncateForDisplay(text)
     return (
       <div className="voice-row voice-row-transcript">
-        <span className="voice-row-badge">{t('event.transcript', { lang })}</span>
+        <span className="tag voice-row-badge">{t('event.transcript', { lang })}</span>
         <span className="voice-row-text">
           {shown}
           {truncated && (
@@ -191,7 +194,7 @@ function EventRow({ envelope }: { envelope: AgentEarEventEnvelope }): JSX.Elemen
     const toFirstAudioMs = isPlainRecord(timings) ? timings.to_first_audio_ms : undefined
     return (
       <div className="voice-row voice-row-turn">
-        <span className="voice-row-badge">{t('event.turn')}</span>
+        <span className="tag voice-row-badge">{t('event.turn')}</span>
         <span className="voice-row-text">
           {phaseLabel}
           {typeof toFirstAudioMs === 'number' && ` · ${t('event.turnLatency', { duration: formatMs(toFirstAudioMs) })}`}
@@ -213,11 +216,11 @@ function EventRow({ envelope }: { envelope: AgentEarEventEnvelope }): JSX.Elemen
       : ''
     return (
       <div className="voice-row voice-row-speech">
-        <span className="voice-row-badge">{t('event.speech')}</span>
+        <span className="tag voice-row-badge">{t('event.speech')}</span>
         <span className="voice-row-text">
           {stateLabel}
           {reason && ` · ${reason}`}
-          {ttsHint && <span style={{ display: 'block', color: 'var(--muted)', marginTop: 4 }}>{ttsHint}</span>}
+          {ttsHint && <span className="voice-row-hint">{ttsHint}</span>}
         </span>
       </div>
     )
@@ -228,7 +231,7 @@ function EventRow({ envelope }: { envelope: AgentEarEventEnvelope }): JSX.Elemen
     const message = safeString(payload.message) ?? ''
     return (
       <div className="voice-row voice-row-error">
-        <span className="voice-row-badge">{t('event.error', { code })}</span>
+        <span className="tag voice-row-badge">{t('event.error', { code })}</span>
         <span className="voice-row-text">{message}</span>
       </div>
     )
@@ -239,7 +242,7 @@ function EventRow({ envelope }: { envelope: AgentEarEventEnvelope }): JSX.Elemen
     const builtin = isBuiltinProposal(envelope)
     return (
       <div className="voice-row voice-row-proposal">
-        <span className="voice-row-badge">{t('event.proposal')}</span>
+        <span className="tag voice-row-badge">{t('event.proposal')}</span>
         <span className="voice-row-text">{text}</span>
         <span className="voice-row-note">
           {builtin ? t('proposal.builtin') : t('proposal.pending')}
@@ -252,7 +255,7 @@ function EventRow({ envelope }: { envelope: AgentEarEventEnvelope }): JSX.Elemen
     const reply = safeString(payload.reply) ?? ''
     return (
       <div className="voice-row voice-row-confirm">
-        <span className="voice-row-badge">{t('event.confirm')}</span>
+        <span className="tag voice-row-badge">{t('event.confirm')}</span>
         <span className="voice-row-text">{reply}</span>
       </div>
     )
@@ -260,7 +263,7 @@ function EventRow({ envelope }: { envelope: AgentEarEventEnvelope }): JSX.Elemen
 
   return (
     <div className="voice-row">
-      <span className="voice-row-badge">{type}</span>
+      <span className="tag voice-row-badge">{type}</span>
     </div>
   )
 }
@@ -282,11 +285,9 @@ interface VoicePanelBoundaryState {
 function VoicePanelFallback(): JSX.Element {
   const t = useT(voicePanelMessages)
   return (
-    <div className="content">
-      <div className="page-title">{t('title')}</div>
-      <div style={{ fontSize: 12, color: '#e05050', padding: '8px 0' }}>
-        {t('boundary.message')}
-      </div>
+    <div className="content tl-page">
+      <PageHeader title={t('title')} />
+      <ToolNotice tone="danger">{t('boundary.message')}</ToolNotice>
     </div>
   )
 }
@@ -339,6 +340,7 @@ function VoicePanelInner(): JSX.Element {
   const [lastCommandId, setLastCommandId] = useState<string | null>(null)
   const [adminBusy, setAdminBusy] = useState(false)
   const [adminError, setAdminError] = useState<AdminErrorKey | null>(null)
+  const speakTitleId = useId()
   // A synchronous guard on top of `adminBusy`: two clicks in the same frame
   // both see the old state, the ref does not.
   const adminInFlight = useRef(false)
@@ -488,171 +490,164 @@ function VoicePanelInner(): JSX.Element {
           ? t('attachment.disabled')
           : t('attachment.detached')
 
+  const adminActions = !attachError && attach !== null ? <>
+    <Button
+      type="button"
+      size="sm"
+      disabled={adminBusy}
+      onClick={() => void runAdmin(() => setAgentEarEnabled(attachDisabled))}
+    >
+      {attachDisabled ? t('admin.enable') : t('admin.disable')}
+    </Button>
+    <Button
+      type="button"
+      size="sm"
+      variant="danger"
+      disabled={adminBusy}
+      onClick={() => void runAdmin(unpairAgentEar)}
+    >
+      {t('admin.unpair')}
+    </Button>
+  </> : undefined
+
   return (
-    <div className="content">
-      <div className="page-title">{t('title')}</div>
-      <div className="page-sub">
-        {t('subtitle', { count: MAX_EVENTS_IN_MEMORY })}
-      </div>
+    <div className="content tl-page">
+      <PageHeader title={t('title')} subtitle={t('subtitle', { count: MAX_EVENTS_IN_MEMORY })} actions={adminActions} />
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-        {!attachError && <>
-          <span
-            className={`status-dot ${attached ? 'online' : attach?.attach_status === 'disabled' ? '' : 'offline'}`}
-          />
-          <span style={{ fontSize: 12 }}>{t('attachment.label', { status: statusLabel })}</span>
-          {attach?.generation !== undefined && (
-            <span style={{ fontSize: 11, color: 'var(--muted)' }}>{t('attachment.generation', { value: attach.generation })}</span>
-          )}
-          {attach && (
-            <span style={{ fontSize: 11, color: 'var(--muted)' }}>
-              {t('attachment.pairedAt')}{' '}
-              <time dateTime={attach.created_at}>{new Date(attach.created_at).toLocaleString(locale)}</time>
-            </span>
-          )}
-        </>}
-        {usage && (
-          <span style={{ fontSize: 11, color: 'var(--muted)', marginLeft: 'auto' }}>
-            {t('usage.summary', { local: totalCalls(usage.local), remote: totalCalls(usage.remote) })}
-          </span>
-        )}
-      </div>
+      {adminError && <ToolNotice tone="danger" role="alert">{t(adminError)}</ToolNotice>}
 
-      {!attachError && attach !== null && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
-          <button
-            type="button"
-            className="btn"
-            style={{ fontSize: 11 }}
-            disabled={adminBusy}
-            onClick={() => void runAdmin(() => setAgentEarEnabled(attachDisabled))}
-          >
-            {attachDisabled ? t('admin.enable') : t('admin.disable')}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            style={{ fontSize: 11 }}
-            disabled={adminBusy}
-            onClick={() => void runAdmin(unpairAgentEar)}
-          >
-            {t('admin.unpair')}
-          </button>
+      {(!attachError || usage) && (
+        <div className="tl-card">
+          <div className="tl-row">
+            {!attachError && <>
+              <span
+                className={`status-dot voice-dot ${attached ? 'online' : attach?.attach_status === 'disabled' ? '' : 'offline'}`}
+              />
+              <div className="tl-row-main">
+                <div className="tl-row-title">{t('attachment.label', { status: statusLabel })}</div>
+                {(attach?.generation !== undefined || attach) && (
+                  <div className="tl-row-desc voice-meta">
+                    {attach?.generation !== undefined && (
+                      <span>{t('attachment.generation', { value: attach.generation })}</span>
+                    )}
+                    {attach && (
+                      <span>
+                        {t('attachment.pairedAt')}{' '}
+                        <time dateTime={attach.created_at}>{new Date(attach.created_at).toLocaleString(locale)}</time>
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </>}
+            {attachError && <div className="tl-row-main" />}
+            {usage && (
+              <span className="tl-hint tl-num">
+                {t('usage.summary', { local: totalCalls(usage.local), remote: totalCalls(usage.remote) })}
+              </span>
+            )}
+          </div>
         </div>
-      )}
-      {adminError && (
-        <div role="alert" style={{ color: '#e05050', fontSize: 12, marginBottom: 8 }}>{t(adminError)}</div>
       )}
 
       {attachChecked && !attachError && attach === null && (
-        <section aria-label={t('pairing.title')} style={{ padding: 16, marginBottom: 12, border: '1px solid var(--border)', borderRadius: 'var(--radius)', background: 'var(--surface2)' }}>
-          <h2 style={{ fontSize: 14, margin: '0 0 12px' }}>{t('pairing.title')}</h2>
-          <ol style={{ margin: 0, paddingInlineStart: 24, fontSize: 13, lineHeight: 2 }}>
-            <li><button type="button" className="btn btn-primary" onClick={() => void window.agent24.openExternal('https://github.com/iDoris-ai/AgentEar/releases/latest')}>{t('pairing.download')}</button></li>
+        <section aria-label={t('pairing.title')} className="tl-card tl-card--pad voice-pairing">
+          <h2 className="tl-card-title">{t('pairing.title')}</h2>
+          <ol>
+            <li><Button type="button" variant="primary" size="sm" onClick={() => void window.agent24.openExternal('https://github.com/iDoris-ai/AgentEar/releases/latest')}>{t('pairing.download')}</Button></li>
             <li>{t('pairing.menu')}</li>
             <li>{t('pairing.allow')}</li>
           </ol>
         </section>
       )}
       {!attachError && attach?.attach_status === 'detached' && (
-        <p style={{ fontSize: 12, color: 'var(--muted)' }}>{t('attachment.detachedHint')}</p>
-      )}
-
-      {modelCalls.length > 0 && (
-        <div style={{ marginBottom: 12 }}>
-          <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 2 }}>{t('model.recent')}</div>
-          {[...modelCalls].reverse().map((c, i) => (
-            <div key={i} style={{ fontSize: 11, color: 'var(--muted)' }}>
-              {formatModelCall(c)}
-            </div>
-          ))}
-        </div>
+        <ToolNotice tone="warning">{t('attachment.detachedHint')}</ToolNotice>
       )}
 
       {attachError && (
-        <div style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 8 }}>
-          {t('attachment.errorHint', { error: attachError })}
-        </div>
-      )}
-      {commandError && (
-        <div style={{ color: '#e05050', fontSize: 12, marginBottom: 8 }}>{commandError}</div>
+        <ToolNotice tone="warning">{t('attachment.errorHint', { error: attachError })}</ToolNotice>
       )}
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12, alignItems: 'center' }}>
-        <select
-          aria-label={t('speak.language')}
-          value={speakLang}
-          onChange={(e) => {
-            const language = SPEAK_LANGS.find(({ value }) => value === e.target.value)
-            if (language) setSpeakLang(language.value)
-          }}
-          style={{ fontSize: 12 }}
-          disabled={!attached}
-        >
-          {SPEAK_LANGS.map((l) => (
-            <option key={l.value} value={l.value}>{t(l.label)}</option>
-          ))}
-        </select>
-        <input
-          aria-label={t('speak.label')}
-          aria-describedby={languageSuggestion ? 'voice-language-hint' : undefined}
-          placeholder={t('speak.placeholder')}
-          value={speakText}
-          maxLength={SPEAK_TEXT_MAX_LENGTH}
-          onChange={(e) => setSpeakText(e.target.value)}
-          disabled={!attached}
-          style={{
-            flex: 1,
-            minWidth: 160,
-            fontSize: 12,
-            padding: '4px 8px',
-            background: 'var(--surface2)',
-            border: '1px solid var(--border)',
-            borderRadius: 6,
-            color: 'var(--text)',
-          }}
-        />
-        <button
-          className="btn btn-primary"
-          style={{ fontSize: 11 }}
-          disabled={!attached || speakText.trim() === ''}
-          onClick={() => void onSpeak()}
-        >
-          {t('speak.action')}
-        </button>
-        <button
-          className="btn"
-          style={{ fontSize: 11 }}
-          disabled={!attached}
-          onClick={() => void onStop()}
-        >
-          {t('speak.stop')}
-        </button>
+      <section className="tl-card tl-card--pad" aria-labelledby={speakTitleId}>
+        <h2 className="tl-card-title" id={speakTitleId}>{t('speak.title')}</h2>
+        {commandError && <ToolNotice tone="danger">{commandError}</ToolNotice>}
+        <div className="voice-speak">
+          <select
+            aria-label={t('speak.language')}
+            value={speakLang}
+            onChange={(e) => {
+              const language = SPEAK_LANGS.find(({ value }) => value === e.target.value)
+              if (language) setSpeakLang(language.value)
+            }}
+            disabled={!attached}
+          >
+            {SPEAK_LANGS.map((l) => (
+              <option key={l.value} value={l.value}>{t(l.label)}</option>
+            ))}
+          </select>
+          <input
+            aria-label={t('speak.label')}
+            aria-describedby={languageSuggestion ? 'voice-language-hint' : undefined}
+            placeholder={t('speak.placeholder')}
+            value={speakText}
+            maxLength={SPEAK_TEXT_MAX_LENGTH}
+            onChange={(e) => setSpeakText(e.target.value)}
+            disabled={!attached}
+          />
+          {/* The one gold button of this page while paired; the pairing guide's download takes it otherwise. */}
+          <Button
+            type="button"
+            variant={attached ? 'primary' : 'secondary'}
+            disabled={!attached || speakText.trim() === ''}
+            onClick={() => void onSpeak()}
+          >
+            {t('speak.action')}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={!attached}
+            onClick={() => void onStop()}
+          >
+            <Icon name="stop" />
+            {t('speak.stop')}
+          </Button>
+        </div>
         {languageSuggestion && (
-          <span id="voice-language-hint" role="status" style={{ flexBasis: '100%', fontSize: 12, color: 'var(--muted)' }}>
-            {t(languageSuggestion.hint)}{' '}
-            <button type="button" className="btn" style={{ fontSize: 11 }} disabled={!attached} onClick={() => setSpeakLang(languageSuggestion.value)}>
+          <ToolNotice role="status" action={
+            <Button type="button" size="sm" disabled={!attached} onClick={() => setSpeakLang(languageSuggestion.value)}>
               {t('speak.switchLanguage', { language: languageSuggestion.name })}
-            </button>
-          </span>
+            </Button>
+          }>
+            <span id="voice-language-hint">{t(languageSuggestion.hint)}</span>
+          </ToolNotice>
         )}
-      </div>
+        {lastCommandId && (
+          <p className="tl-hint">
+            {t('speak.lastCommand')}<code className="tl-mono">{lastCommandId}</code>
+          </p>
+        )}
+      </section>
 
-      {lastCommandId && (
-        <div style={{ fontSize: 10, color: 'var(--muted)', marginBottom: 8 }}>
-          {t('speak.lastCommand')}<code>{lastCommandId}</code>
-        </div>
-      )}
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-        {events.length === 0 && (
-          <div style={{ fontSize: 12, color: 'var(--muted)', padding: '8px 0' }}>
-            {t('events.empty')}
+      <div className={`voice-columns${modelCalls.length > 0 ? ' has-calls' : ''}`}>
+        <ToolGroup title={t('events.title')}>
+          <div className="tl-card voice-events">
+            {events.length === 0 && <p className="tl-empty">{t('events.empty')}</p>}
+            {events.map((e) => (
+              <EventRow key={`${e.session_id}:${e.seq}:${e.event_id}`} envelope={e} />
+            ))}
           </div>
+        </ToolGroup>
+
+        {modelCalls.length > 0 && (
+          <ToolGroup title={t('model.recent')}>
+            <div className="tl-card voice-calls">
+              {[...modelCalls].reverse().map((c, i) => (
+                <div key={i} className="tl-row voice-call">{formatModelCall(c)}</div>
+              ))}
+            </div>
+          </ToolGroup>
         )}
-        {events.map((e) => (
-          <EventRow key={`${e.session_id}:${e.seq}:${e.event_id}`} envelope={e} />
-        ))}
       </div>
     </div>
   )

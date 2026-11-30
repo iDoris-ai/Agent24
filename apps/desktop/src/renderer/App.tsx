@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { Agent24API } from '../main/preload'
 import type { DaemonStartupFailure } from '../shared/ipc-types'
 
@@ -21,6 +21,7 @@ import MemoryPage from './pages/Memory'
 import DocumentsPage from './pages/documents/Documents'
 import ModulesManagerPage from './pages/ModulesManager'
 import { Sidebar } from './capabilities/Sidebar'
+import { AppUpdateBadge } from './components/AppUpdate'
 import { Breadcrumb } from './capabilities/Breadcrumb'
 import { CapabilityPage } from './capabilities/CapabilityPage'
 import CapabilitiesPage from './pages/Capabilities'
@@ -29,10 +30,13 @@ import { revokeKernelConsent } from './kernel-consent/kernelConsentApi'
 import { CapabilitiesProvider, NavPrefsProvider, useCapabilityRoute } from './capabilities/providers'
 import { CapabilitiesContext, NavPrefsContext } from './capabilities/types'
 import { capabilitiesMessages } from './capabilities/capabilities.i18n'
-import logoSidebar from './assets/logo-sidebar.png'
+import { BrandMark, Wordmark } from './components/Brand'
 import { useT } from './i18n'
 import { appMessages } from './App.i18n'
-import { QuickSwitch } from './components/QuickSwitch'
+import { SidebarSearch } from './components/SidebarSearch'
+import { ColumnsContext } from './components/Columns'
+import { Icon } from './components/Icon'
+import { StartupPending, type StartupPendingProps } from './startup/StartupPending'
 
 /** ME4-desktop-model-ui: `GET /api/v1/models`'s `default_model` field
  * (`rust/apps/agent24d/src/routes.rs`) — the daemon's own `DEFAULT_MODEL`
@@ -80,21 +84,36 @@ function BackendOffline({ failure, reasonOpen, onToggleReason, onRetry }: {
   )
 }
 
-export function App({ rememberPage = false }: { rememberPage?: boolean } = {}): JSX.Element {
-  return <CapabilitiesProvider rememberPage={rememberPage}><NavPrefsProvider><AppShell /></NavPrefsProvider></CapabilitiesProvider>
+// VI-04: the macOS traffic lights sit over the sidebar's top-left (hiddenInset).
+const isMacPlatform = (): boolean => typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
+
+export function App({ rememberPage = false, backendReady = true, startup = null }: {
+  rememberPage?: boolean
+  /** Business pages and daemon reads wait until this is true. The shell does not. */
+  backendReady?: boolean
+  startup?: Omit<StartupPendingProps, 'pageTitle'> | null
+} = {}): JSX.Element {
+  return (
+    <CapabilitiesProvider rememberPage={rememberPage} daemonReady={backendReady}>
+      <NavPrefsProvider><AppShell backendReady={backendReady} startup={startup} /></NavPrefsProvider>
+    </CapabilitiesProvider>
+  )
 }
 
-function AppShell(): JSX.Element {
+function AppShell({ backendReady, startup }: {
+  backendReady: boolean
+  startup: Omit<StartupPendingProps, 'pageTitle'> | null
+}): JSX.Element {
   const { route, navigate } = useCapabilityRoute()
   const { defs, open } = useContext(CapabilitiesContext)
   const { prefs } = useContext(NavPrefsContext)
   const selected = route.kind === 'capability' ? defs.find(d => d.id === route.id) : undefined
   const page = route.kind === 'page' ? route.page : selected?.page
   const c = useT(capabilitiesMessages)
-  const statusFor = useCapabilityStatus(page === 'capabilities')
+  const statusFor = useCapabilityStatus(backendReady && page === 'capabilities')
   // M6 C2: the open conversation is seen while the main chat shows and the
   // window has the focus (docs/ui/ASSISTANT-C.md §7).
-  useSeeingOpenConversation(page === 'assistant')
+  useSeeingOpenConversation(backendReady && page === 'assistant')
   useEffect(() => window.agent24.onCliToolSettings?.(() => navigate('settings')), [navigate])
   useEffect(() => {
     if (!prefs.showOverview && route.kind === 'page' && route.page === 'home') open('assistant', 'other')
@@ -106,12 +125,39 @@ function AppShell(): JSX.Element {
   const [refusal, setRefusal] = useState<{ code: string; permanent: boolean } | null>(null)
   const [version, setVersion] = useState<string>('')
   const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [searching, setSearching] = useState(false)
   const [darkMode, setDarkMode] = useState(true)
   // Domain-OS modules actually mounted (state==='mounted') in the daemon (`GET /api/v1/os`) — the Home card.
   const [osModuleCount, setOsModuleCount] = useState(0)
   const [daemonDefaultModel, setDaemonDefaultModel] = useState<string | null>(null)
   const [backendPort, setBackendPort] = useState<number | null>(null)
   const initDone = useRef(false)
+  // Where pages put what goes in the side columns (components/Columns.tsx).
+  const [leftHost, setLeftHost] = useState<HTMLElement | null>(null)
+  const [rightHost, setRightHost] = useState<HTMLElement | null>(null)
+  // P4: a page's own path (文档 › 名称) takes the topbar title's place.
+  const [topHost, setTopHost] = useState<HTMLElement | null>(null)
+  const columns = useMemo(() => ({ left: leftHost, right: rightHost, top: topHost }), [leftHost, rightHost, topHost])
+  const [rightOpen, setRightOpen] = useState(true)
+  const hasRight = page === 'home' || page === 'assistant'
+  const inSettings = page === 'settings'
+  // Back from Settings goes to the page it was opened from.
+  const before = useRef(route)
+  if (!inSettings) before.current = route
+  const leaveSettings = () => {
+    const to = before.current
+    if (to.kind === 'capability') open(to.id, to.origin)
+    else navigate(to.page === 'settings' ? 'home' : to.page)
+  }
+  const mac = isMacPlatform()
+  // The window's material takes the page's theme; the page is see-through
+  // only where the window has a material.
+  useEffect(() => { void window.agent24.setUiTheme?.(darkMode ? 'dark' : 'light') }, [darkMode])
+  useEffect(() => {
+    if (!mac) return
+    document.documentElement.classList.add('glass-window')
+    return () => document.documentElement.classList.remove('glass-window')
+  }, [mac])
 
   // The top bar names only the daemon's default model. No local probe.
   const t = useT(appMessages)
@@ -120,10 +166,12 @@ function AppShell(): JSX.Element {
     : t('llm.notReady')
 
   useEffect(() => {
-    if (initDone.current) return
-    initDone.current = true
+    void window.agent24.getAppVersion?.().then(setVersion)
+  }, [])
 
-    void window.agent24.getAppVersion().then(setVersion)
+  useEffect(() => {
+    if (!backendReady || initDone.current) return
+    initDone.current = true
 
     // Backend health + domain-OS module count polling
     const readStartupFailure = () => {
@@ -161,7 +209,7 @@ function AppShell(): JSX.Element {
     void Promise.resolve(window.agent24.omlxStart()).catch(() => { /* the label comes from the daemon */ })
 
     return () => clearInterval(backendTimer)
-  }, [])
+  }, [backendReady])
 
   const pageTitle = selected ? c(selected.nameKey)
     : page === 'capabilities' ? t('nav.capabilities')
@@ -170,23 +218,29 @@ function AppShell(): JSX.Element {
   const activeId = selected?.id ?? page ?? ''
 
   return (
-    <div className={`app${darkMode ? '' : ' light'}`}>
-      <QuickSwitch />
-      {!sidebarOpen && (
-        <button className="sidebar-expand-btn" onClick={() => setSidebarOpen(true)}>›</button>
-      )}
-
+    <div className={`app${darkMode ? '' : ' light'}${mac ? ' mac' : ''}`}>
+      <ColumnsContext.Provider value={columns}>
       {/* ── Sidebar ── */}
       <aside className={`sidebar${sidebarOpen ? '' : ' collapsed'}`}>
         <div className="sidebar-logo">
-          <img className="sidebar-logo-img" src={logoSidebar} alt="" />
+          <BrandMark className="sidebar-logo-img" />
           <div className="sidebar-logo-text">
-            Agent24
+            <Wordmark className="sidebar-wordmark" />
           </div>
-          <button className="sidebar-collapse-btn" onClick={() => setSidebarOpen(false)}>‹</button>
+          <button className="tool-btn" aria-label={t('sidebar.hide')} title={t('sidebar.hide')} onClick={() => setSidebarOpen(false)}><Icon name="panelLeft" /></button>
         </div>
 
-        <Sidebar activeId={activeId} navigate={navigate} />
+        <SidebarSearch active={searching} setActive={setSearching} openSidebar={() => setSidebarOpen(true)}
+          showChat={() => open('assistant', 'sidebar')} shortcut={mac ? '⌘K' : 'Ctrl K'} />
+        {inSettings && (
+          <div className="sidebar-nav settings-nav" hidden={searching}>
+            <button className="nav-item" onClick={leaveSettings}><Icon name="back" /><span className="nav-label">{t('settings.back')}</span></button>
+            <div className="nav-section">{t('nav.settings')}</div>
+            <div ref={setLeftHost} />
+          </div>
+        )}
+        {/* Kept mounted: a rename or a search in it is not lost. */}
+        <div className="sidebar-main" hidden={inSettings || searching}><Sidebar activeId={activeId} navigate={navigate} showConversations={backendReady} /></div>
 
         <div className="sidebar-footer">
           <div className="backend-status">
@@ -210,21 +264,31 @@ function AppShell(): JSX.Element {
       {/* ── Main ── */}
       <div className={`main${sidebarOpen ? '' : ' sidebar-hidden'}`}>
         <div className="topbar">
-          <span className="topbar-title">{pageTitle}</span>
+          {!sidebarOpen && (
+            <button className="tool-btn" aria-label={t('sidebar.show')} title={t('sidebar.show')} onClick={() => setSidebarOpen(true)}><Icon name="panelLeft" /></button>
+          )}
+          <span className="topbar-title"><span className="topbar-page">{pageTitle}</span><span className="topbar-path" ref={setTopHost} /></span>
+          <AppUpdateBadge />
           {version && <span className="topbar-version">v{version}</span>}
           {(page === 'assistant' || page === 'home') && (
             <span className="topbar-sub">{llmLabel}</span>
           )}
           <button
-            className="theme-toggle-btn"
+            className="tool-btn"
             onClick={() => setDarkMode(d => !d)}
             title={darkMode ? t('theme.toLight') : t('theme.toDark')}
           >
-            {darkMode ? '🌙' : '☀️'}
+            <Icon name={darkMode ? 'moon' : 'sun'} />
           </button>
+          {hasRight && (
+            <button className="tool-btn column-toggle" aria-label={t(rightOpen ? 'column.hide' : 'column.show')} title={t(rightOpen ? 'column.hide' : 'column.show')}
+              aria-expanded={rightOpen} onClick={() => setRightOpen(o => !o)}><Icon name="panelRight" /></button>
+          )}
         </div>
 
         {selected && route.kind === 'capability' && <Breadcrumb capability={selected} origin={route.origin} onBack={() => navigate('capabilities')} />}
+
+        {!backendReady && startup && <StartupPending pageTitle={pageTitle} {...startup} />}
 
         {/* Review M3: the chat suffix no longer takes a default-model prop —
             it shows ONLY the server's own reported model_id (chat-latency.ts),
@@ -235,7 +299,7 @@ function AppShell(): JSX.Element {
             list, input draft and per-conversation session_id (see Chat.tsx's
             `useState(() => genChatSessionId())`), silently starting a new D1
             memory session on every round trip through another page. */}
-        <div
+        {backendReady && <div
           style={
             page === 'assistant'
               ? { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }
@@ -244,12 +308,12 @@ function AppShell(): JSX.Element {
         >
           {/* M6 C2: "The assistant has something to say (n)". */}
           <ProactiveBanner />
-          <ChatPage />
-        </div>
-        {page === 'home' && (
+          <ChatPage shown={page === 'assistant'} />
+        </div>}
+        {backendReady && page === 'home' && (
           <HomePage
             backendOk={backendOk}
-            backendPort={backendPort}
+            defaultModel={daemonDefaultModel}
             refusal={refusal}
             moduleCount={osModuleCount}
             onNavigate={(target) => {
@@ -261,20 +325,27 @@ function AppShell(): JSX.Element {
             }}
           />
         )}
-        {page === 'documents'        && <DocumentsPage />}
-        {page === 'schedules'        && <SchedulesPage />}
-        {page === 'communication'    && <CommunicationPage />}
-        {page === 'voice'            && <VoicePanel />}
-        {page === 'creative'         && <CreativePage />}
-        {page === 'knowledgeBase'    && <KnowledgePage />}
-        {page === 'models'           && <ModelsPage />}
-        {page === 'memory'           && <MemoryPage />}
-        {page === 'settings'         && <SettingsPage key={route.kind === 'page' ? route.key : undefined} initialTab={route.kind === 'page' ? route.initialTab : undefined} />}
-        {page === 'capabilities'     && <CapabilitiesPage statusFor={statusFor} grantsFor={statusFor.grantsFor} isolationFor={statusFor.isolationFor} consentFor={statusFor.consentFor} onRevoke={(id) => { void revokeKernelConsent(id) }} onOpenSettings={() => open('settings/general', 'capabilities', { focus: 'slots' })} />}
-        {page === 'modules-manager'  && <ModulesManagerPage />}
-        {selected && !['assistant', 'documents', 'schedules', 'communication', 'voice', 'creative', 'knowledgeBase', 'models', 'memory', 'modules-manager'].includes(selected.page)
+        {backendReady && page === 'documents'        && <DocumentsPage />}
+        {backendReady && page === 'schedules'        && <SchedulesPage />}
+        {backendReady && page === 'communication'    && <CommunicationPage />}
+        {backendReady && page === 'voice'            && <VoicePanel />}
+        {backendReady && page === 'creative'         && <CreativePage />}
+        {backendReady && page === 'knowledgeBase'    && <KnowledgePage />}
+        {backendReady && page === 'models'           && <ModelsPage />}
+        {backendReady && page === 'memory'           && <MemoryPage />}
+        {backendReady && page === 'settings'         && <SettingsPage key={route.kind === 'page' ? route.key : undefined} initialTab={route.kind === 'page' ? route.initialTab : undefined} />}
+        {backendReady && page === 'capabilities'     && <CapabilitiesPage statusFor={statusFor} grantsFor={statusFor.grantsFor} isolationFor={statusFor.isolationFor} consentFor={statusFor.consentFor} onRevoke={(id) => { void revokeKernelConsent(id) }} onOpenSettings={() => open('settings/general', 'capabilities', { focus: 'slots' })} />}
+        {backendReady && page === 'modules-manager'  && <ModulesManagerPage />}
+        {backendReady && selected && !['assistant', 'documents', 'schedules', 'communication', 'voice', 'creative', 'knowledgeBase', 'models', 'memory', 'modules-manager'].includes(selected.page)
           && <CapabilityPage capability={selected} />}
       </div>
+
+      {/* ── Right column ── */}
+      <aside className="column-right" aria-label={t('column.label')} hidden={!hasRight || !rightOpen}>
+        <div className="column-head">{t(page === 'assistant' ? 'column.conversation' : 'column.status')}</div>
+        <div className="column-body" ref={setRightHost} />
+      </aside>
+      </ColumnsContext.Provider>
     </div>
   )
 }

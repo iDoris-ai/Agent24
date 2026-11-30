@@ -13,6 +13,7 @@ import {
   openConversation,
   refreshGroups,
   refreshHistory,
+  registerReveal,
   renameConversation,
   renameGroup,
   restoreConversation,
@@ -25,10 +26,9 @@ import { HistoryMenu, type MenuEntry } from './HistoryMenu'
 import { useEntryMenu } from './knowledge-entry'
 import { HISTORY_FILTERS, filtersOf, type HistoryFilter } from './filters'
 import { useRunStatuses } from './run-status'
-import type { ChatHistorySummary } from '../../../shared/chat-history'
-
-/** UI-04 T3: with more conversations than this, the list offers a search. */
-export const SEARCH_FROM = 8
+import { Icon } from '../../components/Icon'
+import { ConfirmDialog, TellDialog, type ConfirmAsk } from './ConfirmDialog'
+import './chat.css'
 
 /** Local time as `MM-DD HH:mm`, short enough for the sidebar. */
 export function shortTime(iso: string): string {
@@ -37,11 +37,6 @@ export function shortTime(iso: string): string {
   const two = (n: number) => String(n).padStart(2, '0')
   return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
 }
-
-/** Text for matching: full- and half-width forms alike, case ignored (the
- *  final sigma folded too, which lowercasing alone leaves apart). */
-const fold = (text: string): string => text.normalize('NFKC').toLowerCase().replace(/ς/g, 'σ')
-const haystackOf = (item: ChatHistorySummary): string => fold(`${item.title}\n${item.first_prompt}`)
 
 const clipped = (text: string, chars: number): string => {
   const g = graphemes(text)
@@ -85,26 +80,23 @@ type Opener = { currentTarget: HTMLElement; clientX?: number; clientY?: number }
  *  click; the whole list folds. Deleting asks first, as clearing does.
  *  Archived conversations (UI-06 G3) are listed apart, at the bottom under
  *  "Archived (N)", folded at first; a conversation is archived from its menu
- *  or by dragging it there, and restored from its menu. A search looks
- *  through them too. */
+ *  or by dragging it there, and restored from its menu. */
 export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   const t = useT(chatMessages)
   const entryItem = useEntryMenu()
   const { items, activeId, busy, groups: groupState, archiving } = useSyncExternalStore(subscribeHistory, getHistoryState)
   const groups = groupState.groups
   useEffect(() => { void refreshHistory(); void refreshGroups() }, [])
-  const [query, setQuery] = useState('')
-  const searchRef = useRef<HTMLInputElement>(null)
   // Where keyboard focus goes after a menu or a name box closes: the first
   // of these controls still in the list once it has re-rendered, ending
-  // with the search box and the list's fold, which are always there.
+  // with the list's fold, which is always there.
   const sectionRef = useRef<HTMLElement>(null)
   const focusSoon = (...selectors: string[]) => requestAnimationFrame(() => {
     // Only focus that was lost (it was on the menu or box that closed): if
     // the user has put it somewhere since, it stays there.
     const active = document.activeElement
     if (active !== null && active !== document.body) return
-    for (const selector of [...selectors, '.chat-history-search', '.chat-history-fold']) {
+    for (const selector of [...selectors, '.chat-history-fold']) {
       const el = sectionRef.current?.querySelector<HTMLElement>(selector)
       if (el) { el.focus(); return }
     }
@@ -114,7 +106,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   // Only conversations that are not archived can be dragged.
   const live = useMemo(() => items.filter(item => item.archived_at === null), [items])
   // What each row shows, worked out once per list, not on every keystroke
-  // of a rename or a search. (`t` is new on every render; its text is not.)
+  // of a rename. (`t` is new on every render; its text is not.)
   const untitled = t('newChat')
   const rows = useMemo(() => {
     // Titles shared by more than one conversation get their time beside them.
@@ -135,7 +127,6 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
         title: twin ? `${name} ${when}` : name,
         tip: [name, item.first_prompt && item.first_prompt !== name ? clipped(item.first_prompt, 80) : '', when]
           .filter(Boolean).join(' · '),
-        haystack: haystackOf(item),
       }
     })
   }, [items, groups, untitled])
@@ -143,19 +134,9 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   // Archived ones apart: never in a group's rows, count or Recent.
   const liveRows = rows.filter(row => !row.archived)
   const archivedRows = rows.filter(row => row.archived)
-  // The search, and so its filter, only while the list is long enough to
-  // have one; a query left when the box goes is dropped, so it does not
-  // come back with the box (Low U-12). Archived conversations count: the
-  // search finds them too (D5).
-  const searchable = items.length > SEARCH_FROM
-  useEffect(() => { if (!searchable) setQuery('') }, [searchable])
-  const needle = fold(oneLine(query))
-  const searching = searchable && needle !== ''
-  const shown = searching ? rows.filter(row => row.haystack.includes(needle)) : rows
-
   // M4 A3: the four filters. Each task's status is asked of the daemon and
   // kept up to date by its events; archived conversations are under "all"
-  // only. Another filter than "all" shows a flat list, searched too.
+  // only. Another filter than "all" shows a flat list.
   const [filter, setFilter] = useState<HistoryFilter>('all')
   const taskIds = useMemo(() => live.flatMap(item => item.tasks.map(task => task.run_id)), [live])
   const statuses = useRunStatuses(taskIds)
@@ -165,8 +146,20 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   // before that every filter but "all" is empty. Gone, it leaves "all".
   const hasWork = live.some(item => item.tasks.length > 0 || item.pending.length > 0)
   useEffect(() => { if (!hasWork) setFilter('all') }, [hasWork])
+  // 搜索里打开的会话：展开它所在的分组（或归档、整个列表），再滚到它那一行。
+  useEffect(() => registerReveal(id => {
+    const { items, groups } = getHistoryState()
+    const item = items.find(i => i.id === id)
+    if (!item) return
+    setFilter('all')
+    const fold = item.archived_at !== null ? groups.archive_collapsed ? 'archive' : null
+      : groups.groups.find(g => g.id === item.group_id)?.collapsed ? item.group_id : null
+    const opened = [groups.assistant_collapsed ? 'assistant' : null, fold].filter(f => f !== null)
+    void Promise.all(opened.map(f => setCollapsed(f, false))).then(() =>
+      requestAnimationFrame(() => requestAnimationFrame(() => entry(id)?.scrollIntoView?.({ block: 'nearest' }))))
+  }), [])
   const filtering = hasWork && filter !== 'all'
-  const filtered = filtering ? shown.filter(row => !row.archived && under.get(row.item.id)?.has(filter)) : shown
+  const filtered = filtering ? rows.filter(row => !row.archived && under.get(row.item.id)?.has(filter)) : []
 
   // The conversation being renamed, the title it had when the box opened,
   // and what has been typed so far. The ref makes Enter followed by the
@@ -191,8 +184,8 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     if (!editedArchived || editing === null) return
     editingRef.current = null
     setEditing(null)
-    // Focus that went with the box goes to its row's ⋯ (or the search box,
-    // or the list's fold), not to nowhere.
+    // Focus that went with the box goes to its row's ⋯ (or the
+    // list's fold), not to nowhere.
     focusSoon(rowMenuAt(editing))
   }, [editedArchived])
   const endEdit = (save: boolean, refocus: boolean) => {
@@ -205,16 +198,9 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     // even if the title changed meanwhile (an earlier rename landing). Compared
     // before the cut to 80 characters, so shortening a longer title counts.
     const title = renameTitle(draft)
-    const renamed = save && title && oneLine(draft) !== oneLine(from) ? renameConversation(id, title) : null
-    // From the keyboard, focus goes back to the conversation's entry. When
-    // the new title takes the row out of the results and focus went with it
-    // (it was on the row, or on its buttons after Tab), it moves to the
-    // search box.
+    if (save && title && oneLine(draft) !== oneLine(from)) void renameConversation(id, title)
+    // From the keyboard, focus goes back to the conversation's entry.
     if (refocus) requestAnimationFrame(() => entry(id)?.focus())
-    void renamed?.then(() => requestAnimationFrame(() => {
-      const lost = document.activeElement === null || document.activeElement === document.body
-      if (lost && !entry(id)) searchRef.current?.focus()
-    }))
   }
 
   // A group's name being typed: a new group (`group` null), maybe asked for
@@ -249,9 +235,12 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     // ones in Archived); only a group holding some asks. Counted over every
     // conversation, archived ones too.
     const count = items.filter(item => item.group_id === id).length
-    if (count === 0 || window.confirm(t('history.group.deleteConfirm', { name: group.name, count: String(count) }))) {
-      return deleteGroup(id)
-    }
+    if (count === 0) return deleteGroup(id)
+    // P3-A: asked in ui/'s Dialog (was window.confirm); deleted only on its 「删除」.
+    setAsking({
+      title: t('dialog.groupTitle'), message: t('history.group.deleteConfirm', { name: group.name, count: String(count) }),
+      confirmLabel: t('dialog.delete'), onConfirm: () => { void deleteGroup(id) },
+    })
   }
   // M4 A6: deleting stops the tasks still going on (history.ts), and the
   // question says so when the list knows of some.
@@ -260,14 +249,17 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   const remove = (row: Row) => {
     const count = going(row.item.tasks)
     const ask = count > 0 ? t('history.deleteConfirmTasks', { title: row.title, count: String(count) }) : t('history.deleteConfirm', { title: row.title })
-    if (window.confirm(ask)) return deleteConversation(row.item.id).catch(notStopped)
+    const id = row.item.id
+    setAsking({ title: t('dialog.deleteTitle'), message: ask, confirmLabel: t('dialog.delete'), onConfirm: () => { void deleteConversation(id).catch(notStopped) } })
   }
   // One that could not stop a task stays, and the user is told (Codex A6 C1).
   const notStopped = (err: unknown) => {
-    if (err instanceof Error && err.message === TASKS_NOT_STOPPED) window.alert(t('history.tasksNotStopped'))
+    if (err instanceof Error && err.message === TASKS_NOT_STOPPED) setTold(t('history.tasksNotStopped'))
   }
 
   const [menu, setMenu] = useState<Menu | null>(null)
+  const [asking, setAsking] = useState<ConfirmAsk | null>(null)
+  const [told, setTold] = useState<string | null>(null)
   /** Closed from the keyboard, focus goes to the ⋯ of the conversation or
    *  group the menu was for (wherever its row now is), once what was picked
    *  has been done; a right click's row or heading takes no focus itself. */
@@ -291,7 +283,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     // Archived: brought back, or deleted. Its group is kept for its return.
     { kind: 'item', key: 'restore', label: t('history.menu.restore'), onSelect: () => restoreConversation(row.item.id) },
     ...entryItem(row.item.id),
-    { kind: 'item', key: 'delete', label: t('history.menu.delete'), onSelect: () => remove(row) },
+    { kind: 'item', key: 'delete', label: t('history.menu.delete'), danger: true, focuses: true, onSelect: () => remove(row) },
   ] : [
     { kind: 'item', key: 'rename', label: t('history.menu.rename'), focuses: true, onSelect: () => startEdit(row.item.id, row.item.title) },
     { kind: 'heading', key: 'move-to', label: t('history.menu.moveTo') },
@@ -309,11 +301,12 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     // shows.
     { kind: 'item', key: 'archive', label: t('history.menu.archive'), disabled: busy && row.item.id === activeId,
       onSelect: () => archiveConversation(row.item.id) },
-    { kind: 'item', key: 'delete', label: t('history.menu.delete'), disabled: busy && row.item.id === activeId, onSelect: () => remove(row) },
+    { kind: 'item', key: 'delete', label: t('history.menu.delete'), danger: true, focuses: true, disabled: busy && row.item.id === activeId, onSelect: () => remove(row) },
   ]
   const groupMenu = (id: string): MenuEntry[] => [
     { kind: 'item', key: 'rename', label: t('history.group.rename'), focuses: true, onSelect: () => setNaming({ group: id, moving: null }) },
-    { kind: 'item', key: 'delete', label: t('history.group.delete'), onSelect: () => removeGroup(id) },
+    // One holding conversations asks first: the dialog takes the focus then.
+    { kind: 'item', key: 'delete', label: t('history.group.delete'), danger: true, focuses: items.some(item => item.group_id === id), onSelect: () => removeGroup(id) },
   ]
 
   // Dragging: the conversation being dragged (what a drag carries cannot be
@@ -411,16 +404,14 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
             onClick={() => { openConversation(item.id); showChat() }}
             onDoubleClick={() => startEdit(item.id, item.title)}
             onKeyDown={e => { if (e.key === 'F2') { e.preventDefault(); startEdit(item.id, item.title) } }}>
+            <i className="chat-history-dot" data-state={under.get(item.id)?.has('mine') ? 'mine' : under.get(item.id)?.has('active') ? 'active' : undefined} aria-hidden="true" />
             <span className="chat-history-name">{name}</span>
             {twin && <>{' '}<span className="chat-history-when">{when}</span></>}
-            {searching && row.group !== null && <>{' '}<span className="chat-history-tag">
-              {groups.find(g => g.id === row.group)?.name}</span></>}
-            {searching && archived && <>{' '}<span className="chat-history-tag">{t('history.tag.archived')}</span></>}
           </button>}
         {!renaming && (
           <button type="button" className="chat-history-action" aria-label={t('history.menu.label', { title })} data-row-menu={item.id}
             aria-haspopup="menu" aria-expanded={menu?.kind === 'row' && menu.id === item.id}
-            onClick={e => openMenu('row', item.id, e)}>⋯</button>
+            onClick={e => openMenu('row', item.id, e)}><Icon name="more" /></button>
         )}
       </li>
     )
@@ -431,50 +422,42 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   return (
     <section className="chat-history" aria-label={t('history.label')} ref={sectionRef}>
       <div className={`chat-history-head${over === 'recent' ? ' drop-over' : ''}`} {...dropProps({ kind: 'recent' })}>
-        <button type="button" className="chat-history-fold" aria-expanded={!folded}
+        <button type="button" className="chat-history-fold chat-history-title" aria-expanded={!folded}
           aria-label={t(folded ? 'history.fold.show' : 'history.fold.hide')}
-          onClick={() => void setCollapsed('assistant', !folded)}>{folded ? '▸' : '▾'}</button>
-        <span className="chat-history-head-label">{t('history.recent')}</span>
+          onClick={() => void setCollapsed('assistant', !folded)}>
+          <span className="chat-history-head-label">{t('history.recent')}</span>
+          <Icon name={folded ? 'chevronRight' : 'chevronDown'} size={12} /></button>
         {!folded && <>
-          <button type="button" className="chat-history-clear chat-history-new-group" onClick={() => setNaming({ group: null, moving: null })}>
-            {t('history.group.new')}</button>
-          <button type="button" className="chat-history-clear" disabled={busy} onClick={() => {
+          <button type="button" className="chat-history-clear chat-history-new-group" aria-label={t('history.group.new')} title={t('history.group.new')}
+            onClick={() => setNaming({ group: null, moving: null })}><Icon name="folderPlus" size={14} /></button>
+          <button type="button" className="chat-history-clear" aria-label={t('history.clear')} title={t('history.clear')} disabled={busy} onClick={() => {
             const count = going(items.flatMap(item => item.tasks))
-            if (window.confirm(count > 0 ? t('history.clearConfirmTasks', { count: String(count) }) : t('history.clearConfirm'))) void clearConversations().catch(notStopped)
-          }}>{t('history.clear')}</button>
+            setAsking({
+              title: t('dialog.clearTitle'), message: count > 0 ? t('history.clearConfirmTasks', { count: String(count) }) : t('history.clearConfirm'),
+              confirmLabel: t('dialog.delete'), onConfirm: () => { void clearConversations().catch(notStopped) },
+            })
+          }}><Icon name="trash" size={14} /></button>
         </>}
       </div>
-      {!folded && <div ref={listRef}>
-        {searchable && (
-          <input type="search" className="chat-history-search" aria-label={t('history.search')} ref={searchRef}
-            placeholder={t('history.search')} value={query} onChange={e => setQuery(e.target.value)}
-            onKeyDown={e => {
-              // Escape during an input method's composition drops the candidate.
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return
-              if (e.key === 'Escape' && query !== '') { e.preventDefault(); e.stopPropagation(); setQuery('') }
-            }} />
-        )}
+      {!folded && hasWork && <div className="chat-history-tools">
+        <select className="chat-history-filter" aria-label={t('history.filter.label')} data-on={filtering || undefined}
+          value={filter} onChange={e => setFilter(e.target.value as HistoryFilter)}>
+          {HISTORY_FILTERS.map(f => {
+            const n = f === 'all' ? 0 : count(f)
+            return <option key={f} value={f}>{`${t(`history.filter.${f}`)}${n > 0 ? ` (${n})` : ''}`}</option>
+          })}
+        </select>
+      </div>}
+      {!folded && <div className="chat-history-body" ref={listRef}>
         {naming?.group === null && (
           <div className="chat-history-group-head">
             <NameBox label={t('history.group.nameInput')} initial="" onDone={(name, keyboard) => void nameDone(name, keyboard)} />
           </div>
         )}
-        {hasWork && (
-          <div className="chat-history-filters" role="group" aria-label={t('history.filter.label')}>
-            {HISTORY_FILTERS.map(f => {
-              const n = f === 'all' ? 0 : count(f)
-              return (
-                <button key={f} type="button" className="chat-history-filter" aria-pressed={filter === f} onClick={() => setFilter(f)}>
-                  {t(`history.filter.${f}`)}{n > 0 && <span className="chat-history-filter-count">({n})</span>}
-                </button>
-              )
-            })}
-          </div>
-        )}
-        {filtering || searching
+        {filtering
           ? <>
             {filtered.length === 0 && <p className="chat-history-empty" role="status">
-              {t(filtering && !searching ? 'history.filter.empty' : 'history.noMatch')}</p>}
+              {t('history.filter.empty')}</p>}
             <ul className="chat-history-list">{filtered.map(renderRow)}</ul>
           </>
           : <>
@@ -492,7 +475,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
                     }}>
                     <button type="button" className="chat-history-fold" aria-expanded={!group.collapsed}
                       aria-label={t(group.collapsed ? 'history.group.show' : 'history.group.hide', { name: group.name })}
-                      onClick={() => void setCollapsed(group.id, !group.collapsed)}>{group.collapsed ? '▸' : '▾'}</button>
+                      onClick={() => void setCollapsed(group.id, !group.collapsed)}><Icon name={group.collapsed ? 'chevronRight' : 'chevronDown'} size={14} /></button>
                     {naming?.group === group.id
                       ? <NameBox label={t('history.group.nameInput')} initial={group.name} onDone={(name, keyboard) => void nameDone(name, keyboard)} />
                       : <span className="chat-history-group-name"
@@ -501,7 +484,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
                     <button type="button" className="chat-history-action" aria-label={t('history.group.menu', { name: group.name })}
                       data-group-menu={group.id}
                       aria-haspopup="menu" aria-expanded={menu?.kind === 'group' && menu.id === group.id}
-                      onClick={e => openMenu('group', group.id, e)}>⋯</button>
+                      onClick={e => openMenu('group', group.id, e)}><Icon name="more" /></button>
                   </div>
                   {!group.collapsed && <ul className="chat-history-list">{members.map(renderRow)}</ul>}
                 </div>
@@ -512,7 +495,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
               <div className={`chat-history-group-head${over === 'archive' ? ' drop-over' : ''}`} {...dropProps({ kind: 'archive' })}>
                 <button type="button" className="chat-history-fold" aria-expanded={!archiveFolded}
                   aria-label={t(archiveFolded ? 'history.archive.show' : 'history.archive.hide')}
-                  onClick={() => void setCollapsed('archive', !archiveFolded)}>{archiveFolded ? '▸' : '▾'}</button>
+                  onClick={() => void setCollapsed('archive', !archiveFolded)}><Icon name={archiveFolded ? 'chevronRight' : 'chevronDown'} size={14} /></button>
                 <span className="chat-history-group-name">{t('history.archive.label')}</span>
                 <span className="chat-history-when">{archivedRows.length}</span>
               </div>
@@ -524,6 +507,8 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
         entries={rowMenu(menuRow)} at={menu.at} onClose={closeMenu} />}
       {menu && menuGroup && <HistoryMenu label={t('history.group.menu', { name: menuGroup.name })}
         entries={groupMenu(menuGroup.id)} at={menu.at} onClose={closeMenu} />}
+      {asking && <ConfirmDialog ask={asking} onDone={() => setAsking(null)} />}
+      {told !== null && <TellDialog message={told} onDone={() => setTold(null)} />}
     </section>
   )
 }

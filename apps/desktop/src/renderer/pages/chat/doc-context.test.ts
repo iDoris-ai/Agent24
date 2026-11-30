@@ -5,6 +5,15 @@ afterEach(() => resetDocContextForTests())
 const doc = { id: 'd1', title: '合同', revision: 2 }
 
 describe('F1 document context', () => {
+  it('reads an Office document as the PDF it was converted to', async () => {
+    const asked: Array<[string, number]> = []
+    await documentText({ ...doc, readAs: { id: 'pdf1', revision: 1 } }, async (req) => {
+      asked.push([req.documentId, req.revision])
+      return { ok: true as const, data: { blocks: [{ text: '正文' }], next_cursor: null } }
+    })
+    expect(asked).toEqual([['pdf1', 1]])
+  })
+
   it('binds the asked document to the next empty conversation, once', () => {
     askAboutDocument(doc)
     expect(pendingDocument()).toEqual(doc)

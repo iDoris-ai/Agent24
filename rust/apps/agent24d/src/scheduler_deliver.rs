@@ -22,6 +22,7 @@ use agent24_os_proto::kernel_call::{
 use agent24_scheduler::{DeferReason, FireId, FireOutcome, ModuleScheduleKey};
 use axum::http::{HeaderName, HeaderValue};
 
+use crate::component_activation::{ActivateError, ComponentActivation};
 use crate::domain::Supervisors;
 
 /// design §5.4/v3 L-F: production limits — 10s per attempt, 64 KiB of
@@ -42,6 +43,7 @@ pub const PRODUCTION_LIMITS: KernelLimits = KernelLimits {
 /// Unset ⇒ every module fire is `Deferred(MountPending)`.
 pub struct ModuleDeliverer {
     supervisors: OnceLock<Arc<Supervisors>>,
+    activation: OnceLock<Arc<ComponentActivation>>,
     ids: KernelRequestIds,
     limits: KernelLimits,
 }
@@ -51,6 +53,7 @@ impl ModuleDeliverer {
     pub fn new(limits: KernelLimits) -> Self {
         Self {
             supervisors: OnceLock::new(),
+            activation: OnceLock::new(),
             ids: KernelRequestIds::new_random(),
             limits,
         }
@@ -76,6 +79,21 @@ impl ModuleDeliverer {
         }
     }
 
+    /// Same once-only rule as [`Self::set_supervisors`]. Unset keeps delivery
+    /// from starting a process (the eager mount path).
+    pub fn set_activation(&self, activation: Arc<ComponentActivation>) {
+        if self.activation.set(activation).is_err() {
+            tracing::warn!(
+                "ModuleDeliverer::set_activation called more than once; the first call wins"
+            );
+            debug_assert!(
+                false,
+                "ModuleDeliverer::set_activation called twice — should be set exactly once, \
+                 after mount_all"
+            );
+        }
+    }
+
     /// design §5.1/§5.3: find the module's live generation, then delegate to
     /// [`Self::deliver_on`]. Never panics, never blocks the tick — the
     /// delivery pump awaits this once per attempt, at most
@@ -93,6 +111,22 @@ impl ModuleDeliverer {
                 reason: DeferReason::MountPending,
             };
         };
+        if let Some(activation) = self.activation.get() {
+            match activation.ensure(&owner.owner_module).await {
+                Ok(()) => {}
+                Err(ActivateError::NotInstalled) => {}
+                Err(ActivateError::ShuttingDown) => {
+                    return FireOutcome::Deferred {
+                        reason: DeferReason::Stopping,
+                    };
+                }
+                Err(ActivateError::Failed(_)) => {
+                    return FireOutcome::Deferred {
+                        reason: DeferReason::NotReady,
+                    };
+                }
+            }
+        }
         let Some(current) = supervisors.running_slot(&owner.owner_module) else {
             return FireOutcome::Deferred {
                 reason: DeferReason::NotRunning,

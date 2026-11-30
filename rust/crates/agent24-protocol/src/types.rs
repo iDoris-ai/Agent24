@@ -134,7 +134,8 @@ pub struct DomainOsView {
     pub state: String,
     /// Why, when there is a reason worth acting on — a degradation or a refusal
     /// — or, for a `mounted` out-of-process module, a passing state worth
-    /// knowing (`starting`, `stopping`, and `stop requested` for one `os
+    /// knowing (`starting`, `standby` while a cold module waits for first use,
+    /// `stopping`, and `stop requested` for one `os
     /// disable` asked to stop that still admits requests), and for a module
     /// `disabled` while it ran, `stopping` until it has drained and stopped
     /// (SUP-5). Absent for a

@@ -79,6 +79,14 @@ export function useLocale(): Locale {
   return useSyncExternalStore(subscribe, getLocale, getLocale)
 }
 
+/** A date and time for display, in the UI's language: an ISO string or epoch
+ *  milliseconds. Anything that does not read as a date is shown as it came. */
+export function formatDateTime(value: string | number, locale: Locale = current): string {
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return String(value)
+  return new Intl.DateTimeFormat(HTML_LANG[locale], { dateStyle: 'medium', timeStyle: 'short' }).format(d)
+}
+
 /** Non-hook lookup, for module-level helpers that are called during render. */
 export function translate<K extends string>(m: Messages<K>, key: K, vars?: Vars, locale: Locale = current): string {
   return lookup(m, key, vars, locale)

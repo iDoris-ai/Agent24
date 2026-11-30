@@ -92,6 +92,43 @@ fn install(home: &Path) {
     agent24_os_packages::test_support::seal_python_script(&dir).unwrap();
 }
 
+/// Installed and enabled, with no process yet. `GET /api/v1/os` does not start it.
+fn assert_probe_cold(port: u16, token: &str) {
+    let (status, body) = call(port, token, "GET", "/api/v1/os", "");
+    assert_eq!(status, 200, "{body}");
+    let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let probe = list["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "probe")
+        .unwrap_or_else(|| panic!("probe in the list: {body}"));
+    assert_eq!(
+        (
+            probe["enabled"].as_bool(),
+            probe["state"].as_str(),
+            probe["detail"].as_str(),
+        ),
+        (Some(true), Some("mounted"), Some("standby")),
+        "probe must stay cold until a real request: {probe}"
+    );
+}
+
+/// `GET /api/v1/probe/hi`. The module closes the socket once it is up; the
+/// provider observation, not this status line, is the business signal.
+fn wake_probe(port: u16, token: &str) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    write!(
+        s,
+        "GET /api/v1/probe/hi HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n\
+         authorization: Bearer {token}\r\nconnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut raw = Vec::new();
+    let _ = s.read_to_end(&mut raw);
+}
+
 /// `method path` with the daemon's token and a JSON `body`: `(status, body)`.
 fn call(port: u16, token: &str, method: &str, path: &str, body: &str) -> (u16, String) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -304,6 +341,11 @@ fn model_shutdown_wiring_lands_the_cancelled_call_in_the_store() {
     kernel_consent_fixture::allow_kernel(home.path(), "probe", &["models"]);
     let provider = start_hanging_provider();
     let mut d = start(home.path(), provider.port);
+    assert_probe_cold(d.port, &d.token);
+    // The module calls `_a24/model/complete` from its own startup, after
+    // handshake. A real request on its namespace is what starts it; the
+    // accept thread closes that connection without a status line.
+    wake_probe(d.port, &d.token);
 
     provider
         .saw_request
