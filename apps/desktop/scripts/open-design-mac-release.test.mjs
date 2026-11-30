@@ -28,16 +28,17 @@ import {
 } from './open-design-mac-release.mjs'
 
 test('versionFromReleaseTag strips the leading v and keeps the prerelease suffix', () => {
-  assert.equal(desktopPackageVersion(), '0.7.0')
-  assert.equal(versionFromReleaseTag('v0.7.0-preview.20261028.10'), '0.7.0-preview.20261028.10')
-  assert.equal(versionFromReleaseTag('v0.7.0'), '0.7.0')
-  assert.equal(versionFromReleaseTag('v0.7.0-rc.1'), '0.7.0-rc.1')
+  const version = JSON.parse(fs.readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version
+  assert.equal(desktopPackageVersion(), version)
+  for (const suffix of ['', '-preview.20261028.10', '-rc.1']) {
+    assert.equal(versionFromReleaseTag(`v${version}${suffix}`), `${version}${suffix}`)
+  }
 })
 
 test('versionFromReleaseTag refuses a tag that does not start with the desktop package version', () => {
-  assert.throws(() => versionFromReleaseTag('v1.2.3'), /package\.json version 0\.7\.0/)
-  assert.throws(() => versionFromReleaseTag('v0.6.1'), /package\.json version 0\.7\.0/)
-  assert.throws(() => versionFromReleaseTag('v0.6.1-preview.1'), /package\.json version 0\.7\.0/)
+  assert.throws(() => versionFromReleaseTag('v1.2.3', '0.7.0'), /package\.json version 0\.7\.0/)
+  assert.throws(() => versionFromReleaseTag('v0.6.1', '0.7.0'), /package\.json version 0\.7\.0/)
+  assert.throws(() => versionFromReleaseTag('v0.6.1-preview.1', '0.7.0'), /package\.json version 0\.7\.0/)
 })
 
 test('versionFromReleaseTag refuses a missing or malformed tag (never falls back to package.json)', () => {
