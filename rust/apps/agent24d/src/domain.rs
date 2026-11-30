@@ -8659,4 +8659,268 @@ while f.readline():
             let _ = s.handle.stop().await;
         }
     }
+
+    async fn os_row(
+        state: &crate::server::AppState,
+        path: &std::path::Path,
+        name: &str,
+    ) -> serde_json::Value {
+        let response = crate::os_routes::render_at(state, Some(path.to_path_buf()));
+        assert!(response.status().is_success(), "{}", response.status());
+        let bytes = axum::body::to_bytes(response.into_body(), 256 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        body["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|module| module["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} missing from {body}"))
+    }
+
+    async fn component_row(state: &crate::server::AppState, name: &str) -> serde_json::Value {
+        let body = crate::component_routes::host_components_json(state).await;
+        body["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| component["id"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} missing from {body}"))
+    }
+
+    /// A stop that passes the pre-check and runs `retire` before `start_with`
+    /// answers with no supervisor registered. The re-check under that lock
+    /// must not spawn: the launch log stays empty.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retire_in_the_start_window_does_not_spawn() {
+        use crate::component_activation::{ActivateError, ActivationPhase, StartWindow};
+
+        let tmp = tempfile::Builder::new()
+            .prefix("a24")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let packages = tmp.path().join("packages");
+        let log = tmp.path().join("launch.log");
+        write_logged(&packages, "racebox", &log, false);
+        let mut host = test_host(tmp.path());
+        let activation =
+            crate::component_activation::ComponentActivation::new(host.shutdown.clone());
+        host.activation = Some(std::sync::Arc::clone(&activation));
+        let hub = crate::events::EventsHub::default();
+        let (_app, reports, _) = mount_all(
+            &discovered(&packages),
+            &tmp.path().join("os"),
+            &hub,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Ok(&host),
+            &test_approval_broker(&hub).await,
+            test_callback_deps().await,
+        )
+        .await;
+        assert_eq!(activation.phase("racebox"), ActivationPhase::Cold);
+
+        let window = StartWindow::new();
+        activation.arm_start_window(std::sync::Arc::clone(&window));
+        let mut state = crate::server::tests::state().await;
+        state.activation = Some(std::sync::Arc::clone(&activation));
+        state.supervisors = Some(std::sync::Arc::clone(&host.supervisors));
+        state.os_reports = std::sync::Arc::new(reports);
+
+        let starter = {
+            let activation = std::sync::Arc::clone(&activation);
+            tokio::spawn(async move { activation.ensure("racebox").await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), window.entered())
+            .await
+            .expect("launch never reached the gap before start_with");
+        let stopped = crate::os_routes::stop_now_os(
+            axum::extract::State(state),
+            axum::extract::Path("racebox".to_owned()),
+        )
+        .await;
+        assert!(stopped.status().is_success(), "{}", stopped.status());
+        let bytes = axum::body::to_bytes(stopped.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["stopped"], true, "{body}");
+        assert!(
+            host.supervisors.statuses().is_empty(),
+            "the stop answered before any supervisor was registered"
+        );
+        window.release();
+
+        assert_eq!(
+            starter.await.unwrap(),
+            Err(ActivateError::Failed("disabled".to_owned()))
+        );
+        assert_eq!(activation.phase("racebox"), ActivationPhase::Failed);
+        assert!(
+            host.supervisors.statuses().is_empty(),
+            "the re-check must not register a supervisor after the stop"
+        );
+        assert!(
+            !host.supervisors.is_disabled("racebox"),
+            "a supervisor was started and then disabled after the stop had answered"
+        );
+        assert!(!activation.launch_order().iter().any(|n| n == "racebox"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            let written = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(
+                !written.lines().any(|line| line == "racebox"),
+                "the module started after the stop answered:\n{written}"
+            );
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        for supervised in host.supervisors.close().running {
+            let _ = supervised.handle.stop().await;
+        }
+    }
+
+    /// A cold module is mounted and waiting, on `os list` and `/components`.
+    /// `stop_now` and a disable followed by enable both retire it for this
+    /// process, so the list asks for a restart while a module that was never
+    /// retired stays on standby.
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cold_module_is_standby_and_reenable_after_retire_needs_a_restart() {
+        use crate::component_activation::ActivateError;
+
+        let tmp = tempfile::Builder::new()
+            .prefix("a24")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let packages = tmp.path().join("packages");
+        let log = tmp.path().join("launch.log");
+        for name in ["showbox", "stopbox", "backbox"] {
+            write_logged(&packages, name, &log, false);
+        }
+        let mut host = test_host(tmp.path());
+        let activation =
+            crate::component_activation::ComponentActivation::new(host.shutdown.clone());
+        host.activation = Some(std::sync::Arc::clone(&activation));
+        let hub = crate::events::EventsHub::default();
+        let (_app, reports, _) = mount_all(
+            &discovered(&packages),
+            &tmp.path().join("os"),
+            &hub,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Ok(&host),
+            &test_approval_broker(&hub).await,
+            test_callback_deps().await,
+        )
+        .await;
+        let mut state = crate::server::tests::state().await;
+        state.activation = Some(std::sync::Arc::clone(&activation));
+        state.supervisors = Some(std::sync::Arc::clone(&host.supervisors));
+        state.os_reports = std::sync::Arc::new(reports);
+        let cfg_path = tmp.path().join("os.json");
+
+        for name in ["showbox", "stopbox", "backbox"] {
+            let row = os_row(&state, &cfg_path, name).await;
+            assert_eq!(row["enabled"], true, "{name} {row}");
+            assert_eq!(row["state"], "mounted", "{name} {row}");
+            assert_eq!(row["detail"], "standby", "{name} {row}");
+            assert_eq!(row["restart_required"], false, "{name} {row}");
+            let component = component_row(&state, name).await;
+            assert_eq!(component["state"], "installed", "{name} {component}");
+            assert_eq!(component["reason"], "standby", "{name} {component}");
+        }
+
+        let stopped = crate::os_routes::stop_now_os(
+            axum::extract::State(state.clone()),
+            axum::extract::Path("stopbox".to_owned()),
+        )
+        .await;
+        assert!(stopped.status().is_success(), "{}", stopped.status());
+        let stopped_row = os_row(&state, &cfg_path, "stopbox").await;
+        assert_eq!(stopped_row["enabled"], true, "{stopped_row}");
+        assert_eq!(stopped_row["state"], "degraded", "{stopped_row}");
+        assert_eq!(stopped_row["detail"], "stopped", "{stopped_row}");
+        assert_eq!(stopped_row["restart_required"], true, "{stopped_row}");
+        let stopped_component = component_row(&state, "stopbox").await;
+        assert_eq!(stopped_component["state"], "stopped", "{stopped_component}");
+        assert!(
+            stopped_component.get("reason").is_none(),
+            "{stopped_component}"
+        );
+        assert_eq!(
+            activation.ensure("stopbox").await,
+            Err(ActivateError::Failed("disabled".to_owned()))
+        );
+
+        let disable = crate::os_routes::patch_os_at(
+            axum::extract::State(state.clone()),
+            axum::extract::Path("backbox".to_owned()),
+            axum::http::Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/os/backbox")
+                .body(axum::body::Body::from(r#"{"enabled":false}"#))
+                .unwrap(),
+            Some(cfg_path.clone()),
+        )
+        .await;
+        assert!(disable.status().is_success(), "{}", disable.status());
+        let enable = crate::os_routes::patch_os_at(
+            axum::extract::State(state.clone()),
+            axum::extract::Path("backbox".to_owned()),
+            axum::http::Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/os/backbox")
+                .body(axum::body::Body::from(r#"{"enabled":true}"#))
+                .unwrap(),
+            Some(cfg_path.clone()),
+        )
+        .await;
+        assert!(enable.status().is_success(), "{}", enable.status());
+        let enabled_row = os_row(&state, &cfg_path, "backbox").await;
+        assert_eq!(enabled_row["enabled"], true, "{enabled_row}");
+        assert_eq!(enabled_row["state"], "degraded", "{enabled_row}");
+        assert_eq!(enabled_row["detail"], "stopped", "{enabled_row}");
+        assert_eq!(enabled_row["restart_required"], true, "{enabled_row}");
+        let enabled_component = component_row(&state, "backbox").await;
+        assert_eq!(enabled_component["state"], "stopped", "{enabled_component}");
+        assert_eq!(
+            activation.ensure("backbox").await,
+            Err(ActivateError::Failed("disabled".to_owned()))
+        );
+
+        let waiting = os_row(&state, &cfg_path, "showbox").await;
+        assert_eq!(waiting["state"], "mounted", "{waiting}");
+        assert_eq!(waiting["detail"], "standby", "{waiting}");
+        assert_eq!(waiting["restart_required"], false, "{waiting}");
+        let waiting_component = component_row(&state, "showbox").await;
+        assert_eq!(
+            waiting_component["state"], "installed",
+            "{waiting_component}"
+        );
+        assert_eq!(
+            waiting_component["reason"], "standby",
+            "{waiting_component}"
+        );
+
+        activation.ensure("showbox").await.unwrap();
+        let written = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(written.lines().filter(|line| *line == "showbox").count(), 1);
+        assert!(
+            !written
+                .lines()
+                .any(|line| line == "stopbox" || line == "backbox"),
+            "{written}"
+        );
+        for supervised in host.supervisors.close().running {
+            let _ = supervised.handle.stop().await;
+        }
+    }
 }

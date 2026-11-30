@@ -98,6 +98,19 @@ struct Inner {
     retired: HashSet<String>,
 }
 
+/// What a list should show for a name [`ComponentActivation`] knows about.
+///
+/// [`Status::Stopped`] is a supervisor that has ended, or a registration
+/// that was retired or failed. A cold module that has not been asked to
+/// start is [`Self::Standby`], not a stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModuleReading {
+    /// A supervisor status, or the synthesized starting/stopped reading.
+    Status(Status),
+    /// Registered and not started. First use starts it.
+    Standby,
+}
+
 enum Seen {
     Missing,
     Dead(String),
@@ -120,6 +133,38 @@ pub struct ComponentActivation {
     epoch_tx: watch::Sender<u64>,
     epoch_rx: watch::Receiver<u64>,
     inner: Mutex<Inner>,
+    /// Test seam: entered after the pre-check and before `start_with`, so a
+    /// retire can land in that window. Production leaves it empty.
+    #[cfg(test)]
+    start_window: Mutex<Option<Arc<StartWindow>>>,
+}
+
+/// Pauses the first start between the retired pre-check and
+/// `supervisors.start_with`. The re-check runs under the supervisors lock,
+/// after [`StartWindow::release`].
+#[cfg(test)]
+#[derive(Default)]
+pub struct StartWindow {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl StartWindow {
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Resolves once `launch` is inside the window.
+    pub async fn entered(&self) {
+        self.entered.notified().await;
+    }
+
+    /// Lets `launch` take the supervisors lock and re-check retire.
+    pub fn release(&self) {
+        self.release.notify_one();
+    }
 }
 
 impl ComponentActivation {
@@ -137,7 +182,18 @@ impl ComponentActivation {
                 epoch: 0,
                 retired: HashSet::new(),
             }),
+            #[cfg(test)]
+            start_window: Mutex::new(None),
         })
+    }
+
+    /// Arm the window in front of the next `start_with`. Tests only.
+    #[cfg(test)]
+    pub fn arm_start_window(&self, window: Arc<StartWindow>) {
+        *self
+            .start_window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(window);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -171,7 +227,10 @@ impl ComponentActivation {
         }
     }
 
-    fn is_retired(&self, name: &str) -> bool {
+    /// Hot stop, disable, or uninstall has retired `name` for this process.
+    /// Enable does not clear it.
+    #[must_use]
+    pub fn is_retired(&self, name: &str) -> bool {
         self.lock().retired.contains(name)
     }
 
@@ -236,16 +295,21 @@ impl ComponentActivation {
 
     /// Component discovery can precede the first supervisor. Only its actual
     /// handshake may report Running.
-    pub fn live_status(&self, name: &str) -> Option<Status> {
+    ///
+    /// A cold module outside [`WARMUP_ORDER`] is [`ModuleReading::Standby`]:
+    /// mounted, and started on first use. [`Status::Stopped`] stays the
+    /// reading after retire or a failed start, so that case and a module
+    /// that has not started yet stay distinct.
+    pub fn live_status(&self, name: &str) -> Option<ModuleReading> {
         let inner = self.lock();
         Some(match inner.entries.get(name)? {
-            Phase::Cold(_) if !WARMUP_ORDER.contains(&name) => Status::Stopped,
-            Phase::Cold(_) | Phase::Launching => Status::Starting {
+            Phase::Cold(_) if !WARMUP_ORDER.contains(&name) => ModuleReading::Standby,
+            Phase::Cold(_) | Phase::Launching => ModuleReading::Status(Status::Starting {
                 attempt: 1,
                 after: None,
-            },
-            Phase::Live(rx) => rx.borrow().clone(),
-            Phase::Dead(_) => Status::Stopped,
+            }),
+            Phase::Live(rx) => ModuleReading::Status(rx.borrow().clone()),
+            Phase::Dead(_) => ModuleReading::Status(Status::Stopped),
         })
     }
 
@@ -331,8 +395,33 @@ impl ComponentActivation {
             self.finish_dead(name, "disabled");
             return Err(ActivateError::Failed("disabled".to_owned()));
         }
+        // The pre-check above drops the activation lock before `start_with`
+        // takes the supervisors lock. `retire` then `hand_off` can both finish
+        // in that gap and answer "stopped" while nothing is registered.
+        // Re-check inside the closure: it holds the same lock `hand_off`
+        // needs, so either this closure sees the retire, or `hand_off` sees
+        // the supervisor this closure just registered.
+        #[cfg(test)]
+        {
+            let window = self
+                .start_window
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(window) = window {
+                window.entered.notify_one();
+                window.release.notified().await;
+            }
+        }
         let supervised_name = name.to_owned();
+        enum StartMiss {
+            Retired,
+            Slot(agent24_os_proto::supervisor::SlotHeld),
+        }
         let started = supervisors.start_with(|| {
+            if self.is_retired(name) {
+                return Err(StartMiss::Retired);
+            }
             agent24_os_proto::supervisor::supervise(
                 spec,
                 callback_dir,
@@ -348,13 +437,18 @@ impl ComponentActivation {
                 handle,
                 current: Arc::clone(&current),
             })
+            .map_err(StartMiss::Slot)
         });
         match started {
             None => {
                 self.finish_dead(name, "shutting down");
                 return Err(ActivateError::ShuttingDown);
             }
-            Some(Err(err)) => {
+            Some(Err(StartMiss::Retired)) => {
+                self.finish_dead(name, "disabled");
+                return Err(ActivateError::Failed("disabled".to_owned()));
+            }
+            Some(Err(StartMiss::Slot(err))) => {
                 let reason = err.to_string();
                 self.finish_dead(name, &reason);
                 return Err(ActivateError::Failed(reason));
