@@ -150,8 +150,11 @@ export class LiteKnowledge {
 
   /** Stop and launch again (self-repair): a new process, a new key. */
   async restart(): Promise<void> {
-    await this.disable()
-    await this.enable()
+    const stopped = this.disable()
+    const epoch = this.epoch
+    await stopped
+    // Turned off while it was stopping: that stands.
+    if (this.epoch === epoch) await this.enable()
   }
 
   private async installThenStart(): Promise<void> {

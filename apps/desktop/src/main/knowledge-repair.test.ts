@@ -8,7 +8,7 @@ function rig(init: { source?: 'local' | 'remote'; enabled?: boolean; lite?: Lite
   const s = {
     source: init.source ?? 'local', enabled: init.enabled ?? true, lite: init.lite ?? ({ phase: 'ready' } as LiteKnowledgeStatus),
     reach: init.reach ?? ('ok' as Reach), binding: init.binding === undefined ? 'b#1' : init.binding,
-    http: init.http ?? {}, now: 0,
+    http: init.http ?? {}, now: 0, duringCheck: undefined as (() => void) | undefined,
   }
   const status = () => ({ enabled: s.enabled, source: s.source, reachability: { state: s.reach, checkedAt: null } }) as KnowledgeStatus
   const lite = {
@@ -19,7 +19,7 @@ function rig(init: { source?: 'local' | 'remote'; enabled?: boolean; lite?: Lite
   const asked: string[] = []
   const repair = new KnowledgeRepair({
     controller: () => ({
-      status, checkReachability: async () => status(), viewBinding: () => s.binding,
+      status, checkReachability: async () => { s.duringCheck?.(); return status() }, viewBinding: () => s.binding,
       activeTarget: () => ({ endpoint: 'http://127.0.0.1:5000/api/v1', knowledgeBaseIds: ['kb'] }),
     }),
     lite: () => lite,
@@ -84,6 +84,19 @@ describe('KnowledgeRepair', () => {
     expect(await t.repair.run(false)).toMatchObject({ cause: 'off', tried: [] })
     expect(t.lite.enable).not.toHaveBeenCalled()
     expect(t.asked).toEqual([])
+  })
+
+  it.each([
+    ['turned off', { enabled: false }],
+    ['switched to remote', { source: 'remote' as const }],
+  ])('%s while it is being looked into: the Lite is not started again', async (_name, change) => {
+    const t = rig({ reach: 'unreachable' })
+    t.s.duringCheck = () => Object.assign(t.s, change)
+    const report = await t.repair.run(false)
+    expect(t.lite.restart).not.toHaveBeenCalled()
+    expect(t.lite.enable).not.toHaveBeenCalled()
+    expect(report.reopen).toBe(false)
+    expect(report.local).toBe(t.s.source === 'local')
   })
 
   it('reopens on its own once per binding in the window; asked by the user, always', async () => {

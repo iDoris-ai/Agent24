@@ -50,21 +50,27 @@ export class KnowledgeRepair {
         local_start_failed: () => this.startLite(),
         local_downloading: () => this.waitLite(),
         local_starting: () => this.waitLite(),
-        unreachable: () => (local ? this.restartLite() : this.sleep(REMOTE_RETRY_MS)),
+        unreachable: () => (this.local() ? this.restartLite() : this.sleep(REMOTE_RETRY_MS)),
         // The Lite's key is made at launch: a new launch is a new key. A remote key is the user's.
         ...(local ? { unauthorized: () => this.restartLite() } : {}),
       },
     })
-    if (cause !== null) return { cause, tried, local, reopen: false }
+    // The source may have been switched on the way.
+    if (cause !== null) return { cause, tried, local: this.local(), reopen: false }
     const binding = this.deps.controller()?.viewBinding() ?? null
     const last = this.reopened
     const reopen = binding !== null && (manual || last === null || last.binding !== binding || this.now() - last.at >= REOPEN_WINDOW_MS)
     if (reopen && !manual) this.reopened = { binding, at: this.now() }
-    return { cause: null, tried, local, reopen }
+    return { cause: null, tried, local: this.local(), reopen }
   }
 
   private local(): boolean {
     return this.deps.controller()?.status().source === 'local'
+  }
+
+  /** Asked again before every start: the user may have turned Knowledge off or switched the source meanwhile. */
+  private wantsLite(): boolean {
+    return this.local() && this.deps.controller()?.status().enabled === true
   }
 
   private async diagnose(): Promise<KnowledgeRepairCause | null> {
@@ -112,11 +118,13 @@ export class KnowledgeRepair {
   }
 
   private async startLite(): Promise<void> {
+    if (!this.wantsLite()) return
     await this.deps.lite()?.enable()
     await this.waitLite()
   }
 
   private async restartLite(): Promise<void> {
+    if (!this.wantsLite()) return
     await this.deps.lite()?.restart()
     await this.waitLite()
   }
