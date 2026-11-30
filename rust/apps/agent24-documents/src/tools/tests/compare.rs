@@ -147,7 +147,7 @@ async fn a_second_document_in_the_trash_is_said_to_be_deleted() {
     let (_d, state) = setup().await;
     exec(
         &state,
-        &format!("UPDATE documents SET deleted_at = '2026-11-23T00:00:00.000Z' WHERE id = '{W2}'"),
+        &format!("UPDATE documents SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = '{W2}'"),
     )
     .await;
     let p = payload(
