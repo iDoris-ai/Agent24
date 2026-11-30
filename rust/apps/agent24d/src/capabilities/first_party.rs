@@ -765,6 +765,7 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
             ("POST", "/api/v1/attached")
                 | ("POST", "/api/v1/os/{name}/delegation")
                 | ("POST", "/api/v1/os/{name}/kernel-consent")
+                | ("POST", "/api/v1/os/{name}/adopt")
                 | ("POST", "/api/v1/os/{name}/bundled-install")
                 | ("PUT", "/api/v1/os/trusted-teams/{team}")
                 | ("DELETE", "/api/v1/os/trusted-teams/{team}")
@@ -1992,6 +1993,25 @@ mod tests {
             path: path.into(),
             body_sha256: body_digest(body),
             client_summary: "CLIENT SECRET".into(),
+        }
+    }
+
+    #[test]
+    fn first_party_shell_can_elevate_a_named_bundled_adoption() {
+        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
+        for (path, body, allowed) in [
+            ("/api/v1/os/documents/adopt", b"{}".as_slice(), true),
+            (
+                "/api/v1/os/documents/adopt",
+                br#"{"path":"/tmp/x"}"#.as_slice(),
+                false,
+            ),
+            ("/api/v1/os/other/adopt", b"{}".as_slice(), false),
+        ] {
+            let summary = resolve_target(&idoris("POST", path, body))
+                .ok()
+                .and_then(|target| authority.target_summary("id", &target));
+            assert_eq!(summary.is_some(), allowed, "{path}");
         }
     }
 
