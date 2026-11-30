@@ -57,7 +57,7 @@ function lastRoute(remember: boolean): Route {
   return home
 }
 
-export function CapabilitiesProvider({ children, rememberPage = false }: { children: ReactNode; rememberPage?: boolean }) {
+export function CapabilitiesProvider({ children, rememberPage = false, daemonReady = true }: { children: ReactNode; rememberPage?: boolean; daemonReady?: boolean }) {
   const [{ defs, moduleInventory }, setRegistry] = useState<Pick<CapabilitiesApi, 'defs' | 'moduleInventory'>>({ defs: CAPABILITIES })
   const [route, setRoute] = useState<Route>(() => lastRoute(rememberPage))
   const settingsVisit = useRef(0)
@@ -91,6 +91,7 @@ export function CapabilitiesProvider({ children, rememberPage = false }: { child
     if (moduleInventory && route.kind === 'capability' && !defs.some(d => d.id === route.id)) setRoute({ kind: 'page', page: 'capabilities' })
   }, [defs, route, moduleInventory])
   useEffect(() => {
+    if (!daemonReady) return
     let disposed = false
     let modulesBusy = false
     const poll = () => {
@@ -117,7 +118,7 @@ export function CapabilitiesProvider({ children, rememberPage = false }: { child
     poll()
     const timer = setInterval(poll, 5000)
     return () => { disposed = true; clearInterval(timer) }
-  }, [])
+  }, [daemonReady])
 
   return <CapabilitiesContext.Provider value={{
     defs, moduleInventory, manifestsLoaded: moduleInventory !== undefined,
