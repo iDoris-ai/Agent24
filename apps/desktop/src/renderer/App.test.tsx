@@ -262,9 +262,9 @@ describe('App', () => {
       onEvent: () => () => {},
     }
     await act(async () => { render(<App />) })
-    fireEvent.click(screen.getByRole('button', { name: /文档/ }))
+    fireEvent.click(screen.getByRole('button', { name: '文档' }))
     await waitFor(() => expect(screen.getByText('还没有文档。')).toBeInTheDocument())
-    expect(request).toHaveBeenCalledWith({ op: 'list' })
+    expect(request).toHaveBeenCalledWith({ op: 'list', limit: 200 })
     // The page never falls back to the generic proxy for documents.
     expect(mockBackendProxy.mock.calls.some(([r]) => String(r.path).includes('/documents'))).toBe(false)
   })
@@ -373,21 +373,18 @@ describe('App navigation integration', () => {
   function row(name: string) { return within(screen.getByRole('listitem', { name })) }
   async function switchTo(query: string) {
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
-    expect(screen.getAllByRole('dialog')).toHaveLength(1)
-    const input = within(screen.getByRole('dialog')).getByRole('combobox')
+    const input = screen.getByRole('combobox', { name: 'Search titles, groups and content' })
     fireEvent.change(input, { target: { value: query } })
     await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Search titles, groups and content' })).not.toBeInTheDocument()
   }
 
   it('replaces Create with Schedules in the three pinned slots and persists both changes through IPC', async () => {
     await act(async () => { render(<App />) })
-    expect(nav().getAllByRole('button').map(button => button.textContent)).toEqual([
+    expect(nav().getAllByRole('button').map(button => button.textContent).filter(Boolean)).toEqual([
       'Overview', 'Assistant', 'Documents', 'Design', 'Create', 'Capabilities', 'Settings',
     ])
     expect(nav().getByText('Pinned')).toBeInTheDocument()
-    // Three of three: the sidebar offers no "+ Pin" row.
-    expect(nav().queryByRole('button', { name: '+ Pin a capability' })).toBeNull()
     center()
     expect(row('Proactive').getByText('What the assistant does on its own, on schedule; each schedule\'s runs are in its own conversation.')).toBeInTheDocument()
     expect(row('Proactive').getByRole('button', { name: 'Slots full Proactive' })).toBeDisabled()
@@ -599,9 +596,12 @@ describe('three columns (VI V1.1)', () => {
     spy.mockRestore()
   })
 
-  it('opens the quick switch from the left column', async () => {
+  it('turns the top of the left column into the search, and back', async () => {
     await act(async () => { render(<App />) })
-    fireEvent.click(screen.getByRole('button', { name: /快速打开/ }))
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /搜索对话/ }))
+    expect(screen.getByRole('combobox', { name: '搜索标题、分组和内容' })).toHaveFocus()
+    expect(screen.getByRole('navigation', { hidden: true }).parentElement).toHaveAttribute('hidden')
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '搜索标题、分组和内容' }), { key: 'Escape' })
+    expect(screen.getByRole('navigation').parentElement).not.toHaveAttribute('hidden')
   })
 })

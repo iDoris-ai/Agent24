@@ -80,6 +80,7 @@ import {
   resolveNodeRuntimeExecutable,
 } from './creative-serve-web'
 import { createCreativeShutdown } from './creative-quit'
+import { AppUpdater } from './app-update'
 import { OpenDesignComponentInstaller } from './open-design-component'
 import { WeknoraLiteHost, installedWeknoraLiteProgram } from './weknora-lite-host'
 import { WeknoraLiteInstaller } from './weknora-lite-component'
@@ -408,6 +409,7 @@ let knowledgeView: KnowledgeViewHost | null = null
 let presencePoller: PresencePoller | null = null
 // M5 B3: the same, over the presence connection, with the daemon the LaunchAgent runs.
 let presenceConnection: PresenceConnection | null = null
+let appUpdater: AppUpdater | null = null
 let openDesignComponent: OpenDesignComponentInstaller | null = null
 // KB-LITE-02 (3b): the local knowledge base's WeKnora Lite. 3c starts it and supplies the embedding.
 let weknoraLite: WeknoraLiteHost | null = null
@@ -1241,6 +1243,19 @@ app.whenReady().then(async () => {
     }
   }))
   ipcMain.handle(IpcChannels.CreativeHide, guard(() => hideCreativeView()))
+  appUpdater = new AppUpdater({
+    version: app.getVersion(), platform: process.platform, arch: process.arch, packaged: app.isPackaged,
+    execPath: process.execPath, userData: app.getPath('userData'), pid: process.pid,
+    fetch: (url, init) => net.fetch(url, init), run: (bin) => execCli(bin, 5 * 60_000),
+    onChange: (state) => { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.AppUpdateChanged, state) },
+    quit: () => { tray = null; app.quit() },
+  })
+  const updater = appUpdater
+  ipcMain.handle(IpcChannels.AppUpdateStatus, guard(() => updater.status()))
+  ipcMain.handle(IpcChannels.AppUpdateCheck, guard(async () => { await updater.check(); return updater.status() }))
+  ipcMain.handle(IpcChannels.AppUpdateRestart, guard(() => updater.restart()))
+  ipcMain.handle(IpcChannels.AppUpdateDismissUpdated, guard(() => updater.dismissUpdated()))
+  updater.start()
   ipcMain.handle(IpcChannels.OpenDesignComponentStatus, guard(() => openDesignComponent?.status()
     ?? { state: 'unavailable', reason: 'Open Design component installer is unavailable' }))
   ipcMain.handle(IpcChannels.OpenDesignComponentInstall, guard(() => openDesignComponent?.install()
@@ -1483,6 +1498,8 @@ app.on('before-quit', shutdown.beforeQuit)
 // from here on it refuses to open again (ADR §4: stop new calls, then destroy).
 app.on('before-quit', () => knowledgeView?.shutdown())
 app.on('will-quit', shutdown.willQuit)
+// 准备好的新版本在这里交给换包脚本；退出被取消时不会走到。
+app.on('quit', () => appUpdater?.onQuit())
 
 // window-all-closed fires only if tray is null (i.e., user chose Quit from
 // tray menu), because win.on('close') hides and prevents close while tray active.

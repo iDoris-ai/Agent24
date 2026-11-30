@@ -21,6 +21,7 @@ import MemoryPage from './pages/Memory'
 import DocumentsPage from './pages/documents/Documents'
 import ModulesManagerPage from './pages/ModulesManager'
 import { Sidebar } from './capabilities/Sidebar'
+import { AppUpdateBadge } from './components/AppUpdate'
 import { Breadcrumb } from './capabilities/Breadcrumb'
 import { CapabilityPage } from './capabilities/CapabilityPage'
 import CapabilitiesPage from './pages/Capabilities'
@@ -32,7 +33,7 @@ import { capabilitiesMessages } from './capabilities/capabilities.i18n'
 import { BrandMark, Wordmark } from './components/Brand'
 import { useT } from './i18n'
 import { appMessages } from './App.i18n'
-import { QuickSwitch, QUICK_SWITCH_EVENT } from './components/QuickSwitch'
+import { SidebarSearch } from './components/SidebarSearch'
 import { ColumnsContext } from './components/Columns'
 import { Icon } from './components/Icon'
 import { StartupPending, type StartupPendingProps } from './startup/StartupPending'
@@ -124,6 +125,7 @@ function AppShell({ backendReady, startup }: {
   const [refusal, setRefusal] = useState<{ code: string; permanent: boolean } | null>(null)
   const [version, setVersion] = useState<string>('')
   const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [searching, setSearching] = useState(false)
   const [darkMode, setDarkMode] = useState(true)
   // Domain-OS modules actually mounted (state==='mounted') in the daemon (`GET /api/v1/os`) — the Home card.
   const [osModuleCount, setOsModuleCount] = useState(0)
@@ -218,8 +220,6 @@ function AppShell({ backendReady, startup }: {
   return (
     <div className={`app${darkMode ? '' : ' light'}${mac ? ' mac' : ''}`}>
       <ColumnsContext.Provider value={columns}>
-      <QuickSwitch />
-
       {/* ── Sidebar ── */}
       <aside className={`sidebar${sidebarOpen ? '' : ' collapsed'}`}>
         <div className="sidebar-logo">
@@ -230,18 +230,17 @@ function AppShell({ backendReady, startup }: {
           <button className="tool-btn" aria-label={t('sidebar.hide')} title={t('sidebar.hide')} onClick={() => setSidebarOpen(false)}><Icon name="panelLeft" /></button>
         </div>
 
-        <button className="quick-open" onClick={() => window.dispatchEvent(new Event(QUICK_SWITCH_EVENT))}>
-          <Icon name="search" size={14} /><span>{t('quickOpen')}</span><kbd>{mac ? '⌘K' : 'Ctrl K'}</kbd>
-        </button>
+        <SidebarSearch active={searching} setActive={setSearching} openSidebar={() => setSidebarOpen(true)}
+          showChat={() => open('assistant', 'sidebar')} shortcut={mac ? '⌘K' : 'Ctrl K'} />
         {inSettings && (
-          <div className="sidebar-nav settings-nav">
+          <div className="sidebar-nav settings-nav" hidden={searching}>
             <button className="nav-item" onClick={leaveSettings}><Icon name="back" /><span className="nav-label">{t('settings.back')}</span></button>
             <div className="nav-section">{t('nav.settings')}</div>
             <div ref={setLeftHost} />
           </div>
         )}
         {/* Kept mounted: a rename or a search in it is not lost. */}
-        <div className="sidebar-main" hidden={inSettings}><Sidebar activeId={activeId} navigate={navigate} showConversations={backendReady} /></div>
+        <div className="sidebar-main" hidden={inSettings || searching}><Sidebar activeId={activeId} navigate={navigate} showConversations={backendReady} /></div>
 
         <div className="sidebar-footer">
           <div className="backend-status">
@@ -269,6 +268,7 @@ function AppShell({ backendReady, startup }: {
             <button className="tool-btn" aria-label={t('sidebar.show')} title={t('sidebar.show')} onClick={() => setSidebarOpen(true)}><Icon name="panelLeft" /></button>
           )}
           <span className="topbar-title"><span className="topbar-page">{pageTitle}</span><span className="topbar-path" ref={setTopHost} /></span>
+          <AppUpdateBadge />
           {version && <span className="topbar-version">v{version}</span>}
           {(page === 'assistant' || page === 'home') && (
             <span className="topbar-sub">{llmLabel}</span>

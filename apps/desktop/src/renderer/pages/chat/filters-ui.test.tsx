@@ -67,8 +67,9 @@ const list = () => screen.getByRole('region', { name: '历史对话' })
 /** P3-A: deleting asks in ui/'s Dialog (was window.confirm): its text, and an answer. */
 const dialogText = () => screen.getByRole('dialog').textContent ?? ''
 const answerDialog = (yes: boolean) => fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: yes ? '删除' : '取消' }))
-const filters = () => within(list()).getByRole('group', { name: '筛选' })
-const filter = (name: RegExp) => within(filters()).getByRole('button', { name })
+const filters = () => within(list()).getByRole('combobox', { name: '筛选' })
+const filter = (name: RegExp) => within(filters()).getByRole<HTMLOptionElement>('option', { name })
+const pick = (name: RegExp) => fireEvent.change(filters(), { target: { value: filter(name).value } })
 const shownTitles = () => within(list()).queryAllByRole('button').map(b => b.textContent).filter(t => ['周报', '日报', '闲聊', '旧事'].includes(t ?? ''))
 const showList = async () => {
   await refreshHistory()
@@ -80,7 +81,7 @@ describe('the history list\'s four filters (M4 A3)', () => {
   it('shows no filters while no conversation has a task or waits on the user', async () => {
     store.save(record('chat_a', '闲聊', 1))
     await showList()
-    expect(within(list()).queryByRole('group', { name: '筛选' })).toBeNull()
+    expect(within(list()).queryByRole('combobox', { name: '筛选' })).toBeNull()
   })
 
   it('counts each filter from the daemon\'s status of each task and what waits on the user', async () => {
@@ -92,14 +93,14 @@ describe('the history list\'s four filters (M4 A3)', () => {
     store.setPending('chat_c', { id: 'ask_1', kind: 'confirm', label: '加进对话？', at: '2026-11-09T02:00:00.000Z' })
     runs = { run_a: 'running', run_b: 'completed' }
     await showList()
-    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中(1)'))
-    expect(filter(/^待我处理/)).toHaveTextContent('待我处理(1)')
-    expect(filter(/^已完成/)).toHaveTextContent('已完成(1)')
-    expect(filter(/^全部/)).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中 (1)'))
+    expect(filter(/^待我处理/)).toHaveTextContent('待我处理 (1)')
+    expect(filter(/^已完成/)).toHaveTextContent('已完成 (1)')
+    expect(filter(/^全部/).selected).toBe(true)
     expect(proxy).toHaveBeenCalledTimes(2)
   })
 
-  it('shows a filter\'s conversations flat, searched too, and goes back to the groups under "all"', async () => {
+  it('shows a filter\'s conversations flat, and goes back to the groups under "all"', async () => {
     for (let i = 0; i < 9; i++) store.save(record(`chat_x${i}`, `其他${i}`, 1))
     store.save(record('chat_a', '周报', 4))
     store.save(record('chat_b', '日报', 3))
@@ -110,21 +111,17 @@ describe('the history list\'s four filters (M4 A3)', () => {
     runs = { run_a: 'running', run_b: 'running' }
     await refreshGroups()
     await showList()
-    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中(2)'))
+    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中 (2)'))
     expect(within(list()).getByRole('group', { name: '工作' })).toBeInTheDocument()
-    fireEvent.click(filter(/^进行中/))
+    pick(/^进行中/)
     // Flat: no group around its member.
     expect(within(list()).queryByRole('group', { name: '工作' })).toBeNull()
-    expect(filter(/^进行中/)).toHaveAttribute('aria-pressed', 'true')
+    expect(filter(/^进行中/).selected).toBe(true)
     expect(shownTitles()).toEqual(['周报', '日报'])
     expect(within(list()).queryByRole('button', { name: '其他0' })).toBeNull()
-    fireEvent.change(within(list()).getByRole('searchbox', { name: '搜索对话' }), { target: { value: '日' } })
-    expect(shownTitles()).toEqual(['日报'])
-    fireEvent.click(filter(/^待我处理/))
-    expect(within(list()).getByRole('status')).toHaveTextContent('没有匹配的对话')
-    fireEvent.change(within(list()).getByRole('searchbox', { name: '搜索对话' }), { target: { value: '' } })
+    pick(/^待我处理/)
     expect(within(list()).getByRole('status')).toHaveTextContent('这里没有对话')
-    fireEvent.click(filter(/^全部/))
+    pick(/^全部/)
     expect(within(list()).getByRole('button', { name: '其他0' })).toBeInTheDocument()
     // The groups are back, the conversation in its own.
     expect(within(within(list()).getByRole('group', { name: '工作' })).getByRole('button', { name: '周报' })).toBeInTheDocument()
@@ -135,14 +132,14 @@ describe('the history list\'s four filters (M4 A3)', () => {
     store.promoteRun('chat_a', 'run_a')
     runs = { run_a: 'running' }
     await showList()
-    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中(1)'))
+    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中 (1)'))
     runs = { run_a: 'awaiting_approval' }
     act(() => emit({ type: 'approval.required', run_id: 'run_a' }))
-    await waitFor(() => expect(filter(/^待我处理/)).toHaveTextContent('待我处理(1)'))
+    await waitFor(() => expect(filter(/^待我处理/)).toHaveTextContent('待我处理 (1)'))
     expect(filter(/^进行中/)).toHaveTextContent(/^进行中$/)
     runs = { run_a: 'completed' }
     act(() => emit({ type: 'run.completed', run_id: 'run_a' }))
-    await waitFor(() => expect(filter(/^已完成/)).toHaveTextContent('已完成(1)'))
+    await waitFor(() => expect(filter(/^已完成/)).toHaveTextContent('已完成 (1)'))
     // A run the list does not show is not asked about.
     const asked = proxy.mock.calls.length
     act(() => emit({ type: 'run.completed', run_id: 'run_other' }))
@@ -158,8 +155,8 @@ describe('the history list\'s four filters (M4 A3)', () => {
     store.organize('chat_d', { archived: true })
     runs = { run_a: 'running', run_d: 'running' }
     await showList()
-    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中(1)'))
-    fireEvent.click(filter(/^进行中/))
+    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中 (1)'))
+    pick(/^进行中/)
     expect(shownTitles()).toEqual(['周报'])
     // Its run is not even asked about.
     expect(proxy).toHaveBeenCalledTimes(1)
@@ -174,16 +171,16 @@ describe('the history list\'s four filters (M4 A3)', () => {
     for (const name of [/^进行中/, /^待我处理/, /^已完成/]) expect(filter(name).textContent).not.toMatch(/\(/)
   })
 
-  it('is reached by keyboard: each filter is a button that says whether it is on', async () => {
+  it('is reached by keyboard: one select holds the four filters', async () => {
     store.save(record('chat_a', '周报', 4))
     store.promoteRun('chat_a', 'run_a')
     runs = { run_a: 'running' }
     await showList()
-    const active = await waitFor(() => filter(/^进行中/))
-    active.focus()
-    expect(active).toHaveFocus()
-    expect(active.tagName).toBe('BUTTON')
-    expect(active).toHaveAttribute('aria-pressed', 'false')
+    await waitFor(() => filter(/^进行中/))
+    filters().focus()
+    expect(filters()).toHaveFocus()
+    expect(within(filters()).getAllByRole('option')).toHaveLength(4)
+    expect(filter(/^进行中/).selected).toBe(false)
   })
 })
 
@@ -202,7 +199,7 @@ describe('deleting asks first, naming the tasks it stops (M4 A6)', () => {
     store.promoteRun('chat_b', 'run_b')
     runs = { run_1: 'running', run_2: 'awaiting_approval', run_3: 'completed', run_b: 'completed' }
     await showList()
-    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中(1)'))
+    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中 (1)'))
     deleteFromMenu('周报')
     expect(dialogText()).toContain('删除对话「周报」？其中 2 个进行中的任务会一并停止。删除后不能恢复。')
     answerDialog(false)
@@ -228,7 +225,7 @@ describe('deleting asks first, naming the tasks it stops (M4 A6)', () => {
     store.promoteRun('chat_a', 'run_1')
     runs = { run_1: 'running' }
     await showList()
-    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中(1)'))
+    await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中 (1)'))
     proxy.mockImplementation(async (req: { path: string }) => (req.path.endsWith('/cancel')
       ? { ok: false, status: 503, data: null } : { ok: true, status: 200, data: { id: 'run_1', status: 'running' } }))
     // P4: said in a dialog (was window.alert).

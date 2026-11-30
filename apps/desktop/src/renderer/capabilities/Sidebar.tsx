@@ -1,22 +1,36 @@
-import { useContext } from 'react'
+import { useContext, useState } from 'react'
 import { Icon } from '../components/Icon'
 import { NAV_ICON } from './icons'
 import { useT } from '../i18n'
 import { appMessages } from '../App.i18n'
 import { capabilitiesMessages } from './capabilities.i18n'
-import { CapabilitiesContext, NavPrefsContext } from './types'
+import { CapabilitiesContext, NavPrefsContext, SLOT_MAX } from './types'
 import { ChatHistoryList } from '../pages/chat/ChatHistoryList'
+import { HistoryMenu, type MenuEntry } from '../pages/chat/HistoryMenu'
 import { useMineCount } from '../pages/chat/proactive'
 
 export function Sidebar({ activeId, navigate, showConversations = true }: { activeId: string; navigate: (page: string) => void; showConversations?: boolean }) {
   const { defs, open } = useContext(CapabilitiesContext)
-  const { prefs, pinnedCount = prefs.pinned.length } = useContext(NavPrefsContext)
+  const { prefs, pinnedCount = prefs.pinned.length, setPrefs } = useContext(NavPrefsContext)
   const t = useT(appMessages)
   const c = useT(capabilitiesMessages)
   const pinned = prefs.pinned.flatMap(id => {
     const def = defs.find(d => d.id === id && !d.fixed)
     return def ? [def] : []
   })
+  const save = (next: Parameters<typeof setPrefs>[0]) => { void Promise.resolve(setPrefs(next)).catch(() => { /* Nothing was saved, so the list stays as it is. */ }) }
+  const [pinMenu, setPinMenu] = useState<{ x: number; y: number } | null>(null)
+  // Pinning here past the limit set in Settings raises it, up to the most the sidebar holds.
+  const full = pinnedCount >= SLOT_MAX
+  const pinEntries: MenuEntry[] = [
+    ...(full ? [{ kind: 'heading', key: 'max', label: c('pinMax', { n: SLOT_MAX }) } as const] : []),
+    ...defs.filter(def => !def.fixed && !prefs.pinned.includes(def.id)).map((def): MenuEntry => ({
+      kind: 'item', key: def.id, label: c(def.nameKey), disabled: full,
+      onSelect: () => save(prev => prev.pinned.includes(def.id) || prev.pinned.length >= SLOT_MAX ? prev
+        : { ...prev, pinned: [...prev.pinned, def.id], slotCount: Math.max(prev.slotCount, prev.pinned.length + 1) }),
+    })),
+    { kind: 'item', key: 'manage', label: c('pinManage'), focuses: true, onSelect: () => navigate('capabilities') },
+  ]
   const item = (id: string, label: string, onClick: () => void, badge = 0) => <button
     key={id} className={`nav-item${activeId === id ? ' active' : ''}`}
     aria-current={activeId === id ? 'page' : undefined} onClick={onClick}
@@ -28,13 +42,24 @@ export function Sidebar({ activeId, navigate, showConversations = true }: { acti
     {showConversations
       ? <SidebarConversations item={item} label={c('assistant.name')} />
       : item('assistant', c('assistant.name'), () => open('assistant', 'sidebar'))}
-    {/* David 11-08: the group says what it is, not how full it is; the
-        limit shows only where it stops a pin (Capabilities, Settings). */}
-    <div className="nav-section">{c('pinned')}</div>
-    {pinned.map(def => item(def.id, c(def.nameKey), () => open(def.id, 'sidebar')))}
-    {pinnedCount < prefs.slotCount && (
-      <button className="nav-pin-more" onClick={() => navigate('capabilities')}>{c('pinMore')}</button>
-    )}
+    {/* David 11-08: the group says what it is, not how full it is. 11-30: pinned and unpinned right here. */}
+    <div className="nav-section">
+      <span>{c('pinned')}</span>
+      <button type="button" className="nav-section-action" aria-label={c('pinMore')} title={c('pinMore')} aria-haspopup="menu" aria-expanded={pinMenu !== null}
+        onClick={e => { const box = e.currentTarget.getBoundingClientRect(); setPinMenu({ x: box.left, y: box.bottom + 4 }) }}><Icon name="plus" size={14} /></button>
+    </div>
+    {pinned.map(def => {
+      const unpin = c('unpin', { name: c(def.nameKey) })
+      return <div key={def.id} className="nav-row">
+        {item(def.id, c(def.nameKey), () => open(def.id, 'sidebar'))}
+        <button type="button" className="nav-row-action" aria-label={unpin} title={unpin}
+          onClick={() => save(prev => ({ ...prev, pinned: prev.pinned.filter(id => id !== def.id) }))}><Icon name="pin" size={14} filled /></button>
+      </div>
+    })}
+    {pinMenu && <HistoryMenu label={c('pinMore')} entries={pinEntries} at={pinMenu} onClose={refocus => {
+      setPinMenu(null)
+      if (refocus) document.querySelector<HTMLElement>('.nav-section-action')?.focus()
+    }} />}
     <div className="nav-bottom">
       {item('capabilities', t('nav.capabilities'), () => navigate('capabilities'))}
       {item('settings', t('nav.settings'), () => navigate('settings'))}

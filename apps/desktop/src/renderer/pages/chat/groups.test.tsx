@@ -7,7 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createChatHistoryStore } from '../../../main/chat-history'
 import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, type ChatHistoryRecord } from '../../../shared/chat-history'
 import { ChatHistoryList } from './ChatHistoryList'
-import { refreshGroups, resetHistoryStore, saveConversation } from './history'
+import { refreshGroups, resetHistoryStore } from './history'
 import { setLocale } from '../../i18n'
 import { DRAG_TYPE, dropChange } from './drop'
 
@@ -101,19 +101,19 @@ describe('groups in the history list (UI-06 G2)', () => {
     expect(row('闲聊')).toBeInTheDocument()
   })
 
-  it('makes a group from "+ 分组" with Enter; Escape or an empty name makes none', async () => {
+  it('makes a group from "新建分组" with Enter; Escape or an empty name makes none', async () => {
     put('chat_a', '周报')
     await showList()
-    fireEvent.click(await within(list()).findByRole('button', { name: '+ 分组' }))
+    fireEvent.click(await within(list()).findByRole('button', { name: '新建分组' }))
     let box = within(list()).getByRole('textbox', { name: '分组名称' })
     fireEvent.change(box, { target: { value: '  工   作 ' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     await within(list()).findByRole('group', { name: '工 作' })
-    fireEvent.click(within(list()).getByRole('button', { name: '+ 分组' }))
+    fireEvent.click(within(list()).getByRole('button', { name: '新建分组' }))
     box = within(list()).getByRole('textbox', { name: '分组名称' })
     fireEvent.change(box, { target: { value: '不要' } })
     fireEvent.keyDown(box, { key: 'Escape' })
-    fireEvent.click(within(list()).getByRole('button', { name: '+ 分组' }))
+    fireEvent.click(within(list()).getByRole('button', { name: '新建分组' }))
     fireEvent.blur(within(list()).getByRole('textbox', { name: '分组名称' }))
     await new Promise(r => setTimeout(r, 0))
     expect(store.groups().groups.map(g => g.name)).toEqual(['工 作'])
@@ -259,27 +259,6 @@ describe('groups in the history list (UI-06 G2)', () => {
     await waitFor(() => expect(store.groups().groups[0].name).toBe('项目二'))
   })
 
-  it('a search lists the matches flat, each tagged with its group', async () => {
-    const { groups: [work] } = store.createGroup('工作')
-    for (let i = 0; i < 9; i++) put(`chat_${i}`, `话题${i}`, i + 1)
-    store.organize('chat_3', { group_id: work.id })
-    await showList()
-    fireEvent.change(await within(list()).findByRole('searchbox', { name: '搜索对话' }), { target: { value: '话题3' } })
-    expect(within(list()).queryByRole('group')).toBeNull()
-    expect(row('话题3 工作')).toBeInTheDocument()
-  })
-
-  it('a query dropped with the search box does not come back with it (Low U-12)', async () => {
-    for (let i = 0; i < 9; i++) put(`chat_${i}`, `话题${i}`, i + 1)
-    await showList()
-    fireEvent.change(await within(list()).findByRole('searchbox', { name: '搜索对话' }), { target: { value: '话题8' } })
-    fireEvent.click(within(openRowMenu('话题8')).getByRole('menuitem', { name: '删除…' }))
-    answerDialog(true)
-    await waitFor(() => expect(within(list()).queryByRole('searchbox')).toBeNull())
-    await act(async () => { await saveConversation(record('chat_9', '话题9', '2026-11-08T12:00:00.000Z')) })
-    expect(within(list()).getByRole('searchbox', { name: '搜索对话' })).toHaveValue('')
-    expect(within(list()).getAllByRole('button', { name: /^话题\d$/ })).toHaveLength(9)
-  })
 })
 
 describe('focus and placement (UI-06 G2, Codex R1)', () => {
@@ -324,7 +303,7 @@ describe('focus and placement (UI-06 G2, Codex R1)', () => {
       return new Promise(r => { land = () => r(answer) })
     })
     fireEvent.click(within(openRowMenu('周报')).getByRole('menuitem', { name: '工作' }), { detail: 0 })
-    fireEvent.click(within(list()).getByRole('button', { name: '+ 分组' }))
+    fireEvent.click(within(list()).getByRole('button', { name: '新建分组' }))
     const box = within(list()).getByRole('textbox', { name: '分组名称' })
     fireEvent.change(box, { target: { value: '写到一半' } })
     land()
@@ -351,17 +330,17 @@ describe('focus and placement (UI-06 G2, Codex R1)', () => {
     await waitFor(() => expect(within(list()).getByRole('button', { name: '对话「周报」的操作' })).toHaveFocus())
   })
 
-  it('a group\'s name box ended from the keyboard puts focus back: the new group\'s ⋯, or "+ 分组"', async () => {
+  it('a group\'s name box ended from the keyboard puts focus back: the new group\'s ⋯, or "新建分组"', async () => {
     put('chat_a', '周报')
     await showList()
-    fireEvent.click(await within(list()).findByRole('button', { name: '+ 分组' }))
+    fireEvent.click(await within(list()).findByRole('button', { name: '新建分组' }))
     let box = within(list()).getByRole('textbox', { name: '分组名称' })
     fireEvent.change(box, { target: { value: '工作' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     await waitFor(() => expect(within(list()).getByRole('button', { name: '分组「工作」的操作' })).toHaveFocus())
-    fireEvent.click(within(list()).getByRole('button', { name: '+ 分组' }))
+    fireEvent.click(within(list()).getByRole('button', { name: '新建分组' }))
     fireEvent.keyDown(within(list()).getByRole('textbox', { name: '分组名称' }), { key: 'Escape' })
-    await waitFor(() => expect(within(list()).getByRole('button', { name: '+ 分组' })).toHaveFocus())
+    await waitFor(() => expect(within(list()).getByRole('button', { name: '新建分组' })).toHaveFocus())
     // Renamed from its menu: back to its ⋯.
     fireEvent.click(within(list()).getByRole('button', { name: '分组「工作」的操作' }))
     fireEvent.click(within(list()).getByRole('menuitem', { name: '重命名分组' }))

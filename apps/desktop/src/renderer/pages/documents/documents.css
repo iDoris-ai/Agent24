@@ -27,6 +27,52 @@
 /* 列表标题右侧：勾选后出现的合并、对比和它们的结果 */
 .docs-list-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 
+/* 找文档：搜索框和排列方式一行，格式一行 */
+.docs-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.docs-search {
+  display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 0; min-height: 34px; padding: 0 6px 0 12px;
+  border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); color: var(--muted);
+}
+.docs-search:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+.docs-search > .icon-line { flex: none; }
+.docs-search input {
+  flex: 1; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text);
+  font: var(--fs-body)/1.4 var(--font); outline: none; box-shadow: none;
+}
+.docs-search button {
+  display: flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 24px; min-height: 0; padding: 0;
+  border: 0; border-radius: 999px; background: none; color: var(--muted);
+}
+.docs-search button:where(:hover:not(:disabled)) { background: var(--surface2); color: var(--text); }
+.docs-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.docs-kind {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 12px; border: 1px solid transparent; border-radius: 999px;
+  background: none; color: var(--muted); font-size: var(--fs-small); font-weight: 600;
+}
+.docs-kind:where(:hover:not(:disabled)) { color: var(--text); background: var(--surface2); }
+.docs-kind[aria-pressed="true"] { border-color: var(--border-strong); background: var(--surface); color: var(--text); }
+.docs-kind-count, .docs-group-count { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.tl-group > .docs-search-status { margin: 10px 2px 0; color: var(--muted); font-size: var(--fs-small); }
+
+/* 组头：时间组是一行小标题；同名组是一行文件夹，底下的缩进 */
+.docs-table th[scope="rowgroup"] { padding: 14px 12px 6px 0; white-space: normal; }
+.docs-table .docs-group--name th[scope="rowgroup"] { padding: 10px 12px 10px 0; }
+.docs-group-toggle {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 0; padding: 0; border: 0; border-radius: 4px; background: none;
+  color: var(--text); font: 600 var(--fs-small)/1.4 var(--font); text-align: left;
+}
+.docs-group--name .docs-group-toggle { font-size: var(--fs-body); }
+.docs-group-toggle:where(:hover:not(:disabled)) { background: none; }
+.docs-group-toggle:disabled { opacity: 1; }
+.docs-group-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.docs-group-toggle > .icon-line { flex: none; color: var(--muted); }
+.docs-group-toggle > .icon-line:first-child { margin-right: 6px; }
+.docs-group-name { overflow-wrap: anywhere; }
+.docs-table .tl-title-button { font-weight: 500; }
+.docs-table .is-nested .docs-title-cell { padding-left: 22px; }
+.docs-title-text { display: flex; flex-direction: column; min-width: 0; }
+.docs-hit { margin-top: 2px; color: var(--muted); font-size: var(--fs-small); line-height: 1.45; overflow-wrap: anywhere; }
+
 /* 表格收进一张卡：表头 11/600 次文字，行间细线，无竖线 */
 .docs-table-card { padding: 4px 18px; overflow-x: auto; }
 .docs-table { width: 100%; border-collapse: collapse; font-size: var(--fs-body); }
@@ -35,12 +81,12 @@
   font-size: var(--fs-label); font-weight: 600; text-align: left; white-space: nowrap;
 }
 .docs-table td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--border); color: var(--text); vertical-align: middle; }
-.docs-table tbody tr:last-child td { border-bottom: 0; }
+.docs-table tbody:last-child tr:last-child :is(td, th) { border-bottom: 0; }
 .docs-table tr.is-open td { background: var(--surface2); }
 .docs-col-pick { width: 28px; }
-.docs-col-format { width: 72px; color: var(--muted); white-space: nowrap; }
+.docs-col-format { width: 88px; color: var(--muted); white-space: nowrap; }
 .docs-table td.docs-col-format { color: var(--muted); }
-.docs-col-time { width: 170px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.docs-col-time { width: 150px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .docs-table td.docs-col-time { color: var(--muted); }
 .docs-col-act { width: 40px; padding-right: 0; text-align: right; }
 .docs-table th.docs-col-act { padding-right: 0; }
@@ -88,7 +134,7 @@
   .doc-body { grid-template-columns: minmax(0, 1fr) 280px; }
   .doc-body:has(> .doc-side:empty) { grid-template-columns: minmax(0, 1fr); }
 }
-.doc-main, .doc-side, .doc-stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.doc-main, .doc-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .doc-side:empty { display: none; }
 .doc-card.tl-card--pad > * + * { margin-top: 10px; }
 .doc-card .tl-loading { padding: 4px 0; }

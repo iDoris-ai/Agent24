@@ -789,6 +789,7 @@ export function registerIpcHandlers(options: {
   const chatHistory = () => createChatHistoryStore(app.getPath('userData'))
   handle(IpcChannels.ChatHistoryList, () => chatHistory().list())
   handle(IpcChannels.ChatHistoryGet, (_event, id: unknown) => chatHistory().get(id))
+  handle(IpcChannels.ChatHistorySearch, (_event, query: unknown) => chatHistory().search(query))
   handle(IpcChannels.ChatHistorySave, (_event, record: unknown) => chatHistory().save(record))
   handle(IpcChannels.ChatHistoryDelete, (_event, id: unknown) => chatHistory().delete(id))
   handle(IpcChannels.ChatHistoryClear, () => chatHistory().clear())

@@ -364,6 +364,16 @@ export function registerChatPage(open: (id: string) => void, start: () => void):
   }
 }
 
+let revealer: ((id: string) => void) | null = null
+/** 历史列表登记：把一个会话展开、滚到看得见的地方。 */
+export function registerReveal(reveal: (id: string) => void): () => void {
+  revealer = reveal
+  return () => { if (revealer === reveal) revealer = null }
+}
+export function revealConversation(id: string): void {
+  revealer?.(id)
+}
+
 export function openConversation(id: string): void {
   opener?.(id)
 }
