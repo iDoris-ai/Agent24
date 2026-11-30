@@ -387,6 +387,20 @@ enum OsAction {
         /// Module name, e.g. documents
         name: String,
     },
+    /// Activate a verified bundled package that was installed after startup.
+    /// The daemon uses only its own package directory. `NAME` is one of
+    /// sin90, documents, email, forms.
+    Adopt {
+        /// Bundled package name
+        name: String,
+    },
+    /// Install and activate a bundled package from the desktop staging slot.
+    /// Takes no path: the daemon installs only what the desktop already
+    /// verified and staged. `NAME` is one of sin90, documents, email, forms.
+    BundledInstall {
+        /// Bundled package name
+        name: String,
+    },
     /// Kernel-capability consent for an OS module that is not bundled with the desktop
     Consent {
         #[command(subcommand)]
@@ -1797,8 +1811,6 @@ async fn os_local(action: &OsAction) -> Option<Result<(), String>> {
             };
             Some(install_with_consent(path, &root, state.as_deref(), online.as_ref()).await)
         }
-        // Handled before this function is ever called; see `cmd_uninstall`.
-        OsAction::Uninstall { .. } => None,
         _ => None,
     }
 }
@@ -2295,6 +2307,12 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
     if let OsAction::Delegate { name } = &action {
         return cmd_os_delegate(name).await;
     }
+    if let OsAction::Adopt { name } = &action {
+        return cmd_os_late_package(LatePackage::Adopt, name).await;
+    }
+    if let OsAction::BundledInstall { name } = &action {
+        return cmd_os_late_package(LatePackage::Install, name).await;
+    }
     if let OsAction::TrustTeam { team_id } | OsAction::UntrustTeam { team_id } = &action {
         return cmd_os_trusted_team(matches!(action, OsAction::TrustTeam { .. }), team_id).await;
     }
@@ -2335,7 +2353,9 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
         | OsAction::Delegate { .. }
         | OsAction::TrustTeam { .. }
         | OsAction::UntrustTeam { .. }
-        | OsAction::Consent { .. } => unreachable!(),
+        | OsAction::Consent { .. }
+        | OsAction::Adopt { .. }
+        | OsAction::BundledInstall { .. } => unreachable!(),
         OsAction::TrustedTeams => bearer(
             &ep,
             client().get(format!("{}/api/v1/os/trusted-teams", ep.base)),
@@ -3152,6 +3172,108 @@ async fn cmd_os_delegate(name: &str) -> Result<(), String> {
     out
 }
 
+/// The four packages the daemon will adopt or install from the desktop slot.
+const BUNDLED_OS_NAMES: &[&str] = &["sin90", "documents", "email", "forms"];
+
+#[derive(Clone, Copy)]
+enum LatePackage {
+    Adopt,
+    Install,
+}
+
+/// URL segment for adopt / bundled-install. Only an exact allowlisted name
+/// is returned, and that static string is what goes into the path. A raw
+/// argument is never interpolated, so `sin90/../other` cannot change the URL.
+fn bundled_os_name(name: &str) -> Result<&'static str, String> {
+    BUNDLED_OS_NAMES
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == name)
+        .ok_or_else(|| "name must be one of sin90, documents, email, forms".to_owned())
+}
+
+fn late_package_request(
+    kind: LatePackage,
+    raw_name: &str,
+) -> Result<(reqwest::Method, String, Vec<u8>, &'static str), String> {
+    let name = bundled_os_name(raw_name)?;
+    let (method, path) = match kind {
+        LatePackage::Adopt => (reqwest::Method::POST, format!("/api/v1/os/{name}/adopt")),
+        LatePackage::Install => (
+            reqwest::Method::POST,
+            format!("/api/v1/os/{name}/bundled-install"),
+        ),
+    };
+    Ok((method, path, b"{}".to_vec(), name))
+}
+
+/// `agent24 os adopt` / `os bundled-install`. Same elevation round as
+/// `os delegate`: one resident daemon, `403 presence_required` retried once
+/// with `X-Agent24-Elevation`. Neither command accepts a path.
+async fn cmd_os_late_package(kind: LatePackage, raw_name: &str) -> Result<(), String> {
+    // Reject a bad name before looking for a daemon, so the offline hint is
+    // not what a typo or a path segment hears.
+    let (method, path, body, name) = late_package_request(kind, raw_name)?;
+    let ep = attach_only_with_enrollment(true)
+        .await?
+        .ok_or_else(|| "daemon not running; start it with `agent24 daemon start`".to_owned())?;
+    let sent = send_elevating(
+        &ep,
+        method,
+        &path,
+        Some(body),
+        Duration::from_secs(10),
+        true,
+    )
+    .await;
+    let out = match sent {
+        Ok(res) if res.status.is_success() => match res.json::<serde_json::Value>().await {
+            Ok(value) => consume_late_package(kind, name, &value),
+            Err(err) => Err(format!("daemon returned an unreadable response: {err}")),
+        },
+        Ok(res) => {
+            let status = res.status;
+            let value = res.json_value().await;
+            Err(if value["error"]["message"].as_str().is_some() {
+                daemon_error_line(&value)
+            } else {
+                format!("daemon returned {status}")
+            })
+        }
+        Err(err) => Err(err.parts().1),
+    };
+    finish(ep).await;
+    out
+}
+
+fn consume_late_package(
+    kind: LatePackage,
+    name: &str,
+    body: &serde_json::Value,
+) -> Result<(), String> {
+    let status = body["status"]
+        .as_str()
+        .filter(|status| !status.is_empty())
+        .ok_or_else(|| "daemon returned a response without status".to_owned())?;
+    match kind {
+        LatePackage::Adopt => {
+            let mut line = format!("adopted {name}: {status}");
+            if let Some(activation) = body["activation"].as_str() {
+                line.push_str(&format!(" ({activation})"));
+            }
+            println!("{line}");
+            Ok(())
+        }
+        LatePackage::Install => {
+            if status != "installed" || body["name"].as_str() != Some(name) {
+                return Err("daemon returned an unexpected bundled install result".to_owned());
+            }
+            println!("installed {name} from the desktop staging slot");
+            Ok(())
+        }
+    }
+}
+
 async fn cmd_os_attach(action: OsAttachAction) -> Result<(), String> {
     match action {
         OsAttachAction::Add {
@@ -3426,6 +3548,15 @@ async fn cmd_attach_remove(name: &str, json: bool) -> Result<(), String> {
 /// The name is serialised as JSON rather than interpolated, because it reaches
 /// here without ever passing the daemon's name check: `agent24 os disable 'a"b'`
 /// would otherwise print a broken document.
+fn late_package_offline_hint(verb: &str, name: &str) -> String {
+    let shown = serde_json::to_string(name).unwrap_or_else(|_| "\"?\"".to_owned());
+    format!(
+        "start the daemon, then run `agent24 os {verb} {shown}`. \
+         These commands take no package path; bundled-install only installs \
+         what the desktop already verified and staged"
+    )
+}
+
 fn offline_hint(path: &str, action: &OsAction) -> String {
     match action {
         // Unreachable: `os_local` handles these before `cmd_os` ever looks for a
@@ -3440,6 +3571,8 @@ fn offline_hint(path: &str, action: &OsAction) -> String {
         // above are commented unreachable in `cmd_os`'s own match: `Attach`
         // returns from `cmd_os` before this function is ever called.
         OsAction::Attach { .. } | OsAction::Delegate { .. } => unreachable!(),
+        OsAction::Adopt { name } => late_package_offline_hint("adopt", name),
+        OsAction::BundledInstall { name } => late_package_offline_hint("bundled-install", name),
         OsAction::TrustedTeams | OsAction::TrustTeam { .. } | OsAction::UntrustTeam { .. } => {
             "start the daemon to manage trusted teams".to_owned()
         }
@@ -5098,6 +5231,31 @@ mod tests {
             !h.contains("enabled"),
             "listing must not suggest an edit: {h}"
         );
+    }
+
+    #[test]
+    fn late_package_hints_do_not_offer_a_path_or_an_os_json_edit() {
+        for action in [
+            OsAction::Adopt {
+                name: "sin90".to_owned(),
+            },
+            OsAction::BundledInstall {
+                name: "documents".to_owned(),
+            },
+        ] {
+            let hint = offline_hint("/p/os.json", &action);
+            assert!(hint.contains("start the daemon"), "{hint}");
+            assert!(!hint.contains("domainOs"), "{hint}");
+            assert!(!hint.contains("add this ONE entry"), "{hint}");
+            assert!(!hint.contains("/p/os.json"), "{hint}");
+        }
+        let quoted = offline_hint(
+            "/p/os.json",
+            &OsAction::Adopt {
+                name: r#"a"b"#.to_owned(),
+            },
+        );
+        assert!(quoted.contains(r#"`agent24 os adopt "a\"b"`"#), "{quoted}");
     }
 
     // ── FU-74: the daemon-facing `client()` must not honour HTTP_PROXY ─────
