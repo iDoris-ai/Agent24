@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import DocumentsPage from './Documents'
+import { resetConvertedForTest } from './compose'
 import { resetImportStore } from './importStore'
 import { setLocale } from '../../i18n'
 import { pendingDocument, resetDocContextForTests } from '../chat/doc-context'
@@ -65,6 +66,8 @@ const calls = (request: ReturnType<typeof mount>, op: string) => request.mock.ca
 
 beforeEach(() => {
   resetImportStore()
+  resetConvertedForTest()
+  localStorage.clear()
   resetDocContextForTests()
   setLocale('zh')
 })
@@ -76,6 +79,7 @@ describe('DocumentsPage: Office documents', () => {
     render(<DocumentsPage />)
     expect(await screen.findByText('DOCX')).toBeInTheDocument()
     expect(screen.getByText('XLSX')).toBeInTheDocument()
+    const listed = calls(request, 'list').length
     expect(screen.getByText('PPTX')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '通告 1' }))
     expect(await screen.findByText('付款期限三十天。')).toBeInTheDocument()
@@ -89,15 +93,25 @@ describe('DocumentsPage: Office documents', () => {
     expect(calls(request, 'renderPage').every((r) => r.documentId === PDF.document_id)).toBe(true)
     expect(calls(request, 'readText').every((r) => r.documentId === PDF.document_id && r.revision === 1)).toBe(true)
     // General 11-19 (0.6.37): the list is read again for the PDF just made.
-    expect(calls(request, 'list').length).toBeGreaterThan(2)
+    expect(calls(request, 'list').length).toBeGreaterThan(listed)
   })
 
   it('uses the PDF made before, and makes none', async () => {
+    // As an earlier run of the app left it.
+    localStorage.setItem('agent24.documents.converted', JSON.stringify({ [`${doc(1, DOCX).document_id}@1`]: PDF.document_id }))
     const request = mount([doc(1, DOCX), { ...PDF, title: '通告 1（转换）.pdf' }], () => ok(detail(1, DOCX)))
     render(<DocumentsPage />)
     fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
     expect(await screen.findByText('付款期限三十天。')).toBeInTheDocument()
     expect(calls(request, 'convert')).toEqual([])
+  })
+
+  it("is not shown another document's PDF of the same title", async () => {
+    const request = mount([doc(1, DOCX), { ...doc(8, 'application/pdf'), title: '通告 1（转换）.pdf' }], () => ok(detail(1, DOCX)), () => ok(job))
+    render(<DocumentsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: '通告 1' }))
+    expect(await screen.findByText('付款期限三十天。')).toBeInTheDocument()
+    expect(calls(request, 'readText').every((r) => r.documentId === PDF.document_id)).toBe(true)
   })
 
   it('asks about the Office document, read as its PDF', async () => {

@@ -82,31 +82,52 @@ export function convertedStem(title: string): string | null {
   return /^(.+)（(?:第 \d+ 版，)?转换）\.pdf$/.exec(title)?.[1] ?? null
 }
 
-/** Conversions under way, by document and title: opening a page twice, or a
+/** Conversions under way, by document and version: opening a page twice, or a
  * page and a check at once, makes one PDF, not two of the same title. */
 const converting = new Map<string, Promise<ComposeOutcome>>()
 
-/** D3/D4: the PDF of an Office document's current version, the one
- * converted before if there is one (newest), else converted now under
- * {@link convertedTitle}, so neither the original's own PDF nor a heap of
- * same-named copies is mistaken for it. */
+/** Which PDF each document's version was converted to. Two documents may have
+ * one title (the same name imported again, or 合同.docx and 合同.xlsx), so a
+ * title does not say which document a PDF was made from. */
+const CONVERTED_KEY = 'agent24.documents.converted'
+let convertedIds: Record<string, string> | null = null
+function readConverted(): Record<string, string> {
+  if (convertedIds) return convertedIds
+  let saved: unknown = null
+  try { saved = JSON.parse(globalThis.localStorage?.getItem(CONVERTED_KEY) ?? 'null') } catch { /* 读不出就当没有转过 */ }
+  convertedIds = typeof saved === 'object' && saved !== null ? Object.fromEntries(
+    Object.entries(saved).filter((e): e is [string, string] => typeof e[1] === 'string')) : {}
+  return convertedIds
+}
+function saveConverted(of: string, pdf: string): void {
+  readConverted()[of] = pdf
+  try { globalThis.localStorage?.setItem(CONVERTED_KEY, JSON.stringify(convertedIds)) } catch { /* 这次运行里还记得 */ }
+}
+export function resetConvertedForTest(): void { convertedIds = null }
+
+/** D3/D4: the PDF of an Office document's current version, the one it was
+ * converted to before if that is still in the library, else converted now
+ * under {@link convertedTitle}. */
 export async function convertedPdf(api: Api, documentId: string, title: string): Promise<ComposeOutcome> {
   const got = await api.request({ op: 'get', documentId })
-  const want = convertedTitle(title, got.ok ? got.data.head_revision : 1)
-  const listed = await api.request({ op: 'list', limit: 200 })
-  if (listed.ok) {
-    const done = listed.data.documents
-      .filter((d) => d.title === want && d.media_type === 'application/pdf')
-      .sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
-    if (done) return { ok: true, documentId: done.document_id }
+  // 不知道是第几版，就不能认定以前转的是这一版。
+  if (!got.ok) return { ok: false, message: describeError(got) }
+  const of = `${documentId}@${got.data.head_revision}`
+  const before = readConverted()[of]
+  if (before) {
+    const pdf = await api.request({ op: 'get', documentId: before })
+    if (pdf.ok) return { ok: true, documentId: before }
   }
-  const key = `${documentId}\n${want}`
-  let under = converting.get(key)
+  let under = converting.get(of)
   if (!under) {
-    under = convert(api, documentId, want)
-      .then((out): ComposeOutcome => (out.ok ? { ...out, made: true } : out))
-      .finally(() => converting.delete(key))
-    converting.set(key, under)
+    under = convert(api, documentId, convertedTitle(title, got.data.head_revision))
+      .then((out): ComposeOutcome => {
+        if (!out.ok) return out
+        if (out.documentId) saveConverted(of, out.documentId)
+        return { ...out, made: true }
+      })
+      .finally(() => converting.delete(of))
+    converting.set(of, under)
   }
   return under
 }

@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
-import { convertedPdf, convertedTitle } from './compose'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { convertedPdf, convertedTitle, resetConvertedForTest } from './compose'
+
+beforeEach(() => { resetConvertedForTest(); globalThis.localStorage?.clear() })
 
 describe('L6-F5: the PDF an Office document is read from is its current version\'s', () => {
   it('names version 2 on apart, version 1 as before', () => {
@@ -20,6 +22,24 @@ describe('L6-F5: the PDF an Office document is read from is its current version\
     const out = await convertedPdf({ request } as unknown as Window['agent24']['documents'], 'doc_docx', '合同.docx')
     expect(out).toEqual({ ok: true, documentId: 'doc_v2pdf', made: true })
     expect(request).toHaveBeenCalledWith({ op: 'convert', documentId: 'doc_docx', title: '合同（第 2 版，转换）.pdf' })
+  })
+
+  it('reuses the PDF it made of this document, never one of the same title from another, and makes it again once deleted', async () => {
+    let n = 0
+    const gone = new Set<string>()
+    const request = vi.fn(async (req: { op: string; documentId?: string }) => {
+      if (req.op === 'get') return gone.has(req.documentId!) ? { ok: false, error: { code: 'not_found', message: 'x' } } : { ok: true, data: { head_revision: 1 } }
+      if (req.op === 'list') return { ok: true, data: { documents: [
+        { document_id: 'doc_other', title: '合同（转换）.pdf', media_type: 'application/pdf', created_at: '2026-11-22T00:00:00Z' },
+      ] } }
+      return { ok: true, data: { job_id: 'job_1', status: 'succeeded', result: { document_id: `doc_pdf${++n}` } } }
+    })
+    const api = { request } as unknown as Window['agent24']['documents']
+    expect(await convertedPdf(api, 'doc_docx', '合同.docx')).toEqual({ ok: true, documentId: 'doc_pdf1', made: true })
+    expect(await convertedPdf(api, 'doc_xlsx', '合同.xlsx')).toEqual({ ok: true, documentId: 'doc_pdf2', made: true })
+    expect(await convertedPdf(api, 'doc_docx', '合同.docx')).toEqual({ ok: true, documentId: 'doc_pdf1' })
+    gone.add('doc_pdf1')
+    expect(await convertedPdf(api, 'doc_docx', '合同.docx')).toEqual({ ok: true, documentId: 'doc_pdf3', made: true })
   })
 
   it('asked twice at once, converts once', async () => {
