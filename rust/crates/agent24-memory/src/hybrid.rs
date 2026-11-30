@@ -5,9 +5,10 @@
 //! - **The ledger is the only authority.** The vector route joins
 //!   `mem_embeddings` back to `mem_assertions` and returns the ledger row
 //!   itself, so classification and `source_ref` are exactly what FTS would
-//!   have returned for the same fact. Nothing is read from the vector table
-//!   except the vector. The join keeps the owner scope, `recorded_to IS NULL`
-//!   and `qualified = 1`.
+//!   have returned for the same fact. The scan reads only the id and the
+//!   vector; one snapshot then loads ledger rows for the bounded top hits.
+//!   Both `e.scope_owner` and `a.scope_owner` must match, along with the
+//!   current model key, `recorded_to IS NULL`, and `qualified = 1`.
 //! - **Fallback is pure FTS, byte for byte.** When the vector route cannot or
 //!   should not run (no vectors, breaker open, embedder
 //!   error or timeout, nothing above [`MIN_COSINE`], or a near-miss rewrite
@@ -301,7 +302,7 @@ impl HybridRetriever {
             "SELECT EXISTS(
                  SELECT 1 FROM mem_embeddings e
                  JOIN mem_assertions a ON a.id = e.assertion_id
-                 WHERE a.scope_owner = ? AND e.model_id = ? AND e.revision = ?
+                 WHERE e.scope_owner = a.scope_owner AND a.scope_owner = ? AND e.model_id = ? AND e.revision = ?
                    AND a.recorded_to IS NULL AND a.qualified = 1
              )",
         )
@@ -321,10 +322,12 @@ impl HybridRetriever {
     }
 
     /// Embed the query (bounded by the timeout), then rank the owner's
-    /// current-key vectors. The rows are read AFTER the embedding returns, so a
+    /// current-key vectors. Rows are read after the embedding returns, so a
     /// fact retracted while the query was being embedded is not returned.
     /// `best_cosine` is the highest finite cosine before the [`MIN_COSINE`]
-    /// cut, or 0 when the owner has no current vector.
+    /// cut, or 0 when the owner has no current vector. Only id and vector are
+    /// scanned; at most [`ROUTE_TOP_N`] candidates are kept, then one snapshot
+    /// loads those ledger rows.
     async fn score_query(&self, query: &str, owner: &str) -> Result<VectorScore> {
         // A pasted wall of text must not time out and trip the breaker: embed
         // only the first MAX_QUERY_CHARS characters (FTS still sees all of it).
@@ -344,43 +347,55 @@ impl HybridRetriever {
         validate_embedding(&*self.embedder, &q)?;
 
         let revision = index_revision(self.embedder.revision());
-        let rows = sqlx::query(
-            "SELECT a.id, a.scope, a.subject, a.predicate, a.object,
-                    a.valid_from, a.valid_to, a.recorded_from, a.recorded_to,
-                    a.evidence, a.source_ref, a.confidence, a.modality, a.speaker, a.writer_version,
-                    a.supersedes, a.qualified, e.vec
-             FROM mem_embeddings e
-             JOIN mem_assertions a ON a.id = e.assertion_id
-             WHERE a.scope_owner = ? AND e.model_id = ? AND e.revision = ?
-               AND a.recorded_to IS NULL AND a.qualified = 1",
-        )
-        .bind(owner)
-        .bind(self.embedder.model_id())
-        .bind(&revision)
-        .fetch_all(&self.pool)
-        .await?;
-
+        let model_id = self.embedder.model_id();
+        let mut tx = self.pool.begin().await?;
         let mut best_cosine = f32::NEG_INFINITY;
-        let mut hits: Vec<SearchHit> = Vec::new();
-        for r in &rows {
-            let score = cosine(&q.vector, &blob_to_vec(&r.get::<Vec<u8>, _>("vec")));
-            if score.is_finite() && score > best_cosine {
-                best_cosine = score;
+        let mut candidates = Vec::with_capacity(ROUTE_TOP_N);
+        // The owner/model index orders equal keys by rowid. Keyset pages bound
+        // the vector data held at once without rescanning earlier pages.
+        const PAGE_ROWS: usize = 256;
+        let mut first_rowid = i64::MIN;
+        loop {
+            let rows = sqlx::query(
+                "SELECT e.rowid AS cursor, a.id, e.vec
+                 FROM mem_embeddings e
+                 JOIN mem_assertions a ON a.id = e.assertion_id
+                 WHERE e.scope_owner = ? AND a.scope_owner = e.scope_owner
+                   AND e.model_id = ? AND e.revision = ? AND e.rowid >= ?
+                   AND a.recorded_to IS NULL AND a.qualified = 1
+                 ORDER BY e.rowid LIMIT ?",
+            )
+            .bind(owner)
+            .bind(model_id)
+            .bind(&revision)
+            .bind(first_rowid)
+            .bind(PAGE_ROWS as i64)
+            .fetch_all(&mut *tx)
+            .await?;
+            for row in &rows {
+                let score = cosine(&q.vector, &blob_to_vec(row.get("vec")));
+                if score.is_finite() {
+                    best_cosine = best_cosine.max(score);
+                    if score >= MIN_COSINE {
+                        insert_bounded(&mut candidates, score, row.get("id"));
+                    }
+                }
             }
-            if !score.is_finite() || score < MIN_COSINE {
-                continue;
+            if rows.len() < PAGE_ROWS {
+                break;
             }
-            hits.push(SearchHit {
-                score,
-                assertion: AssertionLedger::row_to_assertion(r)?,
-            });
+            let last: i64 = rows[PAGE_ROWS - 1].get("cursor");
+            let Some(next) = last.checked_add(1) else {
+                break;
+            };
+            first_rowid = next;
         }
-        hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.assertion.id.cmp(&b.assertion.id))
-        });
-        hits.truncate(ROUTE_TOP_N);
+        let hits = if candidates.is_empty() {
+            Vec::new()
+        } else {
+            load_hit_details(&mut tx, owner, &candidates).await?
+        };
+        tx.commit().await?;
         Ok(VectorScore {
             hits,
             best_cosine: if best_cosine.is_finite() {
@@ -390,6 +405,62 @@ impl HybridRetriever {
             },
         })
     }
+}
+
+/// Higher cosine first. Equal cosine keeps the smaller id, and a full window
+/// drops the worst of those so the cap matches a full sort plus truncate.
+fn insert_bounded(candidates: &mut Vec<(f32, String)>, score: f32, id: &str) {
+    let position = candidates.partition_point(|(other_score, other_id)| {
+        other_score.total_cmp(&score).is_gt() || (*other_score == score && other_id.as_str() < id)
+    });
+    if position == ROUTE_TOP_N {
+        return;
+    }
+    if candidates.len() == ROUTE_TOP_N {
+        candidates.pop();
+    }
+    candidates.insert(position, (score, id.to_owned()));
+}
+
+/// Ledger rows for the already chosen ids, still inside the scan's snapshot.
+async fn load_hit_details(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    owner: &str,
+    candidates: &[(f32, String)],
+) -> Result<Vec<SearchHit>> {
+    let placeholders = std::iter::repeat_n("?", candidates.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT a.id, a.scope, a.subject, a.predicate, a.object,
+                a.valid_from, a.valid_to, a.recorded_from, a.recorded_to,
+                a.evidence, a.source_ref, a.confidence, a.modality, a.speaker,
+                a.writer_version, a.supersedes, a.qualified
+         FROM mem_assertions a
+         WHERE a.scope_owner = ?
+           AND a.recorded_to IS NULL AND a.qualified = 1
+           AND a.id IN ({placeholders})"
+    );
+    let mut q = sqlx::query(&sql).bind(owner);
+    for (_, id) in candidates {
+        q = q.bind(id);
+    }
+    let rows = q.fetch_all(&mut **tx).await?;
+    let mut by_id = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let assertion = AssertionLedger::row_to_assertion(row)?;
+        by_id.insert(assertion.id.clone(), assertion);
+    }
+    let mut hits = Vec::with_capacity(candidates.len());
+    for (score, id) in candidates {
+        if let Some(assertion) = by_id.remove(id) {
+            hits.push(SearchHit {
+                score: *score,
+                assertion,
+            });
+        }
+    }
+    Ok(hits)
 }
 
 struct VectorScore {
@@ -766,6 +837,112 @@ mod tests {
         assert!(hits.is_empty(), "cross-owner leak: {:?}", ids(&hits));
         let hits = hybrid.search(PARAPHRASE, "u2", 5).await.unwrap();
         assert_eq!(ids(&hits), ["theirs"]);
+    }
+
+    /// Projection owner and ledger owner are both gates. A drifted copy must
+    /// not be recalled by either side.
+    #[tokio::test]
+    async fn vector_recall_requires_both_scope_owners() {
+        let (kv, emb, hybrid) = setup(QueryMode::Ok).await;
+        put(&kv, "own", "u1", PEANUT).await;
+        put(&kv, "proj", "u1", PEANUT).await;
+        put(&kv, "auth", "u2", PEANUT).await;
+        reindex(&kv, &emb, "u1").await;
+        reindex(&kv, &emb, "u2").await;
+        let pool = crate::test_hooks::pool(&kv);
+        // Ledger says u1, projection was rewritten to u2.
+        sqlx::query("UPDATE mem_embeddings SET scope_owner = 'u2' WHERE assertion_id = 'proj'")
+            .execute(pool)
+            .await
+            .unwrap();
+        // Ledger says u2, projection was rewritten to u1.
+        sqlx::query("UPDATE mem_embeddings SET scope_owner = 'u1' WHERE assertion_id = 'auth'")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(!hybrid.index_usable("u2").await.unwrap());
+        assert_eq!(
+            ids(&hybrid.vector_route(PARAPHRASE, "u1").await.unwrap()),
+            ["own"]
+        );
+        assert!(
+            hybrid
+                .vector_route(PARAPHRASE, "u2")
+                .await
+                .unwrap()
+                .is_empty(),
+            "drifted projection must not leak to the other owner"
+        );
+    }
+
+    /// Equal cosines keep the smallest ids, and a retracted row with a residual
+    /// vector does not take a slot from a live one. A weaker hit with a smaller
+    /// id does not displace them.
+    #[tokio::test]
+    async fn equal_cosine_cap_skips_a_retracted_residual() {
+        let kv = KvStore::open_memory().await.unwrap();
+        let emb = Arc::new(TableEmbedder::new(
+            vec![
+                ("peanut", vec![1.0, 0.0, 0.0]),
+                ("snacks", vec![1.0, 0.0, 0.0]),
+                ("mild", vec![0.8, 0.6, 0.0]),
+            ],
+            QueryMode::Ok,
+        ));
+        let hybrid = kv.hybrid_retriever(emb);
+        for n in 0..280 {
+            put(&kv, &format!("m{n:03}"), "u1", &format!("peanut {n}")).await;
+        }
+        put(&kv, "a-mild", "u1", "mild spice").await;
+        kv.assertions()
+            .retract(&"m005".to_owned(), "u1", "2026-01-02T00:00:00Z")
+            .await
+            .unwrap();
+        let pool = crate::test_hooks::pool(&kv);
+        // Plant high ids first so a scan that keeps the first window, instead
+        // of the best window, would return the wrong ids.
+        for n in (0..280).rev() {
+            plant_vec(pool, &format!("m{n:03}"), &[1.0, 0.0, 0.0]).await;
+        }
+        plant_vec(pool, "a-mild", &[0.8, 0.6, 0.0]).await;
+        let hits = hybrid.vector_route("Q:snacks", "u1").await.unwrap();
+        let expected: Vec<String> = (0..280)
+            .map(|n| format!("m{n:03}"))
+            .filter(|id| id != "m005")
+            .take(ROUTE_TOP_N)
+            .collect();
+        assert_eq!(
+            ids(&hits),
+            expected.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        assert!(hits.windows(2).all(|pair| pair[0].score == pair[1].score));
+    }
+
+    async fn plant_vec(pool: &sqlx::SqlitePool, id: &str, vec: &[f32]) {
+        sqlx::query(
+            "INSERT INTO mem_embeddings
+               (assertion_id, scope_owner, model_id, revision, dims, normalized, vec, at)
+             VALUES (?, 'u1', 'table', ?, ?, 0, ?, 't')",
+        )
+        .bind(id)
+        .bind(index_revision("v1"))
+        .bind(i64::try_from(vec.len()).unwrap())
+        .bind(vec_to_blob(vec))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn bounded_candidates_keep_higher_score_then_smaller_id() {
+        let mut cands = Vec::new();
+        for n in (0..30).rev() {
+            insert_bounded(&mut cands, 1.0, &format!("m{n:02}"));
+        }
+        insert_bounded(&mut cands, 0.7, "a-mild");
+        let expected: Vec<String> = (0..ROUTE_TOP_N).map(|n| format!("m{n:02}")).collect();
+        let got: Vec<&str> = cands.iter().map(|(_, id)| id.as_str()).collect();
+        assert_eq!(got, expected.iter().map(String::as_str).collect::<Vec<_>>());
     }
 
     #[tokio::test]
