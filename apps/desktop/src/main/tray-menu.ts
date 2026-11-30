@@ -9,8 +9,10 @@ import type { UpgradeHint } from './resident-service'
 
 export type TrayStatus = 'running' | 'starting' | 'stopped' | 'error' | 'blocked'
 
+// The menu-bar text next to the symbol. The symbol already says which app it is
+// and menu-bar space is scarce: nothing while all is well, one mark otherwise.
 const TITLES: Record<TrayStatus, string> = {
-  running: '⚡A24', starting: '…A24', stopped: '⚠️A24', error: '⚠️A24', blocked: '⚠️A24',
+  running: '', starting: '…', stopped: '!', error: '!', blocked: '!',
 }
 
 export interface TrayInput {
