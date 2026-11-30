@@ -188,21 +188,6 @@ describe('the archive in the history list (UI-06 G3)', () => {
     await waitFor(() => expect(store.get('chat_a')).toBeNull())
   })
 
-  it('a search finds archived conversations too, tagged', async () => {
-    for (let i = 0; i < 9; i++) put(`chat_${i}`, `话题${i}`, i + 1)
-    store.organize('chat_4', { archived: true })
-    await showList()
-    fireEvent.change(await within(list()).findByRole('searchbox', { name: '搜索对话' }), { target: { value: '话题4' } })
-    expect(row('话题4 已归档')).toBeInTheDocument()
-    expect(within(list()).queryByRole('group', { name: '已归档' })).toBeNull()
-  })
-
-  it('a search box counts archived conversations, as the search finds them (D5)', async () => {
-    for (let i = 0; i < 9; i++) put(`chat_${i}`, `话题${i}`, i + 1)
-    for (let i = 0; i < 5; i++) store.organize(`chat_${i}`, { archived: true })
-    await showList()
-    expect(await within(list()).findByRole('searchbox', { name: '搜索对话' })).toBeInTheDocument()
-  })
 })
 
 describe('dragging onto the archive (UI-06 G3)', () => {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useT } from '../../i18n'
 import { settingsMessages } from '../Settings.i18n'
 import { SettingsGroup } from './parts'
+import { AppUpdateRow } from '../../components/AppUpdate'
 import { Wordmark } from '../../components/Brand'
 import appIcon from '../../assets/brand/agent24-icon.svg'
 import idorisIdle from '../../assets/brand/idoris-idle.svg'
@@ -33,6 +34,7 @@ export function AboutTab() {
               <small>{t('about.version', { version: version || '…' })}</small>
             </div>
           </div>
+          <AppUpdateRow />
           <div>
             <div><b>{t('about.license')}</b><small>Apache-2.0</small></div>
             <button type="button" className="about-link" aria-label={t('about.viewLicense')} onClick={open(`${REPO}/blob/main/LICENSE`)}>{t('about.view')}</button>

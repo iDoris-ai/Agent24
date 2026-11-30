@@ -60,7 +60,7 @@ export function readableSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export default function DocumentDetail({ documentId, onClose, onOpen, onTranslate, onAdded, onTitle, autoCheck = false, autoTranslate = null, focus = null }: {
+export default function DocumentDetail({ documentId, onClose, onAdded, onTitle, focus = null }: {
   documentId: string
   /** The title once read, for a path shown above the details. */
   onTitle?: (title: string) => void
@@ -69,14 +69,6 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
   onClose: () => void
   /** A new document was made here (split, conversion): the list reads itself again. */
   onAdded?: () => void
-  /** D3: open another document (the PDF an Office one became), checked once it shows. */
-  onOpen?: (id: string, check: boolean) => void
-  /** D4: open the PDF an Office document became, then translate it. */
-  onTranslate?: (id: string, lang: TargetLang) => void
-  /** D3: run 「总结并检查」 as soon as the text is read. */
-  autoCheck?: boolean
-  /** D4: run the translation as soon as the text is read, into this language. */
-  autoTranslate?: TargetLang | null
 }) {
   const t = useT(documentsMessages)
   const { open } = useContext(CapabilitiesContext)
@@ -115,32 +107,30 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
     setExtracted(out)
   }
   const api = window.agent24.documents
-  // D1: an Office document is stored as-is. Convert it to PDF before preview.
+  // D1: an Office document is stored as-is, and read as its PDF (`prepare`);
+  // 「更多 › 转换为 PDF」 makes a PDF of its own.
   const [convertBusy, setConvertBusy] = useState(false)
   const [convertNote, setConvertNote] = useState<{ ok: boolean; text: string } | null>(null)
   const [needEngine, setNeedEngine] = useState(false)
-  const [translateAfterEngine, setTranslateAfterEngine] = useState<TargetLang | null>(null)
   const [downloadText, setDownloadText] = useState<string | null>(null)
-  const runConvert = async (id: string, thenCheck = false, thenLang: TargetLang | null = null) => {
+  const runConvert = async (id: string) => {
+    const gen = generation.current
     setConvertBusy(true)
-    setNeedEngine(false)
     setConvertNote({ ok: true, text: t('compose.working') })
-    // Checking or translating reuses the PDF converted for it before.
-    const out = thenCheck || thenLang ? await convertedPdf(api, id, detail?.title ?? '') : await convert(api, id)
+    const out = await convert(api, id)
+    if (out.ok) onAdded?.()
+    if (gen !== generation.current) return
     setConvertBusy(false)
     if (out.ok) {
       setConvertNote({ ok: true, text: t('compose.done') })
-      onAdded?.()
-      // D3: a Word document is checked as the PDF it became, whose blocks have pages to go back to.
-      // D4: the same PDF is what gets translated.
-      if (thenLang && out.documentId && onTranslate) onTranslate(out.documentId, thenLang)
-      else if (thenCheck && out.documentId && onOpen) onOpen(out.documentId, true)
+      // The converter is there after all: the preview that waited for it is made.
+      if (needEngine && !body && detail) void prepare(gen, detail)
+      else setNeedEngine(false)
       return
     }
     if (out.engineMissing && out.engine !== 'pdf2docx') {
       setConvertNote(null)
       setNeedEngine(true)
-      setTranslateAfterEngine(thenLang)
       return
     }
     setConvertNote({ ok: false, text: t('compose.failed', { error: out.message }) })
@@ -161,34 +151,12 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
       else setDownloadText(null)
     })
   }, [api])
-  const downloadEngine = async (id: string, follow?: () => Promise<void>) => {
-    setNeedEngine(false)
-    setConvertNote(null)
-    setDownloadText('')
-    const stop = api.onOfficeEngineChanged((s) => {
-      if (s.state !== 'installing') return
-      const received = s.received ?? 0
-      setDownloadText(s.total === undefined
-        ? `${(received / (1024 * 1024)).toFixed(1)} MB`
-        : t('office.downloading', { percent: Math.floor((received / s.total) * 100) }))
-    })
-    try {
-      const status = await api.installOfficeEngine()
-      setDownloadText(null)
-      if (status.state === 'ready') {
-        if (follow) await follow()
-        else await runConvert(id)
-        return
-      }
-      setConvertNote({ ok: false, text: t('office.downloadFailed', { error: status.error ?? status.state }) })
-    } catch (error) {
-      setDownloadText(null)
-      setConvertNote({ ok: false, text: t('office.downloadFailed', { error: error instanceof Error ? error.message : String(error) }) })
-    } finally {
-      stop()
-    }
-  }
   const [detail, setDetail] = useState<Detail | null>(null)
+  // Pages and text are read from `body` (the PDF an Office document is previewed as).
+  const [body, setBody] = useState<Detail | null>(null)
+  const [preparing, setPreparing] = useState(false)
+  const [prepareError, setPrepareError] = useState<string | null>(null)
+  const [localFocus, setLocalFocus] = useState<DocFocus | null>(null)
   const [blocks, setBlocks] = useState<Block[]>([])
   // The pages read so far that were not fully parsed: a page cut short is
   // read on from its middle, so the same page can come back (§3.1).
@@ -215,7 +183,7 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
   const [checkError, setCheckError] = useState<string | null>(null)
   const [report, setReport] = useState<CheckReport | null>(null)
   const [highlight, setHighlight] = useState<string | null>(null)
-  const [lang, setLang] = useState<TargetLang>(autoTranslate ?? 'en')
+  const [lang, setLang] = useState<TargetLang>('en')
   const [translating, setTranslating] = useState(false)
   const [trDone, setTrDone] = useState(0)
   const [trTotal, setTrTotal] = useState(0)
@@ -323,7 +291,7 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
           setCheckDone(done)
           setCheckTotal(total)
         },
-      }, head.title ?? '', collected.map((b) => ({ block_id: b.block_id, page: b.page, text: b.text })))
+      }, detail?.title ?? '', collected.map((b) => ({ block_id: b.block_id, page: b.page, text: b.text })))
       if (gen !== generation.current) return
       setReport(result)
     } catch (e) {
@@ -361,7 +329,7 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
         },
       }, paras, target)
       if (gen !== generation.current) return
-      const out = await api.exportTranslation({ title: head.title ?? '', paragraphs: translated, lang: target })
+      const out = await api.exportTranslation({ title: detail?.title ?? '', paragraphs: translated, lang: target })
       if (gen !== generation.current) return
       if (!out.ok) {
         if (out.code === 'engine_unavailable') {
@@ -380,9 +348,81 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
     }
   }
 
-  useEffect(() => {
-    const gen = ++generation.current
-    setDetail(null)
+  const prepare = async (gen: number, head: Detail) => {
+    setNeedEngine(false)
+    setPrepareError(null)
+    setPreparing(true)
+    try {
+      let out: Awaited<ReturnType<typeof convertedPdf>>
+      try {
+        out = await convertedPdf(api, head.document_id, head.title ?? '')
+      } catch (e: unknown) {
+        out = { ok: false, message: e instanceof Error ? e.message : String(e) }
+      }
+      if (out.ok && out.made) onAdded?.()
+      if (gen !== generation.current) return
+      if (out.ok && out.documentId) {
+        const res = await api.request({ op: 'get', documentId: out.documentId })
+        if (gen !== generation.current) return
+        if (res.ok) {
+          setBody(res.data)
+          void read(gen, res.data)
+          void show(res.data, 1)
+        } else {
+          setPrepareError(describeError(res))
+        }
+      } else if (out.ok) {
+        setPrepareError('no document')
+      } else if (out.engineMissing && out.engine !== 'pdf2docx') {
+        setNeedEngine(true)
+      } else {
+        setPrepareError(out.message)
+      }
+    } finally {
+      if (gen === generation.current) setPreparing(false)
+    }
+  }
+
+  const downloadEngine = async (follow?: () => Promise<void>) => {
+    const gen = generation.current
+    setNeedEngine(false)
+    setConvertNote(null)
+    setDownloadText('')
+    const stop = api.onOfficeEngineChanged((s) => {
+      if (s.state !== 'installing') return
+      const received = s.received ?? 0
+      setDownloadText(s.total === undefined
+        ? `${(received / (1024 * 1024)).toFixed(1)} MB`
+        : t('office.downloading', { percent: Math.floor((received / s.total) * 100) }))
+    })
+    try {
+      const status = await api.installOfficeEngine()
+      if (gen !== generation.current) return
+      setDownloadText(null)
+      if (status.state === 'ready') {
+        if (follow) await follow()
+        else if (body === null && detail && isOffice(detail.head.media_type)) void prepare(generation.current, detail)
+        return
+      }
+      // Nothing came of it: the button stays, to try again.
+      if (!follow) setNeedEngine(true)
+      setConvertNote({ ok: false, text: t('office.downloadFailed', { error: status.error ?? status.state }) })
+    } catch (error) {
+      if (gen !== generation.current) return
+      setDownloadText(null)
+      if (!follow) setNeedEngine(true)
+      setConvertNote({ ok: false, text: t('office.downloadFailed', { error: error instanceof Error ? error.message : String(error) }) })
+    } finally {
+      stop()
+    }
+  }
+
+  /** Everything read or made of the version shown. */
+  const clearShown = () => {
+    setBody(null)
+    setPreparing(false)
+    setPrepareError(null)
+    setLocalFocus(null)
     setBlocks([])
     setUnparsed(new Set())
     setMore(null)
@@ -395,14 +435,12 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
     setConvertBusy(false)
     setConvertNote(null)
     setNeedEngine(false)
-    setDownloadText(null)
     setChecking(false)
     setCheckDone(0)
     setCheckTotal(0)
     setCheckError(null)
     setReport(null)
     setHighlight(null)
-    setExtracting(null)
     setExtracted(null)
     setExtractBusy(false)
     setTranslating(false)
@@ -410,10 +448,31 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
     setTrTotal(0)
     setTrNote(null)
     setTrNeedEngine(false)
-    setTranslateAfterEngine(null)
+  }
+  // The document open now, for a reply about the one open before.
+  const openId = useRef(documentId)
+  openId.current = documentId
+  /** A version was restored: the new current one is shown, and read, in its place. */
+  const changed = async (head: Detail) => {
+    onAdded?.()
+    const res = await api.request({ op: 'get', documentId: head.document_id })
+    if (!res.ok || openId.current !== head.document_id || res.data.head.revision === head.head.revision) return
+    const gen = ++generation.current
+    shown.current++
+    clearShown()
+    setDetail(res.data)
+    void prepare(gen, res.data)
+  }
+
+  useEffect(() => {
+    const gen = ++generation.current
+    setDetail(null)
+    clearShown()
+    setDownloadText(null)
+    setExtracting(null)
     setVersionCompare(null)
     onTitle?.('')
-    setLang(autoTranslate ?? 'en')
+    setLang('en')
     heading.current?.focus()
     void api.request({ op: 'get', documentId }).then((res) => {
       if (gen !== generation.current) return
@@ -424,8 +483,11 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
       setDetail(res.data)
       onTitle?.(res.data.title ?? '')
       if (!isOffice(res.data.head.media_type)) {
+        setBody(res.data)
         void read(gen, res.data)
         void show(res.data, 1)
+      } else {
+        void prepare(gen, res.data)
       }
     })
     return () => {
@@ -434,51 +496,39 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
     }
     // `read` and `show` check their refs; only the document matters.
   }, [api, documentId])
+  useEffect(() => {
+    setLocalFocus(null)
+  }, [focus])
   // F3: the focused block once its text is read, reading on until it is there.
   const focused = useRef<DocFocus | null>(null)
   useEffect(() => {
-    if (!focus || !focus.blockId || !detail || detail.document_id !== focus.documentId || focused.current === focus || loading || checking) return
+    const target = localFocus ?? focus
+    if (!target || !target.blockId || !body || body.document_id !== target.documentId || focused.current === target || loading || checking) return
     // A page that failed to read stops it here: the page is shown, the error said (#2019 ②).
-    if (!blocks.some((b) => b.block_id === focus.blockId) && more && !error) {
-      void read(generation.current, detail, more)
+    if (!blocks.some((b) => b.block_id === target.blockId) && more && !error) {
+      void read(generation.current, body, more)
       return
     }
-    focused.current = focus
-    jumpTo(detail, { block_id: focus.blockId, page: focus.page, quote: '' })
-  })
-  // D3: opened to be checked (an Office document's PDF): once, when its text is first read.
-  const autoChecked = useRef<string | null>(null)
-  useEffect(() => {
-    if (!autoCheck || !detail || detail.document_id !== documentId || blocks.length === 0 || loading) return
-    if (autoChecked.current === documentId) return
-    autoChecked.current = documentId
-    void runCheck(detail)
-  })
-  // D4: opened to be translated (an Office document's PDF): once, when its text is first read.
-  const autoTranslated = useRef<string | null>(null)
-  useEffect(() => {
-    if (!autoTranslate || !detail || detail.document_id !== documentId || blocks.length === 0 || loading || translating || checking) return
-    if (autoTranslated.current === documentId) return
-    autoTranslated.current = documentId
-    void runTranslate(detail, autoTranslate)
+    focused.current = target
+    jumpTo(body, { block_id: target.blockId, page: target.page, quote: '' })
   })
 
   const office = detail ? isOffice(detail.head.media_type) : false
   const isPdf = detail?.head.media_type === 'application/pdf'
   const isDocx = detail?.head.media_type === DOCX_TYPE
-  const canTranslate = detail !== null && ((!office && blocks.length > 0) || (office && onTranslate !== undefined))
+  const canTranslate = body !== null && blocks.length > 0
   const translateOff = translating || checking || convertBusy || downloadText !== null
   const toggleExtract = () => { setExtracting(extracting === null ? '' : null); setExtracted(null) }
   const toggleSplit = () => { setSplitting(splitting === null ? '' : null); setSplitNote(null) }
   const translateTo = (target: TargetLang) => {
-    if (!detail) return
+    if (!body) return
     setLang(target)
-    if (office) void runConvert(detail.document_id, false, target)
-    else void runTranslate(detail, target)
+    void runTranslate(body, target)
   }
-  // 「更多」: extract (a Word document has it in the header), split (PDF), translate.
+  // 「更多」: extract (a Word document has it in the header), split (PDF), convert (Office), translate.
   const menu: MenuSection[] = detail ? [
     { items: [
+      ...(office ? [{ label: t('office.convert'), onSelect: () => void runConvert(detail.document_id), disabled: convertBusy || downloadText !== null }] : []),
       ...(!office ? [{ label: t('extract.button'), onSelect: toggleExtract }] : []),
       ...(isPdf ? [{ label: t('split.button'), onSelect: toggleSplit }] : []),
     ] },
@@ -504,7 +554,7 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
         </ToolLoading>
       )}
       {checkError && <ToolNotice tone="danger" role="alert">{checkError}</ToolNotice>}
-      {report && <CheckResult report={report} t={t} onJump={(src) => jumpTo(detail, src)} />}
+      {report && body && <CheckResult report={report} t={t} onJump={(src) => jumpTo(body, src)} />}
     </div>
   )
   const translateCard = showTranslate && detail && (
@@ -532,10 +582,10 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
       {!office && convertNote && (
         <ToolNotice tone={convertNote.ok ? 'info' : 'danger'} role={convertNote.ok ? 'status' : 'alert'}>{convertNote.text}</ToolNotice>
       )}
-      {trNeedEngine && !office && (
+      {trNeedEngine && (
         <div className="doc-inline">
           <p className="tl-hint">{t('office.needEngine')}</p>
-          <Button type="button" size="sm" disabled={downloadText !== null} onClick={() => void downloadEngine(detail.document_id, () => runTranslate(detail, lang))}>
+          <Button type="button" size="sm" disabled={downloadText !== null} onClick={() => { if (body) void downloadEngine(() => runTranslate(body, lang)) }}>
             <Icon name="download" size={14} />{t('office.download')}
           </Button>
         </div>
@@ -563,22 +613,22 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
           )}
         </div>
         <div className="doc-actions">
-          {detail && !office && (
+          {body && detail && (
             <Button type="button" variant="primary" className="doc-ask" onClick={() => {
               // F1: a new conversation about this document, its text sent with each turn.
-              askAboutDocument({ id: detail.document_id, title: detail.title ?? '', revision: detail.head.revision })
+              askAboutDocument({
+                id: detail.document_id,
+                title: detail.title ?? '',
+                revision: detail.head.revision,
+                ...(office ? { readAs: { id: body.document_id, revision: body.head.revision } } : {}),
+              })
               open('assistant', 'other')
             }}>
               <Icon name="chat" size={14} />{t('detail.ask')}
             </Button>
           )}
-          {detail && !office && blocks.length > 0 && (
-            <Button type="button" disabled={checking} onClick={() => void runCheck(detail)}>
-              {t('check.button')}
-            </Button>
-          )}
-          {detail && office && onOpen && (
-            <Button type="button" disabled={convertBusy || downloadText !== null} onClick={() => void runConvert(detail.document_id, true)}>
+          {body && blocks.length > 0 && (
+            <Button type="button" disabled={checking} onClick={() => void runCheck(body)}>
               {t('check.button')}
             </Button>
           )}
@@ -615,96 +665,95 @@ export default function DocumentDetail({ documentId, onClose, onOpen, onTranslat
       {extractBusy && <ToolLoading>{t('extract.working')}</ToolLoading>}
       {extracted && ('error' in extracted
         ? <div title={extracted.detail}><ToolNotice tone="danger" role="alert">{t('extract.failed', { error: extracted.error })}</ToolNotice></div>
-        : <ExtractCard card={extracted} />)}
+        : <ExtractCard card={extracted} onSource={body && extracted.documentId === body.document_id ? (s) => setLocalFocus({ documentId: extracted.documentId, page: s.page, blockId: s.block_id }) : undefined} />)}
       {splitNote && <ToolNotice tone={splitNote.ok ? 'info' : 'danger'} role={splitNote.ok ? 'status' : 'alert'}>{splitNote.text}</ToolNotice>}
-      {detail && office && (
-        <ToolNotice tone="info" action={(
-          <Button type="button" size="sm" disabled={convertBusy || downloadText !== null} onClick={() => void runConvert(detail.document_id)}>
-            {t('office.convert')}
+      {detail && office && body === null && preparing && <ToolLoading>{t('office.preparing')}</ToolLoading>}
+      {detail && office && body === null && prepareError && (
+        <ToolNotice tone="danger" role="alert" action={(
+          <Button type="button" size="sm" onClick={() => void prepare(generation.current, detail)}>
+            {t('office.retry')}
           </Button>
         )}>
-          <p>{t('office.note')}</p>
-          {needEngine && (
-            <div className="doc-inline">
-              <p className="tl-hint">{t('office.needEngine')}</p>
-              <Button type="button" size="sm" disabled={downloadText !== null} onClick={() => void downloadEngine(
-                detail.document_id,
-                translateAfterEngine ? () => runConvert(detail.document_id, false, translateAfterEngine) : undefined,
-              )}>
-                <Icon name="download" size={14} />{t('office.download')}
-              </Button>
-            </div>
-          )}
-          {downloadText ? <p role="status" className="tl-hint">{downloadText}</p> : null}
-          {convertNote && <p role={convertNote.ok ? 'status' : 'alert'} className={convertNote.ok ? 'tl-hint' : 'tl-hint tl-bad'}>{convertNote.text}</p>}
+          {t('office.prepareFailed', { error: prepareError })}
         </ToolNotice>
       )}
-      {detail && office && (showCheck || showTranslate) && <div className="doc-stack">{checkCard}{translateCard}</div>}
-      {detail && isDocx && (
-        <div className="doc-body">
-          <div className="doc-main">
-            <DocxTools key={detail.document_id} api={api} documentId={detail.document_id} title={detail.title ?? ''} onAdded={onAdded} />
-            {versionCompare && (
-              <DocumentCompare api={api} onClose={() => setVersionCompare(null)} left={versionCompare[0]} right={versionCompare[1]} />
-            )}
-          </div>
-          <div className="doc-side">
-            <DocumentVersions key={`v${detail.document_id}`} api={api} documentId={detail.document_id} title={detail.title ?? ''} onChanged={onAdded}
-              onCompare={(left, right) => setVersionCompare([left, right])} />
-          </div>
-        </div>
+      {detail && office && needEngine && (
+        <ToolNotice tone="info" action={(
+          <Button type="button" size="sm" disabled={downloadText !== null} onClick={() => void downloadEngine()}>
+            <Icon name="download" size={14} />{t('office.download')}
+          </Button>
+        )}>
+          {t('office.needEngine')}
+        </ToolNotice>
       )}
-      {detail && !office && (
+      {detail && office && downloadText ? <ToolLoading>{downloadText}</ToolLoading> : null}
+      {detail && office && convertNote && (
+        <ToolNotice tone={convertNote.ok ? 'info' : 'danger'} role={convertNote.ok ? 'status' : 'alert'}>{convertNote.text}</ToolNotice>
+      )}
+      {detail && (isDocx || body) && (
         <div className="doc-body">
           <div className="doc-main">
-            <figure className="doc-preview">
-              <div className="doc-pager">
-                <Button type="button" variant="ghost" size="sm" onClick={() => void show(detail, pageNo - 1)} disabled={rendering || pageNo <= 1}>
-                  {t('detail.prevPage')}
-                </Button>
-                <span className="doc-pager-label">{t('detail.pageShown', { page: pageNo })}</span>
-                <Button type="button" variant="ghost" size="sm" onClick={() => void show(detail, pageNo + 1)} disabled={rendering || lastPage === pageNo}>
-                  {t('detail.nextPage')}
-                </Button>
-              </div>
-              {imageError && <ToolNotice tone="danger" role="status">{imageError}</ToolNotice>}
-              {image && <img src={image} alt={t('detail.pageImage', { page: pageNo })} className="doc-page-img" />}
-            </figure>
-            {unparsed.size > 0 && <ToolNotice tone="warning" role="note">{t('detail.partial', { count: unparsed.size })}</ToolNotice>}
-            {error && <ToolNotice tone="danger" role="alert">{error}</ToolNotice>}
-            {!loading && !error && blocks.length === 0 && !more && unparsed.size === 0 && (
-              <p className="tl-empty">{t('detail.noText')}</p>
+            {isDocx && (
+              <>
+                <DocxTools key={detail.document_id} api={api} documentId={detail.document_id} title={detail.title ?? ''} onAdded={onAdded} />
+                {versionCompare && (
+                  <DocumentCompare api={api} onClose={() => setVersionCompare(null)} left={versionCompare[0]} right={versionCompare[1]} />
+                )}
+              </>
             )}
-            <div className="doc-text">
-              {blocks.map((b, i) => (
-                <Fragment key={b.block_id}>
-                  {b.page !== undefined && b.page !== blocks[i - 1]?.page && (
-                    <div className="doc-page-sep">{t('detail.page', { page: b.page })}</div>
-                  )}
-                  <p id={`blk-${b.block_id}`} className={highlight === b.block_id ? 'doc-block doc-block--hit' : 'doc-block'}>
-                    {b.text}
-                  </p>
-                </Fragment>
-              ))}
+            {body && (
+              <>
+                <figure className="doc-preview">
+                  <div className="doc-pager">
+                    <Button type="button" variant="ghost" size="sm" onClick={() => void show(body, pageNo - 1)} disabled={rendering || pageNo <= 1}>
+                      {t('detail.prevPage')}
+                    </Button>
+                    <span className="doc-pager-label">{t('detail.pageShown', { page: pageNo })}</span>
+                    <Button type="button" variant="ghost" size="sm" onClick={() => void show(body, pageNo + 1)} disabled={rendering || lastPage === pageNo}>
+                      {t('detail.nextPage')}
+                    </Button>
+                  </div>
+                  {imageError && <ToolNotice tone="danger" role="status">{imageError}</ToolNotice>}
+                  {image && <img src={image} alt={t('detail.pageImage', { page: pageNo })} className="doc-page-img" />}
+                </figure>
+                {unparsed.size > 0 && <ToolNotice tone="warning" role="note">{t('detail.partial', { count: unparsed.size })}</ToolNotice>}
+                {error && <ToolNotice tone="danger" role="alert">{error}</ToolNotice>}
+                {!loading && !error && blocks.length === 0 && !more && unparsed.size === 0 && (
+                  <p className="tl-empty">{t('detail.noText')}</p>
+                )}
+                <div className="doc-text">
+                  {blocks.map((b, i) => (
+                    <Fragment key={b.block_id}>
+                      {b.page !== undefined && b.page !== blocks[i - 1]?.page && (
+                        <div className="doc-page-sep">{t('detail.page', { page: b.page })}</div>
+                      )}
+                      <p id={`blk-${b.block_id}`} className={highlight === b.block_id ? 'doc-block doc-block--hit' : 'doc-block'}>
+                        {b.text}
+                      </p>
+                    </Fragment>
+                  ))}
+                </div>
+                {more && (
+                  <div className="doc-more">
+                    <Button type="button" variant="ghost" size="sm" onClick={() => void read(generation.current, body, more)} disabled={loading}>
+                      {t('detail.loadMore')}
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+            {!body && error && <ToolNotice tone="danger" role="alert">{error}</ToolNotice>}
+          </div>
+          <div className="doc-side">{checkCard}{translateCard}{isPdf && (
+            <div className="tl-card tl-card--pad doc-card">
+              <div className="tl-card-title">{t('word.title')}</div>
+              <PdfToWord key={detail.document_id} api={api} documentId={detail.document_id} title={detail.title ?? ''} onAdded={onAdded} />
             </div>
-            {more && (
-              <div className="doc-more">
-                <Button type="button" variant="ghost" size="sm" onClick={() => void read(generation.current, detail, more)} disabled={loading}>
-                  {t('detail.loadMore')}
-                </Button>
-              </div>
-            )}
-          </div>
-          <div className="doc-side">
-            {checkCard}
-            {translateCard}
-            {isPdf && (
-              <div className="tl-card tl-card--pad doc-card">
-                <div className="tl-card-title">{t('word.title')}</div>
-                <PdfToWord key={detail.document_id} api={api} documentId={detail.document_id} title={detail.title ?? ''} onAdded={onAdded} />
-              </div>
-            )}
-          </div>
+          )}{isDocx && (
+            <DocumentVersions key={`v${detail.document_id}`} api={api} documentId={detail.document_id} title={detail.title ?? ''}
+              onChanged={() => void changed(detail)}
+              onCompare={(left, right) => setVersionCompare([left, right])} />
+          )}</div>
         </div>
       )}
       {!detail && error && <ToolNotice tone="danger" role="alert">{error}</ToolNotice>}

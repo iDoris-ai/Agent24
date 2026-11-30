@@ -13,7 +13,7 @@ import { SidebarPrefs } from '../pages/settings/SidebarPrefs'
 import { setLocale } from '../i18n'
 
 describe('Sidebar', () => {
-  it('renders fixed entries, ordered pins, a "+ Pin" row while there is room, and hidden Overview', () => {
+  it('renders fixed entries, ordered pins, pinning in place, and hidden Overview', () => {
     const open = vi.fn()
     const navigate = vi.fn()
     const { rerender } = render(
@@ -23,14 +23,15 @@ describe('Sidebar', () => {
         </NavPrefsContext.Provider>
       </CapabilitiesContext.Provider>,
     )
-    expect(screen.getAllByRole('button').map(b => b.textContent)).toEqual([
+    expect(screen.getAllByRole('button').map(b => b.getAttribute('aria-label') ?? b.textContent)).toEqual([
       // M6 C2: the assistant's count is the list's "Needs you" (proactive.test.tsx).
-      'Overview', 'Assistant', 'Voice', 'Documents', '+ Pin a capability', 'Capabilities', 'Settings',
+      'Overview', 'Assistant', 'Pin a capability', 'Voice', 'Unpin Voice', 'Documents', 'Unpin Documents', 'Capabilities', 'Settings',
     ])
     // The group says what it is, not how full it is (David 11-08).
     expect(screen.getByText('Pinned')).toBeInTheDocument()
     expect(screen.queryByText(/\d\/\d/)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '+ Pin a capability' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pin a capability' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Manage in Capabilities…' }))
     expect(navigate).toHaveBeenCalledWith('capabilities')
     navigate.mockClear()
     expect(screen.getByRole('button', { name: 'Voice' })).toHaveAttribute('aria-current', 'page')
@@ -44,6 +45,35 @@ describe('Sidebar', () => {
     expect(screen.queryByRole('button', { name: /Overview/ })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Assistant' })).toBeInTheDocument()
     expect(screen.queryByText('0')).not.toBeInTheDocument()
+  })
+})
+
+describe('pinning in the sidebar (David 11-30)', () => {
+  const show = (prefs: NavPrefs) => {
+    const setPrefs = vi.fn().mockResolvedValue([])
+    render(<CapabilitiesContext.Provider value={{ defs: CAPABILITIES, open: vi.fn() }}>
+      <NavPrefsContext.Provider value={{ prefs, setPrefs }}><Sidebar activeId="home" navigate={vi.fn()} /></NavPrefsContext.Provider>
+    </CapabilitiesContext.Provider>)
+    return () => (setPrefs.mock.calls[0][0] as (prev: NavPrefs) => NavPrefs)(prefs)
+  }
+  it('unpins the row it is on', () => {
+    const saved = show({ pinned: ['voice', 'documents'], slotCount: 3, showOverview: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Unpin Voice' }))
+    expect(saved()).toEqual({ pinned: ['documents'], slotCount: 3, showOverview: true })
+  })
+  it('pins what is not pinned yet, raising a full limit by one', () => {
+    const saved = show({ pinned: ['voice', 'documents', 'design'], slotCount: 3, showOverview: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Pin a capability' }))
+    expect(screen.queryByRole('menuitem', { name: 'Voice' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Assistant' })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Create' }))
+    expect(saved()).toEqual({ pinned: ['voice', 'documents', 'design', 'create'], slotCount: 4, showOverview: true })
+  })
+  it('offers no more at the most the sidebar holds', () => {
+    show({ pinned: ['voice', 'documents', 'design', 'create', 'tools', 'schedules'], slotCount: 6, showOverview: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Pin a capability' }))
+    expect(screen.getByText('Up to 6 can be pinned. Unpin one first.')).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Communication' })).toBeDisabled()
   })
 })
 
@@ -411,7 +441,6 @@ describe('NavPrefsProvider', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
       expect(setNavPrefs).not.toHaveBeenCalled()
       expect(screen.getByText(`${id} — ${status}`)).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: '+ Pin a capability' })).toBeNull()
       expect(within(screen.getByRole('navigation')).queryByText(/acme/i)).not.toBeInTheDocument()
       await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'Show Overview in sidebar' })) })
       expect(setNavPrefs).toHaveBeenLastCalledWith({ ...saved, showOverview: false })
@@ -437,7 +466,6 @@ describe('NavPrefsProvider', () => {
     try {
       await act(async () => {})
       expect(setNavPrefs).not.toHaveBeenCalled()
-      expect(screen.queryByRole('button', { name: '+ Pin a capability' })).toBeNull()
       manifests = [{ id: 'acme', type: 'ui', name: 'Acme' }]
       await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
       expect(within(screen.getByRole('navigation')).getByRole('button', { name: 'Acme' })).toBeInTheDocument()
@@ -457,11 +485,10 @@ describe('NavPrefsProvider', () => {
     try {
       await act(async () => {})
       expect(setNavPrefs).not.toHaveBeenCalled()
-      expect(screen.queryByRole('button', { name: '+ Pin a capability' })).toBeNull()
       expect(screen.queryByText(/no longer installed/)).not.toBeInTheDocument()
       await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
       expect(setNavPrefs).toHaveBeenCalledExactlyOnceWith({ ...saved, pinned: ['documents'] })
-      expect(screen.getByRole('button', { name: '+ Pin a capability' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Pin a capability' })).toBeInTheDocument()
       expect(screen.getByText('acme is no longer installed and was unpinned.')).toBeInTheDocument()
     } finally {
       view.unmount()
@@ -483,7 +510,6 @@ describe('NavPrefsProvider', () => {
       await act(async () => {})
       if (scenario === 'failure then success' || scenario === 'module removed during session') {
         expect(setNavPrefs).not.toHaveBeenCalled()
-        expect(screen.queryByRole('button', { name: '+ Pin a capability' })).toBeNull()
         online = true
         installed = false
         await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
@@ -498,7 +524,7 @@ describe('NavPrefsProvider', () => {
       }
       expect(setNavPrefs).toHaveBeenLastCalledWith({ ...saved, pinned: ['documents'] })
       expect(screen.getByText('acme is no longer installed and was unpinned.')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: '+ Pin a capability' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Pin a capability' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Pin Design' })).toBeEnabled()
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Pin Design' })) })
       expect(setNavPrefs).toHaveBeenLastCalledWith({ ...saved, pinned: ['documents', 'design'] })
@@ -512,14 +538,13 @@ describe('NavPrefsProvider', () => {
     const setNavPrefs = installPrefs(async () => ({ pinned: ['documents', 'acme'], slotCount: 2, showOverview: true }))
     renderEditor(<><SidebarPrefs /><Sidebar activeId="settings" navigate={vi.fn()} /></>)
     expect(await screen.findByText('acme — Unavailable')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '+ Pin a capability' })).toBeNull()
     expect(within(screen.getByRole('navigation')).queryByText(/acme/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('switch', { name: 'Show Overview in sidebar' }))
     await waitFor(() => expect(setNavPrefs).toHaveBeenLastCalledWith({ pinned: ['documents', 'acme'], slotCount: 2, showOverview: false }))
     fireEvent.click(screen.getByRole('button', { name: 'Unpin acme' }))
     await waitFor(() => expect(setNavPrefs).toHaveBeenLastCalledWith({ pinned: ['documents'], slotCount: 2, showOverview: false }))
     expect(screen.queryByText(/Unavailable/)).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '+ Pin a capability' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pin a capability' })).toBeInTheDocument()
   })
 
   it('F6 retries failed cleanup on the next write, returns dropped ids and localizes the removal notice', async () => {

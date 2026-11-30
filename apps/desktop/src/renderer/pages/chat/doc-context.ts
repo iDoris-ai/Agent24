@@ -8,6 +8,8 @@ export interface DocumentRef {
   id: string
   title: string
   revision: number
+  /** An Office document has no text of its own: the PDF it is read as. */
+  readAs?: { id: string; revision: number }
   /** Said before the answer: which of several same-named documents was taken. */
   note?: string
 }
@@ -60,10 +62,11 @@ export function unbindDocument(conversationId: string): void {
 
 /** The document's text, page by page, up to `MAX_DOCUMENT_CHARS`. */
 export async function documentText(doc: DocumentRef, read: ReadText): Promise<{ text: string; cut: boolean }> {
+  const from = doc.readAs ?? doc
   let text = ''
   let cursor: string | undefined
   for (let i = 0; i < 50; i++) {
-    const res = await read({ op: 'readText', documentId: doc.id, revision: doc.revision, ...(cursor === undefined ? {} : { cursor }) })
+    const res = await read({ op: 'readText', documentId: from.id, revision: from.revision, ...(cursor === undefined ? {} : { cursor }) })
     if (!res.ok) break
     text += res.data.blocks.map((b) => b.text).join('\n') + '\n'
     if (text.length >= MAX_DOCUMENT_CHARS) return { text: text.slice(0, MAX_DOCUMENT_CHARS), cut: true }

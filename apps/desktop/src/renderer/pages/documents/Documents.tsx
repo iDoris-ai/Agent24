@@ -3,27 +3,26 @@
 // `window.agent24.documents`, by operation; never `backendProxy`.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { components } from '@agent24/api-client'
 import { canCancel, canRetry, cancelImport, describeError, getImportState, nudge, retryImport, startImport, subscribeImport } from './importStore'
 import ComparePickup from './ComparePickup'
 import { InColumn } from '../../components/Columns'
 import DocumentCompare from './DocumentCompare'
-import DocumentDetail, { shortFormat } from './DocumentDetail'
+import DocumentDetail from './DocumentDetail'
+import DocumentList from './DocumentList'
 import RecentlyDeleted from './RecentlyDeleted'
 import { compose } from './compose'
+import type { Doc } from './doc-list'
 import { clearDocFocus, pendingDocFocus, subscribeDocFocus } from './doc-focus'
-import type { TargetLang } from './doc-translate'
 import { getLocale, useT } from '../../i18n'
 import { documentsMessages } from './Documents.i18n'
 import { capabilitiesMessages } from '../../capabilities/capabilities.i18n'
 import type { DocAgentAccess, DocumentsModuleStatus } from '../../../shared/ipc-types'
-import { Button, ConfirmDialog, IconButton, Switch } from '../../ui'
+import { Button, ConfirmDialog, Switch } from '../../ui'
 import { Icon } from '../../components/Icon'
 import { ToolGroup, ToolNotice, ToolProgress } from '../toolParts'
 import './documents.css'
 
 const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-type Doc = components['schemas']['Document']
 
 const STATUS_LABELS: Record<string, 'status.queued' | 'status.running' | 'status.cancelling' | 'status.succeeded' | 'status.failed' | 'status.cancelled' | 'status.interrupted'> = {
   queued: 'status.queued',
@@ -60,6 +59,7 @@ export default function DocumentsPage() {
   // The next page's cursor, with the generation of the list it continues.
   const [more, setMore] = useState<{ gen: number; cursor: string } | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [moreFailed, setMoreFailed] = useState(false)
   const [listError, setListError] = useState<string | null>(null)
   const [unavailable, setUnavailable] = useState<string | null>(null)
   // The user turned the module off (503 `module_disabled`, or os.json says
@@ -126,10 +126,6 @@ export default function DocumentsPage() {
     setFocus(docFocus)
     setOpen(docFocus.documentId)
   }, [docFocus])
-  // D3: the document opened to be checked straight away (an Office one's PDF).
-  const [autoCheck, setAutoCheck] = useState<string | null>(null)
-  // D4: the PDF opened to be translated straight away, and into which language.
-  const [autoTranslate, setAutoTranslate] = useState<{ id: string; lang: TargetLang } | null>(null)
   // The title that opened the details, given focus back when they close;
   // the page's title if a reload has since taken its row away (a document
   // from a later page is not on the new first one).
@@ -143,9 +139,10 @@ export default function DocumentsPage() {
   const reload = useCallback(async () => {
     const gen = ++generation.current
     setLoadingMore(false)
+    setMoreFailed(false)
     setMore(null) // no paging until the new first page is here
     const stamp = ++sent.current
-    const res = await api.request({ op: 'list' })
+    const res = await api.request({ op: 'list', limit: 200 })
     if (gen !== generation.current) return
     if (moduleNotInstalled(res)) {
       setListMissing(true)
@@ -173,16 +170,22 @@ export default function DocumentsPage() {
     const gen = generation.current
     if (!more || more.gen !== gen || loadingMore) return
     setLoadingMore(true)
-    const res = await api.request({ op: 'list', cursor: more.cursor })
+    const res = await api.request({ op: 'list', cursor: more.cursor, limit: 200 })
     if (gen !== generation.current) return
     setLoadingMore(false)
     if (!res.ok) {
       setListError(describeError(res))
+      setMoreFailed(true) // 搜索和筛选不再自己往下取；按钮还在
       return
     }
+    setMoreFailed(false)
     setDocs((prev) => [...prev, ...res.data.documents])
     setMore(res.data.next_cursor ? { gen, cursor: res.data.next_cursor } : null)
   }
+
+  const loadMoreRef = useRef(loadMore)
+  loadMoreRef.current = loadMore
+  const onMore = useCallback(() => { void loadMoreRef.current() }, [])
 
   useEffect(() => {
     let live = true
@@ -286,7 +289,6 @@ export default function DocumentsPage() {
     }
   }, [open])
   const closeDetail = () => {
-    setAutoTranslate(null)
     setFocus(null)
     setOpen(null)
     refocus.current = true
@@ -393,7 +395,7 @@ export default function DocumentsPage() {
           left={{ documentId: comparing[0].document_id, label: comparing[0].title }}
           right={{ documentId: comparing[1].document_id, label: comparing[1].title }} />
       )}
-      <ToolGroup title={t('list.heading')} titleId="docs-list-title" description={t('list.kinds')} labelled={false}
+      <ToolGroup title={t('list.heading')} titleId="docs-list-title" labelled={false}
         actions={(pickedPdfs.length >= 2 || canCompare || composing.working || composing.message) ? (
           <div className="docs-list-actions">
             {(composing.working || composing.message) && (
@@ -409,56 +411,14 @@ export default function DocumentsPage() {
             )}
           </div>
         ) : undefined}>
-        <div className="tl-card docs-table-card">
-          {docs.length === 0 ? (
-            <div className="ui-empty"><Icon name="doc" size={24} /><p>{t('list.empty')}</p></div>
-          ) : (
-            <table className="docs-table">
-              <thead>
-                <tr>
-                  <th className="docs-col-pick" />
-                  <th>{t('list.title')}</th>
-                  <th className="docs-col-format">{t('list.format')}</th>
-                  <th className="docs-col-time">{t('list.importedAt')}</th>
-                  <th className="docs-col-act" />
-                </tr>
-              </thead>
-              <tbody>
-                {docs.map((d) => (
-                  <tr key={d.document_id} className={open === d.document_id ? 'is-open' : undefined}>
-                    <td className="docs-col-pick">
-                      <input type="checkbox" aria-label={t(d.media_type === 'application/pdf' ? 'merge.select' : 'compare.select', { title: d.title })}
-                        checked={picked.includes(d.document_id)}
-                        onChange={(e) => setPicked((p) => e.target.checked ? [...p, d.document_id] : p.filter((x) => x !== d.document_id))} />
-                    </td>
-                    <td>
-                      <span className="docs-title-cell">
-                        <Icon name={d.media_type.startsWith('image/') ? 'image' : 'file'} size={14} />
-                        <button type="button" className="tl-title-button" onClick={(e) => { opener.current = e.currentTarget; setAutoTranslate(null); setFocus(null); setOpen(d.document_id) }} aria-pressed={open === d.document_id}>
-                          {d.title}
-                        </button>
-                      </span>
-                    </td>
-                    <td className="docs-col-format">{shortFormat(d.media_type)}</td>
-                    <td className="docs-col-time">{new Date(d.created_at).toLocaleString()}</td>
-                    <td className="docs-col-act">
-                      <IconButton type="button" variant="ghost" size="sm" aria-label={t('delete.label', { title: d.title })} onClick={() => setAsking(d)}>
-                        <Icon name="trash" size={14} />
-                      </IconButton>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {more && (
-            <div className="docs-more">
-              <Button type="button" variant="ghost" size="sm" onClick={() => void loadMore()} disabled={loadingMore}>
-                {t('list.loadMore')}
-              </Button>
-            </div>
-          )}
-        </div>
+        <DocumentList api={api} docs={docs} open={open} picked={picked}
+          onPick={(id, on) => setPicked((p) => on ? [...p, id] : p.filter((x) => x !== id))}
+          onOpen={(d, hit, from) => {
+            opener.current = from
+            setFocus(hit?.blockId ? { documentId: d.document_id, page: hit.page, blockId: hit.blockId } : null)
+            setOpen(d.document_id)
+          }}
+          onDelete={setAsking} more={more !== null} moreFailed={moreFailed} loadingMore={loadingMore} onMore={onMore} />
       </ToolGroup>
       {deleteNote && <ToolNotice tone="danger" role="alert">{deleteNote}</ToolNotice>}
       <RecentlyDeleted version={trashVersion} onRestored={() => void reload()} />
@@ -469,11 +429,7 @@ export default function DocumentsPage() {
           <DocumentDetail
             documentId={open}
             focus={focus?.documentId === open ? focus : null}
-            autoCheck={autoCheck === open}
             onAdded={() => void reload()}
-            autoTranslate={autoTranslate?.id === open ? autoTranslate.lang : null}
-            onOpen={(id, check) => { setAutoCheck(check ? id : null); setAutoTranslate(null); setOpen(id) }}
-            onTranslate={(id, lang) => { setAutoCheck(null); setAutoTranslate({ id, lang }); setOpen(id) }}
             onTitle={setOpenTitle}
             onClose={closeDetail}
           />

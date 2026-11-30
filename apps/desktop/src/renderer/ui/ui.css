@@ -131,12 +131,12 @@
 .ui-notice a { text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
 .ui-notice a:hover { text-decoration-color: var(--text); }
 
-/* ── 对话框：遮罩加一张卡片；快速切换（QuickSwitch）也用这一套 ── */
-.ui-dialog-backdrop, .quick-switch-backdrop {
+/* ── 对话框：遮罩加一张卡片 ── */
+.ui-dialog-backdrop {
   position: fixed; inset: 0; z-index: 1000; display: flex; justify-content: center; align-items: flex-start;
   padding: min(15vh, 100px) 16px 16px; background: var(--scrim);
 }
-.ui-dialog, .quick-switch {
+.ui-dialog {
   display: flex; flex-direction: column; width: 480px; max-width: 100%; max-height: 100%; overflow: hidden;
   background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-card);
   box-shadow: 0 16px 64px var(--shadow);

@@ -10,6 +10,11 @@ const outdated = { ...input, cliTool: { state: 'outdated', version: '0.3.0' } } 
 beforeEach(resetMainLocaleForTest)
 afterEach(resetMainLocaleForTest)
 
+it.each([['running', ''], ['starting', '…'], ['stopped', '!'], ['error', '!'], ['blocked', '!']] as const)(
+  'adds no text to the menu-bar symbol unless something needs a look: %s', (status, title) => {
+    expect(buildTrayView({ ...input, status }).title).toBe(title)
+  })
+
 it('shows the CLI update action in English by default', () => {
   expect(buildTrayView(outdated).items.slice(0, 2)).toEqual([
     { label: 'Command line tool is outdated (0.3.0) — Update', action: 'cli-settings' },
@@ -43,7 +48,7 @@ it.each(['current', 'newer', 'unavailable'] as const)('hides the CLI action when
 
 it('offers no start/stop for an incompatible daemon, only a localized hint', () => {
   const view = buildTrayView({ ...input, status: 'error' })
-  expect(view.title).toBe('⚠️A24')
+  expect(view.title).toBe('!')
   expect(view.items).toContainEqual({ label: '✕ daemon: incompatible protocol', enabled: false })
   expect(view.items.some((i) => 'action' in i && ['start', 'stop', 'restart', 'disconnect'].includes(i.action))).toBe(false)
   setMainLocale('zh')

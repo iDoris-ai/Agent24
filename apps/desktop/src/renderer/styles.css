@@ -149,12 +149,6 @@ button { cursor: pointer; font-family: var(--font); }
 .banner-mark, .banner-cta { flex: none; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface2); font-size: var(--fs-small); font-weight: 600; }
 .banner-mark { width: 20px; line-height: 18px; text-align: center; color: var(--warning); }
 .banner-cta { margin-left: auto; padding: 2px 10px; }
-.nav-pin-more {
-  display: block; width: calc(100% - 16px); margin: 2px 8px; padding: 6px 12px; text-align: left;
-  background: none; border: none; border-radius: 6px; font-size: var(--fs-small); color: var(--muted); opacity: 0.75;
-  -webkit-app-region: no-drag;
-}
-.nav-pin-more:hover, .nav-pin-more:focus-visible { opacity: 1; color: var(--text); background: var(--surface2); }
 
 .nav-section { font-size: var(--fs-label); font-weight: 600; color: var(--muted); padding: 14px 20px 4px; letter-spacing: 0.8px; text-transform: uppercase; }
 
