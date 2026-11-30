@@ -18,8 +18,11 @@ coverage/
 .vscode/
 .idea/
 *.tsbuildinfo
+# 从安装包提取到桌面端根目录的渲染器样式产物（正常构建产出在 dist/）。
+/apps/desktop/index-*.css
 # rust/target 在装了 mbx 的机器上是指向共享缓存的链接，不是目录，不能写成 rust/target/
 rust/target
+/rust/target-direct/
 CLAUDE.md
 
 # Local-only reference clones for code study (NOT submodules, never committed)

@@ -64,6 +64,13 @@ impl ModelCatalog {
     }
 }
 
+impl ModelCatalog {
+    /// Copy the ids (or the reason none were listed) for late adopt.
+    pub(super) fn snapshot(&self) -> crate::domain::FixedInventory {
+        crate::domain::FixedInventory(self.0.clone())
+    }
+}
+
 impl crate::domain::ModelInventory for ModelCatalog {
     fn available(&self) -> std::result::Result<&[String], String> {
         match &self.0 {

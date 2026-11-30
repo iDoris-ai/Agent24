@@ -110,6 +110,102 @@ mod tests {
         "DELETE /api/v1/comm/contact/a%20b HTTP/1.1",
         None
     );
+    fn parsed_os(args: &[&str]) -> OsAction {
+        let mut argv = vec!["agent24", "os"];
+        argv.extend_from_slice(args);
+        let Command::Os { action } = Cli::try_parse_from(argv).unwrap().command else {
+            panic!("os subcommand")
+        };
+        action
+    }
+
+    #[tokio::test]
+    async fn adopt_and_bundled_install_post_an_empty_object_on_the_real_path() {
+        let cases = [
+            (
+                LatePackage::Adopt,
+                "sin90",
+                "POST /api/v1/os/sin90/adopt HTTP/1.1",
+                r#"{"status":"registered","activation":"live"}"#,
+            ),
+            (
+                LatePackage::Install,
+                "documents",
+                "POST /api/v1/os/documents/bundled-install HTTP/1.1",
+                r#"{"status":"installed","name":"documents"}"#,
+            ),
+        ];
+        for (kind, name, line, response) in cases {
+            let (method, path, body, canonical) = late_package_request(kind, name).unwrap();
+            assert_eq!(canonical, name);
+            assert_eq!(body, b"{}");
+            let (ep, hit) = stub("200 OK", response);
+            let reply =
+                send_elevating(&ep, method, &path, Some(body), Duration::from_secs(5), true)
+                    .await
+                    .map_err(|error| error.parts().1)
+                    .unwrap();
+            let raw = hit.join().unwrap();
+            assert_eq!(raw.lines().next().unwrap(), line);
+            assert!(
+                raw.to_ascii_lowercase()
+                    .contains("authorization: bearer test-host")
+            );
+            assert!(
+                raw.to_ascii_lowercase()
+                    .contains("content-type: application/json")
+            );
+            assert_eq!(raw.split_once("\r\n\r\n").unwrap().1, "{}");
+            let value = reply.json::<Value>().await.unwrap();
+            consume_late_package(kind, canonical, &value).unwrap();
+        }
+    }
+
+    #[test]
+    fn installed_package_with_failed_activation_points_to_adopt() {
+        let body =
+            serde_json::json!({"status":"installed","name":"documents","activation":"retryable"});
+        let message = consume_late_package(LatePackage::Install, "documents", &body).unwrap_err();
+        assert!(message.contains("was installed"));
+        assert!(message.contains("agent24 os adopt documents"));
+    }
+
+    #[test]
+    fn a_name_outside_the_four_packages_builds_no_request() {
+        for name in ["sin90", "documents", "email", "forms"] {
+            assert_eq!(bundled_os_name(name).unwrap(), name);
+        }
+        for name in [
+            "",
+            "other",
+            "SIN90",
+            "sin90 ",
+            "documents/../email",
+            "sin90/adopt",
+            "..",
+            "email/bundled-install",
+            "forms?x=1",
+        ] {
+            for kind in [LatePackage::Adopt, LatePackage::Install] {
+                let err = late_package_request(kind, name).unwrap_err();
+                assert!(
+                    err.contains("sin90, documents, email, forms"),
+                    "{name}: {err}"
+                );
+            }
+        }
+        assert!(Cli::try_parse_from(["agent24", "os", "adopt"]).is_err());
+        assert!(Cli::try_parse_from(["agent24", "os", "bundled-install"]).is_err());
+        assert!(matches!(
+            parsed_os(&["adopt", "sin90"]),
+            OsAction::Adopt { name } if name == "sin90"
+        ));
+        assert!(matches!(
+            parsed_os(&["bundled-install", "forms"]),
+            OsAction::BundledInstall { name } if name == "forms"
+        ));
+    }
+
     #[test]
     fn contact_edit_requires_all_positionals() {
         for args in [

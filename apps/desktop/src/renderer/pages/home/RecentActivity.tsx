@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Icon } from '../../components/Icon'
 import { useLocale, useT } from '../../i18n'
 import { listRuns, type Run } from '../agent/api'
 import { runsMessages } from '../Runs.i18n'
@@ -8,15 +9,15 @@ import { homeMessages } from './home.i18n'
 function ActivityMark({ status }: { status: string }) {
   const done = status === 'completed' || status === 'done'
   const failed = status === 'failed'
-  return (
-    <svg className="home-activity-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {done
-        ? <path d="M5 12.5 9.5 17 19 7" />
-        : failed
-          ? <path d="M7 7l10 10M17 7 7 17" />
-          : <><path d="M7 3.5h7.2L19 8.2V20.5H7z" /><path d="M14 3.5V8.5h5" /></>}
-    </svg>
-  )
+  return <span className="home-activity-icon" aria-hidden="true"><Icon name={done ? 'check' : failed ? 'close' : 'file'} /></span>
+}
+
+/** Status colour on a neutral tag (VI); gold is never a status. */
+function toneOf(status: string): string {
+  if (status === 'completed' || status === 'done') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'active' || status === 'running' || status === 'awaiting_approval') return 'warning'
+  return 'neutral'
 }
 
 export function RecentActivity({ backendOk, onNavigate }: {
@@ -48,7 +49,7 @@ export function RecentActivity({ backendOk, onNavigate }: {
           <p>{t('activity.sub')}</p>
         </div>
       </header>
-      {!runs?.length ? <p>{t(runs ? 'activity.empty' : 'activity.unavailable')}</p> : (
+      {!runs?.length ? <p className="home-empty">{t(runs ? 'activity.empty' : 'activity.unavailable')}</p> : (
         <ul className="home-activity-list">
           {runs.map(run => (
             <li key={run.id}>
@@ -57,7 +58,7 @@ export function RecentActivity({ backendOk, onNavigate }: {
                 <strong title={userWords(run.input.prompt)}>{userWords(run.input.prompt)}</strong>
                 <small><time dateTime={run.created_at}>{date.format(new Date(run.created_at))}</time></small>
               </div>
-              <span className="home-activity-status" data-state={run.status}>
+              <span className={`ui-badge ui-badge--${toneOf(run.status)} home-activity-status`} data-state={run.status}>
                 {tr(run.status === 'awaiting_approval' ? 'status.awaitingApproval' : `status.${run.status}`)}
               </span>
             </li>

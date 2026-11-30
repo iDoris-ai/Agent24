@@ -12,9 +12,9 @@
 //! task split).
 
 use std::collections::HashSet;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, PoisonError, RwLock};
 
-pub struct InstalledOwners(OnceLock<HashSet<String>>);
+pub struct InstalledOwners(OnceLock<RwLock<HashSet<String>>>);
 
 impl InstalledOwners {
     #[must_use]
@@ -25,7 +25,21 @@ impl InstalledOwners {
     /// `false` only once the set is known AND does not contain `owner`.
     #[must_use]
     pub fn may_record(&self, owner: &str) -> bool {
-        self.0.get().is_none_or(|set| set.contains(owner))
+        self.0.get().is_none_or(|set| {
+            set.read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(owner)
+        })
+    }
+
+    /// Admit a verified package installed while this scheduler is already running.
+    pub fn record_installed(&self, name: String) {
+        if let Some(owners) = self.0.get() {
+            owners
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(name);
+        }
     }
 
     /// Idempotent: a second call is a no-op (mirrors `OnceLock::set`) — but a
@@ -35,7 +49,7 @@ impl InstalledOwners {
     /// otherwise silently keep the FIRST set and drop the second — surface it
     /// loudly rather than let a wrong catalogue silently win.
     pub fn set(&self, owners: HashSet<String>) {
-        if self.0.set(owners).is_err() {
+        if self.0.set(RwLock::new(owners)).is_err() {
             tracing::warn!(
                 "InstalledOwners::set called more than once; the first call wins, this one was \
                  dropped — set should happen exactly once, right after mount_all"
@@ -65,6 +79,9 @@ mod tests {
         owners.set(HashSet::from(["mod-a".to_owned()]));
         assert!(owners.may_record("mod-a"));
         assert!(!owners.may_record("mod-b"));
+        owners.record_installed("mod-b".to_owned());
+        assert!(owners.may_record("mod-b"));
+        assert!(!owners.may_record("unknown"));
     }
 
     /// Review L5: a second `set` is a caller bug (design: set exactly once,

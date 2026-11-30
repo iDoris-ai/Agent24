@@ -26,6 +26,9 @@ import { useEntryMenu } from './knowledge-entry'
 import { HISTORY_FILTERS, filtersOf, type HistoryFilter } from './filters'
 import { useRunStatuses } from './run-status'
 import type { ChatHistorySummary } from '../../../shared/chat-history'
+import { Icon } from '../../components/Icon'
+import { ConfirmDialog, TellDialog, type ConfirmAsk } from './ConfirmDialog'
+import './chat.css'
 
 /** UI-04 T3: with more conversations than this, the list offers a search. */
 export const SEARCH_FROM = 8
@@ -249,9 +252,12 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     // ones in Archived); only a group holding some asks. Counted over every
     // conversation, archived ones too.
     const count = items.filter(item => item.group_id === id).length
-    if (count === 0 || window.confirm(t('history.group.deleteConfirm', { name: group.name, count: String(count) }))) {
-      return deleteGroup(id)
-    }
+    if (count === 0) return deleteGroup(id)
+    // P3-A: asked in ui/'s Dialog (was window.confirm); deleted only on its 「删除」.
+    setAsking({
+      title: t('dialog.groupTitle'), message: t('history.group.deleteConfirm', { name: group.name, count: String(count) }),
+      confirmLabel: t('dialog.delete'), onConfirm: () => { void deleteGroup(id) },
+    })
   }
   // M4 A6: deleting stops the tasks still going on (history.ts), and the
   // question says so when the list knows of some.
@@ -260,14 +266,17 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   const remove = (row: Row) => {
     const count = going(row.item.tasks)
     const ask = count > 0 ? t('history.deleteConfirmTasks', { title: row.title, count: String(count) }) : t('history.deleteConfirm', { title: row.title })
-    if (window.confirm(ask)) return deleteConversation(row.item.id).catch(notStopped)
+    const id = row.item.id
+    setAsking({ title: t('dialog.deleteTitle'), message: ask, confirmLabel: t('dialog.delete'), onConfirm: () => { void deleteConversation(id).catch(notStopped) } })
   }
   // One that could not stop a task stays, and the user is told (Codex A6 C1).
   const notStopped = (err: unknown) => {
-    if (err instanceof Error && err.message === TASKS_NOT_STOPPED) window.alert(t('history.tasksNotStopped'))
+    if (err instanceof Error && err.message === TASKS_NOT_STOPPED) setTold(t('history.tasksNotStopped'))
   }
 
   const [menu, setMenu] = useState<Menu | null>(null)
+  const [asking, setAsking] = useState<ConfirmAsk | null>(null)
+  const [told, setTold] = useState<string | null>(null)
   /** Closed from the keyboard, focus goes to the ⋯ of the conversation or
    *  group the menu was for (wherever its row now is), once what was picked
    *  has been done; a right click's row or heading takes no focus itself. */
@@ -291,7 +300,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     // Archived: brought back, or deleted. Its group is kept for its return.
     { kind: 'item', key: 'restore', label: t('history.menu.restore'), onSelect: () => restoreConversation(row.item.id) },
     ...entryItem(row.item.id),
-    { kind: 'item', key: 'delete', label: t('history.menu.delete'), onSelect: () => remove(row) },
+    { kind: 'item', key: 'delete', label: t('history.menu.delete'), danger: true, focuses: true, onSelect: () => remove(row) },
   ] : [
     { kind: 'item', key: 'rename', label: t('history.menu.rename'), focuses: true, onSelect: () => startEdit(row.item.id, row.item.title) },
     { kind: 'heading', key: 'move-to', label: t('history.menu.moveTo') },
@@ -309,11 +318,12 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     // shows.
     { kind: 'item', key: 'archive', label: t('history.menu.archive'), disabled: busy && row.item.id === activeId,
       onSelect: () => archiveConversation(row.item.id) },
-    { kind: 'item', key: 'delete', label: t('history.menu.delete'), disabled: busy && row.item.id === activeId, onSelect: () => remove(row) },
+    { kind: 'item', key: 'delete', label: t('history.menu.delete'), danger: true, focuses: true, disabled: busy && row.item.id === activeId, onSelect: () => remove(row) },
   ]
   const groupMenu = (id: string): MenuEntry[] => [
     { kind: 'item', key: 'rename', label: t('history.group.rename'), focuses: true, onSelect: () => setNaming({ group: id, moving: null }) },
-    { kind: 'item', key: 'delete', label: t('history.group.delete'), onSelect: () => removeGroup(id) },
+    // One holding conversations asks first: the dialog takes the focus then.
+    { kind: 'item', key: 'delete', label: t('history.group.delete'), danger: true, focuses: items.some(item => item.group_id === id), onSelect: () => removeGroup(id) },
   ]
 
   // Dragging: the conversation being dragged (what a drag carries cannot be
@@ -421,7 +431,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
         {!renaming && (
           <button type="button" className="chat-history-action" aria-label={t('history.menu.label', { title })} data-row-menu={item.id}
             aria-haspopup="menu" aria-expanded={menu?.kind === 'row' && menu.id === item.id}
-            onClick={e => openMenu('row', item.id, e)}>⋯</button>
+            onClick={e => openMenu('row', item.id, e)}><Icon name="more" /></button>
         )}
       </li>
     )
@@ -434,14 +444,17 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
       <div className={`chat-history-head${over === 'recent' ? ' drop-over' : ''}`} {...dropProps({ kind: 'recent' })}>
         <button type="button" className="chat-history-fold" aria-expanded={!folded}
           aria-label={t(folded ? 'history.fold.show' : 'history.fold.hide')}
-          onClick={() => void setCollapsed('assistant', !folded)}>{folded ? '▸' : '▾'}</button>
+          onClick={() => void setCollapsed('assistant', !folded)}><Icon name={folded ? 'chevronRight' : 'chevronDown'} size={14} /></button>
         <span className="chat-history-head-label">{t('history.recent')}</span>
         {!folded && <>
           <button type="button" className="chat-history-clear chat-history-new-group" onClick={() => setNaming({ group: null, moving: null })}>
             {t('history.group.new')}</button>
           <button type="button" className="chat-history-clear" disabled={busy} onClick={() => {
             const count = going(items.flatMap(item => item.tasks))
-            if (window.confirm(count > 0 ? t('history.clearConfirmTasks', { count: String(count) }) : t('history.clearConfirm'))) void clearConversations().catch(notStopped)
+            setAsking({
+              title: t('dialog.clearTitle'), message: count > 0 ? t('history.clearConfirmTasks', { count: String(count) }) : t('history.clearConfirm'),
+              confirmLabel: t('dialog.delete'), onConfirm: () => { void clearConversations().catch(notStopped) },
+            })
           }}>{t('history.clear')}</button>
         </>}
       </div>
@@ -493,7 +506,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
                     }}>
                     <button type="button" className="chat-history-fold" aria-expanded={!group.collapsed}
                       aria-label={t(group.collapsed ? 'history.group.show' : 'history.group.hide', { name: group.name })}
-                      onClick={() => void setCollapsed(group.id, !group.collapsed)}>{group.collapsed ? '▸' : '▾'}</button>
+                      onClick={() => void setCollapsed(group.id, !group.collapsed)}><Icon name={group.collapsed ? 'chevronRight' : 'chevronDown'} size={14} /></button>
                     {naming?.group === group.id
                       ? <NameBox label={t('history.group.nameInput')} initial={group.name} onDone={(name, keyboard) => void nameDone(name, keyboard)} />
                       : <span className="chat-history-group-name"
@@ -502,7 +515,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
                     <button type="button" className="chat-history-action" aria-label={t('history.group.menu', { name: group.name })}
                       data-group-menu={group.id}
                       aria-haspopup="menu" aria-expanded={menu?.kind === 'group' && menu.id === group.id}
-                      onClick={e => openMenu('group', group.id, e)}>⋯</button>
+                      onClick={e => openMenu('group', group.id, e)}><Icon name="more" /></button>
                   </div>
                   {!group.collapsed && <ul className="chat-history-list">{members.map(renderRow)}</ul>}
                 </div>
@@ -513,7 +526,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
               <div className={`chat-history-group-head${over === 'archive' ? ' drop-over' : ''}`} {...dropProps({ kind: 'archive' })}>
                 <button type="button" className="chat-history-fold" aria-expanded={!archiveFolded}
                   aria-label={t(archiveFolded ? 'history.archive.show' : 'history.archive.hide')}
-                  onClick={() => void setCollapsed('archive', !archiveFolded)}>{archiveFolded ? '▸' : '▾'}</button>
+                  onClick={() => void setCollapsed('archive', !archiveFolded)}><Icon name={archiveFolded ? 'chevronRight' : 'chevronDown'} size={14} /></button>
                 <span className="chat-history-group-name">{t('history.archive.label')}</span>
                 <span className="chat-history-when">{archivedRows.length}</span>
               </div>
@@ -525,6 +538,8 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
         entries={rowMenu(menuRow)} at={menu.at} onClose={closeMenu} />}
       {menu && menuGroup && <HistoryMenu label={t('history.group.menu', { name: menuGroup.name })}
         entries={groupMenu(menuGroup.id)} at={menu.at} onClose={closeMenu} />}
+      {asking && <ConfirmDialog ask={asking} onDone={() => setAsking(null)} />}
+      {told !== null && <TellDialog message={told} onDone={() => setTold(null)} />}
     </section>
   )
 }

@@ -20,7 +20,9 @@ import type {
   KnowledgeEntrySubmitRefusal,
 } from '../../shared/ipc-types'
 import { useLeaveGuard } from '../capabilities/providers'
+import { Icon } from '../components/Icon'
 import { defineMessages, useT, type T } from '../i18n'
+import { Button, ConfirmDialog } from '../ui'
 
 const draftMessages = defineMessages({
   en: {
@@ -65,6 +67,7 @@ const draftMessages = defineMessages({
     'action.retract': 'Withdraw submission',
     'action.back': 'Back to list',
     'action.close': 'Close',
+    'action.cancel': 'Cancel',
     'save.invalid': 'Could not save: the title cannot be empty, and the body cannot exceed 64 KiB.',
     'save.not_saved': 'The draft could not be saved. Try again in a moment.',
     'redact.too_long': 'Redacting would make the body longer than 64 KiB. Shorten it by hand first.',
@@ -152,6 +155,7 @@ const draftMessages = defineMessages({
     'action.retract': '撤回提交',
     'action.back': '返回列表',
     'action.close': '关闭',
+    'action.cancel': '取消',
     'save.invalid': '没能保存：标题不能为空，正文不能超过 64 KiB。',
     'save.not_saved': '草稿没能保存，请稍后再试。',
     'redact.too_long': '脱敏后正文会超过 64 KiB，请先手工删减。',
@@ -239,6 +243,7 @@ const draftMessages = defineMessages({
     'action.retract': 'ถอนการส่ง',
     'action.back': 'กลับไปที่รายการ',
     'action.close': 'ปิด',
+    'action.cancel': 'ยกเลิก',
     'save.invalid': 'บันทึกไม่สำเร็จ: ชื่อเรื่องต้องไม่ว่าง และเนื้อหาต้องไม่เกิน 64 KiB',
     'save.not_saved': 'บันทึกฉบับร่างไม่สำเร็จ โปรดลองอีกครั้งในอีกสักครู่',
     'redact.too_long': 'หากปิดบังข้อมูล เนื้อหาจะยาวเกิน 64 KiB โปรดตัดให้สั้นลงเองก่อน',
@@ -554,14 +559,20 @@ function DraftList(): JSX.Element {
   return (
     <Shell>
       <p className="knowledge-confirm-count">{t('bar.count', { n: items.length })}</p>
-      <ul className="knowledge-confirm-titles">
+      <ul className="knowledge-draft-list">
         {items.map((item) => (
           <li key={item.id}>
-            <button type="button" onClick={() => openDraft(item.id)}>{itemLabel(t, item)}</button>
+            <button type="button" className="knowledge-draft-item" onClick={() => openDraft(item.id)}>
+              <Icon name="file" size={14} />
+              <span>{itemLabel(t, item)}</span>
+              <Icon name="chevronRight" size={14} />
+            </button>
           </li>
         ))}
       </ul>
-      <button className="btn" type="button" onClick={() => closeDrafts()}>{t('action.close')}</button>
+      <div className="knowledge-panel-actions">
+        <Button type="button" variant="ghost" size="sm" onClick={() => closeDrafts()}>{t('action.close')}</Button>
+      </div>
     </Shell>
   )
 }
@@ -575,6 +586,10 @@ function DraftDetail({ id, created }: { id: string; created?: CreatedNote }): JS
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [targetKb, setTargetKb] = useState('')
+  // P3-F: deleting the draft or withdrawing the submission asks in ui/'s Dialog
+  // instead of window.confirm. Same outcome: the action runs only on its own
+  // button; Cancel, Esc, the close button or a click outside run nothing.
+  const [asking, setAsking] = useState<'retract' | 'withdraw' | null>(null)
   const flight = useRef(false)
   const mounted = useRef(true)
   // Set again on every setup: StrictMode runs setup, cleanup, setup.
@@ -655,9 +670,11 @@ function DraftDetail({ id, created }: { id: string; created?: CreatedNote }): JS
   if (draft === null) {
     return (
       <Shell>
-        <p role="status">{t('detail.missing')}</p>
-        <button className="btn" type="button" onClick={() => openDraftList()}>{t('action.back')}</button>
-        <button className="btn" type="button" onClick={() => closeDrafts()}>{t('action.close')}</button>
+        <p role="status" className="knowledge-panel-note">{t('detail.missing')}</p>
+        <div className="knowledge-panel-actions">
+          <Button type="button" size="sm" onClick={() => openDraftList()}>{t('action.back')}</Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => closeDrafts()}>{t('action.close')}</Button>
+        </div>
       </Shell>
     )
   }
@@ -757,7 +774,6 @@ function DraftDetail({ id, created }: { id: string; created?: CreatedNote }): JS
 
   const onRetract = (): void => {
     if (busy) return
-    if (!window.confirm(t('retract.confirm'))) return
     const current = draft
     run(
       () => window.agent24.knowledgeEntry.retractSubmission(current.id),
@@ -768,7 +784,6 @@ function DraftDetail({ id, created }: { id: string; created?: CreatedNote }): JS
 
   const onWithdraw = (): void => {
     if (busy) return
-    if (!window.confirm(t('withdraw.confirm'))) return
     const current = draft
     run(
       () => window.agent24.knowledgeEntry.withdrawDraft(current.id),
@@ -782,52 +797,84 @@ function DraftDetail({ id, created }: { id: string; created?: CreatedNote }): JS
 
   return (
     <Shell>
-      <label htmlFor="knowledge-entry-draft-kind">{t('field.kind')}</label>
-      <select id="knowledge-entry-draft-kind" value={kind} disabled={busy} onChange={(e) => { if (isKind(e.target.value)) setKind(e.target.value) }}>
-        <option value="sop">{t('kind.sop')}</option>
-        <option value="faq">{t('kind.faq')}</option>
-        <option value="note">{t('kind.note')}</option>
-      </select>
-      <label htmlFor="knowledge-entry-draft-title">{t('field.title')}</label>
-      <input id="knowledge-entry-draft-title" type="text" value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} />
-      <label htmlFor="knowledge-entry-draft-body">{t('field.body')}</label>
-      <textarea id="knowledge-entry-draft-body" rows={12} value={body} disabled={busy} onChange={(e) => setBody(e.target.value)} />
-      <p>{t('detail.source', { from: draft.message_from + 1, to: draft.message_to + 1 })}</p>
-      {draft.target === 'changed' && <p>{t('detail.targetChanged')}</p>}
-      {draft.target === 'none' && <p>{t('detail.targetNone')}</p>}
-      {draft.findings.length > 0 && <p>{t('detail.findings', { categories })}</p>}
-      {createdModel && <p>{createdModel}</p>}
-      {createdHints && <p>{createdHints}</p>}
-      {error && <p role="status">{error}</p>}
-      <button className="btn btn-primary" type="button" disabled={busy || !dirty} onClick={onSave}>{t('action.save')}</button>
-      {draft.findings.length > 0 && (
-        <button className="btn" type="button" disabled={busy} onClick={onRedact}>{t('action.redact')}</button>
-      )}
-      <button className="btn" type="button" disabled={busy} onClick={onWithdraw}>{t('action.withdraw')}</button>
-      {canSubmit && kbs.length > 1 && (
-        <>
-          <label htmlFor="knowledge-entry-draft-target">{t('submit.target')}</label>
-          <select id="knowledge-entry-draft-target" value={chosenKb} disabled={busy} onChange={(e) => setTargetKb(e.target.value)}>
-            {kbs.map((kb) => <option key={kb} value={kb}>{kb}</option>)}
+      <div className="knowledge-fields">
+        <div className="ui-field">
+          <label htmlFor="knowledge-entry-draft-kind">{t('field.kind')}</label>
+          <select id="knowledge-entry-draft-kind" value={kind} disabled={busy} onChange={(e) => { if (isKind(e.target.value)) setKind(e.target.value) }}>
+            <option value="sop">{t('kind.sop')}</option>
+            <option value="faq">{t('kind.faq')}</option>
+            <option value="note">{t('kind.note')}</option>
           </select>
-        </>
+        </div>
+        <div className="ui-field">
+          <label htmlFor="knowledge-entry-draft-title">{t('field.title')}</label>
+          <input id="knowledge-entry-draft-title" type="text" value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} />
+        </div>
+      </div>
+      <div className="ui-field">
+        <label htmlFor="knowledge-entry-draft-body">{t('field.body')}</label>
+        <textarea id="knowledge-entry-draft-body" rows={12} value={body} disabled={busy} onChange={(e) => setBody(e.target.value)} />
+      </div>
+      <p className="knowledge-panel-note">{t('detail.source', { from: draft.message_from + 1, to: draft.message_to + 1 })}</p>
+      {draft.target === 'changed' && <p className="knowledge-panel-note">{t('detail.targetChanged')}</p>}
+      {draft.target === 'none' && <p className="knowledge-panel-note">{t('detail.targetNone')}</p>}
+      {draft.findings.length > 0 && <p className="knowledge-panel-note">{t('detail.findings', { categories })}</p>}
+      {createdModel && <p className="knowledge-panel-note">{createdModel}</p>}
+      {createdHints && <p className="knowledge-panel-note">{createdHints}</p>}
+      {error && <p role="status" className="knowledge-panel-error"><Icon name="warning" size={14} />{error}</p>}
+      <div className="knowledge-panel-actions">
+        <Button type="button" variant="primary" size="sm" disabled={busy || !dirty} onClick={onSave}>{t('action.save')}</Button>
+        {draft.findings.length > 0 && (
+          <Button type="button" size="sm" disabled={busy} onClick={onRedact}>{t('action.redact')}</Button>
+        )}
+        <Button type="button" variant="danger" size="sm" disabled={busy} onClick={() => setAsking('withdraw')}>{t('action.withdraw')}</Button>
+      </div>
+      {(canSubmit || resend || candidate) && (
+        <div className="knowledge-panel-actions">
+          {canSubmit && kbs.length > 1 && (
+            <>
+              <label htmlFor="knowledge-entry-draft-target" className="knowledge-inline-label">{t('submit.target')}</label>
+              <select id="knowledge-entry-draft-target" value={chosenKb} disabled={busy} onChange={(e) => setTargetKb(e.target.value)}>
+                {kbs.map((kb) => <option key={kb} value={kb}>{kb}</option>)}
+              </select>
+            </>
+          )}
+          {canSubmit && (
+            <Button type="button" size="sm" disabled={busy || blocker !== null} onClick={onSubmit}>{t('action.submit')}</Button>
+          )}
+          {resend && (
+            <Button type="button" size="sm" disabled={busy || draft.target !== 'same'} onClick={onSubmit}>{t('action.resubmit')}</Button>
+          )}
+          {candidate && (
+            <Button type="button" size="sm" disabled={busy || draft.target !== 'same'} onClick={onStatus}>{t('action.status')}</Button>
+          )}
+          {candidate?.status === 'submitted' && (
+            <Button type="button" size="sm" disabled={busy || draft.target !== 'same'} onClick={() => setAsking('retract')}>{t('action.retract')}</Button>
+          )}
+        </div>
       )}
-      {canSubmit && (
-        <button className="btn" type="button" disabled={busy || blocker !== null} onClick={onSubmit}>{t('action.submit')}</button>
+      {canSubmit && blocker && <p className="knowledge-panel-note">{blocker}</p>}
+      {statusLines.map((line, index) => <p key={index} className="knowledge-panel-note">{line}</p>)}
+      <div className="knowledge-panel-actions">
+        <Button type="button" size="sm" onClick={() => leave(openDraftList)}>{t('action.back')}</Button>
+        <Button type="button" variant="ghost" size="sm" onClick={() => leave(closeDrafts)}>{t('action.close')}</Button>
+      </div>
+      {asking && (
+        <ConfirmDialog
+          title={t(asking === 'withdraw' ? 'action.withdraw' : 'action.retract')}
+          message={t(asking === 'withdraw' ? 'withdraw.confirm' : 'retract.confirm')}
+          confirmLabel={t(asking === 'withdraw' ? 'action.withdraw' : 'action.retract')}
+          cancelLabel={t('action.cancel')}
+          closeLabel={t('action.close')}
+          messageClassName="knowledge-dialog-text"
+          onCancel={() => setAsking(null)}
+          onConfirm={() => {
+            const go = asking === 'withdraw' ? onWithdraw : onRetract
+            setAsking(null)
+            go()
+          }}
+        />
       )}
-      {resend && (
-        <button className="btn" type="button" disabled={busy || draft.target !== 'same'} onClick={onSubmit}>{t('action.resubmit')}</button>
-      )}
-      {candidate && (
-        <button className="btn" type="button" disabled={busy || draft.target !== 'same'} onClick={onStatus}>{t('action.status')}</button>
-      )}
-      {candidate?.status === 'submitted' && (
-        <button className="btn" type="button" disabled={busy || draft.target !== 'same'} onClick={onRetract}>{t('action.retract')}</button>
-      )}
-      {canSubmit && blocker && <p>{blocker}</p>}
-      {statusLines.map((line, index) => <p key={index}>{line}</p>)}
-      <button className="btn" type="button" onClick={() => leave(openDraftList)}>{t('action.back')}</button>
-      <button className="btn" type="button" onClick={() => leave(closeDrafts)}>{t('action.close')}</button>
     </Shell>
   )
 }
@@ -875,10 +922,10 @@ export function KnowledgeEntryDraftsBar(): JSX.Element | null {
   }, [open])
   if (open || !count) return null
   return (
-    <p>
-      {t('bar.count', { n: count })}
-      {' '}
-      <button className="btn" type="button" onClick={() => openDraftList()}>{t('bar.view')}</button>
+    <p className="knowledge-drafts-bar">
+      <Icon name="file" size={14} />
+      <span>{t('bar.count', { n: count })}</span>
+      <Button type="button" size="sm" onClick={() => openDraftList()}>{t('bar.view')}</Button>
     </p>
   )
 }

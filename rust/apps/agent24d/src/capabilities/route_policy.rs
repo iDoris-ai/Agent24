@@ -139,6 +139,8 @@ const POLICIES: &[RoutePolicy] = &[
     row("POST", "/api/v1/os/{name}/kernel-consent", Operation::ModuleAdmin, AssuranceLevel::Elevated),
     row("DELETE", "/api/v1/os/{name}/kernel-consent", Operation::ConsentRevoke, AssuranceLevel::Everyday),
     row("POST", "/api/v1/os/{name}/stop", Operation::ModuleAdmin, AssuranceLevel::Elevated),
+    row("POST", "/api/v1/os/{name}/adopt", Operation::ModuleAdmin, AssuranceLevel::Elevated),
+    row("POST", "/api/v1/os/{name}/bundled-install", Operation::ModuleAdmin, AssuranceLevel::Elevated),
     row("POST", "/api/v1/os/{name}/commands/{command}", Operation::ModuleAdmin, AssuranceLevel::Elevated),
     row("POST", "/api/v1/shutdown", Operation::Shutdown, AssuranceLevel::Elevated),
     row("PUT", "/api/v1/host/knowledge/bindings/{binding_id}", Operation::KnowledgeHost, AssuranceLevel::Elevated),

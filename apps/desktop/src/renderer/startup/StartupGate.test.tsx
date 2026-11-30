@@ -34,6 +34,7 @@ function installAgent() {
       backendEndpoint: vi.fn().mockResolvedValue({ port: 60128 }),
       getNavPrefs: vi.fn().mockResolvedValue({ pinned: ['documents', 'design', 'create'], slotCount: 3, showOverview: true }),
       setNavPrefs: vi.fn().mockResolvedValue(undefined),
+      residentServiceStatus: vi.fn().mockResolvedValue({ available: false, installed: false }),
       agentearSnapshot: vi.fn().mockResolvedValue([]),
       modelCallSnapshot: vi.fn().mockResolvedValue([]),
       onAgentEarEvent: vi.fn(() => () => {}),
@@ -55,6 +56,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   notifyReady = null
   resetStartupGateForTests()
+  localStorage.clear()
   setLocale('en')
   proxy.mockResolvedValue({ ok: true, status: 200, data: { status: 'ok', schedules: [], runs: [] } })
   omlx.mockResolvedValue({ ok: true, url: '' })
@@ -76,24 +78,62 @@ describe('StartupGate', () => {
     expect(proxy).toHaveBeenCalled()
   })
 
-  it('does not mount business pages before the first usable connection', async () => {
+  it('shows the real navigation and the selected pending before any business page or daemon read', async () => {
     let resolveReady: (value: BackendStartupResult) => void = () => {}
     startup.mockReturnValue(new Promise((resolve) => { resolveReady = resolve }))
     await act(async () => { render(<StartupGate />) })
-    expect(screen.getByText('Starting the background service…')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Assistant' })).not.toBeInTheDocument()
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' })
+    expect(nav).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Overview' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Assistant' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Documents' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Capabilities' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Details' })).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Overview' })).toHaveTextContent('Starting the background service…')
+    expect(screen.queryByRole('heading', { name: 'Recent activity' })).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText(/Type a message/)).not.toBeInTheDocument()
     expect(proxy).not.toHaveBeenCalled()
     expect(omlx).not.toHaveBeenCalled()
     await act(async () => { resolveReady(closed({ connected: true })) })
     expect(screen.getByRole('button', { name: 'Assistant' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Recent activity' })).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Overview' })).not.toBeInTheDocument()
     expect(screen.queryByText('Starting the background service…')).not.toBeInTheDocument()
+  })
+
+  it('keeps the page chosen while waiting and shows that page once the background is ready', async () => {
+    let resolveReady: (value: BackendStartupResult) => void = () => {}
+    startup.mockReturnValue(new Promise((resolve) => { resolveReady = resolve }))
+    await act(async () => { render(<StartupGate />) })
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(screen.getByRole('status', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'General' })).not.toBeInTheDocument()
+    expect(proxy).not.toHaveBeenCalled()
+    expect(omlx).not.toHaveBeenCalled()
+    await act(async () => { resolveReady(closed({ connected: true })) })
+    expect(screen.getByRole('tab', { name: 'General' })).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: 'Settings' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Recent activity' })).not.toBeInTheDocument()
+  })
+
+  it('restores the saved page into the pending shell and then into that page', async () => {
+    localStorage.setItem('agent24.lastPage', 'settings')
+    let resolveReady: (value: BackendStartupResult) => void = () => {}
+    startup.mockReturnValue(new Promise((resolve) => { resolveReady = resolve }))
+    await act(async () => { render(<StartupGate />) })
+    expect(screen.getByRole('status', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'General' })).not.toBeInTheDocument()
+    await act(async () => { resolveReady(closed({ connected: true })) })
+    expect(screen.getByRole('tab', { name: 'General' })).toBeInTheDocument()
   })
 
   it('opens when main reports the new connection, without waiting for the next poll', async () => {
     let current = closed()
     startup.mockImplementation(() => Promise.resolve(current))
     await act(async () => { render(<StartupGate />) })
-    expect(screen.queryByRole('button', { name: 'Assistant' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Assistant' })).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Overview' })).toBeInTheDocument()
     current = closed({ connected: true })
     await act(async () => { notifyReady?.() })
     expect(screen.getByRole('button', { name: 'Assistant' })).toBeInTheDocument()
@@ -104,7 +144,8 @@ describe('StartupGate', () => {
     const error = 'migration 34 was previously applied but is missing in the resolved migrations'
     startup.mockResolvedValue(closed({ startupFailure: { code: 'start_failed', error } }))
     await act(async () => { render(<StartupGate />) })
-    expect(screen.queryByRole('button', { name: 'Assistant' })).not.toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Main navigation' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Recent activity' })).not.toBeInTheDocument()
     expect(screen.getByText('Backend failed to start')).toBeInTheDocument()
     expect(screen.getByText('The database is newer than this app. Install the latest Agent24.')).toBeInTheDocument()
     expect(screen.getByText(error)).toBeInTheDocument()
@@ -118,7 +159,8 @@ describe('StartupGate', () => {
     startup.mockResolvedValue(closed({ refusal: { code: 'identity_rejected', permanent: true } }))
     await act(async () => { render(<StartupGate />) })
     expect(screen.getByText(/identity_rejected/)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Assistant' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Assistant' })).toBeInTheDocument()
+    expect(screen.queryByPlaceholderText(/Type a message/)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'View logs' })).toBeInTheDocument()
   })
 
@@ -132,7 +174,7 @@ describe('StartupGate', () => {
     expect(screen.queryByRole('button', { name: 'View logs' })).not.toBeInTheDocument()
     await act(async () => { await vi.advanceTimersByTimeAsync(1) })
     expect(screen.getByText('This is taking longer than usual.')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Assistant' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Assistant' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Retry start' }))
     expect(retry).toHaveBeenCalledTimes(1)
     current = closed({ connected: true })
@@ -170,12 +212,17 @@ describe('StartupGate', () => {
     startup.mockResolvedValue(closed())
     const view = await act(async () => render(<StartupGate />))
     expect(screen.getByRole('status').className).toContain('startup-gate--reduced')
+    expect(screen.getByRole('status', { name: 'Overview' })).toBeInTheDocument()
     await act(async () => { setLocale('zh') })
     view.rerender(<StartupGate />)
     expect(screen.getByText('正在启动后台服务…')).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: '总览' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '助理' })).toBeInTheDocument()
     await act(async () => { setLocale('th') })
     view.rerender(<StartupGate />)
     expect(screen.getByText('กำลังเริ่มบริการเบื้องหลัง…')).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'ภาพรวม' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'ผู้ช่วย' })).toBeInTheDocument()
   })
 
   it('stays on the gate when the startup bridge is missing', async () => {
@@ -185,9 +232,21 @@ describe('StartupGate', () => {
     })
     vi.useFakeTimers()
     await act(async () => { render(<StartupGate />) })
-    expect(screen.queryByRole('button', { name: 'Assistant' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Assistant' })).toBeInTheDocument()
+    expect(screen.queryByPlaceholderText(/Type a message/)).not.toBeInTheDocument()
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
     expect(screen.getByRole('button', { name: 'View logs' })).toBeInTheDocument()
     expect(proxy).not.toHaveBeenCalled()
+  })
+
+  it('drops the startup subscription when the shell unmounts', async () => {
+    startup.mockReturnValue(new Promise(() => {}))
+    const view = await act(async () => render(<StartupGate />))
+    expect(notifyReady).not.toBeNull()
+    view.unmount()
+    expect(notifyReady).toBeNull()
+    const calls = startup.mock.calls.length
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)) })
+    expect(startup.mock.calls.length).toBe(calls)
   })
 })

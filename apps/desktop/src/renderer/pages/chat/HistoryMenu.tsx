@@ -17,6 +17,8 @@ export type MenuEntry =
     disabled?: boolean
     /** It opens a box that takes the focus itself. */
     focuses?: boolean
+    /** It deletes: shown in the error colour (P3-A). */
+    danger?: boolean
   }
   | { kind: 'heading'; key: string; label: string }
 
@@ -82,7 +84,7 @@ export function HistoryMenu({ label, entries, at, onClose }: {
       }}>
       {entries.map(entry => entry.kind === 'heading'
         ? <div key={entry.key} className="chat-history-menu-heading" role="presentation">{entry.label}</div>
-        : <button key={entry.key} type="button" role="menuitem" className="chat-history-menu-item" disabled={entry.disabled}
+        : <button key={entry.key} type="button" role="menuitem" className={`chat-history-menu-item${entry.danger ? ' danger' : ''}`} disabled={entry.disabled}
           onClick={e => {
             // Picked from the keyboard (a click with no pointer behind it):
             // focus goes back to the list once the action is done, unless

@@ -3,6 +3,7 @@ import { CapabilitiesContext, NavPrefsContext } from '../capabilities/types'
 import { capabilitiesMessages } from '../capabilities/capabilities.i18n'
 import { useT } from '../i18n'
 import { quickSwitchMessages } from './QuickSwitch.i18n'
+import { useModal } from '../ui/modal'
 import './QuickSwitch.css'
 
 /** Opens it, as ⌘K does. */
@@ -18,7 +19,6 @@ export function QuickSwitch(): JSX.Element | null {
   const [index, setIndex] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   const dialog = useRef<HTMLDivElement>(null)
-  const previousFocus = useRef<Element | null>(null)
   const id = useId()
   const entries = [
     ...defs.map(def => ({
@@ -57,33 +57,7 @@ export function QuickSwitch(): JSX.Element | null {
     }
   }, [])
 
-  useEffect(() => {
-    if (!visible || !dialog.current) return
-    previousFocus.current = document.activeElement
-    const background: { element: HTMLElement; inert: boolean }[] = []
-    // Inert every sibling branch, preserving theme inheritance inside App.
-    let branch: HTMLElement = dialog.current
-    while (branch.parentElement) {
-      for (const sibling of branch.parentElement.children) {
-        if (sibling !== branch && sibling instanceof HTMLElement) {
-          background.push({ element: sibling, inert: sibling.inert })
-          sibling.inert = true
-        }
-      }
-      branch = branch.parentElement
-      if (branch === document.body) break
-    }
-    const containFocus = (event: FocusEvent) => {
-      if (event.target instanceof Node && !dialog.current?.contains(event.target)) input.current?.focus()
-    }
-    document.addEventListener('focusin', containFocus)
-    input.current?.focus()
-    return () => {
-      document.removeEventListener('focusin', containFocus)
-      background.forEach(({ element, inert }) => { element.inert = inert })
-      if (previousFocus.current instanceof HTMLElement && previousFocus.current.isConnected) previousFocus.current.focus()
-    }
-  }, [visible])
+  useModal(visible, dialog, input, () => setVisible(false))
 
   useEffect(() => {
     if (visible && activeId) document.getElementById(activeId)?.scrollIntoView({ block: 'nearest' })
@@ -101,7 +75,6 @@ export function QuickSwitch(): JSX.Element | null {
     }}>
       <div className="quick-switch" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}
         onKeyDown={event => {
-          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setVisible(false) }
           if (event.key === 'Tab') { event.preventDefault(); input.current?.focus() }
         }}>
         <header><h2 id={`${id}-title`}>{t('title')}</h2><kbd>Esc</kbd></header>

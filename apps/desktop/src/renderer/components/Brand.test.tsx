@@ -20,11 +20,11 @@ describe('BrandMark (VI V1.0 简化符号)', () => {
     const core = circles.find((c) => c.getAttribute('fill') === 'var(--accent)')!
     expect(core).toHaveAttribute('r', '13.23')
     expect(svg.querySelectorAll('line')).toHaveLength(3)
-    // Same drawing as the VI asset: same view box, lines in the weak text colour.
+    // Same drawing as the VI asset: same view box, lines in the logo line colour.
     const asset = read('docs/design/vi/assets/agent24-symbol-small-dark.svg')
     expect(asset).toContain(`viewBox="${svg.getAttribute('viewBox')}"`)
     expect(asset).toContain('r="13.23"')
-    expect(svg.querySelector('line')).toHaveAttribute('stroke', 'var(--weak)')
+    expect(svg.querySelector('line')).toHaveAttribute('stroke', 'var(--brand-line)')
     expect(svg.querySelector('path, text')).toBeNull()
   })
 })
@@ -49,7 +49,7 @@ describe('brand assets shipped with the renderer', () => {
 })
 
 describe('styles.css follows the VI', () => {
-  const css = read('apps/desktop/src/renderer/styles.css') + read('apps/desktop/src/renderer/shell.css')
+  const css = read('apps/desktop/src/renderer/styles.css') + read('apps/desktop/src/renderer/shell.css') + read('apps/desktop/src/renderer/ui/ui.css') + read('apps/desktop/src/renderer/pages/chat/chat.css')
   const rule = (selector: string) => {
     const at = css.indexOf(`${selector} {`)
     expect(at, selector).toBeGreaterThanOrEqual(0)
@@ -62,9 +62,9 @@ describe('styles.css follows the VI', () => {
     expect(r).not.toContain('--accent')
   })
   it('a switch that is on uses the text colour, not gold', () => {
-    expect(rule('.settings-switch[aria-checked="true"]')).not.toContain('--accent')
-    expect(rule('.settings-switch[aria-checked="true"] .settings-switch-knob')).not.toContain('--accent')
-    expect(rule('.settings-switch[aria-checked="true"]')).toContain('background: var(--text)')
+    expect(rule('.ui-switch[aria-checked="true"]')).not.toContain('--accent')
+    expect(rule('.ui-switch[aria-checked="true"] .ui-switch-knob')).not.toContain('--accent')
+    expect(rule('.ui-switch[aria-checked="true"]')).toContain('background: var(--text)')
   })
   it('the sidebar brand is text colour, and a disabled send key stays neutral', () => {
     expect(rule('.sidebar-logo')).not.toContain('--accent')

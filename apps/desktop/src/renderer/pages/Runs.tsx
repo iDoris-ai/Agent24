@@ -4,6 +4,9 @@ import { useLocale, useT } from '../i18n'
 import { runsMessages } from './Runs.i18n'
 import { userWords } from './chat/user-words'
 import { groupRuns, matchesFilter, runSeconds, RUN_FILTERS, type RunFilter } from './runsView'
+import { Icon } from '../components/Icon'
+import { Button } from '../ui'
+import { SettingsNotice } from './settings/parts'
 import './runs.css'
 
 const STATUS_LABELS: Record<RunStatus, 'status.queued' | 'status.running' | 'status.awaitingApproval' | 'status.completed' | 'status.failed' | 'status.cancelled'> = {
@@ -53,23 +56,6 @@ function groupHeading(key: string, locale: string, t: (k: 'group.active' | 'grou
 
 function collapsedLine(prompt: string): string {
   return prompt.trim().replace(/\s+/g, ' ')
-}
-
-function ClockIcon() {
-  return (
-    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.5" />
-      <path d="M8 4.5V8l2.5 1.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
-
-function ChevronIcon() {
-  return (
-    <svg className="run-chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-      <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
 }
 
 export default function RunsPage() {
@@ -159,7 +145,7 @@ export default function RunsPage() {
         <p>{t('subtitle')}</p>
       </header>
 
-      {error && <div className="runs-error" role="alert">{error}</div>}
+      {error && <SettingsNotice className="runs-error" tone="danger" role="alert">{error}</SettingsNotice>}
 
       {runs.length > 0 && (
         <div className="runs-filters" role="group" aria-label={t('filter.label')}>
@@ -229,21 +215,21 @@ export default function RunsPage() {
                         <span className="run-row-meta-text">{meta.join(' · ')}</span>
                         {run.schedule_id ? (
                           <span className="run-clock" title={t('list.scheduled')}>
-                            <ClockIcon />
+                            <Icon name="clock" size={12} />
                           </span>
                         ) : null}
                       </span>
                     </span>
-                    <ChevronIcon />
+                    <span className="run-chevron"><Icon name="chevronDown" size={12} /></span>
                   </button>
                   {open && (
                     <div className="run-detail">
                       <div className="run-detail-top">
                         <code>{run.id}</code>
                         {!isTerminal(run.status) && (
-                          <button className="btn" type="button" onClick={() => onCancel(run.id)}>
+                          <Button type="button" variant="danger" size="sm" onClick={() => onCancel(run.id)}>
                             {t('detail.cancel')}
-                          </button>
+                          </Button>
                         )}
                       </div>
                       <div className="run-detail-block">
@@ -267,7 +253,7 @@ export default function RunsPage() {
                           <p>{t('headroom.explanation')}</p>
                           {run.input.knowledge_binding_id
                             ? <p>{t('headroom.hostOnly')}</p>
-                            : <button className="btn" type="button" disabled={retrying} onClick={() => void onConfirmRerun(run)}>{t('headroom.confirm')}</button>}
+                            : <Button type="button" size="sm" disabled={retrying} onClick={() => void onConfirmRerun(run)}>{t('headroom.confirm')}</Button>}
                         </div>
                       ) : run.error?.code === 'idoris_supervisor_busy' ? (
                         <p role="status">{t('error.supervisorBusy')}</p>
@@ -292,9 +278,9 @@ export default function RunsPage() {
       ))}
 
       {remaining > 0 && (
-        <button type="button" className="runs-more" onClick={() => setLimit((n) => n + 20)}>
+        <Button type="button" size="sm" className="runs-more" onClick={() => setLimit((n) => n + 20)}>
           {t('list.more', { count: remaining })}
-        </button>
+        </Button>
       )}
     </div>
   )

@@ -63,6 +63,10 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); fs.rmSync(dir, { recursive: true, force: true }) })
 
 const list = () => screen.getByRole('region', { name: '历史对话' })
+
+/** P3-A: deleting asks in ui/'s Dialog (was window.confirm): its text, and an answer. */
+const dialogText = () => screen.getByRole('dialog').textContent ?? ''
+const answerDialog = (yes: boolean) => fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: yes ? '删除' : '取消' }))
 const filters = () => within(list()).getByRole('group', { name: '筛选' })
 const filter = (name: RegExp) => within(filters()).getByRole('button', { name })
 const shownTitles = () => within(list()).queryAllByRole('button').map(b => b.textContent).filter(t => ['周报', '日报', '闲聊', '旧事'].includes(t ?? ''))
@@ -199,13 +203,15 @@ describe('deleting asks first, naming the tasks it stops (M4 A6)', () => {
     runs = { run_1: 'running', run_2: 'awaiting_approval', run_3: 'completed', run_b: 'completed' }
     await showList()
     await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中(1)'))
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     deleteFromMenu('周报')
-    expect(confirm).toHaveBeenLastCalledWith('删除对话「周报」？其中 2 个进行中的任务会一并停止。删除后不能恢复。')
+    expect(dialogText()).toContain('删除对话「周报」？其中 2 个进行中的任务会一并停止。删除后不能恢复。')
+    answerDialog(false)
     deleteFromMenu('日报')
-    expect(confirm).toHaveBeenLastCalledWith('删除对话「日报」？删除后不能恢复。')
+    expect(dialogText()).toContain('删除对话「日报」？删除后不能恢复。')
+    answerDialog(false)
     fireEvent.click(within(list()).getByRole('button', { name: '清空' }))
-    expect(confirm).toHaveBeenLastCalledWith('删除这台电脑上保存的全部对话？2 个进行中的任务会一并停止。删除后不能恢复。')
+    expect(dialogText()).toContain('删除这台电脑上保存的全部对话？2 个进行中的任务会一并停止。删除后不能恢复。')
+    answerDialog(false)
     expect(store.list()).toHaveLength(2)
   })
 
@@ -225,12 +231,18 @@ describe('deleting asks first, naming the tasks it stops (M4 A6)', () => {
     await waitFor(() => expect(filter(/^进行中/)).toHaveTextContent('进行中(1)'))
     proxy.mockImplementation(async (req: { path: string }) => (req.path.endsWith('/cancel')
       ? { ok: false, status: 503, data: null } : { ok: true, status: 200, data: { id: 'run_1', status: 'running' } }))
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {})
+    // P4: said in a dialog (was window.alert).
+    const told = async () => {
+      await waitFor(() => expect(screen.getByRole('dialog', { name: '没有删除' })).toHaveTextContent('有任务没能停下，所以什么都没删。请在助理运行时再试一次。'))
+      fireEvent.click(within(screen.getByRole('dialog', { name: '没有删除' })).getAllByRole('button', { name: '关闭' })[0]!)
+      expect(screen.queryByRole('dialog')).toBeNull()
+    }
     deleteFromMenu('周报')
-    await waitFor(() => expect(alert).toHaveBeenCalledWith('有任务没能停下，所以什么都没删。请在助理运行时再试一次。'))
+    answerDialog(true)
+    await told()
     fireEvent.click(within(list()).getByRole('button', { name: '清空' }))
-    await waitFor(() => expect(alert).toHaveBeenCalledTimes(2))
+    answerDialog(true)
+    await told()
     expect(store.list()).toHaveLength(1)
   })
 })

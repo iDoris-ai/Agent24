@@ -303,6 +303,24 @@ fn real_capabilities_idoris_status_json() {
     assert!(!stderr.contains("Waiting for approval"), "{stderr}");
 }
 
+#[test]
+fn bundled_package_commands_reach_the_verified_handler_after_elevation() {
+    let host = Host::start("allow");
+    for (command, message) in [
+        ("bundled-install", "staged package is missing"),
+        ("adopt", "No v1 route"),
+    ] {
+        let output = host.cli(&["os", command, "documents"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(
+            stderr.contains("Waiting for approval in the Agent24 app"),
+            "{stderr}"
+        );
+        assert!(stderr.contains(message), "{stderr}");
+    }
+}
+
 /// I-1: an elevated iDoris route through the real daemon's presence path.
 /// Approved, the request reaches the lifecycle handler; denied, it does not.
 #[test]

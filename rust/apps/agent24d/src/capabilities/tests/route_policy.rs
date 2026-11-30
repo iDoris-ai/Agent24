@@ -103,6 +103,18 @@ fn section_3_rows_match_operation_and_level() {
     // I-1 splits the read-only status and operation progress out as
     // everyday `IdorisRead`; every mutation stays elevated.
     for (method, path, operation, level) in [
+        (
+            "POST",
+            "/os/{name}/adopt",
+            "ModuleAdmin",
+            AssuranceLevel::Elevated,
+        ),
+        (
+            "POST",
+            "/os/{name}/bundled-install",
+            "ModuleAdmin",
+            AssuranceLevel::Elevated,
+        ),
         // IDR-1 exposes iDoris's read-only recommendation and local inventory.
         (
             "GET",

@@ -1,3 +1,4 @@
+import '../pages/tools.css'
 import { useT } from '../i18n'
 import { appMessages } from '../App.i18n'
 import { capabilitiesMessages } from './capabilities.i18n'

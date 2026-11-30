@@ -11,6 +11,10 @@ from mock import I  # noqa: E402
 I = dict(I, panel='<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M14 5v14"/>', back='<path d="M14 6l-6 6 6 6"/>',
          edit='<path d="M5 19h4L19 9l-4-4L5 15z"/>', folder='<path d="M4 7a1 1 0 0 1 1-1h4l2 2h8a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/>',
          trash='<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>', term='<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10l2 2-2 2M12 15h4"/>')
+# P2：其余图标取自桌面端 components/Icon.tsx（同一套 24 栅格、1.5 线宽），上面已有的不覆盖。
+_ICON_TSX = open(os.path.join(ROOT, 'apps/desktop/src/renderer/components/Icon.tsx')).read()
+for _n, _d in re.findall(r"^  (\w+): '([^']+)',", _ICON_TSX, re.M):
+    I.setdefault(_n, f'<path d="{_d}"/>')
 
 
 def ic(n, s=16):
@@ -22,7 +26,7 @@ def asset(name):
 
 
 vb, body = asset('agent24-symbol-small-dark.svg')
-for a, b in (('#8A8A80', 'var(--weak)'), ('#F0F0E8', 'var(--text)'), ('#E8C547', 'var(--accent)')):
+for a, b in (('#8A8A80', 'var(--brand-line)'), ('#F0F0E8', 'var(--text)'), ('#E8C547', 'var(--accent)')):
     body = body.replace(a, b)
 wvb, wbody = asset('agent24-wordmark.svg')
 MARK = f'<svg class="mark" viewBox="{vb}" aria-hidden="true">{body}</svg>'
@@ -39,13 +43,17 @@ def sub(label, on=False, dot=''):
     return f'<button class="row sub{" on" if on else ""}" data-go="chat"><i class="dot {dot}"></i><span>{label}</span></button>'
 
 
-def left(active):
+PINNED = [('grid', '设计', ''), ('book', '知识库', ''), ('doc', '文档', 'docs'), ('box', 'Sin90', 'sin90'), ('mark', '记忆', 'mem')]
+
+
+def left(active, pinned=None):
+    pins = ''.join(row(i, n, g, bool(g) and active == g) for i, n, g in PINNED if n in (pinned or ['设计', '知识库', '文档']))
     return f'''<aside class="left glass">{LIGHTS}<div class="brand">{MARK}{WORD}</div>
 <div class="search">{ic('search', 14)}<span>搜索对话</span></div>
 <nav>{row('home', '总览', 'home', active == 'home')}{row('chat', '助理', 'chat', False, '1')}
 <h6>最近</h6>{sub('供应商合同改动', active == 'chat', 'wait')}{sub('汇总本周进展', dot='run')}{sub('导入项目资料')}
-<h6>已固定</h6>{row('grid', '设计')}{row('book', '知识库')}{row('doc', '文档')}</nav>
-<div class="foot">{row('plug', '能力中心')}{row('sliders', '设置', 'settings')}<p><i class="dot ok"></i>后端服务运行中 :8421</p></div></aside>'''
+<h6>已固定</h6>{pins}</nav>
+<div class="foot">{row('plug', '能力中心', 'caps', active == 'caps')}{row('sliders', '设置', 'settings')}<p><i class="dot ok"></i>后端服务运行中 :8421</p></div></aside>'''
 
 
 def top(title, sub_='', panel=True):
@@ -103,10 +111,21 @@ SET = SETL + f'''<main>{top('通用', '', False)}<div class="page narrow"><h1>�
 <h6>侧边栏</h6><section class="card flat">{setrow('在侧边栏显示总览', '隐藏后仍可从能力中心进入总览', SW)}{setrow('固定上限', '已固定 3 项，最多 5 项。', '<span class="sel">5</span>')}</section>
 <h6>固定顺序</h6><section class="card flat">{item('grid', '设计', '侧边栏里的第一项')}{item('book', '知识库', '')}{item('doc', '文档', '')}</section></div></main>'''
 
+exec(open(os.path.join(HERE, 'p2.py')).read())  # P2 补齐的页面，共用上面的函数
+
+VIEWS = [('home', '总览', '原有', HOME, '已定稿（V1.1）。'), ('chat', '对话', '原有', CHAT, '已定稿（V1.1）。'), ('settings', '设置', '原有', SET, '已定稿（V1.1）。')] + P2_VIEWS
+nav, last = [], None
+for vid, label, grp, _, _ in VIEWS:
+    if last is not None and grp != last:
+        nav.append('<i></i>')
+    nav.append(f'<button data-go="{vid}">{label}</button>')
+    last = grp
 CSS = open(os.path.join(HERE, 'glass.css')).read()
 JS = open(os.path.join(HERE, 'glass.js')).read()
+views = ''.join(f'<div class="view" id="{vid}">{h}</div>' for vid, _, _, h, _ in VIEWS)
+memo = ''.join(f'<p data-memo="{vid}"><b>{label}</b>{m}</p>' for vid, label, _, _, m in VIEWS)
 html = f'''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Agent24 · 毛玻璃三栏效果图</title><style>{CSS}</style>
-<body><div class="ctl"><b>效果图 · 示例数据</b><span><button data-go="home">总览</button><button data-go="chat">对话</button><button data-go="settings">设置</button></span><span><button data-theme>深色 / 浅色</button><button data-panel>右栏</button><button data-solid>毛玻璃 / 实色回退</button></span></div>
-<div id="win" class="win"><div class="view" id="home">{HOME}</div><div class="view" id="chat">{CHAT}</div><div class="view" id="settings">{SET}</div></div><script>{JS}</script></body></html>'''
+<body><div class="ctl"><b>效果图 · 示例数据</b><span><button data-theme>深色 / 浅色</button><button data-panel>右栏</button><button data-solid>毛玻璃 / 实色回退</button></span><span class="pages">{''.join(nav)}</span></div>
+<div id="win" class="win">{views}</div><div class="memo" aria-live="polite">{memo}</div><script>{JS}</script></body></html>'''
 open(os.path.join(HERE, 'index.html'), 'w').write(html)
-print('ok', len(html))
+print('ok', len(html), len(VIEWS), 'views')

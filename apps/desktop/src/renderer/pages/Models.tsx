@@ -2,6 +2,9 @@ import { useState, useEffect } from 'react'
 import IdorisPanel from '../components/idoris/IdorisPanel'
 import { translate, useT } from '../i18n'
 import { modelsMessages } from './Models.i18n'
+import { Badge, PageHeader } from '../ui'
+import { Icon } from '../components/Icon'
+import { ToolGroup, ToolNotice } from './toolParts'
 
 // Shape of one entry in `GET /api/v1/models`'s `models` array
 // (`agent24_protocol::Model`, `rust/crates/agent24-protocol/src/types.rs`):
@@ -28,9 +31,8 @@ const STATIC_MODELS = [
 
 function statusDot(model: OmlxModel) {
   const loaded = model.loaded === true
-  const color = loaded ? '#4caf50' : '#888'
   const title = translate(modelsMessages, loaded ? 'live.loaded' : 'live.unloaded')
-  return <span title={title} style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: color, marginRight: 6 }} />
+  return <span title={title} className={`models-dot${loaded ? ' is-loaded' : ''}`} />
 }
 
 export default function ModelsPage() {
@@ -56,56 +58,47 @@ export default function ModelsPage() {
   const hasLive = liveModels.length > 0
 
   return (
-    <div className="content">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-        <div className="page-title">{t('page.title')}</div>
-        <button className="btn btn-primary" style={{ fontSize: 12 }}>{t('action.download')}</button>
-      </div>
-      <div className="page-sub">{t('page.subtitle')}</div>
+    <div className="content tl-page">
+      <PageHeader title={t('page.title')} subtitle={t('page.subtitle')} />
 
       <IdorisPanel />
 
       {/* Live oMLX model status */}
       {hasLive && (
-        <div style={{ marginBottom: 16 }}>
-          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            {t('live.heading')}
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <ToolGroup title={t('live.heading')}>
+          <ul className="tl-card tl-list">
             {liveModels.map((m) => (
-              <div key={m.id} style={{ display: 'flex', alignItems: 'center', fontSize: 12, padding: '6px 12px', background: 'var(--surface2)', borderRadius: 8 }}>
+              <li key={m.id} className="tl-row">
                 {statusDot(m)}
-                <span style={{ fontFamily: 'monospace', fontSize: 11 }}>{m.id}</span>
-                <span style={{ marginLeft: 'auto', fontSize: 10, color: 'var(--muted)' }}>
+                <span className="tl-row-main tl-mono">{m.id}</span>
+                <Badge tone={m.loaded === true ? 'success' : 'neutral'}>
                   {t(m.loaded === true ? 'live.loaded' : 'live.unloaded')}
-                </span>
-              </div>
+                </Badge>
+              </li>
             ))}
-          </div>
-        </div>
+          </ul>
+        </ToolGroup>
       )}
-      {!hasLive && !loading && (
-        <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 12, padding: '6px 0' }}>
-          {t('live.unavailable')}
-        </div>
-      )}
+      {!hasLive && !loading && <ToolNotice>{t('live.unavailable')}</ToolNotice>}
 
       {/* Static model catalog */}
-      <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-        {t('catalog.heading')}
-      </div>
-      <div className="models-list">
-        {STATIC_MODELS.map(m => (
-          <div key={m.name} className="model-row">
-            <div className="model-info">
-              <h4>{m.name}</h4>
-              <p>{t(m.desc)}</p>
-            </div>
-            <span className={`model-badge ${m.badge}`}>{t(m.label)}</span>
-            <span className="model-mem">{m.mem}</span>
-          </div>
-        ))}
-      </div>
+      <ToolGroup title={t('catalog.heading')}>
+        <ul className="tl-card tl-list">
+          {STATIC_MODELS.map(m => (
+            <li key={m.name} className="tl-row">
+              <span className="tl-row-icon"><Icon name="spark" /></span>
+              <div className="tl-row-main">
+                <div className="tl-row-title">
+                  <span>{m.name}</span>
+                  <span className={`model-badge ${m.badge}`}>{t(m.label)}</span>
+                </div>
+                <p className="tl-row-desc">{t(m.desc)}</p>
+              </div>
+              <span className="models-mem">{m.mem}</span>
+            </li>
+          ))}
+        </ul>
+      </ToolGroup>
     </div>
   )
 }

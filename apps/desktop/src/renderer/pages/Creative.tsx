@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { OpenDesignComponentStatusResult } from '../../shared/ipc-types'
+import { Icon, type IconName } from '../components/Icon'
 import { translate, useT } from '../i18n'
+import { Button } from '../ui'
+import { embedRect, onModalChange } from '../ui/modal'
 import { creativeMessages } from './Creative.i18n'
-
-function rectOf(el: HTMLElement): { x: number; y: number; width: number; height: number } {
-  const rect = el.getBoundingClientRect()
-  return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
-}
+import './frame.css'
 
 function formatMb(bytes: number | undefined): string {
   if (!bytes || bytes <= 0) return '?'
@@ -43,6 +42,19 @@ function formatEta(etaSeconds: number | null | undefined): string {
 
 const DOWNLOAD_FLOW_STATES = new Set(['not-installed', 'downloading', 'paused', 'verifying', 'failed'])
 
+/** P3-F: the one card every state of the download is drawn in; display only. */
+function StateCard({ icon, tone, override, children }: { icon: IconName | 'spinner'; tone?: 'danger'; override?: ReactNode; children: ReactNode }): JSX.Element {
+  return (
+    <div className="creative-download frame-state">
+      {override}
+      {icon === 'spinner'
+        ? <span className="frame-spinner frame-spinner--large" aria-hidden="true" />
+        : <span className={`frame-state-icon${tone === 'danger' ? ' frame-state-icon--danger' : ''}`} aria-hidden="true"><Icon name={icon} size={20} /></span>}
+      {children}
+    </div>
+  )
+}
+
 /** The on-demand iDoris Design component card — shown instead of the Creative
  * WebContentsView whenever the component isn't installed yet. User-facing
  * copy says "iDoris Design" (the fork's own branding); internal identifiers,
@@ -64,7 +76,7 @@ function ComponentCard({
 }): JSX.Element {
   const t = useT(creativeMessages)
   const override = status.overrideActive
-    ? <div className="creative-download-override">{t('download.localOverride')}</div>
+    ? <div className="creative-download-override ui-badge ui-badge--warning">{t('download.localOverride')}</div>
     : null
   if (status.state === 'downloading') {
     const total = status.total ?? 0
@@ -72,17 +84,16 @@ function ComponentCard({
     const pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0
     const etaText = formatEta(status.etaSeconds)
     return (
-      <div className="creative-download">
-        {override}
-        <div>{t('download.progress')}</div>
-        <div className="progress-bar"><div className="progress-fill" style={{ width: `${pct}%` }} /></div>
+      <StateCard icon="download" override={override}>
+        <div className="frame-state-text">{t('download.progress')}</div>
+        <progress className="frame-progress" value={pct} max={100} />
         <div className="creative-download-hint">
           {t('download.size', { received: formatMb(received), total: formatMb(total), percent: pct })}
           {` · ${formatSpeed(status.bytesPerSecond)}`}
           {etaText ? ` · ${etaText}` : ''}
         </div>
-        <button className="btn" type="button" onClick={onPause}>{t('action.pause')}</button>
-      </div>
+        <Button type="button" onClick={onPause}><Icon name="pause" size={14} />{t('action.pause')}</Button>
+      </StateCard>
     )
   }
 
@@ -90,42 +101,38 @@ function ComponentCard({
     const total = status.total ?? 0
     const received = status.received ?? 0
     return (
-      <div className="creative-download">
-        {override}
-        <div>
+      <StateCard icon="pause" override={override}>
+        <div className="frame-state-text">
           {t('download.paused', { received: formatMb(received), total: formatMb(total) })}
         </div>
-        <button className="btn btn-primary" type="button" onClick={onInstall}>{t('action.resume')}</button>
-      </div>
+        <Button type="button" variant="primary" onClick={onInstall}><Icon name="play" size={14} />{t('action.resume')}</Button>
+      </StateCard>
     )
   }
 
   if (status.state === 'verifying') {
     return (
-      <div className="creative-download">
-        {override}
-        <div>{t('download.verifying')}</div>
-      </div>
+      <StateCard icon="spinner" override={override}>
+        <div className="frame-state-text">{t('download.verifying')}</div>
+      </StateCard>
     )
   }
 
   if (status.state === 'failed') {
     return (
-      <div className="creative-download">
-        {override}
-        <div>{t('download.failed', { error: status.error ?? t('download.unknownError') })}</div>
-        <button className="btn btn-primary" type="button" onClick={onInstall}>{t('action.retry')}</button>
-      </div>
+      <StateCard icon="warning" tone="danger" override={override}>
+        <div className="frame-state-text">{t('download.failed', { error: status.error ?? t('download.unknownError') })}</div>
+        <Button type="button" variant="primary" onClick={onInstall}><Icon name="refresh" size={14} />{t('action.retry')}</Button>
+      </StateCard>
     )
   }
 
   // 'not-installed' (also the synthesized shape for a needs-download result)
   return (
-    <div className="creative-download">
-      {override}
-      <div>{t('download.prompt', { size: formatMb(status.size) })}</div>
-      <button className="btn btn-primary" type="button" onClick={onInstall}>{t('action.download')}</button>
-    </div>
+    <StateCard icon="download" override={override}>
+      <div className="frame-state-text">{t('download.prompt', { size: formatMb(status.size) })}</div>
+      <Button type="button" variant="primary" onClick={onInstall}><Icon name="download" size={14} />{t('action.download')}</Button>
+    </StateCard>
   )
 }
 
@@ -182,12 +189,13 @@ export default function CreativePage(): JSX.Element {
 
     let cancelled = false
     const syncBounds = () => {
-      if (!cancelled) void window.agent24.creativeBounds(rectOf(host))
+      if (!cancelled) void window.agent24.creativeBounds(embedRect(host))
     }
     const observer = new ResizeObserver(syncBounds)
     observer.observe(host)
+    const offModal = onModalChange(syncBounds)
 
-    void window.agent24.creativeShow(rectOf(host)).then(
+    void window.agent24.creativeShow(embedRect(host)).then(
       (result) => {
         if (cancelled) return
         if (result.ok) { setError(null); setNotInstalled(false); return }
@@ -204,6 +212,7 @@ export default function CreativePage(): JSX.Element {
     return () => {
       cancelled = true
       observer.disconnect()
+      offModal()
       window.removeEventListener('resize', syncBounds)
       void window.agent24.creativeHide()
     }
@@ -214,7 +223,7 @@ export default function CreativePage(): JSX.Element {
     if (!host || restarting) return
     setRestarting(true)
     try {
-      const result = await window.agent24.creativeRestart(rectOf(host))
+      const result = await window.agent24.creativeRestart(embedRect(host))
       setNotInstalled(!result.ok && result.notInstalled === true)
       setError(result.ok || result.notInstalled ? null : (result.error ?? translate(creativeMessages, 'error.start')))
     } catch (reason) {
@@ -235,16 +244,18 @@ export default function CreativePage(): JSX.Element {
     <div ref={hostRef} className="creative-host">
       {showDownloadCard && <ComponentCard status={cardStatus} onInstall={installComponent} onPause={pauseComponent} />}
       {tryCreative && notInstalled && !error && (
-        <div className="creative-error" role="status">
-          <div>{t('notInstalled')}</div>
+        <div className="creative-error frame-state" role="status">
+          <span className="frame-state-icon" aria-hidden="true"><Icon name="box" size={20} /></span>
+          <div className="frame-state-text">{t('notInstalled')}</div>
         </div>
       )}
       {tryCreative && error && (
-        <div className="creative-error">
-          <div>{t('error.unavailable', { error })}</div>
-          <button className="btn btn-primary" type="button" disabled={restarting} onClick={() => void restart()}>
+        <div className="creative-error frame-state">
+          <span className="frame-state-icon frame-state-icon--danger" aria-hidden="true"><Icon name="warning" size={20} /></span>
+          <div className="frame-state-text">{t('error.unavailable', { error })}</div>
+          <Button type="button" variant="primary" disabled={restarting} onClick={() => void restart()}>
             {restarting ? t('action.starting') : t('action.retry')}
-          </button>
+          </Button>
         </div>
       )}
     </div>

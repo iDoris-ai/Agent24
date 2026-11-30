@@ -95,7 +95,7 @@ fn with_cards(state: &mut AppState) {
             Box::pin(async { crate::module_tool_runtime::RevocationStop::NotRunning })
                 as futures::future::BoxFuture<'static, _>
         }),
-        tools: Arc::new(std::collections::HashMap::from([
+        tools: Arc::new(std::sync::RwLock::new(std::collections::HashMap::from([
             (
                 ("doc-module".to_owned(), "read_document".to_owned()),
                 card(true),
@@ -105,7 +105,7 @@ fn with_cards(state: &mut AppState) {
                 card(false),
             ),
             (("doc-module".to_owned(), "find".to_owned()), card(true)),
-        ])),
+        ]))),
         artifact: Arc::new(|_: &str| Some("a".to_owned())),
     });
     state.module_grants = Some(crate::consent_routes::GrantSettings {

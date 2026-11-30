@@ -1,6 +1,8 @@
 import { PriorityBoard, CompletionMaterial, TaskInbox } from './LoopWorkbench'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Badge, Button, Card, EmptyState, ErrorNotice, PageHeader, SegmentedTabs, Select, TextField } from '../../ui'
+import { Icon } from '../../components/Icon'
+import { ToolLoading, ToolNotice } from '../toolParts'
 import { useLocale, useT, type T } from '../../i18n'
 import {
   exportToFile, fetchAreas, fetchBlocks, fetchDataStatus, fetchDirections, fetchPlans,
@@ -320,14 +322,44 @@ export function Sin90Page() {
 
   // Rhythm is the whole week: every block, not one direction's.
   const weekBlocks = blocks
+  const windowLabel = (value: string) => value === 'n/a' ? t('window.na') : value === 'ongoing' ? t('window.ongoing') : value
+  const progressTone = (status: string | undefined) => status === 'at_risk' ? 'danger' as const : status === 'behind' ? 'warning' as const : 'success' as const
   function renderWeek() { return <>
-    {week ? <p>{t('thisWeek', { week: week.iso_week })} · {weekLabel(t, week.status)}</p> : <p className="sin90-muted">{t('noWeek')}</p>}
-    {attentionText && <p>{attentionText}</p>}
-    <ul className="sin90-queue sin90-block-queue">{weekBlocks.map((block, index) => <li key={block.id}><span><strong>{block.task_id ? taskTitle(block.task_id) : dirTitle(block.direction_id ?? '')}</strong><small>{block.direction_id ? dirTitle(block.direction_id) : ''} · {block.planned_minutes} {t('minuteUnit')} · {t('queueBlock', { index: index + 1 })}</small></span><Badge>{blockLabel(t, block.status)}</Badge><span className="sin90-row-actions">{blockTransitions(block.status).map((to) => <Button key={to} size="sm" disabled={!enabled} onClick={() => write({ op: 'transitionBlock', id: block.id, to })}>{to === 'completed' ? t('action.completed') : to === 'started' ? t('action.started') : t('action.skipped')}</Button>)}</span></li>)}</ul>
-    <div className="sin90-add-block"><TextField label={t('blockMinutes')} inputMode="numeric" value={minutes} onChange={(event) => setMinutes(event.target.value)} /><Select label={t('blockDirection')} value={selected ?? ''} onChange={(event) => setSelected(event.target.value)}>{directions.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</Select><Button variant="primary" disabled={!enabled || !Number.isInteger(Number(minutes)) || Number(minutes) < 1 || !direction} onClick={() => direction && write({ op: 'createBlock', directionId: direction.id, plannedMinutes: Number(minutes) })}>{t('addBlock')}</Button></div>
-    {routines.filter((routine) => routine.status !== 'retired').map((routine) => { const next = routineNext(routine.status); return <p className="sin90-routine-record" key={routine.id}>{routine.title} {next && <Button size="sm" disabled={!enabled} onClick={() => write({ op: 'transitionRoutine', id: routine.id, to: next })}>{next === 'paused' ? t('pause') : t('resume')}</Button>}</p> })}
-    {latestRhythm(rhythms) && <p>{t('rhythm')}: {directions.map((item) => `${item.title} ${latestRhythm(rhythms)?.allocations.find((row) => row.direction_id === item.id)?.pct ?? 0}%`).join(' · ')}</p>}
+    {week ? <p className="sin90-meta">{t('thisWeek', { week: week.iso_week })} · {weekLabel(t, week.status)}</p> : <p className="sin90-muted">{t('noWeek')}</p>}
+    {attentionText && <p className="sin90-meta">{attentionText}</p>}
+    <ul className="sin90-list sin90-block-queue">{weekBlocks.map((block, index) => <li key={block.id} className="sin90-row">
+      <span className="sin90-row-main"><strong className="sin90-row-title">{block.task_id ? taskTitle(block.task_id) : dirTitle(block.direction_id ?? '')}</strong><small className="sin90-row-desc">{block.direction_id ? dirTitle(block.direction_id) : ''} · {block.planned_minutes} {t('minuteUnit')} · {t('queueBlock', { index: index + 1 })}</small></span>
+      <Badge>{blockLabel(t, block.status)}</Badge>
+      <span className="sin90-row-actions">{blockTransitions(block.status).map((to) => <Button key={to} type="button" size="sm" variant={to === 'started' ? 'secondary' : 'ghost'} disabled={!enabled} onClick={() => write({ op: 'transitionBlock', id: block.id, to })}>{to === 'completed' ? t('action.completed') : to === 'started' ? t('action.started') : t('action.skipped')}</Button>)}</span>
+    </li>)}
+    {routines.filter((routine) => routine.status !== 'retired').map((routine) => { const next = routineNext(routine.status); return <li className="sin90-row sin90-routine-record" key={routine.id}><span className="sin90-row-main"><strong className="sin90-row-title">{routine.title}</strong></span>{next && <Button type="button" size="sm" variant="ghost" disabled={!enabled} onClick={() => write({ op: 'transitionRoutine', id: routine.id, to: next })}>{next === 'paused' ? t('pause') : t('resume')}</Button>}</li> })}
+    </ul>
+    <div className="sin90-form-row sin90-add-block"><TextField label={t('blockMinutes')} inputMode="numeric" value={minutes} onChange={(event) => setMinutes(event.target.value)} /><Select label={t('blockDirection')} value={selected ?? ''} onChange={(event) => setSelected(event.target.value)}>{directions.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</Select><Button type="button" size="sm" disabled={!enabled || !Number.isInteger(Number(minutes)) || Number(minutes) < 1 || !direction} onClick={() => direction && write({ op: 'createBlock', directionId: direction.id, plannedMinutes: Number(minutes) })}><Icon name="plus" />{t('addBlock')}</Button></div>
+    {latestRhythm(rhythms) && <p className="sin90-meta">{t('rhythm')}: {directions.map((item) => `${item.title} ${latestRhythm(rhythms)?.allocations.find((row) => row.direction_id === item.id)?.pct ?? 0}%`).join(' · ')}</p>}
   </>}
+
+  // Every reset, restore and demo load asks here first (inside the data panel when it is open).
+  const confirmCard = () => confirmAction && <div className="sin90-confirm-card" role="alert">
+    <Icon name="warning" />
+    <div className="sin90-confirm-body">
+      <p className="sin90-confirm-title">{confirmAction.title}</p>
+      <p>{confirmAction.message}</p>
+      <div className="sin90-actions">
+        <Button type="button" variant="danger" size="sm" disabled={!enabled} onClick={confirmAction.onConfirm}>{t('dataPanelConfirmBtn')}</Button>
+        <Button type="button" variant="secondary" size="sm" disabled={!enabled} onClick={() => setConfirmAction(null)}>{t('dataPanelCancelBtn')}</Button>
+      </div>
+    </div>
+  </div>
+
+  const proposalCard = (proposal: Sin90Proposal, withImpactRow: boolean) => <article className="sin90-proposal" key={proposal.id}>
+    <div className="sin90-tags"><Badge>{sourceLabel(proposal.source)}</Badge>{withImpactRow && proposal.ops.map((op) => impact(op, t)).map((text, index) => <Badge key={index}>{text}</Badge>)}</div>
+    {proposal.ops.map((op, index) => <p key={index}>{!withImpactRow && <><Badge>{impact(op, t)}</Badge> </>}{describeOp(op, taskTitle, dirTitle)}</p>)}
+    {proposal.rationale && <p className="sin90-muted">{proposal.rationale}</p>}
+    <div className="sin90-actions">
+      <Button type="button" size="sm" disabled={!enabled} onClick={() => write({ op: 'acceptProposal', id: proposal.id })}>{t('accept')}</Button>
+      <Button type="button" size="sm" variant="ghost" disabled={!enabled} onClick={() => write({ op: 'rejectProposal', id: proposal.id })}>{t('reject')}</Button>
+    </div>
+  </article>
 
   return <main className="sin90-page">
     <PageHeader
@@ -335,68 +367,39 @@ export function Sin90Page() {
       actions={
         <>
           <SegmentedTabs label={t('layers')} tabs={tabs.map((value) => ({ value, label: layerName(value) }))} value={reviewMode ? '' : layer} onChange={(value) => { if (tabs.includes(value as Layer)) setLayer(value as Layer) }} />
-          <Button variant={reviewMode ? 'primary' : 'secondary'} onClick={() => setLayer('review')} aria-label={t('review')}>↺ {t('review')}</Button>
-          <Button variant={dataPanelOpen ? 'primary' : 'secondary'} onClick={() => setDataPanelOpen((v) => !v)} aria-label={t('dataPanelButton')}>{t('dataPanelButton')}</Button>
+          <Button type="button" size="sm" aria-pressed={reviewMode} onClick={() => setLayer('review')} aria-label={t('review')}><Icon name="refresh" />{t('review')}</Button>
+          <Button type="button" size="sm" aria-pressed={dataPanelOpen} onClick={() => setDataPanelOpen((v) => !v)} aria-label={t('dataPanelButton')}><Icon name="box" />{t('dataPanelButton')}</Button>
         </>
       }
     />
     {failure && <ErrorNotice message={failure} actionLabel={t('retry')} onAction={() => load(selected)} />}
-    {!canWrite && <p className="sin90-muted" role="status">{t('writesOff')}</p>}
-    {!groups && !failure && <p role="status">{t('loading')}</p>}
+    {!canWrite && <ToolNotice role="status" icon="lock">{t('writesOff')}</ToolNotice>}
+    {!groups && !failure && <ToolLoading>{t('loading')}</ToolLoading>}
 
     {dataStatus?.template && !bannerDismissed && (
-      <aside className="sin90-demo-banner" aria-label={t('demoBannerTitle', { title: dataStatus.template.title })}>
-        <div className="sin90-demo-banner-header">
-          <span className="sin90-demo-banner-title">{t('demoBannerTitle', { title: dataStatus.template.title })}</span>
-        </div>
-        <p className="sin90-demo-banner-guide">{dataStatus.template.guide}</p>
-        <div className="sin90-demo-banner-actions">
-          {dataStatus.template.lang !== currentLocale && (currentLocale === 'zh' || currentLocale === 'en' || currentLocale === 'th') && <Button variant="primary" size="sm" disabled={!enabled} onClick={handleSwitchDemoLanguage}>{t('demoBannerSwitchLanguage', { language: currentLocale === 'zh' ? '中文' : currentLocale === 'en' ? 'English' : 'ไทย' })}</Button>}
-          <Button variant="primary" size="sm" disabled={!enabled} onClick={onBannerClear}>
-            {t('demoBannerClear')}
-          </Button>
-          <Button size="sm" onClick={dismissBanner}>
-            {t('demoBannerDismiss')}
-          </Button>
+      <aside className="sin90-banner" aria-label={t('demoBannerTitle', { title: dataStatus.template.title })}>
+        <Icon name="info" />
+        <div className="sin90-banner-body">
+          <p className="sin90-banner-title">{t('demoBannerTitle', { title: dataStatus.template.title })}</p>
+          <p className="sin90-banner-guide">{dataStatus.template.guide}</p>
+          <div className="sin90-actions">
+            {dataStatus.template.lang !== currentLocale && (currentLocale === 'zh' || currentLocale === 'en' || currentLocale === 'th') && <Button type="button" size="sm" disabled={!enabled} onClick={handleSwitchDemoLanguage}>{t('demoBannerSwitchLanguage', { language: currentLocale === 'zh' ? '中文' : currentLocale === 'en' ? 'English' : 'ไทย' })}</Button>}
+            <Button type="button" variant="danger" size="sm" disabled={!enabled} onClick={onBannerClear}>{t('demoBannerClear')}</Button>
+            <Button type="button" variant="ghost" size="sm" onClick={dismissBanner}>{t('demoBannerDismiss')}</Button>
+          </div>
         </div>
       </aside>
     )}
 
-    {confirmAction && !dataPanelOpen && (
-      <div className="sin90-confirm-card" role="alert">
-        <p><strong>{confirmAction.title}</strong></p>
-        <p>{confirmAction.message}</p>
-        <div className="sin90-confirm-actions">
-          <Button variant="danger" size="sm" disabled={!enabled} onClick={confirmAction.onConfirm}>
-            {t('dataPanelConfirmBtn')}
-          </Button>
-          <Button variant="secondary" size="sm" disabled={!enabled} onClick={() => setConfirmAction(null)}>
-            {t('dataPanelCancelBtn')}
-          </Button>
-        </div>
-      </div>
-    )}
+    {!dataPanelOpen && confirmCard()}
 
     {dataPanelOpen && (
       <div className="sin90-view">
-        <Card title={t('dataPanelTitle')} actions={<Button size="sm" onClick={() => setDataPanelOpen(false)}>{t('dataPanelClose')}</Button>} className="sin90-data-panel-card">
-          {confirmAction && (
-            <div className="sin90-confirm-card" role="alert">
-              <p><strong>{confirmAction.title}</strong></p>
-              <p>{confirmAction.message}</p>
-              <div className="sin90-confirm-actions">
-                <Button variant="danger" size="sm" disabled={!enabled} onClick={confirmAction.onConfirm}>
-                  {t('dataPanelConfirmBtn')}
-                </Button>
-                <Button variant="secondary" size="sm" disabled={!enabled} onClick={() => setConfirmAction(null)}>
-                  {t('dataPanelCancelBtn')}
-                </Button>
-              </div>
-            </div>
-          )}
+        <Card title={t('dataPanelTitle')} actions={<Button type="button" size="sm" variant="ghost" onClick={() => setDataPanelOpen(false)}>{t('dataPanelClose')}</Button>} className="sin90-data-panel-card">
+          {confirmCard()}
 
           <section className="sin90-data-section">
-            <h3>{t('dataPanelSummaryTitle')}</h3>
+            <h3 className="sin90-label">{t('dataPanelSummaryTitle')}</h3>
             <p>
               {t('dataPanelCounts', {
                 areas: dataStatus?.counts.areas ?? 0,
@@ -413,34 +416,27 @@ export function Sin90Page() {
           </section>
 
           <section className="sin90-data-section">
-            <div className="sin90-row-actions">
-              <Button variant="secondary" disabled={!enabled} onClick={handleExport}>
-                {t('dataPanelExport')}
-              </Button>
-              <Button variant="secondary" disabled={!enabled} onClick={handleImport}>
-                {t('dataPanelImport')}
-              </Button>
+            <div className="sin90-actions">
+              <Button type="button" size="sm" disabled={!enabled} onClick={handleExport}><Icon name="download" />{t('dataPanelExport')}</Button>
+              <Button type="button" size="sm" disabled={!enabled} onClick={handleImport}><Icon name="upload" />{t('dataPanelImport')}</Button>
             </div>
             <p className="sin90-muted">{t('dataPanelExportHint')}</p>
             {savedPath && <p role="status" className="sin90-export-result">{t('backupSaved', { path: savedPath })}</p>}
           </section>
 
           <section className="sin90-data-section">
-            <h3>{t('dataPanelBackupsTitle')}</h3>
+            <h3 className="sin90-label">{t('dataPanelBackupsTitle')}</h3>
             {(!dataStatus?.backups || dataStatus.backups.length === 0) ? (
               <p className="sin90-muted">{t('dataPanelBackupsNone')}</p>
             ) : (
-              <ul className="sin90-queue">
+              <ul className="sin90-list">
                 {dataStatus.backups.map((b) => (
-                  <li key={b.name} className="sin90-backup-row">
-                    <span>
-                      <strong>{b.name}</strong>
-                      <br />
-                      <small>{b.at} · {formatBytes(b.bytes)}</small>
+                  <li key={b.name} className="sin90-row sin90-backup-row">
+                    <span className="sin90-row-main">
+                      <strong className="sin90-row-title sin90-mono">{b.name}</strong>
+                      <small className="sin90-row-desc">{b.at} · {formatBytes(b.bytes)}</small>
                     </span>
-                    <Button size="sm" disabled={!enabled} onClick={() => handleRestoreBackup(b.name)}>
-                      {t('dataPanelRestoreBackup')}
-                    </Button>
+                    <Button type="button" size="sm" variant="ghost" disabled={!enabled} onClick={() => handleRestoreBackup(b.name)}>{t('dataPanelRestoreBackup')}</Button>
                   </li>
                 ))}
               </ul>
@@ -448,8 +444,8 @@ export function Sin90Page() {
           </section>
 
           <section className="sin90-data-section">
-            <h3>{t('dataPanelLoadDemoTitle')}</h3>
-            <div className="sin90-detail" style={{ display: 'flex', alignItems: 'end', gap: 12 }}>
+            <h3 className="sin90-label">{t('dataPanelLoadDemoTitle')}</h3>
+            <div className="sin90-form-row">
               <Select
                 id="sin90-demo-lang"
                 label={t('dataPanelLoadDemoLanguage')}
@@ -460,18 +456,14 @@ export function Sin90Page() {
                 <option value="en">English (en)</option>
                 <option value="th">ไทย (th)</option>
               </Select>
-              <Button disabled={!enabled} onClick={handleLoadDemo}>
-                {t('dataPanelLoadDemoAction')}
-              </Button>
+              <Button type="button" size="sm" disabled={!enabled} onClick={handleLoadDemo}>{t('dataPanelLoadDemoAction')}</Button>
             </div>
           </section>
 
           <section className="sin90-data-section">
-            <h3>{t('dataPanelClearTitle')}</h3>
-            <div>
-              <Button variant="danger" disabled={!enabled} onClick={handleClear}>
-                {t('dataPanelClearAction')}
-              </Button>
+            <h3 className="sin90-label">{t('dataPanelClearTitle')}</h3>
+            <div className="sin90-actions">
+              <Button type="button" size="sm" variant="danger" disabled={!enabled} onClick={handleClear}>{t('dataPanelClearAction')}</Button>
             </div>
           </section>
         </Card>
@@ -479,30 +471,159 @@ export function Sin90Page() {
     )}
 
     {layer === 'today' && today && <div className="sin90-view">
-      <div className="sin90-today-top">
-        <section className="sin90-stack">
-          <p className="sin90-capture-hint">{t('captureHint')}</p>
-          <form className="sin90-capture" onSubmit={(event) => { event.preventDefault(); capture() }}><TextField label={t('captureLabel')} placeholder={t('capturePlaceholder')} value={note} onChange={(event) => setNote(event.target.value)} /><Button type="submit" variant="primary" aria-label={t('capture')} disabled={!enabled || !note.trim()}>{t('capture')} ↵</Button></form>
+      <div className="sin90-cols2">
+        <section className="ui-card sin90-capture-card">
+          <form className="sin90-capture" onSubmit={(event) => { event.preventDefault(); capture() }}><TextField label={t('captureLabel')} placeholder={t('capturePlaceholder')} value={note} onChange={(event) => setNote(event.target.value)} /><Button type="submit" aria-label={t('capture')} disabled={!enabled || !note.trim()}>{t('capture')}</Button></form>
+          <p className="sin90-hint">{t('captureHint')}</p>
         </section>
-        <Card title={t('nextBlock')}><p className="sin90-muted">{today.deep_block ? <><strong>{today.deep_block.task_id ? taskTitle(today.deep_block.task_id) : dirTitle(today.deep_block.direction_id ?? '')}</strong><br />{today.deep_block.direction_id ? dirTitle(today.deep_block.direction_id) : tasks.find((task) => task.id === today.deep_block?.task_id)?.direction_id ? dirTitle(tasks.find((task) => task.id === today.deep_block?.task_id)?.direction_id ?? '') : ''} · {today.deep_block.planned_minutes} {t('minuteUnit')} · {t('queueBlock', { index: Math.max(1, blocks.findIndex((b) => b.id === today.deep_block?.id) + 1) })}</> : t('emptyFocus')}</p>{today.deep_block?.status === 'planned' && <Button variant="primary" disabled={!enabled} onClick={() => write({ op: 'transitionBlock', id: today.deep_block?.id, to: 'started' })}>{t('action.started')}</Button>}</Card>
+        <Card title={t('nextBlock')} className="sin90-focus-card">
+          <div className="sin90-row">
+            <p className="sin90-row-main">{today.deep_block ? <><strong className="sin90-row-title">{today.deep_block.task_id ? taskTitle(today.deep_block.task_id) : dirTitle(today.deep_block.direction_id ?? '')}</strong><span className="sin90-row-desc">{today.deep_block.direction_id ? dirTitle(today.deep_block.direction_id) : tasks.find((task) => task.id === today.deep_block?.task_id)?.direction_id ? dirTitle(tasks.find((task) => task.id === today.deep_block?.task_id)?.direction_id ?? '') : ''} · {today.deep_block.planned_minutes} {t('minuteUnit')} · {t('queueBlock', { index: Math.max(1, blocks.findIndex((b) => b.id === today.deep_block?.id) + 1) })}</span></> : <span className="sin90-muted">{t('emptyFocus')}</span>}</p>
+            {today.deep_block?.status === 'planned' && <Button type="button" variant="primary" size="sm" disabled={!enabled} onClick={() => write({ op: 'transitionBlock', id: today.deep_block?.id, to: 'started' })}>{t('action.started')}</Button>}
+          </div>
+        </Card>
       </div>
       <PriorityBoard today={today} enabled={enabled} write={write} complete={completeTask} />
-      <h2>{t('overview')}</h2>
-      <div className="sin90-today-overview">
-        <section className="sin90-stack">
-          <Card title={t('mustDo')}><ul className="sin90-queue">{today.must_do.map((task) => <li key={task.id} aria-label={task.title} className="sin90-task-row"><button type="button" className="sin90-check" aria-label={taskLabel(t, task.status) === t('task.done') ? t('task.done') : t('action.done')} disabled={!enabled || task.status === 'done'} onClick={() => completeTask(task)}>{task.status === 'done' ? '✓' : ''}</button><span className={task.status === 'done' ? 'sin90-task-done' : ''}>{task.title}</span><span className="sin90-task-direction" title={directions.find((item) => item.id === task.direction_id)?.title ?? t('uncategorized')}>{directions.find((item) => item.id === task.direction_id)?.title ?? t('uncategorized')}</span><details className="sin90-menu"><summary aria-label={t('taskActions')}>⋯</summary><div>{taskTransitions(task.status).filter((to) => to !== 'done').map((to) => <button key={to} type="button" disabled={!enabled} onClick={() => write({ op: 'transitionTask', id: task.id, to })}>{to === 'planned' ? t('taskSchedule') : to === 'in_progress' ? t('taskStart') : to === 'dropped' ? t('taskDrop') : t('action.done')}</button>)}</div></details></li>)}</ul>{today.must_do.length === 0 && <EmptyState description={t('none')} action={null} />}</Card>
-          {pending.some((p) => p.ops.some((op) => opKind(op) === 'assign_task_direction')) && <Card title={t('classified')}><div className="sin90-actions"><Button variant="primary" disabled={!enabled} onClick={acceptAll}>{t('acceptAll')}</Button><Button onClick={() => { setLayer('today'); setProposalsOpen(true) }}>{t('reviewOneByOne')}</Button></div></Card>}
-        </section>
-        <aside className="sin90-stack"><Card title={t('weekSummary')} actions={<Button size="sm" onClick={() => setLayer('rhythm')}>{t('seeWeek')}</Button>}>{week ? <><p>{t('thisWeek', { week: week.iso_week })}</p><p>{attentionText ?? t('attentionUnavailable')}</p></> : <p className="sin90-muted">{t('noWeek')}</p>}</Card><Card title={t('directions')}><ul className="sin90-queue">{directions.slice(0, 4).map((item) => <li key={item.id}>{item.title}<Badge tone="accent">{item.target_window === 'n/a' ? t('window.na') : item.target_window === 'ongoing' ? t('window.ongoing') : item.target_window}</Badge></li>)}</ul>{directions.length === 0 && <EmptyState description={t('noDirections')} action={null} />}</Card></aside>
+      <h2 className="sin90-section-title">{t('overview')}</h2>
+      <div className="sin90-cols2">
+        <Card title={t('mustDo')}>
+          <ul className="sin90-list">{today.must_do.map((task) => <li key={task.id} aria-label={task.title} className="sin90-task-row">
+            <button type="button" className="sin90-check" aria-label={taskLabel(t, task.status) === t('task.done') ? t('task.done') : t('action.done')} title={taskLabel(t, task.status) === t('task.done') ? t('task.done') : t('action.done')} disabled={!enabled || task.status === 'done'} onClick={() => completeTask(task)}>{task.status === 'done' && <Icon name="check" size={12} />}</button>
+            <span className={task.status === 'done' ? 'sin90-task-title sin90-task-done' : 'sin90-task-title'}>{task.title}</span>
+            <span className="sin90-task-direction" title={directions.find((item) => item.id === task.direction_id)?.title ?? t('uncategorized')}>{directions.find((item) => item.id === task.direction_id)?.title ?? t('uncategorized')}</span>
+            <details className="sin90-menu"><summary aria-label={t('taskActions')} title={t('taskActions')}><Icon name="more" /></summary><div>{taskTransitions(task.status).filter((to) => to !== 'done').map((to) => <button key={to} type="button" disabled={!enabled} onClick={() => write({ op: 'transitionTask', id: task.id, to })}>{to === 'planned' ? t('taskSchedule') : to === 'in_progress' ? t('taskStart') : to === 'dropped' ? t('taskDrop') : t('action.done')}</button>)}</div></details>
+          </li>)}</ul>
+          {today.must_do.length === 0 && <p className="sin90-empty">{t('none')}</p>}
+          {pending.some((p) => p.ops.some((op) => opKind(op) === 'assign_task_direction')) && <div className="sin90-classified">
+            <h3 className="sin90-sub-title"><Icon name="spark" />{t('classified')}</h3>
+            <div className="sin90-actions"><Button type="button" size="sm" disabled={!enabled} onClick={acceptAll}>{t('acceptAll')}</Button><Button type="button" size="sm" variant="ghost" onClick={() => { setLayer('today'); setProposalsOpen(true) }}>{t('reviewOneByOne')}</Button></div>
+          </div>}
+        </Card>
+        <div className="sin90-stack">
+          <Card title={t('weekSummary')} actions={<Button type="button" size="sm" variant="ghost" onClick={() => setLayer('rhythm')}>{t('seeWeek')}</Button>}>{week ? <><p className="sin90-meta">{t('thisWeek', { week: week.iso_week })}</p><p>{attentionText ?? t('attentionUnavailable')}</p></> : <p className="sin90-muted">{t('noWeek')}</p>}</Card>
+          <Card title={t('directions')}><ul className="sin90-list">{directions.slice(0, 4).map((item) => <li key={item.id} className="sin90-row"><span className="sin90-row-main sin90-row-title">{item.title}</span><Badge>{windowLabel(item.target_window)}</Badge></li>)}</ul>{directions.length === 0 && <p className="sin90-empty">{t('noDirections')}</p>}</Card>
+        </div>
       </div>
       <TaskInbox today={today} onExport={handleExport} enabled={enabled} savedPath={savedPath} />
     </div>}
 
-    {layer === 'direction' && groups && <div className="sin90-view"><div className="sin90-intro"><h2>{t('systemsTitle')}</h2></div>{areas.length === 0 && <Card title={t('systemsEmptyTitle')}><p>{t('systemsEmpty')}</p><Button variant="primary" disabled={!enabled} onClick={() => write({ op: 'installPack' })}>{t('installSystems')}</Button></Card>}<div className="sin90-area-grid">{groupDirections(areas, directions).map((group) => { const area = areas.find((item) => item.id === group.areaId); const draft = area ? areaDrafts[area.id] ?? { current: area.current_state ?? '', ideal: area.ideal_state ?? '' } : null; return <Card key={group.areaId ?? 'loose'} title={group.title ?? t('uncategorized')}>{area && <section className="sin90-area-state"><div className="sin90-area-state-lines"><p><span>{t('currentState')}</span> {area.current_state || '—'}</p><p><span>{t('idealState')}</span> {area.ideal_state || '—'}</p></div><Button size="sm" onClick={() => { setAreaDrafts((rows) => ({ ...rows, [area.id]: { current: area.current_state ?? '', ideal: area.ideal_state ?? '' } })); setAreaEditing((rows) => ({ ...rows, [area.id]: true })) }}>{t('edit')}</Button>{areaEditing[area.id] && draft && <div className="sin90-detail sin90-area-edit"><TextField id={`${area.id}-current`} label={t('currentState')} value={draft.current} onChange={(event) => setAreaDrafts((rows) => ({ ...rows, [area.id]: { ...draft, current: event.target.value } }))} /><TextField id={`${area.id}-ideal`} label={t('idealState')} value={draft.ideal} onChange={(event) => setAreaDrafts((rows) => ({ ...rows, [area.id]: { ...draft, ideal: event.target.value } }))} /><Button size="sm" disabled={!enabled} onClick={() => { setAreas((rows) => rows.map((row) => row.id === area.id ? { ...row, current_state: draft.current, ideal_state: draft.ideal } : row)); setAreaEditing((rows) => ({ ...rows, [area.id]: false })); write({ op: 'updateArea', id: area.id, current_state: draft.current || null, ideal_state: draft.ideal || null }) }}>{t('save')}</Button><Button size="sm" onClick={() => setAreaEditing((rows) => ({ ...rows, [area.id]: false }))}>{t('cancel')}</Button></div>}</section>}<ul className="sin90-queue">{group.directions.map((item) => { const plans = periodPlans.filter((plan) => plan.direction_id === item.id); const parents = legalPlanParents(planKind, planPeriod, plans, item.id); const yearNow = new Date().getFullYear(); const years = [yearNow, yearNow + 1, yearNow + 2].map((year) => plans.find((plan) => plan.kind === 'year' && Number(plan.period) === year)); const shown = plans.filter((plan) => plan.kind === 'year' ? Number(plan.period) >= yearNow && Number(plan.period) <= yearNow + 2 : plan.kind === 'quarter' ? plan.period === `${yearNow}-Q${Math.floor(new Date().getMonth() / 3) + 1}` : plan.kind === 'month' ? plan.period === `${yearNow}-${String(new Date().getMonth() + 1).padStart(2, '0')}` : plan.kind === 'half' && plan.period.startsWith(String(yearNow))); return <li className="sin90-direction-editor" key={item.id}><div className="sin90-direction-heading"><strong>{item.title}</strong><Badge>{item.target_window === 'n/a' ? t('window.na') : item.target_window === 'ongoing' ? t('window.ongoing') : item.target_window}</Badge></div><p className="sin90-three-year-goal"><strong>{t('threeYearGoal')}：</strong>{item.goal_3y || '—'}</p><div className="sin90-year-progress">{years.map((plan, index) => { const state = plan && progress.find((row) => row.plan_id === plan.id); return <div className="sin90-year-progress-item" key={index}><strong>{t(index === 0 ? 'thisYear' : index === 1 ? 'nextYear' : 'yearAfterNext')}</strong><span>{plan?.target || '—'}</span><div className="sin90-progress-track" role="progressbar" aria-label={`${t(index === 0 ? 'thisYear' : index === 1 ? 'nextYear' : 'yearAfterNext')} ${t('progress')}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={state?.expected && state.actual !== null ? Math.max(0, Math.min(100, Math.round(state.actual / state.expected * 100))) : 0}><span style={{ width: `${state?.expected && state.actual !== null ? Math.max(0, Math.min(100, Math.round(state.actual / state.expected * 100))) : 0}%` }} /></div><small>{plan ? progressLabel(t, state?.status ?? 'on_track') : t('noPlan')}</small></div> })}</div><details><summary className="sin90-plan-edit-toggle">{t('editPlans')}</summary><div className="sin90-direction-content"><div className="sin90-detail"><TextField id={`${item.id}-goal-3y`} label={t('threeYearGoal')} value={item.goal_3y ?? ''} onChange={(event) => setDirections((rows) => rows.map((row) => row.id === item.id ? { ...row, goal_3y: event.target.value } : row))} /><TextField id={`${item.id}-goal-from-year`} label={t('goalFromYear')} inputMode="numeric" value={item.goal_from_year ?? ''} onChange={(event) => setDirections((rows) => rows.map((row) => row.id === item.id ? { ...row, goal_from_year: event.target.value ? Number(event.target.value) : null } : row))} /><Button size="sm" disabled={!enabled} onClick={() => write({ op: 'updateDirection', id: item.id, goal3y: item.goal_3y || null, goalFromYear: item.goal_from_year ?? null })}>{t('save')}</Button></div><ul className="sin90-queue">{shown.map((plan) => { const state = progress.find((row) => row.plan_id === plan.id); return <li key={plan.id}><span><strong>{t(`period.${plan.kind}`)} · {plan.period}</strong><TextField id={`${plan.id}-target-edit`} label={t('planTarget')} value={planEdits[plan.id]?.target ?? plan.target} onChange={(event) => setPlanEdits((rows) => ({ ...rows, [plan.id]: { target: event.target.value, metricTarget: rows[plan.id]?.metricTarget ?? String(plan.metric_target ?? '') } }))} /><TextField id={`${plan.id}-metric-edit`} label={t('metricTarget')} inputMode="numeric" value={planEdits[plan.id]?.metricTarget ?? String(plan.metric_target ?? '')} onChange={(event) => setPlanEdits((rows) => ({ ...rows, [plan.id]: { target: rows[plan.id]?.target ?? plan.target, metricTarget: event.target.value } }))} /></span><Badge tone={state?.status === 'at_risk' ? 'danger' : state?.status === 'behind' ? 'warning' : 'accent'}>{progressLabel(t, state?.status ?? 'on_track')}{state?.status === 'at_risk' ? ` · ${t('missWeeks', { weeks: state.miss_streak })}` : ''}</Badge><Button size="sm" disabled={!enabled} onClick={() => write({ op: 'updatePeriodPlan', id: plan.id, target: planEdits[plan.id]?.target ?? plan.target, metricTarget: planEdits[plan.id]?.metricTarget === '' ? null : Number(planEdits[plan.id]?.metricTarget ?? plan.metric_target) })}>{t('save')}</Button><Button size="sm" disabled={!enabled} onClick={() => write({ op: 'updatePeriodPlan', id: plan.id, status: 'dropped' })}>{t('drop')}</Button></li> })}</ul><div className="sin90-detail"><Select id={`${item.id}-plan-kind`} label={t('planLevel')} value={planKind} onChange={(event) => { const next = event.target.value as typeof planKind; const now = new Date(); const year = now.getFullYear(); setPlanKind(next); setPlanPeriod(next === 'year' ? String(year) : next === 'half' ? `${year}-H${now.getMonth() < 6 ? 1 : 2}` : next === 'quarter' ? `${year}-Q${Math.floor(now.getMonth() / 3) + 1}` : `${year}-${String(now.getMonth() + 1).padStart(2, '0')}`); setPlanParent('') }}>{(['year','half','quarter','month'] as const).map((kind) => <option key={kind} value={kind}>{t(`period.${kind}`)}</option>)}</Select><TextField id={`${item.id}-plan-period`} label={t('planPeriod')} value={planPeriod} onChange={(event) => setPlanPeriod(event.target.value)} /><Select id={`${item.id}-plan-parent`} label={t('planParent')} value={planParent} onChange={(event) => setPlanParent(event.target.value)}><option value="">{t('noParent')}</option>{parents.map((parent) => <option key={parent.id} value={parent.id}>{parent.period} · {parent.target}</option>)}</Select><TextField id={`${item.id}-new-plan-target`} label={t('planTarget')} value={planTarget} onChange={(event) => setPlanTarget(event.target.value)} /><Select id={`${item.id}-plan-metric`} label={t('planMetric')} value={planMetric} onChange={(event) => setPlanMetric(event.target.value as typeof planMetric)}><option value="none">{t('noNumber')}</option><option value="count">{t('count')}</option><option value="minutes">{t('minuteUnit')}</option></Select><TextField id={`${item.id}-plan-metric-target`} label={t('metricTarget')} inputMode="numeric" value={planMetricTarget} onChange={(event) => setPlanMetricTarget(event.target.value)} /><Button size="sm" disabled={!enabled || !planTarget.trim() || (planKind !== 'year' && !planParent)} onClick={() => write({ op: 'createPeriodPlan', directionId: item.id, kind: planKind, period: planPeriod, parentId: planParent || null, target: planTarget, metric: planMetric, metricTarget: planMetricTarget ? Number(planMetricTarget) : null })}>{t('addPlan')}</Button></div></div></details></li> })}</ul></Card> })}</div>{groups.length === 0 && areas.length > 0 && <EmptyState description={t('noDirections')} action={null} />}</div>}
+    {layer === 'direction' && groups && <div className="sin90-view">
+      <h2 className="sin90-section-title">{t('systemsTitle')}</h2>
+      {areas.length === 0 && <Card title={t('systemsEmptyTitle')}><p className="sin90-muted">{t('systemsEmpty')}</p><div className="sin90-actions"><Button type="button" variant="primary" size="sm" disabled={!enabled} onClick={() => write({ op: 'installPack' })}>{t('installSystems')}</Button></div></Card>}
+      <div className="sin90-cols2">{groupDirections(areas, directions).map((group) => {
+        const area = areas.find((item) => item.id === group.areaId)
+        const draft = area ? areaDrafts[area.id] ?? { current: area.current_state ?? '', ideal: area.ideal_state ?? '' } : null
+        return <Card key={group.areaId ?? 'loose'} title={group.title ?? t('uncategorized')}>
+          {area && <section className="sin90-area-state">
+            <dl className="sin90-kv"><dt>{t('currentState')}</dt><dd>{area.current_state || '—'}</dd><dt>{t('idealState')}</dt><dd>{area.ideal_state || '—'}</dd></dl>
+            <Button type="button" size="sm" variant="ghost" onClick={() => { setAreaDrafts((rows) => ({ ...rows, [area.id]: { current: area.current_state ?? '', ideal: area.ideal_state ?? '' } })); setAreaEditing((rows) => ({ ...rows, [area.id]: true })) }}><Icon name="edit" />{t('edit')}</Button>
+            {areaEditing[area.id] && draft && <div className="sin90-form-box sin90-area-edit">
+              <TextField id={`${area.id}-current`} label={t('currentState')} value={draft.current} onChange={(event) => setAreaDrafts((rows) => ({ ...rows, [area.id]: { ...draft, current: event.target.value } }))} />
+              <TextField id={`${area.id}-ideal`} label={t('idealState')} value={draft.ideal} onChange={(event) => setAreaDrafts((rows) => ({ ...rows, [area.id]: { ...draft, ideal: event.target.value } }))} />
+              <div className="sin90-actions">
+                <Button type="button" size="sm" disabled={!enabled} onClick={() => { setAreas((rows) => rows.map((row) => row.id === area.id ? { ...row, current_state: draft.current, ideal_state: draft.ideal } : row)); setAreaEditing((rows) => ({ ...rows, [area.id]: false })); write({ op: 'updateArea', id: area.id, current_state: draft.current || null, ideal_state: draft.ideal || null }) }}>{t('save')}</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setAreaEditing((rows) => ({ ...rows, [area.id]: false }))}>{t('cancel')}</Button>
+              </div>
+            </div>}
+          </section>}
+          <ul className="sin90-list">{group.directions.map((item) => {
+            const plans = periodPlans.filter((plan) => plan.direction_id === item.id)
+            const parents = legalPlanParents(planKind, planPeriod, plans, item.id)
+            const yearNow = new Date().getFullYear()
+            const years = [yearNow, yearNow + 1, yearNow + 2].map((year) => plans.find((plan) => plan.kind === 'year' && Number(plan.period) === year))
+            const shown = plans.filter((plan) => plan.kind === 'year' ? Number(plan.period) >= yearNow && Number(plan.period) <= yearNow + 2 : plan.kind === 'quarter' ? plan.period === `${yearNow}-Q${Math.floor(new Date().getMonth() / 3) + 1}` : plan.kind === 'month' ? plan.period === `${yearNow}-${String(new Date().getMonth() + 1).padStart(2, '0')}` : plan.kind === 'half' && plan.period.startsWith(String(yearNow)))
+            return <li className="sin90-direction-editor" key={item.id}>
+              <div className="sin90-direction-heading"><strong>{item.title}</strong><Badge>{windowLabel(item.target_window)}</Badge></div>
+              <p className="sin90-three-year-goal"><strong>{t('threeYearGoal')}：</strong>{item.goal_3y || '—'}</p>
+              <div className="sin90-year-progress">{years.map((plan, index) => {
+                const state = plan && progress.find((row) => row.plan_id === plan.id)
+                const pct = state?.expected && state.actual !== null ? Math.max(0, Math.min(100, Math.round(state.actual / state.expected * 100))) : 0
+                const yearName = t(index === 0 ? 'thisYear' : index === 1 ? 'nextYear' : 'yearAfterNext')
+                return <div className="sin90-year-progress-item" key={index}>
+                  <strong>{yearName}</strong>
+                  <span>{plan?.target || '—'}</span>
+                  <div className="sin90-progress-track" role="progressbar" aria-label={`${yearName} ${t('progress')}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><span style={{ width: `${pct}%` }} /></div>
+                  <small>{plan ? progressLabel(t, state?.status ?? 'on_track') : t('noPlan')}</small>
+                </div>
+              })}</div>
+              <details className="sin90-plan-edit"><summary className="sin90-plan-edit-toggle"><Icon name="edit" />{t('editPlans')}</summary><div className="sin90-direction-content">
+                <div className="sin90-form-box sin90-form-row">
+                  <TextField id={`${item.id}-goal-3y`} label={t('threeYearGoal')} value={item.goal_3y ?? ''} onChange={(event) => setDirections((rows) => rows.map((row) => row.id === item.id ? { ...row, goal_3y: event.target.value } : row))} />
+                  <TextField id={`${item.id}-goal-from-year`} label={t('goalFromYear')} inputMode="numeric" value={item.goal_from_year ?? ''} onChange={(event) => setDirections((rows) => rows.map((row) => row.id === item.id ? { ...row, goal_from_year: event.target.value ? Number(event.target.value) : null } : row))} />
+                  <Button type="button" size="sm" disabled={!enabled} onClick={() => write({ op: 'updateDirection', id: item.id, goal3y: item.goal_3y || null, goalFromYear: item.goal_from_year ?? null })}>{t('save')}</Button>
+                </div>
+                <ul className="sin90-list">{shown.map((plan) => {
+                  const state = progress.find((row) => row.plan_id === plan.id)
+                  return <li key={plan.id} className="sin90-plan-row">
+                    <strong className="sin90-row-title">{t(`period.${plan.kind}`)} · {plan.period}</strong>
+                    <div className="sin90-form-row">
+                      <TextField id={`${plan.id}-target-edit`} label={t('planTarget')} value={planEdits[plan.id]?.target ?? plan.target} onChange={(event) => setPlanEdits((rows) => ({ ...rows, [plan.id]: { target: event.target.value, metricTarget: rows[plan.id]?.metricTarget ?? String(plan.metric_target ?? '') } }))} />
+                      <TextField id={`${plan.id}-metric-edit`} label={t('metricTarget')} inputMode="numeric" value={planEdits[plan.id]?.metricTarget ?? String(plan.metric_target ?? '')} onChange={(event) => setPlanEdits((rows) => ({ ...rows, [plan.id]: { target: rows[plan.id]?.target ?? plan.target, metricTarget: event.target.value } }))} />
+                    </div>
+                    <div className="sin90-actions">
+                      <Badge tone={progressTone(state?.status)}>{progressLabel(t, state?.status ?? 'on_track')}{state?.status === 'at_risk' ? ` · ${t('missWeeks', { weeks: state.miss_streak })}` : ''}</Badge>
+                      <Button type="button" size="sm" disabled={!enabled} onClick={() => write({ op: 'updatePeriodPlan', id: plan.id, target: planEdits[plan.id]?.target ?? plan.target, metricTarget: planEdits[plan.id]?.metricTarget === '' ? null : Number(planEdits[plan.id]?.metricTarget ?? plan.metric_target) })}>{t('save')}</Button>
+                      <Button type="button" size="sm" variant="ghost" disabled={!enabled} onClick={() => write({ op: 'updatePeriodPlan', id: plan.id, status: 'dropped' })}>{t('drop')}</Button>
+                    </div>
+                  </li>
+                })}</ul>
+                <div className="sin90-form-box sin90-plan-form">
+                  <Select id={`${item.id}-plan-kind`} label={t('planLevel')} value={planKind} onChange={(event) => { const next = event.target.value as typeof planKind; const now = new Date(); const year = now.getFullYear(); setPlanKind(next); setPlanPeriod(next === 'year' ? String(year) : next === 'half' ? `${year}-H${now.getMonth() < 6 ? 1 : 2}` : next === 'quarter' ? `${year}-Q${Math.floor(now.getMonth() / 3) + 1}` : `${year}-${String(now.getMonth() + 1).padStart(2, '0')}`); setPlanParent('') }}>{(['year','half','quarter','month'] as const).map((kind) => <option key={kind} value={kind}>{t(`period.${kind}`)}</option>)}</Select>
+                  <TextField id={`${item.id}-plan-period`} label={t('planPeriod')} value={planPeriod} onChange={(event) => setPlanPeriod(event.target.value)} />
+                  <Select id={`${item.id}-plan-parent`} label={t('planParent')} value={planParent} onChange={(event) => setPlanParent(event.target.value)}><option value="">{t('noParent')}</option>{parents.map((parent) => <option key={parent.id} value={parent.id}>{parent.period} · {parent.target}</option>)}</Select>
+                  <TextField id={`${item.id}-new-plan-target`} label={t('planTarget')} value={planTarget} onChange={(event) => setPlanTarget(event.target.value)} />
+                  <Select id={`${item.id}-plan-metric`} label={t('planMetric')} value={planMetric} onChange={(event) => setPlanMetric(event.target.value as typeof planMetric)}><option value="none">{t('noNumber')}</option><option value="count">{t('count')}</option><option value="minutes">{t('minuteUnit')}</option></Select>
+                  <TextField id={`${item.id}-plan-metric-target`} label={t('metricTarget')} inputMode="numeric" value={planMetricTarget} onChange={(event) => setPlanMetricTarget(event.target.value)} />
+                  <div className="sin90-plan-form-submit"><Button type="button" size="sm" disabled={!enabled || !planTarget.trim() || (planKind !== 'year' && !planParent)} onClick={() => write({ op: 'createPeriodPlan', directionId: item.id, kind: planKind, period: planPeriod, parentId: planParent || null, target: planTarget, metric: planMetric, metricTarget: planMetricTarget ? Number(planMetricTarget) : null })}><Icon name="plus" />{t('addPlan')}</Button></div>
+                </div>
+              </div></details>
+            </li>
+          })}</ul>
+        </Card>
+      })}</div>
+      {groups.length === 0 && areas.length > 0 && <EmptyState description={t('noDirections')} action={null} />}
+    </div>}
 
-    {layer === 'rhythm' && <div className="sin90-view"><div className={`sin90-period-columns${periodPlans.every((plan) => plan.kind !== 'half') ? ' sin90-period-no-half' : ''}`}>{(['year', 'half', 'quarter', 'month'] as const).map((kind) => <Card key={kind} title={t(`period.${kind}`)} className={kind === 'half' && periodPlans.every((plan) => plan.kind !== kind) ? 'sin90-half-empty' : undefined}>{periodPlans.filter((plan) => plan.kind === kind).map((plan) => { const status = progress.find((row) => row.plan_id === plan.id); return <article className="sin90-proposal" key={plan.id}><div className="sin90-rhythm-direction" title={directions.find((item) => item.id === plan.direction_id)?.title ?? ''}>{directions.find((item) => item.id === plan.direction_id)?.title ?? ''}</div><p className="sin90-rhythm-target">{plan.target}</p><small className="sin90-rhythm-meta">{plan.metric_target !== null ? `${plan.metric_target}${plan.metric === 'minutes' ? ` ${t('minuteUnit')}` : ` ${t('count')}`} · ` : ''}{progressLabel(t, status?.status ?? 'on_track')}</small>{status?.status === 'at_risk' && <p className="sin90-risk">{t('missWeeks', { weeks: status.miss_streak })}</p>}</article>})}{periodPlans.every((plan) => plan.kind !== kind) && <p className="sin90-muted">{t('none')}</p>}</Card>)}<Card title={t('weekColumn')} className="sin90-week-column" actions={week && weekNext(week.status) ? <Button size="sm" variant="primary" disabled={!enabled} onClick={() => write({ op: 'transitionWeek', id: week.id, to: weekNext(week.status) })}>{weekNext(week.status) === 'active' ? t('startWeek') : weekNext(week.status) === 'reviewing' ? t('reviewWeek') : t('closeWeek')}</Button> : !week ? <Button size="sm" variant="primary" disabled={!enabled} onClick={() => write({ op: 'createWeek', isoWeek: isoWeekUTC(new Date()) })}>{t('openWeek')}</Button> : undefined}>{renderWeek()}</Card></div></div>}
+    {layer === 'rhythm' && <div className="sin90-view">
+      <div className={`sin90-period-columns${periodPlans.every((plan) => plan.kind !== 'half') ? ' sin90-period-no-half' : ''}`}>{(['year', 'half', 'quarter', 'month'] as const).map((kind) => <Card key={kind} title={t(`period.${kind}`)} className={kind === 'half' && periodPlans.every((plan) => plan.kind !== kind) ? 'sin90-half-empty' : undefined}>
+        <ul className="sin90-list">{periodPlans.filter((plan) => plan.kind === kind).map((plan) => { const status = progress.find((row) => row.plan_id === plan.id); return <li className="sin90-rhythm-plan" key={plan.id}>
+          <div className="sin90-rhythm-direction" title={directions.find((item) => item.id === plan.direction_id)?.title ?? ''}>{directions.find((item) => item.id === plan.direction_id)?.title ?? ''}</div>
+          <p className="sin90-rhythm-target">{plan.target}</p>
+          <small className="sin90-rhythm-meta">{plan.metric_target !== null ? `${plan.metric_target}${plan.metric === 'minutes' ? ` ${t('minuteUnit')}` : ` ${t('count')}`} · ` : ''}{progressLabel(t, status?.status ?? 'on_track')}</small>
+          {status?.status === 'at_risk' && <p className="sin90-risk">{t('missWeeks', { weeks: status.miss_streak })}</p>}
+        </li> })}</ul>
+        {periodPlans.every((plan) => plan.kind !== kind) && <p className="sin90-empty">{t('none')}</p>}
+      </Card>)}</div>
+      <Card title={t('weekColumn')} className="sin90-week-column" actions={week && weekNext(week.status) ? <Button type="button" size="sm" disabled={!enabled} onClick={() => write({ op: 'transitionWeek', id: week.id, to: weekNext(week.status) })}>{weekNext(week.status) === 'active' ? t('startWeek') : weekNext(week.status) === 'reviewing' ? t('reviewWeek') : t('closeWeek')}</Button> : !week ? <Button type="button" size="sm" disabled={!enabled} onClick={() => write({ op: 'createWeek', isoWeek: isoWeekUTC(new Date()) })}><Icon name="plus" />{t('openWeek')}</Button> : undefined}>{renderWeek()}</Card>
+    </div>}
 
-    {layer === 'review' && <div className="sin90-columns sin90-view"><section className="sin90-stack"><CompletionMaterial revision={today} enabled={enabled} write={write} /><Card title={t('recentReviews')} actions={<Button disabled={!enabled || reviews.some((review) => isWeeklyReviewKind(review.kind) && review.period === isoWeekUTC(new Date()))} onClick={() => write({ op: 'createWeeklyReview', isoWeek: isoWeekUTC(new Date()) })}>{t('startWeeklyReview')}</Button>}>{reviews.length === 0 ? <EmptyState description={t('none')} action={null} /> : reviews.map((review) => <article className="sin90-proposal" key={review.id}><div className="sin90-row"><Badge>{reviewKindLabel(t, review.kind)}</Badge><span>{review.period}</span><Badge>{reviewLabel(t, review.status)}</Badge></div>{review.body && <p className="sin90-review-body">{review.body}</p>}{isWeeklyReviewKind(review.kind) && review.status === 'draft' && <Button disabled={!enabled} onClick={() => write({ op: 'aiSummarize', reviewId: review.id })}>{t('summarizeReview')}</Button>}</article>)}{pending.map((proposal) => <article className="sin90-proposal" key={proposal.id}><div className="sin90-row"><Badge tone="accent">{sourceLabel(proposal.source)}</Badge>{proposal.ops.map((op) => impact(op, t)).map((text, index) => <Badge key={index}>{text}</Badge>)}</div>{proposal.ops.map((op, index) => <p key={index}>{describeOp(op, taskTitle, dirTitle)}</p>)}{proposal.rationale && <p className="sin90-muted">{proposal.rationale}</p>}<Button variant="primary" disabled={!enabled} onClick={() => write({ op: 'acceptProposal', id: proposal.id })}>{t('accept')}</Button><Button disabled={!enabled} onClick={() => write({ op: 'rejectProposal', id: proposal.id })}>{t('reject')}</Button></article>)}</Card></section><aside className="sin90-stack"><Card title={t('autoReview')}><div className="sin90-detail"><label><input type="checkbox" checked={reviewSettings.auto} onChange={(event) => setReviewSettings((value) => ({ ...value, auto: event.target.checked }))} /> {t('autoReview')}</label><Select label={t('frequency')} value={reviewSettings.cadence} onChange={(event) => setReviewSettings((value) => ({ ...value, cadence: event.target.value as Sin90ReviewSettings['cadence'] }))}><option value="weekly">{t('weekly')}</option><option value="monthly">{t('monthly')}</option></Select><Select label={t('weekday')} value={String(reviewSettings.weekday)} onChange={(event) => setReviewSettings((value) => ({ ...value, weekday: Number(event.target.value) }))}>{[1,2,3,4,5,6,7].map((day) => <option key={day} value={day}>{t(day === 1 ? 'weekday.1' : day === 2 ? 'weekday.2' : day === 3 ? 'weekday.3' : day === 4 ? 'weekday.4' : day === 5 ? 'weekday.5' : day === 6 ? 'weekday.6' : 'weekday.7')}</option>)}</Select><TextField label={t('hour')} inputMode="numeric" value={String(reviewSettings.hour)} onChange={(event) => setReviewSettings((value) => ({ ...value, hour: Number(event.target.value) }))} /><Button variant="primary" disabled={!enabled} onClick={() => write({ op: 'putReviewSettings', ...reviewSettings })}>{t('save')}</Button></div></Card><Card title={t('reviewImpact')}><p>{t('impact.today')} · {t('impact.week')} · {t('impact.rhythm')}</p></Card></aside></div>}
-    {proposalsOpen && <div className="sin90-view"><Card title={t('proposals')} actions={<Button onClick={() => setProposalsOpen(false)}>{t('close')}</Button>}>{pending.map((proposal) => <article className="sin90-proposal" key={proposal.id}><Badge tone="accent">{sourceLabel(proposal.source)}</Badge>{proposal.ops.map((op, index) => <p key={index}><Badge>{impact(op, t)}</Badge> {describeOp(op, taskTitle, dirTitle)}</p>)}{proposal.rationale && <p className="sin90-muted">{proposal.rationale}</p>}<Button variant="primary" disabled={!enabled} onClick={() => write({ op: 'acceptProposal', id: proposal.id })}>{t('accept')}</Button><Button disabled={!enabled} onClick={() => write({ op: 'rejectProposal', id: proposal.id })}>{t('reject')}</Button></article>)}</Card></div>}
+    {layer === 'review' && <div className="sin90-cols2 sin90-view">
+      <div className="sin90-stack">
+        <CompletionMaterial revision={today} enabled={enabled} write={write} />
+        <Card title={t('recentReviews')} actions={<Button type="button" size="sm" disabled={!enabled || reviews.some((review) => isWeeklyReviewKind(review.kind) && review.period === isoWeekUTC(new Date()))} onClick={() => write({ op: 'createWeeklyReview', isoWeek: isoWeekUTC(new Date()) })}>{t('startWeeklyReview')}</Button>}>
+          {reviews.length === 0 ? <p className="sin90-empty">{t('none')}</p> : reviews.map((review) => <article className="sin90-proposal" key={review.id}>
+            <div className="sin90-tags"><Badge>{reviewKindLabel(t, review.kind)}</Badge><span className="sin90-meta">{review.period}</span><Badge tone={review.status === 'pending' ? 'warning' : review.status === 'accepted' || review.status === 'completed' || review.status === 'complete' ? 'success' : 'neutral'}>{reviewLabel(t, review.status)}</Badge></div>
+            {review.body && <p className="sin90-review-body">{review.body}</p>}
+            {isWeeklyReviewKind(review.kind) && review.status === 'draft' && <div className="sin90-actions"><Button type="button" size="sm" disabled={!enabled} onClick={() => write({ op: 'aiSummarize', reviewId: review.id })}><Icon name="spark" />{t('summarizeReview')}</Button></div>}
+          </article>)}
+          {pending.map((proposal) => proposalCard(proposal, true))}
+        </Card>
+      </div>
+      <div className="sin90-stack">
+        <Card title={t('autoReview')}>
+          <div className="sin90-form-stack">
+            <label className="sin90-check-row"><input type="checkbox" checked={reviewSettings.auto} onChange={(event) => setReviewSettings((value) => ({ ...value, auto: event.target.checked }))} /> {t('autoReview')}</label>
+            <div className="sin90-form-row">
+              <Select label={t('frequency')} value={reviewSettings.cadence} onChange={(event) => setReviewSettings((value) => ({ ...value, cadence: event.target.value as Sin90ReviewSettings['cadence'] }))}><option value="weekly">{t('weekly')}</option><option value="monthly">{t('monthly')}</option></Select>
+              <Select label={t('weekday')} value={String(reviewSettings.weekday)} onChange={(event) => setReviewSettings((value) => ({ ...value, weekday: Number(event.target.value) }))}>{[1,2,3,4,5,6,7].map((day) => <option key={day} value={day}>{t(day === 1 ? 'weekday.1' : day === 2 ? 'weekday.2' : day === 3 ? 'weekday.3' : day === 4 ? 'weekday.4' : day === 5 ? 'weekday.5' : day === 6 ? 'weekday.6' : 'weekday.7')}</option>)}</Select>
+              <TextField label={t('hour')} inputMode="numeric" value={String(reviewSettings.hour)} onChange={(event) => setReviewSettings((value) => ({ ...value, hour: Number(event.target.value) }))} />
+            </div>
+            <div className="sin90-actions"><Button type="button" size="sm" disabled={!enabled} onClick={() => write({ op: 'putReviewSettings', ...reviewSettings })}>{t('save')}</Button></div>
+          </div>
+        </Card>
+        <Card title={t('reviewImpact')}><div className="sin90-tags"><Badge>{t('impact.today')}</Badge><Badge>{t('impact.week')}</Badge><Badge>{t('impact.rhythm')}</Badge></div></Card>
+      </div>
+    </div>}
+    {proposalsOpen && <div className="sin90-view"><Card title={t('proposals')} actions={<Button type="button" size="sm" variant="ghost" onClick={() => setProposalsOpen(false)}>{t('close')}</Button>}>{pending.map((proposal) => proposalCard(proposal, false))}</Card></div>}
   </main>
 }

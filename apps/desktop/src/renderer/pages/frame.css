@@ -1,0 +1,75 @@
+/* ── 知识库、创作的外框（P3-F）──
+   只管 Agent24 自己画的部分：嵌入区域、整块状态（加载、未配置、出错、下载组件）、底部面板（引用、确认、录入、草稿）。
+   嵌入页（WeKnora、iDoris Design）本身由 main 的 WebContentsView 画在 host 上面，这里不碰。 */
+.creative-host, .knowledge-host { position: relative; flex: 1; min-height: 0; background: var(--bg); }
+.knowledge-page { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+
+/* 整块状态：居中一列，图标、一句话、一个动作 */
+.frame-state {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; padding: 24px; color: var(--text); font-size: var(--fs-body); text-align: center;
+}
+.frame-state-text { max-width: 440px; line-height: 1.5; overflow-wrap: anywhere; }
+.frame-state-icon {
+  display: grid; place-items: center; width: 44px; height: 44px;
+  border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface2); color: var(--muted);
+}
+.frame-state-icon--danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
+.creative-download-hint { color: var(--muted); font-size: var(--fs-small); }
+
+/* 细圈：加载中 */
+.frame-spinner {
+  display: inline-block; flex: none; width: 14px; height: 14px; border-radius: 50%;
+  border: 1.5px solid var(--border-strong); border-top-color: var(--text); animation: frame-spin 1s linear infinite;
+}
+.frame-spinner--large { width: 24px; height: 24px; border-width: 2px; }
+@keyframes frame-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .frame-spinner { animation: none; border-top-color: var(--muted); } }
+
+/* 进度条：中性色，不用金色 */
+.frame-progress { width: 260px; height: 4px; border: 0; border-radius: 2px; overflow: hidden; appearance: none; background: var(--surface2); }
+.frame-progress::-webkit-progress-bar { background: var(--surface2); border-radius: 2px; }
+.frame-progress::-webkit-progress-value { background: var(--muted); border-radius: 2px; transition: width .15s; }
+
+/* ── 底部面板：引用、确认、知识录入、草稿 ── */
+.knowledge-citation, .knowledge-confirm {
+  display: flex; flex-direction: column; align-items: stretch; gap: 10px; max-height: 40%; overflow: auto;
+  padding: 14px 24px 16px; border-top: 1px solid var(--border); background: var(--surface); font-size: var(--fs-body);
+}
+.knowledge-confirm:has(#knowledge-entry-draft-body) { max-height: 55%; }
+.knowledge-citation-title, .knowledge-confirm-count { font-size: var(--fs-strong); font-weight: 600; }
+.knowledge-citation-text { color: var(--muted); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.knowledge-confirm-titles { margin: 0; padding-left: 18px; color: var(--muted); line-height: 1.6; }
+.knowledge-panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.knowledge-panel-actions select { width: auto; min-width: 140px; }
+.knowledge-inline-label { color: var(--muted); font-size: var(--fs-small); }
+.knowledge-panel-note, .knowledge-panel-busy, .knowledge-panel-error {
+  display: flex; align-items: flex-start; gap: 8px; margin: 0; color: var(--muted); font-size: var(--fs-small); line-height: 1.5;
+}
+.knowledge-panel-busy { align-items: center; font-size: var(--fs-body); }
+.knowledge-panel-note > .icon-line { flex: none; margin-top: 2px; }
+.knowledge-panel-error { color: var(--danger); }
+.knowledge-panel-error > .icon-line { flex: none; margin-top: 2px; }
+.knowledge-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.knowledge-fields + .ui-field textarea, .knowledge-confirm .ui-field textarea { resize: vertical; }
+.knowledge-dialog-text { margin: 0; color: var(--text); }
+
+/* 草稿列表：一行一份，整行可点 */
+.knowledge-draft-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius-card); overflow: hidden; }
+.knowledge-draft-list li + li { border-top: 1px solid var(--border); }
+.knowledge-draft-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 0; padding: 10px 14px;
+  border: 0; border-radius: 0; background: transparent; color: var(--text); font-size: var(--fs-body); text-align: left;
+}
+.knowledge-draft-item > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.knowledge-draft-item > .icon-line { flex: none; color: var(--muted); }
+.knowledge-draft-item:where(:hover:not(:disabled)) { background: var(--surface2); }
+
+/* 有草稿时页面底部的一行 */
+.knowledge-drafts-bar {
+  display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px 24px;
+  border-top: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: var(--fs-body);
+}
+.knowledge-drafts-bar > span { flex: 1; min-width: 0; }
+
+@media (max-width: 720px) { .knowledge-fields { grid-template-columns: 1fr; } }

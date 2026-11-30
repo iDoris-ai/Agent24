@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import type { KnowledgeSettingsResult, KnowledgeStatus, LiteKnowledgeStatus } from '../../../shared/ipc-types'
 import { useT, type T } from '../../i18n'
 import { knowledgeMessages } from './KnowledgeSettings.i18n'
+import { Button, ErrorNotice } from '../../ui'
+import { SettingRow, SettingsCard, SettingsGroup, SettingsNotice } from './parts'
 import { formatKbNames, loadKbNames, parseKbNames, saveKbNames } from '../chat/kb-names'
 
 /** Splits the knowledge base field on new lines and commas. */
@@ -112,65 +114,54 @@ export function KnowledgeSettings() {
     await refresh(false)
   }
 
-  return <section className="settings-section" aria-labelledby="knowledge-title">
-    <h3 id="knowledge-title">{t('title')}</h3>
-    <p className="settings-note">{t('hint')}</p>
+  const localFailed = local !== undefined && (local.phase === 'install_failed' || local.phase === 'failed')
+  return <SettingsGroup title={t('title')} titleId="knowledge-title" description={t('hint')}>
     {status?.local && (
-      <fieldset className="setting-row" disabled={busy}>
-        <legend>{t('source')}</legend>
-        <label><input type="radio" name="knowledge-source" checked={source === 'remote'} onChange={() => choose('remote')} /> {t('source.remote')}</label>
-        <label><input type="radio" name="knowledge-source" checked={source === 'local'} onChange={() => choose('local')} /> {t('source.local')}</label>
-        <p>{t('source.localHint')}</p>
-        {local && local.phase !== 'off' && (
-          <p role={local.phase === 'install_failed' || local.phase === 'failed' ? 'alert' : 'status'}>
-            {localLine(local, t)}
-            {local.phase === 'downloading' && local.total ? <> <progress max={local.total} value={local.received} /></> : null}
-            {(local.phase === 'install_failed' || local.phase === 'failed') && (
-              <> <button type="button" className="btn btn-ghost" onClick={() => void retry()}>{t('local.retry')}</button></>
-            )}
-          </p>
-        )}
+      <fieldset className="set-fieldset" disabled={busy}>
+        <legend className="set-subtitle">{t('source')}</legend>
+        <SettingsCard>
+          <SettingRow title={<label className="set-radio"><input type="radio" name="knowledge-source" checked={source === 'remote'} onChange={() => choose('remote')} />{t('source.remote')}</label>} />
+          <SettingRow title={<label className="set-radio"><input type="radio" name="knowledge-source" checked={source === 'local'} onChange={() => choose('local')} />{t('source.local')}</label>}
+            hint={t('source.localHint')} />
+        </SettingsCard>
+        {local && local.phase !== 'off' && (localFailed
+          ? <ErrorNotice message={localLine(local, t)} actionLabel={t('local.retry')} onAction={() => void retry()} />
+          : (
+            <SettingsNotice role="status" tone={local.phase === 'ready' ? 'success' : 'info'}>
+              <span>{localLine(local, t)}</span>
+              {local.phase === 'downloading' && local.total ? <progress max={local.total} value={local.received} /> : null}
+            </SettingsNotice>
+          ))}
       </fieldset>
     )}
-    <div className="setting-row">
-      <div>
-        <label htmlFor="knowledge-enabled">{t('enabled')}</label>
-        <p role="status">{statusText}</p>
-        {reachText && (
-          <p role={reach?.state === 'ok' ? 'status' : 'alert'}
-            style={reach?.state === 'ok' ? { color: 'var(--muted)' } : { color: 'var(--danger, #c0392b)', fontWeight: 600 }}>
-            {reachText}
-            {' '}
-            <button type="button" className="btn btn-ghost" disabled={checking} aria-busy={checking} onClick={() => void checkNow()}>{checking ? t('reach.checking') : t('reach.check')}</button>
-          </p>
-        )}
-      </div>
-      <input id="knowledge-enabled" type="checkbox" checked={status?.enabled ?? false} disabled={busy || !status}
-        onChange={(e) => { const on = e.target.checked; void run(() => window.agent24.knowledge.setEnabled(on)) }} />
-    </div>
-    {source === 'remote' && <>
-    <div className="setting-row">
-      <div><label htmlFor="knowledge-endpoint">{t('endpoint')}</label><p>{t('endpointHint')}</p></div>
-      <input id="knowledge-endpoint" type="url" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
-    </div>
-    <div className="setting-row">
-      <div><label htmlFor="knowledge-bases">{t('knowledgeBases')}</label><p>{t('knowledgeBasesHint')}</p></div>
-      <textarea id="knowledge-bases" rows={3} value={bases} onChange={(e) => setBases(e.target.value)} />
-    </div>
-    <div className="setting-row">
-      <div><label htmlFor="knowledge-names">{t('libraryNames')}</label><p>{t('libraryNamesHint')}</p></div>
-      <textarea id="knowledge-names" rows={3} value={names} onChange={(e) => setNames(e.target.value)} />
-    </div>
-    <div className="setting-row">
-      <div><label htmlFor="knowledge-key">{t('apiKey')}</label><p>{status?.hasKey ? t('apiKeyKept') : t('apiKeyNone')}</p></div>
-      <input id="knowledge-key" type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
-    </div>
-    <div className="setting-row">
-      <button type="button" className="btn" disabled={busy || !status} onClick={() => void save()}>
-        {busy ? t('saving') : t('save')}
-      </button>
-    </div>
-    </>}
-    {result && <p role="alert">{result.ok ? t('saved') : t(`error.${result.reason}`)}</p>}
-  </section>
+    <SettingsCard>
+      <SettingRow title={t('enabled')} htmlFor="knowledge-enabled"
+        detail={<>
+          <p role="status">{statusText}</p>
+          {reachText && (
+            <p role={reach?.state === 'ok' ? 'status' : 'alert'} className={reach?.state === 'ok' ? 'set-reach' : 'set-reach set-reach--bad'}>
+              <span>{reachText}</span>
+              <Button type="button" variant="ghost" size="sm" disabled={checking} aria-busy={checking} onClick={() => void checkNow()}>{checking ? t('reach.checking') : t('reach.check')}</Button>
+            </p>
+          )}
+        </>}
+        control={<input id="knowledge-enabled" className="set-switch" type="checkbox" checked={status?.enabled ?? false} disabled={busy || !status}
+          onChange={(e) => { const on = e.target.checked; void run(() => window.agent24.knowledge.setEnabled(on)) }} />} />
+    </SettingsCard>
+    {source === 'remote' && (
+      <SettingsCard>
+        <SettingRow title={t('endpoint')} htmlFor="knowledge-endpoint" hint={t('endpointHint')}
+          control={<input id="knowledge-endpoint" type="url" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />} />
+        <SettingRow title={t('knowledgeBases')} htmlFor="knowledge-bases" hint={t('knowledgeBasesHint')}
+          control={<textarea id="knowledge-bases" rows={3} value={bases} onChange={(e) => setBases(e.target.value)} />} />
+        <SettingRow title={t('libraryNames')} htmlFor="knowledge-names" hint={t('libraryNamesHint')}
+          control={<textarea id="knowledge-names" rows={3} value={names} onChange={(e) => setNames(e.target.value)} />} />
+        <SettingRow title={t('apiKey')} htmlFor="knowledge-key" hint={status?.hasKey ? t('apiKeyKept') : t('apiKeyNone')}
+          control={<input id="knowledge-key" type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />} />
+        <SettingRow className="set-row--actions"
+          control={<Button type="button" variant="primary" disabled={busy || !status} onClick={() => void save()}>{busy ? t('saving') : t('save')}</Button>} />
+      </SettingsCard>
+    )}
+    {result && <SettingsNotice role="alert" tone={result.ok ? 'success' : 'danger'}>{result.ok ? t('saved') : t(`error.${result.reason}`)}</SettingsNotice>}
+  </SettingsGroup>
 }

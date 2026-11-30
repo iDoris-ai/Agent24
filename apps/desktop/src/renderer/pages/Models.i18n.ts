@@ -2,7 +2,7 @@ import { defineMessages } from '../i18n'
 
 export const modelsMessages = defineMessages({
   en: {
-    'page.title': 'Model management', 'action.download': '+ Download model',
+    'page.title': 'Model management',
     'page.subtitle': '64 GB unified memory · oMLX manages primary LLMs · Ollama as fallback',
     'live.heading': 'oMLX runtime status', 'live.loaded': 'Loaded', 'live.unloaded': 'Not loaded',
     'live.unavailable': 'oMLX is not running — live model status will appear here after it starts',
@@ -19,7 +19,7 @@ export const modelsMessages = defineMessages({
     'model.cosy': 'Chinese voice cloning · TTS',
   },
   zh: {
-    'page.title': '模型管理', 'action.download': '+ 下载模型',
+    'page.title': '模型管理',
     'page.subtitle': '64 GB 统一内存 · oMLX 管理主力 LLM · Ollama 备选',
     'live.heading': 'oMLX 运行状态', 'live.loaded': '已加载', 'live.unloaded': '未加载',
     'live.unavailable': 'oMLX 未运行 — 启动后此处显示实时模型状态',
@@ -36,7 +36,7 @@ export const modelsMessages = defineMessages({
     'model.cosy': '中文语音克隆 · TTS',
   },
   th: {
-    'page.title': 'จัดการโมเดล', 'action.download': '+ ดาวน์โหลดโมเดล',
+    'page.title': 'จัดการโมเดล',
     'page.subtitle': 'หน่วยความจำร่วม 64 GB · oMLX จัดการ LLM หลัก · Ollama เป็นตัวสำรอง',
     'live.heading': 'สถานะการทำงานของ oMLX', 'live.loaded': 'โหลดแล้ว', 'live.unloaded': 'ยังไม่โหลด',
     'live.unavailable': 'oMLX ยังไม่ทำงาน — สถานะโมเดลปัจจุบันจะแสดงที่นี่หลังเริ่มบริการ',

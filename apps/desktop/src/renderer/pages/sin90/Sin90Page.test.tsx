@@ -141,7 +141,7 @@ describe('Sin90 three layers', () => {
     expect(screen.getByLabelText('频率')).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '今天' })).toHaveAttribute('aria-selected', 'false')
     expect(screen.getByRole('tab', { name: '方向' })).toHaveAttribute('aria-selected', 'false')
-    expect(screen.getByRole('button', { name: '复盘' })).toHaveClass('ui-button--primary')
+    expect(screen.getByRole('button', { name: '复盘' })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(screen.getByRole('tab', { name: '方向' }))
     expect(await screen.findByText('人生系统')).toBeInTheDocument()
   })

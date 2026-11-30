@@ -919,6 +919,11 @@ impl ModuleToolAuthorization for DenyModuleToolAuthorization {
 
 #[async_trait]
 pub trait ModuleToolRuntime: Send + Sync {
+    /// Whether checking availability can start a previously dormant process.
+    fn needs_activation(&self, _module: &str) -> bool {
+        false
+    }
+
     /// `module`'s run now, which a call is then bound to (K1-6a-G §2.5.1);
     /// `None`: no run, or a runtime that binds none.
     fn current_run(&self, _module: &str) -> Option<ModuleRun> {
@@ -1471,6 +1476,27 @@ impl Tool for ModuleTool {
             ApprovalBinding::Bound(_) => ToolError::ApprovalStale,
             _ => ToolError::Failed(module_error_json(permission_denied())),
         };
+        if self.runtime.needs_activation(&self.module) {
+            // Re-read the grant before starting a process. One that does not
+            // hold never reaches `check_available`.
+            watch.recheck = true;
+            let holds = tokio::select! {
+                biased;
+                () = cancel.cancelled() => None,
+                holds = self.grant_holds(&mut watch, ctx, &authorization_ref) => Some(holds),
+            };
+            if holds != Some(true) {
+                self.finish_audit(&relation, ModuleToolResultCode::Cancelled, started)
+                    .await?;
+                execution_guard.mark_completed();
+                return Err(holds.map_or_else(
+                    || ToolError::Failed(module_error_json(ModuleToolCallError::Cancelled)),
+                    |_| ended(),
+                ));
+            }
+        }
+        // A grant that ends while the module starts cancels this call.
+        // Unavailability is reported only after the recheck above.
         let available = tokio::select! {
             biased;
             () = self.grant_ended(&mut watch, ctx, &authorization_ref) => {
@@ -1481,18 +1507,11 @@ impl Tool for ModuleTool {
             }
             available = self.runtime.check_available(&self.module, &self.operation) => available,
         };
-        // K1-6a-G §2.5.1: the run is taken, then the grant is re-read
-        // whatever the feed holds (`recheck`: is this grant reference still
-        // current): an end is announced only after it commits, an expiry
-        // never. An end told to a run before it was taken had committed, so
-        // the re-read fails; one told later reaches this run, or the call
-        // goes to none.
+        // K1-6a-G §2.5.1: the run is the one just started, then the grant is
+        // re-read. An end that committed before this run was taken fails the
+        // re-read; one that commits during the send is the select below.
         let run = self.runtime.current_run(&self.module);
         watch.recheck = true;
-        // The wait above may have taken a change and been dropped before it
-        // re-read the grant: settle it here, still before anything is sent
-        // and before the module's own unavailability is reported.
-        // A cancellation still wins while this waits on a re-check.
         let holds = tokio::select! {
             biased;
             () = cancel.cancelled() => None,
@@ -1776,6 +1795,9 @@ pub struct ToolAdvert {
 
 pub struct ToolRegistry {
     tools: BTreeMap<String, Arc<dyn Tool>>,
+    /// Tools admitted after the registry was shared (`Arc`). Startup tools stay
+    /// in `tools`. A name in here is whitelisted, the same as `register_module_tool`.
+    shared: std::sync::Mutex<BTreeMap<String, Arc<dyn Tool>>>,
     /// Capability whitelist (C3: name-based). A registered-but-not-whitelisted
     /// tool is listable yet not dispatchable — deny wins over registration.
     allowed: BTreeSet<String>,
@@ -1793,6 +1815,7 @@ impl ToolRegistry {
     pub fn new() -> Self {
         Self {
             tools: BTreeMap::new(),
+            shared: std::sync::Mutex::new(BTreeMap::new()),
             allowed: BTreeSet::new(),
             gate: Arc::new(DenyAllGate),
             interactive_gate: false,
@@ -1835,7 +1858,7 @@ impl ToolRegistry {
     #[must_use]
     pub fn with(mut self, tool: Arc<dyn Tool>) -> Self {
         let name = tool.info().name;
-        if self.tools.contains_key(&name) {
+        if self.name_taken(&name) {
             tracing::warn!("refusing to register duplicate tool name {name}");
             return self;
         }
@@ -1849,7 +1872,7 @@ impl ToolRegistry {
     #[must_use]
     pub fn with_unlisted(mut self, tool: Arc<dyn Tool>) -> Self {
         let name = tool.info().name;
-        if self.tools.contains_key(&name) {
+        if self.name_taken(&name) {
             tracing::warn!("refusing to register duplicate tool name {name}");
             return self;
         }
@@ -1860,12 +1883,70 @@ impl ToolRegistry {
     #[must_use]
     pub fn register_module_tool(&mut self, tool: Arc<dyn Tool>) -> Result<(), String> {
         let name = tool.info().name;
-        if self.tools.contains_key(&name) {
+        if self.name_taken(&name) {
             return Err(format!("refusing to register duplicate tool name {name}"));
         }
         self.allowed.insert(name.clone());
         self.tools.insert(name, tool);
         Ok(())
+    }
+
+    /// Register a module tool on the registry the running daemon already shares.
+    /// Whitelisted, and refused when the name is already registered.
+    pub fn register_shared_module_tool(&self, tool: Arc<dyn Tool>) -> Result<(), String> {
+        let name = tool.info().name;
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.tools.contains_key(&name) || shared.contains_key(&name) {
+            return Err(format!("refusing to register duplicate tool name {name}"));
+        }
+        shared.insert(name, tool);
+        Ok(())
+    }
+
+    fn name_taken(&self, name: &str) -> bool {
+        self.tools.contains_key(name) || self.shared_contains(name)
+    }
+
+    fn shared_contains(&self, name: &str) -> bool {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(name)
+    }
+
+    fn tool_of(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        if let Some(tool) = self.tools.get(name) {
+            return Some(Arc::clone(tool));
+        }
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(name)
+            .map(Arc::clone)
+    }
+
+    fn is_allowed(&self, name: &str) -> bool {
+        self.allowed.contains(name) || self.shared_contains(name)
+    }
+
+    /// Startup tools, then any admitted later, by name.
+    fn each_tool(&self) -> Vec<Arc<dyn Tool>> {
+        let mut all = BTreeMap::new();
+        for (name, tool) in &self.tools {
+            all.insert(name.clone(), Arc::clone(tool));
+        }
+        for (name, tool) in self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
+            all.entry(name.clone()).or_insert_with(|| Arc::clone(tool));
+        }
+        all.into_values().collect()
     }
 
     /// The default builtin set rooted at `workspace` (fs whitelist + shell cwd).
@@ -1953,15 +2034,14 @@ impl ToolRegistry {
 
     /// The effective side-effect class of `name` (H1 + H2), if registered.
     pub fn tool_risk_class(&self, name: &str) -> Option<RiskClass> {
-        self.tools
-            .get(name.trim())
+        self.tool_of(name.trim())
             .map(|t| self.effective_risk(&t.info()))
     }
 
     /// Where `name`'s result comes from and how it is classified
     /// (K1-6b.5f). A name that is not registered is Unknown.
     pub fn tool_result_source(&self, name: &str) -> ToolResultSource {
-        self.tools.get(name.trim()).map_or_else(
+        self.tool_of(name.trim()).map_or_else(
             || ToolResultSource::unknown(name.trim()),
             |tool| tool.result_source(),
         )
@@ -1974,8 +2054,8 @@ impl ToolRegistry {
     /// `external` for a tool the user has relaxed to `read` would be lying
     /// about the next dispatch.
     pub fn list(&self) -> Vec<ToolInfo> {
-        self.tools
-            .values()
+        self.each_tool()
+            .iter()
             .filter(|tool| !tool.requires_outbound_policy() || self.outbound_gate.is_some())
             .map(|t| {
                 let info = t.info();
@@ -1993,11 +2073,11 @@ impl ToolRegistry {
     /// No run is known here, so a tool that needs a Knowledge binding is left
     /// out, as for a run without one.
     pub fn adverts(&self) -> Vec<ToolAdvert> {
-        self.tools
-            .values()
+        self.each_tool()
+            .iter()
             .filter(|t| {
                 let info = t.info();
-                self.allowed.contains(&info.name)
+                self.is_allowed(&info.name)
                     && (!t.requires_outbound_policy() || self.outbound_gate.is_some())
                     && (self.interactive_gate || !self.effective_risk(&info).requires_approval())
                     && !t.needs_knowledge_binding()
@@ -2017,9 +2097,9 @@ impl ToolRegistry {
     /// for a run that names a Knowledge binding or not (`knowledge_bound`).
     pub async fn live_adverts(&self, knowledge_bound: bool) -> Vec<ToolAdvert> {
         let mut adverts = Vec::new();
-        for tool in self.tools.values() {
+        for tool in self.each_tool() {
             let info = tool.info();
-            if self.allowed.contains(&info.name)
+            if self.is_allowed(&info.name)
                 && (!tool.requires_outbound_policy() || self.outbound_gate.is_some())
                 && (self.interactive_gate || !self.effective_risk(&info).requires_approval())
                 && (knowledge_bound || !tool.needs_knowledge_binding())
@@ -2085,15 +2165,14 @@ impl ToolRegistry {
         // 1. normalize / resolve
         let name = name.trim();
         let tool = self
-            .tools
-            .get(name)
+            .tool_of(name)
             .ok_or_else(|| ToolError::Invalid(format!("unknown tool: {name}")))?;
         if tool.requires_outbound_policy() && self.outbound_gate.is_none() {
             return Err(ToolError::Denied("outbound policy unavailable".into()));
         }
 
         // 2. capability whitelist
-        if !self.allowed.contains(name) {
+        if !self.is_allowed(name) {
             tool.audit_denied(ctx).await?;
             return Err(ToolError::Denied(format!(
                 "tool {name} is not in the capability whitelist"
@@ -2201,7 +2280,7 @@ impl ToolRegistry {
             }
 
             // 4. execute under the tool's budget, cancellable at any point
-            match Self::run_budgeted(tool, &call_ctx, input, cancel, approval).await {
+            match Self::run_budgeted(&tool, &call_ctx, input, cancel, approval).await {
                 Err(ToolError::ApprovalStale) if effective.requires_approval() => {}
                 Err(ToolError::ApprovalStale) => {
                     return Err(ToolError::Denied(format!("tool {name} was never approved")));
@@ -2238,12 +2317,11 @@ impl ToolRegistry {
     ) -> Result<String, ToolError> {
         let name = name.trim();
         let tool = self
-            .tools
-            .get(name)
+            .tool_of(name)
             .ok_or_else(|| ToolError::Invalid(format!("unknown tool: {name}")))?;
         // The whitelist is still enforced: "already approved" authorises the
         // side effect, not dispatch of a tool that was never dispatchable.
-        if !self.allowed.contains(name) {
+        if !self.is_allowed(name) {
             return Err(ToolError::Denied(format!(
                 "tool {name} is not in the capability whitelist"
             )));
@@ -2255,7 +2333,7 @@ impl ToolRegistry {
             || ctx.clone(),
             |gate| ctx.clone().with_egress_gate(Arc::clone(gate)),
         );
-        Self::run_budgeted(tool, &call_ctx, input, cancel, ApprovalBinding::Unbound).await
+        Self::run_budgeted(&tool, &call_ctx, input, cancel, ApprovalBinding::Unbound).await
     }
 
     /// Restore grant side-effects for a durable approval without asking again.
@@ -2271,10 +2349,10 @@ impl ToolRegistry {
         recorded_target: Option<&str>,
     ) {
         let name = name.trim();
-        let Some(tool) = self.tools.get(name) else {
+        let Some(tool) = self.tool_of(name) else {
             return;
         };
-        if !self.allowed.contains(name) {
+        if !self.is_allowed(name) {
             return;
         }
         let declared = tool.info();
@@ -2769,6 +2847,87 @@ mod tests {
         ) -> Result<ModuleToolResult, ModuleToolCallError> {
             Err(ModuleToolCallError::ModuleUnavailable)
         }
+    }
+
+    /// A grant that no longer holds does not reach `check_available`. One
+    /// that still holds does, and only then.
+    #[tokio::test]
+    async fn a_module_tool_starts_only_after_the_grant_still_holds() {
+        struct Hold(bool);
+        #[async_trait]
+        impl ModuleToolAuthorization for Hold {
+            async fn authorize(
+                &self,
+                _: &str,
+                _: &str,
+                _: &ToolContext,
+            ) -> Result<ModuleToolGrantContext, ModuleToolCallError> {
+                Ok(ModuleToolGrantContext {
+                    authorized_resources: Vec::new(),
+                    authorization_ref: "grant:probe".to_owned(),
+                    per_call_approval: false,
+                    valid_for: None,
+                    artifact: None,
+                })
+            }
+
+            async fn still_current(&self, _: &str, _: &str, _: &ToolContext, _: &str) -> bool {
+                self.0
+            }
+        }
+
+        struct Hits(std::sync::atomic::AtomicUsize);
+        #[async_trait]
+        impl ModuleToolRuntime for Hits {
+            fn needs_activation(&self, _: &str) -> bool {
+                true
+            }
+
+            async fn check_available(&self, _: &str, _: &str) -> Result<(), ModuleToolCallError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+
+            async fn invoke(
+                &self,
+                _: ModuleToolContext,
+                _: Map<String, Value>,
+                _: Duration,
+                _: CancellationToken,
+            ) -> Result<ModuleToolResult, ModuleToolCallError> {
+                Ok(ModuleToolResult::Completed {
+                    payload: serde_json::json!({}),
+                    replayed: false,
+                })
+            }
+        }
+
+        let hits = Arc::new(Hits(std::sync::atomic::AtomicUsize::new(0)));
+        let call = |holds: bool, hits: Arc<Hits>| async move {
+            let store = Store::open_memory().await.unwrap();
+            let tool = ModuleTool::new(
+                "documents",
+                "ping",
+                "ping",
+                serde_json::json!({"type":"object"}),
+                Duration::from_secs(2),
+                Duration::from_secs(1),
+                RiskClass::Read,
+                Arc::new(DenyAdvertView),
+                Arc::new(Hold(holds)),
+                hits,
+                store,
+                "agent24-tools-test",
+            )
+            .unwrap();
+            tool.call(&ctx(), &Map::new(), &CancellationToken::new())
+                .await
+        };
+        let denied = call(false, Arc::clone(&hits)).await;
+        assert!(denied.is_err(), "{denied:?}");
+        assert_eq!(hits.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        call(true, Arc::clone(&hits)).await.unwrap();
+        assert_eq!(hits.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     async fn module_fixture(name: &str, operation: &str, risk: RiskClass) -> Arc<dyn Tool> {

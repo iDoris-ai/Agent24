@@ -79,6 +79,7 @@ fn restart_command(service_installed: bool) -> &'static str {
 
 /// Render one module for the wire, combining what the config says NOW with what
 /// the daemon did at startup.
+#[cfg(test)]
 fn view(
     report: &MountReport,
     enabled_now: bool,
@@ -93,9 +94,12 @@ fn view(
         live,
         hot,
         launch_agent_installed(),
+        false,
+        false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn view_with_service(
     report: &MountReport,
     enabled_now: bool,
@@ -103,6 +107,8 @@ fn view_with_service(
     live: Option<&agent24_os_proto::supervisor::Status>,
     hot: Option<bool>,
     service_installed: bool,
+    standby: bool,
+    retired: bool,
 ) -> DomainOsView {
     use agent24_os_proto::supervisor::Status;
     // `hot`: `None` if no `os disable` asked to stop it since the daemon
@@ -126,6 +132,9 @@ fn view_with_service(
         (MountOutcome::Mounted, _) if hot == Some(false) && !stop_failed => {
             ("mounted", Some("stop requested".to_owned()))
         }
+        // Registered, not started. First use starts it. Not a stop, and not
+        // the `Stopped` reading a retired module keeps.
+        (MountOutcome::Mounted, _) if standby => ("mounted", Some("standby".to_owned())),
         // A package started at mount: its supervisor says where it is NOW. A
         // mount verdict alone called a module that had since given up
         // "mounted" (review of SUP-4, round 1).
@@ -247,6 +256,10 @@ fn view_with_service(
         // it fails the load. This is the semantic one: a file that parses but
         // disables something the build does not provide.)
         _ if !registry_usable => false,
+        // `retire` lasts for this process. A cold stop leaves the config
+        // enabled, and a later enable only writes os.json: either way the
+        // module stays `Failed("disabled")` until the daemon starts again.
+        _ if retired && enabled_now => true,
         // It WAS unusable at startup and is usable now, so the current config has
         // never been applied.
         None => true,
@@ -309,6 +322,7 @@ fn render(state: &AppState) -> Response {
 pub(crate) fn render_at(state: &AppState, path: Option<std::path::PathBuf>) -> Response {
     // Read the config fresh: it may have been changed since startup, by this very
     // process, and the point of the view is to show that divergence.
+    let reports = state.late_board.reports(&state.os_reports);
     let cfg = path
         .ok_or_else(|| "HOME not set".to_owned())
         .and_then(|p| crate::os_config::OsConfig::load(&p));
@@ -322,24 +336,33 @@ pub(crate) fn render_at(state: &AppState, path: Option<std::path::PathBuf>) -> R
             );
         }
     };
-    let registry_error =
-        semantic_registry_error(&cfg, state.os_reports.iter().map(|r| r.name.as_str()));
-    let modules = state
-        .os_reports
+    let registry_error = semantic_registry_error(&cfg, reports.iter().map(|r| r.name.as_str()));
+    let modules = reports
         .iter()
         .map(|r| {
-            let live = state
-                .module_status
-                .get(&r.name)
-                .map(|rx| rx.borrow().clone());
+            let reading = state.live_module_status(&r.name);
+            let (live, standby) = match &reading {
+                Some(crate::component_activation::ModuleReading::Standby) => (None, true),
+                Some(crate::component_activation::ModuleReading::Status(status)) => {
+                    (Some(status), false)
+                }
+                None => (None, false),
+            };
+            let retired = state
+                .activation
+                .as_ref()
+                .is_some_and(|activation| activation.is_retired(&r.name));
             let mut shown = r.clone();
             shown.outcome = state.os_outcome(&r.name, &r.outcome);
-            view(
+            view_with_service(
                 &shown,
                 cfg.is_enabled(&r.name),
                 registry_error.is_none(),
-                live.as_ref(),
+                live,
                 hot_disabled(state, &r.name),
+                launch_agent_installed(),
+                standby,
+                retired,
             )
         })
         .collect();
@@ -643,6 +666,9 @@ async fn apply(
             .await
     {
         tracing::error!(module = name, error = %e, "enablement not recorded for the enable epoch");
+    }
+    if !enabled && let Some(activation) = state.activation.as_ref() {
+        activation.retire(name);
     }
     let handed = if enabled {
         None
@@ -1126,8 +1152,9 @@ pub(crate) async fn patch_os_at(
     // Refuse a name this daemon does not provide, BEFORE writing anything. This is
     // the reason the daemon owns the file: ME-2a can only report a typo'd entry at
     // the next start, by which point the registry is already broken.
-    if !state.os_reports.iter().any(|r| r.name == name) {
-        let known: Vec<&str> = state.os_reports.iter().map(|r| r.name.as_str()).collect();
+    let reports = state.late_board.reports(&state.os_reports);
+    if !reports.iter().any(|r| r.name == name) {
+        let known: Vec<&str> = reports.iter().map(|r| r.name.as_str()).collect();
         return error_response(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -1158,12 +1185,15 @@ pub(crate) async fn patch_os_at(
     let control = state.os_control.clone().lock_owned().await;
     if update.enabled {
         let admission = {
-            let same_name: Vec<&MountReport> =
-                state.os_reports.iter().filter(|r| r.name == name).collect();
+            let same_name: Vec<&MountReport> = reports.iter().filter(|r| r.name == name).collect();
             match same_name.as_slice() {
                 [only] => {
                     let outcome = state.os_outcome(&name, &only.outcome);
-                    let dir = state.package_dirs.get(&name).cloned();
+                    let dir = state
+                        .package_dirs
+                        .get(&name)
+                        .cloned()
+                        .or_else(|| state.late_board.published_dir(&name));
                     Some((outcome, only.outcome.clone(), dir))
                 }
                 _ => None,
@@ -1284,8 +1314,9 @@ pub(crate) async fn patch_os_at(
 /// to be unreadable at that instant, which would make a fully successful
 /// stop look like a failure for a reason that has nothing to do with it.
 pub async fn stop_now_os(State(state): State<AppState>, Path(name): Path<String>) -> Response {
-    if !state.os_reports.iter().any(|r| r.name == name) {
-        let known: Vec<&str> = state.os_reports.iter().map(|r| r.name.as_str()).collect();
+    let reports = state.late_board.reports(&state.os_reports);
+    if !reports.iter().any(|r| r.name == name) {
+        let known: Vec<&str> = reports.iter().map(|r| r.name.as_str()).collect();
         return error_response(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -1296,6 +1327,9 @@ pub async fn stop_now_os(State(state): State<AppState>, Path(name): Path<String>
     // the epoch advances, or while the module still runs, would outlive it.
     let _control = state.os_control.lock().await;
     let revoked = state.store.invalidate_module_consents(&name).await;
+    if let Some(activation) = state.activation.as_ref() {
+        activation.retire(&name);
+    }
     let handed = hand_off(
         state.supervisors.as_deref(),
         state.shutdown.modules_cut_off(),
@@ -1646,7 +1680,7 @@ mod tests {
             reason: "the package directory no longer exists".to_owned(),
             code: None,
         };
-        let v = view_with_service(&r, true, true, Some(&changed), None, false);
+        let v = view_with_service(&r, true, true, Some(&changed), None, false, false, false);
         assert_eq!(v.state, "degraded");
         let detail = v.detail.unwrap();
         assert!(
@@ -1674,7 +1708,7 @@ mod tests {
             reason: "the package directory no longer exists".to_owned(),
             code: Some("package_changed"),
         };
-        let detail = view_with_service(&r, true, true, Some(&changed), None, true)
+        let detail = view_with_service(&r, true, true, Some(&changed), None, true, false, false)
             .detail
             .unwrap();
         assert!(

@@ -6,7 +6,8 @@
     python3 tools/vi/render_icons.py
 
 写出 apps/desktop/assets/ 下的 icon.icns、icon.png、trayTemplate.png、
-trayTemplate@2x.png 和 brand-source.json（记下所用 SVG 的 sha256，测试据此
+trayTemplate@2x.png（macOS），trayLight*.png、trayDark*.png（Windows）、trayLinux.png 和 brand-source.json，以及 docs/design/vi/assets/ 下的
+GitHub 社交预览图 agent24-social-preview.png（1280 × 640，矢量稿由 build_vi.py 生成）（记下所用 SVG 的 sha256，测试据此
 发现「改了 SVG 却没重新渲染」）。
 
 需要一个 Chromium 的 headless shell 来渲染透明底 PNG：默认找 Playwright
@@ -26,6 +27,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 VI = 'docs/design/vi/assets'
 OUT = os.path.join(ROOT, 'apps/desktop/assets')
 ICON, ICON_SMALL, MONO = f'{VI}/agent24-icon.svg', f'{VI}/agent24-icon-small.svg', f'{VI}/agent24-symbol-mono.svg'
+SOCIAL = f'{VI}/agent24-social-preview.svg'
 # VI：48 px 及以下用不带 24 的小尺寸版。
 SMALL_MAX = 48
 # VI：macOS 图标按系统模板留边，1024 画布里底板占 824。
@@ -40,16 +42,27 @@ def shell():
     return found
 
 
-def shot(tmp, name, body, px):
-    """把一段 HTML 渲染成 px × px 的透明底 PNG。"""
+def shot(tmp, name, body, px, h=None):
+    """把一段 HTML 渲染成 px × px（或 px × h）的透明底 PNG。"""
+    h = h or px
     page = os.path.join(tmp, name + '.html')
     out = os.path.join(tmp, name + '.png')
     with open(page, 'w') as f:
-        f.write(f'<html><body style="margin:0;width:{px}px;height:{px}px;overflow:hidden;background:transparent">{body}</body></html>')
+        f.write(f'<html><body style="margin:0;width:{px}px;height:{h}px;overflow:hidden;background:transparent">{body}</body></html>')
     subprocess.run([shell(), '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1',
-                    '--default-background-color=00000000', f'--window-size={px},{px}',
+                    '--default-background-color=00000000', f'--window-size={px},{h}',
                     f'--screenshot={out}', 'file://' + page], check=True, capture_output=True)
     return out
+
+
+# 托盘符号的颜色：文件名里的 Light / Dark 指符号本身的明暗（VI 的正文色），不是底色。
+TRAY_COLORS = {'light': '#F0F0E8', 'dark': '#1A1A16'}
+
+
+def mono_svg(mono, px, color=None):
+    """单色符号放进 px 高的画布；color 为空时保持黑色（模板图由系统上色）。"""
+    svg = mono.replace('height="64"', f'height="{px}" style="display:block;margin:0 auto"', 1)
+    return svg.replace('color="#000"', f'color="{color}"', 1) if color else svg
 
 
 def img(src, size, offset=0):
@@ -79,8 +92,18 @@ def main():
         mono = open(os.path.join(ROOT, MONO)).read()
         for scale, name in ((1, 'trayTemplate.png'), (2, 'trayTemplate@2x.png')):
             px = 16 * scale
-            svg = mono.replace('height="64"', f'height="{px}" style="display:block;margin:0 auto"', 1)
-            shutil.move(shot(tmp, f'tray{scale}', svg, px), os.path.join(OUT, name))
+            shutil.move(shot(tmp, f'tray{scale}', mono_svg(mono, px), px), os.path.join(OUT, name))
+        # Windows / Linux 托盘（FU-322）：同一个单色符号，没有模板图，自己按底色上色。
+        # Windows 按任务栏明暗二选一（main/tray-icon.ts 读注册表）：深色任务栏用暖白，浅色任务栏用墨色；
+        # 16 px 一档，另出 @1.5x、@2x 给高分屏。Linux 只有一张 32 px 的暖白版（常见面板是深色）。
+        for color, base in ((TRAY_COLORS['light'], 'trayLight'), (TRAY_COLORS['dark'], 'trayDark')):
+            for scale, suffix in ((1, ''), (1.5, '@1.5x'), (2, '@2x')):
+                px = int(16 * scale)
+                shutil.move(shot(tmp, f'{base}{scale}', mono_svg(mono, px, color), px), os.path.join(OUT, f'{base}{suffix}.png'))
+        shutil.move(shot(tmp, 'trayLinux', mono_svg(mono, 32, TRAY_COLORS['light']), 32), os.path.join(OUT, 'trayLinux.png'))
+        # GitHub 社交预览图（FU-321）：上传要仓库管理员在 Settings 里操作，这里只出文件。
+        social = f'<img src="file://{os.path.join(ROOT, SOCIAL)}" style="display:block;width:1280px;height:640px">'
+        shutil.move(shot(tmp, 'social', social, 1280, 640), os.path.join(ROOT, SOCIAL[:-4] + '.png'))
     sources = {p: hashlib.sha256(open(os.path.join(ROOT, p), 'rb').read()).hexdigest() for p in sorted((ICON, ICON_SMALL, MONO))}
     with open(os.path.join(OUT, 'brand-source.json'), 'w') as f:
         json.dump({'generator': 'tools/vi/render_icons.py', 'sources': sources}, f, indent=2)

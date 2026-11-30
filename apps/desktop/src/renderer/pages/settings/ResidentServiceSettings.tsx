@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import type { ResidentServiceResult, ResidentServiceStatus } from '../../../shared/ipc-types'
 import { residentServiceMessages } from '../../../shared/resident-service.i18n'
 import { useT } from '../../i18n'
+import { Badge, Button } from '../../ui'
+import { SettingRow, SettingsCard, SettingsGroup, SettingsNotice } from './parts'
 
 // M5 B4c2: the 「后台运行」 switch. Hidden unless `available` (a packaged
 // macOS app). Checked while the LaunchAgent's plist is there; a change calls
@@ -41,26 +43,21 @@ export function ResidentServiceSettings() {
     }
   }
   const message = failure && (failure.code === 'not_connected' ? t('failed.not_connected') : failure.code === 'busy' ? t('failed.busy') : t(`failed.${failure.stage}`, { code: failure.code }))
-  return <section className="settings-section" aria-labelledby="resident-service-title">
-    <h3 id="resident-service-title">{t('title')}</h3>
-    <div className="setting-row">
-      <div><label htmlFor="resident-service-on">{t('label')}</label><p>{t('hint')}</p></div>
-      <input id="resident-service-on" type="checkbox" checked={status.installed} disabled={busy}
-        onChange={(e) => { void change(e.target.checked) }} />
-    </div>
-    <div className="setting-row">
+  return <SettingsGroup title={t('title')} titleId="resident-service-title">
+    <SettingsCard>
+      <SettingRow title={t('label')} htmlFor="resident-service-on" hint={t('hint')}
+        control={<input id="resident-service-on" className="set-switch" type="checkbox" checked={status.installed} disabled={busy}
+          onChange={(e) => { void change(e.target.checked) }} />} />
       {status.installed ? (
-        <>
-          <span>{t('installed')}</span>
-          <button type="button" disabled={busy} onClick={() => { void change(false) }}>{t('uninstall')}</button>
-        </>
+        <SettingRow title={<Badge tone="success">{t('installed')}</Badge>}
+          control={<Button type="button" variant="danger" size="sm" disabled={busy} onClick={() => { void change(false) }}>{t('uninstall')}</Button>} />
       ) : (
-        <button type="button" disabled={busy} onClick={() => { void change(true) }}>{t('install')}</button>
+        <SettingRow className="set-row--actions" control={<Button type="button" size="sm" disabled={busy} onClick={() => { void change(true) }}>{t('install')}</Button>} />
       )}
-    </div>
-    {busy && <p role="status">{t('busy')}</p>}
-    {message && <p role="alert">{message}</p>}
-  </section>
+    </SettingsCard>
+    {busy && <SettingsNotice role="status">{t('busy')}</SettingsNotice>}
+    {message && <SettingsNotice tone="danger" role="alert">{message}</SettingsNotice>}
+  </SettingsGroup>
 }
 
 export type { ResidentServiceResult, ResidentServiceStatus }

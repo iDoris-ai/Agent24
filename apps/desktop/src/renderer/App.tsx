@@ -35,6 +35,7 @@ import { appMessages } from './App.i18n'
 import { QuickSwitch, QUICK_SWITCH_EVENT } from './components/QuickSwitch'
 import { ColumnsContext } from './components/Columns'
 import { Icon } from './components/Icon'
+import { StartupPending, type StartupPendingProps } from './startup/StartupPending'
 
 /** ME4-desktop-model-ui: `GET /api/v1/models`'s `default_model` field
  * (`rust/apps/agent24d/src/routes.rs`) — the daemon's own `DEFAULT_MODEL`
@@ -85,21 +86,33 @@ function BackendOffline({ failure, reasonOpen, onToggleReason, onRetry }: {
 // VI-04: the macOS traffic lights sit over the sidebar's top-left (hiddenInset).
 const isMacPlatform = (): boolean => typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
 
-export function App({ rememberPage = false }: { rememberPage?: boolean } = {}): JSX.Element {
-  return <CapabilitiesProvider rememberPage={rememberPage}><NavPrefsProvider><AppShell /></NavPrefsProvider></CapabilitiesProvider>
+export function App({ rememberPage = false, backendReady = true, startup = null }: {
+  rememberPage?: boolean
+  /** Business pages and daemon reads wait until this is true. The shell does not. */
+  backendReady?: boolean
+  startup?: Omit<StartupPendingProps, 'pageTitle'> | null
+} = {}): JSX.Element {
+  return (
+    <CapabilitiesProvider rememberPage={rememberPage} daemonReady={backendReady}>
+      <NavPrefsProvider><AppShell backendReady={backendReady} startup={startup} /></NavPrefsProvider>
+    </CapabilitiesProvider>
+  )
 }
 
-function AppShell(): JSX.Element {
+function AppShell({ backendReady, startup }: {
+  backendReady: boolean
+  startup: Omit<StartupPendingProps, 'pageTitle'> | null
+}): JSX.Element {
   const { route, navigate } = useCapabilityRoute()
   const { defs, open } = useContext(CapabilitiesContext)
   const { prefs } = useContext(NavPrefsContext)
   const selected = route.kind === 'capability' ? defs.find(d => d.id === route.id) : undefined
   const page = route.kind === 'page' ? route.page : selected?.page
   const c = useT(capabilitiesMessages)
-  const statusFor = useCapabilityStatus(page === 'capabilities')
+  const statusFor = useCapabilityStatus(backendReady && page === 'capabilities')
   // M6 C2: the open conversation is seen while the main chat shows and the
   // window has the focus (docs/ui/ASSISTANT-C.md §7).
-  useSeeingOpenConversation(page === 'assistant')
+  useSeeingOpenConversation(backendReady && page === 'assistant')
   useEffect(() => window.agent24.onCliToolSettings?.(() => navigate('settings')), [navigate])
   useEffect(() => {
     if (!prefs.showOverview && route.kind === 'page' && route.page === 'home') open('assistant', 'other')
@@ -120,7 +133,9 @@ function AppShell(): JSX.Element {
   // Where pages put what goes in the side columns (components/Columns.tsx).
   const [leftHost, setLeftHost] = useState<HTMLElement | null>(null)
   const [rightHost, setRightHost] = useState<HTMLElement | null>(null)
-  const columns = useMemo(() => ({ left: leftHost, right: rightHost }), [leftHost, rightHost])
+  // P4: a page's own path (文档 › 名称) takes the topbar title's place.
+  const [topHost, setTopHost] = useState<HTMLElement | null>(null)
+  const columns = useMemo(() => ({ left: leftHost, right: rightHost, top: topHost }), [leftHost, rightHost, topHost])
   const [rightOpen, setRightOpen] = useState(true)
   const hasRight = page === 'home' || page === 'assistant'
   const inSettings = page === 'settings'
@@ -149,10 +164,12 @@ function AppShell(): JSX.Element {
     : t('llm.notReady')
 
   useEffect(() => {
-    if (initDone.current) return
-    initDone.current = true
+    void window.agent24.getAppVersion?.().then(setVersion)
+  }, [])
 
-    void window.agent24.getAppVersion().then(setVersion)
+  useEffect(() => {
+    if (!backendReady || initDone.current) return
+    initDone.current = true
 
     // Backend health + domain-OS module count polling
     const readStartupFailure = () => {
@@ -190,7 +207,7 @@ function AppShell(): JSX.Element {
     void Promise.resolve(window.agent24.omlxStart()).catch(() => { /* the label comes from the daemon */ })
 
     return () => clearInterval(backendTimer)
-  }, [])
+  }, [backendReady])
 
   const pageTitle = selected ? c(selected.nameKey)
     : page === 'capabilities' ? t('nav.capabilities')
@@ -224,7 +241,7 @@ function AppShell(): JSX.Element {
           </div>
         )}
         {/* Kept mounted: a rename or a search in it is not lost. */}
-        <div className="sidebar-main" hidden={inSettings}><Sidebar activeId={activeId} navigate={navigate} /></div>
+        <div className="sidebar-main" hidden={inSettings}><Sidebar activeId={activeId} navigate={navigate} showConversations={backendReady} /></div>
 
         <div className="sidebar-footer">
           <div className="backend-status">
@@ -251,7 +268,7 @@ function AppShell(): JSX.Element {
           {!sidebarOpen && (
             <button className="tool-btn" aria-label={t('sidebar.show')} title={t('sidebar.show')} onClick={() => setSidebarOpen(true)}><Icon name="panelLeft" /></button>
           )}
-          <span className="topbar-title">{pageTitle}</span>
+          <span className="topbar-title"><span className="topbar-page">{pageTitle}</span><span className="topbar-path" ref={setTopHost} /></span>
           {version && <span className="topbar-version">v{version}</span>}
           {(page === 'assistant' || page === 'home') && (
             <span className="topbar-sub">{llmLabel}</span>
@@ -271,6 +288,8 @@ function AppShell(): JSX.Element {
 
         {selected && route.kind === 'capability' && <Breadcrumb capability={selected} origin={route.origin} onBack={() => navigate('capabilities')} />}
 
+        {!backendReady && startup && <StartupPending pageTitle={pageTitle} {...startup} />}
+
         {/* Review M3: the chat suffix no longer takes a default-model prop —
             it shows ONLY the server's own reported model_id (chat-latency.ts),
             never the topbar's daemon-default guess standing in for it.
@@ -280,7 +299,7 @@ function AppShell(): JSX.Element {
             list, input draft and per-conversation session_id (see Chat.tsx's
             `useState(() => genChatSessionId())`), silently starting a new D1
             memory session on every round trip through another page. */}
-        <div
+        {backendReady && <div
           style={
             page === 'assistant'
               ? { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }
@@ -290,8 +309,8 @@ function AppShell(): JSX.Element {
           {/* M6 C2: "The assistant has something to say (n)". */}
           <ProactiveBanner />
           <ChatPage shown={page === 'assistant'} />
-        </div>
-        {page === 'home' && (
+        </div>}
+        {backendReady && page === 'home' && (
           <HomePage
             backendOk={backendOk}
             defaultModel={daemonDefaultModel}
@@ -306,18 +325,18 @@ function AppShell(): JSX.Element {
             }}
           />
         )}
-        {page === 'documents'        && <DocumentsPage />}
-        {page === 'schedules'        && <SchedulesPage />}
-        {page === 'communication'    && <CommunicationPage />}
-        {page === 'voice'            && <VoicePanel />}
-        {page === 'creative'         && <CreativePage />}
-        {page === 'knowledgeBase'    && <KnowledgePage />}
-        {page === 'models'           && <ModelsPage />}
-        {page === 'memory'           && <MemoryPage />}
-        {page === 'settings'         && <SettingsPage key={route.kind === 'page' ? route.key : undefined} initialTab={route.kind === 'page' ? route.initialTab : undefined} />}
-        {page === 'capabilities'     && <CapabilitiesPage statusFor={statusFor} grantsFor={statusFor.grantsFor} isolationFor={statusFor.isolationFor} consentFor={statusFor.consentFor} onRevoke={(id) => { void revokeKernelConsent(id) }} onOpenSettings={() => open('settings/general', 'capabilities', { focus: 'slots' })} />}
-        {page === 'modules-manager'  && <ModulesManagerPage />}
-        {selected && !['assistant', 'documents', 'schedules', 'communication', 'voice', 'creative', 'knowledgeBase', 'models', 'memory', 'modules-manager'].includes(selected.page)
+        {backendReady && page === 'documents'        && <DocumentsPage />}
+        {backendReady && page === 'schedules'        && <SchedulesPage />}
+        {backendReady && page === 'communication'    && <CommunicationPage />}
+        {backendReady && page === 'voice'            && <VoicePanel />}
+        {backendReady && page === 'creative'         && <CreativePage />}
+        {backendReady && page === 'knowledgeBase'    && <KnowledgePage />}
+        {backendReady && page === 'models'           && <ModelsPage />}
+        {backendReady && page === 'memory'           && <MemoryPage />}
+        {backendReady && page === 'settings'         && <SettingsPage key={route.kind === 'page' ? route.key : undefined} initialTab={route.kind === 'page' ? route.initialTab : undefined} />}
+        {backendReady && page === 'capabilities'     && <CapabilitiesPage statusFor={statusFor} grantsFor={statusFor.grantsFor} isolationFor={statusFor.isolationFor} consentFor={statusFor.consentFor} onRevoke={(id) => { void revokeKernelConsent(id) }} onOpenSettings={() => open('settings/general', 'capabilities', { focus: 'slots' })} />}
+        {backendReady && page === 'modules-manager'  && <ModulesManagerPage />}
+        {backendReady && selected && !['assistant', 'documents', 'schedules', 'communication', 'voice', 'creative', 'knowledgeBase', 'models', 'memory', 'modules-manager'].includes(selected.page)
           && <CapabilityPage capability={selected} />}
       </div>
 

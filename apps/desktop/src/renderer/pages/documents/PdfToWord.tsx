@@ -10,6 +10,9 @@ import { useState } from 'react'
 import { useT } from '../../i18n'
 import { convert } from './compose'
 import { documentsMessages } from './Documents.i18n'
+import { Button } from '../../ui'
+import { Icon } from '../../components/Icon'
+import { ToolLoading, ToolNotice } from '../toolParts'
 
 type Api = Window['agent24']['documents']
 
@@ -90,30 +93,30 @@ export default function PdfToWord(props: { api: Api; documentId: string; title: 
   }
 
   return (
-    <div style={{ margin: '8px 0' }}>
-      <button type="button" className="btn btn-primary" disabled={busy || downloading} onClick={() => { void run() }}>
-        {t('word.convert')}
-      </button>
-      {note?.kind === 'working' && <p role="status">{t('word.working')}</p>}
-      {note?.kind === 'done' && <p role="status">{t('word.done')}</p>}
-      {note?.kind === 'done' && note.documentId && (
-        <button type="button" className="btn btn-ghost" onClick={() => { void save(note.documentId as string) }}>
-          {t('word.save')}
-        </button>
-      )}
-      {saved && <p role={saved.ok ? 'status' : 'alert'}>{saved.text}</p>}
-      {note?.kind === 'need' && (
-        <>
-          <p>{t('word.needEngine')}</p>
-          <button type="button" className="btn btn-primary" disabled={downloading} onClick={() => { void download() }}>
-            {t('word.download')}
-          </button>
-        </>
-      )}
-      {downloadText ? <p role="status">{downloadText}</p> : null}
-      {note?.kind === 'downloadFailed' && <p role="alert">{t('word.downloadFailed', { error: note.error })}</p>}
-      {note?.kind === 'scanned' && <p role="alert">{t('word.scanned')}</p>}
-      {note?.kind === 'failed' && <p role="alert">{t('word.failed', { error: note.error })}</p>}
+    <div className="doc-word">
+      {note?.kind === 'done' ? <p role="status" className="tl-hint">{t('word.done')}</p> : null}
+      {note?.kind === 'working' && <ToolLoading>{t('word.working')}</ToolLoading>}
+      {note?.kind === 'need' && <p className="tl-hint">{t('word.needEngine')}</p>}
+      {downloadText ? <ToolLoading>{downloadText}</ToolLoading> : null}
+      {note?.kind === 'downloadFailed' && <ToolNotice tone="danger" role="alert">{t('word.downloadFailed', { error: note.error })}</ToolNotice>}
+      {note?.kind === 'scanned' && <ToolNotice tone="warning" role="alert">{t('word.scanned')}</ToolNotice>}
+      {note?.kind === 'failed' && <ToolNotice tone="danger" role="alert">{t('word.failed', { error: note.error })}</ToolNotice>}
+      {saved && <ToolNotice tone={saved.ok ? 'success' : 'danger'} role={saved.ok ? 'status' : 'alert'}>{saved.text}</ToolNotice>}
+      <div className="doc-inline">
+        <Button type="button" size="sm" disabled={busy || downloading} onClick={() => { void run() }}>
+          {t('word.convert')}
+        </Button>
+        {note?.kind === 'done' && note.documentId && (
+          <Button type="button" size="sm" onClick={() => { void save(note.documentId as string) }}>
+            <Icon name="download" size={14} />{t('word.save')}
+          </Button>
+        )}
+        {note?.kind === 'need' && (
+          <Button type="button" size="sm" disabled={downloading} onClick={() => { void download() }}>
+            <Icon name="download" size={14} />{t('word.download')}
+          </Button>
+        )}
+      </div>
     </div>
   )
 }

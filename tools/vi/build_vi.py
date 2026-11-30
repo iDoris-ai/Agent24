@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Agent24 VI —— 生成 docs/design/vi/index.html 与 assets/*.svg
+# Agent24 VI —— 生成 docs/design/vi/index.html 与 assets/*.svg（含 README 头图、社交预览图的矢量稿）
 # 用法（仓库根目录）：python3 tools/vi/build_vi.py [输出目录]   只用标准库
 import sys, os, base64, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,6 +26,27 @@ MONO_C = dict(core='currentColor', node='currentColor', link='currentColor')
 asset('agent24-symbol-mono.svg', mark('dark', False, MONO_C, geo=MONO, link_opacity=.55), vb_of(False, 2, geo=MONO), h=64, extra='color="#000"')
 wm, ww = wordmark(0, 1490 * .02, 1490 * .02, 'currentColor')
 asset('agent24-wordmark.svg', wm, (0, -1, ww, 1490 * .02 + 432 * .02 + 2), h=64, extra='color="#000"')
+
+# README 头图与 GitHub 社交预览图（FU-321）：横版组合在左，节点网格在右、往组合一侧疏到没有。
+# 网格里不放金色节点：画面里的金色只有标志的核心。不写口号（还没定）。
+BANNER_BG = {'dark': ('#0B0B0A', '#22221F'), 'light': ('#F4F4EF', '#DDDDD8')}
+def banner(theme, W, H, lock_h, L, seed, rx=0, left=None):
+    inner, (x0, y0, w, h) = lockup_h(theme)
+    k = lock_h / h; left = left if left is not None else H * .3
+    bg, line = BANNER_BG[theme]
+    lat = lattice(W, H, L=L, seed=seed, theme=theme, node_r=L * .055, lw=L * .026, ox=W * .82, oy=H * .5,
+                  p=lambda x, y: 0 if x < .5 else min(.86, (x - .47) * 2.1))
+    frame = f'<rect x=".5" y=".5" width="{W - 1}" height="{H - 1}" rx="{rx}" fill="{bg}" stroke="{line}"/>' if rx else f'<rect width="{W}" height="{H}" fill="{bg}"/>'
+    clip = f'<clipPath id="bc"><rect width="{W}" height="{H}" rx="{rx}"/></clipPath>'
+    body = (frame + f'<g clip-path="url(#bc)">{lat}</g>'
+            + f'<g transform="translate({f(left)} {f((H - lock_h) / 2)}) scale({k:.5f}) translate({f(-x0)} {f(-y0)})">{inner}</g>')
+    return body, clip
+
+for th in ('dark', 'light'):
+    inner, clip = banner(th, 1280, 320, 92, 40, 4, rx=16, left=88)
+    asset(f'agent24-readme-{th}.svg', inner, (0, 0, 1280, 320), 1280, 320, defs=clip)
+inner, clip = banner('dark', 1280, 640, 124, 52, 11, left=112)
+asset('agent24-social-preview.svg', inner, (0, 0, 1280, 640), 1280, 640, defs=clip)
 
 # ───────────────────────── 小工具 ─────────────────────────
 def sym(theme='dark', full=True, h=64, colors=None, style=''):
@@ -239,8 +260,8 @@ def chip(name, hx, tok='', light=False, wide=False):
 dark_tok = [('背景', '#0B0B0A', '--bg'), ('表面', '#131311', '--surface'), ('表面二', '#161614', '--surface2'), ('边框', '#2C2B26', '--border-strong'),
             ('弱文字', '#8A8A80', '--weak'), ('次文字', '#A8A89E', '--muted'), ('正文', '#F0F0E8', '--text'), ('信号金', '#E8C547', '--accent')]
 light_tok = [('背景', '#F4F4EF', '--bg'), ('表面', '#FFFFFF', '--surface'), ('表面二', '#ECECE7', '--surface2'), ('边框', '#C9C9C1', '--border-strong'),
-             ('弱文字', '#888880', '--weak'), ('次文字', '#777777', '--muted'), ('正文', '#1A1A16', '--text'), ('沉金', '#B89A10', '--accent')]
-sem = [('成功', '#5FBF7A', '#247A43'), ('警告', '#E0A35A', '#9A5E16'), ('错误', '#E07A6A', '#B74436')]
+             ('弱文字', '#6B6B65', '--weak'), ('次文字', '#6A6A6A', '--muted'), ('正文', '#1A1A16', '--text'), ('沉金', '#B89A10', '--accent')]
+sem = [('成功', '#5FBF7A', '#247A43'), ('警告', '#E0A35A', '#995D16'), ('错误', '#E07A6A', '#B74436')]
 cr = lambda a, b: f'{contrast(a, b):.1f} : 1'
 page(head('06', '色彩', '炭黑做底，金色只点一处。', '色值全部取自现有界面主题，不新增颜色。深色与浅色两套等价。') + f'''
 <div class="row" style="gap:28px;margin-top:30px;align-items:stretch">
@@ -360,7 +381,7 @@ page(head('09', '图标与状态', '线条图标，状态看核心。') + f'''
     </div>
     <div class="row" style="gap:14px;margin-top:26px;align-items:center">
       <div class="navdemo"><span class="on">{ico(ICONS[0][1], 18)}总览</span><span>{ico(ICONS[1][1], 18)}助理</span><span>{ico(ICONS[3][1], 18)}知识库</span></div>
-      <p class="note" style="margin:0">当前项：金色图标与文字、金色弱底、左侧一道金条。</p>
+      <p class="note" style="margin:0">当前项：玻璃胶囊、正文色文字、金色图标。</p>
     </div>
   </div>
   <div class="pn dark typ" style="flex:1">
@@ -435,46 +456,50 @@ page(head('11', '应用 · 对外物料', '出了产品，网格和标志一起�
 </div>
 ''')
 
-# ───────────────────────── 12 实现示例 ─────────────────────────
+# ───────────────────────── 12 实现示例（V1.1 毛玻璃三栏）─────────────────────────
+# 标注点的位置（窗口内的像素坐标），对着生成的页面校过
+PTS = dict(home=[(236, 330), (222, 126), (457, 278), (842, 401)], chat=[(222, 246), (447, 68), (258, 146), (845, 241), (874, 178)],
+           caps=[(986, 186), (1126, 330), (820, 317), (1066, 258)], settings=[(222, 191), (1022, 283), (1010, 337), (972, 492)],
+           about=[(302, 170), (716, 174), (946, 216), (1090, 160)])
 def example(name, title, win, notes):
     lis = ''.join(f'<li><i>{n}</i><b>{a}</b>{b}</li>' for n, (a, b) in enumerate(notes, 1))
-    page(f'<div class="kicker"><b>12</b>实现示例 · {name}</div><h1 class="h1s">{title}</h1>'
+    page(f'<div class="kicker"><b>12</b>实现示例 · {name} · V1.1</div><h1 class="h1s">{title}</h1>'
          f'<div class="ex"><div style="flex:none">{win}</div><ol class="ex-notes">{lis}</ol></div>')
 
-example('总览', '一屏只有一个实心金色。', mock.home('dark', [(196, 62), (524, 400), (404, 177), (200, 152)]), [
-    ('侧栏用中性色字标', '简化符号加暖白名字。画面里已经有主要按钮，名字就不再用金色。'),
-    ('实心金色只有一处', '「查看并确认」是这一屏唯一的实心金色块，它就是这一屏的核心。'),
-    ('状态用状态色', '运行中是绿色，进行中是橙色，未完成是红色，旁边都有文字。不拿金色表示状态。'),
-    ('当前导航项', '金色文字、金色弱底、左侧一道金条。它是定位，不算实心金色。'),
+example('总览', '一屏只有一个实心金色。', mock.home('dark', PTS['home']), [
+    ('左右两栏是毛玻璃，中栏实底', '左栏 236 放导航和对话列表，右栏 268 只放真实数据、可收起。macOS 用系统的侧栏材质，别的平台和「减弱透明度」时是实色。'),
+    ('当前项是玻璃胶囊', '正文色文字加金色图标，取代原来的金色弱底和左侧金条。它是定位，不算实心金色。'),
+    ('实心金色只有一处', '「查看待确认操作」是这一屏唯一的实心金色块。按钮都是胶囊形，卡片圆角仍是 12。'),
+    ('状态用状态色', '已完成是绿色，运行中是橙色，失败是红色，旁边都有文字。不拿金色表示状态。'),
 ])
-example('助理 · 对话', '金色留给要你点的那一下。', mock.chat('dark', [(1076, 96), (268, 168), (300, 262), (1090, 628), (330, 222)]), [
-    ('用户消息不用金色', '用表面二的气泡加细边。现有界面的金色实心气泡太抢，这里改掉。'),
-    ('助理头像就是简化符号', '不另画头像，不用字母方块。'),
+example('助理 · 对话', '金色留给要你点的那一下。', mock.chat('dark', PTS['chat']), [
+    ('胶囊落在打开的对话上', '一次只有一颗胶囊：打开了某个对话时，它在对话列表里，不在「助理」上。'),
+    ('用户消息是表面二加细边', '不用金色实心气泡。'),
+    ('助理消息不带气泡', '只有文字，头像是简化符号。引用是中性小标签，不用金色。'),
     ('待确认卡片', '金色细边加弱底，逐项列出要改什么。按钮组里只有一个主要按钮。'),
-    ('发送键平时不亮', '输入框是空的，而且上面有待确认的操作，发送键保持中性色。'),
-    ('引用用中性小标签', '引用是「出处」，不是「操作」：序号放在中性的小圆里，不用金色。'),
+    ('右栏只放真实数据', '对话的概况、任务和操作。确认按钮只在对话里，不放进右栏。'),
 ])
-example('能力中心', '没有主要操作，就不加金色。', mock.caps('dark', [(200, 570), (268, 190), (429, 156), (470, 258)]), [
-    ('金色只在当前导航项', '这一页是用来挑选的，没有唯一的下一步，所以不硬放一个金色按钮。'),
-    ('图标放在小方块里', '线条图标，颜色跟文字；方块是表面二加细边，圆角 8。'),
-    ('状态标签用中性色', '「内置」「已连接」「尚未设置」都是中性标签。只有出问题才上状态色。'),
-    ('已固定用暖白', '实心暖白图钉表示已固定，空心表示可固定，不用金色。'),
+example('能力中心', '没有主要操作，就不加金色。', mock.caps('dark', PTS['caps']), [
+    ('「打开」是描边胶囊', '这一页是用来挑选的，没有唯一的下一步，所以不放金色按钮。'),
+    ('没有右栏', '右栏只在总览和助理页出现，别的页面中栏占满。'),
+    ('状态标签用中性色', '「内置」「已连接」都是中性标签。只有出问题才上状态色。'),
+    ('已固定用正文色', '实心图钉表示已固定，空心表示可固定，不用金色。'),
 ])
-example('设置', '开关和标签都不用金色。', mock.settings('dark', [(566, 264), (246, 152), (1078, 244), (560, 495)]), [
-    ('开关的开启态用暖白', '一页里会有很多开关，都用金色就没有重点了。'),
-    ('分区标签', '当前分区是正文色加一道下划线，其余是次文字色。'),
-    ('步进器与选择框', '表面二底、细边、圆角 8；数字用等宽数字，宽度不跳。'),
-    ('状态标签', '「已连接」用成功色文字，底仍是中性的。'),
+example('设置', '分区在左栏，开关不用金色。', mock.settings('dark', PTS['settings']), [
+    ('设置分区放在左栏', '进入设置后左栏换成分区列表，当前分区同样是玻璃胶囊，取代页内的标签。'),
+    ('开关的开启态用正文色', '一页里会有很多开关，都用金色就没有重点了。'),
+    ('危险操作用错误色描边', '「卸载」是错误色描边胶囊，不是实心。'),
+    ('步进器与选择框', '圆形加减键、胶囊选择框，数字用等宽数字，宽度不跳。'),
 ])
-example('关于', '她是出处，不是标志。', mock.about('dark', [(261, 283), (715, 300), (988, 311), (852, 400)]), [
+example('关于', '她是出处，不是标志。', mock.about('dark', PTS['about']), [
     ('先是 Agent24 自己', '应用图标、正文色字标、版本号。标志位永远是 Agent24 的标志。'),
     ('像素小人只在这里出现', '她是 iDoris 的角色，表示这个应用出自哪里。按像素网格的整数倍放大，不缩成模糊的小图。'),
     ('口号用 iDoris 的原文', '口号和官网链接跟在她旁边。链接用正文色加下划线，不用金色。'),
     ('她的橙色留在这张卡片里', '橙色是 iDoris 的颜色，不进 Agent24 的色板，别的页面不用。'),
 ])
 light_notes = [
-    ('同一套结构，只换变量', '背景换暖白、表面换纯白、强调换沉金，布局和组件一处不改。'),
-    ('沉金不做小字', '沉金压在白底上对比度不够。当前导航项的文字用正文色，沉金只做金条和图标。'),
+    ('同一套结构，只换变量', '背景换暖白、表面换纯白、强调换沉金；玻璃换成浅色的半透明，布局和组件一处不改。'),
+    ('沉金不做小字', '沉金压在白底上对比度不够。当前项的文字用正文色，沉金只做图标和按钮底。'),
     ('主要按钮', '沉金底、墨色字，对比度 6.7 : 1。一屏仍然只有一个。'),
     ('标志换浅色底版本', '核心沉金、节点墨色。开关的开启态换成墨色。'),
 ]
@@ -488,12 +513,13 @@ files = [
     ('agent24-symbol-dark.svg / -light.svg', '标准符号，深色底 / 浅色底'), ('agent24-symbol-small-dark.svg / -light.svg', '简化符号'),
     ('agent24-symbol-mono.svg', '单色符号（currentColor）'), ('agent24-lockup-dark.svg / -light.svg', '横版组合'),
     ('agent24-lockup-vertical-dark.svg / -light.svg', '竖版组合'), ('agent24-wordmark.svg', '字标（currentColor）'),
+    ('agent24-readme-dark.svg / -light.svg', 'README 头图'), ('agent24-social-preview.svg / .png', 'GitHub 社交预览图，1280 × 640'),
 ]
 todo = [
-    ('仓库', '节点网格头图、社交预览图', '按第 11 节出图；README 顶部已放横版组合（FU-321）'),
-    ('托盘', 'Windows / Linux 托盘图标', '现在只有 macOS 的模板图（FU-322）'),
+    ('社交预览图', 'agent24-social-preview.png', '文件已出，要仓库管理员在 Settings 里上传'),
+    ('真机验收', 'Windows / Linux 托盘', '图和选择已做，要在真机任务栏上看一眼'),
 ]
-page(head('13', '资产与落地', '文件在这里，界面已按它改了第一批。', '规范已确认，新老页面都按它来。标志、图标、托盘、对话气泡、开关和「关于」页已经落地，下表是还没做的。') + f'''
+page(head('13', '资产与落地', '文件在这里，界面已按它改了第一批。', '规范已确认，新老页面都按它来。标志、图标、三个平台的托盘、README 头图、全部页面已经落地，下表是还剩的两件。') + f'''
 <div class="row" style="gap:40px;margin-top:30px;align-items:flex-start">
   <div style="flex:1">
     <div class="tok-h">资产 · docs/design/vi/assets/</div>
