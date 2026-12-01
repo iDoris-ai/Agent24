@@ -4,7 +4,7 @@ import { capabilitiesMessages } from '../capabilities/capabilities.i18n'
 import { NAV_ICON } from '../capabilities/icons'
 import { useT } from '../i18n'
 import { searchFold, searchWords, type ChatHistoryHit } from '../../shared/chat-search'
-import { getHistoryState, openConversation, revealConversation, subscribeHistory } from '../pages/chat/history'
+import { getHistoryState, openConversation, revealConversation, showAssistantPanel, subscribeHistory } from '../pages/chat/history'
 import { modalOpen } from '../ui/modal'
 import { Icon } from './Icon'
 import { sidebarSearchMessages } from './SidebarSearch.i18n'
@@ -122,7 +122,7 @@ export function SidebarSearch({ active, setActive, openSidebar, showChat, shortc
     })),
     ...places.map(place => ({
       key: `go:${place.id}`,
-      run: () => { open(place.id, 'switcher'); stop(false) },
+      run: () => { if (place.id === 'assistant') showAssistantPanel(); open(place.id, 'switcher'); stop(false) },
       body: <><Icon name={place.icon} /><span className="sidebar-search-title">{place.label}</span>{' '}<span className="sidebar-search-detail">{place.detail}</span></>,
     })),
   ]

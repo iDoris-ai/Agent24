@@ -313,6 +313,7 @@ describe('App', () => {
     })
 
     await act(async () => { render(<App />) })
+    fireEvent.click(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('button', { name: '助理' }))
     const textarea = screen.getByPlaceholderText(/输入消息/)
     fireEvent.change(textarea, { target: { value: 'hello there' } })
     fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
@@ -325,14 +326,14 @@ describe('App', () => {
     )?.[0].body.session_id
     expect(firstSessionId).toBeTruthy()
 
-    // Navigate to Capabilities and back to Assistant. ChatPage stays mounted the whole
+    // Navigate to Settings and back. ChatPage stays mounted the whole
     // time (just hidden) — `hello there` is still findable in the DOM, so
     // the real assertion is on visibility, not presence.
-    fireEvent.click(screen.getByRole('button', { name: '能力中心' }))
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
     await waitFor(() => {
       expect(screen.getByText('hello there')).not.toBeVisible()
     })
-    fireEvent.click(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('button', { name: '助理' }))
+    fireEvent.click(screen.getByRole('button', { name: '返回' }))
 
     // The message list and session id must be exactly as they were.
     await waitFor(() => {
@@ -365,9 +366,16 @@ describe('App', () => {
       (c) => c[0].path === '/api/v1/chat',
     )?.[0].body.session_id
     expect(thirdSessionId).not.toBe(firstSessionId)
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    fireEvent.click(screen.getByRole('button', { name: '返回' }))
+    await waitFor(() => expect(screen.getByText('fresh topic')).toBeVisible())
+
+    // 「助理」 itself is the assistant's panel, not the conversation opened last.
+    await waitFor(() => expect(screen.getByRole('button', { name: '新对话' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: '能力中心' }))
     fireEvent.click(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('button', { name: '助理' }))
-    await waitFor(() => expect(screen.getByText('fresh topic')).toBeVisible())
+    expect(screen.queryByText('fresh topic')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Agent24' })).toBeVisible()
   })
 })
 

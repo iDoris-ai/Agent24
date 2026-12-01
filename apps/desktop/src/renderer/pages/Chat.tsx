@@ -749,6 +749,21 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   }
   const newChat = () => startNewChat(null)
 
+  // What was typed but not sent in a conversation left for the panel, put
+  // back when it is opened again.
+  const drafts = useRef(new Map<string, string>())
+  const showPanel = () => {
+    if (requestInFlight.current) return
+    // Already the panel: its draft, skill and document stay. A conversation
+    // still loading is not shown over it.
+    if (messages.length === 0) {
+      switchGen.current += 1
+      return
+    }
+    if (input) drafts.current.set(sessionId, input)
+    startNewChat(null)
+  }
+
   // UI-03: open a saved conversation from the history list. Not while a reply
   // is in flight, for the same reason as `newChat`. It continues under its
   // own session_id; Knowledge turns start a new run session.
@@ -775,7 +790,8 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     stamps.current = record.messages.map(m => m.at)
     lastSaved.current = JSON.stringify(toRecord(record.id, restored, stamps.current))
     setMessages(restored)
-    setInput('')
+    setInput(drafts.current.get(record.id) ?? '')
+    drafts.current.delete(record.id)
     setSessionId(record.id)
     runSession.current = null
     // A reopened conversation continues without a skill: its earlier turns
@@ -786,7 +802,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     // M6 C1: opened, so nothing of it is unseen any more.
     void markConversationSeen(record.id)
   }
-  useEffect(() => registerChatPage(id => void openSaved(id), newChat))
+  useEffect(() => registerChatPage(id => void openSaved(id), newChat, showPanel))
 
   // F1: asked from a document's page: a new conversation about it (this one
   // when it is still empty).
