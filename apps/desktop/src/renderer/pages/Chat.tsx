@@ -8,7 +8,7 @@ import { ChatColumn } from './chat/ChatColumn'
 import { useT } from '../i18n'
 import { chatMessages } from './Chat.i18n'
 import type { components } from '@agent24/api-client'
-import { askWithKnowledge, createChatSession, knowledgePrompt, knowledgeQuery } from './chat-knowledge'
+import { askWithKnowledge, createChatSession, knowledgePrompt, mayUseKnowledge } from './chat-knowledge'
 import { failureKind, withoutToolNames } from './chat/user-facing'
 import { DocumentsOutcome, type RunDocuments } from './chat/DocumentsOutcome'
 import { grounding, knowledgeFacts, type Grounding, type KnowledgeFacts as Facts } from './knowledge-grounding'
@@ -838,14 +838,13 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
         runScope.current = scope
       }
       const last = request.messages[request.messages.length - 1]
-      // PR-Daemon #1976: 「系统已先查过」 only on a turn that is searched first.
-      const asked = knowledge?.active === true && plain && last?.role === 'user' && knowledgeQuery(last.content) !== null
+      // A plain turn (no document, no document tool) that Knowledge may answer:
+      // the model is told it can search; whether it does is its decision.
+      const ask = knowledge?.active === true && plain && last?.role === 'user' && mayUseKnowledge(last.content)
+      const asked = ask
         ? { ...request, messages: [...request.messages.slice(0, -1), { ...last, content: knowledgePrompt(last.content) }] }
         : request
-      // M1 retrieval first: a plain turn (no document, no document tool, not
-      // 「记住…」) is searched with the user's words before the model is asked.
-      const query = knowledge?.active === true && plain && last?.role === 'user' ? knowledgeQuery(last.content) : null
-      await replyWithKnowledge(index, asked, knowledge?.active === true, query)
+      await replyWithKnowledge(index, asked, knowledge?.active === true, ask)
       return
     }
     // On but not in effect (no binding, e.g. a daemon started from the CLI):
@@ -921,7 +920,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   // The turn as a run: only the new prompt goes. The run sees earlier turns
   // only through its session's memory (agent24-agent `session_context`): none
   // while memory is off, and never the turns that went to /api/v1/chat.
-  const replyWithKnowledge = async (index: number, request: ChatRequest, withKnowledge: boolean, query: string | null = null) => {
+  const replyWithKnowledge = async (index: number, request: ChatRequest, withKnowledge: boolean, mayUse = false) => {
     const prompt = request.messages[request.messages.length - 1]?.content ?? ''
     const sentAt = performance.now()
     const conversation = sessionId
@@ -941,7 +940,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
               setAwaitingApproval(waiting)
               if (runId && promotionDue({ status: waiting ? 'awaiting_approval' : 'running', replyEnded: false })) void promoteRun(conversation, runId)
             },
-          }, request.idoris_headroom_confirmed === true, skillForConversation(conversation), query)
+          }, request.idoris_headroom_confirmed === true, skillForConversation(conversation))
       }
       let turn = await ask()
       // The daemon ties a session to one activation of the binding; after a
@@ -968,12 +967,12 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
         const suffix: ReplyLatency = { modelName: null, tier: null, firstTokenMs: null, totalMs: performance.now() - sentAt }
         setDelivery(index, { kind: 'sent' })
         const checked = withKnowledge ? grounding(turn.text, turn.knowledge) : undefined
-        // UI polish 03 (David): 「没有检索知识库」 only under a turn the system
-        // searches first; writing, 「记住…」 and a document's rewrite or split
-        // are not, so the line said nothing there. Unread sources still show.
+        // UI polish 03 (David): 「没有检索知识库」 only under a turn Knowledge
+        // may answer; writing, 「记住…」 and a document's rewrite or split are
+        // not, so the line said nothing there. Unread sources still show.
         const facts = withKnowledge ? knowledgeFacts(turn.knowledge) : null
         // A refused search says so itself; 「没有检索知识库」 beside it would say it twice.
-        const knowledge = checked?.kind === 'notSearched' && (query === null || facts?.kind === 'refused') && checked.unread.length === 0 ? undefined : checked
+        const knowledge = checked?.kind === 'notSearched' && (!mayUse || facts?.kind === 'refused') && checked.unread.length === 0 ? undefined : checked
         setMessages(prev => [...prev, { role: 'assistant', content: turn.text || t('reply.empty'), suffix, knowledge, runId: turn.runId, documents: formClaimUnbacked(prompt, turn.text, turn.documents), facts, cited: withKnowledge ? turn.knowledge?.found : undefined }])
       } else if (turn.kind === 'ongoing') {
         // M4 A4: the turn stopped waiting, the run goes on as this
