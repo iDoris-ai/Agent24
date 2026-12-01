@@ -276,3 +276,6 @@
 
 /* 删除对话、清空、删除分组的确认框（ui/ 的 Dialog） */
 .chat-confirm-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* D2：回答下面「存成文件」的一行 */
+.save-reply { margin-top: 4px; }
+.save-reply-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }

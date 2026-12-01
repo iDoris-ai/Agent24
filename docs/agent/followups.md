@@ -356,3 +356,4 @@
 - [ ] FU-327 · C · src=PR-Daemon #2171 N1 · 2026-12-01 · 知识页自修重启精简版期间用户关掉知识库：`KnowledgeSetEnabled` 等 `setEnabled()` 完成才停精简版，`LiteKnowledge.restart()` 可能先把它拉起来，`setEnabled()` 失败时会一直开到下次切换。改法：`restart()` 停完后再问一次 `wantsLite()`；`KnowledgeSetEnabled`、`KnowledgeSetSource` 用 `.finally` 跟随实际状态。
 - [ ] FU-328 · C · src=PR-Daemon #2171 · 2026-12-01 · 受限对话的停用说明：策略读不到（查询失败、固定技能缺标签、快照为空）时也写「用到了来源受限的资料」，原因不准；装了出网闸门时 `knowledge_search` 的预判偏松（仍会在调用时被拒）；`execute.rs` 的 `FIRST_SEARCH` 文档注释错位，`withhold_refused_by_sources` 只有测试在用。
 - [ ] FU-329 · C · src=PR-Daemon #2171 · 2026-12-01 · 知识页自修：人工「再查一次」会并入正在跑的自动那次（再点即可）；「交给助理」会覆盖输入框里的草稿；`activeTarget().endpoint` 格式不对时 `new URL` 会抛，退回普通提示。
+- [ ] FU-330 · C · src=D2 裁决 · 2026-12-01 · 对话「存成 Word」没有做：听懂「存成文件」后自动给出可存的卡片、只存回答里的某一段、表格样式、PDF。场景一复测仍不过再做。

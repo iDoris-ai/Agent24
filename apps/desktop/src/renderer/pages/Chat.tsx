@@ -50,6 +50,7 @@ import {
 } from './chat/history'
 import { SkillPicker } from './chat/SkillPicker'
 import { Note, warnedText } from './chat/Note'
+import { SaveReply } from './chat/SaveReply'
 import './chat/chat.css'
 import { setConversationSkill, skillForConversation } from './chat/session-skill'
 
@@ -174,6 +175,9 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   // UI-06 D7: the open conversation is archived. It is shown, not continued:
   // the composer gives way to a note and a way to restore it.
   const history = useSyncExternalStore(subscribeHistory, getHistoryState)
+  // D2: the name a saved reply's file gets.
+  const chatTitle = history.items.find(item => item.id === sessionId)?.title
+    || promptTitle(messages.find(m => m.role === 'user')?.content ?? '')
   const archived = history.archiving.includes(sessionId)
     || history.items.some(item => item.id === sessionId && item.archived_at !== null)
   const archivedRef = useRef(archived)
@@ -1122,6 +1126,10 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
               {m.role === 'user' && m.delivery.kind === 'sent' && !archived && !loading && <HandOver conversation={sessionId} prompt={m.content} />}
               {m.role === 'assistant' && m.suffix && (
                 <div className="message-meta">{formatReplySuffix(m.suffix)}</div>
+              )}
+              {/* D2: only a reply of the model's (it has a latency line or a run), not what the App says. */}
+              {m.role === 'assistant' && (m.suffix || m.runId) && !m.warning && warnedText(m.content) === null && m.content.trim() !== '' && (
+                <SaveReply key={sessionId} title={chatTitle} text={withoutToolNames(m.content)} />
               )}
               {/* Lines the daemon's record of the run backs, not the reply:
                   the reply may name sources the run never read. */}
