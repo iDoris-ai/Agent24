@@ -69,7 +69,7 @@ describe('styles.css follows the VI', () => {
   it('the sidebar brand is text colour, and a disabled send key stays neutral', () => {
     expect(rule('.sidebar-logo')).not.toContain('--accent')
     // VI-04: clear the macOS traffic lights (hiddenInset title bar).
-    expect(rule('.app.mac .sidebar-logo')).toContain('padding-top: 40px')
+    expect(rule('.app.mac .sidebar-logo')).toContain('padding-top: 50px')
     expect(rule('.send-btn:disabled')).toContain('background: var(--surface2)')
   })
 })

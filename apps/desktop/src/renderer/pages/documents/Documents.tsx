@@ -13,6 +13,7 @@ import RecentlyDeleted from './RecentlyDeleted'
 import { compose } from './compose'
 import type { Doc } from './doc-list'
 import { clearDocFocus, pendingDocFocus, subscribeDocFocus } from './doc-focus'
+import { documentGone, noteDocumentTitle, registerDocumentsPage, showingDocument } from '../../nav/places'
 import { getLocale, useT } from '../../i18n'
 import { documentsMessages } from './Documents.i18n'
 import { capabilitiesMessages } from '../../capabilities/capabilities.i18n'
@@ -114,11 +115,11 @@ export default function DocumentsPage() {
     void fn('state').then((s) => { if (live) setAgentAccess(s) }).catch(() => {})
     return () => { live = false }
   }, [api])
-  const [open, setOpen] = useState<string | null>(null)
-  // The open document's title, for the path above it (read by the details).
-  const [openTitle, setOpenTitle] = useState('')
   // F3: a source clicked in the conversation opens its document at that block.
   const docFocus = useSyncExternalStore(subscribeDocFocus, pendingDocFocus)
+  const [open, setOpen] = useState<string | null>(() => docFocus?.documentId ?? null)
+  // The open document's title, for the path above it (read by the details).
+  const [openTitle, setOpenTitle] = useState('')
   const [focus, setFocus] = useState(docFocus)
   useEffect(() => {
     if (!docFocus) return
@@ -253,6 +254,7 @@ export default function DocumentsPage() {
       return
     }
     setDeleteNote(null)
+    documentGone(d.document_id)
     if (open === d.document_id) setOpen(null)
     setPicked((p) => p.filter((x) => x !== d.document_id))
     setTrashVersion((v) => v + 1)
@@ -293,6 +295,9 @@ export default function DocumentsPage() {
     setOpen(null)
     refocus.current = true
   }
+  useEffect(() => { showingDocument(open) }, [open])
+  useEffect(() => () => { showingDocument(null) }, [])
+  useEffect(() => registerDocumentsPage(closeDetail))
   const jobActive = job !== null && job !== undefined && ['queued', 'running', 'cancelling'].includes(job.status)
   return (
     <div className="content tl-page docs-page" ref={scroller} onScroll={(e) => { if (!open) listScroll.current = e.currentTarget.scrollTop }}>
@@ -430,7 +435,7 @@ export default function DocumentsPage() {
             documentId={open}
             focus={focus?.documentId === open ? focus : null}
             onAdded={() => void reload()}
-            onTitle={setOpenTitle}
+            onTitle={(title) => { setOpenTitle(title); noteDocumentTitle(open, title) }}
             onClose={closeDetail}
           />
         </div>

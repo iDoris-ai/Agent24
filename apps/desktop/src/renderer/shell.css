@@ -15,6 +15,14 @@ html.glass-window, html.glass-window body { background: transparent; }
 .sidebar-logo { padding: 16px 14px 12px 20px; align-items: center; }
 .sidebar .tool-btn { border-color: transparent; color: var(--side-weak); }
 .sidebar .tool-btn:hover { background: var(--side-hover); }
+/* UI-24：侧栏开关、后退、前进。macOS 在红绿灯右边，收起左栏前后不动；别的平台在顶栏最左 */
+.window-nav { display: flex; align-items: center; gap: 2px; flex: none; }
+.window-nav .tool-btn { width: 28px; height: 28px; min-width: 28px; border-color: transparent; }
+.window-nav .tool-btn:disabled:hover { background: none; }
+.window-chrome { position: fixed; top: 0; left: 80px; z-index: 1; height: 50px; display: flex; align-items: center; }
+.window-chrome .tool-btn { color: var(--side-weak); }
+.window-chrome .tool-btn:where(:hover:not(:disabled)) { color: var(--text); background: var(--side-hover); }
+.app.mac .sidebar-hidden .topbar { padding-left: 182px; }
 .sidebar-main { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .sidebar-main[hidden], .settings-nav[hidden] { display: none; }
 .sidebar-nav { padding: 4px 10px; }
