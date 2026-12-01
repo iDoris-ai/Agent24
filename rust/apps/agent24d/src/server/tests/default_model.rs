@@ -234,3 +234,135 @@
         let operations: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("operations.json")).unwrap()).unwrap();
         assert!(operations.to_string().contains("connect"));
     }
+
+    #[tokio::test]
+    async fn unavailable_daily_route_never_claims_a_saved_27b_model() {
+        let (state, bearer, _, _dir) = memory_state().await;
+        state.router.set_default_model(STALE_ROUTER_DEFAULT);
+        state.router.block_idoris("idoris_unavailable");
+        let body = get_models(&build_router(state), &bearer).await;
+        assert!(body["default_model"].is_null());
+    }
+
+    const STALE_ROUTER_DEFAULT: &str = "Qwen3.6-27B-MLX-6bit";
+    const EFFECTIVE_DAILY: &str = "Qwen3-0.6B-4bit";
+
+    fn publish_gateway(router: &ModelRouter, origin: &str) {
+        router.replace_idoris(
+            agent24_models::IdorisGateway::from_credentials(
+                origin,
+                zeroize::Zeroizing::new("idk_ui22_fixture".to_owned()),
+            )
+            .unwrap(),
+        );
+    }
+
+    async fn host_with_connection(
+        dir: &std::path::Path,
+        router: std::sync::Arc<ModelRouter>,
+        daily: Option<&str>,
+    ) -> std::sync::Arc<agent24_idoris::idoris_host::IdorisHost> {
+        use agent24_idoris::idoris_host::{IdorisHost, Installation};
+        use agent24_idoris::managed_idoris::ManagedIdoris;
+        let managed = std::sync::Arc::new(
+            ManagedIdoris::new(router.clone(), dir.join("connection.json")).unwrap(),
+        );
+        let host = IdorisHost::system(dir.to_path_buf(), dir.to_path_buf(), managed, router).unwrap();
+        let connection = daily.map(|model| {
+            serde_json::from_value(serde_json::json!({
+                "source": "openai_compat",
+                "endpoint": "http://127.0.0.1:3456/",
+                "daily_model": model,
+                "deep_model": "deep-model",
+                "core_reserved_bytes": 0
+            }))
+            .unwrap()
+        });
+        let roles = if daily.is_some() {
+            vec![
+                agent24_idoris::setup::Role::Daily,
+                agent24_idoris::setup::Role::Deep,
+            ]
+        } else {
+            Vec::new()
+        };
+        host.record_installation(Installation {
+            omlx_setup: None,
+            connection,
+            version: agent24_idoris::IdorisLock::embedded()
+                .tag
+                .trim_start_matches('v')
+                .into(),
+            release_dir: dir.join("missing-release"),
+            archive_path: dir.join("archive.tar.gz"),
+            components_dir: Some(dir.join("components")),
+            key_id: Some("vk_fixture".into()),
+            data_port: 23456,
+            admin_port: 23457,
+            roles,
+            core_reserved_bytes: Some(0),
+            omlx_url: None,
+            omlx_key_id: None,
+            desired_running: false,
+            verification: None,
+            install_root: None,
+            notarized_verified_at: None,
+        })
+        .await
+        .unwrap();
+        host
+    }
+
+    async fn get_models(app: &axum::Router, bearer: &str) -> serde_json::Value {
+        let listed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/models")
+                    .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(listed.status(), StatusCode::OK);
+        body_json(listed).await
+    }
+
+    /// v0.7.1: chat through iDoris is answered by the daily binding, but GET
+    /// preferred the saved router default (the user's old 27B).
+    #[tokio::test]
+    async fn ui22_get_reports_effective_daily_not_stale_router_default() {
+        let (mut state, bearer, _, dir) = memory_state().await;
+        state.router.set_default_model(STALE_ROUTER_DEFAULT);
+        publish_gateway(&state.router, "http://127.0.0.1:9/");
+        let host =
+            host_with_connection(dir.path(), state.router.clone(), Some(EFFECTIVE_DAILY)).await;
+        assert_eq!(host.daily_model().await.as_deref(), Some(EFFECTIVE_DAILY));
+        state.idoris_host = Some(host);
+        let body = get_models(&build_router(state), &bearer).await;
+        assert_eq!(
+            body["default_model"], EFFECTIVE_DAILY,
+            "stale router default must not win over the effective daily binding: {body}"
+        );
+    }
+
+
+    #[tokio::test]
+    async fn put_default_requires_an_effective_daily_binding() {
+        let (mut state, bearer, _, dir) = memory_state().await;
+        let router = state.router.clone();
+        router.set_default_model(STALE_ROUTER_DEFAULT);
+        publish_gateway(&router, "http://127.0.0.1:9/");
+        state.idoris_host = Some(host_with_connection(dir.path(), router.clone(), None).await);
+        let kv = state.memory_kv.clone().unwrap();
+        let app = build_router(state);
+        let response = put_default(&app, &bearer, r#"{"model":"Qwen3-0.6B-4bit"}"#).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(body_json(response).await["error"]["code"], "binding_not_effective");
+        assert!(get_models(&app, &bearer).await["default_model"].is_null());
+        assert_eq!(router.default_model().as_deref(), Some(STALE_ROUTER_DEFAULT));
+        assert!(kv.fetch::<crate::default_model::SavedDefaultChatModel>(
+            crate::default_model::NAMESPACE, crate::default_model::KEY,
+        ).await.unwrap().is_none());
+    }

@@ -185,14 +185,18 @@ describe('App', () => {
     })
     await act(async () => { render(<App />) })
     await waitFor(() => {
-      expect(screen.getByText('Qwen3.6-35B-A3B-MLX-8bit · Agent24 默认')).toBeInTheDocument()
+      expect(screen.getByText('Qwen3.6-35B-A3B-MLX-8bit · 日常对话模型')).toBeInTheDocument()
+      expect(screen.getByText('Qwen3.6-35B-A3B-MLX-8bit · 日常对话模型')).toHaveAttribute(
+        'title',
+        '没指定模型的对话用这个日常模型。单条回答下面的名字只属于那一次。',
+      )
     })
   })
 
-  it('shows 模型服务未就绪 when the daemon has no default_model', async () => {
+  it('shows 日常对话模型未确认 when the daemon has no default_model', async () => {
     await act(async () => { render(<App />) })
     await waitFor(() => {
-      expect(screen.getByText('模型服务未就绪')).toBeInTheDocument()
+      expect(screen.getByText('日常对话模型未确认')).toBeInTheDocument()
     })
     expect(screen.queryByText(/Qwen3/)).not.toBeInTheDocument()
   })
@@ -523,9 +527,9 @@ describe('App language', () => {
 
   it('relabels the not-ready model message when the language changes', async () => {
     await act(async () => { render(<App />) })
-    await waitFor(() => expect(screen.getByText('Model service not ready')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Daily chat model unconfirmed')).toBeInTheDocument())
     await act(async () => { setLocale('zh') })
-    expect(screen.getByText('模型服务未就绪')).toBeInTheDocument()
+    expect(screen.getByText('日常对话模型未确认')).toBeInTheDocument()
   })
 })
 
@@ -563,7 +567,7 @@ describe('three columns (VI V1.1)', () => {
   it('shows the right column on the overview and the assistant only, and hides it on request', async () => {
     await act(async () => { render(<App />) })
     const column = () => screen.queryByRole('complementary', { name: '详情' })
-    expect(within(column()!).getByText('默认模型')).toBeInTheDocument()
+    expect(within(column()!).getByText('日常对话模型')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '收起右栏' }))
     expect(column()).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '展开右栏' }))

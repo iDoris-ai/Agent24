@@ -361,6 +361,11 @@ impl ModelRouter {
             .clone()
     }
 
+    /// A missing or blocked gateway on this route cannot fall back to the local router default.
+    pub fn routes_chat_via_idoris(&self) -> bool {
+        self.idoris_only || self.gateway_snapshot().is_some()
+    }
+
     pub fn idoris_gateway(&self) -> Result<Arc<crate::IdorisGateway>, ModelError> {
         self.gateway_snapshot()
             .ok_or_else(|| ModelError::Unavailable(idoris_not_connected().into()))?

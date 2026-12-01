@@ -164,6 +164,7 @@ function AppShell({ backendReady, startup }: {
   const llmLabel = daemonDefaultModel
     ? t('llm.daemonDefault', { model: daemonDefaultModel })
     : t('llm.notReady')
+  const llmTitle = daemonDefaultModel ? t('llm.dailyHint') : undefined
 
   useEffect(() => {
     void window.agent24.getAppVersion?.().then(setVersion)
@@ -271,7 +272,7 @@ function AppShell({ backendReady, startup }: {
           <AppUpdateBadge />
           {version && <span className="topbar-version">v{version}</span>}
           {(page === 'assistant' || page === 'home') && (
-            <span className="topbar-sub">{llmLabel}</span>
+            <span className="topbar-sub" title={llmTitle}>{llmLabel}</span>
           )}
           <button
             className="tool-btn"
