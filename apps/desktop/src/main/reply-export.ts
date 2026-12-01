@@ -9,14 +9,16 @@ import type { ReplyExportRequest, ReplyExportResult } from '../shared/ipc-types'
 
 const FALLBACK_TITLE = '对话'
 
-/** `**bold**`, `` `code` `` and links as the words a reader sees. */
+const INLINE = /`([^`]+)`|!?\[([^\]]*)\]\(([^)\s]+)\)|\*\*(.+?)\*\*|__(.+?)__|(?<![*\w])\*([^*\s][^*]*)\*(?![*\w])/g
+
+/** Bold, code and links as the words a reader sees. One pass, code first:
+ * what is inside backticks keeps its `*` and `_`. */
 function plain(text: string): string {
-  return text
-    .replace(/!?\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => (label && label !== url ? `${label}（${url}）` : url))
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1$2')
+  return text.replace(INLINE, (_m, code?: string, label?: string, url?: string, bold?: string, strong?: string, em?: string) => {
+    if (code !== undefined) return code
+    if (url !== undefined) return label && label !== url ? `${label}（${url}）` : url
+    return plain(bold ?? strong ?? em ?? '')
+  })
 }
 
 /** The reply's lines as paragraphs: headings keep their level, a list item its
@@ -29,7 +31,7 @@ export function replyParagraphs(text: string): DocxParagraph[] {
     if (code) { out.push({ text: line, pageBreakBefore: false }); continue }
     const trimmed = line.trim()
     if (trimmed === '' || /^([-*_])(\s*\1){2,}$/.test(trimmed)) continue
-    const heading = /^(#{1,6})\s+(.*?)\s*#*$/.exec(trimmed)
+    const heading = /^(#{1,6})\s+(.*?)(?:\s+#+)?$/.exec(trimmed)
     if (heading) {
       out.push({ text: plain(heading[2]), pageBreakBefore: false, level: Math.min(heading[1].length, 3) as 1 | 2 | 3 })
       continue
@@ -48,7 +50,8 @@ export function replyParagraphs(text: string): DocxParagraph[] {
 
 export function exportReply(downloadsDir: string, req: ReplyExportRequest): ReplyExportResult {
   try {
-    const stem = safeTitle(req.title)
+    // A leading dot would hide the file (「.NET 入门」).
+    const stem = safeTitle(req.title.trim().replace(/^[.\s]+/, ''))
     const name = stem === 'translation' ? FALLBACK_TITLE : stem
     const bytes = req.format === 'docx' ? docxBytes(replyParagraphs(req.text)) : Buffer.from(req.text, 'utf8')
     fs.mkdirSync(downloadsDir, { recursive: true })

@@ -1128,7 +1128,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
                 <div className="message-meta">{formatReplySuffix(m.suffix)}</div>
               )}
               {/* D2: only a reply of the model's (it has a latency line or a run), not what the App says. */}
-              {m.role === 'assistant' && (m.suffix || m.runId) && !m.warning && warnedText(m.content) === null && m.content.trim() !== '' && (
+              {m.role === 'assistant' && (m.suffix || m.runId) && !m.warning && m.content.trim() !== '' && m.content !== t('reply.empty') && (
                 <SaveReply key={sessionId} title={chatTitle} text={withoutToolNames(m.content)} />
               )}
               {/* Lines the daemon's record of the run backs, not the reply:

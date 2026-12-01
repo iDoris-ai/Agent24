@@ -38,6 +38,10 @@ describe('replyParagraphs (D2)', () => {
       { text: '  a **b**', pageBreakBefore: false },
     ])
     expect(replyParagraphs('#### 深层\r\n标题')[0].level).toBe(3)
+    // Codex C1/C3: inline code keeps its characters; a heading's own # stays.
+    expect(replyParagraphs('把 `*.ts` 和 `*.js`、`__name__` 删掉，**见 `a*b*c`**')[0].text).toBe('把 *.ts 和 *.js、__name__ 删掉，见 a*b*c')
+    expect(replyParagraphs('## C#\n## 闭合 ##').map((p) => p.text)).toEqual(['C#', '闭合'])
+    expect(replyParagraphs('2*3*4，*重点*')[0].text).toBe('2*3*4，重点')
     expect(replyParagraphs('2 * 3 = 6，file_name_x')[0].text).toBe('2 * 3 = 6，file_name_x')
   })
 })
@@ -56,6 +60,8 @@ describe('exportReply (D2)', () => {
     const dir = tempDir()
     expect(exportReply(dir, { title: ' ', text: REPLY, format: 'md' })).toEqual({ ok: true, name: '对话.md' })
     expect(fs.readFileSync(path.join(dir, '对话.md'), 'utf8')).toBe(REPLY)
+    // Codex C5: never a hidden file.
+    expect(exportReply(dir, { title: '.NET 入门', text: 'x', format: 'md' })).toEqual({ ok: true, name: 'NET 入门.md' })
   })
   it('says so when the folder cannot be written, with no path in the answer', () => {
     const file = path.join(tempDir(), 'not-a-folder')

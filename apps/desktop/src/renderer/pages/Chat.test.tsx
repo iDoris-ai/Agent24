@@ -78,6 +78,18 @@ describe('ChatPage', () => {
     expect(saveReply).toHaveBeenLastCalledWith(expect.objectContaining({ format: 'md' }))
   })
 
+  // Codex C2: a reply that starts with the warning sign is a reply.
+  it.each([['⚠️ 提交前请核对', 1], ['', 0]])('offers a file for the reply %j: %i', async (content, count) => {
+    Object.assign(window.agent24, { saveReply: vi.fn() })
+    mockBackendProxy.mockResolvedValue({ ok: true, status: 200, data: { message: { content } } })
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: 'Hi' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    await waitFor(() => expect(document.querySelector('.message-meta')).not.toBeNull())
+    expect(screen.queryAllByText('存成 Word')).toHaveLength(count)
+  })
+
   it('offers no file for a failure', async () => {
     Object.assign(window.agent24, { saveReply: vi.fn() })
     mockBackendProxy.mockResolvedValue({ ok: false, status: 500, data: { error: 'boom' } })
