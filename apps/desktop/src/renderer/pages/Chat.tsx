@@ -967,9 +967,9 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
         const suffix: ReplyLatency = { modelName: null, tier: null, firstTokenMs: null, totalMs: performance.now() - sentAt }
         setDelivery(index, { kind: 'sent' })
         const checked = withKnowledge ? grounding(turn.text, turn.knowledge) : undefined
-        // UI polish 03 (David): 「没有检索知识库」 only under a turn the system
-        // searches first; writing, 「记住…」 and a document's rewrite or split
-        // are not, so the line said nothing there. Unread sources still show.
+        // UI polish 03 (David): 「没有检索知识库」 only under a turn Knowledge
+        // may answer; writing, 「记住…」 and a document's rewrite or split are
+        // not, so the line said nothing there. Unread sources still show.
         const facts = withKnowledge ? knowledgeFacts(turn.knowledge) : null
         // A refused search says so itself; 「没有检索知识库」 beside it would say it twice.
         const knowledge = checked?.kind === 'notSearched' && (!mayUse || facts?.kind === 'refused') && checked.unread.length === 0 ? undefined : checked
