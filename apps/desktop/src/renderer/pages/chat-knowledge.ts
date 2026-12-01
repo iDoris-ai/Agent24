@@ -13,9 +13,11 @@ import { runDocumentsOf, type RunDocuments } from './chat/DocumentsOutcome'
  * search. Searching every plain turn first put what it found into the
  * conversation, which then could not use the network or run commands.
  * David 2026-12-02 (2026-12-02-d1-kb-not-searched, D): it decides on its own
- * first (`knowledgeFirst`), so what it was told to look up may already be there. */
-export const KNOWLEDGE_HINT = '（知识库已开启：问题涉及用户自己的资料、所在单位的文件或制度，或者要求给出处时，依据知识库的检索结果回答并注明出处；'
-  + '还没有检索结果就先用 knowledge_search 查；没查到就说明没查到，再按常识回答。常识、闲聊、写作、翻译，以及要联网或运行命令的事不用查。回答里不要提工具名。）'
+ * first (`knowledgeFirst`). UI-24: the wording is the one measured: with 「还没有
+ * 检索结果就先用 knowledge_search 查」 a 4-bit model searched on 16 of 60 first
+ * turns that need none (「红楼梦的作者是谁」), with this one on 1. */
+export const KNOWLEDGE_HINT = '（知识库已开启：问题涉及用户自己的资料、所在单位的文件或制度，或者要求给出处时，先用 knowledge_search 查，'
+  + '依据查到的内容回答并注明出处；没查到就说明没查到，再按常识回答。常识、闲聊、写作、翻译，以及要联网或运行命令的事不用查。回答里不要提工具名。）'
 
 /** 「记住…」 is kept as the user said it: personal memory takes only a turn that
  * starts with it (agent24-agent retain.rs), so nothing goes in front. */
