@@ -1,6 +1,7 @@
 pub(crate) fn create() -> RunCreate {
     RunCreate {
         knowledge_query: None,
+        knowledge_judge: None,
         idoris_headroom_confirmed: false,
         session_id: None,
         workspace_id: None,
@@ -72,6 +73,7 @@ async fn unknown_session_is_rejected() {
     let err = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: Some("sess_nope".to_owned()),
             workspace_id: None,
@@ -324,6 +326,106 @@ async fn a_knowledge_query_is_searched_before_the_model_and_only_hits_go_in() {
             let asked = first.iter().find(|m| !m.tool_calls.is_empty()).unwrap();
             assert_eq!(asked.tool_calls[0].name, "knowledge_search");
         }
+    }
+}
+
+/// Answers the judge's call (the one offered no tools) as told, then "pong".
+struct JudgedProvider {
+    judge: Option<&'static str>,
+    seen: StdMutex<Vec<CompletionRequest>>,
+}
+
+#[async_trait]
+impl ModelProvider for JudgedProvider {
+    fn name(&self) -> &str {
+        "judged"
+    }
+    async fn complete(
+        &self,
+        req: &CompletionRequest,
+        _cancel: &CancellationToken,
+    ) -> Result<CompletionResponse, ModelError> {
+        self.seen.lock().unwrap().push(req.clone());
+        let text = if req.tools.is_empty() {
+            self.judge
+                .ok_or_else(|| ModelError::Provider("judge down".into()))?
+        } else {
+            "pong"
+        };
+        Ok(CompletionResponse {
+            message: Msg::assistant(Some(text.to_owned()), vec![]),
+            usage: usage_one(),
+            model_id: None,
+        })
+    }
+    async fn models(
+        &self,
+        _cancel: &CancellationToken,
+    ) -> Result<Vec<agent24_protocol::Model>, ModelError> {
+        Ok(vec![])
+    }
+}
+
+/// UI-23 (David 2026-12-02): with a `knowledge_judge`, the search first runs
+/// only when the model, asked on those words alone, says 「查」. A no, an
+/// unreadable answer or a failure leaves the run with the search on offer.
+#[tokio::test]
+async fn a_knowledge_judge_decides_whether_the_query_is_searched_first() {
+    const HIT: &str = r#"{"kind":"knowledge.search","evidence":[{"rank":1,"snippet":"水烧开约需 5 分钟"}]}"#;
+    for (judge, searched) in [
+        (Some("查"), 1),
+        (Some("<think>\n\n</think>\n\n查"), 1),
+        (Some("不查"), 0),
+        (Some("pong"), 0),
+        (None, 0),
+    ] {
+        let provider = Arc::new(JudgedProvider {
+            judge,
+            seen: StdMutex::new(vec![]),
+        });
+        let stub = Arc::new(KnowledgeSearchStub {
+            reply: HIT.to_owned(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            fail: false,
+        });
+        let tools = ToolRegistry::new()
+            .with(stub.clone())
+            .with(Arc::new(ReadingTool(
+                agent24_tools::ToolResultSource::unknown("reader"),
+            )));
+        let (manager, _sink, store) = manager_with_tools(provider.clone(), tools).await;
+        let run = manager
+            .start_run(RunCreate {
+                prompt: "（知识库已开启）\n烧开水要多久".into(),
+                knowledge_binding_id: Some("b1".into()),
+                knowledge_query: Some("烧开水要多久".into()),
+                knowledge_judge: Some("上一句：你好\n用户：烧开水要多久".into()),
+                ..create()
+            })
+            .await
+            .unwrap();
+        let done = wait_terminal(&store, &run.id).await;
+        assert_eq!(done.status, RunStatus::Completed, "{judge:?}");
+        assert_eq!(
+            stub.calls.load(std::sync::atomic::Ordering::SeqCst),
+            searched,
+            "{judge:?}"
+        );
+        let seen = provider.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2, "{judge:?}");
+        // The judge sees the user's words only, and is kept short.
+        assert_eq!(seen[0].messages.len(), 1);
+        let asked = seen[0].messages[0].content.clone().unwrap();
+        assert!(asked.ends_with("上一句：你好\n用户：烧开水要多久"), "{asked}");
+        assert!(seen[0].disable_thinking && seen[0].max_tokens.is_some());
+        // Its call and answer are not part of the conversation.
+        let thread: Vec<_> = seen[1].messages.iter().map(|m| m.role.clone()).collect();
+        assert_eq!(thread.contains(&"tool".to_owned()), searched == 1, "{judge:?}");
+        assert_eq!(
+            seen[1].tools.iter().any(|t| t.name == "knowledge_search"),
+            searched == 0,
+            "{judge:?}"
+        );
     }
 }
 

@@ -8,6 +8,7 @@ async fn run_in_session(
     let run = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: Some(session_id.to_owned()),
             workspace_id: None,
@@ -365,6 +366,7 @@ async fn run_scheduled(
         .start_run_with_schedule(
             RunCreate {
                 knowledge_query: None,
+                knowledge_judge: None,
                 idoris_headroom_confirmed: false,
                 session_id: session_id.map(str::to_owned),
                 workspace_id: None,
@@ -820,6 +822,7 @@ async fn a_run_that_never_parks_sheds_its_copy_of_prior_context_once_terminal() 
     let run1 = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: Some("sess_shed".to_owned()),
             workspace_id: None,
@@ -844,6 +847,7 @@ async fn a_run_that_never_parks_sheds_its_copy_of_prior_context_once_terminal() 
     let run2 = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: Some("sess_shed".to_owned()),
             workspace_id: None,
@@ -904,6 +908,7 @@ async fn concurrent_runs_in_one_session_keep_both_turns() {
         let run = manager
             .start_run(RunCreate {
                 knowledge_query: None,
+                knowledge_judge: None,
                 idoris_headroom_confirmed: false,
                 session_id: Some("sess_race".to_owned()),
                 workspace_id: None,
@@ -1057,6 +1062,7 @@ async fn cancel_during_the_memory_write_still_cancels_the_run() {
     let run = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: Some("sess_cancel".to_owned()),
             workspace_id: None,
@@ -1135,6 +1141,7 @@ async fn cancel_while_waiting_on_another_runs_session_lock_is_prompt() {
     let run_a = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: Some("sess_lockwait".to_owned()),
             workspace_id: None,
@@ -1154,6 +1161,7 @@ async fn cancel_while_waiting_on_another_runs_session_lock_is_prompt() {
     let run_b = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: Some("sess_lockwait".to_owned()),
             workspace_id: None,
@@ -1252,6 +1260,7 @@ async fn an_ordinary_run_is_user_input_and_an_inbound_run_is_unknown_and_blocked
         .start_run_inbound(
             RunCreate {
                 knowledge_query: None,
+                knowledge_judge: None,
                 idoris_headroom_confirmed: false,
                 session_id: Some("sess_inbound".to_owned()),
                 workspace_id: None,

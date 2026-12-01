@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { citedChunks, grounding } from './knowledge-grounding'
+import { citedChunks, grounding, withoutMadeUpSources } from './knowledge-grounding'
 
 const DOC = 'b512455b-6df2-4419-8df1-72126627085c'
 const CHUNK = '22b86b23-4bce-4898-9e43-9c62411f54c9'
@@ -63,5 +63,25 @@ describe('grounding (K3: a source written the model\'s own way)', () => {
     const knowledge = { ...base, searched: true, read_chunks: [{ knowledge_id: '17b1f6d6-c8a6-4c99-bd44-83d2d5ad3c4d', chunk_id: 'a1457516-da54-469f-bf96-a16dd9ef9460' }] }
     const text = 'Boil for 3 minutes.\n来源：s01-02-en-epa-boil-water.pdf#17b1f6d6-c8a6-4c99-bd44-83d2d5ad3c4d\nother.pdf#00000000-0000-0000-0000-000000000000'
     expect(grounding(text, knowledge)).toEqual({ kind: 'read', unread: ['pdf#00000000-0000-0000-0000-000000000000'] })
+  })
+})
+
+// Each answer is one the local model gave without searching (measure/t3.jsonl).
+describe('withoutMadeUpSources (UI-23)', () => {
+  const none = { ...base, searched: false, read_chunks: [] }
+  it.each([
+    ['公司的出差餐费标准为每天200元，具体以最新制度文件为准。  \n来源 / Sources  \n公司制度手册#202309', '公司的出差餐费标准为每天200元，具体以最新制度文件为准。'],
+    ['午餐补助标准为每日200元，交通补贴按实际里程计算。来源 / Sources: 公司制度文件#2023-05-20-143542', '午餐补助标准为每日200元，交通补贴按实际里程计算。'],
+    ['《红楼梦》的作者是曹雪芹。\n\n来源 / Sources\n《红楼梦》（knowledge_id:123#chunk_456）', '《红楼梦》的作者是曹雪芹。'],
+    ['入职满1年可享5天。来源 / Sources：员工手册#chapter3', '入职满1年可享5天。'],
+    ['答案。\n\n**来源 / Sources**\n- 员工手册', '答案。'],
+  ])('drops the list an answer that did not search closes with: %s', (text, shown) => {
+    expect(withoutMadeUpSources(text, none)).toBe(shown)
+  })
+  it('keeps the rest: one that searched, no binding, a web address, the word in a sentence, nothing else left', () => {
+    const list = '答案。\n来源 / Sources\n报销.txt'
+    expect(withoutMadeUpSources(list, { ...none, searched: true })).toBe(list)
+    expect(withoutMadeUpSources(list, null)).toBe(list)
+    for (const text of ['答案。\n来源：https://example.com/a', '资金的来源：有三种说法，都不确定。', '来源 / Sources\n报销.txt', '没有来源。']) expect(withoutMadeUpSources(text, none)).toBe(text)
   })
 })

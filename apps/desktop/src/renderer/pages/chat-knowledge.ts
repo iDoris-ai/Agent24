@@ -11,9 +11,11 @@ import { runDocumentsOf, type RunDocuments } from './chat/DocumentsOutcome'
 
 /** David 2026-12-01 (2026-11-30-scene1-d1, C): the model decides whether to
  * search. Searching every plain turn first put what it found into the
- * conversation, which then could not use the network or run commands. */
-export const KNOWLEDGE_HINT = '（知识库已开启：问题涉及用户自己的资料、所在单位的文件或制度，或者要求给出处时，先用 knowledge_search 查，'
-  + '依据查到的内容回答并注明出处；没查到就说明没查到，再按常识回答。常识、闲聊、写作、翻译，以及要联网或运行命令的事不用查。回答里不要提工具名。）'
+ * conversation, which then could not use the network or run commands.
+ * David 2026-12-02 (2026-12-02-d1-kb-not-searched, D): it decides on its own
+ * first (`knowledgeFirst`), so what it was told to look up may already be there. */
+export const KNOWLEDGE_HINT = '（知识库已开启：问题涉及用户自己的资料、所在单位的文件或制度，或者要求给出处时，依据知识库的检索结果回答并注明出处；'
+  + '还没有检索结果就先用 knowledge_search 查；没查到就说明没查到，再按常识回答。常识、闲聊、写作、翻译，以及要联网或运行命令的事不用查。回答里不要提工具名。）'
 
 /** 「记住…」 is kept as the user said it: personal memory takes only a turn that
  * starts with it (agent24-agent retain.rs), so nothing goes in front. */
@@ -40,6 +42,24 @@ const WRITE = /^(请|麻烦)?(你)?(帮我|给我)?(写|起草|创作|编写|编
 export function mayUseKnowledge(text: string): boolean {
   const q = text.trim()
   return q.length > 0 && !REMEMBER.test(q) && !WRITE.test(q)
+}
+
+/** What the daemon searches first, and the words it asks the model about
+ * before it does (RunCreate `knowledge_query`, `knowledge_judge`). */
+export interface KnowledgeFirst { query: string; judge: string }
+
+/** A follow-up says too little to search with (「那住宿呢？」), so the user's
+ * words before it go along. A whole question is searched as said. */
+const FOLLOW_UP_MAX = 12
+const BEFORE_MAX = 200
+
+export function knowledgeFirst(text: string, before: string | null): KnowledgeFirst {
+  const q = text.trim()
+  const said = before?.trim().replace(/\s+/g, ' ').slice(0, BEFORE_MAX) || null
+  return {
+    query: said !== null && q.length <= FOLLOW_UP_MAX ? `${said} ${q}` : q,
+    judge: said !== null ? `上一句：${said}\n用户：${q}` : `用户：${q}`,
+  }
 }
 
 export const POLL_MS = 1_000
@@ -90,13 +110,18 @@ export async function askWithKnowledge(
   deps: TurnDeps,
   headroomConfirmed = false,
   skillId: string | null = null,
+  first: KnowledgeFirst | null = null,
 ): Promise<KnowledgeTurn> {
   const sleep = deps.sleep ?? sleepFor
   const now = deps.now ?? Date.now
-  const body: { prompt: string; session_id: string; idoris_headroom_confirmed?: boolean; skill_id?: string } =
+  const body: { prompt: string; session_id: string; idoris_headroom_confirmed?: boolean; skill_id?: string; knowledge_query?: string; knowledge_judge?: string } =
     headroomConfirmed ? { prompt, session_id: sessionId, idoris_headroom_confirmed: true } : { prompt, session_id: sessionId }
   // Every round of this conversation names the skill again. The daemon does not remember it.
   if (skillId) body.skill_id = skillId
+  if (first) {
+    body.knowledge_query = first.query
+    body.knowledge_judge = first.judge
+  }
   const created = await deps.proxy({ method: 'POST', path: '/api/v1/runs', body })
   const runId = (created.data as { id?: unknown } | null)?.id
   if (!created.ok || typeof runId !== 'string') return failure(created.data, 'run_not_started')
