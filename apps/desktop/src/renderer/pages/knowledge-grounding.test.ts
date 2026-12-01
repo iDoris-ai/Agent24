@@ -93,9 +93,10 @@ describe('withoutMadeUpSources (UI-23)', () => {
   ])('keeps an answer whose 「来源」 is not the list it closes with: %s', (text) => {
     expect(withoutMadeUpSources(text, none)).toBe(text)
   })
+  // 28: the nested repeat took seconds on it, so going back to one is red, not hung.
   it.each(['-', '_', '*', '#', '>', '- ', '* '])('reads a long rule of %j at once', (mark) => {
     const at = performance.now()
-    const text = `答案。\n${mark.repeat(200)}\n后面还有。${mark.repeat(200)}`
+    const text = `答案。\n${mark.repeat(28)}\n后面还有。`
     expect(withoutMadeUpSources(text, none)).toBe(text)
     expect(performance.now() - at).toBeLessThan(200)
   })
