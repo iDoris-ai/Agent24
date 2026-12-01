@@ -352,3 +352,4 @@
 - [x] FU-323 · C · src=VI V1.0 落地 · 2026-11-29 · **已关（11-29）**：规范已改回代码值，`styles.css` 不用动（19a09c92）。原记录：`styles.css` 的主题变量和 VI 颜色表有几处不一致（深色 `--bg` `#0b0b0a` 对 `#0A0A09`、`--muted` `#a8a89e` 对 `#B8B8AE`、`--weak` `#8a8a80` 对 `#78786E`、浅色 `--muted` `#777` 对 `#666666` 等），也没有 `--blue`。按 VI「以代码为准」的说法，要么改表要么改代码，需要定一边。
 - [ ] FU-324 · C · src=David · 2026-11-30 · 以后做：上传 GitHub 社交预览图（仓库链接分享时的卡片图）。图已出：`docs/design/vi/assets/agent24-social-preview.png`（1280×640）；仓库管理员在 Settings → General → Social preview 里上传。
 - [ ] FU-325 · C · src=Codex 评审 · 2026-11-30 · 文档列表按标题「…（转换）.pdf」加同名 Office 原件认自动转换的 PDF；用户自己导入的文件恰好这样命名时会归到「自动转换」筛选里（能看、能删，不丢）。要更准可改用转换记录认。
+- [ ] FU-326 · C · src=PR-Daemon #2167 · 2026-12-01 · `apps/desktop/src/main/backend-manager.ts` 的 `start()` 在 userStopped / startGate 分支的 await 之后没有查 `disposed`；`stop()` 恰在这期间发生会留下一个 `setInterval`，`tick()` 直接返回、不会重生进程，实际无害。改法：设定时器前加 `if (this.disposed) return`。
