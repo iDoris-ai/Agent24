@@ -73,6 +73,8 @@ export interface WeknoraLiteHostDeps {
   readonly program: () => { binary: string; dir: string }
   /** The embedding the Lite indexes with (iDoris gateway + an embed-only key; 3c). */
   readonly embedding: () => Promise<WeknoraLiteEmbedding>
+  /** FU-271: the knowledge page shipped with the App, or null. The Lite refuses to start on a bad directory. */
+  readonly pageDir?: () => string | null
   readonly dataDir?: string
   readonly logPath?: string
   readonly environment?: NodeJS.ProcessEnv
@@ -259,6 +261,8 @@ export class WeknoraLiteHost {
     ensureWeknoraLiteDataDir(this.dataDirPath)
     const logPath = this.deps.logPath ?? path.join(dataDir(), 'logs', 'weknora-lite.log')
     fs.mkdirSync(path.dirname(logPath), { recursive: true })
+    const pageDir = this.deps.pageDir?.() ?? null
+    if (!pageDir) this.logger.warn('weknora-lite.no_page', {})
     return {
       binary: program.binary,
       cwd: program.dir,
@@ -266,6 +270,7 @@ export class WeknoraLiteHost {
       modelsConfigPath: writeWeknoraLiteModelsConfig(this.dataDirPath, embedding),
       logPath,
       embedding,
+      ...(pageDir ? { pageDir } : {}),
       environment: this.deps.environment ?? process.env,
       readyPhaseTimeoutMs: this.deps.readyPhaseTimeoutMs ?? WEKNORA_LITE_READY_PHASE_TIMEOUT_MS,
     }

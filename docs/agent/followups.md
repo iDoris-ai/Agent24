@@ -297,7 +297,7 @@
 - [ ] FU-264 · C · src=L9-2 WeKnora#181 · 2026-11-27 · 非托管方式启动的精简版仍默认监听 0.0.0.0:8080 并开放自助注册（不在 Agent24 托管路径上，CAPABILITY-MATRIX 第 15 项）。单独分发 Lite 前改成默认回环、关自助注册。
 - [ ] FU-265 · C · src=L9-2 WeKnora#180 · 2026-11-27 · 每次启动换发 key 是先建新 key 再吊销旧 key，不是原子操作：宿主没收到这次握手时只能重拉 Lite 恢复。
 - [ ] FU-266 · C · src=L9-2 WeKnora#180 · 2026-11-27 · 握手签发的 key 有效期 365 天、不续期；单个 Lite 进程连续运行超过一年要重启（与 FU-267 后半句同一件事，服务端口径）。
-- [ ] FU-271 · C · src=L9-3c KB-LITE-02（David 11-27 定先隐藏） · 2026-11-27 · 本机档的出处卡没有「打开知识库」：精简版是 headless 制品（无网页前端），知识页打不开，只列「库名·文档名·第 n 段」并可复制。以后用精简版的 read 路由在 App 里做段落预览。
+- [ ] FU-271 · C · src=L9-3c KB-LITE-02（David 11-27 定先隐藏） · 2026-11-27 · 本机档的出处卡没有「打开知识库」：精简版是 headless 制品（无网页前端），知识页打不开，只列「库名·文档名·第 n 段」并可复制。以后用精简版的 read 路由在 App 里做段落预览。 **知识页已能打开（11-30）**：App 随包带知识页（`assets/knowledge-page`，从 Lite 钉住的提交构建），启动 Lite 时给页面目录和会话密钥；换钉值后要重跑 `scripts/build-knowledge-page.sh`。出处卡的「打开知识库」与 App 内段落预览仍未做。
 - [ ] FU-272 · C · src=L9-3c KB-LITE-02 · 2026-11-27 · 服务模式（常驻 daemon）下，远端/本机切换以及精简版每次重启换发的新 key 都会让绑定或 C 变化，各要一次在场确认（K1 按 key 哈希记）；App 托管模式不受影响。
 - [x] FU-273 · C · src=L9-3c KB-LITE-02 · 2026-11-27 · 精简版的 embed-only iDoris key 首签后长期复用，iDoris 重装换库后旧 key 失效、导入只会 401。已修（#2114）：每次 daemon 运行、每个 iDoris 发行目录用 key list 核一次，吊销或换库就重签。残留（PR-Daemon #2114 非阻塞）：同一 run 内被撤销的 key 会继续交出直到重启或发行目录变化，同一目录重装也跳过复查；检查跑不了时每次调用都重复 verify+list、不限速；旧 key 的钥匙串条目不清理；`status=Active` 但 `expires_at_ms` 已过会被接受（本 key 签发时不带有效期，目前不可达）；确认缓存的测试只断言 key 数，没断言 list 调用次数。
 - [ ] FU-274 · C · src=L9-3c KB-LITE-02 · 2026-11-27 · 精简版在上传处理中崩溃重启（换发新 key → 绑定变化），进行中的上传卡显示「提交后换了知识库，不再跟进」，而不是用新 key 继续跟进同一实例的作业。
@@ -352,3 +352,4 @@
 - [x] FU-323 · C · src=VI V1.0 落地 · 2026-11-29 · **已关（11-29）**：规范已改回代码值，`styles.css` 不用动（19a09c92）。原记录：`styles.css` 的主题变量和 VI 颜色表有几处不一致（深色 `--bg` `#0b0b0a` 对 `#0A0A09`、`--muted` `#a8a89e` 对 `#B8B8AE`、`--weak` `#8a8a80` 对 `#78786E`、浅色 `--muted` `#777` 对 `#666666` 等），也没有 `--blue`。按 VI「以代码为准」的说法，要么改表要么改代码，需要定一边。
 - [ ] FU-324 · C · src=David · 2026-11-30 · 以后做：上传 GitHub 社交预览图（仓库链接分享时的卡片图）。图已出：`docs/design/vi/assets/agent24-social-preview.png`（1280×640）；仓库管理员在 Settings → General → Social preview 里上传。
 - [ ] FU-325 · C · src=Codex 评审 · 2026-11-30 · 文档列表按标题「…（转换）.pdf」加同名 Office 原件认自动转换的 PDF；用户自己导入的文件恰好这样命名时会归到「自动转换」筛选里（能看、能删，不丢）。要更准可改用转换记录认。
+- [ ] FU-326 · C · src=PR-Daemon #2167 · 2026-12-01 · `apps/desktop/src/main/backend-manager.ts` 的 `start()` 在 userStopped / startGate 分支的 await 之后没有查 `disposed`；`stop()` 恰在这期间发生会留下一个 `setInterval`，`tick()` 直接返回、不会重生进程，实际无害。改法：设定时器前加 `if (this.disposed) return`。

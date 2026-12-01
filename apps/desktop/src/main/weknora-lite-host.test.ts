@@ -63,7 +63,7 @@ afterEach(async () => {
   fs.rmSync(root, { recursive: true, force: true })
 })
 
-function host(overrides: { mode?: string; embedding?: () => Promise<WeknoraLiteEmbedding>; healthIntervalMs?: number } = {}): WeknoraLiteHost {
+function host(overrides: { mode?: string; embedding?: () => Promise<WeknoraLiteEmbedding>; healthIntervalMs?: number; pageDir?: () => string | null } = {}): WeknoraLiteHost {
   if (overrides.mode) fs.writeFileSync(path.join(program, 'mode'), overrides.mode)
   const h = new WeknoraLiteHost({
     program: () => ({ binary: path.join(program, 'WeKnora-lite'), dir: program }),
@@ -74,6 +74,7 @@ function host(overrides: { mode?: string; embedding?: () => Promise<WeknoraLiteE
     logger: silent,
     readyPhaseTimeoutMs: 5_000,
     restartDelaysMs: [20, 20, 20, 20, 20],
+    ...(overrides.pageDir ? { pageDir: overrides.pageDir } : {}),
     ...(overrides.healthIntervalMs ? { healthIntervalMs: overrides.healthIntervalMs } : {}),
   })
   hosts.push(h)
@@ -94,6 +95,18 @@ const runs = () => Number(fs.readFileSync(path.join(root, 'data', 'weknora-lite'
 const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
 
 describe('WeknoraLiteHost', () => {
+  it.each([
+    [() => '/app/knowledge-page', true],
+    [() => null, false],
+  ])('launches with the App’s page when there is one, and without it all the same (FU-271, %#)', async (pageDir, served) => {
+    const h = host({ pageDir })
+    await h.start()
+    await until(h, (x) => x.state === 'healthy')
+    const env = JSON.parse(fs.readFileSync(path.join(root, 'data', 'weknora-lite', 'env.json'), 'utf8')) as string[]
+    expect(env.includes('AGENT24_KNOWLEDGE_EMBED_ADMIN_DIR')).toBe(served)
+    expect(env.includes('AGENT24_KNOWLEDGE_UI_SESSION_KEY')).toBe(served)
+  })
+
   it('starts, reads the handshake, and keeps the key in main only', async () => {
     const h = host()
     expect(h.credential()).toBeNull()
