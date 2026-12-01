@@ -353,3 +353,6 @@
 - [ ] FU-324 · C · src=David · 2026-11-30 · 以后做：上传 GitHub 社交预览图（仓库链接分享时的卡片图）。图已出：`docs/design/vi/assets/agent24-social-preview.png`（1280×640）；仓库管理员在 Settings → General → Social preview 里上传。
 - [ ] FU-325 · C · src=Codex 评审 · 2026-11-30 · 文档列表按标题「…（转换）.pdf」加同名 Office 原件认自动转换的 PDF；用户自己导入的文件恰好这样命名时会归到「自动转换」筛选里（能看、能删，不丢）。要更准可改用转换记录认。
 - [ ] FU-326 · C · src=PR-Daemon #2167 · 2026-12-01 · `apps/desktop/src/main/backend-manager.ts` 的 `start()` 在 userStopped / startGate 分支的 await 之后没有查 `disposed`；`stop()` 恰在这期间发生会留下一个 `setInterval`，`tick()` 直接返回、不会重生进程，实际无害。改法：设定时器前加 `if (this.disposed) return`。
+- [ ] FU-327 · C · src=PR-Daemon #2171 N1 · 2026-12-01 · 知识页自修重启精简版期间用户关掉知识库：`KnowledgeSetEnabled` 等 `setEnabled()` 完成才停精简版，`LiteKnowledge.restart()` 可能先把它拉起来，`setEnabled()` 失败时会一直开到下次切换。改法：`restart()` 停完后再问一次 `wantsLite()`；`KnowledgeSetEnabled`、`KnowledgeSetSource` 用 `.finally` 跟随实际状态。
+- [ ] FU-328 · C · src=PR-Daemon #2171 · 2026-12-01 · 受限对话的停用说明：策略读不到（查询失败、固定技能缺标签、快照为空）时也写「用到了来源受限的资料」，原因不准；装了出网闸门时 `knowledge_search` 的预判偏松（仍会在调用时被拒）；`execute.rs` 的 `FIRST_SEARCH` 文档注释错位，`withhold_refused_by_sources` 只有测试在用。
+- [ ] FU-329 · C · src=PR-Daemon #2171 · 2026-12-01 · 知识页自修：人工「再查一次」会并入正在跑的自动那次（再点即可）；「交给助理」会覆盖输入框里的草稿；`activeTarget().endpoint` 格式不对时 `new URL` 会抛，退回普通提示。
