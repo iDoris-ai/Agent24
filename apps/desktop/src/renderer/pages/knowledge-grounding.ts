@@ -44,21 +44,24 @@ export function grounding(text: string, knowledge: RunKnowledge | null): Groundi
   return { kind: read.size > 0 ? 'read' : 'nothingRead', unread }
 }
 
-/** A 「来源 / Sources」 list at the end of an answer: the marker at a line's
- * start or after a sentence, then the rest of the text. */
-const SOURCES_AT_END = /(^|\n|[。！？!?；;])[ \t]*(?:[#*_>-]+[ \t]*)*(?:(?:参考)?来源(?:\s*[/／]\s*Sources)?|Sources)[*_]*[ \t]*(?:[:：]|\n|$)[\s\S]*$/i
+/** The list an answer closes with, as `knowledge_search` asks for it: the
+ * 「来源 / Sources」 marker at a line's start or after a sentence, then the last
+ * block of the text (no blank line, heading or `**field**` after its lines). */
+const SOURCES_AT_END = /(^|\n|[。！？!?；;])[ \t]*(?:[#*_>-]+[ \t]*)*(来源\s*[/／]\s*Sources|(?:参考)?来源|Sources)[*_]*[ \t]*(?:[:：][*_]*[ \t]*|\n+|$)((?:(?!\n\s*\n|\n[ \t]*(?:#|\*\*|[^\n:：]{1,10}[:：]))[\s\S])*)$/i
 const SOURCES_MAX = 600
 
 /** UI-23 (David 2026-12-02): an answer that did not search Knowledge has no
- * source in it, so the list it closes with is not shown. A list with a web
- * address stays: that one the run may have fetched. */
+ * source in it, so the list it closes with is not shown. 「来源」 alone is also
+ * an ordinary heading or field, so it counts only with a `document#chunk` in
+ * it. A list with a web address stays: that one the run may have fetched. */
 export function withoutMadeUpSources(text: string, knowledge: RunKnowledge | null): string {
   if (knowledge === null || knowledge.searched || knowledge.read_chunks.length > 0) return text
-  const found = SOURCES_AT_END.exec(text)
+  const found = SOURCES_AT_END.exec(text.trimEnd())
   if (!found) return text
-  const list = found[0]
-  if (list.length > SOURCES_MAX || /https?:\/\//.test(list)) return text
-  const kept = text.slice(0, found.index + found[1].length).trimEnd()
+  const [block, lead, marker, list] = found
+  if (!/[/／]/.test(marker) && citedChunks(list).length === 0) return text
+  if (block.length > SOURCES_MAX || /https?:\/\//.test(list)) return text
+  const kept = text.slice(0, found.index + lead.length).trimEnd()
   return kept === '' ? text : kept
 }
 

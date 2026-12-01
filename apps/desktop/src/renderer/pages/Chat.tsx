@@ -973,7 +973,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       if (turn.kind === 'answer') {
         const suffix: ReplyLatency = { modelName: null, tier: null, firstTokenMs: null, totalMs: performance.now() - sentAt }
         setDelivery(index, { kind: 'sent' })
-        const text = withKnowledge ? withoutMadeUpSources(turn.text, turn.knowledge) : turn.text
+        const text = first !== null ? withoutMadeUpSources(turn.text, turn.knowledge) : turn.text
         const checked = withKnowledge ? grounding(text, turn.knowledge) : undefined
         // UI polish 03 (David): 「没有检索知识库」 only under a turn Knowledge
         // may answer; writing, 「记住…」 and a document's rewrite or split are

@@ -74,9 +74,23 @@ describe('withoutMadeUpSources (UI-23)', () => {
     ['午餐补助标准为每日200元，交通补贴按实际里程计算。来源 / Sources: 公司制度文件#2023-05-20-143542', '午餐补助标准为每日200元，交通补贴按实际里程计算。'],
     ['《红楼梦》的作者是曹雪芹。\n\n来源 / Sources\n《红楼梦》（knowledge_id:123#chunk_456）', '《红楼梦》的作者是曹雪芹。'],
     ['入职满1年可享5天。来源 / Sources：员工手册#chapter3', '入职满1年可享5天。'],
-    ['答案。\n\n**来源 / Sources**\n- 员工手册', '答案。'],
+    ['答案。\n\n**来源 / Sources**\n- 员工手册\n- 差旅办法 a#b\n', '答案。'],
+    ['答案。\n来源：报销.txt a1#b2', '答案。'],
+    ['答案。来源 / Sources: 无（基于常识回答）', '答案。'],
   ])('drops the list an answer that did not search closes with: %s', (text, shown) => {
     expect(withoutMadeUpSources(text, none)).toBe(shown)
+  })
+  // Codex C1: 「来源」 is an ordinary field or heading too.
+  it.each([
+    '资金流向分为两部分。\n来源：经营收入和融资。\n用途：扩大生产。',
+    '- **作用**：抗氧化\n- **来源**：柑橘\n- **缺乏**：坏血病\n\n总之要多吃水果。',
+    '## 作用\n抗氧化\n\n## 来源\n柑橘\n\n## 缺乏\n坏血病',
+    '**来源：** 柑橘\n**需要量：** 100 毫克',
+    '茶叶的起源有三说。\n来源：云南',
+    '答案。\n\n来源 / Sources\n员工手册\n\n另外请注意有效期。',
+    '答案。\n来源 / Sources：员工手册\n注意：以上仅供参考',
+  ])('keeps an answer whose 「来源」 is not the list it closes with: %s', (text) => {
+    expect(withoutMadeUpSources(text, none)).toBe(text)
   })
   it('keeps the rest: one that searched, no binding, a web address, the word in a sentence, nothing else left', () => {
     const list = '答案。\n来源 / Sources\n报销.txt'
