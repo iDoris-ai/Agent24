@@ -1254,10 +1254,11 @@ const JUDGE_PROMPT: &str = "判断用户这句话是否需要先查用户的知�
 /// Long enough for a local model to be loaded first.
 const JUDGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Whether the model's answer to [`JUDGE_PROMPT`] is 「查」.
+/// Whether the model's answer to [`JUDGE_PROMPT`] is 「查」; 「不用查」 and
+/// 「无需查」 are no, as 「不查」 is.
 fn says_search(answer: &str) -> bool {
     let answer = answer.rsplit("</think>").next().unwrap_or(answer);
-    answer.contains('查') && !answer.contains("不查")
+    answer.contains('查') && !answer.contains(['不', '无'])
 }
 
 /// 0.6.75 (General): the whole result (ten passages, every field) took a

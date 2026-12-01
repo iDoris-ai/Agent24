@@ -375,7 +375,10 @@ async fn a_knowledge_judge_decides_whether_the_query_is_searched_first() {
     for (judge, searched) in [
         (Some("查"), 1),
         (Some("<think>\n\n</think>\n\n查"), 1),
+        (Some("<think>不查？</think>查"), 1),
         (Some("不查"), 0),
+        (Some("不用查"), 0),
+        (Some("无需查"), 0),
         (Some("pong"), 0),
         (None, 0),
     ] {

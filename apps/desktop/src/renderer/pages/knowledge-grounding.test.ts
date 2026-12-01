@@ -89,8 +89,15 @@ describe('withoutMadeUpSources (UI-23)', () => {
     '茶叶的起源有三说。\n来源：云南',
     '答案。\n\n来源 / Sources\n员工手册\n\n另外请注意有效期。',
     '答案。\n来源 / Sources：员工手册\n注意：以上仅供参考',
+    '模板如下：\n~~~text\n来源 / Sources: manual entry\n保留本行\n~~~',
   ])('keeps an answer whose 「来源」 is not the list it closes with: %s', (text) => {
     expect(withoutMadeUpSources(text, none)).toBe(text)
+  })
+  it.each(['-', '_', '*', '#', '>', '- ', '* '])('reads a long rule of %j at once', (mark) => {
+    const at = performance.now()
+    const text = `答案。\n${mark.repeat(200)}\n后面还有。${mark.repeat(200)}`
+    expect(withoutMadeUpSources(text, none)).toBe(text)
+    expect(performance.now() - at).toBeLessThan(200)
   })
   it('keeps the rest: one that searched, no binding, a web address, the word in a sentence, nothing else left', () => {
     const list = '答案。\n来源 / Sources\n报销.txt'
