@@ -44,6 +44,29 @@ export function grounding(text: string, knowledge: RunKnowledge | null): Groundi
   return { kind: read.size > 0 ? 'read' : 'nothingRead', unread }
 }
 
+/** The list an answer closes with, as `knowledge_search` asks for it: the
+ * 「来源 / Sources」 marker at a line's start or after a sentence, then the last
+ * block of the text (no blank line, heading or `**field**` after its lines).
+ * One class in front of the marker: nested repeats there took seconds on a
+ * 30-dash rule (PR-Daemon #2175 B1). */
+const SOURCES_AT_END = /(^|\n|[。！？!?；;])[ \t#*_>-]*(来源\s*[/／]\s*Sources|(?:参考)?来源|Sources)[*_]*[ \t]*(?:[:：][*_]*[ \t]*|\n+|$)((?:(?!\n\s*\n|\n[ \t]*(?:#|\*\*|[^\n:：]{1,10}[:：]))[\s\S])*)$/i
+const SOURCES_MAX = 600
+
+/** UI-23 (David 2026-12-02): an answer that did not search Knowledge has no
+ * source in it, so the list it closes with is not shown. 「来源」 alone is also
+ * an ordinary heading or field, so it counts only with a `document#chunk` in
+ * it. A list with a web address stays: that one the run may have fetched. */
+export function withoutMadeUpSources(text: string, knowledge: RunKnowledge | null): string {
+  if (knowledge === null || knowledge.searched || knowledge.read_chunks.length > 0) return text
+  const found = SOURCES_AT_END.exec(text.trimEnd())
+  if (!found) return text
+  const [block, lead, marker, list] = found
+  if (!/[/／]/.test(marker) && citedChunks(list).length === 0) return text
+  if (block.length > SOURCES_MAX || /https?:\/\/|^\s*(?:```|~~~)/m.test(list)) return text
+  const kept = text.slice(0, found.index + lead.length).trimEnd()
+  return kept === '' ? text : kept
+}
+
 /** L7-K0: what a run's searches came to, as the daemon's record says it
  * (`GET /runs/{id}` `knowledge`), for the line under an answer. Never says
  * which passage the answer used: only what was found. null: no search to

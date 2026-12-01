@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { askWithKnowledge, createChatSession, CROSS_HINT, KNOWLEDGE_HINT, knowledgePrompt, MAX_WAIT_MS, mayUseKnowledge } from './chat-knowledge'
+import { askWithKnowledge, createChatSession, CROSS_HINT, KNOWLEDGE_HINT, knowledgeFirst, knowledgePrompt, MAX_WAIT_MS, mayUseKnowledge } from './chat-knowledge'
 
 type Req = { method: string; path: string; body?: unknown }
 const ok = (data: unknown) => ({ ok: true, status: 200, data })
@@ -90,14 +90,21 @@ describe('mayUseKnowledge', () => {
   })
 })
 
-describe('retrieval is the model\'s decision (David 2026-12-01, D1 C)', () => {
-  it('the run never names a knowledge_query, and the hint does not claim a search was made', async () => {
-    const proxy = vi.fn()
-      .mockResolvedValueOnce({ ok: true, status: 201, data: { id: 'r1' } })
-      .mockResolvedValue({ ok: true, status: 200, data: { status: 'completed', output: { text: 'ok' } } })
-    await askWithKnowledge(knowledgePrompt('烧开水要多久'), 's1', { proxy, sleep: async () => {} })
-    expect(proxy.mock.calls[0][0].body).toEqual({ prompt: `${KNOWLEDGE_HINT}\n烧开水要多久`, session_id: 's1' })
+describe('retrieval is the model\'s decision, asked on its own (David 2026-12-02)', () => {
+  it('names what to search and what to judge only on a turn that has them', async () => {
+    const run = proxyWith([{ status: 'completed', output: { text: 'ok' } }])
+    await askWithKnowledge(knowledgePrompt('烧开水要多久'), 's1', { proxy: run.proxy, sleep: async () => {} }, false, null, knowledgeFirst('烧开水要多久', null))
+    expect(run.calls[0]?.body).toEqual({ prompt: `${KNOWLEDGE_HINT}\n烧开水要多久`, session_id: 's1', knowledge_query: '烧开水要多久', knowledge_judge: '用户：烧开水要多久' })
+    const plain = proxyWith([{ status: 'completed', output: { text: 'ok' } }])
+    await askWithKnowledge('写一首诗', 's1', { proxy: plain.proxy, sleep: async () => {} })
+    expect(plain.calls[0]?.body).toEqual({ prompt: '写一首诗', session_id: 's1' })
     expect(KNOWLEDGE_HINT).not.toMatch(/已先|已经查/)
+  })
+  it('searches a follow-up with the words before it, a whole question as said', () => {
+    expect(knowledgeFirst('那住宿呢？', '公司的出差\n餐费标准是多少？')).toEqual({ query: '公司的出差 餐费标准是多少？ 那住宿呢？', judge: '上一句：公司的出差 餐费标准是多少？\n用户：那住宿呢？' })
+    expect(knowledgeFirst('公司的出差餐费标准是每天多少？', '你好')).toEqual({ query: '公司的出差餐费标准是每天多少？', judge: '上一句：你好\n用户：公司的出差餐费标准是每天多少？' })
+    expect(knowledgeFirst('那住宿呢？', '  ').query).toBe('那住宿呢？')
+    expect(knowledgeFirst('那住宿呢？', '长'.repeat(500)).query).toHaveLength(200 + 1 + 5)
   })
 })
 

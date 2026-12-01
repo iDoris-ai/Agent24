@@ -4,7 +4,7 @@ use agent24_core::util::{now_iso8601, ulid};
 use agent24_protocol::{Run, RunCreate, RunInput, RunStatus};
 use agent24_store::StoreError;
 
-use super::{InboundOrigin, InboundRunStart, PersistOutcome, RunManager, RunStart};
+use super::{InboundOrigin, InboundRunStart, KnowledgeFirst, PersistOutcome, RunManager, RunStart};
 use crate::SkillProviderSource;
 use crate::skill_inject;
 use crate::{AgentError, SkillAdmissionError, workspace_now, zero_usage};
@@ -161,7 +161,10 @@ impl RunManager {
         } else {
             now_iso8601()
         };
-        let knowledge_query = create.knowledge_query.clone();
+        let knowledge_first = create.knowledge_query.clone().map(|query| KnowledgeFirst {
+            query,
+            judge: create.knowledge_judge.clone(),
+        });
         let run = Run {
             id: format!("run_{}", ulid()),
             session_id: create.session_id.clone(),
@@ -219,11 +222,11 @@ impl RunManager {
             }
         }
         // Inbound runs are not the account owner asking: no search first.
-        if let Some(query) = knowledge_query.filter(|_| inbound.is_none()) {
+        if let Some(first) = knowledge_first.filter(|_| inbound.is_none()) {
             self.knowledge_queries
                 .lock()
                 .await
-                .insert(run.id.clone(), query);
+                .insert(run.id.clone(), first);
         }
         if let Some(origin) = &inbound {
             // Before spawn, so execute cannot finish (and try to mark done)

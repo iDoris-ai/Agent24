@@ -67,6 +67,7 @@ async fn paused_snapshot_notice_is_host_system_and_neighbors_are_present() {
     let run = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: Some("snap-pause".into()),
             workspace_id: None,
@@ -168,6 +169,7 @@ async fn recall_snapshot_stores_sorted_assertion_id_array() {
     let run = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: None,
             workspace_id: None,

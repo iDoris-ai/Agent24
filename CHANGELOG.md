@@ -20,6 +20,7 @@ All notable changes to Agent24 are documented here. This project adheres to
 
 ## [Unreleased]
 
+- 知识库开着时，回答前先由模型单独判断这句话要不要查知识库，要查就先查再答。没查知识库的回答，末尾自己写的「来源」一段不再显示。
 - 对话里每条回答下面可以「存成 Word」或「存成 Markdown」：点了才存，写进「下载」，不覆盖同名文件。
 - **内核迁移 0031–0033（升级后不能回退）**：升级到带这三条 store 迁移的版本以后，之前的版本会拒绝打开这个库
   （`migration 31 was previously applied but is missing`），库本身不动。要回退，只能恢复升级前的备份，光换回旧二进制不行，

@@ -259,6 +259,7 @@ async fn send_copy_keeps_user_prompt_shaped_like_recall() {
     let run = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: None,
             workspace_id: None,
@@ -307,6 +308,7 @@ async fn send_copy_keeps_session_history_shaped_like_recall() {
     let run = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: Some("trim-hist".into()),
             workspace_id: None,
@@ -342,6 +344,7 @@ async fn send_copy_trims_revoked_ids_from_real_host_recall() {
     let run = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             session_id: None,
             workspace_id: None,
