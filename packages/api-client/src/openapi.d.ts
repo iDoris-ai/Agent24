@@ -387,7 +387,7 @@ export interface paths {
         get?: never;
         /**
          * Save the default chat model
-         * @description ProductHost only. The id is stored in the daemon's existing settings kv and used on the next local completion that does not name a model. If iDoris is connected, first replace its daily role binding using the current source and preserving other bindings. A failed connect returns an IdorisFailure and leaves the saved value unchanged. Empty, longer than 128 characters, or containing a control character is 400. The memory base missing is 503.
+         * @description ProductHost only. The id is stored in the daemon's existing settings kv and used on the next local completion that does not name a model. If iDoris is connected, first replace its daily role binding using the current source and preserving other bindings. A failed connect returns an IdorisFailure and leaves the saved value unchanged. If the daily model cannot be confirmed, returns 409 without saving the preference. Empty, longer than 128 characters, or containing a control character is 400. The memory base missing is 503.
          */
         put: operations["putDefaultModel"];
         post?: never;
@@ -5726,7 +5726,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         models: components["schemas"]["Model"][];
-                        /** @description The daemon's current default chat model. A saved value wins over DEFAULT_MODEL, which wins over Qwen3-8B-4bit. Null only when this router was built without one. */
+                        /** @description Default for daily chat on the active route. With iDoris, this is the effective daily role model, or null when unknown. Other routes report the router default. Individual completions report their serving model separately. */
                         default_model?: string | null;
                     };
                 };

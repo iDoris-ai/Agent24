@@ -49,46 +49,20 @@ impl UsageCounters {
 pub async fn get_models(State(state): State<AppState>) -> Response {
     let cancel = state.shutdown.child_token();
     let models: Vec<Model> = state.router.models(&cancel).await;
-    // ME4-desktop-model-ui: the daemon's OWN `DEFAULT_MODEL` (router.rs
-    // `from_env`), not a client-side guess from this same list — the
-    // desktop topbar was picking `models[0]`-ish from a locally-filtered
-    // oMLX list, which could land on an OCR/VL model oMLX happens to serve
-    // first. `None` when this router was never built with one (tests, a
-    // hand-built router) — a client seeing `null` here must say "unknown",
-    // never fall back to guessing itself.
-    // Loop 4: with chat answered by iDoris (#1945) and no default saved here,
-    // the default is the model iDoris was connected with for `daily`, not
-    // `null` (which the topbar shows as 「模型服务未就绪」 while chat works).
-    let default_model = match state.router.default_model() {
-        Some(model) => Some(model),
-        None if state.router.idoris_gateway().is_ok() => {
-            let daily = match &state.idoris_host {
-                Some(host) => host.daily_model().await,
-                None => None,
-            };
-            idoris_default(&models, daily)
-        }
-        None => None,
-    };
+    let default_model = effective_chat_default(&state).await;
     Json(serde_json::json!({ "models": models, "default_model": default_model })).into_response()
 }
 
-/// The default to show while chat goes through iDoris and nothing is saved:
-/// the model iDoris was connected with for `daily`, or, when the install
-/// receipt does not say (an instance connected by an older daemon: General
-/// 11-21 on 0.6.66), the first model iDoris itself lists.
-fn idoris_default(models: &[Model], daily: Option<String>) -> Option<String> {
-    daily.or_else(|| {
-        models
-            .iter()
-            // PR-Daemon #1954 L5: a chat model only, never an embedding or
-            // OCR model iDoris happens to list first; none, then null.
-            .find(|m| {
-                m.provider.starts_with("idoris")
-                    && agent24_idoris::idoris_host::is_chat_model_id(&m.id)
-            })
-            .map(|m| m.id.clone())
-    })
+async fn effective_chat_default(state: &AppState) -> Option<String> {
+    if !state.router.routes_chat_via_idoris() {
+        state.router.default_model()
+    } else if let Some(host) = &state.idoris_host
+        && state.router.idoris_gateway().is_ok()
+    {
+        host.daily_model().await
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,6 +73,10 @@ pub(crate) struct PutDefaultModelBody {
 /// `PUT /api/v1/models/default` — save the default chat model and use it on
 /// the next model-less completion. Elevated: ProductHost writes it directly;
 /// a service-mode shell confirms presence first.
+///
+/// On an iDoris route, or when a daily binding already exists, the save
+/// happens only after that binding is the requested model. A host with no
+/// connection is left on the router-default path.
 pub async fn put_default_model(
     State(state): State<AppState>,
     body: Result<Json<PutDefaultModelBody>, axum::extract::rejection::JsonRejection>,
@@ -127,9 +105,19 @@ pub async fn put_default_model(
         }
     };
     if let Some(host) = &state.idoris_host
+        && host.daily_model().await.as_deref() != Some(&model)
         && let Err(code) = host.replace_daily_model(&model).await
     {
         return crate::idoris_routes::failure(code);
+    }
+    if state.router.routes_chat_via_idoris()
+        && effective_chat_default(&state).await.as_deref() != Some(&model)
+    {
+        return error_response(
+            StatusCode::CONFLICT,
+            "binding_not_effective",
+            "iDoris could not confirm the selected daily model",
+        );
     }
     if let Err(err) = crate::default_model::store_default(&kv, &model).await {
         tracing::error!("writing default chat model: {err}");
@@ -1831,35 +1819,11 @@ mod tests {
     }
 
     /// ME4-desktop-model-ui: `default_model` rides alongside `models` so the
-    /// desktop topbar can ask the daemon "what's your real default" instead
-    /// of guessing from a client-side model list. `state_with_stub`'s router
-    /// is built with `with_defaults` (never `from_env`), so this pins the
-    /// OTHER half of the contract: a router with no configured default
-    /// reports an explicit `null`, not a missing key.
-    #[test]
-    fn the_idoris_default_is_its_daily_model_else_the_first_model_it_lists() {
-        let model = |id: &str, provider: &str| Model {
-            id: id.into(),
-            provider: provider.into(),
-            tier: "local".into(),
-            loaded: true,
-        };
-        let listed = [
-            model("other", "omlx"),
-            model("bge-m3-mlx-fp16", "idoris-local"),
-            model("Qwen3-8B-4bit", "idoris-local"),
-        ];
-        assert_eq!(
-            super::idoris_default(&listed, Some("daily".into())).as_deref(),
-            Some("daily")
-        );
-        assert_eq!(
-            super::idoris_default(&listed, None).as_deref(),
-            Some("Qwen3-8B-4bit")
-        );
-        assert_eq!(super::idoris_default(&listed[..2], None), None);
-    }
-
+    /// desktop topbar can ask the daemon what actually answers a model-less
+    /// chat. `state_with_stub`'s router is built with `with_defaults` (never
+    /// `from_env`) and has no iDoris gateway, so a router with no configured
+    /// default reports an explicit `null`, not a missing key and not
+    /// `models[0]`.
     #[tokio::test]
     async fn get_models_includes_the_daemons_default_model_field() {
         let state = state_with_stub().await;
