@@ -54,6 +54,53 @@ describe('ChatPage', () => {
     )
   })
 
+  // D2: saved only when pressed, only under a reply of the model's.
+  it('saves a reply as a file when asked, named after the conversation', async () => {
+    const saveReply = vi.fn().mockResolvedValue({ ok: true, name: '签证材料.docx' })
+    const revealDownload = vi.fn().mockResolvedValue(true)
+    Object.assign(window.agent24, { saveReply, documents: { revealDownload } })
+    mockBackendProxy.mockResolvedValue({ ok: true, status: 200, data: { message: { content: '# 同意书\n\n本人同意。' } } })
+    render(<ChatPage />)
+    expect(screen.queryByText('存成 Word')).toBeNull()
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: '签证材料' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    const word = await screen.findByText('存成 Word')
+    expect(saveReply).not.toHaveBeenCalled()
+    fireEvent.click(word)
+    expect(saveReply).toHaveBeenCalledWith({ title: '签证材料', text: '# 同意书\n\n本人同意。', format: 'docx' })
+    await screen.findByText('已存到「下载」：签证材料.docx')
+    fireEvent.click(screen.getByText('在 Finder 中显示'))
+    expect(revealDownload).toHaveBeenCalledWith('签证材料.docx')
+    saveReply.mockRejectedValueOnce(new Error('no'))
+    fireEvent.click(screen.getByText('存成 Markdown'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('没能存成文件。')
+    expect(saveReply).toHaveBeenLastCalledWith(expect.objectContaining({ format: 'md' }))
+  })
+
+  // Codex C2: a reply that starts with the warning sign is a reply.
+  it.each([['⚠️ 提交前请核对', 1], ['', 0]])('offers a file for the reply %j: %i', async (content, count) => {
+    Object.assign(window.agent24, { saveReply: vi.fn() })
+    mockBackendProxy.mockResolvedValue({ ok: true, status: 200, data: { message: { content } } })
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: 'Hi' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    await waitFor(() => expect(document.querySelector('.message-meta')).not.toBeNull())
+    expect(screen.queryAllByText('存成 Word')).toHaveLength(count)
+  })
+
+  it('offers no file for a failure', async () => {
+    Object.assign(window.agent24, { saveReply: vi.fn() })
+    mockBackendProxy.mockResolvedValue({ ok: false, status: 500, data: { error: 'boom' } })
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: 'Hi' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    await waitFor(() => expect(document.querySelector('.message-warning')).not.toBeNull())
+    expect(screen.queryByText('存成 Word')).toBeNull()
+  })
+
   // M1-T12: every `/api/v1/chat` call carries this conversation's session_id
   // (a daemon-side D1 memory key), and it stays the SAME across multiple
   // sends within one mounted conversation but differs across conversations

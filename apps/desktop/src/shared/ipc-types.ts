@@ -170,6 +170,8 @@ export const IpcChannels = {
   DocumentsExportTranslation: 'documents:export-translation',
   /** D4: show an exported file of the Downloads folder in Finder (its name only). */
   DocumentsRevealDownload: 'documents:reveal-download',
+  /** D2: an assistant reply saved to Downloads as a file. */
+  ChatSaveReply: 'chat:save-reply',
   /** D5a: a library document's file saved to Downloads (its id, its title). */
   DocumentsSaveDownload: 'documents:save-download',
   /** L8 DOC-4: a clean copy saved where the user picks, then its receipt. */
@@ -933,6 +935,19 @@ export interface TranslationExportResult {
   docxName?: string
   code?: string
   message?: string
+}
+
+/** D2: a reply's text to save; Markdown keeps it as it is. */
+export interface ReplyExportRequest {
+  title: string
+  text: string
+  format: 'docx' | 'md'
+}
+
+/** `name`: the file in the Downloads folder. */
+export interface ReplyExportResult {
+  ok: boolean
+  name?: string
 }
 
 /** D2b: whether the Agent may use the documents library (host grant, 30 days). */
