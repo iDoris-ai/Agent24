@@ -338,13 +338,24 @@ pub async fn upstream_models(input: &str) -> Result<Vec<String>, Code> {
 pub(super) fn bootstrap_daily(
     models: &[String],
     recommendation: Option<&serde_json::Value>,
-) -> Option<String> {
+    saved: Option<&str>,
+) -> Result<String, Code> {
+    // A saved default is the only choice. Missing from the catalogue is an
+    // error, never the first listed chat model.
+    if let Some(saved) = saved.map(str::trim).filter(|id| !id.is_empty()) {
+        return if models.iter().any(|id| id == saved) && is_chat_model_id(saved) {
+            Ok(saved.to_owned())
+        } else {
+            Err(Code::ModelNotFound)
+        };
+    }
     recommendation
         .filter(|r| r["installed"].as_bool() == Some(true))
         .and_then(|r| r["model_id"].as_str())
         .filter(|id| models.iter().any(|m| m == id) && is_chat_model_id(id))
         .map(str::to_owned)
         .or_else(|| models.iter().find(|m| is_chat_model_id(m)).cloned())
+        .ok_or(Code::OmlxUnreachable)
 }
 
 impl IdorisHost {
@@ -379,6 +390,12 @@ impl IdorisHost {
             wait_operation(self, &operation.operation_id).await?;
         }
         let status = self.status().await;
+        if status.state == State::Starting
+            && let Some(id) = status.current_operation.as_deref()
+        {
+            wait_operation(self, id).await?;
+        }
+        let status = self.status().await;
         if status.state == State::NotConfigured || status.roles.is_empty() {
             let candidates = match candidate_override {
                 Some(candidates) => candidates,
@@ -393,11 +410,15 @@ impl IdorisHost {
                         && candidate.models.iter().any(|m| is_chat_model_id(m))
                 })
                 .ok_or(Code::OmlxUnreachable)?;
-            let recommendation = self
-                .read_model_cli(&["recommend", "--role", "chat", "--json"])
-                .await;
-            let daily_model = bootstrap_daily(&candidate.models, recommendation.as_ref())
-                .ok_or(Code::OmlxUnreachable)?;
+            let saved = self.persisted_daily();
+            let recommendation = if saved.is_none() {
+                self.read_model_cli(&["recommend", "--role", "chat", "--json"])
+                    .await
+            } else {
+                None
+            };
+            let daily_model =
+                bootstrap_daily(&candidate.models, recommendation.as_ref(), saved.as_deref())?;
             let operation = self
                 .connect(
                     ConnectRequest {
@@ -422,7 +443,79 @@ impl IdorisHost {
             let operation = self.submit(Action::Start, Some(&key("start"))).await?;
             wait_operation(self, &operation.operation_id).await?;
         }
+        if let Some(saved) = self.persisted_daily() {
+            self.align_persisted_daily(&saved).await?;
+        }
         Ok(())
+    }
+    /// The daemon calls this with the validated memory-base default, after that
+    /// read and before this background bootstrap.
+    pub fn use_persisted_daily(&self, model: String) {
+        *self
+            .preferred_daily
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(model);
+    }
+    fn persisted_daily(&self) -> Option<String> {
+        self.preferred_daily
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+    /// An automatic `core-connect-*` whose current receipt still matches, with
+    /// a daily binding other than `saved`. Manual edits do not match.
+    pub async fn saved_daily_needs_hold(&self, saved: &str) -> bool {
+        self.legacy_auto_connection(saved).await.is_some()
+    }
+    async fn legacy_auto_connection(&self, saved: &str) -> Option<ConnectRequest> {
+        let inner = self.inner.lock().await;
+        let installation = inner.installation.as_ref()?;
+        let current = installation.connection.as_ref()?;
+        let receipt = installation.verification.as_ref()?;
+        if current.daily_model == saved || current.daily_model != receipt.model_id {
+            return None;
+        }
+        // A later manual connect has its own verification receipt, even if it
+        // selected precisely the same models as an earlier automatic connect.
+        inner
+            .operations
+            .values()
+            .any(|op| {
+                op.action == Action::Connect
+                    && op.result == Some(Outcome::Succeeded)
+                    && op.idempotency_key.starts_with("core-connect-")
+                    && op.verification.as_ref() == Some(receipt)
+            })
+            .then(|| current.clone())
+    }
+    async fn align_persisted_daily(self: &Arc<Self>, saved: &str) -> Result<(), Code> {
+        let Some(current) = self.legacy_auto_connection(saved).await else {
+            return Ok(());
+        };
+        let models: Vec<String> = self
+            .omlx_models()
+            .await?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        if !models.iter().any(|id| id == saved) || !is_chat_model_id(saved) {
+            // Read-only: do not replace, so a 30s retry cannot rotate keys.
+            return Err(Code::ModelNotFound);
+        }
+        let old_daily = current.daily_model.clone();
+        let mut request = current;
+        request.daily_model = saved.to_owned();
+        if request.deep_model.as_deref() == Some(old_daily.as_str()) {
+            request.deep_model = Some(saved.to_owned());
+        }
+        request.replace = true;
+        let operation = self
+            .connect(
+                request,
+                Some(&format!("align-{}", uuid::Uuid::new_v4().simple())),
+            )
+            .await?;
+        wait_operation(self, &operation.operation_id).await
     }
     /// Constructor injection is available before the host is shared with routes.
     pub fn with_provisioner(

@@ -2135,17 +2135,31 @@ fn bootstrap_recommendation_requires_installed_candidate() {
         json!({}),
     ] {
         assert_eq!(
-            bootstrap_daily(&models, Some(&recommendation)).as_deref(),
-            Some("first-chat")
+            bootstrap_daily(&models, Some(&recommendation), None).as_deref(),
+            Ok("first-chat")
         );
     }
     assert_eq!(
         bootstrap_daily(
             &models,
-            Some(&json!({"model_id":"second-chat", "installed":true}))
+            Some(&json!({"model_id":"second-chat", "installed":true})),
+            None,
         )
         .as_deref(),
-        Some("second-chat")
+        Ok("second-chat")
+    );
+    assert_eq!(
+        bootstrap_daily(
+            &models,
+            Some(&json!({"model_id": "first-chat", "installed": true})),
+            Some("second-chat")
+        )
+        .as_deref(),
+        Ok("second-chat")
+    );
+    assert_eq!(
+        bootstrap_daily(&models, None, Some("missing-27b")),
+        Err(Code::ModelNotFound)
     );
 }
 
@@ -2538,5 +2552,190 @@ async fn lite_embedding_issues_again_when_idoris_no_longer_has_the_saved_key() {
     assert_eq!(saved_id(), id3);
     drop(first);
     x.assert_safe();
+    x.f.host.shutdown().await.unwrap();
+}
+
+const UI26_SMALL: &str = "Qwen3-0.6B-4bit";
+const UI26_SAVED: &str = "Qwen3.6-27B-MLX-6bit";
+
+fn ui26_catalogue(recommendation: Option<&str>) -> serde_json::Value {
+    let mut value = json!({"local_models": [
+        {"omlx_id": UI26_SMALL, "kind": "chat", "size_bytes": 42},
+        {"omlx_id": UI26_SAVED, "kind": "chat", "size_bytes": 42},
+        {"omlx_id": "Hand-Deep", "kind": "chat", "size_bytes": 42},
+        {"omlx_id": "bge-m3-mlx-fp16", "kind": "embedding", "size_bytes": 42}
+    ]});
+    if let Some(model) = recommendation {
+        value["recommendation"] = json!({"model_id": model, "installed": true});
+    }
+    value
+}
+
+async fn ui26_chat(
+    router: &ModelRouter,
+    complexity: agent24_models::router::Complexity,
+) -> Result<String, agent24_models::ModelError> {
+    use agent24_models::router::TaskProfile;
+    use agent24_models::{CompletionRequest, Msg};
+    let served = router
+        .complete_served(
+            TaskProfile {
+                complexity,
+                ..TaskProfile::default()
+            },
+            &CompletionRequest {
+                messages: vec![Msg::user("Hi")],
+                model: None,
+                tools: vec![],
+                response_format: None,
+                max_tokens: std::num::NonZeroU32::new(1),
+                disable_thinking: true,
+                idoris_headroom_confirmed: false,
+                temperature: None,
+                progress: None,
+            },
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await?;
+    served
+        .response
+        .model_id
+        .ok_or_else(|| agent24_models::ModelError::Provider("missing model".into()))
+}
+
+/// The persisted 27B wins over an installed recommendation and the first catalogue row.
+#[tokio::test]
+async fn ui26_first_connect_uses_the_persisted_daily_model() {
+    let _serial = BOOTSTRAP_SERIAL.lock().await;
+    let x = ConnectedFixture::new().await;
+    x.scenario(ui26_catalogue(Some(UI26_SMALL)));
+    x.f.host.use_persisted_daily(UI26_SAVED.into());
+    x.f.host.bootstrap_core().await.unwrap();
+    assert_eq!(x.f.host.daily_model().await.as_deref(), Some(UI26_SAVED));
+    assert_eq!(
+        ui26_chat(&x.f.router, agent24_models::router::Complexity::Simple)
+            .await
+            .unwrap(),
+        UI26_SAVED
+    );
+    x.f.host.shutdown().await.unwrap();
+}
+
+/// A saved model that is not in the catalogue is an error, not the first row.
+#[tokio::test]
+async fn ui26_missing_persisted_model_is_not_the_first_catalogue_row() {
+    let _serial = BOOTSTRAP_SERIAL.lock().await;
+    let x = ConnectedFixture::new().await;
+    x.scenario(json!({"local_models": [
+        {"omlx_id": UI26_SMALL, "kind": "chat", "size_bytes": 42}
+    ]}));
+    x.f.host.use_persisted_daily(UI26_SAVED.into());
+    assert_eq!(x.f.host.bootstrap_core().await, Err(Code::ModelNotFound));
+    assert_eq!(x.f.host.daily_model().await, None);
+    x.f.host.shutdown().await.unwrap();
+}
+
+async fn ui26_stop(x: &ConnectedFixture) {
+    let op = x.f.host.submit(Action::Stop, None).await.unwrap();
+    assert_eq!(x.f.complete(&op).await.result, Some(Outcome::Succeeded));
+}
+
+#[tokio::test]
+async fn ui26_old_auto_connect_is_calibrated_without_repeating_or_keeping_the_small_model() {
+    let _serial = BOOTSTRAP_SERIAL.lock().await;
+    let x = ConnectedFixture::new().await;
+    x.scenario(ui26_catalogue(None));
+    x.f.host.bootstrap_core().await.unwrap();
+    assert_eq!(
+        ui26_chat(&x.f.router, agent24_models::router::Complexity::Simple)
+            .await
+            .unwrap(),
+        UI26_SMALL
+    );
+    ui26_stop(&x).await;
+    let mut record: Installation =
+        serde_json::from_slice(&fs::read(x.f.host.root.join("installation.json")).unwrap())
+            .unwrap();
+    record.connection.as_mut().unwrap().deep_model = Some("Hand-Deep".into());
+    x.f.host.record_installation(record).await.unwrap();
+    let keys = x.keys().len();
+    x.f.host.use_persisted_daily("Not-Installed-27B".into());
+    assert!(x.f.host.saved_daily_needs_hold("Not-Installed-27B").await);
+    x.f.router
+        .hold_ordinary_chat("saved chat model is not bound: Not-Installed-27B");
+    assert_eq!(x.f.host.bootstrap_core().await, Err(Code::ModelNotFound));
+    let blocked = ui26_chat(&x.f.router, agent24_models::router::Complexity::Simple)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(blocked, agent24_models::ModelError::Unavailable(ref reason) if reason.contains("not bound")),
+        "{blocked}"
+    );
+    assert_eq!(x.f.host.bootstrap_core().await, Err(Code::ModelNotFound));
+    assert_eq!(x.keys().len(), keys, "a missing model must not rotate keys");
+    x.f.host.use_persisted_daily(UI26_SAVED.into());
+    x.f.host.bootstrap_core().await.unwrap();
+    x.f.router.release_ordinary_chat();
+    let record = x.f.host.inner.lock().await.installation.clone().unwrap();
+    assert_eq!(record.connection.as_ref().unwrap().daily_model, UI26_SAVED);
+    assert_eq!(
+        record.connection.as_ref().unwrap().deep_model.as_deref(),
+        Some("Hand-Deep")
+    );
+    assert!(record.roles.contains(&Role::Embed));
+    assert!(record.omlx_key_id.is_none());
+    assert!(
+        x.f.router
+            .idoris_gateway()
+            .unwrap()
+            .embedding_available()
+            .is_ok()
+    );
+    assert_eq!(
+        ui26_chat(&x.f.router, agent24_models::router::Complexity::Simple)
+            .await
+            .unwrap(),
+        UI26_SAVED
+    );
+    assert_eq!(
+        ui26_chat(&x.f.router, agent24_models::router::Complexity::Complex)
+            .await
+            .unwrap(),
+        "Hand-Deep"
+    );
+    assert_eq!(x.keys().len(), keys + 1);
+    let after = x.keys().len();
+    x.f.host.bootstrap_core().await.unwrap();
+    assert_eq!(
+        x.keys().len(),
+        after,
+        "a matched binding is not replaced again"
+    );
+    x.assert_safe();
+    x.f.host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ui26_manual_connection_is_not_rewritten() {
+    let _serial = BOOTSTRAP_SERIAL.lock().await;
+    let x = ConnectedFixture::new().await;
+    x.scenario(ui26_catalogue(None));
+    x.f.host.bootstrap_core().await.unwrap();
+    ui26_stop(&x).await;
+    let record = x.f.host.inner.lock().await.installation.clone().unwrap();
+    let mut request = record.connection.unwrap();
+    request.replace = true;
+    let op =
+        x.f.host
+            .connect(request, Some("user-chose-small"))
+            .await
+            .unwrap();
+    assert_eq!(x.f.complete(&op).await.result, Some(Outcome::Succeeded));
+    let keys = x.keys().len();
+    x.f.host.use_persisted_daily(UI26_SAVED.into());
+    assert!(!x.f.host.saved_daily_needs_hold(UI26_SAVED).await);
+    x.f.host.bootstrap_core().await.unwrap();
+    assert_eq!(x.f.host.daily_model().await.as_deref(), Some(UI26_SMALL));
+    assert_eq!(x.keys().len(), keys);
     x.f.host.shutdown().await.unwrap();
 }
