@@ -8,9 +8,9 @@ import { useT } from '../i18n'
 import { settingsMessages } from '../pages/Settings.i18n'
 import { capabilitiesMessages } from './capabilities.i18n'
 
-type Route = { kind: 'page'; page: string; initialTab?: 'general' | 'activity' | 'connections'; key?: number; focus?: 'slots' } | { kind: 'capability'; id: CapabilityId; origin: OpenOrigin }
-const RouteContext = createContext<{ route: Route; navigate: (page: string) => void }>({
-  route: { kind: 'page', page: 'home' }, navigate: () => {},
+export type Route = { kind: 'page'; page: string; initialTab?: 'general' | 'activity' | 'connections'; key?: number; focus?: 'slots' } | { kind: 'capability'; id: CapabilityId; origin: OpenOrigin }
+const RouteContext = createContext<{ route: Route; navigate: (page: string) => void; go: (next: Route) => boolean }>({
+  route: { kind: 'page', page: 'home' }, navigate: () => {}, go: () => false,
 })
 export const useCapabilityRoute = () => useContext(RouteContext)
 
@@ -69,11 +69,12 @@ export function CapabilitiesProvider({ children, rememberPage = false, daemonRea
   // there has not saved; the one showing is not asked about (#1688).
   const go = useCallback((next: Route) => {
     const dirty = samePage(current.current, next) ? [] : [...guards].filter(g => g.dirty())
-    if (dirty.length > 0 && !window.confirm(dirty.map(g => g.message()).find(Boolean) ?? t('leave.unsaved'))) return
+    if (dirty.length > 0 && !window.confirm(dirty.map(g => g.message()).find(Boolean) ?? t('leave.unsaved'))) return false
     if (rememberPage) {
       try { localStorage.setItem(lastPageKey, next.kind === 'page' ? next.page : 'cap:' + next.id) } catch { /* Navigation still works without storage. */ }
     }
     setRoute(next)
+    return true
   }, [guards, t, rememberPage])
   const navigate = useCallback((page: string) => go({ kind: 'page', page }), [go])
   const open = useCallback((id: CapabilityId, origin: OpenOrigin, options?: OpenOptions) => {
@@ -124,7 +125,7 @@ export function CapabilitiesProvider({ children, rememberPage = false, daemonRea
     defs, moduleInventory, manifestsLoaded: moduleInventory !== undefined,
     open,
   }}>
-    <RouteContext.Provider value={{ route, navigate }}>
+    <RouteContext.Provider value={{ route, navigate, go }}>
       <LeaveGuardContext.Provider value={guards}>{children}</LeaveGuardContext.Provider>
     </RouteContext.Provider>
   </CapabilitiesContext.Provider>

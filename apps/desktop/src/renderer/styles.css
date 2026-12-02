@@ -130,8 +130,8 @@ button { cursor: pointer; font-family: var(--font); }
   justify-content: space-between;
   -webkit-app-region: drag;
 }
-/* VI-04: macOS 的红黄绿按钮压在侧栏左上角（hiddenInset），标志往下让开 */
-.app.mac .sidebar-logo { padding-top: 40px; }
+/* VI-04: macOS 的红黄绿按钮压在侧栏左上角（hiddenInset），那一行还有 .window-chrome，标志往下让开 */
+.app.mac .sidebar-logo { padding-top: 50px; }
 .sidebar-logo span { font-size: var(--fs-label); font-weight: 400; color: var(--muted); display: block; margin-top: 2px; }
 .sidebar-logo-text { flex: 1; white-space: nowrap; align-self: center; }
 .sidebar-logo-img { width: 27px; height: 30px; margin-right: 10px; flex-shrink: 0; }

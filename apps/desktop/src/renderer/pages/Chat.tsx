@@ -53,6 +53,7 @@ import { Note, warnedText } from './chat/Note'
 import { SaveReply } from './chat/SaveReply'
 import './chat/chat.css'
 import { setConversationSkill, skillForConversation } from './chat/session-skill'
+import { showingConversation } from '../nav/places'
 
 /** M1-T14: what `/api/v1/chat` ACTUALLY did with an explicit "记住…" turn —
  *  read off the response field, never off the model's own reply text (the
@@ -220,6 +221,8 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   const titleAsked = useRef(new Set<string>())
 
   useEffect(() => { setChatBusy(loading) }, [loading])
+  useEffect(() => { showingConversation(sessionId) }, [sessionId])
+  useEffect(() => () => { showingConversation(null) }, [])
 
   // Every change to a conversation with a prompt in it is saved, memory
   // paused or not (David 11-08).
@@ -733,6 +736,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     setMessages([])
     setInput('')
     const fresh = genChatSessionId()
+    showingConversation(fresh)
     if (skill) setConversationSkill(fresh, skill)
     setSessionId(fresh)
     setCurrentTurn(0)
@@ -751,6 +755,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   const openSaved = async (id: string) => {
     if (requestInFlight.current) return
     const gen = ++switchGen.current
+    showingConversation(id)
     // Already open: nothing to load (the page may be newer than the file);
     // the bump above still drops any other conversation's load under way.
     // Asked to open it, the user sees it: what is unseen is marked seen, also
@@ -760,7 +765,10 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       return
     }
     const record = await loadConversation(id)
-    if (!record || requestInFlight.current || gen !== switchGen.current) return
+    if (!record || requestInFlight.current || gen !== switchGen.current) {
+      if (gen === switchGen.current) showingConversation(sessionId)
+      return
+    }
     const restored = fromRecord(record)
     // Its title was settled when it was new; continuing it asks for none.
     titleAsked.current.add(record.id)

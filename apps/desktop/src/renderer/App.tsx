@@ -36,6 +36,8 @@ import { appMessages } from './App.i18n'
 import { SidebarSearch } from './components/SidebarSearch'
 import { ColumnsContext } from './components/Columns'
 import { Icon } from './components/Icon'
+import { WindowNav } from './components/WindowNav'
+import { useNavigation } from './nav/useNavigation'
 import { StartupPending, type StartupPendingProps } from './startup/StartupPending'
 
 /** ME4-desktop-model-ui: `GET /api/v1/models`'s `default_model` field
@@ -150,6 +152,7 @@ function AppShell({ backendReady, startup }: {
     else navigate(to.page === 'settings' ? 'home' : to.page)
   }
   const mac = isMacPlatform()
+  const { back, forward } = useNavigation({ page, mac })
   // The window's material takes the page's theme; the page is see-through
   // only where the window has a material.
   useEffect(() => { void window.agent24.setUiTheme?.(darkMode ? 'dark' : 'light') }, [darkMode])
@@ -228,7 +231,7 @@ function AppShell({ backendReady, startup }: {
           <div className="sidebar-logo-text">
             <Wordmark className="sidebar-wordmark" />
           </div>
-          <button className="tool-btn" aria-label={t('sidebar.hide')} title={t('sidebar.hide')} onClick={() => setSidebarOpen(false)}><Icon name="panelLeft" /></button>
+          {!mac && <button className="tool-btn" aria-label={t('sidebar.hide')} title={t('sidebar.hide')} onClick={() => setSidebarOpen(false)}><Icon name="panelLeft" /></button>}
         </div>
 
         <SidebarSearch active={searching} setActive={setSearching} openSidebar={() => setSidebarOpen(true)}
@@ -265,8 +268,10 @@ function AppShell({ backendReady, startup }: {
       {/* ── Main ── */}
       <div className={`main${sidebarOpen ? '' : ' sidebar-hidden'}`}>
         <div className="topbar">
-          {!sidebarOpen && (
-            <button className="tool-btn" aria-label={t('sidebar.show')} title={t('sidebar.show')} onClick={() => setSidebarOpen(true)}><Icon name="panelLeft" /></button>
+          {!mac && (
+            <WindowNav back={back} forward={forward} mac={mac}>
+              {!sidebarOpen && <button className="tool-btn" aria-label={t('sidebar.show')} title={t('sidebar.show')} onClick={() => setSidebarOpen(true)}><Icon name="panelLeft" /></button>}
+            </WindowNav>
           )}
           <span className="topbar-title"><span className="topbar-page">{pageTitle}</span><span className="topbar-path" ref={setTopHost} /></span>
           <AppUpdateBadge />
@@ -340,6 +345,16 @@ function AppShell({ backendReady, startup }: {
         {backendReady && selected && !['assistant', 'documents', 'schedules', 'communication', 'voice', 'creative', 'knowledgeBase', 'models', 'memory', 'modules-manager'].includes(selected.page)
           && <CapabilityPage capability={selected} />}
       </div>
+
+      {/* UI-24: beside the traffic lights, at one place however the sidebar is.
+          After the drag regions it lies over: a later no-drag wins. */}
+      {mac && (
+        <div className="window-chrome">
+          <WindowNav back={back} forward={forward} mac={mac}>
+            <button className="tool-btn" aria-label={t(sidebarOpen ? 'sidebar.hide' : 'sidebar.show')} title={t(sidebarOpen ? 'sidebar.hide' : 'sidebar.show')} onClick={() => setSidebarOpen(o => !o)}><Icon name="panelLeft" /></button>
+          </WindowNav>
+        </div>
+      )}
 
       {/* ── Right column ── */}
       <aside className="column-right" aria-label={t('column.label')} hidden={!hasRight || !rightOpen}>
