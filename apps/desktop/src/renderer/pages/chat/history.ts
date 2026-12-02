@@ -30,6 +30,7 @@ let state: HistoryState = initial
 const listeners = new Set<() => void>()
 let opener: ((id: string) => void) | null = null
 let starter: (() => void) | null = null
+let panel: (() => void) | null = null
 
 const api = () => (typeof window === 'undefined' ? undefined : window.agent24?.chatHistory)
 
@@ -354,13 +355,16 @@ export function setChatBusy(busy: boolean): void {
   if (state.busy !== busy) set({ busy })
 }
 
-/** The chat page registers how to open a conversation and start a new one. */
-export function registerChatPage(open: (id: string) => void, start: () => void): () => void {
+/** The chat page registers how to open a conversation, start a new one, and
+ *  go back to the assistant's own panel (the page with no conversation). */
+export function registerChatPage(open: (id: string) => void, start: () => void, showPanel?: () => void): () => void {
   opener = open
   starter = start
+  panel = showPanel ?? null
   return () => {
     if (opener === open) opener = null
     if (starter === start) starter = null
+    if (panel === (showPanel ?? null)) panel = null
   }
 }
 
@@ -376,6 +380,13 @@ export function revealConversation(id: string): void {
 
 export function openConversation(id: string): void {
   opener?.(id)
+}
+
+/** The sidebar's 「助理」: the assistant's panel, not the conversation opened
+ *  last (that one is in the list). While a reply is in flight the page cannot
+ *  switch, so the conversation being answered stays. */
+export function showAssistantPanel(): void {
+  panel?.()
 }
 
 /** M4 A6: a conversation's tasks are stopped before it goes, so none is
@@ -457,6 +468,7 @@ export function resetHistoryStore(): void {
   sleep = realSleep
   opener = null
   starter = null
+  panel = null
   listening = false
   promoteAfterSave.clear()
 }

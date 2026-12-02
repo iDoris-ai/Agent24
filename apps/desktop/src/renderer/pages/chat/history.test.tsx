@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import ChatPage from '../Chat'
 import { ChatHistoryList, shortTime } from './ChatHistoryList'
-import { getHistoryState, resetHistoryStore, setRetrySleepForTests } from './history'
+import { getHistoryState, resetHistoryStore, setRetrySleepForTests, showAssistantPanel } from './history'
 import { setLocale } from '../../i18n'
 import { chatHistorySummary, type ChatHistoryRecord } from '../../../shared/chat-history'
 import { aside } from './skill-list-aside'
@@ -233,6 +233,48 @@ describe('chat history', () => {
     await waitFor(() => expect(proxy).toHaveBeenCalledTimes(1))
     expect(proxy.mock.calls[0][0].body.session_id).not.toBe('chat_a_1')
     expect(proxy.mock.calls[0][0].body.messages).toEqual([{ role: 'user', content: '新话题' }])
+  })
+
+  it('「助理」 leaves the open conversation for the panel; opened again it has its draft', async () => {
+    saved.set('chat_a_1', stored('chat_a_1', '话题甲', '2026-11-07T10:00:02.000Z'))
+    renderBoth()
+    const item = await within(await findHistoryList()).findByRole('button', { name: '话题甲' })
+    fireEvent.click(item)
+    expect(await screen.findByText('答：话题甲')).toBeInTheDocument()
+    fireEvent.change(screen.getByPlaceholderText(/输入消息/), { target: { value: '没写完' } })
+    act(() => showAssistantPanel())
+    expect(screen.queryByText('答：话题甲')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Agent24' })).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/输入消息/)).toHaveValue('')
+    expect(item).not.toHaveAttribute('aria-current')
+    // Already the panel: what is typed there stays.
+    fireEvent.change(screen.getByPlaceholderText(/输入消息/), { target: { value: '新的草稿' } })
+    act(() => showAssistantPanel())
+    expect(screen.getByPlaceholderText(/输入消息/)).toHaveValue('新的草稿')
+    fireEvent.click(item)
+    expect(await screen.findByText('答：话题甲')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/输入消息/)).toHaveValue('没写完')
+  })
+
+  it('「助理」 drops a conversation still loading, and stays with one being answered', async () => {
+    saved.set('chat_a_1', stored('chat_a_1', '话题甲', '2026-11-07T10:00:02.000Z'))
+    let load!: (v: ChatHistoryRecord | null) => void
+    chatHistory.get.mockImplementationOnce(() => new Promise(r => { load = r }))
+    renderBoth()
+    fireEvent.click(await within(await findHistoryList()).findByRole('button', { name: '话题甲' }))
+    act(() => showAssistantPanel())
+    load(saved.get('chat_a_1')!)
+    await act(() => new Promise(r => setTimeout(r, 0)))
+    expect(screen.queryByText('答：话题甲')).toBeNull()
+
+    let reply!: (v: unknown) => void
+    proxy.mockImplementationOnce(() => new Promise(r => { reply = r }))
+    send('新话题')
+    await waitFor(() => expect(proxy).toHaveBeenCalledTimes(1))
+    act(() => showAssistantPanel())
+    expect(document.querySelector('.message.user')).toHaveTextContent('新话题')
+    reply({ ok: true, status: 200, data: { message: { content: '后来的答' } } })
+    expect(await screen.findByText('后来的答')).toBeInTheDocument()
   })
 
   it('a save finishing after "New chat" does not mark the old conversation open again', async () => {
