@@ -85,15 +85,22 @@ pub async fn serve(
     .await?;
     let (guardian, memory_base, memory) =
         serve_steps::open_guardian_and_memory(ephemeral, &router, &cancel, &startup).await;
-    if let Some(kv) = &memory_base {
-        crate::default_model::apply_saved(&router, kv).await;
+    let persisted_daily = if let Some(kv) = &memory_base {
+        let saved = crate::default_model::apply_saved(&router, kv).await;
         let seed_router = router.clone();
         let seed_kv = kv.clone();
         let seed_host = idoris_host.clone();
         tokio::spawn(async move {
             crate::default_model::seed_from_idoris(seed_router, seed_kv, seed_host).await;
         });
-    }
+        saved
+    } else {
+        None
+    };
+    // Read the persisted default before automatic bootstrap. The spawn does
+    // not block the listener.
+    serve_steps::arm_core_bootstrap(ephemeral, persisted_daily, idoris_host.as_ref(), &router)
+        .await;
     // Captured before `memory` moves into the run loop. The background task
     // installs into this same slot, so the breaker stays on the one retriever.
     let embed_backfill = memory

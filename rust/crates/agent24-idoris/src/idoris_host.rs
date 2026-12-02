@@ -74,7 +74,7 @@ pub struct Installation {
     pub notarized_verified_at: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerificationReceipt {
     pub model_id: String,
@@ -609,6 +609,9 @@ pub struct IdorisHost {
     /// Loop 9 3c: the Lite's embed key id last confirmed active in iDoris, and
     /// the release it was confirmed against (checked again after a reinstall).
     lite_key_checked: SyncMutex<Option<(String, PathBuf)>>,
+    /// Validated chat default from the daemon memory base. Empty until startup
+    /// has read it. Not the env fallback on the router.
+    preferred_daily: SyncMutex<Option<String>>,
 }
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Code> {
     let parent = path.parent().ok_or(Code::PersistenceFailed)?;
@@ -735,6 +738,7 @@ impl IdorisHost {
                 .filter(|home| home.is_absolute())
                 .map(|home| home.join(".omlx/models")),
             lite_key_checked: SyncMutex::new(None),
+            preferred_daily: SyncMutex::new(None),
             inner: Mutex::new(Inner {
                 installation,
                 state,

@@ -46,10 +46,13 @@ pub(crate) fn validate_put_body(bytes: &[u8]) -> Result<(), &'static str> {
 /// Saved value wins over whatever the router was built with. A missing row
 /// leaves the router alone. A corrupt or invalid row is ignored so startup
 /// still serves with the env or built-in default.
-pub(crate) async fn apply_saved(router: &ModelRouter, kv: &KvStore) {
+pub(crate) async fn apply_saved(router: &ModelRouter, kv: &KvStore) -> Option<String> {
     match kv.fetch::<SavedDefaultChatModel>(NAMESPACE, KEY).await {
         Ok(Some(saved)) => match validate_model_id(&saved.model) {
-            Ok(model) => router.set_default_model(model),
+            Ok(model) => {
+                router.set_default_model(model.clone());
+                return Some(model);
+            }
             Err(_) => {
                 tracing::warn!("saved default chat model is invalid; keeping the startup default");
             }
@@ -61,6 +64,7 @@ pub(crate) async fn apply_saved(router: &ModelRouter, kv: &KvStore) {
             );
         }
     }
+    None
 }
 
 pub(crate) async fn store_default(kv: &KvStore, model: &str) -> Result<(), MemoryError> {

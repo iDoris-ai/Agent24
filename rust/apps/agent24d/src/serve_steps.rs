@@ -375,28 +375,6 @@ pub(super) async fn open_store_workspace_and_idoris(
         router.block_idoris("iDoris restore unavailable");
         idoris_host = None;
     }
-    if let Some(host) = idoris_host
-        .as_ref()
-        .filter(|_| !ephemeral && std::env::var_os("AGENT24_IDORIS_BUNDLE").is_some())
-    {
-        let host = host.clone();
-        // oMLX may come up after the daemon (the app starts it), so a failed
-        // setup is retried every 30s until it succeeds.
-        tokio::spawn(async move {
-            while let Err(code) = host.bootstrap_core().await {
-                host.record_bootstrap_error(code).await;
-                if !bootstrap_retryable(code) {
-                    tracing::error!(?code, "iDoris core setup failed permanently");
-                    break;
-                }
-                tracing::warn!(
-                    ?code,
-                    "iDoris automatic core setup is pending; retrying in 30s"
-                );
-                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            }
-        });
-    }
     Ok((
         store,
         workspace,
@@ -2479,6 +2457,52 @@ spawn:
         publish_mounted_package_tools(&state, &documents).await;
         assert_eq!(late_names, module_tool_names(&state.tools, "documents"));
     }
+}
+
+/// Background core setup. The persisted default is already loaded; this does
+/// not block the listener. A missing saved model is rechecked every 30s
+/// without replacing the connection.
+pub(super) async fn arm_core_bootstrap(
+    ephemeral: bool,
+    persisted: Option<String>,
+    host: Option<&Arc<agent24_idoris::idoris_host::IdorisHost>>,
+    router: &Arc<ModelRouter>,
+) {
+    let Some(host) = host
+        .filter(|_| !ephemeral && std::env::var_os("AGENT24_IDORIS_BUNDLE").is_some())
+        .cloned()
+    else {
+        return;
+    };
+    if let Some(saved) = persisted {
+        host.use_persisted_daily(saved.clone());
+        if host.saved_daily_needs_hold(&saved).await {
+            router.hold_ordinary_chat(format!("saved chat model is not bound: {saved}"));
+        }
+    }
+    let router = router.clone();
+    tokio::spawn(async move {
+        loop {
+            match host.bootstrap_core().await {
+                Ok(()) => {
+                    router.release_ordinary_chat();
+                    break;
+                }
+                Err(code) => {
+                    host.record_bootstrap_error(code).await;
+                    if !bootstrap_retryable(code) {
+                        tracing::error!(?code, "iDoris core setup failed permanently");
+                        break;
+                    }
+                    tracing::warn!(
+                        ?code,
+                        "iDoris automatic core setup is pending; retrying in 30s"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                }
+            }
+        }
+    });
 }
 
 /// Only a bundle that speaks another contract cannot fix itself. VerifyFailed

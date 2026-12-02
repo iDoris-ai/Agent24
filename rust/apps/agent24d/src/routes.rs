@@ -49,7 +49,11 @@ impl UsageCounters {
 pub async fn get_models(State(state): State<AppState>) -> Response {
     let cancel = state.shutdown.child_token();
     let models: Vec<Model> = state.router.models(&cancel).await;
-    let default_model = effective_chat_default(&state).await;
+    let default_model = if state.router.ordinary_chat_hold().is_some() {
+        None
+    } else {
+        effective_chat_default(&state).await
+    };
     Json(serde_json::json!({ "models": models, "default_model": default_model })).into_response()
 }
 
@@ -127,7 +131,11 @@ pub async fn put_default_model(
             "could not store the default model",
         );
     }
+    if let Some(host) = &state.idoris_host {
+        host.use_persisted_daily(model.clone());
+    }
     state.router.set_default_model(model.clone());
+    state.router.release_ordinary_chat();
     Json(serde_json::json!({ "model": model })).into_response()
 }
 

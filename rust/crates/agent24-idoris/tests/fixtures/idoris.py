@@ -140,11 +140,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert self.path == '/v1/chat/completions'
-        assert body['model'] == 'idoris/daily'
-        assert body['max_tokens'] == 1
+        role = body.get('model')
+        assert role in ('idoris/daily', 'idoris/deep')
         if scenario.get('verify_wait'):
             time.sleep(3)
-        payload = json.dumps({'model': scenario.get('verify_model', 'real-model'), 'choices': [{'message': {'role': 'assistant', 'content': 'Hi'}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 1}}).encode()
+        bindings = scenario.get('bindings') or {}
+        served = scenario.get('verify_model') or bindings.get(role.split('/', 1)[-1]) or 'real-model'
+        payload = json.dumps({'model': served, 'choices': [{'message': {'role': 'assistant', 'content': 'Hi'}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 1}}).encode()
         self.send_response(scenario.get('verify_status', 200))
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('X-iDoris-Served-Locality', 'loopback')
