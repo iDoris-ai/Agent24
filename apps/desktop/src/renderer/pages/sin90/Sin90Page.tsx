@@ -118,6 +118,7 @@ export function Sin90Page() {
   const [failure, setFailure] = useState<string | null>(null)
   const [note, setNote] = useState('')
   const [minutes, setMinutes] = useState('90')
+  const [focusOpen, setFocusOpen] = useState(false)
   const [canWrite, setCanWrite] = useState(false)
   const [busy, setBusy] = useState(false)
   const [proposalsOpen, setProposalsOpen] = useState(false)
@@ -159,13 +160,25 @@ export function Sin90Page() {
   useEffect(() => { load(null) }, [load])
   useEffect(() => { const listen = window.agent24.onSin90Event; if (!listen) return; return listen((event) => { if (sin90ShouldRefresh(event.kind)) load(selectedRef.current) }) }, [load])
   useEffect(() => { let live = true; void writesAvailable().then((available) => { if (live) setCanWrite(available) }); return () => { live = false } }, [])
+  const focusWasOpen = useRef(false)
+  useEffect(() => {
+    if (!focusOpen) {
+      if (focusWasOpen.current && layer === 'today') document.getElementById('sin90-schedule-focus-open')?.focus()
+      focusWasOpen.current = false
+      return
+    }
+    focusWasOpen.current = true
+    if (layer !== 'today') return
+    const target = document.getElementById('sin90-schedule-focus')?.querySelector('input, select, button')
+    if (target instanceof HTMLElement) target.focus()
+  }, [focusOpen, layer, directions.length])
   const reportWriteError = (err: unknown) => {
     setFailure(err instanceof WriteFailed && DELEGATION_CODES.has(err.code) ? t('error.moduleDelegation') : err instanceof Error ? err.message : t('loadError'))
   }
-  const write = (body: Record<string, unknown>) => {
+  const write = (body: Record<string, unknown>, onSuccess?: () => void) => {
     if (!canWrite || busy) return
     setBusy(true); setFailure(null)
-    void sin90Write(body).then(() => { load(selectedRef.current) }).catch(reportWriteError).finally(() => setBusy(false))
+    void sin90Write(body).then(() => { onSuccess?.(); load(selectedRef.current) }).catch(reportWriteError).finally(() => setBusy(false))
   }
   const enabled = canWrite && !busy
   const direction = directions.find((item) => item.id === selected) ?? null
@@ -324,6 +337,14 @@ export function Sin90Page() {
   const weekBlocks = blocks
   const windowLabel = (value: string) => value === 'n/a' ? t('window.na') : value === 'ongoing' ? t('window.ongoing') : value
   const progressTone = (status: string | undefined) => status === 'at_risk' ? 'danger' as const : status === 'behind' ? 'warning' as const : 'success' as const
+  const minutesOk = Number.isInteger(Number(minutes)) && Number(minutes) >= 1 && Number(minutes) <= 10080
+  const addBlockForm = (onSuccess?: () => void) => (
+    <form id={onSuccess ? 'sin90-schedule-focus' : undefined} className="sin90-form-row sin90-add-block" onSubmit={(event) => { event.preventDefault(); if (!direction || !minutesOk || !enabled) return; write({ op: 'createBlock', directionId: direction.id, plannedMinutes: Number(minutes) }, onSuccess) }} onKeyDown={onSuccess ? (event) => { if (event.key === 'Escape') setFocusOpen(false) } : undefined}>
+      <TextField id="sin90-block-minutes" label={t('blockMinutes')} inputMode="numeric" value={minutes} onChange={(event) => setMinutes(event.target.value)} />
+      <Select id="sin90-block-direction" label={t('blockDirection')} value={selected ?? ''} onChange={(event) => setSelected(event.target.value)}>{directions.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</Select>
+      <Button type="submit" size="sm" disabled={!enabled || !minutesOk || !direction}><Icon name="plus" />{t('addBlock')}</Button>
+    </form>
+  )
   function renderWeek() { return <>
     {week ? <p className="sin90-meta">{t('thisWeek', { week: week.iso_week })} · {weekLabel(t, week.status)}</p> : <p className="sin90-muted">{t('noWeek')}</p>}
     {attentionText && <p className="sin90-meta">{attentionText}</p>}
@@ -334,7 +355,7 @@ export function Sin90Page() {
     </li>)}
     {routines.filter((routine) => routine.status !== 'retired').map((routine) => { const next = routineNext(routine.status); return <li className="sin90-row sin90-routine-record" key={routine.id}><span className="sin90-row-main"><strong className="sin90-row-title">{routine.title}</strong></span>{next && <Button type="button" size="sm" variant="ghost" disabled={!enabled} onClick={() => write({ op: 'transitionRoutine', id: routine.id, to: next })}>{next === 'paused' ? t('pause') : t('resume')}</Button>}</li> })}
     </ul>
-    <div className="sin90-form-row sin90-add-block"><TextField label={t('blockMinutes')} inputMode="numeric" value={minutes} onChange={(event) => setMinutes(event.target.value)} /><Select label={t('blockDirection')} value={selected ?? ''} onChange={(event) => setSelected(event.target.value)}>{directions.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</Select><Button type="button" size="sm" disabled={!enabled || !Number.isInteger(Number(minutes)) || Number(minutes) < 1 || !direction} onClick={() => direction && write({ op: 'createBlock', directionId: direction.id, plannedMinutes: Number(minutes) })}><Icon name="plus" />{t('addBlock')}</Button></div>
+    {addBlockForm()}
     {latestRhythm(rhythms) && <p className="sin90-meta">{t('rhythm')}: {directions.map((item) => `${item.title} ${latestRhythm(rhythms)?.allocations.find((row) => row.direction_id === item.id)?.pct ?? 0}%`).join(' · ')}</p>}
   </>}
 
@@ -476,11 +497,12 @@ export function Sin90Page() {
           <form className="sin90-capture" onSubmit={(event) => { event.preventDefault(); capture() }}><TextField label={t('captureLabel')} placeholder={t('capturePlaceholder')} value={note} onChange={(event) => setNote(event.target.value)} /><Button type="submit" aria-label={t('capture')} disabled={!enabled || !note.trim()}>{t('capture')}</Button></form>
           <p className="sin90-hint">{t('captureHint')}</p>
         </section>
-        <Card title={t('nextBlock')} className="sin90-focus-card">
+        <Card title={t('nextBlock')} className="sin90-focus-card" actions={<Button id="sin90-schedule-focus-open" type="button" size="sm" aria-expanded={focusOpen} aria-controls="sin90-schedule-focus" onClick={() => setFocusOpen((open) => !open)}><Icon name="plus" />{t('scheduleFocus')}</Button>}>
           <div className="sin90-row">
             <p className="sin90-row-main">{today.deep_block ? <><strong className="sin90-row-title">{today.deep_block.task_id ? taskTitle(today.deep_block.task_id) : dirTitle(today.deep_block.direction_id ?? '')}</strong><span className="sin90-row-desc">{today.deep_block.direction_id ? dirTitle(today.deep_block.direction_id) : tasks.find((task) => task.id === today.deep_block?.task_id)?.direction_id ? dirTitle(tasks.find((task) => task.id === today.deep_block?.task_id)?.direction_id ?? '') : ''} · {today.deep_block.planned_minutes} {t('minuteUnit')} · {t('queueBlock', { index: Math.max(1, blocks.findIndex((b) => b.id === today.deep_block?.id) + 1) })}</span></> : <span className="sin90-muted">{t('emptyFocus')}</span>}</p>
             {today.deep_block?.status === 'planned' && <Button type="button" variant="primary" size="sm" disabled={!enabled} onClick={() => write({ op: 'transitionBlock', id: today.deep_block?.id, to: 'started' })}>{t('action.started')}</Button>}
           </div>
+          {focusOpen && (directions.length === 0 ? <div id="sin90-schedule-focus" className="sin90-add-block" onKeyDown={(event) => { if (event.key === 'Escape') setFocusOpen(false) }}><p className="sin90-muted">{t('scheduleFocusNeedsDirection')}</p><div className="sin90-actions"><Button type="button" size="sm" onClick={() => { setFocusOpen(false); setLayer('direction') }}>{t('goToDirections')}</Button></div></div> : addBlockForm(() => setFocusOpen(false)))}
         </Card>
       </div>
       <PriorityBoard today={today} enabled={enabled} write={write} complete={completeTask} />
