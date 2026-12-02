@@ -83,8 +83,7 @@ mkdir -p /tmp/a24-pre/$NAME && cp target/release/agent24 target/release/agent24d
 shasum -a 256 -- *.dmg *.tar.gz > SHA256SUMS.20261028.1 && shasum -a 256 -c SHA256SUMS.20261028.1
 ```
 
-要多平台 CLI 产物时，可在 main 上手动触发 `release.yml`（`workflow_dispatch`，`dry_run=true` 只上传
-artifact、不建 Release）作为交叉验证，但本次预发布的发布物以人工构建的 arm64 为准。
+普通测试版可手动运行 `release.yml` 交叉验证 macOS arm64 和 x64 CLI。Linux 发行包由正式 `vX.Y.Z` 标签触发。
 
 ## 3. 签名与公证（已裁决：签名 + 公证，走仓库内流水线）
 
