@@ -8,17 +8,14 @@ name: Release
 # own "filter pattern cheat sheet" uses as the semver example, and it only
 # matches the whole ref name, so `agent24-os-sdk-v9.9.9` and `v0.4.0-m4`
 # both fail to match (verified by manual dry run — see PR description).
+# UI-29: that tag push builds macos/linux × x64/arm64. workflow_dispatch is a
+# macOS-only test build.
 
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: 'true: 只构建并上传 artifact，不创建 GitHub Release'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -29,43 +26,20 @@ concurrency:
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
+    # macos-13 is retired; Intel macOS stays on macos-15-intel so the label
+    # does not float. Linux stays on ubuntu-22.04 / ubuntu-22.04-arm for the
+    # lower glibc baseline (FU-109: brownout from 2026-09-17, retire 2027-04-17).
+    name: Build (${{ matrix.os }}-${{ matrix.arch }})
+    runs-on: >-
+      ${{ matrix.os == 'macos'
+          && (matrix.arch == 'arm64' && 'macos-latest' || 'macos-15-intel')
+          || (matrix.arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-            runner: macos-latest
-            os: macos
-            arch: arm64
-          - target: x86_64-apple-darwin
-            # `macos-13` (the last plain Intel runner) has been retired.
-            # Current standard (free-minutes) Intel macOS runner, per
-            # https://docs.github.com/en/actions/reference/runners/github-hosted-runners
-            # (fetched 2026-10-01): "macOS, 4 CPU, Intel -> macos-15-intel,
-            # macos-26-intel". Picking the non-"-latest" one (`macos-15-intel`)
-            # so the label doesn't silently move out from under us.
-            runner: macos-15-intel
-            os: macos
-            arch: x64
-          - target: x86_64-unknown-linux-gnu
-            # ubuntu-22.04 chosen for its lower glibc baseline. Note: GitHub put
-            # this image into deprecation brownouts from 2026-09-17 and retires
-            # it on 2027-04-17 -- migrate (e.g. to ubuntu-24.04, or a glibc-pinned
-            # build) before then. Tracked in docs/agent/followups.md.
-            runner: ubuntu-22.04
-            os: linux
-            arch: x64
-          - target: aarch64-unknown-linux-gnu
-            # Current standard arm64 Linux runners (same doc page, fetched
-            # 2026-10-01): "Linux, arm64 -> ubuntu-24.04-arm, ubuntu-22.04-arm,
-            # ubuntu-26.04-arm". Using 22.04 to match the x64 job's lower
-            # glibc baseline.
-            runner: ubuntu-22.04-arm
-            os: linux
-            arch: arm64
+        os: ${{ fromJSON(github.event_name == 'push' && '["macos","linux"]' || '["macos"]') }}
+        arch: [x64, arm64]
     steps:
       - name: Checkout
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
@@ -224,6 +198,7 @@ jobs:
 
   release:
     name: Collect + Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -246,7 +221,6 @@ jobs:
           shasum -a 256 -c SHA256SUMS
 
       - name: Create Release
-        if: ${{ github.ref_type == 'tag' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

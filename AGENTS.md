@@ -1,6 +1,7 @@
 # AGENTS.md — Agent24 给 Codex / 编码代理的工作约定
 
 > 2026-10-03 起 Agent24 的全部任务（派发、编译、测试、验收）都在**笔记本**上执行；B 机（Mac mini ab-codex）因磁盘不足不再构建 Agent24，下文已去掉 B 端专属约定。
+> 发行包（UI-29）：普通测试版只构建 macOS；只有明确要求的正式 `vX.Y.Z` Release 才打 Linux 桌面与 CLI 包。常规 Linux CI 不受影响。
 
 ## 最高原则：只推主干（jason 2026-11-13）
 
