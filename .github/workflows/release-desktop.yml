@@ -8,30 +8,13 @@ name: Release Desktop (Linux)
 #
 # Same tag filter as release.yml — see that file's header comment for why
 # `v[0-9]+.[0-9]+.[0-9]+` doesn't match `agent24-os-sdk-v9.9.9` / `v0.4.0-m4`.
+# UI-29: this Linux desktop package runs only on an official vX.Y.Z tag push.
+# Re-run that same run if it fails; do not add a manual or PR trigger.
 
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: 'true: 只构建并冒烟测试，不追加到 GitHub Release'
-        type: boolean
-        default: true
-  # Builds + smoke-tests on a PR that touches this file, so the pipeline is
-  # proven before merge (workflow_dispatch only sees the default branch).
-  # The publish job never runs on pull_request (see its `if:`).
-  pull_request:
-    paths:
-      - '.github/workflows/release-desktop.yml'
-      - 'apps/desktop/package.json'
-      - 'apps/desktop/scripts/prepare-open-design-linux-resources.mjs'
-      - 'apps/desktop/scripts/rebuild-open-design-native.mjs'
-      - 'apps/desktop/src/shared/open-design.pin.json'
-      - 'apps/desktop/scripts/stage-open-design-resources.mjs'
-      - 'apps/desktop/scripts/pack-open-design-component.mjs'
-      - 'apps/desktop/scripts/ensure-open-design-component-dir.mjs'
 
 permissions:
   contents: read
@@ -484,7 +467,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    if: ${{ github.ref_type == 'tag' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
     permissions:
       contents: write
     steps:
