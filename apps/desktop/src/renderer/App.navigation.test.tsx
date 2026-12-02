@@ -173,6 +173,26 @@ describe('后退 / 前进', () => {
     pageIs('总览')
   })
 
+  it('从助理面板点开对话，后退回到面板，前进再回对话（Codex C1）', async () => {
+    (window.agent24.getNavPrefs as ReturnType<typeof vi.fn>).mockResolvedValue({ pinned: ['documents'], slotCount: 3, showOverview: false })
+    await start()
+    pageIs('助理')
+    await conversation('甲')
+    await conversation('乙')
+    await click(back())
+    await waitFor(() => expect(screen.getByText('甲的问题')).toBeVisible())
+    expect(back()).toBeEnabled()
+    expect(back()).toHaveAttribute('title', expect.stringContaining('新对话'))
+    await click(back())
+    await waitFor(() => expect(screen.queryByText('甲的问题')).toBeNull())
+    pageIs('助理')
+    expect(back()).toBeDisabled()
+    await click(forward())
+    await waitFor(() => expect(screen.getByText('甲的问题')).toBeVisible())
+    await click(forward())
+    await waitFor(() => expect(screen.getByText('乙的问题')).toBeVisible())
+  })
+
   it('不放进侧栏的总览不算一站', async () => {
     (window.agent24.getNavPrefs as ReturnType<typeof vi.fn>).mockResolvedValue({ pinned: ['documents'], slotCount: 3, showOverview: false })
     await start()

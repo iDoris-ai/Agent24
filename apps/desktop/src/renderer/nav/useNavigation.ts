@@ -6,7 +6,7 @@ import { capabilitiesMessages } from '../capabilities/capabilities.i18n'
 import { useT } from '../i18n'
 import { appMessages } from '../App.i18n'
 import { chatMessages } from '../pages/Chat.i18n'
-import { getHistoryState, openConversation, subscribeHistory } from '../pages/chat/history'
+import { getHistoryState, openConversation, showAssistantPanel, subscribeHistory } from '../pages/chat/history'
 import { closeOpenDocument, documentTitle, getInside, isDocumentGone, showingDocument, subscribeInside } from './places'
 import { openDocument } from '../pages/documents/doc-focus'
 import { modalOpen } from '../ui/modal'
@@ -31,14 +31,25 @@ export function useNavigation({ page, mac }: { page: string | undefined; mac: bo
   const [trail, setTrail] = useState<Trail>(EMPTY_TRAIL)
   const trailRef = useRef(trail)
 
+  // 存下来过的对话。不在列表里的对话 id 分两种：存过又不见了的是删掉了，
+  // 后退跳过；从没存过的是助理面板（没发过消息的新对话），后退回面板。
+  const saved = useRef(new Set<string>())
+  for (const i of items) saved.current.add(i.id)
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+  const isPanel = useCallback((p: Place): boolean =>
+    p.page === 'assistant' && p.conversation !== null
+    && !itemsRef.current.some(i => i.id === p.conversation) && !saved.current.has(p.conversation), [])
+
   const valid = useCallback((p: Place): boolean => {
     if (p.page === 'home' && !prefs.showOverview) return false
     const r = p.route
     if (r.kind === 'capability' && !defs.some(d => d.id === r.id)) return false
-    if (p.conversation !== null && p.conversation !== getInside().conversation && !items.some(i => i.id === p.conversation)) return false
+    if (p.conversation !== null && p.conversation !== getInside().conversation
+      && !items.some(i => i.id === p.conversation) && !isPanel(p)) return false
     if (p.document !== null && isDocumentGone(p.document)) return false
     return true
-  }, [prefs.showOverview, defs, items])
+  }, [prefs.showOverview, defs, items, isPanel])
 
   useEffect(() => {
     if (page === 'home' && !prefs.showOverview) return
@@ -49,7 +60,7 @@ export function useNavigation({ page, mac }: { page: string | undefined; mac: bo
       conversation: page === 'assistant' ? now.conversation : null,
       document: page === 'documents' ? now.document : null,
     }
-    const next = visit(trailRef.current, place)
+    const next = visit(trailRef.current, place, isPanel)
     trailRef.current = next
     setTrail(next)
   }, [route, page, inside, prefs.showOverview])
@@ -84,7 +95,8 @@ export function useNavigation({ page, mac }: { page: string | undefined; mac: bo
     trailRef.current = next
     setTrail(next)
     if (place.page === 'assistant' && place.conversation !== null && place.conversation !== getInside().conversation) {
-      openConversation(place.conversation)
+      if (isPanel(place)) showAssistantPanel()
+      else openConversation(place.conversation)
     }
     if (place.page === 'documents') {
       if (place.document !== null && place.document !== getInside().document) {

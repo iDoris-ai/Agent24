@@ -25,13 +25,15 @@ export function samePlace(a: Place, b: Place): boolean {
   return a.page === b.page && a.conversation === b.conversation && a.document === b.document
 }
 
-/** 看到了 `place`。 */
-export function visit(trail: Trail, place: Place): Trail {
+/** 看到了 `place`。`panel`：这一站是不是助理面板（还没存下来的新对话）。 */
+export function visit(trail: Trail, place: Place, panel: (p: Place) => boolean = () => false): Trail {
   const { current, back, forward } = trail
   if (current === null) return { back, current: place, forward }
   if (samePlace(current, place)) return { back, current: place, forward }
   // 助理页挂载前的占位：还没有对话 id，真实对话来了就原地换掉，不当成两站。
-  if (current.page === 'assistant' && current.conversation === null && place.page === 'assistant') {
+  // 面板换了个新 id（后退回面板、在面板上点新对话）也还是同一站。
+  if (current.page === 'assistant' && place.page === 'assistant'
+    && (current.conversation === null || (panel(current) && panel(place)))) {
     return { back: back.filter(p => !samePlace(p, place)), current: place, forward }
   }
   let nextBack = back.filter(p => !samePlace(p, current) && !samePlace(p, place))

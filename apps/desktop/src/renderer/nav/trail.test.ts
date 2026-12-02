@@ -4,7 +4,7 @@ import { EMPTY_TRAIL, TRAIL_MAX, samePlace, step, target, visit, type Place, typ
 const page = (p: string): Place => ({ route: { kind: 'page', page: p }, page: p, conversation: null, document: null })
 const chat = (id: string | null): Place => ({ route: { kind: 'capability', id: 'assistant', origin: 'sidebar' }, page: 'assistant', conversation: id, document: null })
 const doc = (id: string | null): Place => ({ route: { kind: 'capability', id: 'documents', origin: 'sidebar' }, page: 'documents', conversation: null, document: id })
-const go = (...places: Place[]): Trail => places.reduce(visit, EMPTY_TRAIL)
+const go = (...places: Place[]): Trail => places.reduce((t, p) => visit(t, p), EMPTY_TRAIL)
 const name = (p: Place | null) => p && [p.page, p.conversation ?? p.document].filter(Boolean).join('/')
 const names = (t: Trail) => ({ back: t.back.map(name), current: name(t.current), forward: t.forward.map(name) })
 const all = () => true
@@ -45,6 +45,14 @@ describe('trail', () => {
 
   it('助理页挂载前的占位被真实对话原地换掉', () => {
     expect(names(go(page('home'), chat(null), chat('a')))).toEqual({ back: ['home'], current: 'assistant/a', forward: [] })
+  })
+
+  it('助理面板换了新 id 还是同一站，前进不丢', () => {
+    const panel = (p: Place) => p.conversation?.startsWith('new') ?? false
+    const t = step(go(chat('new1'), chat('c_a')), 'back', all)
+    expect(names(visit(t, chat('new2'), panel))).toEqual({ back: [], current: 'assistant/new2', forward: ['assistant/c_a'] })
+    // 存过的对话之间照常是两站
+    expect(names(visit(t, chat('c_b'), panel))).toEqual({ back: ['assistant/new1'], current: 'assistant/c_b', forward: [] })
   })
 
   it('最多留 TRAIL_MAX 站', () => {
