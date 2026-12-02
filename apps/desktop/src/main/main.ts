@@ -14,6 +14,7 @@ import { registerCliTool } from './ipc/cli-tool'
 import { registerResidentService } from './ipc/resident-service'
 import { registerOfficeEngine } from './ipc/office-engine'
 import { registerPdfWordEngine } from './ipc/pdf-word-engine'
+import { registerReplyExport } from './ipc/reply-export'
 import { registerTranslationExport } from './ipc/translation-export'
 import { registerDocDeliver } from './ipc/doc-deliver'
 import { deliverDocument } from './doc-deliver'
@@ -1065,6 +1066,7 @@ app.whenReady().then(async () => {
     engine: new PdfWordEngine(realPdfWordEngineDeps(() => tryDataDir())),
     windows: () => BrowserWindow.getAllWindows(),
   })
+  registerReplyExport({ guard, downloadsDir: () => app.getPath('downloads') })
   registerTranslationExport({
     guard,
     deps: {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { KNOWLEDGE_HINT } from './chat-knowledge'
+import { KNOWLEDGE_HINT, knowledgeFirst } from './chat-knowledge'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import ChatPage from './Chat'
 import { setLocale } from '../i18n'
@@ -10,6 +10,12 @@ import { resetConversationSkillsForTests } from './chat/session-skill'
 import { aside, resetSkillListing, skillListing } from './chat/skill-list-aside'
 
 const mockBackendProxy = vi.fn()
+
+/** What a Knowledge turn's run carries besides its prompt (UI-23). */
+const knowledgeBody = (text: string, before: string | null = null) => {
+  const { query, judge } = knowledgeFirst(text, before)
+  return { knowledge_query: query, knowledge_judge: judge }
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -52,6 +58,53 @@ describe('ChatPage', () => {
     expect(mockBackendProxy).toHaveBeenCalledWith(
       expect.objectContaining({ method: 'POST', path: '/api/v1/chat' }),
     )
+  })
+
+  // D2: saved only when pressed, only under a reply of the model's.
+  it('saves a reply as a file when asked, named after the conversation', async () => {
+    const saveReply = vi.fn().mockResolvedValue({ ok: true, name: '签证材料.docx' })
+    const revealDownload = vi.fn().mockResolvedValue(true)
+    Object.assign(window.agent24, { saveReply, documents: { revealDownload } })
+    mockBackendProxy.mockResolvedValue({ ok: true, status: 200, data: { message: { content: '# 同意书\n\n本人同意。' } } })
+    render(<ChatPage />)
+    expect(screen.queryByText('存成 Word')).toBeNull()
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: '签证材料' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    const word = await screen.findByText('存成 Word')
+    expect(saveReply).not.toHaveBeenCalled()
+    fireEvent.click(word)
+    expect(saveReply).toHaveBeenCalledWith({ title: '签证材料', text: '# 同意书\n\n本人同意。', format: 'docx' })
+    await screen.findByText('已存到「下载」：签证材料.docx')
+    fireEvent.click(screen.getByText('在 Finder 中显示'))
+    expect(revealDownload).toHaveBeenCalledWith('签证材料.docx')
+    saveReply.mockRejectedValueOnce(new Error('no'))
+    fireEvent.click(screen.getByText('存成 Markdown'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('没能存成文件。')
+    expect(saveReply).toHaveBeenLastCalledWith(expect.objectContaining({ format: 'md' }))
+  })
+
+  // Codex C2: a reply that starts with the warning sign is a reply.
+  it.each([['⚠️ 提交前请核对', 1], ['', 0]])('offers a file for the reply %j: %i', async (content, count) => {
+    Object.assign(window.agent24, { saveReply: vi.fn() })
+    mockBackendProxy.mockResolvedValue({ ok: true, status: 200, data: { message: { content } } })
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: 'Hi' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    await waitFor(() => expect(document.querySelector('.message-meta')).not.toBeNull())
+    expect(screen.queryAllByText('存成 Word')).toHaveLength(count)
+  })
+
+  it('offers no file for a failure', async () => {
+    Object.assign(window.agent24, { saveReply: vi.fn() })
+    mockBackendProxy.mockResolvedValue({ ok: false, status: 500, data: { error: 'boom' } })
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: 'Hi' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    await waitFor(() => expect(document.querySelector('.message-warning')).not.toBeNull())
+    expect(screen.queryByText('存成 Word')).toBeNull()
   })
 
   // M1-T12: every `/api/v1/chat` call carries this conversation's session_id
@@ -396,7 +449,7 @@ describe('ChatPage with Knowledge', () => {
     await waitFor(() => expect(screen.getByText('from the knowledge base')).toBeInTheDocument(), { timeout: 3000 })
     expect(screen.getByText(chatMessages.zh['knowledge.via'])).toBeInTheDocument()
     expect(screen.queryByText(/本次没有读到/)).not.toBeInTheDocument()
-    expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: '/api/v1/runs', body: { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's1', knowledge_query: 'second' } }))
+    expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: '/api/v1/runs', body: { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's1', ...knowledgeBody('second', 'first') } }))
   })
 
   // M1 (General/PM 11-21): the line under the answer is the daemon's record
@@ -855,7 +908,7 @@ describe('ChatPage with Knowledge', () => {
     fireEvent.change(textarea, { target: { value: 'second' } })
     fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
     await waitFor(() => expect(screen.getByText('answer two')).toBeInTheDocument(), { timeout: 3000 })
-    expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: '/api/v1/runs', body: { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's2', knowledge_query: 'second' } }))
+    expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: '/api/v1/runs', body: { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's2', ...knowledgeBody('second') } }))
   })
 
   // Mutation: pass skill_id only while creating the run session (the first round) and the second expectation goes red.
@@ -893,8 +946,8 @@ describe('ChatPage with Knowledge', () => {
 
     const runs = mockBackendProxy.mock.calls.map(([req]) => req).filter((req) => req.method === 'POST' && req.path === '/api/v1/runs')
     expect(runs.map((req) => req.body)).toEqual([
-      { prompt: `${KNOWLEDGE_HINT}\nfirst`, session_id: 's1', skill_id: 'live', knowledge_query: 'first' },
-      { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's1', skill_id: 'live', knowledge_query: 'second' },
+      { prompt: `${KNOWLEDGE_HINT}\nfirst`, session_id: 's1', skill_id: 'live', ...knowledgeBody('first') },
+      { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's1', skill_id: 'live', ...knowledgeBody('second', 'first') },
     ])
   })
 
@@ -1174,7 +1227,7 @@ describe('ChatPage with Knowledge when the run outlasts the wait', () => {
 describe('ChatPage with Knowledge when the answer names sources the run did not read', () => {
   beforeEach(() => { setLocale('zh') })
 
-  const answerWith = async (text: string, knowledge: unknown, prompt = 'Can the tap water be drunk during the boil water notice?') => {
+  const answerWith = async (text: string, knowledge: unknown, prompt = 'Can the tap water be drunk during the boil water notice?', shown = text) => {
     Object.defineProperty(window, 'agent24', {
       value: { backendProxy: aside(mockBackendProxy), knowledge: { status: vi.fn().mockResolvedValue({ enabled: true, active: true, endpoint: 'https://a.example/api/v1', knowledgeBaseIds: ['kb'] }) } },
       writable: true,
@@ -1189,20 +1242,28 @@ describe('ChatPage with Knowledge when the answer names sources the run did not 
     const textarea = screen.getByPlaceholderText(/输入消息/)
     fireEvent.change(textarea, { target: { value: prompt } })
     fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
-    await waitFor(() => expect(screen.getByText(text)).toBeInTheDocument(), { timeout: 3000 })
+    await waitFor(() => expect(screen.getByText(shown)).toBeInTheDocument(), { timeout: 3000 })
   }
 
-  // UI polish 03 (David): a turn the system does not search first (writing,
+  // UI polish 03 (David): a turn Knowledge has nothing to add to (writing,
   // 「记住…」, a document's rewrite or split) is not told it was not searched.
-  it.each(['帮我写一段产品介绍', '记住我喜欢喝茶'])('no 「没有检索知识库」 under %s, which is not searched first', async (prompt) => {
+  it.each(['帮我写一段产品介绍', '记住我喜欢喝茶'])('no 「没有检索知识库」 under %s, which Knowledge has nothing to add to', async (prompt) => {
     await answerWith('好的。', { searched: false, read_chunks: [] }, prompt)
     expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({ path: '/api/v1/runs', body: expect.not.objectContaining({ knowledge_query: expect.anything() }) }))
     expect(screen.queryByText(chatMessages.zh['knowledge.notSearched'])).not.toBeInTheDocument()
   })
 
-  it('says the answer did not search Knowledge when the run called no tool, and marks its sources', async () => {
+  // UI-23: the list it closes with is not a source, so it is not shown.
+  it('says the answer did not search Knowledge when the run called no tool, and leaves out the sources it closes with', async () => {
     const made = 'b512455b-6df2-4419-8df1-72126627085c#22b86b23-4bce-4898-9e43-9c62411f54c9'
-    await answerWith(`煮沸至少 1 分钟。来源：s01-02-zh-water-2025.pdf，${made}`, { searched: false, read_chunks: [] })
+    await answerWith(`煮沸至少 1 分钟。来源：s01-02-zh-water-2025.pdf，${made}`, { searched: false, read_chunks: [] }, undefined, '煮沸至少 1 分钟。')
+    expect(screen.getByText(chatMessages.zh['knowledge.notSearched'])).toBeInTheDocument()
+    expect(screen.queryByText(/22b86b23/)).not.toBeInTheDocument()
+  })
+
+  it('marks a source named in the middle of an answer that did not search', async () => {
+    const made = 'b512455b-6df2-4419-8df1-72126627085c#22b86b23-4bce-4898-9e43-9c62411f54c9'
+    await answerWith(`依据 ${made}，煮沸至少 1 分钟。`, { searched: false, read_chunks: [] })
     expect(screen.queryByText(chatMessages.zh['knowledge.via'])).not.toBeInTheDocument()
     expect(screen.getByText(chatMessages.zh['knowledge.notSearched'])).toBeInTheDocument()
     expect(screen.getByText(`回答里提到的这些来源本次没有读到，不能当作依据：${made}`)).toBeInTheDocument()
@@ -1336,8 +1397,8 @@ describe('ChatPage with Knowledge when iDoris needs reserved memory', () => {
     await waitFor(() => expect(screen.getByText('loaded with knowledge')).toBeInTheDocument(), { timeout: 3000 })
     const runs = mockBackendProxy.mock.calls.map(([req]) => req).filter((req) => req.method === 'POST' && req.path === '/api/v1/runs')
     expect(runs.map((req) => req.body)).toEqual([
-      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', knowledge_query: 'q' },
-      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', idoris_headroom_confirmed: true },
+      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', ...knowledgeBody('q') },
+      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', idoris_headroom_confirmed: true, ...knowledgeBody('q') },
     ])
     expect(sessions).toBe(1)
   })

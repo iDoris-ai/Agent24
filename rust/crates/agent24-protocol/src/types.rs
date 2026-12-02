@@ -509,6 +509,12 @@ pub struct RunCreate {
     /// as it was. Ignored without a binding and on a 「记住…」 turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub knowledge_query: Option<String>,
+    /// UI-23 (David 2026-12-02): what the user said, to ask the model once,
+    /// on its own, whether `knowledge_query` is worth searching. The search
+    /// first runs only on a 「查」. No answer, or none that can be read,
+    /// leaves the run as without `knowledge_query`. Omit/null: always search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_judge: Option<String>,
 }
 
 /// K1-6b.5c-2 (ADR-K1-02 §2.4): a run as a peer bridge (the MCP server, the

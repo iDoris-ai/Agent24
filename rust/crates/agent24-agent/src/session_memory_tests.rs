@@ -70,6 +70,7 @@ async fn run_completed(manager: &Arc<RunManager>, store: &Store, session: &str, 
     let run = manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             workspace_id: None,
             session_id: Some(session.to_owned()),

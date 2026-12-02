@@ -141,6 +141,7 @@ async fn run(rig: &Rig, session: &str, prompt: &str) -> Run {
         .manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             workspace_id: None,
             session_id: Some(session.to_owned()),
@@ -390,6 +391,7 @@ async fn a_failed_legacy_import_fails_the_run_typed_and_a_retry_recovers_the_his
         .manager
         .start_run(RunCreate {
             knowledge_query: None,
+            knowledge_judge: None,
             idoris_headroom_confirmed: false,
             workspace_id: None,
             session_id: Some("s-legacy".to_owned()),

@@ -73,7 +73,7 @@ pub struct RunManager {
     pub(crate) inbound_origins: Mutex<HashMap<String, String>>,
     /// M1 retrieval first: a run's `knowledge_query`, read once by `execute`
     /// for its first model call. Process-local like `inbound_origins`.
-    pub(crate) knowledge_queries: Mutex<HashMap<String, String>>,
+    pub(crate) knowledge_queries: Mutex<HashMap<String, KnowledgeFirst>>,
     /// One-shot failures for [`crate::RunManager::start_run_inbound`]. Tests call
     /// [`crate::RunManager::fail_next_inbound_start`] so a stored explicit row can
     /// land `start_failed` without a SQL trigger. Compiled only for this
@@ -81,6 +81,13 @@ pub struct RunManager {
     /// consumes one.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) inbound_start_faults: AtomicU32,
+}
+
+/// A run's `knowledge_query` and `knowledge_judge` (RunCreate).
+#[derive(Debug, Clone)]
+pub(crate) struct KnowledgeFirst {
+    pub(crate) query: String,
+    pub(crate) judge: Option<String>,
 }
 
 /// Process-local origin for [`crate::RunManager::start_run_inbound`]. Not a field of

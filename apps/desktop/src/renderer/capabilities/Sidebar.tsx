@@ -7,6 +7,7 @@ import { capabilitiesMessages } from './capabilities.i18n'
 import { CapabilitiesContext, NavPrefsContext, SLOT_MAX } from './types'
 import { ChatHistoryList } from '../pages/chat/ChatHistoryList'
 import { HistoryMenu, type MenuEntry } from '../pages/chat/HistoryMenu'
+import { showAssistantPanel } from '../pages/chat/history'
 import { useMineCount } from '../pages/chat/proactive'
 
 export function Sidebar({ activeId, navigate, showConversations = true }: { activeId: string; navigate: (page: string) => void; showConversations?: boolean }) {
@@ -75,7 +76,7 @@ function SidebarConversations({ item, label }: {
   // M6 C2 (T-1): the conversations under the list's "Needs you".
   const needsYou = useMineCount()
   return <>
-    {item('assistant', label, () => open('assistant', 'sidebar'), needsYou)}
+    {item('assistant', label, () => { showAssistantPanel(); open('assistant', 'sidebar') }, needsYou)}
     <ChatHistoryList showChat={() => open('assistant', 'sidebar')} />
   </>
 }

@@ -387,7 +387,7 @@ export interface paths {
         get?: never;
         /**
          * Save the default chat model
-         * @description ProductHost only. The id is stored in the daemon's existing settings kv and used on the next local completion that does not name a model. If iDoris is connected, first replace its daily role binding using the current source and preserving other bindings. A failed connect returns an IdorisFailure and leaves the saved value unchanged. Empty, longer than 128 characters, or containing a control character is 400. The memory base missing is 503.
+         * @description ProductHost only. The id is stored in the daemon's existing settings kv and used on the next local completion that does not name a model. If iDoris is connected, first replace its daily role binding using the current source and preserving other bindings. A failed connect returns an IdorisFailure and leaves the saved value unchanged. If the daily model cannot be confirmed, returns 409 without saving the preference. Empty, longer than 128 characters, or containing a control character is 400. The memory base missing is 503.
          */
         put: operations["putDefaultModel"];
         post?: never;
@@ -3375,6 +3375,8 @@ export interface components {
             skill_id?: string | null;
             /** @description M1 retrieval first (David 2026-11-21): with a Knowledge binding, the run searches the bound knowledge bases with this text once before its first model call, through the same `knowledge_search` tool and record as a search the model asks for. Hits go in as that search's call and result; no hit, a failure or a refusal leaves the run as it was. Ignored without a binding, on a turn that asks to remember something, and on inbound runs. Omit/null for no search first. */
             knowledge_query?: string | null;
+            /** @description UI-23 (David 2026-12-02): the user's words of this turn (and of the turn before, when there is one). With `knowledge_query`, the model is asked once, on these words alone, whether to search; only a yes searches first. No answer, or one that cannot be read, leaves the run as without `knowledge_query`. Omit/null to always search first. */
+            knowledge_judge?: string | null;
         };
         /** @enum {string} */
         ToolCallStatus: "running" | "completed" | "failed" | "denied";
@@ -5726,7 +5728,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         models: components["schemas"]["Model"][];
-                        /** @description The daemon's current default chat model. A saved value wins over DEFAULT_MODEL, which wins over Qwen3-8B-4bit. Null only when this router was built without one. */
+                        /** @description Default for daily chat on the active route. With iDoris, this is the effective daily role model, or null when unknown. Other routes report the router default. Individual completions report their serving model separately. */
                         default_model?: string | null;
                     };
                 };

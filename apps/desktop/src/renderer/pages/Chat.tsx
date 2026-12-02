@@ -8,10 +8,10 @@ import { ChatColumn } from './chat/ChatColumn'
 import { useT } from '../i18n'
 import { chatMessages } from './Chat.i18n'
 import type { components } from '@agent24/api-client'
-import { askWithKnowledge, createChatSession, knowledgePrompt, knowledgeQuery } from './chat-knowledge'
+import { askWithKnowledge, createChatSession, knowledgeFirst, knowledgePrompt, mayUseKnowledge, type KnowledgeFirst } from './chat-knowledge'
 import { failureKind, withoutToolNames } from './chat/user-facing'
 import { DocumentsOutcome, type RunDocuments } from './chat/DocumentsOutcome'
-import { grounding, knowledgeFacts, type Grounding, type KnowledgeFacts as Facts } from './knowledge-grounding'
+import { grounding, knowledgeFacts, withoutMadeUpSources, type Grounding, type KnowledgeFacts as Facts } from './knowledge-grounding'
 import KnowledgeFactsRow from './chat/KnowledgeFacts'
 import KnowledgeCitationCard from './chat/KnowledgeCitationCard'
 import { TurnRail } from './chat/TurnRail'
@@ -50,8 +50,10 @@ import {
 } from './chat/history'
 import { SkillPicker } from './chat/SkillPicker'
 import { Note, warnedText } from './chat/Note'
+import { SaveReply } from './chat/SaveReply'
 import './chat/chat.css'
 import { setConversationSkill, skillForConversation } from './chat/session-skill'
+import { showingConversation } from '../nav/places'
 
 /** M1-T14: what `/api/v1/chat` ACTUALLY did with an explicit "记住…" turn —
  *  read off the response field, never off the model's own reply text (the
@@ -60,7 +62,7 @@ import { setConversationSkill, skillForConversation } from './chat/session-skill
 type MemoryReceipt = 'saved' | 'paused_not_saved' | 'failed' | 'partial'
 
 type ChatRequest = components['schemas']['ChatRequest']
-type Delivery = { kind: 'sending' | 'sent' | 'notSent' } | { kind: 'headroom'; request: ChatRequest }
+type Delivery = { kind: 'sending' | 'sent' | 'notSent' } | { kind: 'headroom'; request: ChatRequest; first?: KnowledgeFirst | null }
 type Message = { role: 'user'; content: string; delivery: Delivery } | AssistantMessage
 
 interface AssistantMessage {
@@ -174,6 +176,9 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   // UI-06 D7: the open conversation is archived. It is shown, not continued:
   // the composer gives way to a note and a way to restore it.
   const history = useSyncExternalStore(subscribeHistory, getHistoryState)
+  // D2: the name a saved reply's file gets.
+  const chatTitle = history.items.find(item => item.id === sessionId)?.title
+    || promptTitle(messages.find(m => m.role === 'user')?.content ?? '')
   const archived = history.archiving.includes(sessionId)
     || history.items.some(item => item.id === sessionId && item.archived_at !== null)
   const archivedRef = useRef(archived)
@@ -216,6 +221,8 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   const titleAsked = useRef(new Set<string>())
 
   useEffect(() => { setChatBusy(loading) }, [loading])
+  useEffect(() => { showingConversation(sessionId) }, [sessionId])
+  useEffect(() => () => { showingConversation(null) }, [])
 
   // Every change to a conversation with a prompt in it is saved, memory
   // paused or not (David 11-08).
@@ -729,6 +736,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     setMessages([])
     setInput('')
     const fresh = genChatSessionId()
+    showingConversation(fresh)
     if (skill) setConversationSkill(fresh, skill)
     setSessionId(fresh)
     setCurrentTurn(0)
@@ -741,12 +749,28 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   }
   const newChat = () => startNewChat(null)
 
+  // What was typed but not sent in a conversation left for the panel, put
+  // back when it is opened again.
+  const drafts = useRef(new Map<string, string>())
+  const showPanel = () => {
+    if (requestInFlight.current) return
+    // Already the panel: its draft, skill and document stay. A conversation
+    // still loading is not shown over it.
+    if (messages.length === 0) {
+      switchGen.current += 1
+      return
+    }
+    if (input) drafts.current.set(sessionId, input)
+    startNewChat(null)
+  }
+
   // UI-03: open a saved conversation from the history list. Not while a reply
   // is in flight, for the same reason as `newChat`. It continues under its
   // own session_id; Knowledge turns start a new run session.
   const openSaved = async (id: string) => {
     if (requestInFlight.current) return
     const gen = ++switchGen.current
+    showingConversation(id)
     // Already open: nothing to load (the page may be newer than the file);
     // the bump above still drops any other conversation's load under way.
     // Asked to open it, the user sees it: what is unseen is marked seen, also
@@ -756,14 +780,18 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       return
     }
     const record = await loadConversation(id)
-    if (!record || requestInFlight.current || gen !== switchGen.current) return
+    if (!record || requestInFlight.current || gen !== switchGen.current) {
+      if (gen === switchGen.current) showingConversation(sessionId)
+      return
+    }
     const restored = fromRecord(record)
     // Its title was settled when it was new; continuing it asks for none.
     titleAsked.current.add(record.id)
     stamps.current = record.messages.map(m => m.at)
     lastSaved.current = JSON.stringify(toRecord(record.id, restored, stamps.current))
     setMessages(restored)
-    setInput('')
+    setInput(drafts.current.get(record.id) ?? '')
+    drafts.current.delete(record.id)
     setSessionId(record.id)
     runSession.current = null
     // A reopened conversation continues without a skill: its earlier turns
@@ -774,7 +802,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     // M6 C1: opened, so nothing of it is unseen any more.
     void markConversationSeen(record.id)
   }
-  useEffect(() => registerChatPage(id => void openSaved(id), newChat))
+  useEffect(() => registerChatPage(id => void openSaved(id), newChat, showPanel))
 
   // F1: asked from a document's page: a new conversation about it (this one
   // when it is still empty).
@@ -801,7 +829,8 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     setMessages(prev => prev.map((m, i) => i === index && m.role === 'user' ? { ...m, delivery } : m))
   }
 
-  const requestReply = async (index: number, request: ChatRequest, plain = false) => {
+  // `resumed`: what a confirmed turn was to search first, as it went the first time.
+  const requestReply = async (index: number, request: ChatRequest, plain = false, resumed: KnowledgeFirst | null = null) => {
     // An archived conversation is read-only (UI-06 D7): nothing is sent, a
     // retry neither, until it is restored.
     if (requestInFlight.current || archivedRef.current) return
@@ -838,14 +867,15 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
         runScope.current = scope
       }
       const last = request.messages[request.messages.length - 1]
-      // PR-Daemon #1976: 「系统已先查过」 only on a turn that is searched first.
-      const asked = knowledge?.active === true && plain && last?.role === 'user' && knowledgeQuery(last.content) !== null
+      // A plain turn (no document, no document tool) that Knowledge may answer:
+      // the model is told it can search, and is asked on its own whether to
+      // search first (UI-23); what it decides is not known here.
+      const ask = knowledge?.active === true && plain && last?.role === 'user' && mayUseKnowledge(last.content)
+      const asked = ask
         ? { ...request, messages: [...request.messages.slice(0, -1), { ...last, content: knowledgePrompt(last.content) }] }
         : request
-      // M1 retrieval first: a plain turn (no document, no document tool, not
-      // 「记住…」) is searched with the user's words before the model is asked.
-      const query = knowledge?.active === true && plain && last?.role === 'user' ? knowledgeQuery(last.content) : null
-      await replyWithKnowledge(index, asked, knowledge?.active === true, query)
+      const before = request.messages.slice(0, -1).filter(m => m.role === 'user').at(-1)?.content ?? null
+      await replyWithKnowledge(index, asked, knowledge?.active === true, ask ? knowledgeFirst(last.content, before) : resumed)
       return
     }
     // On but not in effect (no binding, e.g. a daemon started from the CLI):
@@ -921,7 +951,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   // The turn as a run: only the new prompt goes. The run sees earlier turns
   // only through its session's memory (agent24-agent `session_context`): none
   // while memory is off, and never the turns that went to /api/v1/chat.
-  const replyWithKnowledge = async (index: number, request: ChatRequest, withKnowledge: boolean, query: string | null = null) => {
+  const replyWithKnowledge = async (index: number, request: ChatRequest, withKnowledge: boolean, first: KnowledgeFirst | null = null) => {
     const prompt = request.messages[request.messages.length - 1]?.content ?? ''
     const sentAt = performance.now()
     const conversation = sessionId
@@ -941,7 +971,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
               setAwaitingApproval(waiting)
               if (runId && promotionDue({ status: waiting ? 'awaiting_approval' : 'running', replyEnded: false })) void promoteRun(conversation, runId)
             },
-          }, request.idoris_headroom_confirmed === true, skillForConversation(conversation), query)
+          }, request.idoris_headroom_confirmed === true, skillForConversation(conversation), first)
       }
       let turn = await ask()
       // The daemon ties a session to one activation of the binding; after a
@@ -953,7 +983,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       // Same inline confirmation as a /api/v1/chat turn; confirming sends
       // the turn again with the flag set.
       if (turn.kind === 'failed' && turn.code === 'idoris_headroom_confirmation_required') {
-        setDelivery(index, { kind: 'headroom', request })
+        setDelivery(index, { kind: 'headroom', request, first })
         return
       }
       // The skill left the active list under the user: stop naming it.
@@ -967,14 +997,15 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       if (turn.kind === 'answer') {
         const suffix: ReplyLatency = { modelName: null, tier: null, firstTokenMs: null, totalMs: performance.now() - sentAt }
         setDelivery(index, { kind: 'sent' })
-        const checked = withKnowledge ? grounding(turn.text, turn.knowledge) : undefined
-        // UI polish 03 (David): 「没有检索知识库」 only under a turn the system
-        // searches first; writing, 「记住…」 and a document's rewrite or split
-        // are not, so the line said nothing there. Unread sources still show.
+        const text = first !== null ? withoutMadeUpSources(turn.text, turn.knowledge) : turn.text
+        const checked = withKnowledge ? grounding(text, turn.knowledge) : undefined
+        // UI polish 03 (David): 「没有检索知识库」 only under a turn Knowledge
+        // may answer; writing, 「记住…」 and a document's rewrite or split are
+        // not, so the line said nothing there. Unread sources still show.
         const facts = withKnowledge ? knowledgeFacts(turn.knowledge) : null
         // A refused search says so itself; 「没有检索知识库」 beside it would say it twice.
-        const knowledge = checked?.kind === 'notSearched' && (query === null || facts?.kind === 'refused') && checked.unread.length === 0 ? undefined : checked
-        setMessages(prev => [...prev, { role: 'assistant', content: turn.text || t('reply.empty'), suffix, knowledge, runId: turn.runId, documents: formClaimUnbacked(prompt, turn.text, turn.documents), facts, cited: withKnowledge ? turn.knowledge?.found : undefined }])
+        const knowledge = checked?.kind === 'notSearched' && (first === null || facts?.kind === 'refused') && checked.unread.length === 0 ? undefined : checked
+        setMessages(prev => [...prev, { role: 'assistant', content: text || t('reply.empty'), suffix, knowledge, runId: turn.runId, documents: formClaimUnbacked(prompt, text, turn.documents), facts, cited: withKnowledge ? turn.knowledge?.found : undefined }])
       } else if (turn.kind === 'ongoing') {
         // M4 A4: the turn stopped waiting, the run goes on as this
         // conversation's task; its card shows how it does.
@@ -1113,7 +1144,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
                   <button className="btn" disabled={loading || m.delivery.request.idoris_headroom_confirmed === true}
                     onClick={() => {
                       if (m.delivery.kind === 'headroom' && !m.delivery.request.idoris_headroom_confirmed) {
-                        void requestReply(i, { ...m.delivery.request, idoris_headroom_confirmed: true })
+                        void requestReply(i, { ...m.delivery.request, idoris_headroom_confirmed: true }, false, m.delivery.first ?? null)
                       }
                     }}>{t('headroom.confirm')}</button>
                   <button className="btn" disabled={loading} onClick={() => setDelivery(i, { kind: 'notSent' })}>{t('headroom.cancel')}</button>
@@ -1123,6 +1154,10 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
               {m.role === 'user' && m.delivery.kind === 'sent' && !archived && !loading && <HandOver conversation={sessionId} prompt={m.content} />}
               {m.role === 'assistant' && m.suffix && (
                 <div className="message-meta">{formatReplySuffix(m.suffix)}</div>
+              )}
+              {/* D2: only a reply of the model's (it has a latency line or a run), not what the App says. */}
+              {m.role === 'assistant' && (m.suffix || m.runId) && !m.warning && m.content.trim() !== '' && m.content !== t('reply.empty') && (
+                <SaveReply key={sessionId} title={chatTitle} text={withoutToolNames(m.content)} />
               )}
               {/* Lines the daemon's record of the run backs, not the reply:
                   the reply may name sources the run never read. */}

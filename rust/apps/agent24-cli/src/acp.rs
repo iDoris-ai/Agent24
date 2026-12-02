@@ -193,6 +193,7 @@ async fn run_prompt(
 
     let create = RunCreate {
         knowledge_query: None,
+        knowledge_judge: None,
         idoris_headroom_confirmed: false,
         session_id: Some(session_id.to_owned()),
         prompt,
