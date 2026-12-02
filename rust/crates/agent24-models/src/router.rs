@@ -157,6 +157,9 @@ pub struct ModelRouter {
     /// Shared with [`Self::with_separate_health`] so a later update is visible
     /// on both. A hand-built router starts as `None`.
     default_model: Arc<Mutex<Option<String>>>,
+    /// Ordinary chat must not keep using a restored daily binding that is not
+    /// the saved model. Embeddings and deep calls stay on this same gateway.
+    ordinary_chat_hold: Arc<Mutex<Option<String>>>,
     /// `from_env` has no direct model chain. An empty provider list then means
     /// iDoris is missing. [`Self::with_defaults`] stays false so in-process
     /// doubles keep the old empty-list behavior.
@@ -446,6 +449,7 @@ impl ModelRouter {
             base_cooldown,
             max_cooldown,
             default_model: Arc::new(Mutex::new(None)),
+            ordinary_chat_hold: Arc::new(Mutex::new(None)),
             idoris_only: false,
         }
     }
@@ -473,6 +477,7 @@ impl ModelRouter {
             base_cooldown: self.base_cooldown,
             max_cooldown: self.max_cooldown,
             default_model: Arc::clone(&self.default_model),
+            ordinary_chat_hold: Arc::clone(&self.ordinary_chat_hold),
             idoris_only: self.idoris_only,
         }
     }
@@ -494,6 +499,27 @@ impl ModelRouter {
             .default_model
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = Some(model.into());
+    }
+
+    /// Refuse ordinary chat until the daily binding matches the saved model.
+    pub fn ordinary_chat_hold(&self) -> Option<String> {
+        self.ordinary_chat_hold
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+    pub fn hold_ordinary_chat(&self, reason: impl Into<String>) {
+        *self
+            .ordinary_chat_hold
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(reason.into());
+    }
+
+    pub fn release_ordinary_chat(&self) {
+        *self
+            .ordinary_chat_hold
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = None;
     }
 
     /// Convenience default: 2s base, 60s cap. Same PRIVACY CONTRACT as
@@ -693,6 +719,11 @@ impl ModelRouter {
         resources: Vec<EgressResource>,
         authorization_generation: u64,
     ) -> Result<Served, ModelError> {
+        if profile.complexity == Complexity::Simple
+            && let Some(reason) = self.ordinary_chat_hold()
+        {
+            return Err(ModelError::Unavailable(reason));
+        }
         if self.gateway_snapshot().is_some() {
             let inference_id = uuid::Uuid::new_v4().to_string();
             let gateway = self

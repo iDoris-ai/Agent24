@@ -928,3 +928,119 @@ describe('Sin90 full task inbox', () => {
     }
   })
 })
+
+describe('Sin90 schedule the next focus block', () => {
+  const product = { id: 'd1', title: '产品', status: 'active', target_window: 'ongoing' }
+
+  async function openSchedule() {
+    await screen.findByRole('heading', { name: '下一段专注' })
+    const card = cardByHeading('下一段专注')
+    const open = within(card).getByRole('button', { name: '安排专注' })
+    expect(open).toHaveTextContent('安排专注')
+    expect(open.querySelector('svg')).toBeTruthy()
+    await waitFor(() => expect(open).toBeEnabled())
+    fireEvent.click(open)
+    return cardByHeading('下一段专注')
+  }
+
+  it('writes a block from the today card and refreshes that card', async () => {
+    directions = [product]
+    sin90Write.mockImplementation(async (body) => {
+      if (body['op'] === 'createBlock') {
+        const planned = body['plannedMinutes']
+        today = { must_do: [], deep_block: { id: 'b-new', direction_id: 'd1', task_id: null, status: 'planned', planned_minutes: planned }, inbox: [], carry_over_candidates: [] }
+        blocks = [{ id: 'b-new', direction_id: 'd1', task_id: null, status: 'planned', planned_minutes: planned }]
+      }
+      return { ok: true, status: 200, data: {} }
+    })
+    render(<Sin90Page />)
+    const card = await openSchedule()
+    expect(within(card).queryByRole('button', { name: '开始专注' })).not.toBeInTheDocument()
+    const minutes = within(card).getByLabelText('分钟')
+    await waitFor(() => expect(minutes).toHaveFocus())
+    fireEvent.change(minutes, { target: { value: '40' } })
+    fireEvent.change(within(card).getByLabelText('归到方向'), { target: { value: 'd1' } })
+    fireEvent.click(within(card).getByRole('button', { name: '加一块' }))
+    await waitFor(() => expect(sin90Write).toHaveBeenCalledWith({ op: 'createBlock', directionId: 'd1', plannedMinutes: 40 }))
+    await waitFor(() => {
+      const next = cardByHeading('下一段专注')
+      expect(within(next).getByText(/40 分钟/)).toBeInTheDocument()
+      expect(within(next).getByRole('button', { name: '开始专注' })).toBeInTheDocument()
+      expect(within(next).queryByLabelText('分钟')).not.toBeInTheDocument()
+    })
+  })
+
+  it('keeps start focus beside the schedule button when a block is already next', async () => {
+    directions = [product]
+    tasks = [task('t1', '写完方案', 'planned')]
+    today = { must_do: [task('t1', '写完方案', 'planned')], deep_block: { id: 'b1', task_id: 't1', direction_id: 'd1', status: 'planned', planned_minutes: 90 }, inbox: [], carry_over_candidates: [] }
+    render(<Sin90Page />)
+    await screen.findByRole('heading', { name: '下一段专注' })
+    const card = cardByHeading('下一段专注')
+    await waitFor(() => expect(within(card).getByRole('button', { name: '开始专注' })).toBeEnabled())
+    expect(within(card).getByRole('button', { name: '安排专注' })).toBeEnabled()
+    expect(within(card).getByText('写完方案')).toBeInTheDocument()
+  })
+
+  it('keeps the form and the minutes when scheduling fails', async () => {
+    directions = [product]
+    sin90Write.mockResolvedValueOnce({ ok: false, status: 500, data: { error: { message: '排不进去' } } })
+    render(<Sin90Page />)
+    const card = await openSchedule()
+    fireEvent.change(within(card).getByLabelText('分钟'), { target: { value: '25' } })
+    fireEvent.click(within(card).getByRole('button', { name: '加一块' }))
+    expect(await screen.findByText('排不进去')).toBeInTheDocument()
+    const still = cardByHeading('下一段专注')
+    expect(within(still).getByLabelText('分钟')).toHaveValue('25')
+    expect(within(still).getByText('接下来还没有专注安排。')).toBeInTheDocument()
+    expect(sin90Write).toHaveBeenCalledTimes(1)
+  })
+
+  it('explains a missing direction and opens the direction layer', async () => {
+    directions = []
+    render(<Sin90Page />)
+    const card = await openSchedule()
+    expect(within(card).getByText('还没有方向。先去方向里定一个，再安排专注。')).toBeInTheDocument()
+    expect(within(card).queryByLabelText('分钟')).not.toBeInTheDocument()
+    const go = within(card).getByRole('button', { name: '去方向' })
+    go.focus()
+    expect(go).toHaveFocus()
+    fireEvent.click(go)
+    expect(await screen.findByRole('heading', { name: '还没有人生系统' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '方向' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('submits with Enter and closes with Escape', async () => {
+    directions = [product]
+    render(<Sin90Page />)
+    const card = await openSchedule()
+    const minutes = within(card).getByLabelText('分钟')
+    fireEvent.change(minutes, { target: { value: '15' } })
+    fireEvent.keyDown(minutes, { key: 'Escape' })
+    expect(within(cardByHeading('下一段专注')).queryByLabelText('分钟')).not.toBeInTheDocument()
+    fireEvent.click(within(cardByHeading('下一段专注')).getByRole('button', { name: '安排专注' }))
+    const again = within(cardByHeading('下一段专注')).getByLabelText('分钟')
+    fireEvent.change(again, { target: { value: '15' } })
+    fireEvent.submit(again.closest('form') as HTMLFormElement)
+    await waitFor(() => expect(sin90Write).toHaveBeenCalledWith({ op: 'createBlock', directionId: 'd1', plannedMinutes: 15 }))
+  })
+
+  it('names the schedule action in English and Thai', async () => {
+    const cases = [
+      ['en', 'Schedule focus', 'No direction yet. Set one, then schedule a focus block.', 'Go to directions'],
+      ['th', 'จัดช่วงจดจ่อ', 'ยังไม่มีทิศทาง กำหนดทิศทางก่อน แล้วค่อยจัดช่วงจดจ่อ', 'ไปที่ทิศทาง'],
+    ] as const
+    for (const [locale, action, explanation, go] of cases) {
+      cleanup()
+      setLocale(locale)
+      directions = []
+      render(<Sin90Page />)
+      const open = await screen.findByRole('button', { name: action })
+      expect(open).toHaveTextContent(action)
+      await waitFor(() => expect(open).toBeEnabled())
+      fireEvent.click(open)
+      expect(screen.getByText(explanation)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: go })).toBeInTheDocument()
+    }
+  })
+})
