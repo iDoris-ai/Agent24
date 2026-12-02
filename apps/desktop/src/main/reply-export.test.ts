@@ -43,6 +43,13 @@ describe('replyParagraphs (D2)', () => {
     expect(replyParagraphs('## C#\n## 闭合 ##').map((p) => p.text)).toEqual(['C#', '闭合'])
     expect(replyParagraphs('2*3*4，*重点*')[0].text).toBe('2*3*4，重点')
     expect(replyParagraphs('2 * 3 = 6，file_name_x')[0].text).toBe('2 * 3 = 6，file_name_x')
+    // PR-Daemon #2177 N2: bold around code does not eat the code's `**`.
+    expect(replyParagraphs('**算 `2**3`**，再看 [`a*b`](https://a.example)')[0].text).toBe('算 2**3，再看 a*b（https://a.example）')
+  })
+  it('keeps a shorter fence inside a longer one as code (PR-Daemon #2177 N2)', () => {
+    expect(replyParagraphs(['````md', '```js', 'literal', '```', '````', '之后'].join('\n')).map((p) => p.text))
+      .toEqual(['```js', 'literal', '```', '之后'])
+    expect(replyParagraphs(['~~~', '```', '~~~', '正文 **粗**'].join('\n')).map((p) => p.text)).toEqual(['```', '正文 粗'])
   })
 })
 
@@ -62,6 +69,10 @@ describe('exportReply (D2)', () => {
     expect(fs.readFileSync(path.join(dir, '对话.md'), 'utf8')).toBe(REPLY)
     // Codex C5: never a hidden file.
     expect(exportReply(dir, { title: '.NET 入门', text: 'x', format: 'md' })).toEqual({ ok: true, name: 'NET 入门.md' })
+    // PR-Daemon #2177 N1: nor once the characters before a dot are dropped.
+    expect(exportReply(dir, { title: '*.ts 和 *.js 的区别', text: 'x', format: 'md' })).toEqual({ ok: true, name: 'ts 和 .js 的区别.md' })
+    expect(exportReply(dir, { title: '/.env 是什么', text: 'x', format: 'md' })).toEqual({ ok: true, name: 'env 是什么.md' })
+    expect(exportReply(dir, { title: '*...', text: 'x', format: 'md' })).toEqual({ ok: true, name: '对话 (2).md' })
   })
   it('says so when the folder cannot be written, with no path in the answer', () => {
     const file = path.join(tempDir(), 'not-a-folder')
