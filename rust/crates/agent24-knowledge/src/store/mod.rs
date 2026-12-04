@@ -91,9 +91,11 @@ impl KnowledgeDb {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&pool)
             .await?;
-        sqlx::query(&format!("PRAGMA user_version = {version}"))
-            .execute(&pool)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {version}"
+        )))
+        .execute(&pool)
+        .await?;
         Ok(Self { pool })
     }
 

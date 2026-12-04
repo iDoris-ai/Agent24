@@ -1705,9 +1705,15 @@ pub(crate) mod tests {
                 .execute(&mut *conn)
                 .await
                 .unwrap();
-            sqlx::query(damage).execute(&mut *conn).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe((damage).to_owned()))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
         } else {
-            sqlx::query(damage).execute(store.pool()).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe((damage).to_owned()))
+                .execute(store.pool())
+                .await
+                .unwrap();
         }
         let before = raw_facts(&store).await;
         let changes_before = changes(&store).await;
@@ -1878,7 +1884,7 @@ pub(crate) mod tests {
 
     #[allow(clippy::unwrap_used)]
     async fn execute(store: &Store, statement: &str) {
-        sqlx::raw_sql(statement)
+        sqlx::raw_sql(sqlx::AssertSqlSafe((statement).to_owned()))
             .execute(store.pool())
             .await
             .unwrap();
@@ -1952,9 +1958,9 @@ pub(crate) mod tests {
             ),
         )
         .await;
-        let actual: String = sqlx::query_scalar(&format!(
+        let actual: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT typeof({field}) FROM legacy_recovery_holds"
-        ))
+        )))
         .fetch_one(store.pool())
         .await
         .unwrap();

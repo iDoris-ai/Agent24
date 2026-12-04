@@ -131,7 +131,7 @@ async fn add_job(env: &Env, attempt: i64) -> String {
 }
 
 async fn exec(env: &Env, sql: &str) {
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
         .execute(env.storage.db.pool())
         .await
         .unwrap();

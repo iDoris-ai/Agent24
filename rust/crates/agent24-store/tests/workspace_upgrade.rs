@@ -222,14 +222,14 @@ async fn old_workspace_ledger_checksum_mismatch_is_rejected_without_data_loss() 
         7,
         "workspaces".into(),
         MigrationType::Simple,
-        include_str!("../migrations/0009_workspaces.sql").into(),
+        sqlx::SqlStr::from_static(include_str!("../migrations/0009_workspaces.sql")),
         false,
     ));
     historical.push(Migration::new(
         8,
         "workspace_allocations".into(),
         MigrationType::Simple,
-        include_str!("../migrations/0010_workspace_allocations.sql").into(),
+        sqlx::SqlStr::from_static(include_str!("../migrations/0010_workspace_allocations.sql")),
         false,
     ));
     migrator.migrations = historical.into();

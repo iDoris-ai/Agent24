@@ -254,7 +254,7 @@ async fn post_insert_allocation_trigger_conflict_rolls_back() {
             allocation_workspace = allocation_workspace,
             root_columns = root_columns,
         );
-        sqlx::query(&trigger)
+        sqlx::query(sqlx::AssertSqlSafe(trigger))
             .execute(test_hooks::pool(&store))
             .await
             .unwrap();

@@ -154,10 +154,10 @@ async fn claim(
         .map(|s| serde_json::from_str::<Value>(&s))
         .transpose()
         .map_err(|e| sqlx::Error::Decode(format!("job {job_id} input: {e}").into()))?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE jobs SET status = 'running', updated_at = {NOW}
          WHERE id = ? AND attempt = ? AND status = 'queued'"
-    ))
+    )))
     .bind(job_id)
     .bind(attempt)
     .execute(&mut *tx)
@@ -224,10 +224,10 @@ impl Claim {
     /// Records how far this attempt has got (`DocumentsJob.progress`), while
     /// it is running.
     pub async fn progress(&self, storage: &Storage, progress: &Value) -> Result<(), sqlx::Error> {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE jobs SET progress = ?, updated_at = {NOW}
              WHERE id = ? AND attempt = ? AND status = 'running'"
-        ))
+        )))
         .bind(progress.to_string())
         .bind(&self.attempt.job_id)
         .bind(self.attempt.attempt)
@@ -296,11 +296,11 @@ impl Commit {
         progress: Option<&Value>,
         result_ref: Option<&str>,
     ) -> Result<(), sqlx::Error> {
-        let done = sqlx::query(&format!(
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE jobs SET status = 'succeeded', document_id = ?1, revision = ?2,
                     progress = ?3, result_ref = ?6, updated_at = {NOW}
              WHERE id = ?4 AND attempt = ?5 AND status = 'running'"
-        ))
+        )))
         .bind(document_id)
         .bind(revision)
         .bind(progress.map(Value::to_string))
@@ -344,7 +344,7 @@ async fn settle(
     // `execute`, not a RETURNING fetch, and an explicit commit: a failure to
     // commit is an error here and the supervisor retries.
     let mut tx = storage.db.pool().begin_with("BEGIN IMMEDIATE").await?;
-    let ended = sqlx::query(&format!(
+    let ended = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE jobs SET updated_at = {NOW},
                 status = CASE WHEN status = 'cancelling' THEN 'cancelled'
                               WHEN ?1 IS NULL THEN 'interrupted' ELSE 'failed' END,
@@ -356,7 +356,7 @@ async fn settle(
                              WHEN ?1 IS NULL THEN NULL
                              ELSE json_object('code', ?1, 'message', ?2) END
          WHERE id = ?3 AND attempt = ?4 AND status IN {states}"
-    ))
+    )))
     .bind(code)
     .bind(message)
     .bind(&me.job_id)

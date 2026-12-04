@@ -18,7 +18,10 @@ fn pool(store: &Store) -> &SqlitePool {
 }
 
 async fn reject(store: &Store, sql: &str) {
-    let err = sqlx::query(sql).execute(pool(store)).await.unwrap_err();
+    let err = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(pool(store))
+        .await
+        .unwrap_err();
     assert!(
         matches!(err, sqlx::Error::Database(_)),
         "{err:?} from {sql}"
@@ -105,10 +108,11 @@ async fn upgrading_from_0035_leaves_old_rows_unchanged() {
         "skill_activation",
         "run_skill_pin",
     ] {
-        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(pool(&store))
-            .await
-            .unwrap();
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(pool(&store))
+                .await
+                .unwrap();
         assert_eq!(count, 0, "{table}");
     }
     let index: i64 = sqlx::query_scalar(

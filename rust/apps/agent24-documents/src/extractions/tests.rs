@@ -39,7 +39,7 @@ async fn store() -> Store {
             blob.sha256
         ),
     ] {
-        sqlx::query(&sql).execute(storage.db.pool()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned())).execute(storage.db.pool()).await.unwrap();
     }
     Store {
         _dir: dir,

@@ -86,23 +86,29 @@ pub struct ModelUsageRow {
     pub completion_tokens: u64,
 }
 
-/// `i64::MAX` spelled out as a SQL literal (SQLite has no `i64::MAX`
-/// constant): the saturation ceiling every counter clamps to (§6.1's "token
-/// 和用 `min(…, i64::MAX)` 饱和" — done here with a `CASE` guard evaluated
-/// *before* the addition, rather than a post-hoc `MIN`, so the addition
-/// itself can never leave the `i64` range: SQLite silently promotes an
-/// overflowing integer `+` to floating point instead of wrapping, which
-/// would otherwise let a saturated column drift off `i64::MAX` by rounding
-/// once it round-trips through a `REAL`).
-const I64_MAX_SQL: &str = "9223372036854775807";
-
-/// One counter's saturating add, expanded for column `$col`. Used five times
-/// (once per counter) to build [`RECORD_USAGE_SQL`].
-fn saturating_add(col: &str) -> String {
-    format!(
-        "{col} = CASE WHEN {col} > {I64_MAX_SQL} - excluded.{col} \
-                       THEN {I64_MAX_SQL} ELSE {col} + excluded.{col} END"
-    )
+/// One counter's saturating add. The column is a literal from the fixed list
+/// below, so the statement can stay `&'static str`.
+///
+/// `i64::MAX` is spelled out (`9223372036854775807`): SQLite has no such
+/// constant. The `CASE` runs *before* the addition, so the sum never leaves
+/// the `i64` range. A post-hoc `MIN` would not: SQLite promotes an
+/// overflowing integer `+` to floating point, and a saturated column can
+/// then drift off `i64::MAX` by rounding through `REAL`.
+macro_rules! saturating_set {
+    ($col:literal) => {
+        concat!(
+            $col,
+            " = CASE WHEN ",
+            $col,
+            " > 9223372036854775807 - excluded.",
+            $col,
+            " THEN 9223372036854775807 ELSE ",
+            $col,
+            " + excluded.",
+            $col,
+            " END"
+        )
+    };
 }
 
 /// §6.1: "写：一条语句 `INSERT … ON CONFLICT (module, day, served_by) DO
@@ -110,20 +116,22 @@ fn saturating_add(col: &str) -> String {
 /// read-modify-write happens inside this one statement, so concurrent
 /// recorders never lose an increment to a lost update (J11's "50 个并发写，
 /// 合计恰为 50").
-fn record_usage_sql() -> String {
-    format!(
-        "INSERT INTO module_model_usage \
-             (module, day, served_by, calls_ok, calls_failed, calls_cancelled, \
-              prompt_tokens, completion_tokens) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
-         ON CONFLICT (module, day, served_by) DO UPDATE SET {}, {}, {}, {}, {}",
-        saturating_add("calls_ok"),
-        saturating_add("calls_failed"),
-        saturating_add("calls_cancelled"),
-        saturating_add("prompt_tokens"),
-        saturating_add("completion_tokens"),
-    )
-}
+const RECORD_USAGE_SQL: &str = concat!(
+    "INSERT INTO module_model_usage \
+         (module, day, served_by, calls_ok, calls_failed, calls_cancelled, \
+          prompt_tokens, completion_tokens) \
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+     ON CONFLICT (module, day, served_by) DO UPDATE SET ",
+    saturating_set!("calls_ok"),
+    ", ",
+    saturating_set!("calls_failed"),
+    ", ",
+    saturating_set!("calls_cancelled"),
+    ", ",
+    saturating_set!("prompt_tokens"),
+    ", ",
+    saturating_set!("completion_tokens"),
+);
 
 /// A `u64` delta field, clamped into `i64`'s range for binding — a delta
 /// this large in one call never occurs in practice (each `UsageOutcome`
@@ -216,7 +224,7 @@ impl Store {
         if delta == ModelUsageDelta::default() {
             return Ok(());
         }
-        sqlx::query(&record_usage_sql())
+        sqlx::query(RECORD_USAGE_SQL)
             .bind(module)
             .bind(day)
             .bind(served_by.as_str())
@@ -323,10 +331,18 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
     use sqlx::SqlitePool;
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
     use std::str::FromStr;
     use tempfile::TempDir;
+
+    #[test]
+    fn record_usage_sql_clamps_at_i64_max() {
+        // Five counters, each CASE names the ceiling twice (compare and THEN).
+        const I64_MAX_SQL: &str = "9223372036854775807";
+        assert_eq!(RECORD_USAGE_SQL.matches(I64_MAX_SQL).count(), 10);
+    }
 
     fn pool(store: &Store) -> &SqlitePool {
         crate::test_hooks::pool(store)

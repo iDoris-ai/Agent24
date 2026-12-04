@@ -130,7 +130,10 @@ async fn make_db(p: &Path, rows: i64, version: i64) {
         "CREATE TABLE _sqlx_migrations(version INTEGER, success BOOLEAN)".to_owned(),
         format!("INSERT INTO _sqlx_migrations VALUES ({version}, 1)"),
     ] {
-        sqlx::query(&sql).execute(&mut c).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&mut c)
+            .await
+            .unwrap();
     }
     for r in 0..rows {
         sqlx::query("INSERT INTO t VALUES (?)")

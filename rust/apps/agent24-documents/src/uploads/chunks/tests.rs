@@ -85,7 +85,7 @@ fn data(env: &Env, id: &str) -> Option<Vec<u8>> {
 
 async fn scalar(state: &AppState, sql: &str) -> i64 {
     let storage = state.storage().await.unwrap();
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe((sql).to_owned()))
         .fetch_one(storage.db.pool())
         .await
         .unwrap()
