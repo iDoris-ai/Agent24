@@ -113,11 +113,13 @@ export async function askWithKnowledge(
   headroomConfirmed = false,
   skillId: string | null = null,
   first: KnowledgeFirst | null = null,
+  thinking: 'direct' | 'deep' | null = null,
 ): Promise<KnowledgeTurn> {
   const sleep = deps.sleep ?? sleepFor
   const now = deps.now ?? Date.now
-  const body: { prompt: string; session_id: string; idoris_headroom_confirmed?: boolean; skill_id?: string; knowledge_query?: string; knowledge_judge?: string } =
+  const body: { prompt: string; session_id: string; idoris_headroom_confirmed?: boolean; skill_id?: string; knowledge_query?: string; knowledge_judge?: string; thinking?: 'direct' | 'deep' } =
     headroomConfirmed ? { prompt, session_id: sessionId, idoris_headroom_confirmed: true } : { prompt, session_id: sessionId }
+  if (thinking) body.thinking = thinking
   // Every round of this conversation names the skill again. The daemon does not remember it.
   if (skillId) body.skill_id = skillId
   if (first) {

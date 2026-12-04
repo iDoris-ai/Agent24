@@ -30,7 +30,6 @@ pub(crate) async fn auth(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    tracing::debug!(path = %req.uri().path(), "request received");
     if req.method() == Method::GET && req.uri().path() == "/api/v1/health" {
         return next.run(req).await;
     }

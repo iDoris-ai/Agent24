@@ -47,6 +47,7 @@ async fn workspace_run_admission_and_terminal_release_are_active() {
         .unwrap();
     let first = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -73,6 +74,7 @@ async fn workspace_run_admission_and_terminal_release_are_active() {
 
     let second = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -93,6 +95,7 @@ async fn workspace_run_admission_and_terminal_release_are_active() {
 
     let error = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -137,6 +140,7 @@ async fn workspace_bound_tool_call_never_downgrades_without_authority_service() 
         .unwrap();
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -815,6 +819,7 @@ async fn workspace_admission_error_cleans_cancel_token() {
     assert!(matches!(
         manager
             .start_run(RunCreate {
+                thinking: None,
                 knowledge_query: None,
                 knowledge_judge: None,
                 idoris_headroom_confirmed: false,
@@ -935,6 +940,7 @@ async fn cancelling_workspace_run_releases_exact_lease() {
         .unwrap();
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,

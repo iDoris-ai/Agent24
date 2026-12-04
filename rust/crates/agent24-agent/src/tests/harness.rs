@@ -183,6 +183,7 @@ async fn headroom_confirmation_is_consumed_by_the_first_model_call() {
     let (manager, _, store) = manager_with(provider.clone()).await;
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             idoris_headroom_confirmed: true,
             ..create()
         })
@@ -197,6 +198,85 @@ async fn headroom_confirmation_is_consumed_by_the_first_model_call() {
         RunStatus::Completed
     );
     assert_eq!(*provider.seen.lock().unwrap(), [true, false, false]);
+}
+
+#[tokio::test]
+async fn direct_thinking_disables_native_thinking_without_changing_the_prompt() {
+    #[derive(Clone, Debug)]
+    struct Call {
+        disable_thinking: bool,
+        max_tokens: Option<u32>,
+        model: Option<String>,
+        user: String,
+    }
+    struct Seen {
+        rows: StdMutex<Vec<Call>>,
+    }
+    #[async_trait]
+    impl ModelProvider for Seen {
+        fn name(&self) -> &str {
+            "thinking-recording"
+        }
+        async fn complete(
+            &self,
+            req: &CompletionRequest,
+            _: &CancellationToken,
+        ) -> Result<CompletionResponse, ModelError> {
+            let user = req
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.role == "user")
+                .and_then(|m| m.content.clone())
+                .unwrap_or_default();
+            self.rows.lock().unwrap().push(Call {
+                disable_thinking: req.disable_thinking,
+                max_tokens: req.max_tokens.map(|n| n.get()),
+                model: req.model.clone(),
+                user,
+            });
+            Ok(CompletionResponse {
+                message: Msg::assistant(Some("pong".into()), vec![]),
+                usage: usage_one(),
+                model_id: None,
+            })
+        }
+        async fn models(
+            &self,
+            _: &CancellationToken,
+        ) -> Result<Vec<agent24_protocol::Model>, ModelError> {
+            Ok(vec![])
+        }
+    }
+    let prompt = "你现在用的什么模型";
+    for (mode, disabled) in [
+        (Some(ChatThinking::Direct), true),
+        (None, false),
+        (Some(ChatThinking::Deep), false),
+    ] {
+        let provider = Arc::new(Seen {
+            rows: StdMutex::new(vec![]),
+        });
+        let (manager, _, store) = manager_with(provider.clone()).await;
+        let run = manager
+            .start_run(RunCreate {
+                prompt: prompt.to_owned(),
+                thinking: mode,
+                ..create()
+            })
+            .await
+            .unwrap();
+        let done = wait_terminal(&store, &run.id).await;
+        assert_eq!(done.status, RunStatus::Completed, "{done:?}");
+        assert_eq!(done.input.prompt, prompt);
+        let rows = provider.rows.lock().unwrap().clone();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let call = &rows[0];
+        assert_eq!(call.disable_thinking, disabled);
+        assert!(call.max_tokens.is_none());
+        assert!(call.model.is_none());
+        assert_eq!(call.user, prompt);
+    }
 }
 
 struct HangingProvider;
