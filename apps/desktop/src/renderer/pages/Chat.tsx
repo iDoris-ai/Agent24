@@ -895,17 +895,23 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   }
 
   // Main admits a public search from the saved transcript. The first question
-  // is still only in this page until that write finishes, so it is written
-  // before the search is asked. The saved text is what the user typed.
-  const persistTypedQuestion = async (question: string) => {
-    const prior = messages.filter(m => m.role === 'assistant' || (m.role === 'user' && m.delivery.kind === 'sent'))
-    const transcript: Message[] = [...prior, { role: 'user', content: question, delivery: { kind: 'sending' } }]
+  // is still only on this page until that write finishes, so the visible
+  // transcript is written at `index` before the search is asked. A retry keeps
+  // earlier unsent turns. The saved text is what the user typed.
+  const persistTypedQuestion = async (index: number, question: string): Promise<boolean> => {
+    const turn: Message = { role: 'user', content: question, delivery: { kind: 'sending' } }
+    const transcript = index === messages.length
+      ? [...messages, turn]
+      : messages.map((message, i) => (i === index && message.role === 'user' ? turn : message))
     const now = new Date().toISOString()
     for (let i = 0; i < transcript.length; i += 1) stamps.current[i] ??= now
     const record = toRecord(sessionId, transcript, stamps.current)
-    lastSaved.current = JSON.stringify(record)
+    const body = JSON.stringify(record)
+    lastSaved.current = body
     setActiveConversation(sessionId)
-    await saveConversation(record)
+    const ok = await saveConversation(record)
+    if (ok !== true && lastSaved.current === body) lastSaved.current = ''
+    return ok === true
   }
 
   // `resumed`: what a confirmed turn was to search first, as it went the first time.
@@ -931,7 +937,9 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     // send to the public web is answered. Document text is never the question.
     const knowledgeNow = explicitNow ? null : await readKnowledge()
     const knowledgeOn = knowledgeNow?.active === true
-    const privateConversation = Boolean(boundDocument) || !plain || knowledgeOn
+    // Bound, or the turn was rewritten / retried: this question is about local material.
+    const documentTurn = Boolean(boundDocument) || !plain
+    const privateConversation = documentTurn || knowledgeOn
     const turns = publicWebMessages(privateConversation && raw.at(-1) ? [raw.at(-1)!] : raw, userWords)
     const web = classifyPublicWeb(turns)
     const stayLocal = privateConversation && web.kind !== 'search'
@@ -939,7 +947,17 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       setCheckingWeb(web.kind === 'search')
       try {
         const runIds = messages.flatMap((m) => (m.role === 'assistant' && m.runId ? [m.runId] : []))
-        if (web.kind === 'search') await persistTypedQuestion(userWords(last?.content ?? ''))
+        // An explicit outbound request on a document turn is the existing refusal.
+        // The query is not sent, and neither is text taken from the document.
+        if (web.kind === 'search' && documentTurn) {
+          setDelivery(index, { kind: 'sent' })
+          setMessages((prev) => [...prev, { role: 'assistant', content: t('web.refused'), warning: true }])
+          return
+        }
+        if (web.kind === 'search' && !await persistTypedQuestion(index, userWords(last?.content ?? ''))) {
+          setDelivery(index, { kind: 'notSent' })
+          return
+        }
         const reply: AssistantMessage = await publicWebReply(web, sessionId, runIds, t)
         setDelivery(index, { kind: 'sent' })
         setMessages((prev) => [...prev, reply])

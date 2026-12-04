@@ -3,18 +3,24 @@ import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import ChatPage from '../Chat'
 import { setLocale } from '../../i18n'
+import type { KnowledgeStatus } from '../../../shared/ipc-types'
 import { aside } from './skill-list-aside'
 import { askAboutDocument, resetDocContextForTests } from './doc-context'
+import { resetHistoryStore, setRetrySleepForTests } from './history'
 
 const proxy = vi.fn()
 const publicWebSearch = vi.fn()
-const knowledgeStatus = vi.fn(async () => ({ enabled: true, active: false, reachability: { state: 'unreachable' } }))
+const knowledgeOff = (): KnowledgeStatus => ({
+  enabled: true, active: false, endpoint: '', knowledgeBaseIds: [], source: 'remote',
+  activeKnowledgeBaseIds: [], hasKey: false, reachability: { state: 'unreachable', checkedAt: null },
+})
+const knowledgeStatus = vi.fn(knowledgeOff)
 
-function install() {
+function install(extra: Record<string, unknown> = {}) {
   proxy.mockReset()
   publicWebSearch.mockReset()
   knowledgeStatus.mockReset()
-  knowledgeStatus.mockResolvedValue({ enabled: true, active: false, reachability: { state: 'unreachable' } })
+  knowledgeStatus.mockResolvedValue(knowledgeOff())
   proxy.mockImplementation(async req => ({
     ok: true, status: 200, data: { message: { content:
       req.body?.messages?.[0]?.role === 'system' ? '来源 [1] 证实巴菲特于当日逝世。' : '沃伦·爱德华·巴菲特。' } },
@@ -33,6 +39,7 @@ function install() {
       backendProxy: aside(proxy),
       publicWebSearch,
       knowledge: { status: knowledgeStatus },
+      ...extra,
     },
     writable: true,
     configurable: true,
@@ -95,7 +102,7 @@ describe('ordinary chat public web search', () => {
     resetDocContextForTests()
     install()
     const request = vi.fn(async () => ({ ok: true, data: { blocks: [{ text: '本手册为2026年最新版本。报销按此执行。' }], next_cursor: null } }))
-    window.agent24.documents = { request } as typeof window.agent24.documents
+    install({ documents: { request } })
     proxy.mockImplementation(async req => ({
       ok: true, status: 200, data: { message: { content: '第三章讲的是报销。' } },
     }))
@@ -114,7 +121,10 @@ describe('ordinary chat public web search', () => {
   it('keeps a healthy knowledge question on the local path', async () => {
     setLocale('zh')
     install()
-    knowledgeStatus.mockResolvedValue({ enabled: true, active: true, reachability: { state: 'reachable' }, endpoint: 'http://127.0.0.1:9', knowledgeBaseIds: ['kb'] })
+    knowledgeStatus.mockResolvedValue({
+      ...knowledgeOff(), active: true, endpoint: 'http://127.0.0.1:9', knowledgeBaseIds: ['kb'],
+      activeKnowledgeBaseIds: ['kb'], reachability: { state: 'ok', checkedAt: null },
+    })
     proxy.mockImplementation(async req => {
       if (req.path === '/api/v1/sessions') return { ok: true, status: 200, data: { id: 'sess_1' } }
       if (req.method === 'POST' && req.path === '/api/v1/runs') return { ok: true, status: 200, data: { id: 'run_1' } }
@@ -150,16 +160,81 @@ describe('ordinary chat public web search', () => {
     expect(JSON.stringify(publicWebSearch.mock.calls)).not.toMatch(/John Smith/)
   })
 
+  it('refuses an explicit lookup from the current document turn and does not send its text', async () => {
+    setLocale('zh')
+    resetDocContextForTests()
+    install()
+    const secret = '仅本地的报销条款甲乙'
+    const request = vi.fn(async () => ({ ok: true, data: { blocks: [{ text: secret }], next_cursor: null } }))
+    install({ documents: { request } })
+    askAboutDocument({ id: 'doc_1', title: '手册.pdf', revision: 1 })
+    render(<ChatPage />)
+    await say('请上网查一下公开天气预报')
+    expect(await screen.findByText(/受限资料/)).toBeTruthy()
+    expect(publicWebSearch).not.toHaveBeenCalled()
+    expect(proxy.mock.calls.some(([req]) => req.path === '/api/v1/chat')).toBe(false)
+    expect(JSON.stringify(publicWebSearch.mock.calls)).not.toContain(secret)
+    resetDocContextForTests()
+  })
+
+  it('keeps an earlier unsent user turn in the transcript saved before search', async () => {
+    setLocale('zh')
+    install()
+    proxy.mockResolvedValue({ ok: false, status: 503, data: { error: { code: 'backend_not_ready', message: 'down' } } })
+    render(<ChatPage />)
+    await say('上一句没发出去')
+    expect(await screen.findByText('未发送')).toBeTruthy()
+    const save = vi.fn(async (record: { messages: Array<{ role: string; content: string }> }) => record)
+    Object.defineProperty(window, 'agent24', {
+      value: { ...window.agent24, chatHistory: { save, list: async () => [], get: async () => null } },
+      writable: true,
+      configurable: true,
+    })
+    publicWebSearch.mockImplementation(async () => {
+      const kept = save.mock.calls.some(([record]) => {
+        const users = record.messages.filter(message => message.role === 'user').map(message => message.content)
+        return users.includes('上一句没发出去') && users.some(content => content.includes('公开天气预报'))
+      })
+      expect(kept).toBe(true)
+      return {
+        ok: true,
+        items: [{ title: '公开天气预报', url: 'https://news.example/a', published_at: null, text: '晴。' }],
+      }
+    })
+    await say('请上网查一下公开天气预报')
+    expect(await screen.findByRole('link', { name: '公开天气预报' })).toBeTruthy()
+  })
+
+  it('does not search when saving the transcript fails', async () => {
+    resetHistoryStore()
+    setRetrySleepForTests(async () => {})
+    try {
+      setLocale('zh')
+      install()
+      const save = vi.fn(async (_record: { messages: unknown[] }) => {
+        throw new Error('disk')
+      })
+      install({ chatHistory: { save, list: async () => [], get: async () => null } })
+      render(<ChatPage />)
+      await say('请上网查一下公开天气预报')
+      expect(await screen.findByText('未发送')).toBeTruthy()
+      expect(publicWebSearch).not.toHaveBeenCalled()
+      expect(save).toHaveBeenCalled()
+    } finally {
+      resetHistoryStore()
+    }
+  })
+
   it('saves an ordinary public first question before the search is admitted', async () => {
     setLocale('zh')
     install()
-    const save = vi.fn(async () => null)
-    window.agent24.chatHistory = { save, list: async () => [], get: async () => null } as typeof window.agent24.chatHistory
+    const save = vi.fn(async (record: { messages: Array<{ role: string; content: string }> }) => record)
+    install({ chatHistory: { save, list: async () => [], get: async () => null } })
     publicWebSearch.mockImplementation(async () => {
       expect(save).toHaveBeenCalled()
-      const record = save.mock.calls.at(-1)?.[0] as { messages: Array<{ role: string; content: string }> }
-      expect(record.messages.some(message => message.role === 'user' && message.content.includes('公开天气预报'))).toBe(true)
-      expect(JSON.stringify(record.messages)).not.toMatch(/<<<|文档内容/)
+      const record = save.mock.calls.at(-1)?.[0]
+      expect(record?.messages.some(message => message.role === 'user' && message.content.includes('公开天气预报'))).toBe(true)
+      expect(JSON.stringify(record?.messages)).not.toMatch(/<<<|文档内容/)
       return {
         ok: true,
         items: [{ title: '公开天气预报', url: 'https://news.example/a', published_at: null, text: '晴。' }],
