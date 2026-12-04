@@ -112,7 +112,7 @@ describe('StartupGate', () => {
     expect(proxy).not.toHaveBeenCalled()
     expect(omlx).not.toHaveBeenCalled()
     await act(async () => { resolveReady(closed({ connected: true })) })
-    expect(screen.getByRole('tab', { name: 'General' })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: 'General' })).toBeInTheDocument()
     expect(screen.queryByRole('status', { name: 'Settings' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Recent activity' })).not.toBeInTheDocument()
   })
@@ -125,7 +125,7 @@ describe('StartupGate', () => {
     expect(screen.getByRole('status', { name: 'Settings' })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: 'General' })).not.toBeInTheDocument()
     await act(async () => { resolveReady(closed({ connected: true })) })
-    expect(screen.getByRole('tab', { name: 'General' })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: 'General' })).toBeInTheDocument()
   })
 
   it('opens when main reports the new connection, without waiting for the next poll', async () => {

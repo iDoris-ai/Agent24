@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { Agent24API } from '../main/preload'
 import type { DaemonStartupFailure } from '../shared/ipc-types'
 
@@ -9,8 +9,6 @@ import ChatPage from './pages/Chat'
 import { ProactiveBanner } from './pages/chat/ProactiveBanner'
 import { useSeeingOpenConversation } from './pages/chat/proactive'
 import HomePage from './pages/Home'
-import ModelsPage from './pages/Models'
-import SettingsPage from './pages/Settings'
 import { listOsModules } from './pages/agent/api'
 import SchedulesPage from './pages/Schedules'
 import CommunicationPage from './pages/comm/Communication'
@@ -39,6 +37,10 @@ import { Icon } from './components/Icon'
 import { WindowNav } from './components/WindowNav'
 import { useNavigation } from './nav/useNavigation'
 import { StartupPending, type StartupPendingProps } from './startup/StartupPending'
+
+// UI-38: these pages, and the model panels only they use, stay out of the first screen.
+const ModelsPage = lazy(() => import('./pages/Models'))
+const SettingsPage = lazy(() => import('./pages/Settings'))
 
 /** ME4-desktop-model-ui: `GET /api/v1/models`'s `default_model` field
  * (`rust/apps/agent24d/src/routes.rs`) — the daemon's own `DEFAULT_MODEL`
@@ -337,9 +339,15 @@ function AppShell({ backendReady, startup }: {
         {backendReady && page === 'voice'            && <VoicePanel />}
         {backendReady && page === 'creative'         && <CreativePage />}
         {backendReady && page === 'knowledgeBase'    && <KnowledgePage />}
-        {backendReady && page === 'models'           && <ModelsPage />}
+        {backendReady && page === 'models' && (
+          <Suspense fallback={null}><ModelsPage /></Suspense>
+        )}
         {backendReady && page === 'memory'           && <MemoryPage />}
-        {backendReady && page === 'settings'         && <SettingsPage key={route.kind === 'page' ? route.key : undefined} initialTab={route.kind === 'page' ? route.initialTab : undefined} />}
+        {backendReady && page === 'settings' && (
+          <Suspense fallback={null}>
+            <SettingsPage key={route.kind === 'page' ? route.key : undefined} initialTab={route.kind === 'page' ? route.initialTab : undefined} />
+          </Suspense>
+        )}
         {backendReady && page === 'capabilities'     && <CapabilitiesPage statusFor={statusFor} grantsFor={statusFor.grantsFor} isolationFor={statusFor.isolationFor} consentFor={statusFor.consentFor} onRevoke={(id) => { void revokeKernelConsent(id) }} onOpenSettings={() => open('settings/general', 'capabilities', { focus: 'slots' })} />}
         {backendReady && page === 'modules-manager'  && <ModulesManagerPage />}
         {backendReady && selected && !['assistant', 'documents', 'schedules', 'communication', 'voice', 'creative', 'knowledgeBase', 'models', 'memory', 'modules-manager'].includes(selected.page)
