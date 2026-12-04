@@ -39,25 +39,16 @@ import { Icon } from './components/Icon'
 import { WindowNav } from './components/WindowNav'
 import { useNavigation } from './nav/useNavigation'
 import { StartupPending, type StartupPendingProps } from './startup/StartupPending'
+import { extractDaemonDefaultModel } from './daemon-default-model'
 
-/** ME4-desktop-model-ui: `GET /api/v1/models`'s `default_model` field
- * (`rust/apps/agent24d/src/routes.rs`) — the daemon's own `DEFAULT_MODEL`
- * (`agent24-models::router::ModelRouter::from_env`), not a client-side guess.
- * `null`/missing/non-string all mean "the daemon has none to report" —
- * exported for its unit test. */
+export { extractDaemonDefaultModel }
+
 /** A database newer than this binary (migration applied, then missing here). */
 export function daemonStartupHint(failure: { error: string } | null | undefined): 'migration_newer' | null {
   if (!failure) return null
   const error = failure.error
   if (/migration/i.test(error) && /previously applied/i.test(error) && /missing/i.test(error)) return 'migration_newer'
   return null
-}
-
-export function extractDaemonDefaultModel(res: { ok: boolean; data: unknown }): string | null {
-  if (!res.ok) return null
-  const data = res.data as { default_model?: unknown } | null
-  const dm = data?.default_model
-  return typeof dm === 'string' && dm.trim() !== '' ? dm : null
 }
 
 function BackendOffline({ failure, reasonOpen, onToggleReason, onRetry }: {

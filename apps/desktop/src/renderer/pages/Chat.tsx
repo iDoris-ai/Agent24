@@ -54,6 +54,8 @@ import { SaveReply } from './chat/SaveReply'
 import './chat/chat.css'
 import { setConversationSkill, skillForConversation } from './chat/session-skill'
 import { showingConversation } from '../nav/places'
+import { extractDaemonDefaultModel } from '../daemon-default-model'
+import { asksCurrentModel } from './chat/model-status'
 
 /** M1-T14: what `/api/v1/chat` ACTUALLY did with an explicit "记住…" turn —
  *  read off the response field, never off the model's own reply text (the
@@ -85,7 +87,7 @@ interface AssistantMessage {
   cited?: NonNullable<Parameters<typeof KnowledgeCitationCard>[0]['found']>
   /** Answered without Knowledge although its switch is On: main had no
    *  binding for a run, so the turn went to `/api/v1/chat`. */
-  knowledgeInactive?: boolean
+  knowledgeInactive?: 'inactive' | 'setup'
   /** K2: Knowledge is On but its server did not answer the check before this
    *  turn (unreachable / unauthorized / not_found): answered without it. */
   knowledgeDown?: KnowledgeDown
@@ -96,6 +98,8 @@ interface AssistantMessage {
   /** P3-A: a failure the App says (not a reply), shown with the warning
    *  icon its text no longer starts with. On the page only, not in the history. */
   warning?: boolean
+  /** A local read of the running configuration, not a model reply. */
+  localStatus?: boolean
   /** M1: what the run's document writes came to, from the daemon's record. */
   documents?: RunDocuments | null
   /** F3: the 「抽取结果」 card; the history keeps its text only. */
@@ -321,9 +325,34 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
         .map(m => ({ role: m.role, content: m.content })),
       session_id: sessionId,
     }
-    draft.apply(request)
+    // Plain identity asks read default_model locally. A skill, a bound
+    // document, or a draft attachment keeps the ordinary send path.
+    const localModelAsk = !answer && chosen === null && !onboard.current.has(sessionId)
+      && draft.entries.length === 0
+      && documentOf(sessionId) === null
+      && skillForConversation(sessionId) === null
+      && asksCurrentModel(text)
+    if (!localModelAsk) draft.apply(request)
     setMessages(prev => [...prev, userMsg])
     setInput('')
+    if (localModelAsk) {
+      const index = messages.length
+      requestInFlight.current = true
+      setLoading(true)
+      let content = t('modelStatus.missing')
+      try {
+        const res = await window.agent24.backendProxy({ method: 'GET', path: '/api/v1/models' })
+        const model = extractDaemonDefaultModel(res)
+        if (model) content = t('modelStatus.current', { model })
+      } catch { /* missing already says the configuration was not read */ }
+      finally {
+        requestInFlight.current = false
+        setLoading(false)
+      }
+      setDelivery(index, { kind: 'sent' })
+      setMessages(prev => [...prev, { role: 'assistant', content, localStatus: true }])
+      return
+    }
     // L7-K2: onboarding and upload stay in the chat and never go to the model.
     // Not when `answer` is set (the extraction card's 「让助手回答」).
     if (!answer) {
@@ -881,6 +910,8 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     // On but not in effect (no binding, e.g. a daemon started from the CLI):
     // the reply still comes, and says it did not use Knowledge.
     const knowledgeInactive = knowledge?.enabled === true && knowledgeDown === null
+      ? knowledge.source === 'remote' && (!knowledge.endpoint.trim() || !knowledge.knowledgeBaseIds.length) ? 'setup' : 'inactive'
+      : undefined
 
     // Call backend LLM gateway via IPC proxy
     try {
@@ -1131,6 +1162,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
                     ? { ...p, knowledgeUpload: { uploadIds: [...p.knowledgeUpload.uploadIds, ...ids] } }
                     : p)))
                 }} /></>
+                : m.role === 'assistant' && m.localStatus ? <Note tone="plain" role="status">{m.content}</Note>
                 : m.role === 'assistant' && (m.warning || warnedText(m.content) !== null) ? (
                   <div className="message-warning"><Icon name="warning" /><Markdown text={withoutToolNames(warnedText(m.content) ?? m.content)} /></div>
                 )
@@ -1169,7 +1201,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
               {m.role === 'assistant' && m.facts && <KnowledgeFactsRow facts={m.facts} />}
               {m.role === 'assistant' && m.cited && m.cited.length > 0 && <KnowledgeCitationCard found={m.cited} />}
               {m.role === 'assistant' && m.knowledgeInactive && (
-                <Note tone="warning">{t('knowledge.inactive')}</Note>
+                <Note tone="warning">{t(m.knowledgeInactive === 'setup' ? 'knowledge.setup' : 'knowledge.inactive')}</Note>
               )}
               {m.role === 'assistant' && m.documents && <DocumentsOutcome documents={m.documents} />}
               {m.role === 'assistant' && m.knowledgeDown && (

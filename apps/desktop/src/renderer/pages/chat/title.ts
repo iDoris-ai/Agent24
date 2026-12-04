@@ -2,6 +2,8 @@
 // character (a grapheme: an emoji with its modifiers, a letter with its
 // accents), so a cut never splits one.
 
+import { asksCurrentModel } from './model-status'
+
 /** Characters of the first prompt used as a conversation's title. */
 export const PROMPT_TITLE_CHARS = 60
 /** Most characters a renamed title keeps. */
@@ -61,11 +63,24 @@ export function answeredTurns(messages: readonly PageMessage[]): AnsweredTurn[] 
   return turns
 }
 
-/** Whether to ask for the title now: after the first answered turn, unless
- *  its prompt is too short, and by the third at the latest. */
+/** The first prompt is already the title the list shows: one line, and
+ *  between `SHORT_PROMPT_CHARS` and `PROMPT_TITLE_CHARS` so nothing is cut.
+ *  Asking a local model to rename it spends a model the foreground is using. */
+function promptStandsAsTitle(prompt: string): boolean {
+  if (/[\r\n]/.test(prompt)) return false
+  const n = graphemes(oneLine(prompt)).length
+  return n >= SHORT_PROMPT_CHARS && n <= PROMPT_TITLE_CHARS
+}
+
+/** Whether to ask for the title now. Not when the first prompt already
+ *  stands as the title, on this turn or a later one. Otherwise after the
+ *  first answered turn, unless its prompt is too short, and by the third
+ *  at the latest. */
 export function titleDue(turns: readonly AnsweredTurn[]): boolean {
+  const first = turns[0]
+  if (!first || promptStandsAsTitle(first.prompt)) return false
   const last = turns[turns.length - 1]
-  if (!last) return false
+  if (asksCurrentModel(last.prompt)) return false
   return turns.length >= LAST_TITLE_TURN || graphemes(oneLine(last.prompt)).length >= SHORT_PROMPT_CHARS
 }
 

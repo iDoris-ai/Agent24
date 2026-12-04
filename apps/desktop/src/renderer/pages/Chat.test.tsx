@@ -39,6 +39,16 @@ describe('ChatPage', () => {
     expect(document.querySelector('.chat-empty-logo')).toHaveAttribute('src', expect.stringContaining('a24bg'))
   })
 
+  it('reports an unavailable default without guessing a model or invoking chat', async () => {
+    mockBackendProxy.mockResolvedValue({ ok: true, data: { models: [{ id: 'other' }], default_model: null } })
+    render(<ChatPage />)
+    const box = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(box, { target: { value: 'what model are you?' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(await screen.findByRole('status')).toHaveTextContent(chatMessages.zh['modelStatus.missing'])
+    expect(mockBackendProxy.mock.calls.map(([req]) => req.path)).toEqual(['/api/v1/models'])
+  })
+
   it('sends message and shows assistant reply', async () => {
     mockBackendProxy.mockResolvedValue({
       ok: true,
@@ -971,14 +981,14 @@ describe('ChatPage with Knowledge', () => {
     mockBackendProxy.mockImplementation(async (req: { method: string; path: string; body?: { prompt?: string } }) => {
       if (req.path === '/api/v1/sessions') return { ok: true, status: 201, data: { id: 's1' } }
       if (req.method === 'POST' && req.path === '/api/v1/runs') return { ok: true, status: 201, data: { id: `r-${req.body?.prompt?.split('\n').pop()}` } }
-      return { ok: true, status: 200, data: { status: 'completed', output: { text: `ans ${req.path.slice('/api/v1/runs/r-'.length)}` }, knowledge: null } }
+      return { ok: true, status: 200, data: { status: 'completed', output: { text: `ans ${decodeURIComponent(req.path.slice('/api/v1/runs/r-'.length))}` }, knowledge: null } }
     })
     render(<ChatPage />)
     const select = screen.getByRole('combobox', { name: '技能' })
     await waitFor(() => expect(screen.getByRole('option', { name: 'live' })).toBeInTheDocument())
     fireEvent.change(select, { target: { value: 'live' } })
-    send('first')
-    await waitFor(() => expect(screen.getByText('ans first')).toBeInTheDocument(), { timeout: 3000 })
+    send('你现在是啥模型')
+    await waitFor(() => expect(screen.getByText('ans 你现在是啥模型')).toBeInTheDocument(), { timeout: 3000 })
     send('second')
     await waitFor(() => expect(screen.getByText('ans second')).toBeInTheDocument(), { timeout: 3000 })
     expect(posts().map((req) => [req.path, req.body.skill_id])).toEqual([
@@ -1057,7 +1067,7 @@ describe('ChatPage with Knowledge', () => {
     mockBackendProxy.mockImplementation(async (req: { method: string; path: string; body?: { prompt?: string } }) => {
       if (req.path === '/api/v1/sessions') return { ok: true, status: 201, data: { id: 's1' } }
       if (req.method === 'POST' && req.path === '/api/v1/runs') return { ok: true, status: 201, data: { id: `r-${req.body?.prompt?.split('\n').pop()}` } }
-      if (req.path.startsWith('/api/v1/runs/')) return { ok: true, status: 200, data: { status: 'completed', output: { text: `ans ${req.path.slice('/api/v1/runs/r-'.length)}` }, knowledge: null } }
+      if (req.path.startsWith('/api/v1/runs/')) return { ok: true, status: 200, data: { status: 'completed', output: { text: `ans ${decodeURIComponent(req.path.slice('/api/v1/runs/r-'.length))}` }, knowledge: null } }
       return { ok: true, status: 200, data: { message: { content: 'plain reply' } } }
     })
     render(<ChatPage />)
@@ -1279,9 +1289,9 @@ describe('ChatPage with Knowledge when the answer names sources the run did not 
 describe('ChatPage with Knowledge switched On but not in effect', () => {
   beforeEach(() => { setLocale('zh') })
 
-  const askPlain = async (status: { enabled: boolean; active: boolean }) => {
+  const askPlain = async (status: { enabled: boolean; active: boolean; source?: string; endpoint?: string; knowledgeBaseIds?: string[] }) => {
     Object.defineProperty(window, 'agent24', {
-      value: { backendProxy: aside(mockBackendProxy), knowledge: { status: vi.fn().mockResolvedValue({ ...status, endpoint: 'https://a.example/api/v1', knowledgeBaseIds: ['kb'] }) } },
+      value: { backendProxy: aside(mockBackendProxy), knowledge: { status: vi.fn().mockResolvedValue({ endpoint: 'https://a.example/api/v1', knowledgeBaseIds: ['kb'], ...status }) } },
       writable: true,
       configurable: true,
     })
@@ -1298,6 +1308,11 @@ describe('ChatPage with Knowledge switched On but not in effect', () => {
     await askPlain({ enabled: true, active: false })
     expect(screen.getByText(chatMessages.zh['knowledge.inactive'])).toBeInTheDocument()
     expect(screen.queryByText(chatMessages.zh['knowledge.via'])).not.toBeInTheDocument()
+  })
+
+  it('points an incomplete remote configuration to Knowledge settings', async () => {
+    await askPlain({ enabled: true, active: false, source: 'remote', endpoint: '', knowledgeBaseIds: [] })
+    expect(screen.getByText(/请在知识库设置中确认服务地址并选择知识库/)).toBeInTheDocument()
   })
 
   it('says nothing about Knowledge while the switch is Off', async () => {

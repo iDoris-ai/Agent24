@@ -57,9 +57,24 @@ describe('titles written by the model (UI-04 T2)', () => {
 
   it('is due after the first answered turn, or later while the prompts are too short, by the third', () => {
     expect(titleDue([])).toBe(false)
-    expect(titleDue([{ prompt: '帮我写周报', reply: 'x' }])).toBe(true)
+    // A single line of 4–60 characters is already the title (promptTitle).
+    expect(titleDue([{ prompt: '帮我写周报', reply: 'x' }])).toBe(false)
+    expect(titleDue([{ prompt: '周报草稿', reply: 'x' }])).toBe(false)
+    expect(titleDue([{ prompt: '字'.repeat(60), reply: 'x' }])).toBe(false)
+    expect(titleDue([{ prompt: '  你现在是啥模型  ', reply: 'x' }, { prompt: '那上下文呢', reply: 'y' }])).toBe(false)
+    expect(titleDue([
+      { prompt: '你模型规格型号是?', reply: 'x' },
+      { prompt: '嗯', reply: 'y' },
+      { prompt: '好', reply: 'z' },
+    ])).toBe(false)
+    // Too long to keep whole, or more than one line: still ask.
+    expect(titleDue([{ prompt: '字'.repeat(61), reply: 'x' }])).toBe(true)
+    expect(titleDue([{ prompt: '周报\n草稿', reply: 'x' }])).toBe(true)
+    // Too short to say what it is: wait, then a real topic, or the third turn.
     expect(titleDue([{ prompt: '你好', reply: 'x' }])).toBe(false)
     expect(titleDue([{ prompt: ' h i ', reply: 'x' }])).toBe(false)
+    expect(titleDue([{ prompt: '写周报', reply: 'x' }])).toBe(false)
+    expect(titleDue([{ prompt: '你好', reply: 'x' }, { prompt: '你现在是啥模型', reply: 'Qwen' }])).toBe(false)
     expect(titleDue([{ prompt: '你好', reply: 'x' }, { prompt: '写周报吧', reply: 'y' }])).toBe(true)
     expect(titleDue([{ prompt: '你好', reply: 'x' }, { prompt: '嗯', reply: 'y' }])).toBe(false)
     expect(titleDue([{ prompt: '你好', reply: 'x' }, { prompt: '嗯', reply: 'y' }, { prompt: '好', reply: 'z' }])).toBe(true)

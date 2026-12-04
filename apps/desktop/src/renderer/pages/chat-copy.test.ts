@@ -13,3 +13,13 @@ describe('assistant page copy', () => {
     })
   }
 })
+
+// Knowledge on but not in effect is a binding gap. The line must not tell
+// every user to turn off "start at login".
+const LOGIN_START = /登录启动|start at login|เข้าสู่ระบบ/
+
+describe('knowledge inactive copy', () => {
+  it.each(['en', 'zh', 'th'] as const)('%s does not tell everyone to turn off start at login', (locale) => {
+    expect(chatMessages[locale]['knowledge.inactive']).not.toMatch(LOGIN_START)
+  })
+})
