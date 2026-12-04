@@ -739,9 +739,11 @@ export function registerIpcHandlers(options: {
   })
   const handle: typeof ipcMain.handle = (channel, listener) => ipcMain.handle(channel, options.guard(listener))
   handle(IpcChannels.Sin90KeyStatus, () => sin90KeyAvailable())
-  handle(IpcChannels.ClipboardWriteText, (_event, text: unknown) => {
+  handle(IpcChannels.ClipboardWriteText, async (_event, text: unknown) => {
     if (typeof text !== 'string' || text.length === 0 || text.length > 4096) return false
-    clipboard.writeText(text)
+    // Electron 44+ clipboard.writeText returns a promise. Await it so a failed
+    // write is an IPC rejection instead of an unhandled rejection after `true`.
+    await clipboard.writeText(text)
     return true
   })
   handle(IpcChannels.Sin90Write, (_event, req: unknown) => desktopSin90Write(req))
