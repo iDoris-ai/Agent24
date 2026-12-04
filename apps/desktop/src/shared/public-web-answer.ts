@@ -66,7 +66,9 @@ export function classifyPublicWeb(messages: readonly PublicWebTurn[]): PublicWeb
     .map(m => m.content.slice(0, 180).match(NAMED)?.[0]?.replace(/^(?:的是|是|叫作|指的是)/, '')).find(Boolean)
   const lifeQuestion = /死了|去世|逝世|在世|健在|活着|still alive/i
   const subject = priorQuestion.split(lifeQuestion)[0].trim()
-  const refersToName = name && (/^(?:他|她|这位[先生女士]+|is (?:he|she))$/i.test(subject)
+  const pronoun = /^(?:(?:他|她|这位(?:先生|女士))(?:(?:现在|目前)?(?:还|仍然|仍)?)|is (?:he|she))$/i.test(subject)
+  if (lifeQuestion.test(priorQuestion) && pronoun && !name) return { kind: 'no-query' }
+  const refersToName = name && (pronoun
     || name.toLowerCase().includes(subject.toLowerCase())
     || [...subject].some(c => /[\u3400-\u9fff]/.test(c) && name.includes(c)))
   const topic = lifeQuestion.test(priorQuestion) && refersToName

@@ -51,6 +51,10 @@ it('keeps refusals offline, searches the requested topic, and uses only the rece
     last('股神是谁？'), { role: 'assistant', content: '沃伦·巴菲特。' },
     last('乔布斯死了吗？'), { role: 'assistant', content: '需要查询最新消息。' }, last('上网查一下'),
   ])).toEqual({ kind: 'search', query: '乔布斯死了吗' })
+  const pronoun = [last('他还活着吗？'), { role: 'assistant', content: '需要查询最新消息。' }, last('上网查一下')]
+  expect(classifyPublicWeb(pronoun)).toEqual({ kind: 'no-query' })
+  expect(classifyPublicWeb([last('股神是谁？'), { role: 'assistant', content: '沃伦·巴菲特。' }, ...pronoun]))
+    .toEqual({ kind: 'search', query: '沃伦·巴菲特 去世 官方公告 official statement' })
   expect(classifyPublicWeb([last('解释一下搜索引擎的原理')])).toEqual({kind:'offline'})
   expect(classifyPublicWeb([last('不要联网查 Lady Gaga 的新闻')])).toEqual({kind:'offline'})
   expect(classifyPublicWeb([last('搜索一下最近关于 Lady Gaga 的新闻')])).toEqual({kind:'search',query:'最近关于 Lady Gaga 的新闻'})
