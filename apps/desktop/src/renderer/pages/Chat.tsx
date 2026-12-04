@@ -20,7 +20,7 @@ import { Markdown } from '../components/Markdown'
 import { activeTurn, buildTurns } from './chat/turns'
 import { promptTitle } from './chat/title'
 import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, promotionDue, type ChatHistoryRecord } from '../../shared/chat-history'
-import { classifyPublicWeb, FRESH_QUOTE_RULE, isLiveQuote, type PublicWebDecision, type PublicWebItem, type PublicWebSearchResult } from '../../shared/public-web-answer'
+import { classifyPublicWeb, confirmExplicitWeb, FRESH_QUOTE_RULE, isLiveQuote, publicWebMessages, type PublicWebDecision, type PublicWebItem, type PublicWebSearchResult } from '../../shared/public-web-answer'
 import { DraftAttachments, useKnowledgeDraft } from './chat/knowledge-draft'
 import { namedDocument, runDocIntent } from './chat/doc-intent-run'
 import { asksDeleteDocument, asksFillForm, asksToWord, continuesFormFill, docAgentPrompt, extractionFields, formClaimUnbacked, formMaterial, materialHint, parseDocIntent, subjectOf, translatesDocument, wantsDocTool } from './chat/doc-intent'
@@ -55,6 +55,7 @@ import { Note, warnedText } from './chat/Note'
 import { SaveReply } from './chat/SaveReply'
 import './chat/chat.css'
 import { setConversationSkill, skillForConversation } from './chat/session-skill'
+import { userWords } from './chat/user-words'
 import { showingConversation } from '../nav/places'
 
 /** M1-T14: what `/api/v1/chat` ACTUALLY did with an explicit "记住…" turn —
@@ -234,13 +235,19 @@ async function publicWebReply(
   return { role: 'assistant', content: t('web.summaryFailed'), webSources: result.items }
 }
 
+/** A page date is the calendar day. A trade time keeps its clock. */
+function sourceStamp(publishedAt: string): string {
+  const day = publishedAt.slice(0, 10)
+  return publishedAt.startsWith(`${day}T`) && !publishedAt.startsWith(`${day}T00:00:00`) ? publishedAt : day
+}
+
 function WebSources({ sources }: { sources: readonly PublicWebItem[] }) {
   return (
     <ol className="web-sources">
       {sources.map((source) => (
         <li key={source.url} className="web-source">
           <a href={source.url} onClick={(event) => { event.preventDefault(); void window.agent24.openExternal(source.url) }}>{source.title}</a>
-          {source.published_at ? <span className="web-source-date">{source.published_at.slice(0, 10)}</span> : null}
+          {source.published_at ? <span className="web-source-date">{sourceStamp(source.published_at)}</span> : null}
         </li>
       ))}
     </ol>
@@ -894,6 +901,26 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     setMessages(prev => prev.map((m, i) => i === index && m.role === 'user' ? { ...m, delivery } : m))
   }
 
+  // Main admits a public search from the saved transcript. The first question
+  // is still only on this page until that write finishes, so the visible
+  // transcript is written at `index` before the search is asked. A retry keeps
+  // earlier unsent turns. The saved text is what the user typed.
+  const persistTypedQuestion = async (index: number, question: string): Promise<boolean> => {
+    const turn: Message = { role: 'user', content: question, delivery: { kind: 'sending' } }
+    const transcript = index === messages.length
+      ? [...messages, turn]
+      : messages.map((message, i) => (i === index && message.role === 'user' ? turn : message))
+    const now = new Date().toISOString()
+    for (let i = 0; i < transcript.length; i += 1) stamps.current[i] ??= now
+    const record = toRecord(sessionId, transcript, stamps.current)
+    const body = JSON.stringify(record)
+    lastSaved.current = body
+    setActiveConversation(sessionId)
+    const ok = await saveConversation(record)
+    if (ok !== true && lastSaved.current === body) lastSaved.current = ''
+    return ok === true
+  }
+
   // `resumed`: what a confirmed turn was to search first, as it went the first time.
   const requestReply = async (index: number, request: ChatRequest, plain = false, resumed: KnowledgeFirst | null = null) => {
     // An archived conversation is read-only (UI-06 D7): nothing is sent, a
@@ -904,16 +931,41 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     setLoading(true)
 
     const last = request.messages.at(-1)
-    const confirm = request.messages.at(-2)?.content === t('web.offer') && /^(?:ok|yes|sure|好[的啊]?|可以|查吧|ได้|ตกลง)[。.!！]?$/i.test(last?.content.trim() ?? '')
-    const turns = confirm ? [...request.messages.slice(0, -1), { role: 'user', content: t('web.confirm') }] : request.messages
+    const consent = confirmExplicitWeb(request.messages.at(-2)?.content, last?.content ?? '')
+    const raw = consent ? [...request.messages.slice(0, -1), { role: 'user', content: consent }] : request.messages
+    const explicitNow = classifyPublicWeb(publicWebMessages(raw.at(-1) ? [raw.at(-1)!] : [], userWords)).kind === 'search'
+    let known: Awaited<ReturnType<NonNullable<Window['agent24']['knowledge']>['status']>> | null | undefined
+    const readKnowledge = async () => {
+      if (known !== undefined) return known
+      known = await window.agent24.knowledge?.status().then(status => status, () => null) ?? null
+      return known
+    }
+    // A healthy knowledge base is where a question the user did not explicitly
+    // send to the public web is answered. Document text is never the question.
+    const knowledgeNow = explicitNow ? null : await readKnowledge()
+    const knowledgeOn = knowledgeNow?.active === true
+    // Bound, or the turn was rewritten / retried: this question is about local material.
+    const documentTurn = Boolean(boundDocument) || !plain
+    const privateConversation = documentTurn || knowledgeOn
+    const turns = publicWebMessages(privateConversation && raw.at(-1) ? [raw.at(-1)!] : raw, userWords)
     const web = classifyPublicWeb(turns)
-    if (web.kind !== 'offline' && !skillForConversation(sessionId)) {
+    const stayLocal = privateConversation && web.kind !== 'search'
+    if (web.kind !== 'offline' && !stayLocal && !skillForConversation(sessionId)) {
       setCheckingWeb(web.kind === 'search')
       try {
         const runIds = messages.flatMap((m) => (m.role === 'assistant' && m.runId ? [m.runId] : []))
-        const reply: AssistantMessage = !plain || boundDocument
-          ? { role: 'assistant', content: t('web.refused'), warning: true }
-          : await publicWebReply(web, sessionId, runIds, t)
+        // An explicit outbound request on a document turn is the existing refusal.
+        // The query is not sent, and neither is text taken from the document.
+        if (web.kind === 'search' && documentTurn) {
+          setDelivery(index, { kind: 'sent' })
+          setMessages((prev) => [...prev, { role: 'assistant', content: t('web.refused'), warning: true }])
+          return
+        }
+        if (web.kind === 'search' && !await persistTypedQuestion(index, userWords(last?.content ?? ''))) {
+          setDelivery(index, { kind: 'notSent' })
+          return
+        }
+        const reply: AssistantMessage = await publicWebReply(web, sessionId, runIds, t)
         setDelivery(index, { kind: 'sent' })
         setMessages((prev) => [...prev, reply])
       } finally {
@@ -932,7 +984,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     const sentAt = performance.now()
 
     // Asked of main on every turn: it may have turned On since the page opened.
-    const knowledge = await window.agent24.knowledge?.status().then((status) => status, () => null)
+    const knowledge = await readKnowledge()
     // K2: a server the last check could not reach is asked once more; still
     // down, the turn is answered without Knowledge and says so, never as if
     // the knowledge bases had nothing (the demo stack, 11-17: 25 hours unseen).

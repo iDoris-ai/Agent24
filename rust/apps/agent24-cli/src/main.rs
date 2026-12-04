@@ -212,7 +212,7 @@ enum Command {
         #[command(subcommand)]
         action: query::ToolsAction,
     },
-    /// 技能：列出、查看、导入、重扫，以及经桌面确认的激活
+    /// 技能：列出、查看、导入、重扫、经桌面确认的激活，以及用已激活技能跑一句提示
     Skill {
         #[command(subcommand)]
         action: skills::SkillAction,

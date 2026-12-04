@@ -128,7 +128,7 @@ const api = {
   },
   getAppVersion: (): Promise<string> => ipcRenderer.invoke(IpcChannels.AppVersion),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IpcChannels.ShellOpenExternal, url),
-  /** UI-43: one short public query. Main chooses the executable and checks the session floor. */
+  /** UI-43: one short public query. Main chooses the executable and classifies its own session history. `runIds` is accepted and ignored. */
   publicWebSearch: (input: { query: string; sessionId: string; runIds: string[] }): Promise<PublicWebSearchResult> =>
     ipcRenderer.invoke(IpcChannels.PublicWebSearch, input),
   backendProxy: (req: BackendProxyRequest): Promise<BackendProxyResponse> =>

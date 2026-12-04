@@ -10,6 +10,8 @@ name: Release Desktop (Linux)
 # `v[0-9]+.[0-9]+.[0-9]+` doesn't match `agent24-os-sdk-v9.9.9` / `v0.4.0-m4`.
 # UI-29: this Linux desktop package runs only on an official vX.Y.Z tag push.
 # Re-run that same run if it fails; do not add a manual or PR trigger.
+# UI-48: the same tag audits dependencies before the desktop build and before
+# assets are appended to the Release.
 
 on:
   push:
@@ -24,8 +26,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  audit:
+    name: Dependency audit
+    uses: ./.github/workflows/release-audit.yml
+    permissions:
+      contents: read
+
   build:
     name: Build + smoke test (linux x64)
+    needs: audit
     runs-on: ubuntu-22.04
     timeout-minutes: 75
     steps:
@@ -464,7 +473,7 @@ jobs:
 
   publish:
     name: Append to Release
-    needs: build
+    needs: [audit, build]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}

@@ -1,16 +1,43 @@
 // UI-43: the desktop main process runs the installed agent-reach. The renderer
-// names a short query; it does not name the program. The session floor is the
-// existing egress check: restricted or unknown sources do not leave the machine.
+// names a short query; it does not name the program. Egress uses the same
+// classification as a knowledge entry: main reads its own session history and
+// asks the daemon about those runs. A missing floor is not a classified
+// reply; main may then search only a query it rebuilds from the stored user
+// words. Run ids on the IPC payload are not a decision. A payload may still
+// carry `runIds` so a caller written against the previous argument keeps parsing.
 
 import { execFile as execFileCb } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { cleanPublicQuery, parseAgentReachSearch, type PublicWebSearchResult } from '../shared/public-web-answer'
+import type { ChatHistoryMessage, ChatHistoryRecord } from '../shared/chat-history'
+import { classifyPublicWeb, cleanPublicQuery, confirmExplicitWeb, isLocalPublicWebTurn, parseAgentReachSearch, PUBLIC_WEB_OFFER, typedPublicText, type PublicWebSearchResult } from '../shared/public-web-answer'
+import { classify, type AdmissionReader } from './knowledge-entry-admission'
 import { defaultTickerFetch, fetchBtcUsdSpotQuote, isOrdinaryBtcUsdSpotQuery, type TickerFetch } from './spot-quote'
 
-const execFileDefault = promisify(execFileCb)
+const LOCAL_OFFER = new Set<string>(Object.values(PUBLIC_WEB_OFFER))
 
-export type PublicWebFloor = 'ordinary' | 'missing' | 'restricted' | 'unknown'
+/**
+ * Query for a fresh session whose floor is `missing` because nothing was
+ * classified. The words come only from user turns in the stored record.
+ * An assistant turn is allowed only when it is the local offer; a run id,
+ * a document, or any other reply blocks this path. Knowledge `classify`
+ * is unchanged and still refuses `missing`.
+ */
+export function missingFloorPublicQuery(messages: readonly ChatHistoryMessage[]): string | null {
+  if (messages.some(message => isLocalPublicWebTurn(message.content))) return null
+  if (messages.some(message => message.role === 'assistant' && (Boolean(message.run_id) || !LOCAL_OFFER.has(message.content.trim())))) return null
+  const users = messages.filter(message => message.role === 'user').map(message => ({ role: 'user' as const, content: typedPublicText(message.content) }))
+  const last = users.at(-1)
+  if (!last) return null
+  const previous = messages.at(-2)
+  const consent = confirmExplicitWeb(previous?.role === 'assistant' ? previous.content : undefined, last.content)
+  const turns = consent ? [...users.slice(0, -1), { role: 'user', content: consent }] : users
+  const decision = classifyPublicWeb(turns)
+  if (decision.kind !== 'search' || !users.some(message => message.content.includes(decision.query))) return null
+  return decision.query
+}
+
+const execFileDefault = promisify(execFileCb)
 
 export type PublicWebExec = (
   file: string,
@@ -25,8 +52,10 @@ export function installedAgentReach(home: string): string {
 const SESSION_ID = /^chat_[a-z0-9_]{1,80}$/
 const RUN_ID = /^[A-Za-z0-9_-]{1,80}$/
 
-/** The only object the renderer may send. An executable field is refused. */
-export function parsePublicWebSearchInput(input: unknown): { query: string; sessionId: string; runIds: string[] } | null {
+export type PublicWebSearchInput = { query: string; sessionId: string; runIds: string[] }
+
+/** The only object the renderer may send. An executable field is refused. `runIds` is accepted and ignored. */
+export function parsePublicWebSearchInput(input: unknown): PublicWebSearchInput | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null
   const keys = Object.keys(input)
   if (keys.some((key) => key !== 'query' && key !== 'sessionId' && key !== 'runIds')) return null
@@ -38,24 +67,35 @@ export function parsePublicWebSearchInput(input: unknown): { query: string; sess
 }
 
 export async function searchPublicWeb(
-  input: { query: string; sessionId: string; runIds: string[] },
+  input: PublicWebSearchInput,
   deps: {
     executable: string
-    floor: (sessionId: string, runIds: readonly string[]) => Promise<PublicWebFloor>
+    history: (sessionId: string) => Pick<ChatHistoryRecord, 'id' | 'messages'> | null
+    reader: AdmissionReader
     execFile: PublicWebExec
     fetchTicker?: TickerFetch
     now?: () => number
   },
 ): Promise<PublicWebSearchResult> {
-  let floor: PublicWebFloor
+  let record: Pick<ChatHistoryRecord, 'id' | 'messages'> | null
   try {
-    floor = await deps.floor(input.sessionId, input.runIds)
+    record = deps.history(input.sessionId)
   } catch {
     return { ok: false, reason: 'refused' }
   }
-  // `missing` has no recorded source. `unknown` and `restricted` stay on device.
-  if (floor === 'restricted' || floor === 'unknown') return { ok: false, reason: 'refused' }
-  const query = cleanPublicQuery(input.query)
+  // No trusted transcript, or one that is not this session: nothing may leave.
+  if (!record || record.id !== input.sessionId) return { ok: false, reason: 'refused' }
+  const admission = await classify(record, deps.reader)
+  const asked = cleanPublicQuery(input.query)
+  // `missing` here is a session that never reached a classified reply. The
+  // renderer query is not authority: main rebuilds it from the stored user words.
+  let query = asked
+  if (!admission.ok) {
+    if (admission.reason !== 'floor_missing') return { ok: false, reason: 'refused' }
+    const rebuilt = missingFloorPublicQuery(record.messages)
+    if (!rebuilt || rebuilt !== asked) return { ok: false, reason: 'refused' }
+    query = rebuilt
+  }
   if (!query) return { ok: false, reason: 'no-query' }
   // A live BTC-USD quote is one fixed public request. It does not fall through to web search.
   if (isOrdinaryBtcUsdSpotQuery(query)) return fetchBtcUsdSpotQuote(deps.fetchTicker ?? defaultTickerFetch(), deps.now ?? Date.now)

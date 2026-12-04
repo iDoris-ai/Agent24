@@ -885,7 +885,14 @@ export function registerIpcHandlers(options: {
     const started = performance.now()
     const result = await searchPublicWeb(parsed, {
       executable: installedAgentReach(homedir()),
-      floor: (sessionId, runIds) => daemonFloorReader().read(sessionId, runIds),
+      history: (sessionId) => {
+        try {
+          return chatHistory().get(sessionId)
+        } catch {
+          return null
+        }
+      },
+      reader: daemonFloorReader(),
       execFile: defaultPublicWebExec(),
     })
     console.info('[public-web-search]', { elapsed_ms: Math.round(performance.now() - started), result: result.ok ? 'ok' : result.reason })

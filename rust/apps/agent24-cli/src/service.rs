@@ -424,21 +424,33 @@ fn process_alive(pid: u32) -> bool {
         .is_some_and(|p| !matches!(test_kill_process(p), Err(rustix::io::Errno::SRCH)))
 }
 
-/// Waits for the daemon the service ran, `pid`, to exit, for `budget`; its
-/// file is replaced only after. It waits for that process, not for the data
-/// dir's lock, which a daemon the desktop runs can hold (Codex B1 R2 C2).
+/// Waits for the daemon the service ran, `pid`, to exit, for `budget`.
+/// `install` replaces its file only after; `uninstall` removes that file only
+/// after. It waits for that process, not for the data dir's lock, which a
+/// daemon the desktop runs can hold (Codex B1 R2 C2).
 pub fn wait_until_exited(pid: u32, budget: std::time::Duration) -> Result<(), String> {
     let deadline = std::time::Instant::now() + budget;
     while process_alive(pid) {
         if std::time::Instant::now() >= deadline {
             return Err(format!(
                 "the daemon the service ran (pid {pid}) is still running after {}s; \
-                 the service is unloaded and its copy left as it was — \
-                 run `agent24 service install` again",
+                 the service is unloaded and its copy left as it was",
                 budget.as_secs()
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Ok(())
+}
+
+/// `launchctl bootout`, then wait until the process that job was running has
+/// exited. No loaded job, or a loaded job with no process, returns at once.
+/// Same path for `install` and `uninstall`.
+fn unload_and_wait() -> Result<(), String> {
+    let running = service_pid();
+    bootout_if_loaded();
+    if let Some(pid) = running {
+        wait_until_exited(pid, STOP_WAIT)?;
     }
     Ok(())
 }
@@ -473,6 +485,14 @@ fn prepare_log_files(dir: &Path, files: &[&Path]) -> Result<(), String> {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| format!("securing {}: {e}", dir.display()))?;
         for f in files {
+            // launchd opens these paths after installation. Keep the previous
+            // oversized log with the same retention as the desktop daemon.
+            if std::fs::metadata(f).is_ok_and(|m| m.len() > 20 * 1024 * 1024) {
+                std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| format!("securing {}: {e}", f.display()))?;
+                std::fs::rename(f, f.with_added_extension("1"))
+                    .map_err(|e| format!("archiving {}: {e}", f.display()))?;
+            }
             std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -537,11 +557,7 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
     // previous ProgramArguments and the new plist looks like it did nothing.
     // It also stops the old daemon, and its file is replaced only once it
     // has exited.
-    let running = service_pid();
-    bootout_if_loaded();
-    if let Some(pid) = running {
-        wait_until_exited(pid, STOP_WAIT)?;
-    }
+    unload_and_wait()?;
     copy_daemon(exec, &copy)?;
 
     let env = capture_env();
@@ -568,7 +584,7 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
 
 /// Stop and remove the LaunchAgent. Idempotent.
 pub fn uninstall() -> Result<(), String> {
-    bootout_if_loaded();
+    unload_and_wait()?;
     remove_if_there(&plist_path().ok_or("HOME not set")?)?;
     remove_if_there(&daemon_copy_path().ok_or("HOME not set")?)
 }
@@ -862,6 +878,41 @@ mod tests {
         assert_eq!(mode(&err), 0o600);
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn service_log_archive_moves_a_sparse_log_past_20_mib_to_dot_1() {
+        use std::io::{Read, Write};
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let logs = root.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let out = logs.join("agent24d.out.log");
+        let mut file = std::fs::File::create(&out).unwrap();
+        file.write_all(b"kept").unwrap();
+        file.set_len(20 * 1024 * 1024 + 1).unwrap();
+        drop(file);
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = logs.join("agent24d.err.log");
+        prepare_log_files(&logs, &[&out, &err]).unwrap();
+        let archived = logs.join("agent24d.out.log.1");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            std::fs::metadata(&archived).unwrap().len(),
+            20 * 1024 * 1024 + 1
+        );
+        let mut prefix = [0; 4];
+        std::fs::File::open(&archived)
+            .unwrap()
+            .read_exact(&mut prefix)
+            .unwrap();
+        assert_eq!(&prefix, b"kept");
+        assert_eq!(std::fs::metadata(&out).unwrap().len(), 0);
+        assert_eq!(mode(&archived), 0o600);
+        assert_eq!(mode(&out), 0o600);
+        assert_eq!(mode(&err), 0o600);
+        assert_eq!(mode(&logs), 0o700);
     }
 
     #[cfg(unix)]

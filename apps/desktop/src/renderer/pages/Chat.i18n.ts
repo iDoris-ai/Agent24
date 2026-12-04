@@ -1,3 +1,4 @@
+import { PUBLIC_WEB_CONFIRM, PUBLIC_WEB_OFFER } from '../../shared/public-web-answer'
 import { defineMessages } from '../i18n'
 
 export const chatMessages = defineMessages({
@@ -119,9 +120,9 @@ export const chatMessages = defineMessages({
     'knowledge.facts.refusedFailed': 'The Knowledge search gave no result this time (the service did not answer or the search failed), so this answer did not use Knowledge. You can try again later.',
     'knowledge.facts.note': 'These are what the search found; it does not say which the answer used.',
     'knowledge.failed': 'The Knowledge answer failed: {error}',
-    'web.confirm': 'Check online',
+    'web.confirm': PUBLIC_WEB_CONFIRM.en,
     'web.busy': 'Checking public sources…',
-    'web.offer': 'This needs current information. Would you like me to check online?',
+    'web.offer': PUBLIC_WEB_OFFER.en,
     'web.empty': 'No public results were found. I could not verify this.',
     'web.failed': 'Public search failed. I could not verify this.',
     'web.refused': 'This conversation contains private material. Start a new chat with the public search terms.',
@@ -269,9 +270,9 @@ export const chatMessages = defineMessages({
     'knowledge.facts.refusedFailed': '知识库这次没有给出结果（服务没有响应或检索失败），这次回答没有用到知识库，可以稍后再试。',
     'knowledge.facts.note': '以上是检索到的内容，不表示回答用了哪一段。',
     'knowledge.failed': '知识库回答失败：{error}',
-    'web.confirm': '上网查一下',
+    'web.confirm': PUBLIC_WEB_CONFIRM.zh,
     'web.busy': '正在查证公开来源…',
-    'web.offer': '这需要查证最新消息。要我上网查一下吗？',
+    'web.offer': PUBLIC_WEB_OFFER.zh,
     'web.empty': '没有找到公开结果，暂时无法核实。',
     'web.failed': '公开搜索失败，暂时无法核实。',
     'web.refused': '此对话含有受限资料。请在新对话中输入公开检索词。',
@@ -419,9 +420,9 @@ export const chatMessages = defineMessages({
     'knowledge.facts.refusedFailed': 'คลังความรู้ไม่ให้ผลลัพธ์ในครั้งนี้ (บริการไม่ตอบหรือการค้นหาล้มเหลว) คำตอบนี้จึงไม่ได้ใช้คลังความรู้ ลองอีกครั้งภายหลัง',
     'knowledge.facts.note': 'นี่คือสิ่งที่ค้นพบ ไม่ได้บอกว่าคำตอบใช้ส่วนใดบ้าง',
     'knowledge.failed': 'คำตอบจากคลังความรู้ล้มเหลว: {error}',
-    'web.confirm': 'ค้นเว็บ',
+    'web.confirm': PUBLIC_WEB_CONFIRM.th,
     'web.busy': 'กำลังตรวจสอบแหล่งข้อมูล…',
-    'web.offer': 'ข้อมูลนี้ต้องตรวจสอบล่าสุด ต้องการให้ค้นเว็บไหม',
+    'web.offer': PUBLIC_WEB_OFFER.th,
     'web.empty': 'ไม่พบผลค้นสาธารณะ จึงยังยืนยันไม่ได้',
     'web.failed': 'ค้นเว็บไม่สำเร็จ จึงยังยืนยันไม่ได้',
     'web.refused': 'การสนทนานี้มีข้อมูลส่วนตัว โปรดเริ่มแชตใหม่ด้วยคำค้นสาธารณะ',
