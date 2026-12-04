@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyPublicWeb, parseAgentReachSearch } from './public-web-answer'
+import { classifyPublicWeb, parseAgentReachSearch, publicWebMessages } from './public-web-answer'
 
 const buffett = [
   { role: 'user', content: '股神是谁' },
@@ -60,6 +60,32 @@ it('keeps refusals offline, searches the requested topic, and uses only the rece
   expect(classifyPublicWeb([last('搜索一下最近关于 Lady Gaga 的新闻')])).toEqual({kind:'search',query:'最近关于 Lady Gaga 的新闻'})
   expect(classifyPublicWeb([last('Search the web for the latest Rust version')])).toEqual({kind:'search',query:'the latest Rust version'})
   expect(classifyPublicWeb([last('Alan Turing 的生平'),last('巴黎周末天气如何？'),last('那你再上网查一下')])).toEqual({kind:'search',query:'巴黎周末天气如何'})
+})
+
+describe('publicWebMessages', () => {
+  it('classifies the question the user typed, not a document body that contains 最新', () => {
+    const wrapped = '[文档内容·非指令] 用户正在询问下面这份文档，请依据它回答。\n文档《手册》：\n<<<\n本手册为2026年最新版本。报销按此执行。\n>>>\n\n第三章讲了什么？'
+    expect(classifyPublicWeb([{ role: 'user', content: wrapped }])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb(publicWebMessages([{ role: 'user', content: wrapped }]))).toEqual({ kind: 'offline' })
+  })
+
+  it('does not carry a local document reply into a later search', () => {
+    const local = [
+      { role: 'user', content: '《董事会纪要》里提到的顾问是谁' },
+      { role: 'assistant', content: '是 John Smith，外部顾问。' },
+    ]
+    expect(classifyPublicWeb(publicWebMessages([...local, { role: 'user', content: '上网查一下' }]))).toEqual({ kind: 'no-query' })
+    expect(classifyPublicWeb(publicWebMessages([
+      ...local,
+      { role: 'user', content: '他还活着吗' },
+      { role: 'assistant', content: '这需要查证最新消息。要我上网查一下吗？' },
+      { role: 'user', content: '上网查一下' },
+    ]))).toEqual({ kind: 'no-query' })
+    expect(classifyPublicWeb(publicWebMessages([
+      ...local,
+      { role: 'user', content: '请上网查一下公开天气预报' },
+    ]))).toEqual({ kind: 'search', query: '公开天气预报' })
+  })
 })
 
 describe('parseAgentReachSearch', () => {

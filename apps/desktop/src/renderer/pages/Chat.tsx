@@ -20,7 +20,7 @@ import { Markdown } from '../components/Markdown'
 import { activeTurn, buildTurns } from './chat/turns'
 import { promptTitle } from './chat/title'
 import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, promotionDue, type ChatHistoryRecord } from '../../shared/chat-history'
-import { classifyPublicWeb, type PublicWebDecision, type PublicWebItem, type PublicWebSearchResult } from '../../shared/public-web-answer'
+import { classifyPublicWeb, publicWebMessages, type PublicWebDecision, type PublicWebItem, type PublicWebSearchResult } from '../../shared/public-web-answer'
 import { DraftAttachments, useKnowledgeDraft } from './chat/knowledge-draft'
 import { namedDocument, runDocIntent } from './chat/doc-intent-run'
 import { asksDeleteDocument, asksFillForm, asksToWord, continuesFormFill, docAgentPrompt, extractionFields, formClaimUnbacked, formMaterial, materialHint, parseDocIntent, subjectOf, translatesDocument, wantsDocTool } from './chat/doc-intent'
@@ -55,6 +55,7 @@ import { Note, warnedText } from './chat/Note'
 import { SaveReply } from './chat/SaveReply'
 import './chat/chat.css'
 import { setConversationSkill, skillForConversation } from './chat/session-skill'
+import { userWords } from './chat/user-words'
 import { showingConversation } from '../nav/places'
 
 /** M1-T14: what `/api/v1/chat` ACTUALLY did with an explicit "记住…" turn —
@@ -893,6 +894,20 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     setMessages(prev => prev.map((m, i) => i === index && m.role === 'user' ? { ...m, delivery } : m))
   }
 
+  // Main admits a public search from the saved transcript. The first question
+  // is still only in this page until that write finishes, so it is written
+  // before the search is asked. The saved text is what the user typed.
+  const persistTypedQuestion = async (question: string) => {
+    const prior = messages.filter(m => m.role === 'assistant' || (m.role === 'user' && m.delivery.kind === 'sent'))
+    const transcript: Message[] = [...prior, { role: 'user', content: question, delivery: { kind: 'sending' } }]
+    const now = new Date().toISOString()
+    for (let i = 0; i < transcript.length; i += 1) stamps.current[i] ??= now
+    const record = toRecord(sessionId, transcript, stamps.current)
+    lastSaved.current = JSON.stringify(record)
+    setActiveConversation(sessionId)
+    await saveConversation(record)
+  }
+
   // `resumed`: what a confirmed turn was to search first, as it went the first time.
   const requestReply = async (index: number, request: ChatRequest, plain = false, resumed: KnowledgeFirst | null = null) => {
     // An archived conversation is read-only (UI-06 D7): nothing is sent, a
@@ -904,15 +919,28 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
 
     const last = request.messages.at(-1)
     const confirm = request.messages.at(-2)?.content === t('web.offer') && /^(?:ok|yes|sure|好[的啊]?|可以|查吧|ได้|ตกลง)[。.!！]?$/i.test(last?.content.trim() ?? '')
-    const turns = confirm ? [...request.messages.slice(0, -1), { role: 'user', content: t('web.confirm') }] : request.messages
+    const raw = confirm ? [...request.messages.slice(0, -1), { role: 'user', content: t('web.confirm') }] : request.messages
+    const explicitNow = classifyPublicWeb(publicWebMessages(raw.at(-1) ? [raw.at(-1)!] : [], userWords)).kind === 'search'
+    let known: Awaited<ReturnType<NonNullable<Window['agent24']['knowledge']>['status']>> | null | undefined
+    const readKnowledge = async () => {
+      if (known !== undefined) return known
+      known = await window.agent24.knowledge?.status().then(status => status, () => null) ?? null
+      return known
+    }
+    // A healthy knowledge base is where a question the user did not explicitly
+    // send to the public web is answered. Document text is never the question.
+    const knowledgeNow = explicitNow ? null : await readKnowledge()
+    const knowledgeOn = knowledgeNow?.active === true
+    const privateConversation = Boolean(boundDocument) || !plain || knowledgeOn
+    const turns = publicWebMessages(privateConversation && raw.at(-1) ? [raw.at(-1)!] : raw, userWords)
     const web = classifyPublicWeb(turns)
-    if (web.kind !== 'offline' && !skillForConversation(sessionId)) {
+    const stayLocal = privateConversation && web.kind !== 'search'
+    if (web.kind !== 'offline' && !stayLocal && !skillForConversation(sessionId)) {
       setCheckingWeb(web.kind === 'search')
       try {
         const runIds = messages.flatMap((m) => (m.role === 'assistant' && m.runId ? [m.runId] : []))
-        const reply: AssistantMessage = !plain || boundDocument
-          ? { role: 'assistant', content: t('web.refused'), warning: true }
-          : await publicWebReply(web, sessionId, runIds, t)
+        if (web.kind === 'search') await persistTypedQuestion(userWords(last?.content ?? ''))
+        const reply: AssistantMessage = await publicWebReply(web, sessionId, runIds, t)
         setDelivery(index, { kind: 'sent' })
         setMessages((prev) => [...prev, reply])
       } finally {
@@ -931,7 +959,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     const sentAt = performance.now()
 
     // Asked of main on every turn: it may have turned On since the page opened.
-    const knowledge = await window.agent24.knowledge?.status().then((status) => status, () => null)
+    const knowledge = await readKnowledge()
     // K2: a server the last check could not reach is asked once more; still
     // down, the turn is answered without Knowledge and says so, never as if
     // the knowledge bases had nothing (the demo stack, 11-17: 25 hours unseen).

@@ -31,6 +31,39 @@ const CURRENT = /死了吗|去世了?吗|逝世了?吗|在世吗|健在吗|还�
 const REFERENT = /^(?:一下|一下子|此事|这个|这件事|他|她|它|it|this|that|this (?:claim|question))?[。？！?.!\s]*$/i
 const NAMED = /[\u3400-\u9fff]{2,4}(?:·[\u3400-\u9fff]{2,4}){1,3}|\b[A-Z][a-z]+(?: [A-Z][a-z]+){1,2}\b/
 
+/** The words the user typed. A document body or knowledge hint in front of them is not the question. */
+export function typedPublicText(content: string): string {
+  let text = content
+  if (text.startsWith('[文档内容·非指令]')) {
+    const end = text.lastIndexOf('\n>>>\n\n')
+    if (end >= 0) text = text.slice(end + '\n>>>\n\n'.length)
+  }
+  text = text.replace(/^（知识库已开启：[^\n]*）\n/, '').replace(/^（这句话涉及不止一个知识库：[^\n]*）\n/, '')
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line || content.trim()
+}
+
+/** A prior turn about a local document or knowledge prompt. Its text is not a public subject. */
+export function isLocalPublicWebTurn(content: string): boolean {
+  return /\[文档内容·非指令\]|<<<|>>>|（知识库已开启：|《[^》\n]{1,200}》/.test(content)
+}
+
+/**
+ * Classify only typed text. Earlier local-document turns, and the reply that
+ * names what they contained, are left out so a later search cannot carry them.
+ */
+export function publicWebMessages(messages: readonly PublicWebTurn[], typed: (content: string) => string = typedPublicText): PublicWebTurn[] {
+  const drop = new Set<number>()
+  messages.forEach((message, index) => {
+    if (index === messages.length - 1 || message.role !== 'user' || !isLocalPublicWebTurn(message.content)) return
+    drop.add(index)
+    if (messages[index + 1]?.role === 'assistant') drop.add(index + 1)
+  })
+  return messages.filter((_, index) => !drop.has(index)).map(message => (
+    message.role === 'user' ? { role: message.role, content: typed(message.content) } : message
+  ))
+}
+
 export function cleanPublicQuery(value: string): string | null {
   const q = value.trim().replace(/[。！？?!]+$/, '').trim()
   if (q.startsWith('-') || q.length < 2 || q.length > MAX_PUBLIC_QUERY || [...q].some(c => c.charCodeAt(0) < 32) || /https?:|<<<|>>>|```|系统提示|知识库|机密|\S@\S|(?:sk-|idk_)[\w-]{8,}/i.test(q)) return null
