@@ -60,7 +60,8 @@ const REQUEST_PREFIX = /(?:^|[，,。！？!?;；.])\s*(?:(?:请|麻烦|你|帮�
 const OFFLINE = /(?:别|不要|不用|禁止|无需|不必|不允许).{0,7}(?:联网|上网|网上|在线|搜索)|(?:don.t|do not|never) (?:search|browse|go online)|ไม่ต้องค้นเว็บ/i
 const CURRENT = /死了吗|去世了?吗|逝世了?吗|在世吗|健在吗|还活着吗|最新|最近.{0,15}(?:新闻|消息|情况)|(?:现任|今天的?(?:股价|价格|天气|行情|新闻))|\b(?:latest|still alive|current (?:price|president|ceo)|today.s (?:news|weather))\b|ล่าสุด/i
 const REFERENT = /^(?:一下|一下子|此事|这个|这件事|他|她|它|it|this|that|this (?:claim|question))?[。？！?.!\s]*$/i
-const NAMED = /[\u3400-\u9fff]{2,4}(?:·[\u3400-\u9fff]{2,4}){1,3}|\b[A-Z][a-z]+(?: [A-Z][a-z]+){1,2}\b/
+/** Same brackets the chat page uses when it binds a library document by title. */
+const LOCAL_TITLE = /[《「“"][^》」”"\n]{1,200}[》」”"]/
 
 /** The words the user typed. A document body or knowledge hint in front of them is not the question. */
 export function typedPublicText(content: string): string {
@@ -74,9 +75,10 @@ export function typedPublicText(content: string): string {
   return line || content.trim()
 }
 
-/** A prior turn about a local document or knowledge prompt. Its text is not a public subject. */
+/** A prior turn about a local document or knowledge prompt. Its text is not a public subject.
+ *  A stored turn from before the document was unbound has none of these markers. */
 export function isLocalPublicWebTurn(content: string): boolean {
-  return /\[文档内容·非指令\]|<<<|>>>|（知识库已开启：|《[^》\n]{1,200}》/.test(content)
+  return /\[文档内容·非指令\]|<<<|>>>|（知识库已开启：/.test(content) || LOCAL_TITLE.test(content)
 }
 
 /**
@@ -124,27 +126,18 @@ export function classifyPublicWeb(messages: readonly PublicWebTurn[]): PublicWeb
     const query = cleanPublicQuery(before)
     if (query && !REFERENT.test(query) && !/^(?:去|请|帮我|再|去网上)$/.test(query)) return { kind: 'search', query }
   }
-  // Look only as far back as the preceding question and the adjacent answer that identifies its subject.
+  // The subject is the user's own earlier question. A name that exists only in an
+  // assistant reply has no source provenance on a stored turn, so it is not sent.
+  // The page then asks the user to type a public search term.
   const previous = messages.slice(0, -1).map(m => m.role).lastIndexOf('user')
   if (previous < 0) return { kind: 'no-query' }
   const priorQuestion = cleanPublicQuery(messages[previous].content)
-  if (!priorQuestion) return { kind: 'no-query' }
-  const nearby = [messages[previous + 1], messages[previous - 1]]
-  const name = nearby.filter(m => m?.role === 'assistant' && !m.content.includes('<<<'))
-    .map(m => m.content.slice(0, 180).match(NAMED)?.[0]?.replace(/^(?:的是|是|叫作|指的是)/, '')).find(Boolean)
+  if (!priorQuestion || REFERENT.test(priorQuestion)) return { kind: 'no-query' }
   const lifeQuestion = /死了|去世|逝世|在世|健在|活着|still alive/i
   const subject = priorQuestion.split(lifeQuestion)[0].trim()
   const pronoun = /^(?:(?:他|她|这位(?:先生|女士))(?:(?:现在|目前)?(?:还|仍然|仍)?)|is (?:he|she))$/i.test(subject)
-  const hidden = nearby.some(m => m?.role === 'assistant' && m.content.includes('<<<'))
-  if (lifeQuestion.test(priorQuestion) && pronoun && !name && !hidden) return { kind: 'no-query' }
-  const refersToName = name && (pronoun
-    || name.toLowerCase().includes(subject.toLowerCase())
-    || [...subject].some(c => /[\u3400-\u9fff]/.test(c) && name.includes(c)))
-  const topic = lifeQuestion.test(priorQuestion) && refersToName
-    ? name + (/still alive/i.test(priorQuestion) ? ' death reports official statement' : ' 去世 官方公告 official statement')
-    : !REFERENT.test(priorQuestion) ? priorQuestion : name
-  const query = topic && cleanPublicQuery(topic)
-  return query ? { kind: 'search', query } : { kind: 'no-query' }
+  if (lifeQuestion.test(priorQuestion) && pronoun) return { kind: 'no-query' }
+  return { kind: 'search', query: priorQuestion }
 }
 
 export function publicUrl(value: string): string | null {

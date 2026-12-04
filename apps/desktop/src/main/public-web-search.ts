@@ -3,8 +3,11 @@
 // classification as a knowledge entry: main reads its own session history and
 // asks the daemon about those runs. A missing floor is not a classified
 // reply; main may then search only a query it rebuilds from the stored user
-// words. Run ids on the IPC payload are not a decision. A payload may still
-// carry `runIds` so a caller written against the previous argument keeps parsing.
+// words. An ordinary floor uses the caller's query only when those same
+// stored user words contain it. A name that exists only in an assistant
+// reply is not sent. Run ids on the IPC payload are not a decision. A
+// payload may still carry `runIds` so a caller written against the previous
+// argument keeps parsing.
 
 import { execFile as execFileCb } from 'node:child_process'
 import path from 'node:path'
@@ -34,6 +37,11 @@ export function missingFloorPublicQuery(messages: readonly ChatHistoryMessage[])
   const decision = classifyPublicWeb(turns)
   if (decision.kind !== 'search' || !users.some(message => message.content.includes(decision.query))) return null
   return decision.query
+}
+
+/** The outbound query is words the user typed, after a document or knowledge prefix is removed. */
+function coversTypedUserWords(messages: readonly ChatHistoryMessage[], query: string): boolean {
+  return messages.some(message => message.role === 'user' && typedPublicText(message.content).includes(query))
 }
 
 const execFileDefault = promisify(execFileCb)
@@ -92,6 +100,9 @@ export async function searchPublicWeb(
     const rebuilt = missingFloorPublicQuery(record.messages)
     if (!rebuilt || rebuilt !== asked) return { ok: false, reason: 'refused' }
     query = rebuilt
+  } else if (!query || !coversTypedUserWords(record.messages, query)) {
+    // The page asks for a public term. Do not search a subject taken from an assistant reply.
+    return { ok: false, reason: 'no-query' }
   }
   if (!query) return { ok: false, reason: 'no-query' }
   let stdout = ''

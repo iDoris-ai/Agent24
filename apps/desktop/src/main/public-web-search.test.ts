@@ -331,6 +331,49 @@ describe('searchPublicWeb', () => {
     expect(calls).toBe(0)
   })
 
+  it('does not send a name that only an assistant reply contains when the floor is ordinary', async () => {
+    let calls = 0
+    const named = await searchPublicWeb(
+      { query: 'John Smith 去世 官方公告 official statement', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([
+          user('这份纪要里提到的顾问是谁'),
+          reply('是 John Smith，负责合同审核。'),
+          user('他还活着吗'),
+          reply(PUBLIC_WEB_OFFER.zh),
+          user('上网查一下'),
+        ]),
+        reader: floorReader('ordinary').reader,
+        execFile: async () => {
+          calls += 1
+          return found()
+        },
+      },
+    )
+    const titled = await searchPublicWeb(
+      { query: 'John Smith 去世 官方公告 official statement', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([
+          user('「董事会纪要」里提到的顾问是谁'),
+          reply('是 John Smith，负责合同审核。', 'run_doc'),
+          user('他还活着吗'),
+          reply(PUBLIC_WEB_OFFER.zh),
+          user('上网查一下'),
+        ]),
+        reader: floorReader('ordinary', { run_doc: 'ordinary' }).reader,
+        execFile: async () => {
+          calls += 1
+          return found()
+        },
+      },
+    )
+    expect(named).toEqual({ ok: false, reason: 'no-query' })
+    expect(titled).toEqual({ ok: false, reason: 'no-query' })
+    expect(calls).toBe(0)
+  })
+
   it('waits for explicit permission even when 搜索 includes a public topic', async () => {
     const gate = floorReader('missing')
     let argv: string[] = []
@@ -356,7 +399,7 @@ describe('searchPublicWeb', () => {
       { query: '公开天气预报', sessionId: 'chat_abc', runIds: [] },
       {
         executable: path.join(tmpdir(), 'no-such-agent-reach'),
-        history: () => transcript([user('q'), reply('a')]),
+        history: () => transcript([user('请上网查一下公开天气预报'), reply('a')]),
         reader: floorReader('ordinary').reader,
         execFile: (file, args, options) => execFile(file, args, options),
       },
