@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -127,6 +127,7 @@ impl RunManager {
             cancels: Mutex::new(HashMap::new()),
             inbound_origins: Mutex::new(HashMap::new()),
             knowledge_queries: Mutex::new(HashMap::new()),
+            direct_thinking: Mutex::new(HashSet::new()),
             #[cfg(any(test, feature = "test-support"))]
             inbound_start_faults: AtomicU32::new(0),
         })

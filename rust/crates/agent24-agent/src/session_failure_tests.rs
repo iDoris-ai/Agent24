@@ -99,6 +99,7 @@ async fn assert_quota_rejection(rows: i64) {
 
     let first = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -143,6 +144,7 @@ async fn assert_quota_rejection(rows: i64) {
 
     let second = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -229,6 +231,7 @@ async fn lock_timeout_keeps_run_completed_and_reports_failed_memory_write() {
 
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -300,6 +303,7 @@ async fn committed_turn_waits_for_ack_after_deadline_and_is_available_next_round
 
     let first = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -372,6 +376,7 @@ async fn committed_turn_waits_for_ack_after_deadline_and_is_available_next_round
     );
     let second = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -443,6 +448,7 @@ async fn summarizer_timeout_keeps_durable_originals_without_write_failed_event()
 
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -608,6 +614,7 @@ async fn cancel_during_sqlite_commit_does_not_release_session_lock_before_commit
     // B reaches the provider and pauses after obtaining its read-side session lock.
     let b = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -628,6 +635,7 @@ async fn cancel_during_sqlite_commit_does_not_release_session_lock_before_commit
     armed.store(true, Ordering::SeqCst);
     let a = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,

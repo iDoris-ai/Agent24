@@ -954,13 +954,14 @@ impl RunManager {
                     _ => send_messages.insert(0, Msg::system(notice)),
                 }
             }
+            let disable_thinking = self.direct_thinking.lock().await.contains(&run_id);
             let request = CompletionRequest {
                 messages: send_messages,
                 model: run.input.model_override.clone(),
                 tools,
                 response_format: None,
                 max_tokens: None,
-                disable_thinking: false,
+                disable_thinking,
                 idoris_headroom_confirmed: std::mem::take(&mut idoris_headroom_confirmed),
                 temperature: None,
                 progress: None,

@@ -661,9 +661,12 @@ impl IdorisGateway {
 }
 
 /// Request body for the iDoris gateway. The lifecycle path whitelists request
-/// fields (`model, messages, stream, max_tokens, tools, response_format, ...`)
-/// and answers 400 `unsupported_parameter` to anything else, so `temperature`
-/// is never forwarded here even when the caller set it (other providers send it).
+/// fields (`model, messages, stream, max_tokens, tools, response_format,
+/// chat_template_kwargs, disable_thinking`) and answers 400
+/// `unsupported_parameter` to anything else, so `temperature` is never
+/// forwarded here even when the caller set it (other providers send it).
+/// `disable_thinking: true` is added only when this call asked to skip native
+/// thinking. A false flag adds nothing, so an omitted choice stays today's body.
 fn gateway_body(req: &CompletionRequest, role: &str) -> serde_json::Value {
     let mut body = completion_body(req, role, true, false);
     if let Some(obj) = body.as_object_mut() {
@@ -673,6 +676,9 @@ fn gateway_body(req: &CompletionRequest, role: &str) -> serde_json::Value {
         // a role is chosen by the iDoris binding, so the wire always names the
         // role, whatever model a caller asked for.
         obj.insert("model".into(), serde_json::Value::String(role.to_owned()));
+        if req.disable_thinking {
+            obj.insert("disable_thinking".into(), serde_json::Value::Bool(true));
+        }
     }
     body
 }
@@ -823,6 +829,36 @@ mod tests {
         ] {
             assert!(!contract_version_accepted(bad), "should reject {bad:?}");
         }
+    }
+
+    #[test]
+    fn direct_thinking_sends_native_disable_without_truncation_or_substitution() {
+        let mut request = CompletionRequest {
+            messages: vec![Msg::user("你现在用的什么模型")],
+            model: Some("must-not-replace".into()),
+            tools: vec![],
+            response_format: None,
+            max_tokens: None,
+            disable_thinking: true,
+            idoris_headroom_confirmed: false,
+            progress: None,
+            temperature: None,
+        };
+        let body = gateway_body(&request, "idoris/daily");
+        assert_eq!(body["messages"][0]["content"], "你现在用的什么模型");
+        assert_eq!(body["model"], "idoris/daily");
+        assert_eq!(body["disable_thinking"], true);
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(body.get("max_tokens").is_none(), "{body}");
+        assert!(body.get("thinking_budget").is_none(), "{body}");
+        assert!(body.get("reasoning_effort").is_none(), "{body}");
+
+        request.disable_thinking = false;
+        let legacy = gateway_body(&request, "idoris/daily");
+        assert!(legacy.get("disable_thinking").is_none(), "{legacy}");
+        assert!(legacy.get("chat_template_kwargs").is_none(), "{legacy}");
+        assert!(legacy.get("max_tokens").is_none(), "{legacy}");
+        assert_eq!(legacy["messages"][0]["content"], "你现在用的什么模型");
     }
 
     #[test]
