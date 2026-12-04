@@ -1,6 +1,6 @@
 {
   "name": "@agent24/node-daemon",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "private": true,
   "description": "Agent24 backend daemon (Node) — M-A+: mock/reference implementation of the v1 protocol. 仅契约测试与开发参考，不进安装包（ADR-037）。不下载、安装、启用或加载外部社区包。",
   "main": "dist/server.js",
