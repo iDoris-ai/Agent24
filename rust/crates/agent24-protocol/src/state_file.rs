@@ -199,14 +199,10 @@ pub fn write(state: &DaemonState) -> std::io::Result<()> {
 /// [`write`] into an explicit directory.
 pub fn write_in(dir: &std::path::Path, state: &DaemonState) -> std::io::Result<()> {
     state.validate().map_err(std::io::Error::other)?;
-    let dir = dir.to_path_buf();
-    std::fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let _lock = hold_lock(&dir)?;
+    // Before the lock file and daemon.json. A dedicated directory is created
+    // 0700, or tightened if it already exists. Shared roots are refused.
+    crate::data_dir::ensure_owner_only_dir(dir)?;
+    let _lock = hold_lock(dir)?;
     let path = dir.join("daemon.json");
     let json = serde_json::to_string_pretty(state).map_err(std::io::Error::other)?;
     // Never a world-readable window: create the temp file 0600 from the start,
@@ -243,9 +239,14 @@ pub fn try_acquire_singleton() -> std::io::Result<Option<std::fs::File>> {
 
 /// `<dir>/daemon.singleton.lock`, the same non-blocking `fs2` lock.
 /// `Ok(None)` means it is already held. The file releases the lock on drop.
+///
+/// This is the first data-directory filesystem operation of a normal
+/// (non-ephemeral) daemon start: `serve` opens the store and memory database
+/// only after it returns. The dedicated directory is therefore created `0700`,
+/// or tightened to `0700`, before the lock file exists.
 pub fn try_acquire_singleton_in(dir: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
     use fs2::FileExt;
-    std::fs::create_dir_all(dir)?;
+    crate::data_dir::ensure_owner_only_dir(dir)?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -382,6 +383,88 @@ mod tests {
     #[test]
     fn state_dir_is_the_data_dir_alias() {
         assert_eq!(state_dir(), crate::data_dir::data_dir().ok());
+    }
+
+    #[cfg(unix)]
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("a24-state-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    /// The singleton lock is the first data-directory file a normal start
+    /// creates. The directory must already be 0700, and the parent untouched.
+    #[test]
+    #[cfg(unix)]
+    fn singleton_lock_is_created_only_after_the_directory_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = scratch("lock-new");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = parent.join(".agent24");
+        let lock = try_acquire_singleton_in(&data).unwrap().unwrap();
+        assert_eq!(mode_of(&data), 0o700);
+        assert_eq!(mode_of(&parent), 0o755);
+        assert!(data.join("daemon.singleton.lock").is_file());
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn singleton_tightens_an_existing_directory_and_keeps_its_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = scratch("lock-old");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = parent.join("custom");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(data.join("notes.txt"), "stay").unwrap();
+        let lock = try_acquire_singleton_in(&data).unwrap().unwrap();
+        assert_eq!(mode_of(&data), 0o700);
+        assert_eq!(mode_of(&parent), 0o755);
+        assert_eq!(
+            std::fs::read_to_string(data.join("notes.txt")).unwrap(),
+            "stay"
+        );
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_in_tightens_an_existing_directory_before_daemon_json() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = scratch("write");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = parent.join("custom");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(data.join("notes.txt"), "stay").unwrap();
+        let state = DaemonState::new_capabilities(9, 8, "0.0.0-test", "gen").unwrap();
+        write_in(&data, &state).unwrap();
+        assert_eq!(mode_of(&data), 0o700);
+        assert_eq!(mode_of(&parent), 0o755);
+        assert_eq!(
+            std::fs::read_to_string(data.join("notes.txt")).unwrap(),
+            "stay"
+        );
+        let json = data.join("daemon.json");
+        assert_eq!(mode_of(&json), 0o600);
+        let raw = std::fs::read_to_string(&json).unwrap();
+        assert!(raw.contains("capabilities"));
+        assert!(!raw.contains("\"token\""));
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     #[test]

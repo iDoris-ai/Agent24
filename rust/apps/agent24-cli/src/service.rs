@@ -462,29 +462,52 @@ pub fn stop_service_daemon() -> Result<(), String> {
 }
 
 /// S-04: the logs hold daemon output and a stray secret is one `tracing` line
-/// away, so the directory is owner-only (0700) and each file is created 0600
-/// BEFORE launchd opens it for `StandardOutPath` (launchd would otherwise create
-/// it with the umask default, typically 0644). Existing dirs/files are tightened.
+/// away. The logs directory is owner-only (0700) and each file is 0600 before
+/// launchd opens it for `StandardOutPath`. Only the logs directory is chmod'd;
+/// its parent (the data directory, or anything above it) is left alone here.
+/// The data directory itself is secured in [`install`] before this runs.
 fn prepare_log_files(dir: &Path, files: &[&Path]) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
+    agent24_protocol::data_dir::ensure_owner_only_dir(dir)
+        .map_err(|e| format!("securing {}: {e}", dir.display()))?;
+    for file in files {
+        secure_log_file(file)?;
+    }
+    Ok(())
+}
+
+/// Existing log files are tightened before they are opened. New files are
+/// created mode 0600. A symlink is refused so the mode change cannot land on
+/// some other path.
+fn secure_log_file(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("securing {}: {e}", dir.display()))?;
-        for f in files {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(f)
-                .map_err(|e| format!("creating {}: {e}", f.display()))?;
-            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| format!("securing {}: {e}", f.display()))?;
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(format!("{} is not a regular log file", path.display()));
+                }
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| format!("securing {}: {e}", path.display()))?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true).mode(0o600);
+                let file = options
+                    .open(path)
+                    .map_err(|e| format!("creating {}: {e}", path.display()))?;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| format!("securing {}: {e}", path.display()))?;
+            }
+            Err(error) => {
+                return Err(format!("reading {}: {error}", path.display()));
+            }
         }
     }
     #[cfg(not(unix))]
-    let _ = files;
+    {
+        let _ = path;
+    }
     Ok(())
 }
 
@@ -531,6 +554,12 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
     let plist = plist_path().ok_or("HOME not set")?;
     let logs = log_dir().ok_or("HOME not set")?;
     let copy = daemon_copy_path().ok_or("HOME not set")?;
+    let data = agent24_protocol::state_file::state_dir().ok_or("HOME not set")?;
+    // Before the daemon copy and the service logs. A new dedicated data
+    // directory is 0700 from the start; an existing one is tightened here,
+    // not by walking up to HOME or /tmp.
+    agent24_protocol::data_dir::ensure_owner_only_dir(&data)
+        .map_err(|e| format!("securing {}: {e}", data.display()))?;
     let out_log = logs.join("agent24d.out.log");
     let err_log = logs.join("agent24d.err.log");
     // Reinstall must unload the old job first, or launchd keeps running the
@@ -840,6 +869,25 @@ mod tests {
             .output()
             .unwrap();
         assert!(!String::from_utf8_lossy(&listed.stdout).contains("com.apple.quarantine"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_log_dir_is_0700_and_its_parent_is_not_chmodded() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("a24-logs-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let logs = root.join("logs");
+        let (out, err) = (logs.join("o.log"), logs.join("e.log"));
+        prepare_log_files(&logs, &[&out, &err]).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&logs), 0o700);
+        assert_eq!(mode(&root), 0o755);
+        assert_eq!(mode(&out), 0o600);
+        assert_eq!(mode(&err), 0o600);
         let _ = std::fs::remove_dir_all(&root);
     }
 
