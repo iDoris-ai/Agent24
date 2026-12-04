@@ -46,7 +46,7 @@ async fn tags(store: &Store, run_id: &str) -> usize {
 }
 
 async fn trigger(store: &Store, sql: &str) {
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
         .execute(test_hooks::pool(store))
         .await
         .unwrap();

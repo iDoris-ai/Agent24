@@ -144,7 +144,7 @@ mod tests {
     }
 
     async fn drop_trigger(store: &crate::Store, name: &str) {
-        sqlx::query(&format!("DROP TRIGGER {name}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER {name}")))
             .execute(crate::test_hooks::pool(store))
             .await
             .unwrap();
@@ -155,7 +155,7 @@ mod tests {
     }
 
     async fn install(store: &crate::Store, sql: String) {
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql))
             .execute(crate::test_hooks::pool(store))
             .await
             .unwrap();

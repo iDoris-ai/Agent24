@@ -100,7 +100,10 @@ async fn env_after(
             blob.sha256, blob.size
         ),
     ] {
-        sqlx::query(&sql).execute(storage.db.pool()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(storage.db.pool())
+            .await
+            .unwrap();
     }
     let blob = storage.blobs.path_of(&blob.sha256).unwrap();
     Env {

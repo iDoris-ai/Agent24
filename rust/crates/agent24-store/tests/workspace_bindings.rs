@@ -119,29 +119,35 @@ async fn upgrade_keeps_legacy_rows_and_adds_nullable_workspace_foreign_keys() {
         "tool_calls",
         "standing_grants",
     ] {
-        let nulls: i64 = sqlx::query_scalar(&format!(
+        let nulls: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM {table} WHERE workspace_id IS NULL"
-        ))
+        )))
         .fetch_one(pool)
         .await
         .unwrap();
         assert_eq!(nulls, 1, "{table}");
-        sqlx::query(&format!("UPDATE {table} SET workspace_id = ?"))
-            .bind(WS)
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET workspace_id = ?"
+        )))
+        .bind(WS)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {table} SET workspace_id = 'missing'"
+            )))
             .execute(pool)
             .await
-            .unwrap();
-        assert!(
-            sqlx::query(&format!("UPDATE {table} SET workspace_id = 'missing'"))
-                .execute(pool)
-                .await
-                .is_err(),
+            .is_err(),
             "{table}"
         );
-        sqlx::query(&format!("UPDATE {table} SET workspace_id = NULL"))
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET workspace_id = NULL"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
     }
     for table in [
         "sessions",
@@ -150,11 +156,13 @@ async fn upgrade_keeps_legacy_rows_and_adds_nullable_workspace_foreign_keys() {
         "tool_calls",
         "standing_grants",
     ] {
-        sqlx::query(&format!("UPDATE {table} SET workspace_id = ?"))
-            .bind(WS)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET workspace_id = ?"
+        )))
+        .bind(WS)
+        .execute(pool)
+        .await
+        .unwrap();
     }
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions WHERE id='s'")

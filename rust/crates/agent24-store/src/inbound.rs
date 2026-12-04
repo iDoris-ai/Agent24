@@ -952,7 +952,8 @@ impl Store {
             sql.push_str(&placeholders);
             sql.push(')');
         }
-        let mut delete = sqlx::query(&sql);
+        // `placeholders` is only "?" repeated once per actor. Actor text is bound.
+        let mut delete = sqlx::query(sqlx::AssertSqlSafe(sql));
         for actor in actors {
             delete = delete.bind(actor);
         }

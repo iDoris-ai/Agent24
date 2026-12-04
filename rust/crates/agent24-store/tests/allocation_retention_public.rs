@@ -54,7 +54,7 @@ async fn retention_audits(store: &Store) -> usize {
 }
 
 async fn raw_table(store: &Store, table: &str) -> Vec<Vec<String>> {
-    let columns = sqlx::query(&format!("PRAGMA table_info({table})"))
+    let columns = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({table})")))
         .fetch_all(test_hooks::pool(store))
         .await
         .unwrap()
@@ -66,17 +66,19 @@ async fn raw_table(store: &Store, table: &str) -> Vec<Vec<String>> {
         .map(|name| format!("quote(\"{name}\"), typeof(\"{name}\")"))
         .collect::<Vec<_>>()
         .join(", ");
-    sqlx::query(&format!("SELECT {fields} FROM \"{table}\" ORDER BY rowid"))
-        .fetch_all(test_hooks::pool(store))
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|row| {
-            (0..row.len())
-                .map(|index| sqlx::Row::try_get::<String, _>(&row, index).unwrap())
-                .collect()
-        })
-        .collect()
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {fields} FROM \"{table}\" ORDER BY rowid"
+    )))
+    .fetch_all(test_hooks::pool(store))
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| {
+        (0..row.len())
+            .map(|index| sqlx::Row::try_get::<String, _>(&row, index).unwrap())
+            .collect()
+    })
+    .collect()
 }
 
 async fn snapshot(store: &Store) -> Vec<Vec<Vec<String>>> {

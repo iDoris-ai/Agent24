@@ -195,7 +195,8 @@ impl Store {
             sql.push_str(" AND ts >= ?");
         }
         sql.push_str(" ORDER BY id DESC LIMIT ?");
-        let mut q = sqlx::query(&sql);
+        // Optional filters are fixed fragments; values are bound.
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
         if let Some(s) = source {
             q = q.bind(s);
         }
@@ -230,7 +231,7 @@ impl Store {
         if since.is_some() {
             sql.push_str(" AND ts >= ?");
         }
-        let mut q = sqlx::query(&sql);
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
         if let Some(s) = since {
             q = q.bind(s);
         }
@@ -619,10 +620,12 @@ mod tests {
     async fn count_based_prune_never_full_table_scans() {
         let store = Store::open_memory().await.unwrap();
         let p = crate::test_hooks::pool(&store);
-        let plan_rows = sqlx::query(&format!("EXPLAIN QUERY PLAN {COUNT_CAP_DELETE_SQL}"))
-            .fetch_all(p)
-            .await
-            .unwrap();
+        let plan_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {COUNT_CAP_DELETE_SQL}"
+        )))
+        .fetch_all(p)
+        .await
+        .unwrap();
         let plan: String = plan_rows
             .iter()
             .map(|r| r.get::<String, _>("detail"))

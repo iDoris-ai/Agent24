@@ -1113,9 +1113,9 @@ impl KvStore {
         // been mounted, so there is no module code running to race with. Preserve
         // that ordering; this check cannot substitute for it.
         for table in OTHER_OWNER_SCOPED_TABLES {
-            let n: i64 = sqlx::query_scalar(&format!(
+            let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM {table} WHERE scope_owner = ?"
-            ))
+            )))
             .bind(old_key)
             .fetch_one(&mut *tx)
             .await?;
@@ -1228,12 +1228,21 @@ impl KvStore {
     /// It is interpolated because SQLite cannot bind an identifier, and it is
     /// private so that stays true.
     async fn os_partitions_where(&self, column: &str, value: &str) -> Result<Vec<OsPartitionRow>> {
-        let rows = sqlx::query(&format!(
+        // SQLite cannot bind an identifier. Only the two private callers' columns.
+        let column = match column {
+            "logical_user" | "org_id" => column,
+            _ => {
+                return Err(MemoryError::Conflict(
+                    "os partition lookup column is fixed".to_owned(),
+                ));
+            }
+        };
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT owner_key, key_version, org_id, space_id, logical_user,
                     module_name, first_seen_at, last_seen_at, space_kind
              FROM mem_os_partitions WHERE {column} = ?
              ORDER BY first_seen_at ASC, owner_key ASC"
-        ))
+        )))
         .bind(value)
         .fetch_all(&self.pool)
         .await?;
@@ -1606,13 +1615,15 @@ mod tests {
         // column, or made it UNIQUE, or built the space index on the wrong
         // column set, would still pass a name-only check.
         async fn columns_of(pool: &SqlitePool, index_name: &str) -> Vec<String> {
-            sqlx::query(&format!("PRAGMA index_info({index_name})"))
-                .fetch_all(pool)
-                .await
-                .unwrap()
-                .iter()
-                .map(|r| r.get::<String, _>("name"))
-                .collect()
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA index_info({index_name})"
+            )))
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect()
         }
         let user_index = by_index_name("mem_os_partitions_user")
             .expect("the provenance lookup index must survive the rebuild");
@@ -1922,10 +1933,10 @@ mod tests {
         let migrations = migrator.migrations.to_mut();
         migrations.retain(|m| m.version <= 16);
         let failing = migrations.iter_mut().find(|m| m.version == 16).unwrap();
-        failing
-            .sql
-            .to_mut()
-            .push_str("\nSELECT * FROM table_that_does_not_exist;");
+        failing.sql = sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(format!(
+            "{}\nSELECT * FROM table_that_does_not_exist;",
+            failing.sql.as_str()
+        )));
         assert!(migrator.run(&pool).await.is_err());
         pool.close().await;
 

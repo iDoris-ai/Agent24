@@ -124,7 +124,10 @@ async fn env(shape: Option<Shape>, media: &str) -> Env {
             blob.sha256, blob.size
         ),
     ] {
-        sqlx::query(&sql).execute(storage.db.pool()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(storage.db.pool())
+            .await
+            .unwrap();
     }
     Env {
         _dir: dir,
@@ -408,7 +411,10 @@ async fn a_cursor_reads_only_the_revision_and_layer_it_was_issued_for() {
             mine.content_sha256
         ),
     ] {
-        sqlx::query(&sql).execute(storage.db.pool()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(storage.db.pool())
+            .await
+            .unwrap();
     }
     let c = get(&env, "?limit=1").await.1["next_cursor"]
         .as_str()

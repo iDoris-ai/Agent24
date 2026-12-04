@@ -189,9 +189,9 @@ async fn create(
             (StatusCode::CREATED, id)
         }
     };
-    let upload: Upload = sqlx::query_as(&format!(
+    let upload: Upload = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {UPLOAD_COLUMNS} FROM uploads WHERE id = ?"
-    ))
+    )))
     .bind(&id)
     .fetch_one(&mut *tx)
     .await?;

@@ -114,6 +114,11 @@ mod tests {
     }
 
     #[test]
+    fn bundled_sqlite_is_at_least_3_54() {
+        const { assert!(ffi::SQLITE_VERSION_NUMBER >= 3_054_000) };
+    }
+
+    #[test]
     fn rc_must_be_done_then_ok() {
         assert_eq!(check_rc(ffi::SQLITE_DONE, ffi::SQLITE_OK), Ok(()));
         for step in [ffi::SQLITE_OK, ffi::SQLITE_BUSY, ffi::SQLITE_LOCKED] {

@@ -91,7 +91,10 @@ async fn env_with(engine: Arc<dyn Engine>) -> Env {
             blob.sha256, blob.size
         ),
     ] {
-        sqlx::query(&sql).execute(storage.db.pool()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(storage.db.pool())
+            .await
+            .unwrap();
     }
     Env {
         _dir: dir,

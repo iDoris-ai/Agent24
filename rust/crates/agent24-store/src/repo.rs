@@ -992,18 +992,22 @@ impl Store {
     }
 
     pub async fn get_schedule_status(&self, id: &str) -> Result<Option<ScheduleStatus>> {
-        let row = sqlx::query(&format!("{SCHEDULE_STATUS_SELECT} WHERE schedules.id = ?"))
-            .bind(id)
-            .fetch_optional(self.pool())
-            .await?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{SCHEDULE_STATUS_SELECT} WHERE schedules.id = ?"
+        )))
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await?;
         row.as_ref().map(Self::row_to_schedule_status).transpose()
     }
 
     /// Completion evidence for the entire list is fetched in ONE statement.
     pub async fn list_schedule_statuses(&self) -> Result<Vec<ScheduleStatus>> {
-        let rows = sqlx::query(&format!("{SCHEDULE_STATUS_SELECT} ORDER BY name ASC"))
-            .fetch_all(self.pool())
-            .await?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{SCHEDULE_STATUS_SELECT} ORDER BY name ASC"
+        )))
+        .fetch_all(self.pool())
+        .await?;
         rows.iter().map(Self::row_to_schedule_status).collect()
     }
 
@@ -1030,7 +1034,7 @@ impl Store {
     /// spec change or terminal timestamp cannot race the retention check.
     pub async fn reclaim_completed_schedules(&self, before: &str) -> Result<u64> {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
-        let ids: Vec<String> = sqlx::query_scalar(&format!(
+        let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT id FROM ({SCHEDULE_STATUS_SELECT}) AS schedules
              WHERE completed AND consecutive_failures = 0
              AND NOT {SCHEDULE_HAS_ACTIVE_RUN}
@@ -1040,7 +1044,7 @@ impl Store {
              AND (SELECT MAX(julianday(ended_at)) FROM runs
                   WHERE runs.schedule_id = schedules.id) < julianday(?)
              ORDER BY id LIMIT 200"
-        ))
+        )))
         .bind(before)
         .fetch_all(&mut *tx)
         .await?;
@@ -1070,10 +1074,12 @@ impl Store {
         only_if_completed: bool,
     ) -> Result<bool> {
         if only_if_completed {
-            let row = sqlx::query(&format!("{SCHEDULE_STATUS_SELECT} WHERE schedules.id = ?"))
-                .bind(id)
-                .fetch_optional(&mut **tx)
-                .await?;
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "{SCHEDULE_STATUS_SELECT} WHERE schedules.id = ?"
+            )))
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?;
             match row {
                 None => return Ok(false),
                 Some(row) if !row.get::<bool, _>("completed") => {
@@ -1083,9 +1089,9 @@ impl Store {
             }
             // Completion proves trigger acceptance, not that execution ended.
             // Keep grants for queued/running/approval-waiting runs as well.
-            let has_active_run: bool = sqlx::query_scalar(&format!(
+            let has_active_run: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT {SCHEDULE_HAS_ACTIVE_RUN} FROM schedules WHERE id = ?"
-            ))
+            )))
             .bind(id)
             .fetch_one(&mut **tx)
             .await?;

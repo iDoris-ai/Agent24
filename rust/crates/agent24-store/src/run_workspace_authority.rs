@@ -292,7 +292,10 @@ mod tests {
             format!("UPDATE runs SET ended_at='{NOW}' WHERE id='r'"),
         ] {
             let s = seed().await;
-            sqlx::query(&sql).execute(s.pool()).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(s.pool())
+                .await
+                .unwrap();
             fails(&s, &lid(LEASE), &now()).await;
         }
     }
