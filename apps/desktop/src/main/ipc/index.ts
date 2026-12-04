@@ -2,6 +2,7 @@
 // register their own handlers here via the module loader (later M1 task).
 
 import fs from 'node:fs'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { execFile, type ChildProcess } from 'node:child_process'
@@ -15,6 +16,8 @@ import { tryDataDir } from '../data-dir'
 import { revealDaemonLog } from '../startup-log'
 import { startupSnapshot } from '../../shared/startup-gate'
 import { findAllowedRoute, proxyError, timeoutFor, withKnowledgeBinding } from '../backend-proxy'
+import { daemonFloorReader } from '../knowledge-entry-floor'
+import { defaultPublicWebExec, installedAgentReach, parsePublicWebSearchInput, searchPublicWeb } from '../public-web-search'
 import { approvalConfirmShown } from '../elevated-request'
 import { sendModuleWrite } from '../module-delegation'
 import type { KnowledgeController } from '../knowledge-settings'
@@ -875,6 +878,25 @@ export function registerIpcHandlers(options: {
     return withDocumentsDelegation(() => importFile(path, daemonCliEndpoint, (p) => {
       if (!event.sender.isDestroyed()) event.sender.send(IpcChannels.DocumentsImportProgress, p)
     }))
+  })
+  handle(IpcChannels.PublicWebSearch, async (_event, input: unknown) => {
+    const parsed = parsePublicWebSearchInput(input)
+    if (!parsed) return { ok: false, reason: 'no-query' as const }
+    const started = performance.now()
+    const result = await searchPublicWeb(parsed, {
+      executable: installedAgentReach(homedir()),
+      history: (sessionId) => {
+        try {
+          return chatHistory().get(sessionId)
+        } catch {
+          return null
+        }
+      },
+      reader: daemonFloorReader(),
+      execFile: defaultPublicWebExec(),
+    })
+    console.info('[public-web-search]', { elapsed_ms: Math.round(performance.now() - started), result: result.ok ? 'ok' : result.reason })
+    return result
   })
   handle(IpcChannels.BackendProxy, (_event, req: unknown) => {
     if (!isBackendProxyRequest(req)) {
