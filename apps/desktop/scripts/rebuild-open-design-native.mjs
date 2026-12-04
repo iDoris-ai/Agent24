@@ -1,5 +1,4 @@
 import { execFile, execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -7,10 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
 import { checkOpenDesignSource } from './open-design-mac-release.mjs'
-import {
-  applyBetterSqlite3V8Adapter,
-  BETTER_SQLITE3_V8_FILES,
-} from './open-design-native-v8.mjs'
+import { applyBetterSqlite3V8Adapter, assertOriginalSqliteSources } from './open-design-native-v8.mjs'
 
 const execFileAsync = promisify(execFile)
 const BETTER_SQLITE3_VERSION = '12.10.0'
@@ -46,19 +42,6 @@ async function run(command, args, options = {}) {
     env: options.env ?? process.env,
     maxBuffer: 32 * 1024 * 1024,
   })
-}
-
-function fileSha256(filePath) {
-  return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
-}
-
-function assertPinnedSqliteSources(packageRoot) {
-  for (const [relative, sums] of Object.entries(BETTER_SQLITE3_V8_FILES)) {
-    const sum = fileSha256(path.join(packageRoot, relative))
-    if (sum !== sums.original) {
-      throw new Error(`Open Design better-sqlite3 ${relative} is not the pinned 12.10.0 source`)
-    }
-  }
 }
 
 // npm's own node-gyp, not a binary checked into the repo. A wrapper is written
@@ -185,11 +168,11 @@ export async function rebuildOpenDesignNativeModules() {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agent24-od-native-'))
   const buildSource = path.join(tempRoot, 'better-sqlite3')
   try {
-    assertPinnedSqliteSources(nativeSource)
+    assertOriginalSqliteSources(nativeSource)
     fs.cpSync(nativeSource, buildSource, { recursive: true, dereference: true })
     fs.rmSync(path.join(buildSource, 'build'), { recursive: true, force: true })
     const adapted = applyBetterSqlite3V8Adapter(buildSource)
-    assertPinnedSqliteSources(nativeSource)
+    assertOriginalSqliteSources(nativeSource)
     if (!adapted.applied) {
       throw new Error('temporary better-sqlite3 copy was already patched before the adapter ran')
     }
