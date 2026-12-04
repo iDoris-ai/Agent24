@@ -543,6 +543,11 @@ pub async fn get_timings_summary(
 }
 
 pub async fn post_chat(State(state): State<AppState>, req: Request<Body>) -> Response {
+    let request_id = req
+        .extensions()
+        .get::<crate::request_timing::RequestId>()
+        .map(|id| id.0.clone())
+        .unwrap_or_else(agent24_core::util::ulid);
     // The third copy of this logic used to live inline here; it is byte-for-byte
     // the shared reader's behavior (413 only on a real length-limit hit, 400 for a
     // disconnect or malformed transfer encoding).
@@ -564,7 +569,15 @@ pub async fn post_chat(State(state): State<AppState>, req: Request<Body>) -> Res
 
     let run_id = format!("run_{}", agent24_core::util::ulid());
     let cancel = state.shutdown.child_token();
-    chat_response(ChatContext::from(&state), chat, run_id, cancel, None).await
+    chat_response(
+        ChatContext::from(&state),
+        chat,
+        run_id,
+        cancel,
+        None,
+        &request_id,
+    )
+    .await
 }
 
 #[derive(Clone)]
@@ -594,7 +607,9 @@ pub(crate) async fn chat_response(
     run_id: String,
     cancel: tokio_util::sync::CancellationToken,
     system: Option<String>,
+    request_id: &str,
 ) -> Response {
+    let started = std::time::Instant::now();
     // M1-T12: the latest user turn is what SessionMemory recall/retain both
     // key on (same as a run's `run.input.prompt`) — found before the run_id
     // exists so a session-less request pays none of this.
@@ -647,6 +662,19 @@ pub(crate) async fn chat_response(
                 Ok(prelude) => prelude,
                 Err(err) => {
                     tracing::error!(run_id = %run_id, error = %err, "chat session source floor not recorded");
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    crate::request_timing::log_chat(crate::request_timing::ChatLog {
+                        request_id,
+                        run_id: &run_id,
+                        prep_ms: elapsed,
+                        infer_ms: None,
+                        total_ms: elapsed,
+                        error_kind: Some("source_policy"),
+                        model_id: None,
+                        prompt_tokens: None,
+                        completion_tokens: None,
+                        idoris_record_id: None,
+                    });
                     return error_response(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "source_policy_unavailable",
@@ -699,6 +727,7 @@ pub(crate) async fn chat_response(
     // back only indirectly today (via `GET /api/v1/timings`, not this
     // response body — see chat-latency.ts), but the DB row exists regardless
     // of whether any client asks.
+    let prep_ms = started.elapsed().as_millis() as u64;
     let call_start = std::time::Instant::now();
     // An untagged transient chat run resolves to LocalOnly; message text cannot widen it.
     // `complete_served` (not the plain `complete`) so the timing row below can
@@ -818,6 +847,18 @@ pub(crate) async fn chat_response(
                 } else {
                     (None, None, Some(true))
                 };
+            crate::request_timing::log_chat(crate::request_timing::ChatLog {
+                request_id,
+                run_id: &run_id,
+                prep_ms,
+                infer_ms: Some(latency_ms),
+                total_ms: started.elapsed().as_millis() as u64,
+                error_kind: None,
+                model_id: reported_model_id.as_deref(),
+                prompt_tokens: Some(res.usage.prompt_tokens),
+                completion_tokens: Some(res.usage.completion_tokens),
+                idoris_record_id: gateway_record_id.as_deref(),
+            });
             state
                 .events
                 .broadcast(EventBody::RunCompleted(RunCompletedPayload {
@@ -845,13 +886,26 @@ pub(crate) async fn chat_response(
             }
         }
         Err(err) => {
+            let infer_ms = call_start.elapsed().as_millis() as u64;
+            crate::request_timing::log_chat(crate::request_timing::ChatLog {
+                request_id,
+                run_id: &run_id,
+                prep_ms,
+                infer_ms: Some(infer_ms),
+                total_ms: started.elapsed().as_millis() as u64,
+                error_kind: Some(crate::timing_recorder::timing_error_kind(&err)),
+                model_id: None,
+                prompt_tokens: None,
+                completion_tokens: None,
+                idoris_record_id: None,
+            });
             state
                 .timings
                 .record(crate::timing_recorder::TimingObservation {
                     source: "chat".to_owned(),
                     ok: false,
                     error_kind: Some(crate::timing_recorder::timing_error_kind(&err).to_owned()),
-                    total_ms: call_start.elapsed().as_millis() as u64,
+                    total_ms: infer_ms,
                     ..Default::default()
                 });
             let details = match &err {

@@ -392,6 +392,7 @@ impl Handler for AssistantChatHandler {
                         run_id.clone(),
                         cancel.clone(),
                         Some(system),
+                        &agent24_core::util::ulid(),
                     )
                     .await;
                     let value = response_value(response).await?;
