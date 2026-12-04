@@ -5724,8 +5724,9 @@ paths:
       tags: [briefings]
       summary: Fetch the day's mushroom posts and ask Sin90 for a briefing
       description: |
-        Everyday `briefing.generate`. A first-party shell calls this without
-        elevation. The daemon fetches the mushroom feed, keeps items that went
+        Everyday `briefing.generate`: no presence prompt. Called by the
+        desktop only; there is no CLI entry, because the CLI does not hold the
+        human actor key Sin90 asks for. The daemon fetches the mushroom feed, keeps items that went
         live on `date` in the daemon's local time zone (`publishedAt`; the bare
         `pubDate` when absent), once per id and at most 50, and forwards them to
         Sin90. Sin90's status code and body are returned unchanged. Sin90
@@ -5762,8 +5763,21 @@ paths:
                 $ref: "#/components/schemas/Error"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Sin90 refused the write (no human actor key)
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
         "502":
-          description: The mushroom feed could not be fetched or parsed (`feed_unavailable`)
+          description: The mushroom feed could not be fetched or parsed (`feed_unavailable`), or Sin90's model call failed (`model_unavailable`, `invalid_output`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: Sin90 did not answer within 120 s (`upstream_timeout`). It may still save the briefing.
           content:
             application/json:
               schema:

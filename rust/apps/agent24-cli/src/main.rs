@@ -24,7 +24,6 @@ compile_error!("test-support must not be enabled in release builds");
 
 mod acp;
 mod bridge_token;
-mod briefing;
 mod comm_groups;
 mod documents;
 mod enroll;
@@ -212,11 +211,6 @@ enum Command {
     Tools {
         #[command(subcommand)]
         action: query::ToolsAction,
-    },
-    /// 今日简报：取稿并请 Sin90 生成
-    Briefing {
-        #[command(subcommand)]
-        action: briefing::BriefingAction,
     },
     /// 技能：列出、查看、导入、重扫，以及经桌面确认的激活
     Skill {
@@ -4012,7 +4006,6 @@ async fn main() -> std::process::ExitCode {
         Command::Consent { action } => query::consent(action).await,
         Command::Approval { action } => query::approval(action).await,
         Command::Tools { action } => query::tools(action).await,
-        Command::Briefing { action } => briefing::run(action).await,
         Command::Skill { action, json } => skills::run(action, json).await,
         Command::Dev { action } => cmd_dev(action).await,
     };

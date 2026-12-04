@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use agent24_os_proto::drain::DrainState;
 use agent24_os_proto::kernel_call::{
-    KernelLimits, KernelRequest, KernelRequestIds, send_kernel_request_body,
+    KernelCallError, KernelLimits, KernelRequest, KernelRequestIds, send_kernel_request_body,
 };
 use axum::body::Body;
 use axum::extract::State;
@@ -29,12 +29,12 @@ const MAX_ITEMS: usize = 50;
 const MAX_REQUEST_BYTES: usize = 4096;
 const SIN90_MODULE: &str = "sin90";
 const SIN90_PATH: &str = "/api/v1/sin90/briefings/generate";
-/// Feed fetch is 15s. Sin90 then distills, so this call waits longer than a
-/// normal kernel round trip.
 /// Sin90 writes need the human actor key. Only the desktop holds it, so the
 /// caller's header is passed on unchanged and never stored here.
 const ACTOR_KEY_HEADER: &str = "x-sin90-actor-key";
-const SIN90_DEADLINE: Duration = Duration::from_secs(60);
+/// Sin90 distills up to 50 posts with a local model in this one call, so it
+/// waits longer than a normal kernel round trip.
+const SIN90_DEADLINE: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Deserialize)]
 struct GenerateRequest {
@@ -183,6 +183,7 @@ fn local_today() -> String {
 async fn fetch_items(date: &str) -> Result<Vec<Sin90Item>, String> {
     let client = reqwest::Client::builder()
         .timeout(FEED_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "feed client unavailable".to_owned())?;
     let url = format!("{}{FEED_PATH}", feed_base());
@@ -315,7 +316,14 @@ async fn call_sin90(state: &AppState, body: Vec<u8>, actor_key: Option<HeaderVal
         max_response_bytes: agent24_domain::http::MAX_BODY_BYTES,
     };
     let ids = KernelRequestIds::new_random();
-    match send_kernel_request_body(&generation, &ids, request, limits).await {
+    let started = std::time::Instant::now();
+    let result = send_kernel_request_body(&generation, &ids, request, limits).await;
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        ok = result.is_ok(),
+        "briefing: sin90 generate returned"
+    );
+    match result {
         Ok(response) => Response::builder()
             .status(response.status)
             .header(header::CONTENT_TYPE, "application/json")
@@ -327,6 +335,12 @@ async fn call_sin90(state: &AppState, body: Vec<u8>, actor_key: Option<HeaderVal
                     "could not build the briefing response",
                 )
             }),
+        // Sin90 may still finish and save after this; the next read of today's briefing shows it.
+        Err(KernelCallError::Timeout) => error_response(
+            StatusCode::GATEWAY_TIMEOUT,
+            "upstream_timeout",
+            "Sin90 did not finish the briefing in time",
+        ),
         Err(_) => agent24_domain::http::module_unavailable(SIN90_MODULE),
     }
 }

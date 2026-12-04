@@ -2688,8 +2688,9 @@ export interface paths {
         put?: never;
         /**
          * Fetch the day's mushroom posts and ask Sin90 for a briefing
-         * @description Everyday `briefing.generate`. A first-party shell calls this without
-         *     elevation. The daemon fetches the mushroom feed, keeps items that went
+         * @description Everyday `briefing.generate`: no presence prompt. Called by the
+         *     desktop only; there is no CLI entry, because the CLI does not hold the
+         *     human actor key Sin90 asks for. The daemon fetches the mushroom feed, keeps items that went
          *     live on `date` in the daemon's local time zone (`publishedAt`; the bare
          *     `pubDate` when absent), once per id and at most 50, and forwards them to
          *     Sin90. Sin90's status code and body are returned unchanged. Sin90
@@ -10797,7 +10798,18 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description The mushroom feed could not be fetched or parsed (`feed_unavailable`) */
+            /** @description Sin90 refused the write (no human actor key) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description The mushroom feed could not be fetched or parsed (`feed_unavailable`), or Sin90's model call failed (`model_unavailable`, `invalid_output`) */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -10808,6 +10820,15 @@ export interface operations {
             };
             /** @description Sin90 is not running */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Sin90 did not answer within 120 s (`upstream_timeout`). It may still save the briefing. */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };

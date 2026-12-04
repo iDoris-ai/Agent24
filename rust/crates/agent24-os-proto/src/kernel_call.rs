@@ -64,7 +64,8 @@ const UPSTREAM_HOST: &str = "agent24-module.invalid";
 
 /// What the kernel sends. Built by the kernel only — there is no client input
 /// in it, so nothing here is sanitised; every `extra_headers` name must be
-/// `x-a24-*` (asserted in debug builds by [`exchange_once`]), which the
+/// `x-a24-*`, or a module's own `x-<module>-actor-key` that the daemon passes
+/// on for a client (asserted in debug builds by [`exchange_once`]), which the
 /// response-side prefix strip and the proxy's own request-side strip already
 /// cover if this ever crossed the proxy (it does not: this is a direct UDS
 /// exchange, and the module cannot tell it apart from any other request on

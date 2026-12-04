@@ -34,7 +34,7 @@ describe('performSin90Write', () => {
     expect(out.ok).toBe(true)
     expect(request).toHaveBeenCalledWith({
       method: 'POST', path: '/api/v1/briefings/generate', body: { date: '2026-12-04' },
-    }, HUMAN, 90_000)
+    }, HUMAN, 150_000)
     expect((await performSin90Write({ op: 'briefingGenerate', date: 'today' }, api)).ok).toBe(false)
     expect(request).toHaveBeenCalledTimes(1)
   })
