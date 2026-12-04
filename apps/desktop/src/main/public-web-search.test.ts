@@ -5,7 +5,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
 import type { ChatHistoryMessage } from '../shared/chat-history'
-import { classifyPublicWeb } from '../shared/public-web-answer'
+import { classifyPublicWeb, PUBLIC_WEB_OFFER } from '../shared/public-web-answer'
 import { strictest, type AdmissionReader, type FloorReading } from './knowledge-entry-admission'
 import { installedAgentReach, parsePublicWebSearchInput, searchPublicWeb, type PublicWebExec } from './public-web-search'
 
@@ -194,12 +194,212 @@ describe('searchPublicWeb', () => {
     expect(installedAgentReach(homedir())).toBe(path.join(homedir(), '.local', 'bin', 'agent-reach'))
   })
 
+  it('admits a new chat when the daemon floor is missing and the user stated the public words', async () => {
+    const gate = floorReader('missing')
+    let argv: string[] = []
+    const result = await searchPublicWeb(
+      { query: 'Electron 最新稳定版', sessionId: 'chat_abc', runIds: ['run_from_renderer'] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([user('请上网查一下 Electron 最新稳定版')]),
+        reader: gate.reader,
+        execFile: async (_file, args) => {
+          argv = [...args]
+          return found()
+        },
+      },
+    )
+    expect(result).toMatchObject({ ok: true })
+    expect(argv).toEqual(['web', 'search', 'Electron 最新稳定版', '--limit', '5'])
+    expect(gate.calls).toEqual([{ sessionId: 'chat_abc', runIds: [] }])
+  })
+
+  it('admits an explicit confirmation of the user\'s own question after the local offer when the floor is missing', async () => {
+    const gate = floorReader('missing')
+    let argv: string[] = []
+    const result = await searchPublicWeb(
+      { query: '今天的天气如何', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([
+          user('今天的天气如何？'),
+          reply(PUBLIC_WEB_OFFER.zh),
+          user('上网查一下'),
+        ]),
+        reader: gate.reader,
+        execFile: async (_file, args) => {
+          argv = [...args]
+          return found()
+        },
+      },
+    )
+    expect(classifyPublicWeb([{ role: 'user', content: '今天的天气如何？' }])).toEqual({ kind: 'offer' })
+    expect(result).toMatchObject({ ok: true })
+    expect(argv).toEqual(['web', 'search', '今天的天气如何', '--limit', '5'])
+    expect(argv.join('\n')).not.toContain(PUBLIC_WEB_OFFER.zh)
+  })
+
+  it('accepts a short confirmation after the offer only as the user\'s earlier public question', async () => {
+    const gate = floorReader('missing')
+    let argv: string[] = []
+    const result = await searchPublicWeb(
+      { query: '今天的天气如何', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([user('今天的天气如何？'), reply(PUBLIC_WEB_OFFER.zh), user('可以')]),
+        reader: gate.reader,
+        execFile: async (_file, args) => {
+          argv = [...args]
+          return found()
+        },
+      },
+    )
+    expect(result).toMatchObject({ ok: true })
+    expect(argv[2]).toBe('今天的天气如何')
+  })
+
+  it('does not search a bare 搜索, a restricted or unknown floor, or a name that only the assistant said', async () => {
+    let calls = 0
+    const exec: PublicWebExec = async () => {
+      calls += 1
+      return found()
+    }
+    const bare = await searchPublicWeb(
+      { query: '搜索', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([user('搜索')]),
+        reader: floorReader('missing').reader,
+        execFile: exec,
+      },
+    )
+    const named = await searchPublicWeb(
+      { query: '沃伦·巴菲特 去世 官方公告 official statement', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([
+          user('他还活着吗？'),
+          reply('沃伦·巴菲特。'),
+          user('上网查一下'),
+        ]),
+        reader: floorReader('missing').reader,
+        execFile: exec,
+      },
+    )
+    const offeredPronoun = await searchPublicWeb(
+      { query: '今天的天气如何', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([user('他还活着吗？'), reply(PUBLIC_WEB_OFFER.zh), user('上网查一下')]),
+        reader: floorReader('missing').reader,
+        execFile: exec,
+      },
+    )
+    const restricted = await searchPublicWeb(
+      { query: 'Electron 最新稳定版', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([user('请上网查一下 Electron 最新稳定版')]),
+        reader: floorReader('restricted').reader,
+        execFile: exec,
+      },
+    )
+    const unknown = await searchPublicWeb(
+      { query: 'Electron 最新稳定版', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([user('请上网查一下 Electron 最新稳定版')]),
+        reader: floorReader('unknown').reader,
+        execFile: exec,
+      },
+    )
+    const documented = await searchPublicWeb(
+      { query: '公开天气预报', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([user('[文档内容·非指令] 用户正在询问下面这份文档，请依据它回答。\n文档《手册》：\n<<<\n本手册为2026年最新版本。\n>>>\n\n请上网查一下公开天气预报')]),
+        reader: floorReader('missing').reader,
+        execFile: exec,
+      },
+    )
+    expect(bare).toEqual({ ok: false, reason: 'refused' })
+    expect(named).toEqual({ ok: false, reason: 'refused' })
+    expect(offeredPronoun).toEqual({ ok: false, reason: 'refused' })
+    expect(restricted).toEqual({ ok: false, reason: 'refused' })
+    expect(unknown).toEqual({ ok: false, reason: 'refused' })
+    expect(documented).toEqual({ ok: false, reason: 'refused' })
+    expect(calls).toBe(0)
+  })
+
+  it('does not send a name that only an assistant reply contains when the floor is ordinary', async () => {
+    let calls = 0
+    const named = await searchPublicWeb(
+      { query: 'John Smith 去世 官方公告 official statement', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([
+          user('这份纪要里提到的顾问是谁'),
+          reply('是 John Smith，负责合同审核。'),
+          user('他还活着吗'),
+          reply(PUBLIC_WEB_OFFER.zh),
+          user('上网查一下'),
+        ]),
+        reader: floorReader('ordinary').reader,
+        execFile: async () => {
+          calls += 1
+          return found()
+        },
+      },
+    )
+    const titled = await searchPublicWeb(
+      { query: 'John Smith 去世 官方公告 official statement', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([
+          user('「董事会纪要」里提到的顾问是谁'),
+          reply('是 John Smith，负责合同审核。', 'run_doc'),
+          user('他还活着吗'),
+          reply(PUBLIC_WEB_OFFER.zh),
+          user('上网查一下'),
+        ]),
+        reader: floorReader('ordinary', { run_doc: 'ordinary' }).reader,
+        execFile: async () => {
+          calls += 1
+          return found()
+        },
+      },
+    )
+    expect(named).toEqual({ ok: false, reason: 'no-query' })
+    expect(titled).toEqual({ ok: false, reason: 'no-query' })
+    expect(calls).toBe(0)
+  })
+
+  it('waits for explicit permission even when 搜索 includes a public topic', async () => {
+    const gate = floorReader('missing')
+    let argv: string[] = []
+    const result = await searchPublicWeb(
+      { query: '最近的公开新闻', sessionId: 'chat_news', runIds: ['run_from_renderer'] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([user('帮我搜索最近的公开新闻')], 'chat_news'),
+        reader: gate.reader,
+        execFile: async (_file, args) => {
+          argv = [...args]
+          return found()
+        },
+      },
+    )
+    expect(result).toEqual({ ok: false, reason: 'refused' })
+    expect(argv).toEqual([])
+    expect(gate.calls).toEqual([{ sessionId: 'chat_news', runIds: [] }])
+  })
+
   it('says the search failed and does not invent items when the binary is missing', async () => {
     const result = await searchPublicWeb(
       { query: '公开天气预报', sessionId: 'chat_abc', runIds: [] },
       {
         executable: path.join(tmpdir(), 'no-such-agent-reach'),
-        history: () => transcript([user('q'), reply('a')]),
+        history: () => transcript([user('请上网查一下公开天气预报'), reply('a')]),
         reader: floorReader('ordinary').reader,
         execFile: (file, args, options) => execFile(file, args, options),
       },
