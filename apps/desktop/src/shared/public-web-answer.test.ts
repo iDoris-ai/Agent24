@@ -36,8 +36,8 @@ describe('classifyPublicWeb', () => {
     ])
     expect(decision.kind).toBe('search')
     if (decision.kind !== 'search') return
-    expect(decision.query).toMatch(/巴菲特/)
-    expect(decision.query).not.toMatch(/阿啡特/)
+    expect(decision.query).toBe('阿啡特死了吗')
+    expect(decision.query).not.toMatch(/巴菲特/)
     expect(decision.query).not.toMatch(/授权/)
     expect(decision.query).not.toMatch(/本地模型/)
     expect(decision.query).not.toMatch(/股神是谁/)
@@ -64,7 +64,7 @@ it('keeps refusals offline, searches the requested topic, and uses only the rece
   const pronoun = [last('他还活着吗？'), { role: 'assistant', content: '需要查询最新消息。' }, last('上网查一下')]
   expect(classifyPublicWeb(pronoun)).toEqual({ kind: 'no-query' })
   expect(classifyPublicWeb([last('股神是谁？'), { role: 'assistant', content: '沃伦·巴菲特。' }, ...pronoun]))
-    .toEqual({ kind: 'search', query: '沃伦·巴菲特 去世 官方公告 official statement' })
+    .toEqual({ kind: 'no-query' })
   expect(classifyPublicWeb([last('解释一下搜索引擎的原理')])).toEqual({kind:'offline'})
   expect(classifyPublicWeb([last('不要联网查 Lady Gaga 的新闻')])).toEqual({kind:'offline'})
   expect(classifyPublicWeb([last('搜索一下最近关于 Lady Gaga 的新闻')])).toEqual({kind:'offer'})
@@ -136,21 +136,55 @@ describe('publicWebMessages', () => {
       { role: 'user', content: '请上网查一下公开天气预报' },
     ]))).toEqual({ kind: 'search', query: '公开天气预报' })
   })
+
+  it('drops a document turn for every title quote the chat page binds', () => {
+    for (const title of ['「董事会纪要」', '“董事会纪要”', '"董事会纪要"']) {
+      const local = [
+        { role: 'user', content: `${title}里提到的顾问是谁` },
+        { role: 'assistant', content: '是 John Smith，负责合同审核。' },
+      ]
+      expect(classifyPublicWeb(publicWebMessages([...local, { role: 'user', content: '上网查一下' }]))).toEqual({ kind: 'no-query' })
+      expect(classifyPublicWeb(publicWebMessages([
+        ...local,
+        { role: 'user', content: '他还活着吗' },
+        { role: 'assistant', content: PUBLIC_WEB_OFFER.zh },
+        { role: 'user', content: '上网查一下' },
+      ]))).toEqual({ kind: 'no-query' })
+    }
+  })
+
+  it('does not search a name that survives only in an assistant reply after the document is unbound', () => {
+    const unbound = [
+      { role: 'user', content: '这份纪要里提到的顾问是谁' },
+      { role: 'assistant', content: '是 John Smith，负责合同审核。' },
+      { role: 'user', content: '他还活着吗' },
+      { role: 'assistant', content: PUBLIC_WEB_OFFER.zh },
+      { role: 'user', content: '上网查一下' },
+    ]
+    const decision = classifyPublicWeb(publicWebMessages(unbound))
+    expect(decision).toEqual({ kind: 'no-query' })
+    expect(JSON.stringify(decision)).not.toMatch(/John Smith/)
+  })
+
+  it('does not search a name that survives only in a knowledge answer', () => {
+    expect(classifyPublicWeb(publicWebMessages([
+      { role: 'user', content: '顾问是谁' },
+      { role: 'assistant', content: '是 John Smith，负责合同审核。' },
+      { role: 'user', content: '他还活着吗' },
+      { role: 'assistant', content: PUBLIC_WEB_OFFER.zh },
+      { role: 'user', content: '上网查一下' },
+    ]))).toEqual({ kind: 'no-query' })
+  })
 })
 
-it('does not take a name from an excluded block', () => {
+it('does not take a name that appears only in an assistant reply', () => {
   const asked = [
     { role: 'user', content: '他死了吗' },
     { role: 'user', content: '上网查一下' },
   ]
   const named = '沃伦·爱德华·巴菲特健在。'
-  const visible = classifyPublicWeb([asked[0], { role: 'assistant', content: named }, asked[1]])
-  expect(visible.kind).toBe('search')
-  if (visible.kind === 'search') expect(visible.query).toContain('巴菲特')
-  expect(classifyPublicWeb([asked[0], { role: 'assistant', content: `<<<\n${named}\n>>>` }, asked[1]])).toEqual({
-    kind: 'search',
-    query: '他死了吗',
-  })
+  expect(classifyPublicWeb([asked[0], { role: 'assistant', content: named }, asked[1]])).toEqual({ kind: 'no-query' })
+  expect(classifyPublicWeb([asked[0], { role: 'assistant', content: `<<<\n${named}\n>>>` }, asked[1]])).toEqual({ kind: 'no-query' })
 })
 
 describe('cleanPublicQuery', () => {

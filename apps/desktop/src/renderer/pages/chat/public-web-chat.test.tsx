@@ -78,8 +78,8 @@ describe('ordinary chat public web search', () => {
     expect(screen.getAllByText(/当日逝世/).length).toBeGreaterThan(0)
     expect(publicWebSearch).toHaveBeenCalledTimes(1)
     const sent = publicWebSearch.mock.calls[0][0]
-    expect(sent.query).toMatch(/巴菲特/)
-    expect(sent.query).not.toMatch(/授权|本地模型|股神是谁/)
+    expect(sent.query).toBe('阿啡特死了吗')
+    expect(sent.query).not.toMatch(/巴菲特|授权|本地模型|股神是谁/)
     expect(sent.executable).toBeUndefined()
     expect(JSON.stringify(sent)).not.toMatch(/知识库|系统提示/)
     const summary = proxy.mock.calls.map(([r]) => r.body).find(b => b?.messages?.[1]?.content.includes('伯克希尔·哈撒韦公司宣布'))
@@ -258,6 +258,61 @@ describe('ordinary chat public web search', () => {
     expect(await screen.findByText('按制度报销。', {}, { timeout: 4000 })).toBeTruthy()
     expect(screen.queryByText(/要我上网查一下吗/)).toBeNull()
     expect(publicWebSearch).not.toHaveBeenCalled()
+  })
+
+  it.each(['「董事会纪要」', '“董事会纪要”', '"董事会纪要"'])(
+    'does not search a name taken from a document answer titled %s',
+    async (title) => {
+      setLocale('zh')
+      install()
+      proxy.mockImplementation(async (req: { body?: { messages?: Array<{ content?: string }> } }) => {
+        const content = req.body?.messages?.at?.(-1)?.content
+        const text = typeof content === 'string' ? content : ''
+        return {
+          ok: true, status: 200,
+          data: { message: { content: text.includes('董事会纪要') ? '是 John Smith，负责合同审核。' : '本地回答。' } },
+        }
+      })
+      render(<ChatPage />)
+      await say(`${title}里提到的顾问是谁`)
+      expect(await screen.findByText(/John Smith/)).toBeTruthy()
+      await say('他还活着吗')
+      expect(await screen.findByText(/要我上网查一下吗/)).toBeTruthy()
+      await say('上网查一下')
+      expect(await screen.findByText(/想查哪个主题/)).toBeTruthy()
+      expect(publicWebSearch).not.toHaveBeenCalled()
+      expect(JSON.stringify(publicWebSearch.mock.calls)).not.toMatch(/John Smith/)
+    },
+  )
+
+  it('does not search a document answer after the document is unbound', async () => {
+    setLocale('zh')
+    resetDocContextForTests()
+    install()
+    const secret = '仅本地的顾问条款甲乙'
+    const request = vi.fn(async () => ({ ok: true, data: { blocks: [{ text: secret }], next_cursor: null } }))
+    install({ documents: { request } })
+    proxy.mockImplementation(async () => ({
+      ok: true, status: 200, data: { message: { content: '是 John Smith，负责合同审核。' } },
+    }))
+    askAboutDocument({ id: 'doc_minutes', title: '董事会纪要.pdf', revision: 1 })
+    render(<ChatPage />)
+    await say('这份纪要里提到的顾问是谁')
+    expect(await screen.findByText(/John Smith/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '不再附带这份文档' }))
+    expect(screen.queryByText(/本对话以它为上下文/)).toBeNull()
+    await say('他还活着吗')
+    expect(await screen.findByText(/要我上网查一下吗/)).toBeTruthy()
+    await say('上网查一下')
+    expect(await screen.findByText(/想查哪个主题/)).toBeTruthy()
+    expect(publicWebSearch).not.toHaveBeenCalled()
+    await say('请上网查一下公开天气预报')
+    expect(await screen.findByRole('link', { name: '沃伦·巴菲特去世 终年96岁' })).toBeTruthy()
+    expect(publicWebSearch).toHaveBeenCalledTimes(1)
+    expect(publicWebSearch.mock.calls[0][0].query).toBe('公开天气预报')
+    expect(JSON.stringify(publicWebSearch.mock.calls)).not.toMatch(/John Smith/)
+    expect(JSON.stringify(publicWebSearch.mock.calls)).not.toContain(secret)
+    resetDocContextForTests()
   })
 
   it('does not search a name taken from an earlier local document answer', async () => {
