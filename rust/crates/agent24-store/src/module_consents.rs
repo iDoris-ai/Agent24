@@ -2233,7 +2233,7 @@ mod tests {
         let mut changes = store.subscribe_module_consent_changes();
         let s = summary("reads one file");
         for table in ["module_consents", "module_consent_revocations"] {
-            sqlx::query(&format!("DROP TABLE {table}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(store.pool())
                 .await
                 .unwrap();

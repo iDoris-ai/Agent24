@@ -20,7 +20,7 @@ async fn setup() -> (tempfile::TempDir, AppState) {
     let state = AppState::open(dir.path()).await;
     let storage = state.storage().await.unwrap();
     let sha = storage.blobs.put_bytes(FIXTURE).unwrap().sha256;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "INSERT INTO documents (id, title, media_type, head_revision) VALUES ('{DOC}', 'a.docx', '{DOCX}', 1);
          INSERT INTO revisions (document_id, revision, content_sha256, size, media_type, origin)
                 VALUES ('{DOC}', 1, '{sha}', {n}, '{DOCX}', 'import');
@@ -28,7 +28,7 @@ async fn setup() -> (tempfile::TempDir, AppState) {
          INSERT INTO revisions (document_id, revision, content_sha256, size, media_type, origin)
                 VALUES ('{PDF}', 1, '{sha}', {n}, 'application/pdf', 'import');",
         n = FIXTURE.len()
-    ))
+    )))
     .execute(storage.db.pool())
     .await
     .unwrap();

@@ -21,7 +21,10 @@ const LAYER2: &str = "sha256:111111111111111111111111111111111111111111111111111
 const SCHEMA: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
 
 async fn exec(db: &Db, sql: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(sql).execute(db.pool()).await.map(|_| ())
+    sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
+        .execute(db.pool())
+        .await
+        .map(|_| ())
 }
 
 async fn refused(db: &Db, sql: &str, why: &str) {
@@ -217,7 +220,10 @@ async fn extractions_and_their_values_never_change() {
     .await
     .unwrap();
     for sql in &replaces {
-        let err = sqlx::query(sql).execute(&mut raw).await.unwrap_err();
+        let err = sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
+            .execute(&mut raw)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("never replaced"), "{sql}: {err}");
     }
     for sql in [

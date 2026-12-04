@@ -43,9 +43,10 @@ fn decode_row(row: &sqlx::sqlite::SqliteRow) -> WorkspaceResult<Workspace> {
 
 async fn exists(
     tx: &mut Transaction<'_, Sqlite>,
-    query: &str,
+    query: &'static str,
     value: &str,
 ) -> WorkspaceResult<bool> {
+    // Callers pass statement literals. The bound value stays a parameter.
     sqlx::query(query)
         .bind(value)
         .fetch_optional(&mut **tx)

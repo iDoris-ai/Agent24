@@ -59,9 +59,9 @@ async fn import(storage: &Arc<Storage>, claim: &Claim) -> Result<(), sqlx::Error
     #[cfg(test)]
     super::tests::in_worker(&upload_id).await;
 
-    let row: Option<(i64, String, Option<String>)> = sqlx::query_as(&format!(
+    let row: Option<(i64, String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT received, sha256, filename FROM uploads WHERE id = ? AND {UPLOAD_LIVE}"
-    ))
+    )))
     .bind(&upload_id)
     .fetch_optional(storage.db.pool())
     .await?;
@@ -127,9 +127,9 @@ async fn import(storage: &Arc<Storage>, claim: &Claim) -> Result<(), sqlx::Error
     let Some(mut commit) = claim.begin_commit(storage).await? else {
         return Ok(());
     };
-    let moved = sqlx::query(&format!(
+    let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE uploads SET status = 'imported' WHERE id = ? AND {UPLOAD_LIVE}"
-    ))
+    )))
     .bind(&upload_id)
     .execute(commit.conn())
     .await?

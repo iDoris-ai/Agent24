@@ -868,10 +868,10 @@ async fn replace_by_id_cannot_swap_an_exempt_row_for_an_over_quota_row() {
         let counters = usage(&f.admin, PERSONAL).await;
         let big = "x".repeat(5000);
         // Same id as the exempt retraction, but an ordinary, large note.
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "{form} mem_events (id, scope_owner, scope, kind, payload, origin_source, origin_trust, at)
              VALUES ('exempt-1', ?, '{{}}', 'note', ?, 't', 'user_said', 'now')"
-        ))
+        )))
         .bind(PERSONAL)
         .bind(format!("{{\"pad\":\"{big}\"}}"))
         .execute(&f.admin)

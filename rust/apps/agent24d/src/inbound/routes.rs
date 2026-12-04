@@ -1239,10 +1239,10 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         let secret = "private-trigger-detail-/var/folders/inbound-secret.sqlite";
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE TRIGGER inbound_allowlist_fail BEFORE INSERT ON inbound_allowlist \
              BEGIN SELECT RAISE(ABORT, '{secret}'); END"
-        ))
+        )))
         .execute(agent24_store::test_hooks::pool(&store))
         .await
         .unwrap();

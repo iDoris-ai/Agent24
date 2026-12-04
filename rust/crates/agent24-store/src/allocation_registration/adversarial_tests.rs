@@ -266,10 +266,12 @@ async fn insert_commit_and_audit_triggers_roll_back_the_complete_baseline() {
         let store = Store::open_memory().await.unwrap();
         let (intent, input, owner, _) = materialized(&store).await;
         let before = baseline(&store).await;
-        sqlx::query(&format!("CREATE TRIGGER {name} {event} BEGIN {body}; END"))
-            .execute(crate::test_hooks::pool(&store))
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TRIGGER {name} {event} BEGIN {body}; END"
+        )))
+        .execute(crate::test_hooks::pool(&store))
+        .await
+        .unwrap();
         assert!(
             store
                 .register_workspace_allocation(&intent, &input, &owner, &now())

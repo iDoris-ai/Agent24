@@ -419,10 +419,10 @@ mod tests {
             "sessions",
         ] {
             for op in ["INSERT", "UPDATE", "DELETE"] {
-                sqlx::raw_sql(&format!(
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                     "CREATE TRIGGER lock_{table}_{op} BEFORE {op} ON {table} \
                      BEGIN SELECT RAISE(ABORT, 'read only'); END;"
-                ))
+                )))
                 .execute(pool)
                 .await
                 .unwrap();

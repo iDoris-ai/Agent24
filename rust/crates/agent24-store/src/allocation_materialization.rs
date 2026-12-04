@@ -346,7 +346,7 @@ mod tests {
     }
 
     async fn exec(store: &Store, sql: &str) {
-        sqlx::query(sql)
+        sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
             .execute(crate::test_hooks::pool(store))
             .await
             .unwrap();
@@ -466,11 +466,11 @@ mod tests {
                  WHERE id = 'ws_01J5M4Q2Y7N8P9R0S1T2V3W4X6'",
             ),
         ] {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TRIGGER {name} AFTER INSERT ON audit_log
                  WHEN NEW.action = 'workspace.allocation_materialized'
                  BEGIN {update}; END"
-            ))
+            )))
             .execute(pool)
             .await
             .unwrap();
@@ -487,7 +487,7 @@ mod tests {
                 AllocationPhase::Reserved
             );
             assert_eq!(store.list_audit().await.unwrap().len(), 1);
-            sqlx::query(&format!("DROP TRIGGER {name}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER {name}")))
                 .execute(pool)
                 .await
                 .unwrap();

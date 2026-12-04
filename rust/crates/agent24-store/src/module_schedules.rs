@@ -304,11 +304,13 @@ impl Store {
                 }
             }
         };
-        let row = sqlx::query(&format!("{MODULE_STATE_SELECT} AND s.module_key = ?"))
-            .bind(owner)
-            .bind(key)
-            .fetch_one(&mut *tx)
-            .await?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{MODULE_STATE_SELECT} AND s.module_key = ?"
+        )))
+        .bind(owner)
+        .bind(key)
+        .fetch_one(&mut *tx)
+        .await?;
         let state = state_from_row(&row)?;
         tx.commit().await?;
         Ok((outcome, state))
@@ -332,10 +334,12 @@ impl Store {
     /// # Errors
     /// Storage/serialization.
     pub async fn list_module_schedules(&self, owner: &str) -> Result<Vec<ModuleScheduleState>> {
-        let rows = sqlx::query(&format!("{MODULE_STATE_SELECT} ORDER BY s.module_key"))
-            .bind(owner)
-            .fetch_all(self.pool())
-            .await?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{MODULE_STATE_SELECT} ORDER BY s.module_key"
+        )))
+        .bind(owner)
+        .fetch_all(self.pool())
+        .await?;
         rows.iter().map(state_from_row).collect()
     }
 
@@ -3494,15 +3498,17 @@ mod tests {
     async fn tick_query_plan_uses_the_partial_index_for_both_arms() {
         let (store, _dir) = fresh(1).await;
         seed_many(&store, 1000, &[3]).await;
-        let plan = sqlx::query(&format!("EXPLAIN QUERY PLAN {TICK_DUE_SQL}"))
-            .bind("2026-09-23T09:30:00Z")
-            .fetch_all(pool(&store))
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| r.get::<String, _>("detail"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {TICK_DUE_SQL}"
+        )))
+        .bind("2026-09-23T09:30:00Z")
+        .fetch_all(pool(&store))
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get::<String, _>("detail"))
+        .collect::<Vec<_>>()
+        .join("\n");
         assert!(plan.contains("idx_schedules_tick_due"), "plan: {plan}");
         // The only scan allowed is a walk of the odd-shape partial index,
         // which holds just the (normally zero) malformed rows.

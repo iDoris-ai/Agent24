@@ -122,7 +122,7 @@ fn with_skill(skill: &str) -> RunCreate {
 }
 
 async fn count(store: &Store, table: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
         .fetch_one(agent24_store::test_hooks::pool(store))
         .await
         .unwrap()

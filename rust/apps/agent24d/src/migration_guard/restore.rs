@@ -429,7 +429,10 @@ mod tests {
         SqliteConnection::connect_with(&o).await.unwrap()
     }
     async fn exec(c: &mut SqliteConnection, sql: &str) {
-        sqlx::query(sql).execute(c).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
+            .execute(c)
+            .await
+            .unwrap();
     }
     /// (rows, schema, watermark) of a closed database; opens a *copy* so the
     /// checked file's header is never rewritten.

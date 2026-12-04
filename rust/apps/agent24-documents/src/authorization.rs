@@ -393,10 +393,10 @@ async fn accepted_of(
     let mut accepted = HashSet::new();
     let refs = ended.refs_json();
     for (id, attempt) in asking {
-        let found: Option<i64> = sqlx::query_scalar(&format!(
+        let found: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT 1 FROM job_acceptances a
              WHERE a.job_id = ?3 AND a.attempt = ?4 AND ({COVERS}) LIMIT 1"
-        ))
+        )))
         .bind(&ended.operation)
         .bind(&refs)
         .bind(id)
@@ -416,27 +416,27 @@ async fn accepted_of(
 /// at their next safe point, and settle saying why (`job_revocations`).
 async fn cancel_jobs(storage: &Storage, ended: &Ended) -> Result<Vec<(String, i64)>, sqlx::Error> {
     let mut tx = storage.db.pool().begin_with("BEGIN IMMEDIATE").await?;
-    let jobs: Vec<(String, i64)> = sqlx::query_as(&format!(
+    let jobs: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT j.id, j.attempt FROM jobs j
          WHERE j.status IN ('queued', 'running', 'cancelling')
            AND EXISTS (SELECT 1 FROM job_acceptances a
                        WHERE a.job_id = j.id AND a.attempt = j.attempt
                          AND ({COVERS}))"
-    ))
+    )))
     .bind(&ended.operation)
     .bind(ended.refs_json())
     .fetch_all(&mut *tx)
     .await?;
     let mut ended = Vec::new();
     for (id, attempt) in &jobs {
-        let done = sqlx::query(&format!(
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE jobs SET updated_at = {NOW},
                     error = CASE WHEN status = 'queued'
                                  THEN json_object('code', 'cancelled', 'message', '{ENDED}')
                                  ELSE error END,
                     status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE 'cancelling' END
              WHERE id = ? AND attempt = ? AND status IN ('queued', 'running')"
-        ))
+        )))
         .bind(id)
         .bind(attempt)
         .execute(&mut *tx)

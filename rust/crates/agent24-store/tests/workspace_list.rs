@@ -73,7 +73,7 @@ async fn tamper(store: &Store, sql: &str) {
         .execute(test_hooks::pool(store))
         .await
         .unwrap();
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
         .execute(test_hooks::pool(store))
         .await
         .unwrap();
@@ -293,7 +293,7 @@ async fn list_performs_no_workspace_or_lease_mutation() {
             "CREATE TRIGGER {name} BEFORE {event} ON {table}
              BEGIN SELECT RAISE(ABORT, 'list mutation denied'); END"
         );
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(test_hooks::pool(&store))
             .await
             .unwrap();

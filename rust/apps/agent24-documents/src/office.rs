@@ -588,7 +588,7 @@ async fn finish_convert(
             None,
         ),
     };
-    let written = sqlx::query(&format!(
+    let written = sqlx::query(sqlx::AssertSqlSafe(format!(
         // A job cancelled while it ran (`cancelling`) ends `cancelled`, not
         // left there (PR-Daemon #1915): the conversion is not stopped midway,
         // so a PDF it made may still be in the library, but the job says cancelled.
@@ -598,7 +598,7 @@ async fn finish_convert(
                 result_ref = CASE status WHEN 'cancelling' THEN NULL ELSE ?3 END
          WHERE id = ?4 AND status IN ('running', 'cancelling')",
         crate::jobs::NOW
-    ))
+    )))
     .bind(status)
     .bind(error)
     .bind(result)
@@ -760,12 +760,12 @@ mod tests {
             .put_bytes(b"PK not really a docx")
             .unwrap()
             .sha256;
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "INSERT INTO documents (id, title, media_type, head_revision, created_at, updated_at)
                     VALUES ('{doc}', 'a.docx', '{DOCX}', 1, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
              INSERT INTO revisions (document_id, revision, content_sha256, size, media_type, origin)
                     VALUES ('{doc}', 1, '{sha}', 1, '{DOCX}', 'import');"
-        ))
+        )))
         .execute(storage.db.pool())
         .await
         .unwrap();

@@ -113,9 +113,9 @@ pub async fn append_chunk(
 }
 
 async fn fetch(storage: &Storage, id: &str) -> Result<Upload, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {UPLOAD_COLUMNS} FROM uploads WHERE id = ?"
-    ))
+    )))
     .bind(id)
     .fetch_one(storage.db.pool())
     .await
