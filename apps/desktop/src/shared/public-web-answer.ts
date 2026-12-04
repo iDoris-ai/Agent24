@@ -23,7 +23,9 @@ export type PublicWebDecision =
   | { kind: 'no-query' }
   | { kind: 'search'; query: string }
 
-const SEARCH = /(?:(?:上网|联网|网上|在线)(?:帮我)?(?:查(?:询|证|一下)?|搜(?:索|一下)?|核实)|(?:请|帮我)?搜索(?:一下)?|search (?:the )?(?:web|internet)(?: for)?|(?:look up|verify|check)(?: it)? online|ค้น(?:หา)?(?:ใน)?เว็บ)/i
+// Explicit external search may run. A bare 「搜索」 is only an offer: in this app it is often a local lookup.
+const EXPLICIT_SEARCH = /(?:(?:上网|联网|网上|在线)(?:帮我)?(?:查(?:询|证|一下)?|搜(?:索|一下)?|核实)|search (?:the )?(?:web|internet)(?: for)?|(?:look up|verify|check)(?: it)? online|ค้น(?:หา)?(?:ใน)?เว็บ)/i
+const BARE_SEARCH = /(?:请|帮我)?搜索(?:一下)?/
 // A reference to search inside a document or a question about how search works is not a request.
 const REQUEST_PREFIX = /(?:^|[，,。！？!?;；.])\s*(?:(?:请|麻烦|你|帮我|给我|那|再|可以|能否|能不能|去|还|我(?:授权|允许|要求)|授权|允许|please|can you|could you|would you|also|then|ช่วย)\s*)*$/i
 const OFFLINE = /(?:别|不要|不用|禁止|无需|不必|不允许).{0,7}(?:联网|上网|网上|在线|搜索)|(?:don.t|do not|never) (?:search|browse|go online)|ไม่ต้องค้นเว็บ/i
@@ -74,8 +76,12 @@ export function classifyPublicWeb(messages: readonly PublicWebTurn[]): PublicWeb
   const turn = messages.at(-1)
   if (turn?.role !== 'user' || OFFLINE.test(turn.content)) return { kind: 'offline' }
   const text = turn.content.trim()
-  const intent = SEARCH.exec(text)
-  if (!intent) return CURRENT.test(text) ? { kind: 'offer' } : { kind: 'offline' }
+  const intent = EXPLICIT_SEARCH.exec(text)
+  if (!intent) {
+    const bare = BARE_SEARCH.exec(text)
+    if (bare && REQUEST_PREFIX.test(text.slice(0, bare.index))) return { kind: 'offer' }
+    return CURRENT.test(text) ? { kind: 'offer' } : { kind: 'offline' }
+  }
   if (!REQUEST_PREFIX.test(text.slice(0, intent.index))) return { kind: 'offline' }
   // An explicit topic takes precedence over the previous subject.
   const after = text.slice(intent.index + intent[0].length).replace(/^[\s:：，,]+|^(?:一下|关于)\s*/g, '').trim()

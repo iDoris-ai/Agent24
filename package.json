@@ -1,6 +1,6 @@
 {
   "name": "agent24-monorepo",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "private": true,
   "description": "Agent24 — 24/7 personal & community agent platform (Electron shell + daemon + protocol)",
   "license": "Apache-2.0",
@@ -44,9 +44,13 @@
       "postcss@>=8.0.0 <8.5.23": "8.5.23",
       "shell-quote@>=1.0.0 <1.11.0": "1.11.0",
       "source-map-js@>=1.0.0 <1.2.2": "1.2.2",
-      "tar@>=7.0.0 <7.5.24": "7.5.24",
+      "tar@>=7.0.0 <8.1.2": "8.1.2",
+      "minimatch@>=9.0.0 <11.0.10": "11.0.10",
       "undici@>=7.0.0 <7.30.1": "7.30.1",
       "@xmldom/xmldom@>=0.9.0 <0.9.12": "0.9.12"
+    },
+    "patchedDependencies": {
+      "node-gyp@12.4.0": "patches/node-gyp@12.4.0.patch"
     }
   }
 }

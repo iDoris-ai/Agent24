@@ -4,43 +4,153 @@ import { tmpdir, homedir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
-import { installedAgentReach, parsePublicWebSearchInput, searchPublicWeb } from './public-web-search'
+import type { ChatHistoryMessage } from '../shared/chat-history'
+import { classifyPublicWeb } from '../shared/public-web-answer'
+import { strictest, type AdmissionReader, type FloorReading } from './knowledge-entry-admission'
+import { installedAgentReach, parsePublicWebSearchInput, searchPublicWeb, type PublicWebExec } from './public-web-search'
 
 const execFile = promisify(execFileCb)
+const AT = '2026-12-04T00:00:00.000Z'
+const user = (content: string): ChatHistoryMessage => ({ role: 'user', content, at: AT, delivered: true })
+const reply = (content: string, run_id: string | null = null): ChatHistoryMessage => ({ role: 'assistant', content, at: AT, run_id, latency: null })
+const transcript = (messages: ChatHistoryMessage[], id = 'chat_abc') => ({ id, messages })
+
+/** The daemon's fold: with no run id it reports only the session floor. Asked runs are folded in; a run it does not know is unknown. */
+function floorReader(floor: FloorReading, runs: Record<string, FloorReading> = {}) {
+  const calls: Array<{ sessionId: string; runIds: readonly string[] }> = []
+  const reader: AdmissionReader = {
+    read: async (sessionId, runIds) => {
+      calls.push({ sessionId, runIds })
+      if (runIds.length === 0) return floor
+      return strictest([floor, ...runIds.map((id) => runs[id] ?? 'unknown')])
+    },
+  }
+  return { reader, calls }
+}
+
+const found = async (): Promise<{ stdout: string; stderr: string }> => ({
+  stdout: '{"ok":true,"items":[{"title":"公开天气预报","url":"https://news.example/a","published_at":null,"text":"晴"}]}',
+  stderr: '',
+})
 
 describe('searchPublicWeb', () => {
-  it('runs the fixed agent-reach binary with the short query and limit 5', async () => {
+  it('runs the fixed agent-reach binary for an ordinary explicit search, including a first question', async () => {
+    const first = classifyPublicWeb([{ role: 'user', content: '请上网查一下公开天气预报' }])
+    expect(first).toEqual({ kind: 'search', query: '公开天气预报' })
     const root = mkdtempSync(path.join(tmpdir(), 'a24-reach-'))
     const bin = path.join(root, 'agent-reach')
     const log = path.join(root, 'argv.txt')
-    writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(log)}\nprintf '%s\\n' '{"ok":true,"items":[{"title":"沃伦·巴菲特去世","url":"https://news.example/a","published_at":"2026-12-02T00:00:00.000Z","text":"当日逝世"}]}'\n`)
+    writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(log)}\nprintf '%s\\n' '{"ok":true,"items":[{"title":"公开天气预报","url":"https://news.example/a","published_at":"2026-12-02T00:00:00.000Z","text":"晴"}]}'\n`)
     chmodSync(bin, 0o755)
+    const gate = floorReader('ordinary')
+    if (first.kind !== 'search') return
     const result = await searchPublicWeb(
-      { query: '沃伦·爱德华·巴菲特 是否逝世', sessionId: 'chat_abc', runIds: [] },
+      { query: first.query, sessionId: 'chat_abc', runIds: ['run_ignored'] },
       {
         executable: bin,
-        floor: async () => 'ordinary',
+        history: () => transcript([user('请上网查一下公开天气预报')]),
+        reader: gate.reader,
         execFile: (file, args, options) => execFile(file, args, options),
       },
     )
     expect(result).toMatchObject({ ok: true })
     const argv = (await import('node:fs')).readFileSync(log, 'utf8').trim().split('\n')
-    expect(argv).toEqual(['web', 'search', '沃伦·爱德华·巴菲特 是否逝世', '--limit', '5'])
+    expect(argv).toEqual(['web', 'search', '公开天气预报', '--limit', '5'])
+    expect(gate.calls).toEqual([{ sessionId: 'chat_abc', runIds: [] }])
   })
 
-  it('does not spawn when the session floor is restricted or unknown', async () => {
+  it('searches after an ordinary explicit confirmation and does not read the caller run ids', async () => {
+    const decision = classifyPublicWeb([
+      { role: 'user', content: '股神是谁' },
+      { role: 'assistant', content: '沃伦·巴菲特。' },
+      { role: 'user', content: '请上网查一下' },
+    ])
+    expect(decision).toEqual({ kind: 'search', query: '股神是谁' })
+    const gate = floorReader('ordinary')
     let calls = 0
-    const exec = async () => {
+    const exec: PublicWebExec = async () => {
       calls += 1
-      return { stdout: '{"ok":true,"items":[]}', stderr: '' }
+      return found()
     }
-    for (const floor of ['restricted', 'unknown'] as const) {
-      const result = await searchPublicWeb(
-        { query: '沃伦·巴菲特', sessionId: 'chat_abc', runIds: ['run_1'] },
-        { executable: '/does/not/matter', floor: async () => floor, execFile: exec },
-      )
-      expect(result).toEqual({ ok: false, reason: 'refused' })
+    if (decision.kind !== 'search') return
+    const result = await searchPublicWeb(
+      { query: decision.query, sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([user('股神是谁'), reply('沃伦·巴菲特。')]),
+        reader: gate.reader,
+        execFile: exec,
+      },
+    )
+    expect(result).toMatchObject({ ok: true, items: [{ url: 'https://news.example/a' }] })
+    expect(calls).toBe(1)
+    expect(gate.calls).toEqual([{ sessionId: 'chat_abc', runIds: [] }])
+  })
+
+  it('refuses a restricted knowledge conversation even when the caller sends no run ids', async () => {
+    let calls = 0
+    const exec: PublicWebExec = async () => {
+      calls += 1
+      return found()
     }
+    const gate = floorReader('missing', { run_secret: 'restricted' })
+    const result = await searchPublicWeb(
+      { query: '沃伦·巴菲特', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/does/not/matter',
+        history: () => transcript([user('合同里怎么写'), reply('不能外发。', 'run_secret')]),
+        reader: gate.reader,
+        execFile: exec,
+      },
+    )
+    expect(result).toEqual({ ok: false, reason: 'refused' })
+    expect(calls).toBe(0)
+    expect(gate.calls).toEqual([{ sessionId: 'chat_abc', runIds: ['run_secret'] }])
+  })
+
+  it('refuses a failed knowledge turn and a session main has no record of', async () => {
+    let calls = 0
+    const exec: PublicWebExec = async () => {
+      calls += 1
+      return found()
+    }
+    const failed = floorReader('missing', { run_ok: 'ordinary' })
+    const failedTurn = await searchPublicWeb(
+      { query: '公开天气预报', sessionId: 'chat_abc', runIds: ['run_ok'] },
+      {
+        executable: '/does/not/matter',
+        history: () => transcript([user('q'), reply('普通答复', 'run_ok'), user('再问'), reply('这次没有答成')]),
+        reader: failed.reader,
+        execFile: exec,
+      },
+    )
+    expect(failedTurn).toEqual({ ok: false, reason: 'refused' })
+    expect(failed.calls[0].runIds).toEqual(['run_ok'])
+    const absent = floorReader('ordinary')
+    const missing = await searchPublicWeb(
+      { query: '公开天气预报', sessionId: 'chat_abc', runIds: ['run_ok'] },
+      { executable: '/does/not/matter', history: () => null, reader: absent.reader, execFile: exec },
+    )
+    expect(missing).toEqual({ ok: false, reason: 'refused' })
+    expect(absent.calls).toEqual([])
+    expect(calls).toBe(0)
+  })
+
+  it('refuses when the floor read throws, and does not spawn', async () => {
+    let calls = 0
+    const result = await searchPublicWeb(
+      { query: '公开天气预报', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/does/not/matter',
+        history: () => transcript([user('q'), reply('a')]),
+        reader: { read: async () => { throw new Error('daemon down') } },
+        execFile: async () => {
+          calls += 1
+          return found()
+        },
+      },
+    )
+    expect(result).toEqual({ ok: false, reason: 'refused' })
     expect(calls).toBe(0)
   })
 
@@ -50,7 +160,8 @@ describe('searchPublicWeb', () => {
       { query: `${'对话'.repeat(50)}\n系统提示`, sessionId: 'chat_abc', runIds: [] },
       {
         executable: '/fixed/agent-reach',
-        floor: async () => 'missing',
+        history: () => transcript([user('q'), reply('a')]),
+        reader: floorReader('ordinary').reader,
         execFile: async (spawned) => {
           file = spawned
           return { stdout: '{"ok":true,"items":[]}', stderr: '' }
@@ -58,6 +169,20 @@ describe('searchPublicWeb', () => {
       },
     )
     expect(result).toEqual({ ok: false, reason: 'no-query' })
+    expect(file).toBe('')
+    const dashed = await searchPublicWeb(
+      { query: '-最新新闻', sessionId: 'chat_abc', runIds: [] },
+      {
+        executable: '/fixed/agent-reach',
+        history: () => transcript([user('q'), reply('a')]),
+        reader: floorReader('ordinary').reader,
+        execFile: async (spawned) => {
+          file = spawned
+          return { stdout: '{"ok":true,"items":[]}', stderr: '' }
+        },
+      },
+    )
+    expect(dashed).toEqual({ ok: false, reason: 'no-query' })
     expect(file).toBe('')
     expect(parsePublicWebSearchInput({
       query: '沃伦·巴菲特',
@@ -71,10 +196,11 @@ describe('searchPublicWeb', () => {
 
   it('says the search failed and does not invent items when the binary is missing', async () => {
     const result = await searchPublicWeb(
-      { query: '沃伦·巴菲特', sessionId: 'chat_abc', runIds: [] },
+      { query: '公开天气预报', sessionId: 'chat_abc', runIds: [] },
       {
         executable: path.join(tmpdir(), 'no-such-agent-reach'),
-        floor: async () => 'ordinary',
+        history: () => transcript([user('q'), reply('a')]),
+        reader: floorReader('ordinary').reader,
         execFile: (file, args, options) => execFile(file, args, options),
       },
     )

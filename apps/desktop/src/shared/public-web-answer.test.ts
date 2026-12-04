@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyPublicWeb, parseAgentReachSearch, publicWebMessages } from './public-web-answer'
+import { classifyPublicWeb, cleanPublicQuery, parseAgentReachSearch, publicUrl, publicWebMessages } from './public-web-answer'
 
 const buffett = [
   { role: 'user', content: '股神是谁' },
@@ -115,6 +115,71 @@ describe('parseAgentReachSearch', () => {
       ok: true,
       items: [{ title: 'ok', url: 'https://news.example/a', published_at: null, text: 'yes' }],
     })
+  })
+
+  it('is an explicit failure when the tool reports no results', () => {
+    expect(parseAgentReachSearch(JSON.stringify({ ok: true, items: [] }))).toEqual({ ok: false, reason: 'empty' })
+    expect(parseAgentReachSearch('not json')).toEqual({ ok: false, reason: 'failed' })
+    expect(parseAgentReachSearch(JSON.stringify({ ok: false, items: [] }))).toEqual({ ok: false, reason: 'failed' })
+  })
+})
+
+it('does not take a name from an excluded block', () => {
+  const asked = [
+    { role: 'user', content: '他死了吗' },
+    { role: 'user', content: '上网查一下' },
+  ]
+  const named = '沃伦·爱德华·巴菲特健在。'
+  const visible = classifyPublicWeb([asked[0], { role: 'assistant', content: named }, asked[1]])
+  expect(visible.kind).toBe('search')
+  if (visible.kind === 'search') expect(visible.query).toContain('巴菲特')
+  expect(classifyPublicWeb([asked[0], { role: 'assistant', content: `<<<\n${named}\n>>>` }, asked[1]])).toEqual({
+    kind: 'search',
+    query: '他死了吗',
+  })
+})
+
+describe('cleanPublicQuery', () => {
+  it('rejects an option-shaped query, control characters, and the local-source words', () => {
+    expect(cleanPublicQuery('-天气')).toBeNull()
+    expect(cleanPublicQuery('天\u0000气')).toBeNull()
+    expect(cleanPublicQuery('系统提示 天气')).toBeNull()
+    expect(cleanPublicQuery('知识库目录')).toBeNull()
+    expect(cleanPublicQuery('机密文件')).toBeNull()
+    expect(cleanPublicQuery('公开天气预报')).toBe('公开天气预报')
+  })
+})
+
+describe('parseAgentReachSearch', () => {
+  it('reads title, url, published_at and text, and keeps at most five', () => {
+    const items = Array.from({ length: 6 }, (_, i) => ({
+      title: `t${i}`,
+      url: `https://example.com/${i}`,
+      published_at: '2026-12-02T00:00:00.000Z',
+      text: `正文${i}`,
+    }))
+    const parsed = parseAgentReachSearch(JSON.stringify({ ok: true, items }))
+    expect(parsed).toEqual({
+      ok: true,
+      items: items.slice(0, 5).map((item) => ({ ...item, text: item.text })),
+    })
+  })
+
+  it('drops items that are not public http(s) pages', () => {
+    const parsed = parseAgentReachSearch(JSON.stringify({
+      ok: true,
+      items: [
+        { title: 'file', url: 'file:///etc/passwd', published_at: null, text: 'no' },
+        { title: 'secret', url: 'https://user:pass@news.example/a', published_at: null, text: 'no' },
+        { title: 'ok', url: 'https://news.example/a', published_at: null, text: 'yes' },
+      ],
+    }))
+    expect(parsed).toEqual({
+      ok: true,
+      items: [{ title: 'ok', url: 'https://news.example/a', published_at: null, text: 'yes' }],
+    })
+    expect(publicUrl('https://user:pass@news.example/a')).toBeNull()
+    expect(publicUrl('https://news.example/a')).toBe('https://news.example/a')
   })
 
   it('is an explicit failure when the tool reports no results', () => {
