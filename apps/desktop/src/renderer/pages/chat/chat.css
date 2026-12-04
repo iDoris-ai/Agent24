@@ -144,6 +144,16 @@
 .chat-draft-chip > .icon-line { color: var(--muted); }
 .chat-draft-remove { min-height: 0; padding: 0; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: var(--fs-strong); line-height: 1; }
 .chat-draft-remove:hover:not(:disabled) { background: none; color: var(--text); }
+.chat-thinking {
+  display: flex; align-items: center; gap: 6px; width: calc(100% - 48px); max-width: 780px; margin: 0 auto;
+  color: var(--muted); font-size: var(--fs-small);
+}
+.chat-thinking button {
+  min-height: 0; padding: 2px 8px; border: 1px solid var(--border); border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: var(--fs-small);
+}
+.chat-thinking button[aria-checked="true"] { background: var(--surface2); color: var(--text); }
+.chat-thinking button:hover:not(:disabled) { background: var(--surface2); color: var(--text); }
 .chat-input-bar {
   display: flex; align-items: flex-end; gap: 8px; flex: none; width: calc(100% - 48px); max-width: 780px; margin: 8px auto 18px; padding: 8px 8px 8px 6px;
   border: 1px solid var(--border-strong); border-radius: 22px; background: var(--surface);
