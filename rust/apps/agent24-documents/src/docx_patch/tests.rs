@@ -17,7 +17,11 @@ fn raw_entries(docx: &[u8]) -> Vec<(String, u32, Vec<u8>)> {
             let mut file = archive.by_index_raw(i).unwrap();
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes).unwrap();
-            (file.name().to_owned(), file.crc32(), bytes)
+            (
+                file.name().expect("fixture filename").into_owned(),
+                file.crc32(),
+                bytes,
+            )
         })
         .collect()
 }
@@ -382,11 +386,11 @@ fn header(text_len: usize) -> Vec<u8> {
 }
 
 #[test]
-fn a_header_larger_than_its_zip_entry_says_is_read_only_up_to_the_limit() {
+fn a_header_larger_than_its_declared_size_is_rejected_by_the_zip_reader() {
     let big = (MAX_DOCUMENT_XML_BYTES + 1024) as usize;
     let mut docx = with_entries(&[("word/header9.xml".into(), header(big))]);
     declare_size(&mut docx, "word/header9.xml", 100);
-    assert!(matches!(list_fields(&docx), Err(PatchError::TooLarge)));
+    assert!(matches!(list_fields(&docx), Err(PatchError::NotDocx(_))));
 }
 
 #[test]
