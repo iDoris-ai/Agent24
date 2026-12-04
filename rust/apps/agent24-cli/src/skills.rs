@@ -214,7 +214,7 @@ fn run_summary(value: &Value) -> Result<String, String> {
         let message = error["message"].as_str().unwrap_or("");
         lines.push(format!("{code}: {message}"));
     }
-    Ok(lines.join("\n"))
+    Ok(terminal_text(&lines.join("\n")))
 }
 
 async fn list(ep: &super::Endpoint, json_output: bool) -> Result<(), String> {
@@ -1215,7 +1215,8 @@ mod tests {
         assert_eq!(shown, "run_1  queued");
         assert_skill_run_post(&seen.join().unwrap().remove(0), "weekly-report", "hello");
 
-        let done = json!({"id":"run_2","status":"completed","output":{"text":"done"},"error":null});
+        let done =
+            json!({"id":"run_2","status":"completed","output":{"text":"done\u{7}"},"error":null});
         let raw = done.to_string();
         let (ep, seen) = crate::runs::tests::answer_each(vec![("202 Accepted", raw.clone())]);
         let shown = start_skill_run(&ep, "weekly-report", "hello", true)
@@ -1234,7 +1235,7 @@ mod tests {
             "id": "run_3",
             "status": "failed",
             "output": null,
-            "error": {"code": "provider_unavailable", "message": "no provider"}
+            "error": {"code": "provider_unavailable\u{1b}", "message": "no provider\u{7}"}
         })
         .to_string();
         let (ep, _) = crate::runs::tests::answer_each(vec![("202 Accepted", failed)]);
