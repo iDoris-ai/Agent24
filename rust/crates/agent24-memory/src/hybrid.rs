@@ -428,24 +428,26 @@ async fn load_hit_details(
     owner: &str,
     candidates: &[(f32, String)],
 ) -> Result<Vec<SearchHit>> {
-    let placeholders = std::iter::repeat_n("?", candidates.len())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
+    // SQLx 0.8 accepts a formatted string; 0.9 only accepts &'static SQL or
+    // QueryBuilder. The statement shape stays literal; ids are binds.
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT a.id, a.scope, a.subject, a.predicate, a.object,
                 a.valid_from, a.valid_to, a.recorded_from, a.recorded_to,
                 a.evidence, a.source_ref, a.confidence, a.modality, a.speaker,
                 a.writer_version, a.supersedes, a.qualified
          FROM mem_assertions a
-         WHERE a.scope_owner = ?
-           AND a.recorded_to IS NULL AND a.qualified = 1
-           AND a.id IN ({placeholders})"
+         WHERE a.scope_owner = ",
     );
-    let mut q = sqlx::query(&sql).bind(owner);
-    for (_, id) in candidates {
-        q = q.bind(id);
+    query.push_bind(owner);
+    query.push(" AND a.recorded_to IS NULL AND a.qualified = 1 AND a.id IN (");
+    {
+        let mut ids = query.separated(", ");
+        for (_, id) in candidates {
+            ids.push_bind(id);
+        }
+        ids.push_unseparated(")");
     }
-    let rows = q.fetch_all(&mut **tx).await?;
+    let rows = query.build().fetch_all(&mut **tx).await?;
     let mut by_id = HashMap::with_capacity(rows.len());
     for row in &rows {
         let assertion = AssertionLedger::row_to_assertion(row)?;
