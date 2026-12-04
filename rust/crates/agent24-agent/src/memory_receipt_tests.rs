@@ -140,6 +140,7 @@ async fn run(rig: &Rig, session: &str, prompt: &str) -> Run {
     let started = rig
         .manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -390,6 +391,7 @@ async fn a_failed_legacy_import_fails_the_run_typed_and_a_retry_recovers_the_his
     let second = r
         .manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,

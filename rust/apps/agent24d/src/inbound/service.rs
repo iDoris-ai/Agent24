@@ -321,6 +321,7 @@ impl InboundService {
             )));
         };
         let create = RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,

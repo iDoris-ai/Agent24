@@ -142,12 +142,12 @@ describe('后退 / 前进', () => {
     await start()
     await nav('文档')
     await nav('设置')
-    await click(screen.getByRole('tab', { name: '关于' }))
+    await click(await screen.findByRole('tab', { name: '关于' }))
     await click(back())
     pageIs('文档')
     await click(forward())
     pageIs('设置')
-    expect(screen.getByRole('tab', { name: '关于' })).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByRole('tab', { name: '关于' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('回答进行中不能换到另一个对话，但能去别的页面', async () => {

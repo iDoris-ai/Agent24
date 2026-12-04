@@ -66,6 +66,7 @@ async fn paused_snapshot_notice_is_host_system_and_neighbors_are_present() {
     kv.set_memory_enabled("test-owner", false).await.unwrap();
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -168,6 +169,7 @@ async fn recall_snapshot_stores_sorted_assertion_id_array() {
     }
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
