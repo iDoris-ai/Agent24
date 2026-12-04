@@ -48,6 +48,73 @@ beforeEach(() => {
   })
 })
 
+const callsTo = (path: string) => mockBackendProxy.mock.calls.filter(([req]) => req?.path === path).length
+
+describe('top bar health and model refresh', () => {
+  beforeEach(() => { setLocale('zh') })
+
+  it('does not re-read the model on the quiet health tick, and does read it on focus, visibility and a model change', async () => {
+    vi.useFakeTimers()
+    mockBackendProxy.mockResolvedValue({ ok: true, status: 200, data: { default_model: 'active-model' } })
+    let ready: (() => void) | undefined
+    Object.assign(window.agent24, {
+      onBackendReady: (cb: () => void) => { ready = cb; return () => {} },
+    })
+    const view = render(<App />)
+    try {
+      await act(async () => {})
+      const health = callsTo('/api/v1/health')
+      const models = callsTo('/api/v1/models')
+      expect(health).toBeGreaterThan(0)
+      expect(models).toBeGreaterThan(0)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+      expect(callsTo('/api/v1/health')).toBe(health)
+      expect(callsTo('/api/v1/models')).toBe(models)
+      await act(async () => { await vi.advanceTimersByTimeAsync(25_000) })
+      expect(callsTo('/api/v1/health')).toBe(health + 1)
+      expect(callsTo('/api/v1/models')).toBe(models)
+      await act(async () => { fireEvent.focus(window) })
+      expect(callsTo('/api/v1/health')).toBe(health + 2)
+      expect(callsTo('/api/v1/models')).toBe(models + 1)
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      expect(callsTo('/api/v1/health')).toBe(health + 2)
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(callsTo('/api/v1/health')).toBe(health + 3)
+      expect(callsTo('/api/v1/models')).toBe(models + 2)
+      await act(async () => { window.dispatchEvent(new Event('agent24:chat-default-model')) })
+      expect(callsTo('/api/v1/models')).toBe(models + 3)
+      await act(async () => { ready?.() })
+      expect(callsTo('/api/v1/health')).toBe(health + 5)
+      expect(callsTo('/api/v1/models')).toBe(models + 4)
+    } finally {
+      view.unmount()
+      Reflect.deleteProperty(document, 'visibilityState')
+      vi.useRealTimers()
+    }
+  })
+
+  it('rechecks a down backend on the five second recovery cadence', async () => {
+    vi.useFakeTimers()
+    mockBackendProxy.mockResolvedValue({ ok: false, status: 0, data: null })
+    const view = render(<App />)
+    try {
+      await act(async () => {})
+      const health = callsTo('/api/v1/health')
+      expect(health).toBeGreaterThan(0)
+      expect(callsTo('/api/v1/models')).toBe(0)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+      expect(callsTo('/api/v1/health')).toBe(health + 1)
+      expect(callsTo('/api/v1/models')).toBe(0)
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('App', () => {
   // These assertions predate i18n and are written against the zh copy.
   beforeEach(() => { setLocale('zh') })
@@ -291,11 +358,19 @@ describe('App', () => {
     })
   })
 
-  it('starts the local model process without probing first', async () => {
-    await act(async () => { render(<App />) })
-    await waitFor(() => {
-      expect(mockOmlxStart).toHaveBeenCalledWith()
-    })
+  it('does not launch oMLX when the app opens, and does not stop a model it did not start', async () => {
+    const stop = vi.fn().mockResolvedValue({ ok: true, stopped: false })
+    Object.assign(window.agent24, { omlxStop: stop })
+    const view = await act(async () => render(<App />))
+    await act(async () => {})
+    expect(mockOmlxStart).not.toHaveBeenCalled()
+    view.unmount()
+    expect(stop).not.toHaveBeenCalled()
+    expect(mockOmlxStart).not.toHaveBeenCalled()
+  })
+
+  it('keeps an explicit oMLX start available on the shell API', () => {
+    expect(window.agent24.omlxStart).toBe(mockOmlxStart)
   })
 
   // M1-T14: switching to another page and back used to UNMOUNT ChatPage

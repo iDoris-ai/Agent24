@@ -96,6 +96,8 @@ describe('ModelServiceSettings default chat model', () => {
   })
 
   it('falls back to name heuristics when local models are null and saves the clicked model', async () => {
+    const heard = vi.fn()
+    window.addEventListener('agent24:chat-default-model', heard)
     render(<ModelServiceSettings />)
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Qwen3-8B-4bit' })).toHaveAttribute('aria-pressed', 'true')
@@ -115,6 +117,8 @@ describe('ModelServiceSettings default chat model', () => {
       path: '/api/v1/models/default',
       body: { model: 'Qwen3-30B' },
     })
+    expect(heard).toHaveBeenCalledTimes(1)
+    window.removeEventListener('agent24:chat-default-model', heard)
   })
 
   it('shows the save error and keeps the previous selection', async () => {

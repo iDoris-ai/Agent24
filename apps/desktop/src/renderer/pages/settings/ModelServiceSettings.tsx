@@ -4,6 +4,7 @@ import { getStatus, type IdorisStatus } from '../../components/idoris/api'
 import { idorisMessages } from '../../components/idoris/IdorisPanel.i18n'
 import { settingsMessages } from '../Settings.i18n'
 import { isChatModelId } from './chatModels'
+import { CHAT_DEFAULT_MODEL_EVENT } from '../../shell-status'
 import ModelSourcePanel from '../../components/idoris/ModelSourcePanel'
 import { Icon } from '../../components/Icon'
 import { Badge } from '../../ui'
@@ -143,6 +144,7 @@ export function ModelServiceSettings(): JSX.Element {
         return
       }
       setActive(model)
+      window.dispatchEvent(new Event(CHAT_DEFAULT_MODEL_EVENT))
     } catch {
       setSaveError(true)
     }
