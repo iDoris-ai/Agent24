@@ -35,6 +35,9 @@
 .message-avatar svg { height: 18px; }
 .message-thinking { color: var(--muted); }
 /* 回答下面的系统行：模型和用时、知识库、记忆 */
+.web-source { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; font-size: var(--fs-small); }
+.web-source a { color: var(--text); text-decoration: underline; }
+.web-source-date { color: var(--muted); }
 .message-meta { margin-top: 4px; font-size: var(--fs-label); color: var(--muted); }
 .message-meta + .message-meta, .message-meta + .chat-note, .chat-note + .message-meta { margin-top: 2px; }
 /* 失败的回答：警告图标加文字，原始信息折在「详情」里 */

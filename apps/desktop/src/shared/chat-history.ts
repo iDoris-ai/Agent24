@@ -43,6 +43,7 @@ export type ChatHistoryMessage =
     at: string
     /** The run that produced the reply, when the page knew it; null otherwise. */
     run_id: string | null
+    web_sources?: Array<{ title: string; url: string; published_at: string | null }>
     latency: ChatHistoryLatency | null
   }
 
