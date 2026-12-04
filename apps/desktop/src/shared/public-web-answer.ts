@@ -1,0 +1,120 @@
+// UI-43: ordinary chat may ask the installed public web search, but only for a
+// short query the user allowed. Arithmetic and ordinary questions stay on the
+// local model. A time-sensitive question is not searched until the user says so.
+
+export const MAX_PUBLIC_QUERY = 80
+
+export type PublicWebItem = {
+  title: string
+  url: string
+  published_at: string | null
+  text: string
+}
+
+export type PublicWebSearchResult =
+  | { ok: true; items: PublicWebItem[] }
+  | { ok: false; reason: 'failed' | 'empty' | 'refused' | 'unavailable' | 'no-query' }
+
+export type PublicWebTurn = { role: string; content: string }
+
+export type PublicWebDecision =
+  | { kind: 'offline' }
+  | { kind: 'offer' }
+  | { kind: 'no-query' }
+  | { kind: 'search'; query: string }
+
+const SEARCH = /(?:(?:上网|联网|网上|在线)(?:帮我)?(?:查(?:询|证|一下)?|搜(?:索|一下)?|核实)|(?:请|帮我)?搜索(?:一下)?|search (?:the )?(?:web|internet)(?: for)?|(?:look up|verify|check)(?: it)? online|ค้น(?:หา)?(?:ใน)?เว็บ)/i
+// A reference to search inside a document or a question about how search works is not a request.
+const REQUEST_PREFIX = /(?:^|[，,。！？!?;；.])\s*(?:(?:请|麻烦|你|帮我|给我|那|再|可以|能否|能不能|去|还|我(?:授权|允许|要求)|授权|允许|please|can you|could you|would you|also|then|ช่วย)\s*)*$/i
+const OFFLINE = /(?:别|不要|不用|禁止|无需|不必|不允许).{0,7}(?:联网|上网|网上|在线|搜索)|(?:don.t|do not|never) (?:search|browse|go online)|ไม่ต้องค้นเว็บ/i
+const CURRENT = /死了吗|去世了?吗|逝世了?吗|在世吗|健在吗|还活着吗|最新|最近.{0,15}(?:新闻|消息|情况)|(?:现任|今天的?(?:股价|价格|天气|行情|新闻))|\b(?:latest|still alive|current (?:price|president|ceo)|today.s (?:news|weather))\b|ล่าสุด/i
+const REFERENT = /^(?:一下|一下子|此事|这个|这件事|他|她|它|it|this|that|this (?:claim|question))?[。？！?.!\s]*$/i
+const NAMED = /[\u3400-\u9fff]{2,4}(?:·[\u3400-\u9fff]{2,4}){1,3}|\b[A-Z][a-z]+(?: [A-Z][a-z]+){1,2}\b/
+
+export function cleanPublicQuery(value: string): string | null {
+  const q = value.trim().replace(/[。！？?!]+$/, '').trim()
+  if (q.startsWith('-') || q.length < 2 || q.length > MAX_PUBLIC_QUERY || [...q].some(c => c.charCodeAt(0) < 32) || /https?:|<<<|>>>|```|系统提示|知识库|机密|\S@\S|(?:sk-|idk_)[\w-]{8,}/i.test(q)) return null
+  return q
+}
+
+export function classifyPublicWeb(messages: readonly PublicWebTurn[]): PublicWebDecision {
+  const turn = messages.at(-1)
+  if (turn?.role !== 'user' || OFFLINE.test(turn.content)) return { kind: 'offline' }
+  const text = turn.content.trim()
+  const intent = SEARCH.exec(text)
+  if (!intent) return CURRENT.test(text) ? { kind: 'offer' } : { kind: 'offline' }
+  if (!REQUEST_PREFIX.test(text.slice(0, intent.index))) return { kind: 'offline' }
+  // An explicit topic takes precedence over the previous subject.
+  const after = text.slice(intent.index + intent[0].length).replace(/^[\s:：，,]+|^(?:一下|关于)\s*/g, '').trim()
+  if (after && !REFERENT.test(after)) {
+    const query = cleanPublicQuery(after)
+    return query ? { kind: 'search', query } : { kind: 'no-query' }
+  }
+  // “Is he still alive? Please search the web.” can contain the topic before the request.
+  const before = text.slice(0, intent.index).replace(/[，,。;；\s]*(?:请你?|帮我|麻烦|please)\s*$/i, '').trim()
+  if (before && !/(?:授权|允许|本地模型|时效性|再去|那你|请你|verify this|can you|could you)/i.test(before)) {
+    const query = cleanPublicQuery(before)
+    if (query && !REFERENT.test(query) && !/^(?:去|请|帮我|再|去网上)$/.test(query)) return { kind: 'search', query }
+  }
+  // Look only as far back as the preceding question and the adjacent answer that identifies its subject.
+  const previous = messages.slice(0, -1).map(m => m.role).lastIndexOf('user')
+  if (previous < 0) return { kind: 'no-query' }
+  const priorQuestion = cleanPublicQuery(messages[previous].content)
+  if (!priorQuestion) return { kind: 'no-query' }
+  const nearby = [messages[previous + 1], messages[previous - 1]]
+  const name = nearby.filter(m => m?.role === 'assistant' && !m.content.includes('<<<'))
+    .map(m => m.content.slice(0, 180).match(NAMED)?.[0]?.replace(/^(?:的是|是|叫作|指的是)/, '')).find(Boolean)
+  const lifeQuestion = /死了|去世|逝世|在世|健在|活着|still alive/i
+  const subject = priorQuestion.split(lifeQuestion)[0].trim()
+  const refersToName = name && (/^(?:他|她|这位[先生女士]+|is (?:he|she))$/i.test(subject)
+    || name.toLowerCase().includes(subject.toLowerCase())
+    || [...subject].some(c => /[\u3400-\u9fff]/.test(c) && name.includes(c)))
+  const topic = lifeQuestion.test(priorQuestion) && refersToName
+    ? name + (/still alive/i.test(priorQuestion) ? ' death reports official statement' : ' 去世 官方公告 official statement')
+    : !REFERENT.test(priorQuestion) ? priorQuestion : name
+  const query = topic && cleanPublicQuery(topic)
+  return query ? { kind: 'search', query } : { kind: 'no-query' }
+}
+
+export function publicUrl(value: string): string | null {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return null
+  }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) return null
+  return url.toString()
+}
+
+/** `agent-reach web search` prints `{ ok, items: [{ title, url, published_at, text }] }`. */
+export function parseAgentReachSearch(stdout: string): PublicWebSearchResult {
+  const start = stdout.indexOf('{')
+  const end = stdout.lastIndexOf('}')
+  if (start < 0 || end < start) return { ok: false, reason: 'failed' }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stdout.slice(start, end + 1))
+  } catch {
+    return { ok: false, reason: 'failed' }
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return { ok: false, reason: 'failed' }
+  const body = parsed as { ok?: unknown; items?: unknown }
+  if (body.ok !== true || !Array.isArray(body.items)) return { ok: false, reason: 'failed' }
+  const items: PublicWebItem[] = []
+  for (const raw of body.items) {
+    if (items.length >= 5) break
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
+    const item = raw as { title?: unknown; url?: unknown; published_at?: unknown; text?: unknown }
+    const url = typeof item.url === 'string' ? publicUrl(item.url) : null
+    if (typeof item.title !== 'string' || item.title.trim() === '' || url === null || typeof item.text !== 'string') continue
+    if (items.some(source => source.url === url)) continue
+    items.push({
+      title: item.title.trim().slice(0, 200),
+      url,
+      published_at: typeof item.published_at === 'string' && item.published_at.trim() !== '' ? item.published_at : null,
+      text: item.text.replace(/\s+/g, ' ').trim().slice(0, 750),
+    })
+  }
+  return items.length > 0 ? { ok: true, items } : { ok: false, reason: 'empty' }
+}

@@ -50,6 +50,8 @@ export const IpcChannels = {
   AppSetLocale: 'app:set-locale',
   ShellOpenExternal: 'shell:open-external',
   BackendProxy: 'backend:proxy',
+  // UI-43: ordinary chat's public web search. Main runs the fixed agent-reach.
+  PublicWebSearch: 'public-web:search',
   BackendEndpoint: 'backend:endpoint',
   // Usable daemon connection (port + credential), not "a process is alive".
   BackendStartup: 'backend:startup',
