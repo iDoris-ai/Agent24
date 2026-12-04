@@ -365,6 +365,35 @@ describe('capability routing', () => {
   // daemon's pending approvals (an approval no conversation has a card for
   // goes to the assistant's own, M4 A6): pages/chat/proactive.test.tsx.
 
+  it('refreshes the menu on focus and when the window is shown again, and still polls every five seconds', async () => {
+    vi.useFakeTimers()
+    const backendProxy = vi.fn().mockImplementation(({ path }: { path: string }) => Promise.resolve({
+      ok: true,
+      data: path === '/api/modules' ? [{ id: 'hello', type: 'ui', enabled: true, name: 'Hello' }] : null,
+    }))
+    window.agent24 = { backendProxy } as unknown as Window['agent24']
+    const view = render(<CapabilitiesProvider><NavPrefsProvider><RouteView /></NavPrefsProvider></CapabilitiesProvider>)
+    const modules = () => backendProxy.mock.calls.filter(([req]) => req.path === '/api/modules').length
+    try {
+      await act(async () => {})
+      expect(modules()).toBe(1)
+      await act(async () => { fireEvent.focus(window) })
+      expect(modules()).toBe(2)
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); fireEvent.focus(window) })
+      expect(modules()).toBe(2)
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(modules()).toBe(3)
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+      expect(modules()).toBeGreaterThanOrEqual(4)
+    } finally {
+      view.unmount()
+      Reflect.deleteProperty(document, 'visibilityState')
+      vi.useRealTimers()
+    }
+  })
+
   it('refreshes every five seconds and tolerates unavailable manifests', async () => {
     vi.useFakeTimers()
     const backendProxy = vi.fn().mockImplementation(() => Promise.resolve({ ok: false, status: 404 }))
