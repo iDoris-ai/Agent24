@@ -381,6 +381,7 @@ impl Handler for AssistantChatHandler {
                     let response = crate::routes::chat_response(
                         state.chat.clone(),
                         ChatRequest {
+                            thinking: None,
                             messages: vec![ChatMessage {
                                 role: "user".into(),
                                 content: p.text.clone(),

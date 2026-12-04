@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { Agent24API } from '../main/preload'
 import type { DaemonStartupFailure } from '../shared/ipc-types'
 
@@ -9,8 +9,6 @@ import ChatPage from './pages/Chat'
 import { ProactiveBanner } from './pages/chat/ProactiveBanner'
 import { useSeeingOpenConversation } from './pages/chat/proactive'
 import HomePage from './pages/Home'
-import ModelsPage from './pages/Models'
-import SettingsPage from './pages/Settings'
 import { listOsModules } from './pages/agent/api'
 import SchedulesPage from './pages/Schedules'
 import CommunicationPage from './pages/comm/Communication'
@@ -39,6 +37,11 @@ import { Icon } from './components/Icon'
 import { WindowNav } from './components/WindowNav'
 import { useNavigation } from './nav/useNavigation'
 import { StartupPending, type StartupPendingProps } from './startup/StartupPending'
+import { CHAT_DEFAULT_MODEL_EVENT, shellHealthDelayMs } from './shell-status'
+
+// UI-38: these pages, and the model panels only they use, stay out of the first screen.
+const ModelsPage = lazy(() => import('./pages/Models'))
+const SettingsPage = lazy(() => import('./pages/Settings'))
 
 /** ME4-desktop-model-ui: `GET /api/v1/models`'s `default_model` field
  * (`rust/apps/agent24d/src/routes.rs`) — the daemon's own `DEFAULT_MODEL`
@@ -133,7 +136,6 @@ function AppShell({ backendReady, startup }: {
   const [osModuleCount, setOsModuleCount] = useState(0)
   const [daemonDefaultModel, setDaemonDefaultModel] = useState<string | null>(null)
   const [backendPort, setBackendPort] = useState<number | null>(null)
-  const initDone = useRef(false)
   // Where pages put what goes in the side columns (components/Columns.tsx).
   const [leftHost, setLeftHost] = useState<HTMLElement | null>(null)
   const [rightHost, setRightHost] = useState<HTMLElement | null>(null)
@@ -174,45 +176,116 @@ function AppShell({ backendReady, startup }: {
   }, [])
 
   useEffect(() => {
-    if (!backendReady || initDone.current) return
-    initDone.current = true
+    if (!backendReady) return
+    let disposed = false
+    let timer = 0
+    let running = false
+    let queued = false
+    let queuedModel = false
+    let sawOk = false
+    let nextModelRefresh = 0
 
-    // Backend health + domain-OS module count polling
     const readStartupFailure = () => {
       void window.agent24.backendEndpoint()
-        .then((e) => setStartupFailure(e?.startupFailure ?? null))
+        .then((e) => { if (!disposed) setStartupFailure(e?.startupFailure ?? null) })
         .catch(() => { /* keep the last reason */ })
     }
-    const checkBackend = () => {
-      window.agent24.backendProxy({ method: 'GET', path: '/api/v1/health' })
+    const schedule = (ok: boolean) => {
+      window.clearTimeout(timer)
+      if (disposed || document.visibilityState === 'hidden') return
+      timer = window.setTimeout(() => { void run(false) }, shellHealthDelayMs(ok))
+    }
+    // Health stays on a timer. The model label is read on the first success,
+    // when health recovers, and on focus, visibility, backend-ready, or a
+    // saved default. A five-minute refresh also picks up external model changes.
+    const run = (readModel: boolean): Promise<void> => {
+      if (disposed) return Promise.resolve()
+      if (running) {
+        queued = true
+        queuedModel = queuedModel || readModel
+        return Promise.resolve()
+      }
+      running = true
+      window.clearTimeout(timer)
+      let ok = false
+      return window.agent24.backendProxy({ method: 'GET', path: '/api/v1/health' })
         .then((res) => {
+          if (disposed) return
+          ok = res.ok
           setBackendOk(res.ok)
           if (res.ok) setRefusal(null)
-          else void window.agent24.backendRefusal?.().then(setRefusal, () => setRefusal(null))
+          else void window.agent24.backendRefusal?.().then((next) => { if (!disposed) setRefusal(next) }, () => { if (!disposed) setRefusal(null) })
           if (res.ok) {
+            const readModels = readModel || !sawOk || Date.now() >= nextModelRefresh
+            sawOk = true
             setStartupFailure(null)
             void listOsModules()
-              .then((l) => setOsModuleCount(Array.isArray(l.modules) ? l.modules.filter((m) => m.state === 'mounted').length : 0))
+              .then((l) => { if (!disposed) setOsModuleCount(Array.isArray(l.modules) ? l.modules.filter((m) => m.state === 'mounted').length : 0) })
               .catch(() => { /* keep the last count */ })
             // FU-93: show the daemon's real port, not a hardcoded guess.
-            void window.agent24.backendEndpoint().then((e) => setBackendPort(e?.port ?? null))
-            void window.agent24.backendProxy({ method: 'GET', path: '/api/v1/models' })
-              .then((r) => setDaemonDefaultModel(extractDaemonDefaultModel(r)))
-              .catch(() => setDaemonDefaultModel(null))
+            void window.agent24.backendEndpoint().then((e) => { if (!disposed) setBackendPort(e?.port ?? null) })
+            if (readModels) {
+              void window.agent24.backendProxy({ method: 'GET', path: '/api/v1/models' })
+                .then((r) => {
+                  if (disposed) return
+                  const model = extractDaemonDefaultModel(r)
+                  // Retry on the next health tick until iDoris reports its binding.
+                  nextModelRefresh = model ? Date.now() + 300_000 : 0
+                  setDaemonDefaultModel(model)
+                })
+                .catch(() => {
+                  if (disposed) return
+                  nextModelRefresh = 0
+                  setDaemonDefaultModel(null)
+                })
+            }
           } else {
+            sawOk = false
             setDaemonDefaultModel(null)
             readStartupFailure()
           }
         })
-        .catch(() => { setBackendOk(false); setDaemonDefaultModel(null); readStartupFailure() })
+        .catch(() => {
+          if (disposed) return
+          ok = false
+          sawOk = false
+          setBackendOk(false)
+          setDaemonDefaultModel(null)
+          readStartupFailure()
+        })
+        .finally(() => {
+          running = false
+          if (disposed) return
+          if (queued) {
+            const next = queuedModel
+            queued = false
+            queuedModel = false
+            void run(next)
+            return
+          }
+          schedule(ok)
+        })
     }
-    checkBackend()
-    const backendTimer = setInterval(checkBackend, 5000)
-
-    // 过渡：ID-3 后由 iDoris 接管并删除。不探测，直接拉起；main 自己跳过已在跑的进程。
-    void Promise.resolve(window.agent24.omlxStart()).catch(() => { /* the label comes from the daemon */ })
-
-    return () => clearInterval(backendTimer)
+    const wake = () => {
+      if (document.visibilityState === 'hidden') {
+        window.clearTimeout(timer)
+        return
+      }
+      void run(true)
+    }
+    window.addEventListener('focus', wake)
+    document.addEventListener('visibilitychange', wake)
+    window.addEventListener(CHAT_DEFAULT_MODEL_EVENT, wake)
+    const stopReady = window.agent24.onBackendReady?.(() => { void run(true) })
+    void run(true)
+    return () => {
+      disposed = true
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', wake)
+      document.removeEventListener('visibilitychange', wake)
+      window.removeEventListener(CHAT_DEFAULT_MODEL_EVENT, wake)
+      stopReady?.()
+    }
   }, [backendReady])
 
   const pageTitle = selected ? c(selected.nameKey)
@@ -337,9 +410,15 @@ function AppShell({ backendReady, startup }: {
         {backendReady && page === 'voice'            && <VoicePanel />}
         {backendReady && page === 'creative'         && <CreativePage />}
         {backendReady && page === 'knowledgeBase'    && <KnowledgePage />}
-        {backendReady && page === 'models'           && <ModelsPage />}
+        {backendReady && page === 'models' && (
+          <Suspense fallback={null}><ModelsPage /></Suspense>
+        )}
         {backendReady && page === 'memory'           && <MemoryPage />}
-        {backendReady && page === 'settings'         && <SettingsPage key={route.kind === 'page' ? route.key : undefined} initialTab={route.kind === 'page' ? route.initialTab : undefined} />}
+        {backendReady && page === 'settings' && (
+          <Suspense fallback={null}>
+            <SettingsPage key={route.kind === 'page' ? route.key : undefined} initialTab={route.kind === 'page' ? route.initialTab : undefined} />
+          </Suspense>
+        )}
         {backendReady && page === 'capabilities'     && <CapabilitiesPage statusFor={statusFor} grantsFor={statusFor.grantsFor} isolationFor={statusFor.isolationFor} consentFor={statusFor.consentFor} onRevoke={(id) => { void revokeKernelConsent(id) }} onOpenSettings={() => open('settings/general', 'capabilities', { focus: 'slots' })} />}
         {backendReady && page === 'modules-manager'  && <ModulesManagerPage />}
         {backendReady && selected && !['assistant', 'documents', 'schedules', 'communication', 'voice', 'creative', 'knowledgeBase', 'models', 'memory', 'modules-manager'].includes(selected.page)

@@ -1558,6 +1558,7 @@ fn chat_request(
     confirm_headroom: bool,
 ) -> ChatRequest {
     ChatRequest {
+        thinking: None,
         idoris_headroom_confirmed: confirm_headroom,
         messages: vec![ChatMessage {
             role: "user".to_owned(),

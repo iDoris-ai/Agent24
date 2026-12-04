@@ -16,6 +16,9 @@ export default defineConfig({
     outDir: '../../dist/renderer',
     emptyOutDir: true,
     target: 'esnext',
+    // The only dynamic imports are Settings and Models. Leave them off the
+    // first document so the browser fetches them on the first visit.
+    modulePreload: false,
   },
   server: {
     port: 5173,

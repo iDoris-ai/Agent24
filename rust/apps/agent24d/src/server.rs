@@ -107,6 +107,7 @@ impl agent24_scheduler::RunTrigger for KernelTrigger {
                     model_override,
                 } = action;
                 let create = agent24_protocol::RunCreate {
+                    thinking: None,
                     knowledge_query: None,
                     knowledge_judge: None,
                     idoris_headroom_confirmed: false,

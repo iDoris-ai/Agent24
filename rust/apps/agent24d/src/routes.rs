@@ -707,7 +707,7 @@ pub(crate) async fn chat_response(
         tools: vec![],
         response_format: None,
         max_tokens: None,
-        disable_thinking: false,
+        disable_thinking: agent24_protocol::ChatThinking::disables_native_thinking(chat.thinking),
         idoris_headroom_confirmed: chat.idoris_headroom_confirmed,
         temperature: None,
         progress: None,

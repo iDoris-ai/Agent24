@@ -60,8 +60,9 @@ use agent24_models::router::{ModelRouter, TaskProfile};
 use agent24_models::{CompletionRequest, ModelError, Msg, ToolSpec};
 #[cfg(test)]
 use agent24_protocol::{
-    Approval, ApprovalStatus, Decision, ErrorBody, EventBody, MemoryWriteSkippedPayload, RiskClass,
-    Run, RunCreate, RunInput, RunMode, RunStatus, ToolCall, ToolCallStatus, Usage,
+    Approval, ApprovalStatus, ChatThinking, Decision, ErrorBody, EventBody,
+    MemoryWriteSkippedPayload, RiskClass, Run, RunCreate, RunInput, RunMode, RunStatus, ToolCall,
+    ToolCallStatus, Usage,
 };
 #[cfg(test)]
 use agent24_store::{
