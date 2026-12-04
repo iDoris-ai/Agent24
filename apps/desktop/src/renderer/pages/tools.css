@@ -121,6 +121,8 @@
 .tl-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 /* ── 技能：一行一张行卡；说明行按原列顺序，依赖有问题只把那一段标红 ── */
+.skill-create { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; }
+.skill-create .ui-button { align-self: flex-start; }
 .skill-fields { display: flex; flex-wrap: wrap; gap: 2px 0; }
 .skill-field + .skill-field::before { content: '·'; margin: 0 6px; color: var(--weak); }
 .skill-field { color: var(--text); }
@@ -186,3 +188,6 @@
 .voice-row-error .voice-row-badge { color: var(--danger); }
 .voice-call { padding: 10px 0; color: var(--muted); font-size: var(--fs-small); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 @media (max-width: 900px) { .voice-columns.has-calls { grid-template-columns: minmax(0, 1fr); } }
+
+.skill-bar summary { cursor: pointer; padding-block: 4px; }
+.skill-create label { display: grid; gap: 4px; }
