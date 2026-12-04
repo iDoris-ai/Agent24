@@ -1,15 +1,18 @@
 // UI-43: the desktop main process runs the installed agent-reach. The renderer
-// names a short query; it does not name the program. The session floor is the
-// existing egress check: restricted or unknown sources do not leave the machine.
+// names a short query; it does not name the program. Egress uses the same
+// classification as a knowledge entry: main reads its own session history and
+// asks the daemon about those runs. Run ids on the IPC payload are not a
+// decision. A payload may still carry `runIds` so a caller written against
+// the previous argument keeps parsing.
 
 import { execFile as execFileCb } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import type { ChatHistoryRecord } from '../shared/chat-history'
 import { cleanPublicQuery, parseAgentReachSearch, type PublicWebSearchResult } from '../shared/public-web-answer'
+import { classify, type AdmissionReader } from './knowledge-entry-admission'
 
 const execFileDefault = promisify(execFileCb)
-
-export type PublicWebFloor = 'ordinary' | 'missing' | 'restricted' | 'unknown'
 
 export type PublicWebExec = (
   file: string,
@@ -24,8 +27,10 @@ export function installedAgentReach(home: string): string {
 const SESSION_ID = /^chat_[a-z0-9_]{1,80}$/
 const RUN_ID = /^[A-Za-z0-9_-]{1,80}$/
 
-/** The only object the renderer may send. An executable field is refused. */
-export function parsePublicWebSearchInput(input: unknown): { query: string; sessionId: string; runIds: string[] } | null {
+export type PublicWebSearchInput = { query: string; sessionId: string; runIds: string[] }
+
+/** The only object the renderer may send. An executable field is refused. `runIds` is accepted and ignored. */
+export function parsePublicWebSearchInput(input: unknown): PublicWebSearchInput | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null
   const keys = Object.keys(input)
   if (keys.some((key) => key !== 'query' && key !== 'sessionId' && key !== 'runIds')) return null
@@ -37,17 +42,24 @@ export function parsePublicWebSearchInput(input: unknown): { query: string; sess
 }
 
 export async function searchPublicWeb(
-  input: { query: string; sessionId: string; runIds: string[] },
-  deps: { executable: string; floor: (sessionId: string, runIds: readonly string[]) => Promise<PublicWebFloor>; execFile: PublicWebExec },
+  input: PublicWebSearchInput,
+  deps: {
+    executable: string
+    history: (sessionId: string) => Pick<ChatHistoryRecord, 'id' | 'messages'> | null
+    reader: AdmissionReader
+    execFile: PublicWebExec
+  },
 ): Promise<PublicWebSearchResult> {
-  let floor: PublicWebFloor
+  let record: Pick<ChatHistoryRecord, 'id' | 'messages'> | null
   try {
-    floor = await deps.floor(input.sessionId, input.runIds)
+    record = deps.history(input.sessionId)
   } catch {
     return { ok: false, reason: 'refused' }
   }
-  // `missing` has no recorded source. `unknown` and `restricted` stay on device.
-  if (floor === 'restricted' || floor === 'unknown') return { ok: false, reason: 'refused' }
+  // No trusted transcript, or one that is not this session: nothing may leave.
+  if (!record || record.id !== input.sessionId) return { ok: false, reason: 'refused' }
+  const admission = await classify(record, deps.reader)
+  if (!admission.ok) return { ok: false, reason: 'refused' }
   const query = cleanPublicQuery(input.query)
   if (!query) return { ok: false, reason: 'no-query' }
   let stdout = ''
