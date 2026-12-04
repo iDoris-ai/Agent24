@@ -13,7 +13,7 @@ agent24-protocol = { path = "../agent24-protocol" }
 async-trait = "0.1"
 # E1 = client, E4 = server (stdio via transport-io). rmcp stays confined to this
 # adapter crate (ADR-026) — the kernel depends on nothing here.
-rmcp = { version = "2.2", features = ["client", "server", "transport-child-process", "transport-io"] }
+rmcp = { version = "3.9", features = ["client", "server", "transport-child-process", "transport-io"] }
 # E4: the MCP server proxies to the running daemon over its v1 HTTP API.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { workspace = true }
