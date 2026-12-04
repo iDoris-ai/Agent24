@@ -424,6 +424,7 @@ impl RunManager {
 
     /// Land the completed terminal state + event with the given output text.
     pub(crate) async fn finish_completed(&self, run_id: &str, text: &str, usage: Usage) {
+        self.direct_thinking.lock().await.remove(run_id);
         let ended_at = now_iso8601();
         match self
             .transition_terminal(
@@ -459,6 +460,7 @@ impl RunManager {
 
     /// Land the failed terminal state + event.
     pub(crate) async fn finish_failed(&self, run_id: &str, code: &str, message: &str) {
+        self.direct_thinking.lock().await.remove(run_id);
         let body = ErrorBody {
             code: code.to_owned(),
             message: message.to_owned(),
@@ -494,6 +496,7 @@ impl RunManager {
     /// runs) — a raced double-write loses in the store's IMMEDIATE tx and is
     /// logged, never duplicated.
     pub(crate) async fn finish_cancelled(&self, run_id: &str) {
+        self.direct_thinking.lock().await.remove(run_id);
         let ended_at = now_iso8601();
         match self
             .transition_terminal(

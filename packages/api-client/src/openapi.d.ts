@@ -3138,6 +3138,11 @@ export interface components {
             budget_bytes: number | null;
             failures: components["schemas"]["DockCode"][];
         };
+        /**
+         * @description Per-turn native thinking for this call only. `direct` disables native thinking on providers that support it. `deep` does not. Never changes the model, the messages, or max_tokens, and it is not persisted.
+         * @enum {string}
+         */
+        ChatThinking: "direct" | "deep";
         ChatMessage: {
             /**
              * @description Open enum
@@ -3151,6 +3156,8 @@ export interface components {
         ChatRequest: {
             /** @description User confirmed spending iDoris's reserved memory headroom for this request only. Omitted means false. */
             idoris_headroom_confirmed?: boolean;
+            /** @description Omit or null to keep today's request: native thinking is not forced off. `direct` disables it for this call only. `deep` does not. */
+            thinking?: components["schemas"]["ChatThinking"] | null;
             messages: components["schemas"]["ChatMessage"][];
             /** @description Model id override; null/omitted = daemon default */
             model?: string | null;
@@ -3362,6 +3369,8 @@ export interface components {
         RunCreate: {
             /** @description User confirmed spending iDoris's reserved memory headroom for the first model call only; never persisted or inherited by later calls or resumed runs. Omitted means false. */
             idoris_headroom_confirmed?: boolean;
+            /** @description Same choice as ChatRequest.thinking, for this run's main model calls only. Omit or null leaves those calls as they are today. Not persisted, and not applied to the knowledge judge. */
+            thinking?: components["schemas"]["ChatThinking"] | null;
             /** @description Omit/null to create a transient run */
             session_id?: string | null;
             /** @description Omit/null for legacy-compatible runs; admission is separate. */

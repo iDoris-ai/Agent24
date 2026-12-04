@@ -161,6 +161,8 @@ impl RunManager {
         } else {
             now_iso8601()
         };
+        let direct_thinking =
+            agent24_protocol::ChatThinking::disables_native_thinking(create.thinking);
         let knowledge_first = create.knowledge_query.clone().map(|query| KnowledgeFirst {
             query,
             judge: create.knowledge_judge.clone(),
@@ -247,6 +249,9 @@ impl RunManager {
                     "inbound mark started failed"
                 ),
             }
+        }
+        if direct_thinking {
+            self.direct_thinking.lock().await.insert(run.id.clone());
         }
         before_execute(&run);
 

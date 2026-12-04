@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::AtomicU32;
@@ -74,6 +74,9 @@ pub struct RunManager {
     /// M1 retrieval first: a run's `knowledge_query`, read once by `execute`
     /// for its first model call. Process-local like `inbound_origins`.
     pub(crate) knowledge_queries: Mutex<HashMap<String, KnowledgeFirst>>,
+    /// Runs whose caller sent `thinking: direct`. Read on each main completion
+    /// and dropped when the run ends. Omitted and `deep` are not inserted.
+    pub(crate) direct_thinking: Mutex<HashSet<String>>,
     /// One-shot failures for [`crate::RunManager::start_run_inbound`]. Tests call
     /// [`crate::RunManager::fail_next_inbound_start`] so a stored explicit row can
     /// land `start_failed` without a SQL trigger. Compiled only for this
