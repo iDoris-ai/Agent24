@@ -22,7 +22,7 @@ sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 thiserror = "2"
 # E1b: DOCX paragraph patches; every other entry is copied as stored (raw copy).
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 # PR-Daemon #1954 L2 (PM: must fix): every part the patcher rewrites is parsed
 # once before it is written, so a broken document.xml is an error, never Ok.
 roxmltree = "0.20"
