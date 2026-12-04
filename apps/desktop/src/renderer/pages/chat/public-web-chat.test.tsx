@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import ChatPage from '../Chat'
+import { FRESH_QUOTE_RULE } from '../../../shared/public-web-answer'
 import { setLocale } from '../../i18n'
 import type { KnowledgeStatus } from '../../../shared/ipc-types'
 import { aside } from './skill-list-aside'
@@ -111,6 +112,111 @@ describe('ordinary chat public web search', () => {
     expect(await screen.findByText(/没有找到公开结果/)).toBeTruthy()
     expect(screen.queryByText(/健在/)).toBeNull()
     expect(proxy.mock.calls.some(([r]) => r.path === '/api/v1/chat' && r.body?.session_id)).toBe(false)
+  })
+
+  it('asks before a live price and labels a page date as not a quote', async () => {
+    setLocale('zh')
+    install()
+    const answer = '摘录没有给出可核对的报价时间。'
+    proxy.mockImplementation(async () => ({ ok: true, status: 200, data: { message: { content: answer } } }))
+    publicWebSearch.mockResolvedValue({
+      ok: true,
+      items: [{
+        title: '一篇旧文',
+        url: 'https://news.example/btc',
+        published_at: '2020-01-01T00:00:00.000Z',
+        text: 'Published 2020-01-01. Bitcoin was $7,200 in this article.',
+      }],
+    })
+    render(<ChatPage />)
+    await say('比特币现在是多少价钱？')
+    expect(await screen.findByText(/最新消息/)).toBeTruthy()
+    expect(publicWebSearch).not.toHaveBeenCalled()
+    expect(proxy).not.toHaveBeenCalled()
+    expect(screen.queryByText(/7,200|7200/)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '上网查一下' }))
+    expect(await screen.findByText(answer)).toBeTruthy()
+    expect(publicWebSearch).toHaveBeenCalledTimes(1)
+    expect(publicWebSearch.mock.calls[0][0].query).toBe('比特币现在是多少价钱')
+    const summary = proxy.mock.calls.map(([r]) => r.body).find(b => b?.messages?.[1]?.content.includes('7,200'))
+    expect(summary.messages[0].content).toContain(FRESH_QUOTE_RULE)
+    const asked = JSON.parse(summary.messages[1].content)
+    expect(asked.question).toBe('比特币现在是多少价钱')
+    expect(asked.evidence[0].published_at).toBe('2020-01-01T00:00:00.000Z')
+    expect(asked.evidence[0].excerpt).toContain('7,200')
+    expect(screen.queryByText(/^\$?7,?200$/)).toBeNull()
+  })
+
+  it('keeps the trade timestamp and the ticker excerpt after the user agrees', async () => {
+    setLocale('zh')
+    install()
+    const stamp = '2026-12-04T14:02:03.401Z'
+    const excerpt = `Coinbase BTC-USD last trade: 97234.50 USD. Trade timestamp (UTC): ${stamp}.`
+    proxy.mockImplementation(async () => ({
+      ok: true, status: 200, data: { message: { content: `最新成交 97234.50 美元，成交时间 ${stamp}。` } },
+    }))
+    publicWebSearch.mockResolvedValue({
+      ok: true,
+      items: [{
+        title: 'Coinbase Exchange BTC-USD',
+        url: 'https://api.exchange.coinbase.com/products/BTC-USD/ticker',
+        published_at: stamp,
+        text: excerpt,
+      }],
+    })
+    render(<ChatPage />)
+    await say('比特币现在是多少价钱？')
+    expect(publicWebSearch).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: '上网查一下' }))
+    expect((await screen.findAllByText(new RegExp(stamp))).length).toBeGreaterThan(1)
+    const summary = proxy.mock.calls.map(([r]) => r.body).find(b => b?.messages?.[1]?.content.includes(stamp))
+    expect(summary.messages[0].content).toContain(FRESH_QUOTE_RULE)
+    const asked = JSON.parse(summary.messages[1].content)
+    expect(asked.evidence).toEqual([{
+      source: 1,
+      title: 'Coinbase Exchange BTC-USD',
+      url: 'https://api.exchange.coinbase.com/products/BTC-USD/ticker',
+      published_at: stamp,
+      excerpt,
+    }])
+  })
+
+  it('answers from the document when its body quotes a price', async () => {
+    setLocale('zh')
+    resetDocContextForTests()
+    install()
+    const body = '附录：当前价格表，A 套餐 99 元。\nQ: What is the price of plan A? A: 99.'
+    const request = vi.fn(async () => ({ ok: true, data: { blocks: [{ text: body }], next_cursor: null } }))
+    install({ documents: { request } })
+    proxy.mockImplementation(async () => ({
+      ok: true, status: 200, data: { message: { content: '第三章列了 A 套餐 99 元。' } },
+    }))
+    askAboutDocument({ id: 'doc_1', title: '手册.pdf', revision: 1 })
+    render(<ChatPage />)
+    await say('第三章讲了什么？')
+    expect(await screen.findByText('第三章列了 A 套餐 99 元。')).toBeTruthy()
+    expect(screen.queryByText(/受限资料|要我上网查一下吗/)).toBeNull()
+    expect(publicWebSearch).not.toHaveBeenCalled()
+    const sent = proxy.mock.calls.map(([req]) => req).find(req => req.path === '/api/v1/chat')
+    expect(sent.body.messages.at(-1).content).toContain('第三章讲了什么？')
+    expect(sent.body.messages.at(-1).content).toContain('What is the price of plan A')
+    expect(sent.body.messages.at(-1).content).toContain('当前价格')
+    resetDocContextForTests()
+  })
+
+  it('answers an internal policy price on the local model', async () => {
+    setLocale('zh')
+    install()
+    proxy.mockImplementation(async () => ({
+      ok: true, status: 200, data: { message: { content: '住宿报销每晚不超过 400 元。' } },
+    }))
+    render(<ChatPage />)
+    await say('现在报销的住宿价格标准是多少')
+    expect(await screen.findByText('住宿报销每晚不超过 400 元。')).toBeTruthy()
+    expect(screen.queryByText(/要我上网查一下吗|受限资料/)).toBeNull()
+    expect(publicWebSearch).not.toHaveBeenCalled()
+    expect(proxy.mock.calls.some(([req]) => req.path === '/api/v1/chat')).toBe(true)
   })
 
   it('answers a document question locally when the document says 最新', async () => {

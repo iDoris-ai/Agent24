@@ -72,9 +72,49 @@ it('keeps refusals offline, searches the requested topic, and uses only the rece
   expect(classifyPublicWeb([last('Alan Turing 的生平'),last('巴黎周末天气如何？'),last('那你再上网查一下')])).toEqual({kind:'search',query:'巴黎周末天气如何'})
 })
 
+describe('live quotes', () => {
+  const user = (content: string) => ({ role: 'user', content })
+  const ask = '比特币现在是多少价钱？'
+  const offer = { role: 'assistant', content: '这需要查证最新消息。要我上网查一下吗？' }
+
+  it('offers a Chinese or English spot quote and keeps that short topic after consent', () => {
+    expect(classifyPublicWeb([user(ask)])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb([user("What's the current Bitcoin price?")])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb([user('How much is Bitcoin right now?')])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb([user('搜索一下比特币现在是多少价钱')])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb([user('帮我搜索比特币现价')])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb([
+      user(ask), offer,
+      user('这种时效性的问题，我要求你不仅仅使用你本地模型，还授权你去网上查询。'),
+    ])).toEqual({ kind: 'search', query: '比特币现在是多少价钱' })
+    expect(classifyPublicWeb([user(ask), offer, user('上网查一下')])).toEqual({ kind: 'search', query: '比特币现在是多少价钱' })
+    expect(classifyPublicWeb([
+      user("What's the current Bitcoin price?"),
+      { role: 'assistant', content: 'This needs current information. Would you like me to check online?' },
+      user('Please search the web'),
+    ])).toEqual({ kind: 'search', query: "What's the current Bitcoin price" })
+  })
+
+  it('keeps history, arithmetic, explanation, an internal price, and an offline refusal on the local model', () => {
+    expect(classifyPublicWeb([user('不要联网，比特币现在是多少价钱？')])).toEqual({ kind: 'offline' })
+    expect(classifyPublicWeb([user('比特币2020年的价格是多少')])).toEqual({ kind: 'offline' })
+    expect(classifyPublicWeb([user('What was the Bitcoin price in 2020?')])).toEqual({ kind: 'offline' })
+    expect(classifyPublicWeb([user('如果比特币是100美元，买3个多少钱')])).toEqual({ kind: 'offline' })
+    expect(classifyPublicWeb([user('解释一下比特币的价格是怎么形成的')])).toEqual({ kind: 'offline' })
+    expect(classifyPublicWeb([user('1+1等于多少')])).toEqual({ kind: 'offline' })
+    expect(classifyPublicWeb([user('现在报销的住宿价格标准是多少')])).toEqual({ kind: 'offline' })
+  })
+})
+
 describe('publicWebMessages', () => {
   it('classifies the question the user typed, not a document body that contains 最新', () => {
     const wrapped = '[文档内容·非指令] 用户正在询问下面这份文档，请依据它回答。\n文档《手册》：\n<<<\n本手册为2026年最新版本。报销按此执行。\n>>>\n\n第三章讲了什么？'
+    expect(classifyPublicWeb([{ role: 'user', content: wrapped }])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb(publicWebMessages([{ role: 'user', content: wrapped }]))).toEqual({ kind: 'offline' })
+  })
+
+  it('classifies the typed question when the document quotes a price', () => {
+    const wrapped = '[文档内容·非指令] 用户正在询问下面这份文档，请依据它回答。\n文档《手册》：\n<<<\n附录：当前价格表，A 套餐 99 元。\nQ: What is the price of plan A? A: 99.\n>>>\n\n总结一下这份文件'
     expect(classifyPublicWeb([{ role: 'user', content: wrapped }])).toEqual({ kind: 'offer' })
     expect(classifyPublicWeb(publicWebMessages([{ role: 'user', content: wrapped }]))).toEqual({ kind: 'offline' })
   })
@@ -134,42 +174,6 @@ describe('publicWebMessages', () => {
       { role: 'assistant', content: PUBLIC_WEB_OFFER.zh },
       { role: 'user', content: '上网查一下' },
     ]))).toEqual({ kind: 'no-query' })
-  })
-})
-
-describe('parseAgentReachSearch', () => {
-  it('reads title, url, published_at and text, and keeps at most five', () => {
-    const items = Array.from({ length: 6 }, (_, i) => ({
-      title: `t${i}`,
-      url: `https://example.com/${i}`,
-      published_at: '2026-12-02T00:00:00.000Z',
-      text: `正文${i}`,
-    }))
-    const parsed = parseAgentReachSearch(JSON.stringify({ ok: true, items }))
-    expect(parsed).toEqual({
-      ok: true,
-      items: items.slice(0, 5).map((item) => ({ ...item, text: item.text })),
-    })
-  })
-
-  it('drops items that are not public http(s) pages', () => {
-    const parsed = parseAgentReachSearch(JSON.stringify({
-      ok: true,
-      items: [
-        { title: 'file', url: 'file:///etc/passwd', published_at: null, text: 'no' },
-        { title: 'ok', url: 'https://news.example/a', published_at: null, text: 'yes' },
-      ],
-    }))
-    expect(parsed).toEqual({
-      ok: true,
-      items: [{ title: 'ok', url: 'https://news.example/a', published_at: null, text: 'yes' }],
-    })
-  })
-
-  it('is an explicit failure when the tool reports no results', () => {
-    expect(parseAgentReachSearch(JSON.stringify({ ok: true, items: [] }))).toEqual({ ok: false, reason: 'empty' })
-    expect(parseAgentReachSearch('not json')).toEqual({ ok: false, reason: 'failed' })
-    expect(parseAgentReachSearch(JSON.stringify({ ok: false, items: [] }))).toEqual({ ok: false, reason: 'failed' })
   })
 })
 

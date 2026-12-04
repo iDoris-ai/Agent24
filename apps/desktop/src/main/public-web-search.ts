@@ -15,6 +15,7 @@ import { promisify } from 'node:util'
 import type { ChatHistoryMessage, ChatHistoryRecord } from '../shared/chat-history'
 import { classifyPublicWeb, cleanPublicQuery, confirmExplicitWeb, isLocalPublicWebTurn, parseAgentReachSearch, PUBLIC_WEB_OFFER, typedPublicText, type PublicWebSearchResult } from '../shared/public-web-answer'
 import { classify, type AdmissionReader } from './knowledge-entry-admission'
+import { defaultTickerFetch, fetchBtcUsdSpotQuote, isOrdinaryBtcUsdSpotQuery, type TickerFetch } from './spot-quote'
 
 const LOCAL_OFFER = new Set<string>(Object.values(PUBLIC_WEB_OFFER))
 
@@ -80,6 +81,8 @@ export async function searchPublicWeb(
     history: (sessionId: string) => Pick<ChatHistoryRecord, 'id' | 'messages'> | null
     reader: AdmissionReader
     execFile: PublicWebExec
+    fetchTicker?: TickerFetch
+    now?: () => number
   },
 ): Promise<PublicWebSearchResult> {
   let record: Pick<ChatHistoryRecord, 'id' | 'messages'> | null
@@ -105,6 +108,8 @@ export async function searchPublicWeb(
     return { ok: false, reason: 'no-query' }
   }
   if (!query) return { ok: false, reason: 'no-query' }
+  // A live BTC-USD quote is one fixed public request. It does not fall through to web search.
+  if (isOrdinaryBtcUsdSpotQuery(query)) return fetchBtcUsdSpotQuote(deps.fetchTicker ?? defaultTickerFetch(), deps.now ?? Date.now)
   let stdout = ''
   try {
     const homeBin = path.dirname(deps.executable)
