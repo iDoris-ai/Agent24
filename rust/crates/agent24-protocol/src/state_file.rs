@@ -200,7 +200,8 @@ pub fn write(state: &DaemonState) -> std::io::Result<()> {
 pub fn write_in(dir: &std::path::Path, state: &DaemonState) -> std::io::Result<()> {
     state.validate().map_err(std::io::Error::other)?;
     // Before the lock file and daemon.json. A dedicated directory is created
-    // 0700, or tightened if it already exists. Shared roots are refused.
+    // 0700, or tightened if it already exists. Shared roots and an existing
+    // wide directory that is not an Agent24 root are refused first.
     crate::data_dir::ensure_owner_only_dir(dir)?;
     let _lock = hold_lock(dir)?;
     let path = dir.join("daemon.json");
@@ -243,7 +244,8 @@ pub fn try_acquire_singleton() -> std::io::Result<Option<std::fs::File>> {
 /// This is the first data-directory filesystem operation of a normal
 /// (non-ephemeral) daemon start: `serve` opens the store and memory database
 /// only after it returns. The dedicated directory is therefore created `0700`,
-/// or tightened to `0700`, before the lock file exists.
+/// or tightened to `0700`, before the lock file exists. A wide directory that
+/// is not an Agent24 root is refused before that lock file is created.
 pub fn try_acquire_singleton_in(dir: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
     use fs2::FileExt;
     crate::data_dir::ensure_owner_only_dir(dir)?;
@@ -429,6 +431,7 @@ mod tests {
         let data = parent.join("custom");
         std::fs::create_dir(&data).unwrap();
         std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(data.join("agent24.db"), "db").unwrap();
         std::fs::write(data.join("notes.txt"), "stay").unwrap();
         let lock = try_acquire_singleton_in(&data).unwrap().unwrap();
         assert_eq!(mode_of(&data), 0o700);
@@ -443,6 +446,32 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    fn singleton_refuses_a_wide_foreign_directory_without_creating_a_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = scratch("lock-foreign");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = parent.join("Documents");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(data.join("notes.txt"), "stay").unwrap();
+        let err = try_acquire_singleton_in(&data).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("choose a dedicated Agent24 directory"),
+            "{err}"
+        );
+        assert_eq!(mode_of(&data), 0o755);
+        assert_eq!(mode_of(&parent), 0o755);
+        assert_eq!(
+            std::fs::read_to_string(data.join("notes.txt")).unwrap(),
+            "stay"
+        );
+        assert!(!data.join("daemon.singleton.lock").exists());
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn write_in_tightens_an_existing_directory_before_daemon_json() {
         use std::os::unix::fs::PermissionsExt;
         let parent = scratch("write");
@@ -450,6 +479,7 @@ mod tests {
         let data = parent.join("custom");
         std::fs::create_dir(&data).unwrap();
         std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(data.join("memory.db"), "db").unwrap();
         std::fs::write(data.join("notes.txt"), "stay").unwrap();
         let state = DaemonState::new_capabilities(9, 8, "0.0.0-test", "gen").unwrap();
         write_in(&data, &state).unwrap();
@@ -464,6 +494,33 @@ mod tests {
         let raw = std::fs::read_to_string(&json).unwrap();
         assert!(raw.contains("capabilities"));
         assert!(!raw.contains("\"token\""));
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_in_refuses_a_wide_foreign_directory_without_writing_daemon_json() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = scratch("write-foreign");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = parent.join("project");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(data.join("main.rs"), "fn main() {}").unwrap();
+        let state = DaemonState::new_capabilities(9, 8, "0.0.0-test", "gen").unwrap();
+        let err = write_in(&data, &state).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("choose a dedicated Agent24 directory"),
+            "{err}"
+        );
+        assert_eq!(mode_of(&data), 0o755);
+        assert!(!data.join("daemon.json").exists());
+        assert!(!data.join("daemon.lock").exists());
+        assert_eq!(
+            std::fs::read_to_string(data.join("main.rs")).unwrap(),
+            "fn main() {}"
+        );
         let _ = std::fs::remove_dir_all(&parent);
     }
 

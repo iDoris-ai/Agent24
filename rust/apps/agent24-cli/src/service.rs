@@ -467,7 +467,7 @@ pub fn stop_service_daemon() -> Result<(), String> {
 /// its parent (the data directory, or anything above it) is left alone here.
 /// The data directory itself is secured in [`install`] before this runs.
 fn prepare_log_files(dir: &Path, files: &[&Path]) -> Result<(), String> {
-    agent24_protocol::data_dir::ensure_owner_only_dir(dir)
+    agent24_protocol::data_dir::ensure_owner_only_log_dir(dir)
         .map_err(|e| format!("securing {}: {e}", dir.display()))?;
     for file in files {
         secure_log_file(file)?;
@@ -893,6 +893,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_shared_log_root_is_not_chmodded() {
+        use std::os::unix::fs::PermissionsExt;
+        let real = std::fs::canonicalize("/tmp").unwrap();
+        let before = std::fs::symlink_metadata(&real)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert!(prepare_log_files(&real, &[]).is_err());
+        let after = std::fs::symlink_metadata(&real)
+            .unwrap()
+            .permissions()
+            .mode();
+        if after != before {
+            std::fs::set_permissions(&real, std::fs::Permissions::from_mode(before)).unwrap();
+        }
+        assert_eq!(after, before);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn log_dir_is_0700_and_log_files_0600_even_when_they_pre_exist() {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("a24-logs-{}", std::process::id()));
@@ -903,12 +923,17 @@ mod tests {
         let (out, err) = (logs.join("o.log"), logs.join("e.log"));
         std::fs::write(&out, "old").unwrap();
         std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(logs.join("extra.txt"), "keep").unwrap();
         prepare_log_files(&logs, &[&out, &err]).unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&logs), 0o700);
         assert_eq!(mode(&out), 0o600);
         assert_eq!(mode(&err), 0o600);
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
+        assert_eq!(
+            std::fs::read_to_string(logs.join("extra.txt")).unwrap(),
+            "keep"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
