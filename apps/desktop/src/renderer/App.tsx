@@ -231,7 +231,11 @@ function AppShell({ backendReady, startup }: {
                   nextModelRefresh = model ? Date.now() + 300_000 : 0
                   setDaemonDefaultModel(model)
                 })
-                .catch(() => { if (!disposed) setDaemonDefaultModel(null) })
+                .catch(() => {
+                  if (disposed) return
+                  nextModelRefresh = 0
+                  setDaemonDefaultModel(null)
+                })
             }
           } else {
             sawOk = false

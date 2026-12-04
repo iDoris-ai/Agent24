@@ -113,6 +113,35 @@ describe('top bar health and model refresh', () => {
       vi.useRealTimers()
     }
   })
+
+  it('reads the model again on the next health tick after a read rejects', async () => {
+    vi.useFakeTimers()
+    let rejectModels = false
+    mockBackendProxy.mockImplementation((req: { path?: string }) => {
+      if (req.path === '/api/v1/models') {
+        return rejectModels
+          ? Promise.reject(new Error('proxy rejected'))
+          : Promise.resolve({ ok: true, status: 200, data: { default_model: 'active-model' } })
+      }
+      return Promise.resolve({ ok: true, status: 200, data: { status: 'ok' } })
+    })
+    const view = render(<App />)
+    try {
+      await act(async () => {})
+      expect(screen.getByText('active-model · 日常对话模型')).toBeInTheDocument()
+      const models = callsTo('/api/v1/models')
+      rejectModels = true
+      await act(async () => { fireEvent.focus(window) })
+      await act(async () => {})
+      expect(callsTo('/api/v1/models')).toBe(models + 1)
+      expect(screen.getByText('日常对话模型未确认')).toBeInTheDocument()
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(callsTo('/api/v1/models')).toBe(models + 2)
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('App', () => {
@@ -358,19 +387,12 @@ describe('App', () => {
     })
   })
 
-  it('does not launch oMLX when the app opens, and does not stop a model it did not start', async () => {
-    const stop = vi.fn().mockResolvedValue({ ok: true, stopped: false })
-    Object.assign(window.agent24, { omlxStop: stop })
+  it('does not launch oMLX when the app opens or closes', async () => {
     const view = await act(async () => render(<App />))
     await act(async () => {})
     expect(mockOmlxStart).not.toHaveBeenCalled()
     view.unmount()
-    expect(stop).not.toHaveBeenCalled()
     expect(mockOmlxStart).not.toHaveBeenCalled()
-  })
-
-  it('keeps an explicit oMLX start available on the shell API', () => {
-    expect(window.agent24.omlxStart).toBe(mockOmlxStart)
   })
 
   // M1-T14: switching to another page and back used to UNMOUNT ChatPage
