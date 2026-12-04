@@ -111,15 +111,10 @@ describe('WeChat channel end-to-end (real stack, fake transport + daemon)', () =
       const { ilink, daemon } = await harness()
       daemon.failures.push(500)
       ilink.pushUserText('alice', '重投')
-      const deadline = Date.now() + 3000
-      while (daemon.attempts.length < 2) {
-        if (Date.now() > deadline) {
-          throw new Error(`attempts ${daemon.attempts.length} polls ${JSON.stringify(ilink.polls)}`)
-        }
-        await new Promise((resolve) => setTimeout(resolve, 10))
-      }
-      expect(ilink.polls[0]).toBe('')
-      expect(ilink.polls[1]).toBe('')
+      // The next poll starts after redelivery, its reply, and the cursor commit.
+      await ilink.waitUntilPolled(3)
+      expect(ilink.polls.slice(0, 2)).toEqual(['', ''])
+      expect(ilink.polls[2]).not.toBe('')
       expect(daemon.attempts).toHaveLength(2)
       expect(daemon.attempts[0]?.id).toBe(daemon.attempts[1]?.id)
       expect(daemon.events).toHaveLength(1)
