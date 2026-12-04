@@ -264,7 +264,7 @@ fn may_tighten_existing(dir: &Path, resolved: &Path, meta: &std::fs::Metadata) -
     if is_common_user_dir(resolved)? {
         return Ok(owner_only);
     }
-    if is_empty_dir(dir)? || is_seeded_skills_root(dir)? {
+    if is_empty_dir(dir)? || is_seeded_root(dir)? {
         return Ok(true);
     }
     Ok(owner_only)
@@ -301,25 +301,25 @@ fn is_common_user_dir(resolved: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
-/// The only top-level entry is a real `skills/` directory, and every child of
-/// that directory is a real skill directory with a real `SKILL.md`.
-/// Stops at the first unrelated top-level name. Does not read file contents.
+/// A custom root can contain just the migration guard's recovery marker,
+/// or just pre-installed skills, before the daemon creates its databases.
 #[cfg(unix)]
-fn is_seeded_skills_root(dir: &Path) -> io::Result<bool> {
-    let mut skills = None;
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        if skills.is_some() || entry.file_name() != "skills" {
-            return Ok(false);
-        }
-        if !entry.file_type()?.is_dir() {
-            return Ok(false);
-        }
-        skills = Some(entry.path());
-    }
-    let Some(skills) = skills else {
+fn is_seeded_root(dir: &Path) -> io::Result<bool> {
+    let mut entries = std::fs::read_dir(dir)?;
+    let Some(entry) = entries.next().transpose()? else {
         return Ok(false);
     };
+    if entries.next().transpose()?.is_some() {
+        return Ok(false);
+    }
+    let kind = entry.file_type()?;
+    if entry.file_name() == "migration_failed" {
+        return Ok(kind.is_file());
+    }
+    if entry.file_name() != "skills" || !kind.is_dir() {
+        return Ok(false);
+    }
+    let skills = entry.path();
     let mut found = false;
     for entry in std::fs::read_dir(skills)? {
         let entry = entry?;
