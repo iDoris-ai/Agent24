@@ -1,4 +1,5 @@
-//! `agent24 skill`：技能列表、详情、导入、重扫，以及经桌面确认的激活。
+//! `agent24 skill`：技能列表、详情、导入、重扫、经桌面确认的激活，以及 `run`。
+//! `run` 只 POST `/api/v1/runs` 的 `prompt` 与 `skill_id`，由 daemon 在现有 run 上钉修订。
 //!
 //! 只打 REST，不打开库。导入读的是本地文件内容，请求体里没有路径。
 //! 激活的第一次 POST 不带提升头：daemon 对业务错误和 `unchanged` 直接回答，
@@ -57,6 +58,13 @@ pub(crate) enum SkillAction {
         #[arg(long, value_parser = ["user", "imported"])]
         origin: Option<String>,
     },
+    /// 用已激活的技能跑一句提示。与桌面相同，只 POST /api/v1/runs 的 prompt 与 skill_id
+    Run {
+        /// 技能 id
+        id: String,
+        /// 这一次的提示
+        prompt: String,
+    },
 }
 
 pub(crate) async fn run(action: SkillAction, json_output: bool) -> Result<(), String> {
@@ -71,8 +79,15 @@ pub(crate) async fn run(action: SkillAction, json_output: bool) -> Result<(), St
 
 fn local_rejection(action: &SkillAction) -> Option<String> {
     match action {
-        SkillAction::Show { id } | SkillAction::Activate { id, .. } if id.trim().is_empty() => {
+        SkillAction::Show { id }
+        | SkillAction::Activate { id, .. }
+        | SkillAction::Run { id, .. }
+            if id.trim().is_empty() =>
+        {
             Some("invalid_request: 技能 id 不能为空".to_owned())
+        }
+        SkillAction::Run { prompt, .. } if prompt.is_empty() => {
+            Some("invalid_request: 提示不能为空".to_owned())
         }
         SkillAction::Activate {
             body,
@@ -153,7 +168,53 @@ async fn dispatch(
             )
             .await
         }
+        SkillAction::Run { id, prompt } => {
+            start_skill_run(ep, &id, &prompt, json_output).await?;
+            Ok(())
+        }
     }
+}
+
+async fn start_skill_run(
+    ep: &super::Endpoint,
+    id: &str,
+    prompt: &str,
+    json_output: bool,
+) -> Result<String, String> {
+    let bytes = serde_json::to_vec(&json!({ "prompt": prompt, "skill_id": id }))
+        .map_err(|err| err.to_string())?;
+    let (status, text) = exchange(ep, reqwest::Method::POST, "/api/v1/runs", Some(bytes)).await?;
+    if !status.is_success() {
+        fail(json_output, Some(&text), explain_failure(&text))?;
+    }
+    let shown = if json_output {
+        text
+    } else {
+        run_summary(&parse_json(&text)?)?
+    };
+    println!("{shown}");
+    Ok(shown)
+}
+
+/// id 与状态；已经有输出或错误时一并打出。缺 id 或状态是坏响应。
+fn run_summary(value: &Value) -> Result<String, String> {
+    let id = value["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "invalid_response: 响应没有 run id".to_owned())?;
+    let status = value["status"]
+        .as_str()
+        .filter(|status| !status.is_empty())
+        .ok_or_else(|| "invalid_response: 响应没有状态".to_owned())?;
+    let mut lines = vec![format!("{id}  {status}")];
+    if let Some(text) = value["output"]["text"].as_str() {
+        lines.push(text.to_owned());
+    } else if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
+        let code = error["code"].as_str().unwrap_or("");
+        let message = error["message"].as_str().unwrap_or("");
+        lines.push(format!("{code}: {message}"));
+    }
+    Ok(lines.join("\n"))
 }
 
 async fn list(ep: &super::Endpoint, json_output: bool) -> Result<(), String> {
@@ -1127,6 +1188,86 @@ mod tests {
         assert!(!explained.contains('\u{1b}'));
         assert!(!explained.contains('\u{7}'));
         assert!(!explained.contains('\u{9b}'));
+    }
+
+    /// 正常：POST /api/v1/runs 只带 prompt 与 skill_id，并打出 run id/状态或已有结果。
+    /// 失败：daemon 的 skill_not_active 原样成为错误。去掉 skill_id 或改路径，请求断言变红。
+    #[tokio::test]
+    async fn skill_run_posts_skill_id_and_shows_the_run_or_the_daemon_error() {
+        let empty_id = local_rejection(&SkillAction::Run {
+            id: " ".to_owned(),
+            prompt: "hi".to_owned(),
+        })
+        .unwrap();
+        assert!(empty_id.contains("技能 id"), "{empty_id}");
+        let empty_prompt = local_rejection(&SkillAction::Run {
+            id: "demo".to_owned(),
+            prompt: String::new(),
+        })
+        .unwrap();
+        assert!(empty_prompt.contains("提示"), "{empty_prompt}");
+
+        let queued = json!({"id":"run_1","status":"queued","output":null,"error":null}).to_string();
+        let (ep, seen) = crate::runs::tests::answer_each(vec![("202 Accepted", queued)]);
+        let shown = start_skill_run(&ep, "weekly-report", "hello", false)
+            .await
+            .unwrap();
+        assert_eq!(shown, "run_1  queued");
+        assert_skill_run_post(&seen.join().unwrap().remove(0), "weekly-report", "hello");
+
+        let done = json!({"id":"run_2","status":"completed","output":{"text":"done"},"error":null});
+        let raw = done.to_string();
+        let (ep, seen) = crate::runs::tests::answer_each(vec![("202 Accepted", raw.clone())]);
+        let shown = start_skill_run(&ep, "weekly-report", "hello", true)
+            .await
+            .unwrap();
+        assert_eq!(shown, raw);
+        assert_skill_run_post(&seen.join().unwrap().remove(0), "weekly-report", "hello");
+
+        let (ep, _) = crate::runs::tests::answer_each(vec![("202 Accepted", raw)]);
+        let shown = start_skill_run(&ep, "weekly-report", "hello", false)
+            .await
+            .unwrap();
+        assert_eq!(shown, "run_2  completed\ndone");
+
+        let failed = json!({
+            "id": "run_3",
+            "status": "failed",
+            "output": null,
+            "error": {"code": "provider_unavailable", "message": "no provider"}
+        })
+        .to_string();
+        let (ep, _) = crate::runs::tests::answer_each(vec![("202 Accepted", failed)]);
+        let shown = start_skill_run(&ep, "weekly-report", "hello", false)
+            .await
+            .unwrap();
+        assert_eq!(shown, "run_3  failed\nprovider_unavailable: no provider");
+
+        let (ep, _) =
+            crate::runs::tests::answer_each(vec![("200 OK", r#"{"ok":true}"#.to_owned())]);
+        let err = start_skill_run(&ep, "weekly-report", "hello", false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("invalid_response"), "{err}");
+
+        let refused =
+            r#"{"error":{"code":"skill_not_active","message":"没有激活指针"}}"#.to_owned();
+        let (ep, seen) = crate::runs::tests::answer_each(vec![("409 Conflict", refused)]);
+        let err = start_skill_run(&ep, "demo", "hi", false).await.unwrap_err();
+        assert!(err.starts_with("skill_not_active:"), "{err}");
+        assert!(err.contains("没有激活指针"), "{err}");
+        assert_skill_run_post(&seen.join().unwrap().remove(0), "demo", "hi");
+    }
+
+    fn assert_skill_run_post(req: &str, skill: &str, prompt: &str) {
+        let lower = req.to_ascii_lowercase();
+        assert!(lower.starts_with("post /api/v1/runs http/1.1"), "{req}");
+        assert!(lower.contains("authorization: bearer tok"), "{req}");
+        let body = req.split("\r\n\r\n").nth(1).expect("request body");
+        assert_eq!(
+            serde_json::from_str::<Value>(body).unwrap(),
+            json!({"prompt": prompt, "skill_id": skill})
+        );
     }
 
     #[test]
