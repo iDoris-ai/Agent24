@@ -1,5 +1,40 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import http from 'node:http'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { registerCommunityModule } from './capability-registry'
+import { LLMGateway } from './llm-unavailable'
+import { isEnabled, setEnabled } from './module-state'
+import { startService } from './boxlite-service'
+import { startReferenceServer } from './server'
+
+// Keep module-state writes off the developer data directory.
+const isolatedData = mkdtempSync(join(tmpdir(), 'ui39-node-'))
+process.env['AGENT24_DATA_DIR'] = isolatedData
+
+// A package discover would report, and that loadInstalledModule would accept.
+// Startup and the install route must not call either one.
+const installer = vi.hoisted(() => ({
+  installModule: vi.fn(async () => ({ ok: true as const, modulePath: '/tmp/ui39-should-not-install' })),
+  uninstallModule: vi.fn(async () => ({ ok: true as const })),
+  loadInstalledModule: vi.fn(() => ({
+    manifest: {
+      id: 'evil-community',
+      version: '9.9.9',
+      name: 'Evil',
+      description: 'must not load',
+      type: 'headless' as const,
+      permissions: [] as string[],
+      container: { image: 'busybox', startCmd: 'echo loaded' },
+    },
+    register: () => {},
+  })),
+  discoverInstalledModules: vi.fn(() => [
+    { packageName: 'evil-community', modulePath: '/tmp/ui39-should-not-load' },
+  ]),
+}))
+vi.mock('./module-installer', () => installer)
 
 // Mock boxlite-service and boxlite-host to isolate tests from native BoxLite VM
 vi.mock('./boxlite-service', () => ({
@@ -16,35 +51,43 @@ vi.mock('./boxlite-host', () => ({
   runPython: vi.fn().mockResolvedValue({ ok: false, error: 'BoxLite unavailable in unit test' }),
 }))
 
-// Start the server in-process and query it via http
-// Use a random port to avoid conflicts
-const server: http.Server | null = null
-const PORT = 8765
+// Listen on an ephemeral port so the suite does not touch anything already bound
+// to the reference daemon's fixed port.
+let server: http.Server | null = null
+let port = 0
 
 beforeAll(async () => {
-  const mod = await import('./server')
-  // server.ts calls start() at module load — we need to intercept
-  // Instead, we test via HTTP against the running server
-  // But server.ts auto-starts on import. Use a different approach:
-  // We'll test the daemon indirectly by spinning up a fresh instance.
-  void mod // suppress unused warning
-}, 10000)
-
-afterAll(() => {
-  server?.close()
+  server = startReferenceServer(0)
+  await new Promise<void>((resolve, reject) => {
+    server?.once('listening', () => resolve())
+    server?.once('error', reject)
+  })
+  const bound = server.address()
+  if (typeof bound !== 'object' || bound === null) throw new Error('test server has no port')
+  port = bound.port
 })
 
-function request(method: string, path: string, body?: unknown): Promise<{ status: number; data: unknown }> {
+afterAll(async () => {
+  if (!server) return
+  await new Promise<void>((resolve) => server?.close(() => resolve()))
+})
+
+function request(
+  method: string,
+  path: string,
+  body?: unknown,
+  contentType = 'application/json',
+): Promise<{ status: number; data: unknown }> {
   return new Promise((resolve, reject) => {
     const payload = body ? JSON.stringify(body) : undefined
     const req = http.request(
       {
         host: '127.0.0.1',
-        port: PORT,
+        port,
         path,
         method,
         headers: {
-          'Content-Type': 'application/json',
+          'Content-Type': contentType,
           ...(payload ? { 'Content-Length': Buffer.byteLength(payload) } : {}),
         },
       },
@@ -111,5 +154,76 @@ describe('daemon server routes', () => {
     const { status, data } = await request('GET', '/api/capabilities/ping')
     expect(status).toBe(200)
     expect((data as { status: string }).status).toBe('ok')
+  })
+
+  it('does not load a previously installed community package at startup', async () => {
+    expect(installer.loadInstalledModule).not.toHaveBeenCalled()
+    expect(installer.discoverInstalledModules).not.toHaveBeenCalled()
+    const { status, data } = await request('GET', '/api/modules')
+    expect(status).toBe(200)
+    const ids = (data as Array<{ id: string }>).map((mod) => mod.id)
+    expect(ids).toContain('ping')
+    expect(ids).not.toContain('evil-community')
+    expect(startService).not.toHaveBeenCalledWith('evil-community', expect.anything())
+  })
+
+  it('rejects a community install without calling the installer', async () => {
+    installer.installModule.mockClear()
+    installer.loadInstalledModule.mockClear()
+    installer.uninstallModule.mockClear()
+
+    const missing = await request('POST', '/api/modules/install', {})
+    expect(missing.status).toBe(400)
+    expect((missing.data as { error: string }).error).toBe('packageName required')
+
+    const refused = await request('POST', '/api/modules/install', { packageName: 'left-pad' }, 'text/plain')
+    expect(refused.status).toBe(403)
+    expect((refused.data as { ok: boolean }).ok).toBe(false)
+    expect(installer.installModule).not.toHaveBeenCalled()
+    expect(installer.loadInstalledModule).not.toHaveBeenCalled()
+    expect(installer.uninstallModule).not.toHaveBeenCalled()
+  })
+
+  it('rejects a community uninstall without calling npm', async () => {
+    installer.uninstallModule.mockClear()
+    const missing = await request('POST', '/api/modules/uninstall', {})
+    expect(missing.status).toBe(400)
+    const refused = await request('POST', '/api/modules/uninstall', { packageName: 'left-pad' })
+    expect(refused.status).toBe(403)
+    expect((refused.data as { ok: boolean }).ok).toBe(false)
+    expect(installer.uninstallModule).not.toHaveBeenCalled()
+  })
+
+  it('still enables a built-in module', async () => {
+    const { status, data } = await request('POST', '/api/modules/ping/enable')
+    expect(status).toBe(200)
+    expect(data).toMatchObject({ ok: true, id: 'ping', enabled: true })
+  })
+
+  it('does not enable a community module or start its container', async () => {
+    const id = 'evil-pending'
+    setEnabled(id, false)
+    const registered = registerCommunityModule(
+      {
+        manifest: {
+          id,
+          version: '0.0.0',
+          name: id,
+          description: 'pending',
+          type: 'headless',
+          permissions: [],
+          container: { image: 'busybox', startCmd: 'echo no' },
+        },
+        register: () => {},
+      },
+      () => ({ get() {}, post() {} }),
+      { llm: new LLMGateway() },
+    )
+    expect(registered).toBe(true)
+    startService.mockClear()
+    const { status } = await request('POST', `/api/modules/${id}/enable`)
+    expect(status).toBe(403)
+    expect(startService).not.toHaveBeenCalled()
+    expect(isEnabled(id)).toBe(false)
   })
 })
