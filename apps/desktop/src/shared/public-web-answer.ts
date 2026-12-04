@@ -1,6 +1,7 @@
 // UI-43: ordinary chat may ask the installed public web search, but only for a
-// short query the user allowed. Arithmetic and ordinary questions stay on the
-// local model. A time-sensitive question is not searched until the user says so.
+// short query the user allowed. Arithmetic, history, and explanation stay on the
+// local model. A time-sensitive question, including a live price, is not searched
+// until the user says so. A page's publication date is not a price's quote time.
 
 export const MAX_PUBLIC_QUERY = 80
 
@@ -28,6 +29,16 @@ const SEARCH = /(?:(?:上网|联网|网上|在线)(?:帮我)?(?:查(?:询|证|�
 const REQUEST_PREFIX = /(?:^|[，,。！？!?;；.])\s*(?:(?:请|麻烦|你|帮我|给我|那|再|可以|能否|能不能|去|还|我(?:授权|允许|要求)|授权|允许|please|can you|could you|would you|also|then|ช่วย)\s*)*$/i
 const OFFLINE = /(?:别|不要|不用|禁止|无需|不必|不允许).{0,7}(?:联网|上网|网上|在线|搜索)|(?:don.t|do not|never) (?:search|browse|go online)|ไม่ต้องค้นเว็บ/i
 const CURRENT = /死了吗|去世了?吗|逝世了?吗|在世吗|健在吗|还活着吗|最新|最近.{0,15}(?:新闻|消息|情况)|(?:现任|今天的?(?:股价|价格|天气|行情|新闻))|\b(?:latest|still alive|current (?:price|president|ceo)|today.s (?:news|weather))\b|ล่าสุด/i
+// A spot quote names a present price. History, arithmetic, and explanation do not.
+const LIVE_QUOTE = /(?:现在|目前|当前|今天|今日|实时).{0,24}(?:多少钱|什么价|价钱|价格|价位|行情)|(?:多少钱|价钱|价格|行情|什么价).{0,10}(?:现在|目前|当前|今天)|现价|最新(?:价格|价|行情)|(?:what(?:'s| is)|how much (?:is|are|does)).{0,48}\b(?:price|worth|trading|cost)\b|\b(?:current|live|latest|today'?s)\b.{0,40}\b(?:price|quote)\b|\b(?:price|quote) (?:of|for)\b.{0,48}\b(?:now|today|currently|right now)\b|\bhow much (?:is|are|does)\b.{0,40}\b(?:now|today|currently|right now)\b|\b(?:price|quote)\b.{0,24}\b(?:now|today|currently)\b/i
+const NOT_FRESH_QUOTE = /(?:历史|曾经|以前|过去|那年|当时|原理|解释|什么是|如果|假如|假设|等于多少|\d{4}\s*年)|(?:\b(?:was|were|used to|historical|history|explain|calculate|hypothetical|if)\b|\bin\s+(?:19|20)\d{2}\b|\d+\s*(?:\*|x|×|times)\s*\d+)/i
+/** Shown to the summarizer for a live price. It must not invent a quote from a page date. */
+export const FRESH_QUOTE_RULE = 'For a fresh price, name the source, the currency, and the quote time when the excerpt states one. When the quote time is old or absent, say the current price cannot be verified. If the excerpt says the quote is delayed, say so. Do not treat the page publication date as the quote time or as proof of the latest price.'
+
+export function isLiveQuote(text: string): boolean {
+  return LIVE_QUOTE.test(text) && !NOT_FRESH_QUOTE.test(text)
+}
+
 const REFERENT = /^(?:一下|一下子|此事|这个|这件事|他|她|它|it|this|that|this (?:claim|question))?[。？！?.!\s]*$/i
 const NAMED = /[\u3400-\u9fff]{2,4}(?:·[\u3400-\u9fff]{2,4}){1,3}|\b[A-Z][a-z]+(?: [A-Z][a-z]+){1,2}\b/
 
@@ -42,7 +53,7 @@ export function classifyPublicWeb(messages: readonly PublicWebTurn[]): PublicWeb
   if (turn?.role !== 'user' || OFFLINE.test(turn.content)) return { kind: 'offline' }
   const text = turn.content.trim()
   const intent = SEARCH.exec(text)
-  if (!intent) return CURRENT.test(text) ? { kind: 'offer' } : { kind: 'offline' }
+  if (!intent) return CURRENT.test(text) || isLiveQuote(text) ? { kind: 'offer' } : { kind: 'offline' }
   if (!REQUEST_PREFIX.test(text.slice(0, intent.index))) return { kind: 'offline' }
   // An explicit topic takes precedence over the previous subject.
   const after = text.slice(intent.index + intent[0].length).replace(/^[\s:：，,]+|^(?:一下|关于)\s*/g, '').trim()

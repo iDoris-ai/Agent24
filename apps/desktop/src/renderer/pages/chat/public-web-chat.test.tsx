@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import ChatPage from '../Chat'
+import { FRESH_QUOTE_RULE } from '../../../shared/public-web-answer'
 import { setLocale } from '../../i18n'
 import { aside } from './skill-list-aside'
 
@@ -85,5 +86,38 @@ describe('ordinary chat public web search', () => {
     expect(await screen.findByText(/没有找到公开结果/)).toBeTruthy()
     expect(screen.queryByText(/健在/)).toBeNull()
     expect(proxy.mock.calls.some(([r]) => r.path === '/api/v1/chat' && r.body?.session_id)).toBe(false)
+  })
+
+  it('asks before a live price and labels a page date as not a quote', async () => {
+    setLocale('zh')
+    install()
+    const answer = '摘录没有给出可核对的报价时间。'
+    proxy.mockImplementation(async () => ({ ok: true, status: 200, data: { message: { content: answer } } }))
+    publicWebSearch.mockResolvedValue({
+      ok: true,
+      items: [{
+        title: '一篇旧文',
+        url: 'https://news.example/btc',
+        published_at: '2020-01-01T00:00:00.000Z',
+        text: 'Published 2020-01-01. Bitcoin was $7,200 in this article.',
+      }],
+    })
+    render(<ChatPage />)
+    await say('比特币现在是多少价钱？')
+    expect(await screen.findByText(/最新消息/)).toBeTruthy()
+    expect(publicWebSearch).not.toHaveBeenCalled()
+    expect(proxy).not.toHaveBeenCalled()
+    expect(screen.queryByText(/7,200|7200/)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '上网查一下' }))
+    expect(await screen.findByText(answer)).toBeTruthy()
+    expect(publicWebSearch).toHaveBeenCalledTimes(1)
+    expect(publicWebSearch.mock.calls[0][0].query).toBe('比特币现在是多少价钱')
+    const summary = proxy.mock.calls.map(([r]) => r.body).find(b => b?.messages?.[1]?.content.includes('7,200'))
+    expect(summary.messages[0].content).toContain(FRESH_QUOTE_RULE)
+    const asked = JSON.parse(summary.messages[1].content)
+    expect(asked.question).toBe('比特币现在是多少价钱')
+    expect(asked.evidence[0].published_at).toBe('2020-01-01T00:00:00.000Z')
+    expect(screen.queryByText(/^\$?7,?200$/)).toBeNull()
   })
 })

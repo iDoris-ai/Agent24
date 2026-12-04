@@ -62,6 +62,39 @@ it('keeps refusals offline, searches the requested topic, and uses only the rece
   expect(classifyPublicWeb([last('Alan Turing 的生平'),last('巴黎周末天气如何？'),last('那你再上网查一下')])).toEqual({kind:'search',query:'巴黎周末天气如何'})
 })
 
+describe('live quotes', () => {
+  const user = (content: string) => ({ role: 'user', content })
+  const ask = '比特币现在是多少价钱？'
+  const offer = { role: 'assistant', content: '这需要查证最新消息。要我上网查一下吗？' }
+
+  it('offers a Chinese or English spot quote and keeps that short topic after consent', () => {
+    expect(classifyPublicWeb([user(ask)])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb([user("What's the current Bitcoin price?")])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb([user('How much is Bitcoin right now?')])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb([
+      user(ask), offer,
+      user('这种时效性的问题，我要求你不仅仅使用你本地模型，还授权你去网上查询。'),
+    ])).toEqual({ kind: 'search', query: '比特币现在是多少价钱' })
+    expect(classifyPublicWeb([user(ask), offer, user('上网查一下')])).toEqual({ kind: 'search', query: '比特币现在是多少价钱' })
+    expect(classifyPublicWeb([
+      user("What's the current Bitcoin price?"),
+      { role: 'assistant', content: 'This needs current information. Would you like me to check online?' },
+      user('Please search the web'),
+    ])).toEqual({ kind: 'search', query: "What's the current Bitcoin price" })
+  })
+
+  it('keeps history, arithmetic, explanation, and an offline refusal on the local model', () => {
+    expect(classifyPublicWeb([user('不要联网，比特币现在是多少价钱？')])).toEqual({ kind: 'offline' })
+    expect(classifyPublicWeb([user('比特币2020年的价格是多少')])).toEqual({ kind: 'offline' })
+    expect(classifyPublicWeb([user('What was the Bitcoin price in 2020?')])).toEqual({ kind: 'offline' })
+    expect(classifyPublicWeb([user('如果比特币是100美元，买3个多少钱')])).toEqual({ kind: 'offline' })
+    expect(classifyPublicWeb([user('解释一下比特币的价格是怎么形成的')])).toEqual({ kind: 'offline' })
+    expect(classifyPublicWeb([user('1+1等于多少')])).toEqual({ kind: 'offline' })
+  })
+
+
+})
+
 describe('parseAgentReachSearch', () => {
   it('reads title, url, published_at and text, and keeps at most five', () => {
     const items = Array.from({ length: 6 }, (_, i) => ({

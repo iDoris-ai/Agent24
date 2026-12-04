@@ -6,6 +6,7 @@ import { execFile as execFileCb } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { cleanPublicQuery, parseAgentReachSearch, type PublicWebSearchResult } from '../shared/public-web-answer'
+import { defaultTickerFetch, fetchBtcUsdSpotQuote, isOrdinaryBtcUsdSpotQuery, type TickerFetch } from './spot-quote'
 
 const execFileDefault = promisify(execFileCb)
 
@@ -38,7 +39,13 @@ export function parsePublicWebSearchInput(input: unknown): { query: string; sess
 
 export async function searchPublicWeb(
   input: { query: string; sessionId: string; runIds: string[] },
-  deps: { executable: string; floor: (sessionId: string, runIds: readonly string[]) => Promise<PublicWebFloor>; execFile: PublicWebExec },
+  deps: {
+    executable: string
+    floor: (sessionId: string, runIds: readonly string[]) => Promise<PublicWebFloor>
+    execFile: PublicWebExec
+    fetchTicker?: TickerFetch
+    now?: () => number
+  },
 ): Promise<PublicWebSearchResult> {
   let floor: PublicWebFloor
   try {
@@ -50,6 +57,8 @@ export async function searchPublicWeb(
   if (floor === 'restricted' || floor === 'unknown') return { ok: false, reason: 'refused' }
   const query = cleanPublicQuery(input.query)
   if (!query) return { ok: false, reason: 'no-query' }
+  // A live BTC-USD quote is one fixed public request. It does not fall through to web search.
+  if (isOrdinaryBtcUsdSpotQuery(query)) return fetchBtcUsdSpotQuote(deps.fetchTicker ?? defaultTickerFetch(), deps.now ?? Date.now)
   let stdout = ''
   try {
     const homeBin = path.dirname(deps.executable)
