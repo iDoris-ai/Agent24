@@ -123,9 +123,13 @@ pub fn data_dir() -> Result<PathBuf, DataDirError> {
 /// Only `dir` itself is changed. Missing parents keep the process umask.
 /// A symlink is refused rather than followed. Parent symlinks are resolved
 /// before the home / shared-root check, so an alias of `HOME` or `/tmp` is
-/// still refused. An existing directory that already holds other files, is
-/// not owner-only, and has no Agent24 persistence marker is refused with its
-/// mode and contents left as they were.
+/// still refused. An existing directory is tightened when it is the standard
+/// data root, it already holds an Agent24 persistence file, it is empty, it
+/// is already owner-only, or its only top-level entry is a real `skills/`
+/// tree of real non-symlink `SKILL.md` files. Any other top-level content
+/// leaves the mode unchanged. Home, a shared root, and a common user
+/// directory directly under home stay unchanged when they are wider than
+/// owner-only.
 ///
 /// Non-Unix platforms only create the directory.
 pub fn ensure_owner_only_dir(dir: &Path) -> io::Result<()> {
@@ -230,14 +234,113 @@ const PERSISTENCE_MARKERS: &[&str] = &[
     "memory.db",
 ];
 
+/// Direct children of home that are not an Agent24 data root. Matched by
+/// name only when the parent is home, so a scratch directory with the same
+/// name can still be a dedicated root.
+#[cfg(unix)]
+const COMMON_USER_DIRS: &[&str] = &[
+    "Applications",
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+    "Sites",
+    "Templates",
+    "Videos",
+];
+
 #[cfg(unix)]
 fn may_tighten_existing(dir: &Path, resolved: &Path, meta: &std::fs::Metadata) -> io::Result<bool> {
     use std::os::unix::fs::PermissionsExt;
     // FU: a wide directory whose only extra entry is `.DS_Store` is refused.
-    if is_standard_root(resolved)? || has_persistence_marker(dir)? || is_empty_dir(dir)? {
+    if is_standard_root(resolved)? || has_persistence_marker(dir)? {
         return Ok(true);
     }
-    Ok(meta.permissions().mode() & 0o077 == 0)
+    let owner_only = meta.permissions().mode() & 0o077 == 0;
+    if is_common_user_dir(resolved)? {
+        return Ok(owner_only);
+    }
+    if is_empty_dir(dir)? || is_seeded_skills_root(dir)? {
+        return Ok(true);
+    }
+    Ok(owner_only)
+}
+
+/// `true` when `resolved` is a common user directory directly under home.
+#[cfg(unix)]
+fn is_common_user_dir(resolved: &Path) -> io::Result<bool> {
+    let Some(name) = resolved.file_name().and_then(|name| name.to_str()) else {
+        return Ok(false);
+    };
+    if !COMMON_USER_DIRS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(name))
+    {
+        return Ok(false);
+    }
+    let Some(parent) = resolved.parent() else {
+        return Ok(false);
+    };
+    for key in ["HOME", "LOCALAPPDATA"] {
+        if let Some(value) = std::env::var_os(key) {
+            let path = PathBuf::from(value);
+            if !path.is_absolute() {
+                continue;
+            }
+            match resolve_identity(&path) {
+                Ok(home) if home == parent => return Ok(true),
+                Ok(_) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The only top-level entry is a real `skills/` directory, and every child of
+/// that directory is a real skill directory with a real `SKILL.md`.
+/// Stops at the first unrelated top-level name. Does not read file contents.
+#[cfg(unix)]
+fn is_seeded_skills_root(dir: &Path) -> io::Result<bool> {
+    let mut skills = None;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if skills.is_some() || entry.file_name() != "skills" {
+            return Ok(false);
+        }
+        if !entry.file_type()?.is_dir() {
+            return Ok(false);
+        }
+        skills = Some(entry.path());
+    }
+    let Some(skills) = skills else {
+        return Ok(false);
+    };
+    let mut found = false;
+    for entry in std::fs::read_dir(skills)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            return Ok(false);
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return Ok(false);
+        };
+        if name.is_empty() || name.starts_with('.') {
+            return Ok(false);
+        }
+        match std::fs::symlink_metadata(entry.path().join("SKILL.md")) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => return Ok(false),
+            Ok(_) => found = true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(found)
 }
 
 #[cfg(unix)]
@@ -709,6 +812,171 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         assert!(super::ensure_owner_only_dir(&link).is_err());
         assert_eq!(mode_of(&real), 0o755);
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[cfg(unix)]
+    fn write_real_skill(root: &Path, id: &str, body: &str) {
+        let dir = root.join("skills").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), body).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn seeded_skills_root_is_tightened_without_touching_its_parent() {
+        let parent = scratch("skills-ok");
+        set_mode(&parent, 0o755);
+        let data = parent.join("custom-root");
+        std::fs::create_dir(&data).unwrap();
+        set_mode(&data, 0o755);
+        write_real_skill(
+            &data,
+            "weekly-report",
+            "---\nname: weekly-report\n---\nhello\n",
+        );
+        std::fs::write(
+            data.join("skills").join("weekly-report").join("notes.txt"),
+            "asset",
+        )
+        .unwrap();
+        write_real_skill(&data, "other-skill", "---\nname: other-skill\n---\n");
+        super::ensure_owner_only_dir(&data).unwrap();
+        assert_eq!(mode_of(&data), 0o700);
+        assert_eq!(mode_of(&parent), 0o755);
+        assert_eq!(
+            std::fs::read_to_string(data.join("skills").join("weekly-report").join("SKILL.md"))
+                .unwrap(),
+            "---\nname: weekly-report\n---\nhello\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(data.join("skills").join("weekly-report").join("notes.txt"))
+                .unwrap(),
+            "asset"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn skills_root_with_an_unrelated_file_is_refused_and_left_unchanged() {
+        let parent = scratch("skills-extra");
+        set_mode(&parent, 0o755);
+        let data = parent.join("project");
+        std::fs::create_dir(&data).unwrap();
+        set_mode(&data, 0o755);
+        write_real_skill(&data, "weekly-report", "hello\n");
+        std::fs::write(data.join("report.txt"), "mine").unwrap();
+        let stray = parent.join("stray-skills");
+        std::fs::create_dir(&stray).unwrap();
+        set_mode(&stray, 0o755);
+        write_real_skill(&stray, "weekly-report", "hello\n");
+        std::fs::write(stray.join("skills").join("README.md"), "nope").unwrap();
+        for dir in [&data, &stray] {
+            let err = super::ensure_owner_only_dir(dir).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("choose a dedicated Agent24 directory"),
+                "{err}"
+            );
+            assert_eq!(mode_of(dir), 0o755);
+        }
+        assert_eq!(mode_of(&parent), 0o755);
+        assert_eq!(
+            std::fs::read_to_string(data.join("report.txt")).unwrap(),
+            "mine"
+        );
+        assert_eq!(
+            std::fs::read_to_string(stray.join("skills").join("README.md")).unwrap(),
+            "nope"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_symlink_in_the_skills_tree_does_not_dedicate_the_root() {
+        let parent = scratch("skills-link");
+        set_mode(&parent, 0o755);
+        let real_skill = parent.join("real-skill");
+        std::fs::create_dir_all(real_skill.join("weekly-report")).unwrap();
+        std::fs::write(real_skill.join("weekly-report").join("SKILL.md"), "hello\n").unwrap();
+        let real_md = parent.join("real-skill.md");
+        std::fs::write(&real_md, "hello\n").unwrap();
+
+        let linked_root = parent.join("linked-skills");
+        std::fs::create_dir(&linked_root).unwrap();
+        set_mode(&linked_root, 0o755);
+        std::os::unix::fs::symlink(&real_skill, linked_root.join("skills")).unwrap();
+
+        let linked_id = parent.join("linked-id");
+        std::fs::create_dir_all(linked_id.join("skills")).unwrap();
+        set_mode(&linked_id, 0o755);
+        std::os::unix::fs::symlink(
+            real_skill.join("weekly-report"),
+            linked_id.join("skills").join("weekly-report"),
+        )
+        .unwrap();
+
+        let linked_md = parent.join("linked-md");
+        let skill = linked_md.join("skills").join("weekly-report");
+        std::fs::create_dir_all(&skill).unwrap();
+        set_mode(&linked_md, 0o755);
+        std::os::unix::fs::symlink(&real_md, skill.join("SKILL.md")).unwrap();
+
+        for dir in [&linked_root, &linked_id, &linked_md] {
+            assert!(
+                super::ensure_owner_only_dir(dir).is_err(),
+                "{}",
+                dir.display()
+            );
+            assert_eq!(mode_of(dir), 0o755);
+        }
+        assert_eq!(mode_of(&parent), 0o755);
+        assert_eq!(
+            std::fs::read_to_string(real_skill.join("weekly-report").join("SKILL.md")).unwrap(),
+            "hello\n"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn common_user_directories_under_home_are_not_chmodded() {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let home_id = super::resolve_identity(&home).unwrap();
+        for name in ["Documents", "Desktop", "Downloads", "Library"] {
+            let path = home.join(name);
+            let id = super::resolve_identity(&path).unwrap();
+            assert!(
+                super::is_common_user_dir(&id).unwrap(),
+                "{name} under home must stay out of the skills exception"
+            );
+            assert_eq!(id.parent(), Some(home_id.as_path()));
+            if !path.is_dir() {
+                continue;
+            }
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+            let before = mode_of(&path);
+            let allow = super::may_tighten_existing(&path, &id, &meta).unwrap();
+            assert_eq!(mode_of(&path), before, "{name} was chmod'd");
+            if before & 0o077 != 0 && !super::has_persistence_marker(&path).unwrap() {
+                assert!(!allow, "{name} would be chmod'd");
+            }
+        }
+        let parent = scratch("docs-name");
+        set_mode(&parent, 0o755);
+        let named = parent.join("Documents");
+        std::fs::create_dir(&named).unwrap();
+        set_mode(&named, 0o755);
+        write_real_skill(&named, "weekly-report", "hello\n");
+        assert!(!super::is_common_user_dir(&super::resolve_identity(&named).unwrap()).unwrap());
+        super::ensure_owner_only_dir(&named).unwrap();
+        assert_eq!(mode_of(&named), 0o700);
+        assert_eq!(mode_of(&parent), 0o755);
         let _ = std::fs::remove_dir_all(&parent);
     }
 }
