@@ -442,6 +442,7 @@ M2 规划新增独立的模块管理页面，展示所有已注册能力模块�
 ## M3 功能验证清单（实现中，feat/m3-module-installer 分支）
 
 > 以下功能已在 `feat/m3-module-installer` 分支实现，PR#13 open，待 David review 合并到 main。
+> **UI-39（2026-12）**：`packages/node-daemon` 参考进程不再执行本节的 npm 安装、卸载或 `require` 加载，启动也不恢复旧的社区包。下面的步骤不能当作当前行为。外部领域模块走 Rust daemon 的 `agent24 os`。
 
 ### 1. 社区模块 npm 安装
 

@@ -297,11 +297,33 @@ pub struct ChatMessage {
     pub content: String,
 }
 
+/// Per-turn native thinking for one ordinary chat or run.
+/// `direct` disables native thinking on this call only.
+/// `deep` does not. Omitted keeps today's request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatThinking {
+    Direct,
+    Deep,
+}
+
+impl ChatThinking {
+    /// True only for an explicit `direct` choice. Omitted and `deep` leave the
+    /// provider's own thinking default, which is today's behavior.
+    pub fn disables_native_thinking(mode: Option<Self>) -> bool {
+        matches!(mode, Some(Self::Direct))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ChatRequest {
     /// Confirmation for this request only; never inherited by later requests.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idoris_headroom_confirmed: bool,
+    /// Omit or null to keep today's body. Not persisted, and never a reason
+    /// to change the model, the messages, or `max_tokens`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ChatThinking>,
     pub messages: Vec<ChatMessage>,
     #[serde(default)]
     pub model: Option<String>,
@@ -481,6 +503,10 @@ pub struct RunCreate {
     /// Confirmation for the first model call only; never persisted or resumed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idoris_headroom_confirmed: bool,
+    /// Same choice as [`ChatRequest::thinking`]. Process-local for the run's
+    /// main completions; omit or null leaves them as they are today.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ChatThinking>,
     /// Omit/null to create a transient run
     #[serde(default)]
     pub session_id: Option<String>,
@@ -1295,5 +1321,57 @@ mod risk_class_tests {
         // why every decision point must read `risk_class`, never this field.
         assert!(!info.requires_approval);
         assert!(info.risk_class.requires_approval());
+    }
+}
+
+#[cfg(test)]
+mod chat_thinking_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn omitted_thinking_stays_off_the_wire_and_does_not_disable() {
+        let raw = r#"{"messages":[{"role":"user","content":"你现在用的什么模型"}]}"#;
+        let chat: ChatRequest = serde_json::from_str(raw).unwrap();
+        assert!(chat.thinking.is_none());
+        assert!(!ChatThinking::disables_native_thinking(chat.thinking));
+        let value = serde_json::to_value(&chat).unwrap();
+        assert!(value.get("thinking").is_none());
+        assert_eq!(value["messages"][0]["content"], "你现在用的什么模型");
+
+        let run: RunCreate = serde_json::from_str(r#"{"prompt":"你现在用的什么模型"}"#).unwrap();
+        assert!(run.thinking.is_none());
+        assert!(!ChatThinking::disables_native_thinking(run.thinking));
+        assert!(
+            serde_json::to_value(&run)
+                .unwrap()
+                .get("thinking")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn direct_disables_native_thinking_and_deep_does_not() {
+        let direct: ChatRequest = serde_json::from_str(
+            r#"{"messages":[{"role":"user","content":"hi"}],"thinking":"direct"}"#,
+        )
+        .unwrap();
+        assert_eq!(direct.thinking, Some(ChatThinking::Direct));
+        assert!(ChatThinking::disables_native_thinking(direct.thinking));
+        let deep: RunCreate = serde_json::from_str(r#"{"prompt":"hi","thinking":"deep"}"#).unwrap();
+        assert_eq!(deep.thinking, Some(ChatThinking::Deep));
+        assert!(!ChatThinking::disables_native_thinking(deep.thinking));
+        assert_eq!(deep.prompt, "hi");
+    }
+
+    #[test]
+    fn an_unknown_thinking_value_is_rejected() {
+        assert!(
+            serde_json::from_str::<ChatRequest>(
+                r#"{"messages":[{"role":"user","content":"hi"}],"thinking":"fast"}"#
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_str::<RunCreate>(r#"{"prompt":"hi","thinking":null}"#).is_ok());
     }
 }

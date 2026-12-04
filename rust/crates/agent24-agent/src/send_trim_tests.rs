@@ -258,6 +258,7 @@ async fn send_copy_keeps_user_prompt_shaped_like_recall() {
     let shaped = block(&[&facts[0]]);
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -307,6 +308,7 @@ async fn send_copy_keeps_session_history_shaped_like_recall() {
         .unwrap();
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -343,6 +345,7 @@ async fn send_copy_trims_revoked_ids_from_real_host_recall() {
     let facts = live_assertions(&kv, &["I am allergic to peanuts"]).await;
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,

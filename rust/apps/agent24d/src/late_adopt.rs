@@ -273,7 +273,7 @@ fn canonical_name(name: &str) -> Option<&'static str> {
         .find(|candidate| *candidate == name)
 }
 
-fn bundled_name_of_path(path: &str) -> Option<&'static str> {
+pub(crate) fn bundled_name_of_path(path: &str) -> Option<&'static str> {
     let rest = path.strip_prefix("/api/v1/")?;
     let name = rest.split('/').next()?;
     if name.is_empty() {

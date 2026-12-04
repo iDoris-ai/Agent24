@@ -381,6 +381,7 @@ impl Handler for AssistantChatHandler {
                     let response = crate::routes::chat_response(
                         state.chat.clone(),
                         ChatRequest {
+                            thinking: None,
                             messages: vec![ChatMessage {
                                 role: "user".into(),
                                 content: p.text.clone(),
@@ -392,6 +393,7 @@ impl Handler for AssistantChatHandler {
                         run_id.clone(),
                         cancel.clone(),
                         Some(system),
+                        &agent24_core::util::ulid(),
                     )
                     .await;
                     let value = response_value(response).await?;

@@ -192,6 +192,7 @@ async fn run_prompt(
         .map_err(|e| format!("connecting event stream: {e}"))?;
 
     let create = RunCreate {
+        thinking: None,
         knowledge_query: None,
         knowledge_judge: None,
         idoris_headroom_confirmed: false,

@@ -1,5 +1,6 @@
 pub(crate) fn create() -> RunCreate {
     RunCreate {
+        thinking: None,
         knowledge_query: None,
         knowledge_judge: None,
         idoris_headroom_confirmed: false,
@@ -72,6 +73,7 @@ async fn unknown_session_is_rejected() {
     let (manager, _sink, _store) = manager_with(Arc::new(FixedProvider)).await;
     let err = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -162,6 +164,7 @@ async fn only_a_run_that_names_a_knowledge_binding_is_offered_a_tool_that_needs_
     wait_terminal(&store, &unbound.id).await;
     let bound = manager
         .start_run(RunCreate {
+            thinking: None,
             idoris_headroom_confirmed: false,
             knowledge_binding_id: Some("b1".to_owned()),
             ..create()
@@ -292,6 +295,7 @@ async fn a_knowledge_query_is_searched_before_the_model_and_only_hits_go_in() {
         let (manager, _sink, store) = manager_with_tools(provider.clone(), tools).await;
         let run = manager
             .start_run(RunCreate {
+                thinking: None,
                 prompt: format!("（知识库已开启）\n{query}"),
                 knowledge_binding_id: binding.map(str::to_owned),
                 knowledge_query: Some(query.to_owned()),
@@ -399,6 +403,7 @@ async fn a_knowledge_judge_decides_whether_the_query_is_searched_first() {
         let (manager, _sink, store) = manager_with_tools(provider.clone(), tools).await;
         let run = manager
             .start_run(RunCreate {
+                thinking: None,
                 prompt: "（知识库已开启）\n烧开水要多久".into(),
                 knowledge_binding_id: Some("b1".into()),
                 knowledge_query: Some("烧开水要多久".into()),
@@ -447,6 +452,7 @@ async fn a_remember_turn_is_offered_no_tools() {
     for prompt in ["记住：我最喜欢的水果是芒果。", "把这句话改得礼貌一点"] {
         let run = manager
             .start_run(RunCreate {
+                thinking: None,
                 prompt: prompt.into(),
                 ..create()
             })
@@ -524,6 +530,7 @@ async fn before_execute_is_not_called_for_a_run_that_was_not_created() {
     let err = manager
         .start_run_then(
             RunCreate {
+                thinking: None,
                 idoris_headroom_confirmed: false,
                 session_id: Some("sess_nope".to_owned()),
                 ..create()
@@ -539,6 +546,7 @@ async fn before_execute_is_not_called_for_a_run_that_was_not_created() {
     let err = manager
         .start_run_then(
             RunCreate {
+                thinking: None,
                 idoris_headroom_confirmed: false,
                 workspace_id: Some(
                     agent24_protocol::WorkspaceId::parse("ws_01J5M4Q2Y7N8P9R0S1T2V3W4X5")
@@ -907,6 +915,7 @@ async fn a_failed_first_search_or_a_plan_run_goes_on_without_it() {
             manager_with_tools(provider.clone(), ToolRegistry::new().with(stub.clone())).await;
         let run = manager
             .start_run(RunCreate {
+                thinking: None,
                 prompt: "烧开水要多久".into(),
                 knowledge_binding_id: Some("b1".into()),
                 knowledge_query: Some("烧开水要多久".into()),
@@ -974,6 +983,7 @@ async fn a_refused_first_search_is_recorded_as_denied_and_the_answer_still_comes
     .await;
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             prompt: "烧开水要多久".into(),
             knowledge_binding_id: Some("b1".into()),
             knowledge_query: Some("烧开水要多久".into()),

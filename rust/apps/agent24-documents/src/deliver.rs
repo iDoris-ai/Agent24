@@ -101,18 +101,10 @@ const WORD_PARTS_MAX: usize = 64;
 fn word_parts(docx: &[u8]) -> Result<Vec<String>, PatchError> {
     let archive = zip::ZipArchive::new(std::io::Cursor::new(docx))
         .map_err(|e| PatchError::NotDocx(e.to_string()))?;
-    let names: Vec<String> = archive
-        .file_names()
-        .filter(|n| {
-            n.strip_prefix("word/")
-                .is_some_and(|rest| !rest.contains('/') && rest.ends_with(".xml"))
-        })
-        .map(str::to_owned)
-        .collect();
-    if names.len() > WORD_PARTS_MAX {
-        return Err(PatchError::TooLarge);
-    }
-    Ok(names)
+    crate::docx_patch::matching_part_names(&archive, WORD_PARTS_MAX, |name| {
+        name.strip_prefix("word/")
+            .is_some_and(|rest| !rest.contains('/') && rest.ends_with(".xml"))
+    })
 }
 
 /// `docProps/app.xml` with the text of `Company` and `Manager` emptied.

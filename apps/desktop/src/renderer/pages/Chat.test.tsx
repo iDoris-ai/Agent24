@@ -56,8 +56,51 @@ describe('ChatPage', () => {
       expect(screen.getByText('Hello from AI!')).toBeInTheDocument()
     })
     expect(mockBackendProxy).toHaveBeenCalledWith(
-      expect.objectContaining({ method: 'POST', path: '/api/v1/chat' }),
+      expect.objectContaining({
+        method: 'POST',
+        path: '/api/v1/chat',
+        body: expect.objectContaining({
+          thinking: 'direct',
+          messages: [expect.objectContaining({ role: 'user', content: 'Hi there' })],
+        }),
+      }),
     )
+  })
+
+  it('asks the selected model what it is, and can think on the next turn only', async () => {
+    mockBackendProxy.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { message: { content: 'fixture-model' }, model_id: 'fixture-model' },
+    })
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: '你现在用的什么模型' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    await screen.findByText('fixture-model')
+    const asked = mockBackendProxy.mock.calls.map(([req]) => req)
+    expect(asked.some((req) => req.method === 'GET' && String(req.path).includes('/models'))).toBe(false)
+    expect(asked.filter((req) => req.method === 'POST' && req.path === '/api/v1/chat')).toEqual([
+      expect.objectContaining({
+        body: expect.objectContaining({
+          thinking: 'direct',
+          messages: [expect.objectContaining({ role: 'user', content: '你现在用的什么模型' })],
+        }),
+      }),
+    ])
+    fireEvent.click(screen.getByRole('radio', { name: '深度思考' }))
+    fireEvent.change(textarea, { target: { value: '再想深一点' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    await waitFor(() => expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({
+      body: expect.objectContaining({
+        thinking: 'deep',
+        messages: expect.arrayContaining([
+          expect.objectContaining({ role: 'user', content: '你现在用的什么模型' }),
+          expect.objectContaining({ role: 'assistant', content: 'fixture-model' }),
+          expect.objectContaining({ role: 'user', content: '再想深一点' }),
+        ]),
+      }),
+    })))
   })
 
   // D2: saved only when pressed, only under a reply of the model's.
@@ -449,7 +492,7 @@ describe('ChatPage with Knowledge', () => {
     await waitFor(() => expect(screen.getByText('from the knowledge base')).toBeInTheDocument(), { timeout: 3000 })
     expect(screen.getByText(chatMessages.zh['knowledge.via'])).toBeInTheDocument()
     expect(screen.queryByText(/本次没有读到/)).not.toBeInTheDocument()
-    expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: '/api/v1/runs', body: { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's1', ...knowledgeBody('second', 'first') } }))
+    expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: '/api/v1/runs', body: { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's1', thinking: 'direct', ...knowledgeBody('second', 'first') } }))
   })
 
   // M1 (General/PM 11-21): the line under the answer is the daemon's record
@@ -908,7 +951,7 @@ describe('ChatPage with Knowledge', () => {
     fireEvent.change(textarea, { target: { value: 'second' } })
     fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
     await waitFor(() => expect(screen.getByText('answer two')).toBeInTheDocument(), { timeout: 3000 })
-    expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: '/api/v1/runs', body: { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's2', ...knowledgeBody('second') } }))
+    expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: '/api/v1/runs', body: { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's2', thinking: 'direct', ...knowledgeBody('second') } }))
   })
 
   // Mutation: pass skill_id only while creating the run session (the first round) and the second expectation goes red.
@@ -946,8 +989,8 @@ describe('ChatPage with Knowledge', () => {
 
     const runs = mockBackendProxy.mock.calls.map(([req]) => req).filter((req) => req.method === 'POST' && req.path === '/api/v1/runs')
     expect(runs.map((req) => req.body)).toEqual([
-      { prompt: `${KNOWLEDGE_HINT}\nfirst`, session_id: 's1', skill_id: 'live', ...knowledgeBody('first') },
-      { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's1', skill_id: 'live', ...knowledgeBody('second', 'first') },
+      { prompt: `${KNOWLEDGE_HINT}\nfirst`, session_id: 's1', skill_id: 'live', thinking: 'direct', ...knowledgeBody('first') },
+      { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's1', skill_id: 'live', thinking: 'direct', ...knowledgeBody('second', 'first') },
     ])
   })
 
@@ -1082,8 +1125,8 @@ describe('ChatPage with Knowledge', () => {
     await waitFor(() => expect(screen.getByText('ans two')).toBeInTheDocument(), { timeout: 3000 })
     const runs = posts().filter((req) => req.path === '/api/v1/runs')
     expect(runs.map((req) => req.body)).toEqual([
-      { prompt: 'one', session_id: 's1', skill_id: 'live' },
-      { prompt: 'two', session_id: 's1', skill_id: 'live' },
+      { prompt: 'one', session_id: 's1', skill_id: 'live', thinking: 'direct' },
+      { prompt: 'two', session_id: 's1', skill_id: 'live', thinking: 'direct' },
     ])
     expect(posts().filter((req) => req.path === '/api/v1/chat' && req.body.session_id)).toHaveLength(1)
     // The old conversation's last saved record is untouched by anything that followed.
@@ -1303,6 +1346,33 @@ describe('ChatPage with Knowledge switched On but not in effect', () => {
   it('says nothing about Knowledge while the switch is Off', async () => {
     await askPlain({ enabled: false, active: false })
     expect(screen.queryByText(chatMessages.zh['knowledge.inactive'])).not.toBeInTheDocument()
+    expect(screen.queryByText(chatMessages.zh['knowledge.setup'])).not.toBeInTheDocument()
+  })
+
+  it('says to finish Knowledge setup when the remote service has no address or base', async () => {
+    Object.defineProperty(window, 'agent24', {
+      value: {
+        backendProxy: aside(mockBackendProxy),
+        knowledge: { status: vi.fn().mockResolvedValue({ enabled: true, active: false, source: 'remote', endpoint: '', knowledgeBaseIds: [] }) },
+      },
+      writable: true,
+      configurable: true,
+    })
+    mockBackendProxy.mockResolvedValue({ ok: true, status: 200, data: { message: { content: '工本费是 10 元。' } } })
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: '工本费多少？' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    await waitFor(() => expect(screen.getByText('工本费是 10 元。')).toBeInTheDocument(), { timeout: 3000 })
+    expect(screen.getByText(chatMessages.zh['knowledge.setup'])).toBeInTheDocument()
+    expect(screen.queryByText(chatMessages.zh['knowledge.inactive'])).not.toBeInTheDocument()
+    expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({
+      method: 'POST',
+      path: '/api/v1/chat',
+      body: expect.objectContaining({
+        messages: [expect.objectContaining({ role: 'user', content: '工本费多少？' })],
+      }),
+    }))
   })
 })
 
@@ -1397,8 +1467,8 @@ describe('ChatPage with Knowledge when iDoris needs reserved memory', () => {
     await waitFor(() => expect(screen.getByText('loaded with knowledge')).toBeInTheDocument(), { timeout: 3000 })
     const runs = mockBackendProxy.mock.calls.map(([req]) => req).filter((req) => req.method === 'POST' && req.path === '/api/v1/runs')
     expect(runs.map((req) => req.body)).toEqual([
-      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', ...knowledgeBody('q') },
-      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', idoris_headroom_confirmed: true, ...knowledgeBody('q') },
+      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', thinking: 'direct', ...knowledgeBody('q') },
+      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', thinking: 'direct', idoris_headroom_confirmed: true, ...knowledgeBody('q') },
     ])
     expect(sessions).toBe(1)
   })

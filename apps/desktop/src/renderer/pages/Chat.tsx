@@ -17,7 +17,7 @@ import KnowledgeCitationCard from './chat/KnowledgeCitationCard'
 import { TurnRail } from './chat/TurnRail'
 import { Markdown } from '../components/Markdown'
 import { activeTurn, buildTurns } from './chat/turns'
-import { answeredTurns, generateTitle, promptTitle, titleDue } from './chat/title'
+import { promptTitle } from './chat/title'
 import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, promotionDue, type ChatHistoryRecord } from '../../shared/chat-history'
 import { DraftAttachments, useKnowledgeDraft } from './chat/knowledge-draft'
 import { namedDocument, runDocIntent } from './chat/doc-intent-run'
@@ -45,8 +45,8 @@ import {
 import { choiceText, deletePrompt, deleteTargetOf, type DeleteCandidate } from './chat/delete-target'
 import { extractFields, extractText, fieldNamesFromModel, type ExtractCardData } from './documents/doc-extract'
 import {
-  forgetPromotion, getHistoryState, historyAvailable, loadConversation, markConversationSeen, promoteRun, registerChatPage, restoreConversation, saveConversation,
-  setActiveConversation, setChatBusy, subscribeHistory, titleConversation,
+  forgetPromotion, getHistoryState, loadConversation, markConversationSeen, promoteRun, registerChatPage, restoreConversation, saveConversation,
+  setActiveConversation, setChatBusy, subscribeHistory,
 } from './chat/history'
 import { SkillPicker } from './chat/SkillPicker'
 import { Note, warnedText } from './chat/Note'
@@ -83,9 +83,9 @@ interface AssistantMessage {
   facts?: Facts | null
   /** L7-K1: where the run's searches found passages, library by library. */
   cited?: NonNullable<Parameters<typeof KnowledgeCitationCard>[0]['found']>
-  /** Answered without Knowledge although its switch is On: main had no
-   *  binding for a run, so the turn went to `/api/v1/chat`. */
-  knowledgeInactive?: boolean
+  /** Answered without Knowledge although its switch is On. `setup` is an
+   *  incomplete remote service; `inactive` is on but not in effect. */
+  knowledgeNotice?: 'inactive' | 'setup'
   /** K2: Knowledge is On but its server did not answer the check before this
    *  turn (unreachable / unauthorized / not_found): answered without it. */
   knowledgeDown?: KnowledgeDown
@@ -163,11 +163,22 @@ export function genChatSessionId(): string {
 
 type KnowledgeDown = 'unreachable' | 'unauthorized' | 'not_found'
 
+function knowledgeNoticeFor(
+  knowledge: { enabled?: boolean; source?: string; endpoint?: string; knowledgeBaseIds?: readonly string[] } | null,
+  down: KnowledgeDown | null,
+): 'inactive' | 'setup' | undefined {
+  if (knowledge?.enabled !== true || down !== null) return undefined
+  const incomplete = knowledge.source === 'remote'
+    && ((knowledge.endpoint ?? '').trim() === '' || (knowledge.knowledgeBaseIds ?? []).length === 0)
+  return incomplete ? 'setup' : 'inactive'
+}
+
 /** `shown`: the assistant is the page showing, so the right column is its. */
 export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   const t = useT(chatMessages)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
+  const [thinking, setThinking] = useState<'direct' | 'deep'>('direct')
   const [loading, setLoading] = useState(false)
   // One id per conversation. ChatPage stays mounted for the whole app
   // lifetime (M1-T14), so a new conversation is started explicitly via
@@ -216,9 +227,6 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   // Bumped by every switch of conversation (new chat, opening one): a load
   // that finishes after a newer switch is dropped.
   const switchGen = useRef(0)
-  // UI-04 T2: conversations whose title the model has been asked for (or
-  // will not be: one opened from the history), so it is asked once at most.
-  const titleAsked = useRef(new Set<string>())
 
   useEffect(() => { setChatBusy(loading) }, [loading])
   useEffect(() => { showingConversation(sessionId) }, [sessionId])
@@ -241,23 +249,6 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       if (!ok && lastSaved.current === body) lastSaved.current = ''
     })
   }, [messages, sessionId])
-
-  // UI-04 T2: once a new conversation's first turn is answered (or its
-  // second or third, when the prompts so far were too short to say much),
-  // the model is asked for its title, once, in the background. It goes to
-  // `/api/v1/chat` without `session_id`: no memory, local models only. A
-  // failure leaves the first prompt's title; a rename always wins.
-  useEffect(() => {
-    if (loading || titleAsked.current.has(sessionId) || !historyAvailable()) return
-    const turns = answeredTurns(messages)
-    if (!titleDue(turns)) return
-    titleAsked.current.add(sessionId)
-    const id = sessionId
-    if (getHistoryState().items.find(item => item.id === id)?.title_source === 'user') return
-    void generateTitle(window.agent24.backendProxy, turns).then(title => {
-      if (title) void titleConversation(id, title)
-    })
-  }, [messages, sessionId, loading])
 
   useEffect(() => {
     // Only the message list scrolls: scrollIntoView would also scroll every
@@ -320,6 +311,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       messages: [...messages.filter(m => m.role === 'assistant' || m.delivery.kind === 'sent'), userMsg]
         .map(m => ({ role: m.role, content: m.content })),
       session_id: sessionId,
+      thinking,
     }
     draft.apply(request)
     setMessages(prev => [...prev, userMsg])
@@ -785,8 +777,6 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       return
     }
     const restored = fromRecord(record)
-    // Its title was settled when it was new; continuing it asks for none.
-    titleAsked.current.add(record.id)
     stamps.current = record.messages.map(m => m.at)
     lastSaved.current = JSON.stringify(toRecord(record.id, restored, stamps.current))
     setMessages(restored)
@@ -878,9 +868,9 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       await replyWithKnowledge(index, asked, knowledge?.active === true, ask ? knowledgeFirst(last.content, before) : resumed)
       return
     }
-    // On but not in effect (no binding, e.g. a daemon started from the CLI):
-    // the reply still comes, and says it did not use Knowledge.
-    const knowledgeInactive = knowledge?.enabled === true && knowledgeDown === null
+    // On but not in effect: the reply still comes from the selected model.
+    // An incomplete remote setup says so; anything else keeps the longer note.
+    const knowledgeNotice = knowledgeNoticeFor(knowledge, knowledgeDown)
 
     // Call backend LLM gateway via IPC proxy
     try {
@@ -933,7 +923,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
         totalMs: server.totalMs ?? totalMs,
       }
       setDelivery(index, { kind: 'sent' })
-      setMessages(prev => [...prev, { role: 'assistant', content: reply, suffix, memoryReceipt, knowledgeInactive, ...(knowledgeDown ? { knowledgeDown } : {}) }])
+      setMessages(prev => [...prev, { role: 'assistant', content: reply, suffix, memoryReceipt, knowledgeNotice, ...(knowledgeDown ? { knowledgeDown } : {}) }])
     } catch (e) {
       setDelivery(index, { kind: 'notSent' })
       // `failure.code` above is the only input: `backend_not_ready` gets the
@@ -971,7 +961,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
               setAwaitingApproval(waiting)
               if (runId && promotionDue({ status: waiting ? 'awaiting_approval' : 'running', replyEnded: false })) void promoteRun(conversation, runId)
             },
-          }, request.idoris_headroom_confirmed === true, skillForConversation(conversation), first)
+          }, request.idoris_headroom_confirmed === true, skillForConversation(conversation), first, request.thinking === 'deep' ? 'deep' : request.thinking === 'direct' ? 'direct' : null)
       }
       let turn = await ask()
       // The daemon ties a session to one activation of the binding; after a
@@ -1168,8 +1158,8 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
               )}
               {m.role === 'assistant' && m.facts && <KnowledgeFactsRow facts={m.facts} />}
               {m.role === 'assistant' && m.cited && m.cited.length > 0 && <KnowledgeCitationCard found={m.cited} />}
-              {m.role === 'assistant' && m.knowledgeInactive && (
-                <Note tone="warning">{t('knowledge.inactive')}</Note>
+              {m.role === 'assistant' && m.knowledgeNotice && (
+                <Note tone="warning">{t(m.knowledgeNotice === 'setup' ? 'knowledge.setup' : 'knowledge.inactive')}</Note>
               )}
               {m.role === 'assistant' && m.documents && <DocumentsOutcome documents={m.documents} />}
               {m.role === 'assistant' && m.knowledgeDown && (
@@ -1218,7 +1208,12 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
           <button className="btn" disabled={history.archiving.includes(sessionId)}
             onClick={() => void restoreConversation(sessionId)}>{t('archived.restore')}</button>
         </div>
-      ) : <div className="chat-input-bar">
+      ) : <>
+      <div className="chat-thinking" role="radiogroup" aria-label={t('thinking.label')}>
+        <button type="button" role="radio" aria-checked={thinking === 'direct'} onClick={() => setThinking('direct')}>{t('thinking.direct')}</button>
+        <button type="button" role="radio" aria-checked={thinking === 'deep'} onClick={() => setThinking('deep')}>{t('thinking.deep')}</button>
+      </div>
+      <div className="chat-input-bar">
         <textarea
           ref={textareaRef}
           className="chat-input"
@@ -1236,7 +1231,8 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
         >
           <Icon name="send" />
         </button>
-      </div>}
+      </div>
+      </>}
     </div>
   )
 }
