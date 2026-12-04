@@ -2677,6 +2677,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/briefings/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fetch the day's mushroom posts and ask Sin90 for a briefing
+         * @description Everyday `briefing.generate`. A first-party shell calls this without
+         *     elevation. The daemon fetches the mushroom feed, keeps items that went
+         *     live on `date` in the daemon's local time zone (`publishedAt`; the bare
+         *     `pubDate` when absent), once per id and at most 50, and forwards them to
+         *     Sin90. Sin90's status code and body are returned unchanged. Sin90
+         *     requires its human actor key for this write: the caller's
+         *     `x-sin90-actor-key` header is passed on and not stored. An omitted
+         *     `date` uses the daemon machine's local calendar date. A feed failure
+         *     is `502` `feed_unavailable` and does not call Sin90. An empty day is
+         *     still forwarded.
+         */
+        post: operations["generateBriefing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -10722,6 +10751,63 @@ export interface operations {
             };
             /** @description Storage failure, or a corrupt pointer row */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    generateBriefing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** @description Caller-local calendar date (`YYYY-MM-DD`). */
+                    date?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Sin90 briefing object, returned unchanged */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description `invalid_request` when date is not YYYY-MM-DD */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description The mushroom feed could not be fetched or parsed (`feed_unavailable`) */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Sin90 is not running */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

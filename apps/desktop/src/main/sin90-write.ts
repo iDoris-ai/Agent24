@@ -9,6 +9,10 @@ import { sendModuleWrite } from './module-delegation'
 import { readInstalledHumanKey, type HumanKey } from './sin90-key'
 
 const ID = /^[A-Za-z0-9_-]{1,80}$/
+const BRIEFING_ID = /^[A-Za-z0-9_-]{1,200}$/
+const BRIEFING_DATE = /^\d{4}-\d{2}-\d{2}$/
+/** Feed fetch (15s) plus Sin90's model call (60s in the daemon). */
+const BRIEFING_GENERATE_TIMEOUT_MS = 90_000
 const ISO_WEEK = /^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/
 const TASK_TO = new Set(['planned', 'in_progress', 'done', 'dropped'])
 const WEEK_TO = new Set(['active', 'reviewing', 'closed'])
@@ -23,7 +27,7 @@ const TEMPLATE_LANGS = new Set(['zh', 'en', 'th'])
 export interface Sin90Caller {
   key: () => HumanKey
   /** `actorKey` is null for reads. Writes always pass the human key. */
-  request: (req: BackendProxyRequest, actorKey: string | null) => Promise<BackendProxyResponse>
+  request: (req: BackendProxyRequest, actorKey: string | null, timeoutMs?: number) => Promise<BackendProxyResponse>
 }
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -289,6 +293,23 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
       if (typeof name !== 'string' || !BACKUP_NAME.test(name)) return bad()
       return caller.request(route('POST', '/api/v1/sin90/data/restore-backup', { name }), human)
     }
+    case 'briefingGenerate': {
+      // The daemon fetches the feed, then calls Sin90 with this key.
+      const date = req['date']
+      if (typeof date !== 'string' || !BRIEFING_DATE.test(date)) return bad()
+      return caller.request(route('POST', '/api/v1/briefings/generate', { date }), human, BRIEFING_GENERATE_TIMEOUT_MS)
+    }
+    case 'briefingHeard': {
+      const date = req['date']
+      const ids = req['ids']
+      if (typeof date !== 'string' || !BRIEFING_DATE.test(date) || !Array.isArray(ids) || ids.length < 1 || ids.length > 50) return bad()
+      const clean: string[] = []
+      for (const item of ids) {
+        if (typeof item !== 'string' || !BRIEFING_ID.test(item)) return bad()
+        clean.push(item)
+      }
+      return caller.request(route('POST', '/api/v1/sin90/briefings/heard', { date, ids: clean }), human)
+    }
     default:
       return bad()
   }
@@ -301,9 +322,9 @@ export function sin90KeyAvailable(): { available: boolean } {
 export function defaultCaller(): Sin90Caller {
   return {
     key: () => readInstalledHumanKey(),
-    request: (sent, actorKey) => sendModuleWrite(
+    request: (sent, actorKey, timeoutMs) => sendModuleWrite(
       sent,
-      actorKey ? { actorKey } : {},
+      { ...(actorKey ? { actorKey } : {}), ...(timeoutMs ? { timeoutMs } : {}) },
       { connection: daemonConnection, elevation: daemonElevation },
     ),
   }

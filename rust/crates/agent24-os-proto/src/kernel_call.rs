@@ -320,6 +320,20 @@ pub async fn send_kernel_request_until(
         })
 }
 
+/// [`send_kernel_request`] that keeps the response body.
+///
+/// The scheduler path drops a successful body on purpose. A caller that must
+/// hand the module's status and bytes back to a client uses this instead.
+/// `strict_body` is on, so a 2xx whose body failed to read is an error.
+pub async fn send_kernel_request_body(
+    generation: &Arc<Generation>,
+    ids: &KernelRequestIds,
+    request: KernelRequest,
+    limits: KernelLimits,
+) -> Result<KernelResponseData, KernelCallError> {
+    send_kernel_request_inner(generation, ids, request, limits, None, None, true).await
+}
+
 pub async fn send_module_tool_request(
     generation: &Arc<Generation>,
     ids: &KernelRequestIds,
@@ -351,9 +365,9 @@ pub async fn send_module_tool_request(
     Ok((response.status, parsed))
 }
 
-struct KernelResponseData {
-    status: StatusCode,
-    body: Vec<u8>,
+pub struct KernelResponseData {
+    pub status: StatusCode,
+    pub body: Vec<u8>,
 }
 
 async fn send_kernel_request_inner(
@@ -435,9 +449,12 @@ async fn exchange_once(
         .map_err(|e| KernelCallError::NotSent(e.to_string()))?;
     let h = req.headers_mut();
     for (name, value) in request.extra_headers {
+        // A module's own actor key is the one client header a kernel call
+        // may carry: the daemon passes it on for a write it makes for a client.
         debug_assert!(
-            name.as_str().starts_with(proxy::A24_HEADER_PREFIX),
-            "kernel_call extra_headers must all be x-a24-*"
+            name.as_str().starts_with(proxy::A24_HEADER_PREFIX)
+                || name.as_str().ends_with("-actor-key"),
+            "kernel_call extra_headers must be x-a24-* or a module actor key"
         );
         h.insert(name, value);
     }

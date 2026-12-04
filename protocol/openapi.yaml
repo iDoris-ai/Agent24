@@ -5718,6 +5718,63 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /briefings/generate:
+    post:
+      operationId: generateBriefing
+      tags: [briefings]
+      summary: Fetch the day's mushroom posts and ask Sin90 for a briefing
+      description: |
+        Everyday `briefing.generate`. A first-party shell calls this without
+        elevation. The daemon fetches the mushroom feed, keeps items that went
+        live on `date` in the daemon's local time zone (`publishedAt`; the bare
+        `pubDate` when absent), once per id and at most 50, and forwards them to
+        Sin90. Sin90's status code and body are returned unchanged. Sin90
+        requires its human actor key for this write: the caller's
+        `x-sin90-actor-key` header is passed on and not stored. An omitted
+        `date` uses the daemon machine's local calendar date. A feed failure
+        is `502` `feed_unavailable` and does not call Sin90. An empty day is
+        still forwarded.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                date:
+                  type: string
+                  description: Caller-local calendar date (`YYYY-MM-DD`).
+                  pattern: "^\\d{4}-\\d{2}-\\d{2}$"
+      responses:
+        "200":
+          description: Sin90 briefing object, returned unchanged
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: "`invalid_request` when date is not YYYY-MM-DD"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          description: The mushroom feed could not be fetched or parsed (`feed_unavailable`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Sin90 is not running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
 components:
   securitySchemes:
     bearerAuth:

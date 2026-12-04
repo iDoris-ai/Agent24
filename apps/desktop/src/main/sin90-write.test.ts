@@ -28,6 +28,29 @@ describe('performSin90Write', () => {
     expect(JSON.stringify(out)).not.toContain(HUMAN)
   })
 
+  it('asks the daemon to generate the briefing with the human key and a long deadline', async () => {
+    const { api, request } = caller(true)
+    const out = await performSin90Write({ op: 'briefingGenerate', date: '2026-12-04' }, api)
+    expect(out.ok).toBe(true)
+    expect(request).toHaveBeenCalledWith({
+      method: 'POST', path: '/api/v1/briefings/generate', body: { date: '2026-12-04' },
+    }, HUMAN, 90_000)
+    expect((await performSin90Write({ op: 'briefingGenerate', date: 'today' }, api)).ok).toBe(false)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks briefing sentences heard with the human key', async () => {
+    const { api, request } = caller(true)
+    const out = await performSin90Write({ op: 'briefingHeard', date: '2026-12-04', ids: ['post_1'] }, api)
+    expect(out.ok).toBe(true)
+    expect(request).toHaveBeenCalledWith({
+      method: 'POST', path: '/api/v1/sin90/briefings/heard', body: { date: '2026-12-04', ids: ['post_1'] },
+    }, HUMAN)
+    expect((await performSin90Write({ op: 'briefingHeard', date: '12-04', ids: ['post_1'] }, api)).ok).toBe(false)
+    expect((await performSin90Write({ op: 'briefingHeard', date: '2026-12-04', ids: [] }, api)).ok).toBe(false)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
   it('posts capture and a task transition with the human key', async () => {
     const { api, request } = caller(true)
     await performSin90Write({ op: 'capture', text: 'a note' }, api)
