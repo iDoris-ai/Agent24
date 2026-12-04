@@ -20,7 +20,7 @@ import { Markdown } from '../components/Markdown'
 import { activeTurn, buildTurns } from './chat/turns'
 import { promptTitle } from './chat/title'
 import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, promotionDue, type ChatHistoryRecord } from '../../shared/chat-history'
-import { classifyPublicWeb, publicWebMessages, type PublicWebDecision, type PublicWebItem, type PublicWebSearchResult } from '../../shared/public-web-answer'
+import { classifyPublicWeb, confirmExplicitWeb, publicWebMessages, type PublicWebDecision, type PublicWebItem, type PublicWebSearchResult } from '../../shared/public-web-answer'
 import { DraftAttachments, useKnowledgeDraft } from './chat/knowledge-draft'
 import { namedDocument, runDocIntent } from './chat/doc-intent-run'
 import { asksDeleteDocument, asksFillForm, asksToWord, continuesFormFill, docAgentPrompt, extractionFields, formClaimUnbacked, formMaterial, materialHint, parseDocIntent, subjectOf, translatesDocument, wantsDocTool } from './chat/doc-intent'
@@ -924,8 +924,8 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     setLoading(true)
 
     const last = request.messages.at(-1)
-    const confirm = request.messages.at(-2)?.content === t('web.offer') && /^(?:ok|yes|sure|好[的啊]?|可以|查吧|ได้|ตกลง)[。.!！]?$/i.test(last?.content.trim() ?? '')
-    const raw = confirm ? [...request.messages.slice(0, -1), { role: 'user', content: t('web.confirm') }] : request.messages
+    const consent = confirmExplicitWeb(request.messages.at(-2)?.content, last?.content ?? '')
+    const raw = consent ? [...request.messages.slice(0, -1), { role: 'user', content: consent }] : request.messages
     const explicitNow = classifyPublicWeb(publicWebMessages(raw.at(-1) ? [raw.at(-1)!] : [], userWords)).kind === 'search'
     let known: Awaited<ReturnType<NonNullable<Window['agent24']['knowledge']>['status']>> | null | undefined
     const readKnowledge = async () => {

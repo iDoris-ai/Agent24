@@ -4,6 +4,35 @@
 
 export const MAX_PUBLIC_QUERY = 80
 
+/** The local offer. Main accepts only this text as an assistant turn when the floor is missing. */
+export const PUBLIC_WEB_OFFER = {
+  en: 'This needs current information. Would you like me to check online?',
+  zh: '这需要查证最新消息。要我上网查一下吗？',
+  th: 'ข้อมูลนี้ต้องตรวจสอบล่าสุด ต้องการให้ค้นเว็บไหม',
+} as const
+
+/** What the offer button sends. A short reply such as 「可以」 is stored as typed and mapped to this. */
+export const PUBLIC_WEB_CONFIRM = {
+  en: 'Check online',
+  zh: '上网查一下',
+  th: 'ค้นเว็บ',
+} as const
+
+const CONFIRM_FOR_OFFER = new Map<string, string>([
+  [PUBLIC_WEB_OFFER.en, PUBLIC_WEB_CONFIRM.en],
+  [PUBLIC_WEB_OFFER.zh, PUBLIC_WEB_CONFIRM.zh],
+  [PUBLIC_WEB_OFFER.th, PUBLIC_WEB_CONFIRM.th],
+])
+
+const SHORT_CONFIRM = /^(?:ok|yes|sure|好[的啊]?|可以|查吧|ได้|ตกลง)[。.!！]?$/i
+
+/** The explicit phrase for a short confirmation that follows the local offer; otherwise null. */
+export function confirmExplicitWeb(previous: string | undefined, typed: string): string | null {
+  const phrase = previous ? CONFIRM_FOR_OFFER.get(previous.trim()) : undefined
+  if (!phrase || !SHORT_CONFIRM.test(typed.trim())) return null
+  return phrase
+}
+
 export type PublicWebItem = {
   title: string
   url: string
@@ -106,7 +135,8 @@ export function classifyPublicWeb(messages: readonly PublicWebTurn[]): PublicWeb
   const lifeQuestion = /死了|去世|逝世|在世|健在|活着|still alive/i
   const subject = priorQuestion.split(lifeQuestion)[0].trim()
   const pronoun = /^(?:(?:他|她|这位(?:先生|女士))(?:(?:现在|目前)?(?:还|仍然|仍)?)|is (?:he|she))$/i.test(subject)
-  if (lifeQuestion.test(priorQuestion) && pronoun && !name) return { kind: 'no-query' }
+  const hidden = nearby.some(m => m?.role === 'assistant' && m.content.includes('<<<'))
+  if (lifeQuestion.test(priorQuestion) && pronoun && !name && !hidden) return { kind: 'no-query' }
   const refersToName = name && (pronoun
     || name.toLowerCase().includes(subject.toLowerCase())
     || [...subject].some(c => /[\u3400-\u9fff]/.test(c) && name.includes(c)))

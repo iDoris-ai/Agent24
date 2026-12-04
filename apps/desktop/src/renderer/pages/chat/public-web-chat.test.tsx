@@ -86,6 +86,22 @@ describe('ordinary chat public web search', () => {
     expect(summary.session_id).toBeUndefined()
   })
 
+  it('offers a public lookup for a bare 搜索 and searches an explicit public phrase in a new chat', async () => {
+    setLocale('zh')
+    install()
+    render(<ChatPage />)
+    await say('搜索')
+    expect(await screen.findByText(/要我上网查一下吗/)).toBeTruthy()
+    expect(publicWebSearch).not.toHaveBeenCalled()
+    expect(proxy).not.toHaveBeenCalled()
+
+    await say('请上网查一下 Electron 最新稳定版')
+    expect(await screen.findByRole('link', { name: '沃伦·巴菲特去世 终年96岁' })).toBeTruthy()
+    expect(publicWebSearch).toHaveBeenCalledTimes(1)
+    expect(publicWebSearch.mock.calls[0][0].query).toBe('Electron 最新稳定版')
+    expect(proxy.mock.calls.some(([req]) => req.path === '/api/v1/chat' && req.body?.session_id)).toBe(false)
+  })
+
   it('shows an explicit failure and does not guess when search returns nothing', async () => {
     setLocale('zh')
     install()
@@ -103,7 +119,7 @@ describe('ordinary chat public web search', () => {
     install()
     const request = vi.fn(async () => ({ ok: true, data: { blocks: [{ text: '本手册为2026年最新版本。报销按此执行。' }], next_cursor: null } }))
     install({ documents: { request } })
-    proxy.mockImplementation(async req => ({
+    proxy.mockImplementation(async () => ({
       ok: true, status: 200, data: { message: { content: '第三章讲的是报销。' } },
     }))
     askAboutDocument({ id: 'doc_1', title: '手册.pdf', revision: 1 })

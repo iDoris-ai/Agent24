@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyPublicWeb, cleanPublicQuery, parseAgentReachSearch, publicUrl, publicWebMessages } from './public-web-answer'
+import { classifyPublicWeb, cleanPublicQuery, confirmExplicitWeb, parseAgentReachSearch, PUBLIC_WEB_CONFIRM, PUBLIC_WEB_OFFER, publicUrl, publicWebMessages } from './public-web-answer'
 
 const buffett = [
   { role: 'user', content: '股神是谁' },
@@ -9,6 +9,16 @@ const buffett = [
 ]
 
 describe('classifyPublicWeb', () => {
+  it('offers a public lookup for a bare 搜索 and does not treat it as consent', () => {
+    expect(classifyPublicWeb([{ role: 'user', content: '搜索' }])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb([{ role: 'user', content: '搜索一下' }])).toEqual({ kind: 'offer' })
+    expect(classifyPublicWeb([{ role: 'user', content: '帮我搜索' }])).toEqual({ kind: 'offer' })
+    expect(confirmExplicitWeb(undefined, '可以')).toBeNull()
+    expect(confirmExplicitWeb(PUBLIC_WEB_OFFER.zh, '可以')).toBe(PUBLIC_WEB_CONFIRM.zh)
+    expect(confirmExplicitWeb(PUBLIC_WEB_OFFER.en, 'yes')).toBe(PUBLIC_WEB_CONFIRM.en)
+    expect(confirmExplicitWeb('沃伦·巴菲特。', '可以')).toBeNull()
+  })
+
   it('keeps ordinary identity and arithmetic offline', () => {
     expect(classifyPublicWeb([{ role: 'user', content: '股神是谁' }])).toEqual({ kind: 'offline' })
     expect(classifyPublicWeb([{ role: 'user', content: '1+1等于多少' }])).toEqual({ kind: 'offline' })
@@ -57,7 +67,7 @@ it('keeps refusals offline, searches the requested topic, and uses only the rece
     .toEqual({ kind: 'search', query: '沃伦·巴菲特 去世 官方公告 official statement' })
   expect(classifyPublicWeb([last('解释一下搜索引擎的原理')])).toEqual({kind:'offline'})
   expect(classifyPublicWeb([last('不要联网查 Lady Gaga 的新闻')])).toEqual({kind:'offline'})
-  expect(classifyPublicWeb([last('搜索一下最近关于 Lady Gaga 的新闻')])).toEqual({kind:'search',query:'最近关于 Lady Gaga 的新闻'})
+  expect(classifyPublicWeb([last('搜索一下最近关于 Lady Gaga 的新闻')])).toEqual({kind:'offer'})
   expect(classifyPublicWeb([last('Search the web for the latest Rust version')])).toEqual({kind:'search',query:'the latest Rust version'})
   expect(classifyPublicWeb([last('Alan Turing 的生平'),last('巴黎周末天气如何？'),last('那你再上网查一下')])).toEqual({kind:'search',query:'巴黎周末天气如何'})
 })
