@@ -76,7 +76,7 @@ pub(crate) async fn restorable_title(
         "SELECT title FROM documents WHERE id = ?
          AND deleted_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{RESTORE_DAYS} days')"
     );
-    match sqlx::query_scalar(&sql)
+    match sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .fetch_optional(storage.db.pool())
         .await
@@ -103,7 +103,7 @@ pub(crate) async fn delete(
     );
     let done: Result<Option<Deleted>, sqlx::Error> = async {
         let mut tx = storage.db.pool().begin().await?;
-        let Some((revision, deleted)) = sqlx::query_as::<_, RevisionAnd>(&sql)
+        let Some((revision, deleted)) = sqlx::query_as::<_, RevisionAnd>(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?
@@ -154,7 +154,7 @@ pub(crate) async fn restore(
     );
     let done: Result<bool, sqlx::Error> = async {
         let mut tx = storage.db.pool().begin().await?;
-        let Some(revision) = sqlx::query_scalar::<_, i64>(&sql)
+        let Some(revision) = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?
@@ -181,7 +181,10 @@ pub(crate) async fn recently_deleted(storage: &Storage) -> Result<DeletedList, A
          ORDER BY deleted_at DESC, id DESC LIMIT {MAX_LISTED}",
         deleted_columns()
     );
-    match sqlx::query_as(&sql).fetch_all(storage.db.pool()).await {
+    match sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_all(storage.db.pool())
+        .await
+    {
         Ok(documents) => Ok(DeletedList { documents }),
         Err(e) => Err(storage.db_failure(e).await),
     }

@@ -454,7 +454,7 @@ impl AssertionStore for AssertionLedger {
         }
         sql.push_str(" ORDER BY subject ASC, recorded_from ASC, id ASC");
 
-        let mut query = sqlx::query(&sql)
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&q.owner)
             .bind(valid_at)
             .bind(valid_at)

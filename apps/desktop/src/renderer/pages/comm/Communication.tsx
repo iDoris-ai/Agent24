@@ -127,6 +127,45 @@ function reasonLabel(reason: string | null | undefined): string {
   return translate(communicationMessages, labels[reason] ?? 'reason.other')
 }
 
+function mentionsKeychain(value: string | null | undefined): boolean {
+  return typeof value === 'string' && value.includes('keychain_unavailable')
+}
+
+type GroupQuery = 'ready' | 'keychain' | 'locked' | 'skip'
+
+/** Group list reads the keystore. Wait until communication is ready, and do not ask while the keychain is already reported unavailable. */
+function groupQuery(input: {
+  identities: CommIdentity[] | null
+  daemon: CommDaemonStatus | null
+  notConfigured: boolean
+}): GroupQuery {
+  const { identities, daemon, notConfigured } = input
+  if (!daemon) return 'skip'
+  const { state, reason } = daemon.process
+  if (mentionsKeychain(reason)) return 'keychain'
+  // A locked keystore uses the existing unlock path. Other locked reasons keep their own status text.
+  if (reason === 'password_rejected' || reason === 'locked' || (state === 'locked' && !reason)) return 'locked'
+  if (notConfigured || !identities?.some((identity) => identity.default)) return 'skip'
+  if (state === 'locked' || state === 'not_configured' || reason === 'not_configured' || reason === 'no_identity') return 'skip'
+  return 'ready'
+}
+
+function groupLockNotice(kind: 'keychain' | 'locked'): string {
+  const keychain = kind === 'keychain'
+  return translate(communicationMessages, keychain ? 'group.keychainUnavailable' : 'group.locked', {
+    reason: translate(communicationMessages, keychain ? 'reason.keychainUnavailable' : 'reason.locked'),
+    settings: translate(communicationMessages, 'chat.settings'),
+    unlock: translate(communicationMessages, 'action.unlock'),
+  })
+}
+
+function keystoreLockNotice(error: unknown): string | null {
+  if (!(error instanceof CommApiError)) return null
+  if (error.code === 'keychain_unavailable' || mentionsKeychain(error.message)) return groupLockNotice('keychain')
+  if (error.code === 'locked') return groupLockNotice('locked')
+  return null
+}
+
 function DaemonStatusView({ status, phase, fresh }: { status: CommDaemonStatus | null; phase: HyphaePhase; fresh: boolean }) {
   const t = useT(communicationMessages)
   const component = phase.kind === 'ready' ? phase.component : null
@@ -250,14 +289,26 @@ export default function CommunicationPage() {
   const [groups, setGroups] = useState<CommGroup[]>([])
   const selectedGroup = selection?.kind === 'group' ? groups.find(group => group.group_id === selection.id) : undefined
   const [groupError, setGroupError] = useState<string | null>(null)
+  const [keystoreBlocked, setKeystoreBlocked] = useState(false)
   const [groupRefreshTick, setGroupRefreshTick] = useState(0)
   const [addOpen, setAddOpen] = useState(false)
   const [createGroupOpen, setCreateGroupOpen] = useState(false)
-  const loadGroups = useCallback(async () => {
+  const groupsReady = useRef(false)
+  const loadGroups = useCallback(async (force = false) => {
+    if (!force && !groupsReady.current) return
     try {
       const items = await listCommGroups()
-      if (mounted.current) { setGroups(items); setGroupError(null); setGroupRefreshTick(tick => tick + 1) }
-    } catch (error) { if (mounted.current) setGroupError(messageOf(error)) }
+      if (!mounted.current) return
+      setGroups(items)
+      setGroupError(null)
+      setKeystoreBlocked(false)
+      setGroupRefreshTick(tick => tick + 1)
+    } catch (error) {
+      if (!mounted.current) return
+      const notice = keystoreLockNotice(error)
+      if (notice) { setKeystoreBlocked(true); setGroupError(notice); return }
+      setGroupError(translate(communicationMessages, 'group.loadFailed', { message: messageOf(error) }))
+    }
   }, [])
   const [conversationHistory, setConversationHistory] = useState<CommHistoryItem[] | null>(null)
   const [localOutgoing, setLocalOutgoing] = useState<LocalOutgoing[]>([])
@@ -279,7 +330,6 @@ export default function CommunicationPage() {
     setRefreshing(true)
     setLoadError(null)
     setLoadErrorDetails(null)
-    void loadGroups()
     const results = await Promise.allSettled([
       listCommIdentities(), listCommContacts(), listCommRelays(), getCommStatus(),
     ])
@@ -320,6 +370,22 @@ export default function CommunicationPage() {
     } catch {
       if (!mounted.current || token !== sequence.current) return
       setHyphaePhase({ kind: 'error' })
+    }
+    if (!mounted.current || token !== sequence.current) return
+    const decision = groupQuery({
+      identities: results[0].status === 'fulfilled' ? results[0].value : null,
+      daemon: results[3].status === 'fulfilled' ? results[3].value : null,
+      notConfigured: setupMessages.length > 0,
+    })
+    groupsReady.current = decision === 'ready'
+    if (decision === 'keychain' || decision === 'locked') {
+      setKeystoreBlocked(true)
+      setGroupError(groupLockNotice(decision))
+    } else if (decision === 'skip') {
+      setKeystoreBlocked(false)
+      setGroupError(null)
+    } else {
+      void loadGroups()
     }
     setRefreshing(false)
   }, [loadGroups])
@@ -448,6 +514,7 @@ export default function CommunicationPage() {
         if (mounted.current && token === sequence.current) {
           setNotice(result.remembered ? t('notice.remembered') : t('notice.session'))
           setUnlockFailed(false)
+          setKeystoreBlocked(false)
         }
       }
     } catch (error) {
@@ -742,7 +809,7 @@ export default function CommunicationPage() {
   })()
   const needsUnlock = daemon !== null && (daemon.process.state === 'locked'
     || daemon.process.reason === 'password_rejected' || daemon.process.reason === 'keychain_unavailable')
-  const showUnlock = needsUnlock || unlockFailed
+  const showUnlock = needsUnlock || unlockFailed || keystoreBlocked
   const isFresh = !loadError && notConfigured === null && !refreshing && daemon !== null
   const setupOnly = notConfigured !== null && !loadError
   // Installation progress is transient IPC state. All completed steps come
@@ -829,9 +896,9 @@ export default function CommunicationPage() {
               <button type="button" onClick={() => { setAddOpen(false); setCreateGroupOpen(true) }}><Icon name="chat" />{t('group.new')}</button>
             </div>}
           </div></div>
-          {createGroupOpen && <CreateGroup contacts={contacts ?? []} onClose={() => setCreateGroupOpen(false)} onCreated={id => { setSelection({ kind: 'group', id }); setCreateGroupOpen(false); void loadGroups() }} />}
+          {createGroupOpen && <CreateGroup contacts={contacts ?? []} onClose={() => setCreateGroupOpen(false)} onCreated={id => { setSelection({ kind: 'group', id }); setCreateGroupOpen(false); void loadGroups(true) }} />}
           <label className="comm-search"><Icon name="search" /><input aria-label={t('chat.search')} placeholder={t('chat.search')} value={contactSearch} onChange={(event) => setContactSearch(event.target.value)} /></label>
-          {groupError && <ToolNotice role="alert" tone="danger" className="comm-alert comm-side-alert">{t('group.loadFailed', { message: groupError })}</ToolNotice>}
+          {groupError && <ToolNotice role="alert" tone="danger" className="comm-alert comm-side-alert">{groupError}</ToolNotice>}
           <div className="comm-conversation-list"><ConversationList contacts={contacts ?? []} groups={groups} history={history ?? []} conversationHistory={conversationHistory} identities={identities ?? []} selection={selection} search={contactSearch} onSelect={setSelection} /></div>
           <div className="comm-my-address"><span className={online ? 'online-dot' : 'offline-dot'} />
             <div><strong>{t('chat.myAddress')}</strong><small>{shortNpub(identities?.find((item) => item.default)?.npub ?? '')} · {online ? t('chat.connected') : t('chat.disconnected')}</small>{copyFeedback && <small role={copyFeedback === t('identity.copyFailed') ? 'alert' : 'status'} className={copyFeedback === t('identity.copyFailed') ? 'comm-copy-feedback failed' : 'comm-copy-feedback'}>{copyFeedback}</small>}</div>

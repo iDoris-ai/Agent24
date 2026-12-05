@@ -275,18 +275,28 @@ pub fn fill(
     splice_parts(docx, &rewritten, now_iso)
 }
 
+pub(crate) fn matching_part_names(
+    archive: &Archive<'_>,
+    limit: usize,
+    matches: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, PatchError> {
+    let mut names = Vec::new();
+    for name in archive.file_names() {
+        let name = name.map_err(|e| PatchError::NotDocx(e.to_string()))?;
+        if matches(&name) {
+            if names.len() == limit {
+                return Err(PatchError::TooLarge);
+            }
+            names.push(name.into_owned());
+        }
+    }
+    Ok(names)
+}
+
 /// Each text part of the DOCX, by name, as text.
 pub(crate) fn text_parts(docx: &[u8]) -> Result<Vec<(String, String)>, PatchError> {
     let (mut archive, _) = read_document(docx)?;
-    let names: Vec<String> = archive
-        .file_names()
-        .filter(|n| is_text_part(n))
-        .map(str::to_owned)
-        .collect();
-    // PR-Daemon #1930 B1: what is read is bounded, not what the zip says it holds.
-    if names.len() > MAX_TEXT_PARTS {
-        return Err(PatchError::TooLarge);
-    }
+    let names = matching_part_names(&archive, MAX_TEXT_PARTS, is_text_part)?;
     let mut out = Vec::new();
     let mut total: u64 = 0;
     for name in names {
@@ -492,7 +502,12 @@ pub(crate) fn splice_parts(
     let mut archive = ZipArchive::new(Cursor::new(docx)).map_err(zip_err)?;
     let mut writer = ZipWriter::new(Cursor::new(Vec::with_capacity(docx.len() + 4096)));
     for i in 0..archive.len() {
-        let name = archive.by_index_raw(i).map_err(zip_err)?.name().to_owned();
+        let name = archive
+            .by_index_raw(i)
+            .map_err(zip_err)?
+            .name()
+            .map_err(zip_err)?
+            .into_owned();
         let rewrite = if let Some(content) = parts.get(&name) {
             Some(content.clone())
         } else if name == CORE {

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
 import { checkOpenDesignSource } from './open-design-mac-release.mjs'
+import { applyBetterSqlite3V8Adapter, assertOriginalSqliteSources } from './open-design-native-v8.mjs'
 
 const execFileAsync = promisify(execFile)
 const BETTER_SQLITE3_VERSION = '12.10.0'
@@ -41,6 +42,68 @@ async function run(command, args, options = {}) {
     env: options.env ?? process.env,
     maxBuffer: 32 * 1024 * 1024,
   })
+}
+
+// npm's own node-gyp, not a binary checked into the repo. A wrapper is written
+// only under the temporary build directory when `node-gyp` is absent from PATH.
+function commandOnPath(env, name) {
+  const finder = process.platform === 'win32' ? 'where.exe' : '/usr/bin/which'
+  try {
+    execFileSync(finder, [name], { env, stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function withNpmNodeGyp(env, buildSource) {
+  if (commandOnPath(env, 'node-gyp')) return env
+  const bundled = path.resolve(
+    path.dirname(fs.realpathSync(process.execPath)),
+    '../lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js',
+  )
+  if (!fs.statSync(bundled, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('node-gyp is not on PATH and npm did not ship one next to this Node')
+  }
+  const binDir = path.join(buildSource, '.a24-node-gyp')
+  fs.mkdirSync(binDir, { recursive: true })
+  const wrapper = path.join(binDir, process.platform === 'win32' ? 'node-gyp.cmd' : 'node-gyp')
+  if (process.platform === 'win32') {
+    fs.writeFileSync(wrapper, `@echo off\r\n"${process.execPath}" "${bundled}" %*\r\n`)
+  } else {
+    fs.writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${bundled}" "$@"\n`, { mode: 0o755 })
+    fs.chmodSync(wrapper, 0o755)
+  }
+  return { ...env, PATH: `${binDir}${path.delimiter}${env.PATH ?? ''}` }
+}
+
+export function hostRuntimeCanProbe(platform, arch) {
+  return platform === process.platform && arch === process.arch
+}
+
+// File-backed create/insert/update, then close and open again read-only.
+// :memory: cannot show that the rebuilt module actually persists.
+export function openDesignNativeProbeSource() {
+  return [
+    "const fs = require('node:fs')",
+    "const os = require('node:os')",
+    "const path = require('node:path')",
+    "const Database = require('better-sqlite3')",
+    "const file = path.join(os.tmpdir(), 'agent24-od-native-' + process.pid + '.sqlite')",
+    'fs.rmSync(file, { force: true })',
+    'const db = new Database(file)',
+    "db.exec('CREATE TABLE agent24_od_probe (id INTEGER PRIMARY KEY, note TEXT NOT NULL)')",
+    "const inserted = db.prepare('INSERT INTO agent24_od_probe (note) VALUES (?)').run('electron-45')",
+    "if (inserted.changes !== 1) throw new Error('Open Design native probe insert failed')",
+    "const updated = db.prepare('UPDATE agent24_od_probe SET note = ? WHERE id = ?').run('rewritten', inserted.lastInsertRowid)",
+    "if (updated.changes !== 1) throw new Error('Open Design native probe update failed')",
+    'db.close()',
+    'const again = new Database(file, { readonly: true })',
+    "const row = again.prepare('SELECT id, note FROM agent24_od_probe').get()",
+    'again.close()',
+    'fs.rmSync(file, { force: true })',
+    "if (!row || row.id !== 1 || row.note !== 'rewritten') throw new Error('Open Design native probe reopen failed')",
+  ].join('; ')
 }
 
 function resolveNativeSource() {
@@ -105,15 +168,22 @@ export async function rebuildOpenDesignNativeModules() {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agent24-od-native-'))
   const buildSource = path.join(tempRoot, 'better-sqlite3')
   try {
+    assertOriginalSqliteSources(nativeSource)
     fs.cpSync(nativeSource, buildSource, { recursive: true, dereference: true })
     fs.rmSync(path.join(buildSource, 'build'), { recursive: true, force: true })
+    const adapted = applyBetterSqlite3V8Adapter(buildSource)
+    assertOriginalSqliteSources(nativeSource)
+    if (!adapted.applied) {
+      throw new Error('temporary better-sqlite3 copy was already patched before the adapter ran')
+    }
+    const buildEnv = withNpmNodeGyp(rebuildEnv, buildSource)
     if (process.platform === 'win32') {
       await run('cmd.exe', ['/d', '/s', '/c', 'npm.cmd', 'run', 'build-release'], {
         cwd: buildSource,
-        env: rebuildEnv,
+        env: buildEnv,
       })
     } else {
-      await run('npm', ['run', 'build-release'], { cwd: buildSource, env: rebuildEnv })
+      await run('npm', ['run', 'build-release'], { cwd: buildSource, env: buildEnv })
     }
 
     const builtModule = path.join(buildSource, 'build', 'Release', 'better_sqlite3.node')
@@ -125,17 +195,23 @@ export async function rebuildOpenDesignNativeModules() {
     fs.rmSync(tempRoot, { recursive: true, force: true })
   }
 
-  const probe = [
-    "const Database = require('better-sqlite3')",
-    "const db = new Database(':memory:')",
-    'db.close()',
-  ].join('; ')
-  const canProbeHostRuntime = platform === process.platform && arch === process.arch
+  const canProbeHostRuntime = hostRuntimeCanProbe(platform, arch)
   if (executable != null && canProbeHostRuntime) {
-    await run(executable, ['-e', probe], {
-      cwd: stagedAppRoot,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-    })
+    // A private HOME keeps Electron-as-node away from the developer login keychain.
+    const probeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agent24-od-probe-home-'))
+    try {
+      await run(executable, ['-e', openDesignNativeProbeSource()], {
+        cwd: stagedAppRoot,
+        env: {
+          ...process.env,
+          ELECTRON_RUN_AS_NODE: '1',
+          HOME: probeHome,
+          USERPROFILE: probeHome,
+        },
+      })
+    } finally {
+      fs.rmSync(probeHome, { recursive: true, force: true })
+    }
   }
 
   process.stdout.write(

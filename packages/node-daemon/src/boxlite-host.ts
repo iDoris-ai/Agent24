@@ -2,6 +2,10 @@
 // Requires: Apple Silicon macOS 12+ (Hypervisor.framework) or Linux x86_64/ARM64 with KVM.
 // On unsupported hardware the native NAPI binding will fail to load — we surface a clear
 // hardware-requirements message rather than a degraded experience.
+// Linux without a read-write /dev/kvm fails closed in requireBoxliteNative, before the
+// native constructor (that path abort()s and cannot be caught).
+
+import { requireBoxliteNative } from './boxlite-kvm'
 
 let CodeBoxClass: (new () => { run(code: string): Promise<string>; stop(): Promise<void> }) | null = null
 let initError: string | null = null
@@ -11,9 +15,9 @@ function ensureInit(): void {
   if (initialized) return
   initialized = true
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-    const mod = require('@boxlite-ai/boxlite') as { CodeBox: typeof CodeBoxClass }
-    CodeBoxClass = mod.CodeBox
+    const mod = requireBoxliteNative()
+    CodeBoxClass = mod.CodeBox ?? null
+    if (!CodeBoxClass) return
     console.log('[boxlite] native binding loaded')
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err)

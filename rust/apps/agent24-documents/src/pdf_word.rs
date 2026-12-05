@@ -299,12 +299,12 @@ mod tests {
         let storage = state.storage().await.unwrap();
         let doc = "doc_01K74Z3QJ8V5N2W9RTX6Y00002";
         let sha = storage.blobs.put_bytes(b"%PDF-1.4 fake").unwrap().sha256;
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "INSERT INTO documents (id, title, media_type, head_revision, created_at, updated_at)
                     VALUES ('{doc}', '{title}', '{PDF}', 1, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
              INSERT INTO revisions (document_id, revision, content_sha256, size, media_type, origin)
                     VALUES ('{doc}', 1, '{sha}', 13, '{PDF}', 'import');"
-        ))
+        )))
         .execute(storage.db.pool())
         .await
         .unwrap();

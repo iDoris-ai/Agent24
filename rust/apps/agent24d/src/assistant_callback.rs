@@ -381,6 +381,7 @@ impl Handler for AssistantChatHandler {
                     let response = crate::routes::chat_response(
                         state.chat.clone(),
                         ChatRequest {
+                            thinking: None,
                             messages: vec![ChatMessage {
                                 role: "user".into(),
                                 content: p.text.clone(),
@@ -392,6 +393,7 @@ impl Handler for AssistantChatHandler {
                         run_id.clone(),
                         cancel.clone(),
                         Some(system),
+                        &agent24_core::util::ulid(),
                     )
                     .await;
                     let value = response_value(response).await?;
@@ -774,7 +776,19 @@ mod tests {
 
     #[tokio::test]
     async fn knowledge_timeout_cancels_run() {
-        let (state, provider) = fixture(true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, provider) = fixture(true).await;
+        // A cancelled SQLite operation can discard its connection. Keep the run on disk.
+        state.store = agent24_store::Store::open(&dir.path().join("assistant.sqlite"))
+            .await
+            .unwrap();
+        state.runs = agent24_agent::RunManager::new(
+            state.store.clone(),
+            state.router.clone(),
+            state.tools.clone(),
+            Arc::new(state.events.clone()),
+            state.shutdown.child_token(),
+        );
         activate_default(&state);
         let task = tokio::spawn(handler(&state).call(params()));
         tokio::time::timeout(Duration::from_secs(5), provider.entered.notified())

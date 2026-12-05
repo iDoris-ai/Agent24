@@ -172,15 +172,15 @@ pub async fn load<'e, E: sqlx::SqliteExecutor<'e>>(
 /// up to [`RECOVERED_SHOWN`] of the jobs it ended, to announce.
 pub async fn recover(db: &Db) -> Result<Vec<Recovered>, sqlx::Error> {
     let mut tx = db.pool().begin_with("BEGIN IMMEDIATE").await?;
-    let ended = sqlx::query_as(&format!(
+    let ended = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, kind, attempt,
                 CASE status WHEN 'cancelling' THEN 'cancelled' ELSE 'interrupted' END AS status
          FROM jobs
          WHERE status IN ('queued', 'running', 'cancelling') ORDER BY id LIMIT {RECOVERED_SHOWN}"
-    ))
+    )))
     .fetch_all(&mut *tx)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE jobs SET updated_at = {NOW},
                 status = CASE status WHEN 'cancelling' THEN 'cancelled' ELSE 'interrupted' END,
                 error = CASE status WHEN 'cancelling'
@@ -190,7 +190,7 @@ pub async fn recover(db: &Db) -> Result<Vec<Recovered>, sqlx::Error> {
                                   THEN '{ENDED}' ELSE 'cancelled before a restart' END)
                         ELSE error END
          WHERE status IN ('queued', 'running', 'cancelling')"
-    ))
+    )))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -250,9 +250,17 @@ async fn transition(
         };
         let changed = update.is_some();
         if let Some(set) = update {
-            sqlx::query(&format!(
+            // Closed fragments from `cancel_job` / `retry_job`, not caller text.
+            // `NOW` is the fixed clock expression, not a value.
+            let set = match set {
+                "status = 'cancelled', error = json_object('code', 'cancelled', 'message', 'cancelled by the user')"
+                | "status = 'cancelling'"
+                | "status = 'queued', attempt = attempt + 1, error = NULL, progress = NULL" => set,
+                _ => return Ok(Err(ApiError::invalid_request("unsupported job update"))),
+            };
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE jobs SET {set}, updated_at = {NOW} WHERE id = ?"
-            ))
+            )))
             .bind(id)
             .execute(&mut *tx)
             .await?;

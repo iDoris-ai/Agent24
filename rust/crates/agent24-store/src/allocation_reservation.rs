@@ -921,7 +921,7 @@ mod tests {
             let trigger = format!(
                 "CREATE TRIGGER tamper_{trigger_name} AFTER INSERT ON workspace_allocations BEGIN {update}; END"
             );
-            sqlx::query(&trigger)
+            sqlx::query(sqlx::AssertSqlSafe(trigger))
                 .execute(crate::test_hooks::pool(&store))
                 .await
                 .unwrap();
@@ -933,10 +933,12 @@ mod tests {
                 })
             );
             assert_eq!(counts(&store).await, (0, 0));
-            sqlx::query(&format!("DROP TRIGGER tamper_{trigger_name}"))
-                .execute(crate::test_hooks::pool(&store))
-                .await
-                .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP TRIGGER tamper_{trigger_name}"
+            )))
+            .execute(crate::test_hooks::pool(&store))
+            .await
+            .unwrap();
             assert!(store.reserve_workspace_allocation(&i).await.is_ok());
         }
     }
@@ -973,7 +975,7 @@ mod tests {
                  WHEN NEW.action = 'workspace.allocation_reserved'
                  BEGIN {update}; END"
             );
-            sqlx::query(&trigger)
+            sqlx::query(sqlx::AssertSqlSafe(trigger))
                 .execute(crate::test_hooks::pool(&store))
                 .await
                 .unwrap();
@@ -985,7 +987,7 @@ mod tests {
                 })
             );
             assert_eq!(counts(&store).await, (0, 0));
-            sqlx::query(&format!("DROP TRIGGER {trigger_name}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER {trigger_name}")))
                 .execute(crate::test_hooks::pool(&store))
                 .await
                 .unwrap();
@@ -1050,7 +1052,7 @@ mod tests {
                 target.workspace_id().as_str(),
                 sentinel_id,
             );
-            sqlx::query(&trigger)
+            sqlx::query(sqlx::AssertSqlSafe(trigger))
                 .execute(crate::test_hooks::pool(&store))
                 .await
                 .unwrap();
@@ -1079,7 +1081,7 @@ mod tests {
                 Err(WorkspaceStoreError::NotFound)
             ));
 
-            sqlx::query(&format!("DROP TRIGGER {trigger_name}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER {trigger_name}")))
                 .execute(crate::test_hooks::pool(&store))
                 .await
                 .unwrap();

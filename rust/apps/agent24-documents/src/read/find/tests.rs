@@ -105,7 +105,10 @@ async fn env(engine: Option<Arc<dyn Engine>>) -> AppState {
             blob.sha256, blob.size
         ),
     ] {
-        sqlx::query(&sql).execute(storage.db.pool()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(storage.db.pool())
+            .await
+            .unwrap();
     }
     state
 }

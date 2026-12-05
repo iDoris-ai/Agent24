@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Button } from '../../ui'
+import { useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Button, TextArea, TextField } from '../../ui'
 import { Icon } from '../../components/Icon'
+import { CapabilitiesContext } from '../../capabilities/types'
 import { ToolGroup, ToolNotice } from '../toolParts'
 import { useT } from '../../i18n'
 import { notifySkillsChanged } from '../chat/session-skill'
 import { skillBarMessages } from './SkillBar.i18n'
+import { buildSkillInstall, type SkillDraftError } from './draft'
 import { getSkillList } from './skill-list'
 import {
   parseComponents,
@@ -41,7 +43,14 @@ export default function SkillBar() {
   const [rows, setRows] = useState<SkillBarRow[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
-  const [result, setResult] = useState<{ skillId: string; text: string; ok: boolean } | null>(null)
+  const [result, setResult] = useState<{ skillId: string; text: string; ok: boolean; openAssistant?: boolean } | null>(null)
+  const [draftId, setDraftId] = useState('')
+  const [instructions, setInstructions] = useState('')
+  const [markdownFile, setMarkdownFile] = useState<File | null>(null)
+  const [evalFile, setEvalFile] = useState<File | null>(null)
+  const [fieldError, setFieldError] = useState<SkillDraftError | null>(null)
+  const [installing, setInstalling] = useState(false)
+  const { open } = useContext(CapabilitiesContext)
 
   // Rows older than the daemon's pointer would submit a stale pair: while the
   // last refresh failed, every action stays off.
@@ -73,7 +82,7 @@ export default function SkillBar() {
     const data = res.data as { result?: unknown; unchanged?: unknown; error?: { code?: unknown } } | null
     if (res.ok) {
       const unchanged = data?.unchanged === true || data?.result === 'unchanged'
-      return { skillId, ok: true, text: t(unchanged ? 'result.unchanged' : done) }
+      return { skillId, ok: true, openAssistant: done === 'result.activated', text: t(unchanged ? 'result.unchanged' : done) }
     }
     const code = typeof data?.error?.code === 'string' ? data.error.code : res.status === 499 ? 'cancelled' : `http_${res.status}`
     const key = `err.${code}` as Parameters<typeof t>[0]
@@ -101,6 +110,57 @@ export default function SkillBar() {
     run(row, call({ skillId: row.skillId, bodyRevisionId: step.bodyRevisionId, evalsRevisionId: step.evalsRevisionId }), 'result.activated')
   }
 
+  const fieldMessage = (which: 'id' | 'instructions'): string | undefined => {
+    if (which === 'id' && fieldError === 'id') return t('create.err.id')
+    if (which === 'id' && fieldError === 'reserved') return t('create.err.reserved')
+    if (which === 'instructions' && fieldError === 'instructions') return t('create.err.instructions')
+    if (which === 'instructions' && fieldError === 'too_large') return t('create.err.too_large')
+    return undefined
+  }
+
+  const install = async (fromFiles: boolean) => {
+    if (installing || busy) return
+    setFieldError(null)
+    setResult(null)
+    setInstalling(true)
+    const name = fromFiles ? 'SKILL.md' : draftId.trim()
+    try {
+      let body
+      if (fromFiles) {
+        if (!markdownFile) return
+        if ([markdownFile, evalFile].some(f => f && f.size > 32 * 1024)) {
+          setResult({ skillId: name, ok: false, text: t('create.err.too_large') })
+          return
+        }
+        body = { markdown: await markdownFile.text(), evals: evalFile
+          ? [{ name: `evals/${evalFile.name}`, content: await evalFile.text() }] : [] }
+      } else {
+        const draft = buildSkillInstall({ id: draftId, instructions })
+        if (!draft.ok) { setFieldError(draft.error); return }
+        body = { markdown: draft.markdown, evals: draft.evals }
+      }
+      const proxy = window.agent24?.backendProxy
+      if (!proxy) {
+        setResult({ skillId: name, ok: false, text: t('create.err.unavailable') })
+        return
+      }
+      const res = await proxy({ method: 'POST', path: '/api/v1/skills', body })
+      const data = res.data as { skill_id?: string; error?: { code?: string } } | null
+      if (!res.ok) {
+        setResult({ skillId: name, ok: false, text: t('create.err.daemon', { code: data?.error?.code ?? `http_${res.status}` }) })
+        return
+      }
+      if (!fromFiles) { setDraftId(''); setInstructions('') }
+      setResult({ skillId: data?.skill_id ?? name, ok: true, text: t(fromFiles && !evalFile ? 'import.noEvals' : 'create.installed') })
+      await reload()
+      notifySkillsChanged()
+    } catch {
+      setResult({ skillId: name, ok: false, text: t(fromFiles ? 'import.error' : 'create.err.unavailable') })
+    } finally {
+      setInstalling(false)
+    }
+  }
+
   const rollback = (row: SkillBarRow) => {
     if (!row.rollbackActivationId || busy) return
     const call = window.agent24?.skillsRollback
@@ -117,8 +177,34 @@ export default function SkillBar() {
 
   return (
     <ToolGroup className="skill-bar" title={t('section.title')} titleId={headingId}>
+      <details>
+        <summary>{t('create.title')}</summary>
+        <form className="skill-create" aria-label={t('create.title')} onSubmit={(event) => { event.preventDefault(); void install(false) }}>
+          <TextField label={t('create.id')} hint={t('create.idHint')} error={fieldMessage('id')} value={draftId} autoComplete="off" onChange={(event) => setDraftId(event.target.value)} />
+          <TextArea label={t('create.instructions')} error={fieldMessage('instructions')} value={instructions} rows={4} onChange={(event) => setInstructions(event.target.value)} />
+          <Button type="submit" size="sm" disabled={installing || busy !== null}>{t('create.install')}</Button>
+        </form>
+      </details>
+      <details>
+        <summary>{t('import.title')}</summary>
+        <form className="skill-create" onSubmit={(event) => { event.preventDefault(); void install(true) }}>
+          <label>{t('import.markdown')} <input type="file" accept=".md" onChange={e => setMarkdownFile(e.target.files?.[0] ?? null)} /></label>
+          <label>{t('import.evals')} <input type="file" accept=".jsonl" onChange={e => setEvalFile(e.target.files?.[0] ?? null)} /></label>
+          <Button type="submit" size="sm" disabled={!markdownFile || installing || busy !== null}>{t('import.title')}</Button>
+        </form>
+      </details>
       {loadFailed && <ToolNotice tone="danger" role="alert">{t('section.loadFailed')}</ToolNotice>}
-      {result && <ToolNotice tone={result.ok ? 'success' : 'danger'} role="status">{result.skillId}: {result.text}</ToolNotice>}
+      {result && (
+        <ToolNotice
+          tone={result.ok ? 'success' : 'danger'}
+          role="status"
+          action={result.openAssistant ? (
+            <Button type="button" size="sm" onClick={() => open('assistant', 'other')}>{t('create.openAssistant')}</Button>
+          ) : undefined}
+        >
+          {result.skillId}: {result.text}
+        </ToolNotice>
+      )}
       {rows === null || (loadFailed && rows.length === 0) ? null : rows.length === 0 ? <p className="tl-hint">{t('section.empty')}</p> : (
         <div className="tl-card skill-table" role="table" aria-labelledby={headingId}>
           <div role="rowgroup" className="tl-sr">

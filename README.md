@@ -154,13 +154,13 @@ pub trait KernelCtx: Send + Sync {
 
 ### 能力模块开发（TS CapabilityModule，由 `node-daemon` 承载）
 
-> 今天**没有对外发布的 SDK**：`CapabilityModule` 只是 `packages/node-daemon` 的内部接口，那个包是 private、只有 `main: dist/server.js`、不导出类型入口——**第三方模块 import 不到它**，只能按下面的结构实现（仓内模块按自己所在位置相对引用 `base`——放在 `src/capabilities/` 下就是 `./base`）。
-> 加载器 `require()` 包的入口后要求**包根直接带有 `manifest` 与 `register`**，所以别只 `export const myModule`：那样导出的是 `{ myModule }`，会被拒绝。
+> 今天**没有对外发布的 SDK**：`CapabilityModule` 只是 `packages/node-daemon` 的内部接口，那个包是 private、只有 `main: dist/server.js`、不导出类型入口——**第三方模块 import 不到它**。仓内内置模块按自己所在位置相对引用 `base`（放在 `src/capabilities/` 下就是 `./base`），随参考进程一起编译进来。
+> 参考 HTTP 进程（契约测试，以及开发时显式 `AGENT24_BACKEND=node`）不下载、安装、启用或加载任何外部社区包，启动时也不恢复 `<data_dir>/modules` 里以前装过的包。`GET /api/modules/discover` 只读登记信息，不取包。没有可以由网络请求打开的安装开关；ready token 仍是空的，不能靠它授权这类操作。正式桌面是 Rust daemon，领域模块用 `agent24 os`。
 
 ```ts
-// 仓内（此文件放在 packages/node-daemon/src/capabilities/ 下）：
+// 仓内内置模块（此文件放在 packages/node-daemon/src/capabilities/ 下）：
 //   import type { CapabilityModule } from './base'
-// 仓外：没有可 import 的类型，按结构实现即可
+// 参考进程只注册这样编译进来的模块，不加载仓外 npm 包
 const myModule = {
   manifest: {                       // 清单是必需的；没有顶层 id 字段
     id: 'my-capability',
@@ -177,7 +177,7 @@ const myModule = {
   },
 }
 
-module.exports = myModule   // 包根必须直接是 { manifest, register }
+export default myModule
 ```
 
 > `/api/capabilities/<id>` 是**惯例不是强制**——router 接受任意 path（CodeBox 就挂在 `/api/codebox/*`）。
@@ -238,7 +238,7 @@ agent24 mcp                           # 把 agent24d 自己变成 MCP server —
 ```
 
 渠道：Nostr 通信由 comm 管理，身份位于 `<data>/comm/hyphae-home`；旧 `nostr-bridge` 已移除，见 [ADR-044 X7](docs/adr/ADR-044-communication.md)。微信桥仅为开发工具，不进产品。
-约定（**是约定，不是运行时强制**）：能力模块应经注入的 LLM Gateway 调模型而不直连外部 API（[ADR-019](docs/decision.md)）。今天 node-daemon 不阻止模块自己 `fetch` 出去——模块是普通 npm 包，`require()` 进来后顶层代码就在宿主进程里跑；清单里的 permissions 目前只做结构校验与安装同意摘要，**不参与 dispatch 时的权限强制**。
+约定（**是约定，不是运行时强制**）：能力模块应经注入的 LLM Gateway 调模型而不直连外部 API（[ADR-019](docs/decision.md)）。参考后端不 `require()` 外部社区包；仓内内置模块仍在参考进程内注册。清单里的 permissions 目前只做结构校验，**不参与 dispatch 时的权限强制**。
 
 ---
 

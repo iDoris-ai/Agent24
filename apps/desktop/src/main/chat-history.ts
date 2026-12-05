@@ -1,3 +1,4 @@
+import { publicUrl } from '../shared/public-web-answer'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -119,7 +120,12 @@ function parseMessage(v: unknown): ChatHistoryMessage {
   }
   if (v.role === 'assistant') {
     if (!isNullableString(v.run_id)) invalid()
-    return { role: 'assistant', content: v.content, at: v.at, run_id: v.run_id, latency: parseLatency(v.latency) }
+    const sources = Array.isArray(v.web_sources) ? v.web_sources.slice(0, 5).flatMap(source => {
+      if (!isObject(source) || typeof source.title !== 'string' || typeof source.url !== 'string') return []
+      const url = publicUrl(source.url)
+      return url ? [{ title: source.title.slice(0, 200), url, published_at: typeof source.published_at === 'string' ? source.published_at.slice(0, 32) : null }] : []
+    }) : []
+    return { ...(sources.length ? { web_sources: sources } : {}), role: 'assistant', content: v.content, at: v.at, run_id: v.run_id, latency: parseLatency(v.latency) }
   }
   invalid()
 }

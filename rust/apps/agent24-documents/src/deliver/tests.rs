@@ -174,12 +174,12 @@ async fn setup() -> (tempfile::TempDir, AppState, Arc<Storage>) {
         ),
     ] {
         let sha = storage.blobs.put_bytes(&bytes).unwrap().sha256;
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "INSERT INTO documents (id, title, media_type, head_revision) VALUES ('{id}', '{title}', '{media}', 1);
              INSERT INTO revisions (document_id, revision, content_sha256, size, media_type, origin)
                     VALUES ('{id}', 1, '{sha}', {n}, '{media}', 'import');",
             n = bytes.len()
-        ))
+        )))
         .execute(storage.db.pool())
         .await
         .unwrap();
@@ -473,13 +473,13 @@ async fn again_is_only_the_same_document_version_and_format() {
             .fetch_one(storage.db.pool())
             .await
             .unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "INSERT INTO revisions (document_id, revision, content_sha256, size, media_type, origin)
                 VALUES ('{DOC}', 2, '{sha}', 1, '{DOCX}', 'import');
          INSERT INTO documents (id, title, media_type, head_revision) VALUES ('{other}', '另一份.docx', '{DOCX}', 1);
          INSERT INTO revisions (document_id, revision, content_sha256, size, media_type, origin)
                 VALUES ('{other}', 1, '{sha}', 1, '{DOCX}', 'import');"
-    ))
+    )))
     .execute(storage.db.pool())
     .await
     .unwrap();

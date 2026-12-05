@@ -4,6 +4,7 @@
 
 import { contextBridge, ipcRenderer } from 'electron'
 import type { NavPrefs } from '../renderer/capabilities/types'
+import type { PublicWebSearchResult } from '../shared/public-web-answer'
 import type { ChatHistoryHit } from '../shared/chat-search'
 import type { ChatGroupsState, ChatHistoryOrganize, ChatHistoryRecord, ChatHistorySummary } from '../shared/chat-history'
 import {
@@ -127,6 +128,9 @@ const api = {
   },
   getAppVersion: (): Promise<string> => ipcRenderer.invoke(IpcChannels.AppVersion),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IpcChannels.ShellOpenExternal, url),
+  /** UI-43: one short public query. Main chooses the executable and classifies its own session history. `runIds` is accepted and ignored. */
+  publicWebSearch: (input: { query: string; sessionId: string; runIds: string[] }): Promise<PublicWebSearchResult> =>
+    ipcRenderer.invoke(IpcChannels.PublicWebSearch, input),
   backendProxy: (req: BackendProxyRequest): Promise<BackendProxyResponse> =>
     ipcRenderer.invoke(IpcChannels.BackendProxy, req),
   /** Sin90 write. Main attaches the human key. The page never sees the key. */

@@ -40,6 +40,10 @@ describe('chat-knowledge', () => {
     const confirmed = proxyWith([{ status: 'completed', output: { text: 'x' } }])
     await askWithKnowledge('q', 's', { proxy: confirmed.proxy, sleep: async () => {} }, true)
     expect(confirmed.calls[0]?.body).toEqual({ prompt: 'q', session_id: 's', idoris_headroom_confirmed: true })
+    const chosen = proxyWith([{ status: 'completed', output: { text: 'x' } }])
+    await askWithKnowledge('q', 's', { proxy: chosen.proxy, sleep: async () => {} }, false, null, null, 'direct')
+    expect(chosen.calls[0]?.body).toEqual({ prompt: 'q', session_id: 's', thinking: 'direct' })
+    expect(plain.calls[0]?.body).not.toHaveProperty('thinking')
   })
 
   it('reports an approval wait once, then its end', async () => {

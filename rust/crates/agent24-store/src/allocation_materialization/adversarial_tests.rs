@@ -44,7 +44,7 @@ async fn count(store: &Store, table: &str, action: Option<&str>) -> i64 {
             ""
         }
     );
-    let query = sqlx::query_scalar::<_, i64>(&sql);
+    let query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
     match action {
         Some(value) => query.bind(value).fetch_one(pool).await.unwrap(),
         None => query.fetch_one(pool).await.unwrap(),
@@ -65,7 +65,7 @@ async fn reserved(store: &Store, input: &AllocationIntent) {
 }
 
 async fn exec(store: &Store, statement: &str) {
-    sqlx::query(statement)
+    sqlx::query(sqlx::AssertSqlSafe((statement).to_owned()))
         .execute(test_hooks::pool(store))
         .await
         .unwrap();

@@ -1003,7 +1003,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        sqlx::query(trigger)
+        sqlx::query(sqlx::AssertSqlSafe(trigger))
             .execute(crate::test_hooks::pool(&store))
             .await
             .unwrap();

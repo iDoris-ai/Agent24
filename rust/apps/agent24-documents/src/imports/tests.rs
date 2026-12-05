@@ -193,7 +193,7 @@ pub(super) async fn settled(state: &AppState, job_id: &str) -> Value {
 
 pub(super) async fn count(state: &AppState, table: &str) -> i64 {
     let storage = state.storage().await.unwrap();
-    sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
         .fetch_one(storage.db.pool())
         .await
         .unwrap()
@@ -210,7 +210,10 @@ pub(super) async fn upload_status(state: &AppState, id: &str) -> String {
 
 pub(super) async fn exec(state: &AppState, sql: &str) {
     let storage = state.storage().await.unwrap();
-    sqlx::query(sql).execute(storage.db.pool()).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
+        .execute(storage.db.pool())
+        .await
+        .unwrap();
 }
 
 pub(super) fn failed_with(job: &Value, code: &str) {

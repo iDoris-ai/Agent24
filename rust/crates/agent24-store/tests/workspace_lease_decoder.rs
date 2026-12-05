@@ -73,7 +73,7 @@ async fn tamper(store: &Store, sql: &str) {
         .execute(test_hooks::pool(store))
         .await
         .unwrap();
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
         .execute(test_hooks::pool(store))
         .await
         .unwrap();

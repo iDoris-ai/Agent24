@@ -201,7 +201,7 @@ impl Store {
             sql.push_str(" AND ts >= ?");
         }
         sql.push_str(" ORDER BY ts ASC, decision_id ASC");
-        let mut q = sqlx::query(&sql);
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
         if let Some(p) = point {
             q = q.bind(p);
         }
@@ -220,7 +220,7 @@ impl Store {
             "SELECT decision_id, ts, signal, label, quality FROM decision_outcome \
              WHERE decision_id IN ({placeholders}) ORDER BY decision_id ASC, id ASC"
         );
-        let mut oq = sqlx::query(&outcome_sql);
+        let mut oq = sqlx::query(sqlx::AssertSqlSafe(outcome_sql));
         for l in &logs {
             oq = oq.bind(&l.decision_id);
         }

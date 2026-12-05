@@ -1,6 +1,6 @@
 [package]
 name = "agent24-store"
-version = "0.7.2"
+version = "0.7.3"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -20,7 +20,7 @@ agent24-protocol = { path = "../agent24-protocol" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 tokio = { version = "1", features = ["sync", "time"] }
 thiserror = "2"
 

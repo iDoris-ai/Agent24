@@ -81,6 +81,18 @@ describe('chat history on disk', () => {
     for (const q of ['', '  ', 3, null, 'x'.repeat(1001)]) expect(store.search(q)).toEqual([])
   })
 
+  it('reopens verified public source links and ignores unsafe links from an imported history', () => {
+    const store = createChatHistoryStore(dir)
+    const chat = record('chat_web', '2026-12-04T00:00:00Z')
+    const source = { title: 'Statement', url: 'https://example.org/news', published_at: null }
+    chat.messages.push({ role: 'assistant', content: 'Verified [1]', at: chat.updated_at, latency: null, run_id: null,
+      web_sources: [source, { ...source, url: 'file:///tmp/private' }] })
+    store.save(chat)
+    expect(createChatHistoryStore(dir).get(chat.id)?.messages.at(-1)).toMatchObject({
+      content: 'Verified [1]', web_sources: [source],
+    })
+  })
+
   it.each(['../evil', 'chat_A', 'chat_', 'x', 'chat_a/../b', 3, null])('refuses id %s', id => {
     const store = createChatHistoryStore(dir)
     expect(() => store.get(id)).toThrow('Invalid chat history id')

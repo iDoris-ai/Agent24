@@ -47,10 +47,12 @@ async fn a_job_input_once_set_is_fixed() {
     let db = Db::open(dir.path()).await.unwrap();
     insert(&db, Some("{\"upload_id\":\"a\"}")).await.unwrap();
     for set in ["NULL", "json_object('upload_id', 'b')"] {
-        let err = sqlx::query(&format!("UPDATE jobs SET input = {set}"))
-            .execute(db.pool())
-            .await
-            .unwrap_err();
+        let err = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE jobs SET input = {set}"
+        )))
+        .execute(db.pool())
+        .await
+        .unwrap_err();
         assert!(
             err.to_string()
                 .contains("a job input cannot change once set"),
@@ -63,7 +65,10 @@ async fn a_job_input_once_set_is_fixed() {
         "INSERT OR REPLACE INTO jobs (id, kind, status, origin, input)
          VALUES ('{JOB}', 'import', 'queued', '{{\"kind\":\"page\"}}', json_object('upload_id', 'b'))"
     );
-    let err = sqlx::query(&replace).execute(db.pool()).await.unwrap_err();
+    let err = sqlx::query(sqlx::AssertSqlSafe(replace))
+        .execute(db.pool())
+        .await
+        .unwrap_err();
     let text = err.to_string();
     assert!(text.contains("a job id is never reused"), "{err}");
     let err = sqlx::query("DELETE FROM jobs")
@@ -78,7 +83,7 @@ async fn a_job_input_once_set_is_fixed() {
         "origin = '{\"kind\":\"run\",\"run_id\":\"r\",\"tool_call_id\":\"t\"}'",
         "created_at = '2020-01-01T00:00:00.000Z'",
     ] {
-        let err = sqlx::query(&format!("UPDATE jobs SET {set}"))
+        let err = sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE jobs SET {set}")))
             .execute(db.pool())
             .await
             .unwrap_err();
@@ -90,10 +95,21 @@ async fn a_job_input_once_set_is_fixed() {
          VALUES ('{JOB}', 'import', 'queued', '{{\"kind\":\"page\"}}', NULL)
          ON CONFLICT (id) DO UPDATE SET input = json_object('upload_id', 'b')"
     );
-    assert!(sqlx::query(&upsert).execute(db.pool()).await.is_err());
+    assert!(
+        sqlx::query(sqlx::AssertSqlSafe(upsert))
+            .execute(db.pool())
+            .await
+            .is_err()
+    );
     for set in ["created_at = NULL", "kind = NULL", "input = NULL"] {
         let sql = format!("UPDATE OR REPLACE jobs SET {set}");
-        assert!(sqlx::query(&sql).execute(db.pool()).await.is_err(), "{set}");
+        assert!(
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(db.pool())
+                .await
+                .is_err(),
+            "{set}"
+        );
     }
     let input: String = sqlx::query_scalar("SELECT input FROM jobs")
         .fetch_one(db.pool())
@@ -125,9 +141,9 @@ async fn jobs_from_before_0005_keep_a_null_input() {
         .await
         .unwrap();
     before.run(&pool).await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO jobs (id, kind, status, origin) VALUES ('{JOB}', 'import', 'failed', '{{\"kind\":\"page\"}}')"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();
@@ -156,7 +172,10 @@ async fn replace_is_refused_even_without_recursive_triggers() {
             "INSERT INTO upload_chunks (upload_id, chunk_offset, chunk_size, sha256) VALUES ('{UPL}', 0, 4, '{SHA}')"
         ),
     ] {
-        sqlx::query(&sql).execute(db.pool()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(db.pool())
+            .await
+            .unwrap();
     }
     db.pool().close().await;
     let mut raw = sqlx::SqliteConnection::connect_with(
@@ -189,7 +208,10 @@ async fn replace_is_refused_even_without_recursive_triggers() {
             "a recorded chunk is never replaced",
         ),
     ] {
-        let err = sqlx::query(&sql).execute(&mut raw).await.unwrap_err();
+        let err = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&mut raw)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains(message), "{sql}: {err}");
     }
     let (total, input): (i64, String) =
@@ -225,16 +247,19 @@ async fn replace_is_refused_even_without_recursive_triggers() {
             "a recorded chunk is never replaced",
         ),
     ] {
-        let err = sqlx::query(&sql).execute(&mut raw).await.unwrap_err();
+        let err = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&mut raw)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains(message), "{sql}: {err}");
     }
     sqlx::query("INSERT INTO jobs (id, kind, status, origin) VALUES ('job_01K75A0B1C2D3E4F5G6H7J8K9P', 'import', 'queued', '{\"kind\":\"page\"}')")
         .execute(&mut raw)
         .await
         .unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO uploads (id, total_size, sha256) VALUES ('{UPL2}', 5, '{SHA}')"
-    ))
+    )))
     .execute(&mut raw)
     .await
     .unwrap();
@@ -283,7 +308,7 @@ async fn rowids_are_positive_so_automatic_ones_never_collide() {
     };
     // Automatic rowids (NULL) go through every guard.
     for sql in [job(JOB), upload(UPL), chunk(0)] {
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(None::<i64>)
             .execute(db.pool())
             .await
@@ -299,7 +324,7 @@ async fn rowids_are_positive_so_automatic_ones_never_collide() {
         chunk(2),
     ] {
         for rowid in [-1_i64, 0] {
-            let err = sqlx::query(&sql)
+            let err = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
                 .bind(rowid)
                 .execute(db.pool())
                 .await
@@ -311,9 +336,9 @@ async fn rowids_are_positive_so_automatic_ones_never_collide() {
         }
     }
     // Omitted rowids too.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO upload_chunks (upload_id, chunk_offset, chunk_size, sha256) VALUES ('{UPL}', 2, 2, '{SHA}')"
-    ))
+    )))
     .execute(db.pool())
     .await
     .unwrap();
@@ -373,7 +398,10 @@ async fn a_database_with_a_non_positive_rowid_is_not_migrated() {
             .unwrap();
         before.run(&pool).await.unwrap();
         for sql in &rows {
-            sqlx::query(sql).execute(&pool).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+                .execute(&pool)
+                .await
+                .unwrap();
         }
         let err = all.run(&pool).await.unwrap_err();
         assert!(

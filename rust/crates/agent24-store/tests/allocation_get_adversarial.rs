@@ -48,7 +48,10 @@ async fn tamper(store: &Store, update: &str) {
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query(update).execute(pool).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe((update).to_owned()))
+        .execute(pool)
+        .await
+        .unwrap();
     sqlx::query("PRAGMA ignore_check_constraints = OFF")
         .execute(pool)
         .await
@@ -73,7 +76,10 @@ async fn getter_is_read_only_under_abort_triggers() {
                 "CREATE TRIGGER deny_{table_index}_{operation_index} BEFORE {operation} ON {table}
                  BEGIN SELECT RAISE(ABORT, 'mutation'); END"
             );
-            sqlx::query(&sql).execute(pool).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(pool)
+                .await
+                .unwrap();
         }
     }
     let record = store.get_workspace_allocation(&aid()).await.unwrap();

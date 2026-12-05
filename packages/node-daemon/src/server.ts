@@ -1,32 +1,27 @@
 // Backend daemon — Node.js built-in http server (M2 zero-dependency approach).
-// M3: community module installer. Model calls belong to the Rust daemon.
-// M4: BoxLite service container proxy (/api/svc/:moduleId/*).
+// Reference / contract process only. It does not download, install, enable, or
+// load external community packages (UI-39 / S-01 / S-03). Model calls belong to
+// the Rust daemon. M4: BoxLite service container proxy (/api/svc/:moduleId/*).
 
 import http from 'node:http'
+import path from 'node:path'
 import { URL } from 'node:url'
 import { LLMGateway } from './llm-unavailable'
 import {
+  MODULES,
   registerAll,
   getAllModules,
   loadCommunityModules,
-  registerCommunityModule,
   startModuleServices,
-  unregisterCommunityModule,
 } from './capability-registry'
 import { loadState, isEnabled, setEnabled } from './module-state'
-import {
-  installModule,
-  uninstallModule,
-  loadInstalledModule,
-  discoverInstalledModules,
-} from './module-installer'
+import { discoverInstalledModules } from './module-installer'
 import {
   discoverModules,
   filterModules,
   parseTrustTier,
   parseInstalledFilter,
 } from './module-discovery'
-import { consentSummary } from './module-manifest'
 import { proxyToService, getHostPort, stopAll, stopService } from './boxlite-service'
 import { EventsHub } from './v1/events-hub'
 import { createV1Handler } from './v1/routes'
@@ -145,6 +140,16 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       return
     }
     const enabling = enableMatch[2] === 'enable'
+    // Built-ins stay toggleable. A community module is not started from this
+    // process, even if one was registered in memory.
+    if (enabling && !MODULES.some((m) => m.manifest.id === id)) {
+      send(res, 403, {
+        ok: false,
+        id,
+        error: 'Reference backend does not enable external community packages',
+      })
+      return
+    }
     if (!setEnabled(id, enabling)) {
       send(res, 500, { error: 'Could not persist module state', id })
       return
@@ -163,7 +168,9 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     return
   }
 
-  // Special: module install (POST /api/modules/install)
+  // POST /api/modules/install — refused. Missing packageName stays 400 so the
+  // pre-v1 contract still holds. A package name never reaches npm or require,
+  // and no request field can opt in.
   if (url.pathname === '/api/modules/install' && method === 'POST') {
     const body = await readBody(req) as { packageName?: string }
     const packageName = body?.packageName
@@ -171,61 +178,25 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       send(res, 400, { ok: false, error: 'packageName required' })
       return
     }
-    const result = await installModule(packageName)
-    if (!result.ok || !result.modulePath) {
-      send(res, 500, { ok: false, error: result.error })
-      return
-    }
-    const mod = loadInstalledModule(result.modulePath)
-    if (!mod) {
-      // Roll back: uninstall the package so the system stays consistent
-      await uninstallModule(packageName)
-      send(res, 500, { ok: false, error: 'Package installed but does not export a valid CapabilityModule — rolled back' })
-      return
-    }
-    // H10: record the module as DISABLED *before* registering it, so registration
-    // skips its declared side effects — loading models and, critically, starting
-    // its container (which runs an arbitrary `startCmd`). A freshly installed
-    // community module must not act until the user reviews the permission summary
-    // and enables it; the enable-toggle is what starts those side effects. If we
-    // cannot durably persist the disabled state, roll the install back rather
-    // than leave a module we can't record as un-consented (fail-closed).
-    //
-    // The install path also touches NO risk-override / trust state (H2's
-    // inviolable rule): a package may DECLARE permissions, but only the user
-    // decides to enable it. node-daemon has no path to the daemon's override
-    // store, so this holds by construction.
-    if (!setEnabled(mod.manifest.id, false)) {
-      await uninstallModule(packageName)
-      send(res, 500, { ok: false, error: 'Could not persist the module as disabled (pending consent) — rolled back' })
-      return
-    }
-    registerCommunityModule(mod, buildRouter, { llm: gateway })
-    send(res, 200, {
-      ok: true,
-      id: mod.manifest.id,
-      manifest: mod.manifest,
-      enabled: false,
-      pendingConsent: true,
-      consent: consentSummary(mod.manifest as unknown as Record<string, unknown>),
+    send(res, 403, {
+      ok: false,
+      error: 'Reference backend does not install external community packages',
     })
     return
   }
 
-  // Special: module uninstall (POST /api/modules/uninstall)
+  // POST /api/modules/uninstall — npm uninstall runs package scripts. Same refusal.
   if (url.pathname === '/api/modules/uninstall' && method === 'POST') {
-    const body = await readBody(req) as { packageName?: string; id?: string }
+    const body = await readBody(req) as { packageName?: string }
     const packageName = body?.packageName
-    const id = body?.id
     if (typeof packageName !== 'string' || !packageName) {
       send(res, 400, { ok: false, error: 'packageName required' })
       return
     }
-    if (typeof id === 'string') {
-      unregisterCommunityModule(id)
-    }
-    const result = await uninstallModule(packageName)
-    send(res, result.ok ? 200 : 500, { ok: result.ok, error: result.error })
+    send(res, 403, {
+      ok: false,
+      error: 'Reference backend does not uninstall external community packages',
+    })
     return
   }
 
@@ -267,9 +238,8 @@ function registerCoreRoutes(): void {
     moduleId: 'system',
   })
 
-  // M4 marketplace: discover installable modules from the npm registry, tagged
-  // with trust tier and whether each is already installed locally. The browse
-  // UI + one-click install build on this; consent is still shown at install (H10).
+  // Read-only marketplace metadata (registry search + local directory names).
+  // It does not download a package tarball.
   // Browse filters (all optional, ANDed): ?q=<text>&tier=official|community|
   // third-party&installed=true|false — this is what the marketplace search box
   // and tier/installed toggles drive.
@@ -307,9 +277,10 @@ function registerCoreRoutes(): void {
   })
 }
 
-function start(): void {
+/** Boot built-ins and listen. `port` 0 picks a free port (unit tests). */
+export function startReferenceServer(port: number = PORT): http.Server {
   loadState()
-  loadCommunityModules()       // M3: load previously installed community modules
+  loadCommunityModules()
   registerCoreRoutes()
   registerAll((moduleId) => buildRouter(moduleId), { llm: gateway })
 
@@ -322,12 +293,15 @@ function start(): void {
 
   eventsHub.attach(server)
 
-  server.listen(PORT, HOST, () => {
-    // SPEC-002 §4 ready line — mock daemon: fixed port, empty token.
+  server.listen(port, HOST, () => {
+    const bound = server.address()
+    const readyPort = typeof bound === 'object' && bound !== null ? bound.port : port
+    // SPEC-002 §4 ready line — mock daemon: empty token. There is no bearer
+    // that would authorize community-package execution.
     // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
     const version = (require('../package.json') as { version: string }).version
-    console.log(JSON.stringify({ type: 'ready', port: PORT, token: '', version }))
-    console.log(`[backend] listening on http://${HOST}:${PORT}`)
+    console.log(JSON.stringify({ type: 'ready', port: readyPort, token: '', version }))
+    console.log(`[backend] listening on http://${HOST}:${readyPort}`)
   })
 
   server.on('error', (err) => {
@@ -340,6 +314,12 @@ function start(): void {
   const shutdown = () => server.close(() => void stopAll().finally(() => process.exit(0)))
   process.on('SIGTERM', shutdown)
   process.on('SIGINT', shutdown)
+  return server
 }
 
-start()
+function invokedAsDaemon(): boolean {
+  const base = path.basename(process.argv[1] ?? '')
+  return base === 'server.js' || base === 'server.ts'
+}
+
+if (invokedAsDaemon()) startReferenceServer()

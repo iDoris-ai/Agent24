@@ -1063,6 +1063,14 @@
             use tokio::io::AsyncWriteExt;
             while let Ok((mut socket, _)) = listener.accept().await {
                 counter.fetch_add(1, Ordering::SeqCst);
+                // Consume the request before closing this HTTP/1 connection.
+                use tokio::io::{AsyncBufReadExt, BufReader};
+                let mut lines = BufReader::new(&mut socket).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.is_empty() {
+                        break;
+                    }
+                }
                 let _ = socket
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nmodule")
                     .await;

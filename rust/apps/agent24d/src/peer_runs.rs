@@ -578,7 +578,7 @@ mod tests {
             ordinary(&state, scheduled).await;
             assert!(!peer_run(&state, "run_x").await.0.withheld, "{table}");
 
-            sqlx::raw_sql(&format!("DROP TABLE {table}"))
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(agent24_store::test_hooks::pool(&state.store))
                 .await
                 .unwrap();

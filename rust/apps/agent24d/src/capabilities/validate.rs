@@ -11,6 +11,43 @@ impl CapabilityStore {
         resource: &Resource,
         now: UnixSeconds,
     ) -> Result<Authorization, CapabilityError> {
+        self.with_live_record(token, true, |record, epoch| {
+            self.validate_record(record, operation, resource, now, epoch)?;
+            Ok(Authorization {
+                claims: record.claims.clone(),
+                epoch,
+            })
+        })
+    }
+
+    /// Same decision as [`Self::validate`] for `GET /api/v1/events`.
+    /// `scan_process` pays for bound-process liveness. Callers that already
+    /// scanned this token recently pass `false` so a hot event does not
+    /// repeat that scan; revocation, expiry, generation, operation, and
+    /// resource are still checked.
+    pub(crate) fn events_subscription_open(
+        &self,
+        token: &CapabilityToken,
+        now: UnixSeconds,
+        scan_process: bool,
+    ) -> Result<(), CapabilityError> {
+        self.with_live_record(token, scan_process, |record, epoch| {
+            self.validate_record(
+                record,
+                Operation::EventsRead,
+                &Resource::global(),
+                now,
+                epoch,
+            )
+        })
+    }
+
+    fn with_live_record<T>(
+        &self,
+        token: &CapabilityToken,
+        scan_process: bool,
+        body: impl FnOnce(&Record, u64) -> Result<T, CapabilityError>,
+    ) -> Result<T, CapabilityError> {
         let digest = digest(token);
         let mut state = self
             .shared
@@ -21,7 +58,7 @@ impl CapabilityStore {
             .records
             .get(&digest)
             .ok_or(CapabilityError::Unauthorized)?;
-        if !process_live(record) {
+        if scan_process && !process_live(record) {
             let id = record.claims.capability_id.clone();
             state.records.remove(&digest);
             state.ids.remove(&id);
@@ -33,11 +70,8 @@ impl CapabilityStore {
             .records
             .get(&digest)
             .ok_or(CapabilityError::Unauthorized)?;
-        self.validate_record(record, operation, resource, now, state.epoch)?;
-        Ok(Authorization {
-            claims: record.claims.clone(),
-            epoch: state.epoch,
-        })
+        let epoch = state.epoch;
+        body(record, epoch)
     }
 
     pub fn validate_bearer(

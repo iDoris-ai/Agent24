@@ -1,0 +1,73 @@
+name: Release audit
+
+# UI-48: one audit for the CLI and desktop release workflows. It runs on the
+# vX.Y.Z tag push and on workflow_dispatch packaging, and those workflows
+# need this job before they build or publish. The summary is uploaded even
+# when the gate fails; the last step keeps the job red.
+
+on:
+  workflow_call:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
+        with:
+          submodules: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa  # v4
+        with:
+          version: 9.12.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5
+        with:
+          node-version: '24'
+          # This job reads the lockfile without installing packages or creating a pnpm store.
+          package-manager-cache: false
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Install cargo-deny
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=0.20.2
+          name="cargo-deny-${version}-x86_64-unknown-linux-musl"
+          archive="${name}.tar.gz"
+          url="https://github.com/EmbarkStudios/cargo-deny/releases/download/${version}/${archive}"
+          checksum="9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
+          work="$RUNNER_TEMP/cargo-deny"
+          mkdir -p "$work" "$HOME/.local/bin"
+          curl -fsSL "$url" -o "$work/$archive"
+          echo "$checksum  $work/$archive" | sha256sum -c -
+          tar -xzf "$work/$archive" -C "$work"
+          install -m 755 "$work/$name/cargo-deny" "$HOME/.local/bin/cargo-deny"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/cargo-deny" --version
+
+      - name: Audit Node and Rust dependencies
+        id: gate
+        run: node scripts/release-audit.mjs --out release-audit
+
+      - name: Upload audit summary
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: release-audit
+          path: |
+            release-audit/release-audit.md
+            release-audit/release-audit.json
+          if-no-files-found: error
+          retention-days: 90

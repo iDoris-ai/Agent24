@@ -35,6 +35,9 @@
 .message-avatar svg { height: 18px; }
 .message-thinking { color: var(--muted); }
 /* 回答下面的系统行：模型和用时、知识库、记忆 */
+.web-source { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; font-size: var(--fs-small); }
+.web-source a { color: var(--text); text-decoration: underline; }
+.web-source-date { color: var(--muted); }
 .message-meta { margin-top: 4px; font-size: var(--fs-label); color: var(--muted); }
 .message-meta + .message-meta, .message-meta + .chat-note, .chat-note + .message-meta { margin-top: 2px; }
 /* 失败的回答：警告图标加文字，原始信息折在「详情」里 */
@@ -144,6 +147,16 @@
 .chat-draft-chip > .icon-line { color: var(--muted); }
 .chat-draft-remove { min-height: 0; padding: 0; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: var(--fs-strong); line-height: 1; }
 .chat-draft-remove:hover:not(:disabled) { background: none; color: var(--text); }
+.chat-thinking {
+  display: flex; align-items: center; gap: 6px; width: calc(100% - 48px); max-width: 780px; margin: 0 auto;
+  color: var(--muted); font-size: var(--fs-small);
+}
+.chat-thinking button {
+  min-height: 0; padding: 2px 8px; border: 1px solid var(--border); border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: var(--fs-small);
+}
+.chat-thinking button[aria-checked="true"] { background: var(--surface2); color: var(--text); }
+.chat-thinking button:hover:not(:disabled) { background: var(--surface2); color: var(--text); }
 .chat-input-bar {
   display: flex; align-items: flex-end; gap: 8px; flex: none; width: calc(100% - 48px); max-width: 780px; margin: 8px auto 18px; padding: 8px 8px 8px 6px;
   border: 1px solid var(--border-strong); border-radius: 22px; background: var(--surface);
