@@ -1,0 +1,37 @@
+diff --git a/rimraf.js b/rimraf.js
+--- a/rimraf.js
++++ b/rimraf.js
+@@ -103,14 +103,14 @@
+     })
+   }
+ 
+-  if (options.disableGlob || !glob.hasMagic(p))
++  if (options.disableGlob || !glob.hasMagic(p, { magicalBraces: true }))
+     return afterGlob(null, [p])
+ 
+   options.lstat(p, (er, stat) => {
+     if (!er)
+       return afterGlob(null, [p])
+ 
+-    glob(p, options.glob, afterGlob)
++    require("util").callbackify(glob.glob)(p, options.glob, afterGlob)
+   })
+ 
+ }
+@@ -266,14 +266,14 @@
+ 
+   let results
+ 
+-  if (options.disableGlob || !glob.hasMagic(p)) {
++  if (options.disableGlob || !glob.hasMagic(p, { magicalBraces: true })) {
+     results = [p]
+   } else {
+     try {
+       options.lstatSync(p)
+       results = [p]
+     } catch (er) {
+-      results = glob.sync(p, options.glob)
++      results = glob.globSync(p, options.glob)
+     }
+   }
+ 
