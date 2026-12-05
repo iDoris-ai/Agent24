@@ -70,6 +70,9 @@ pub enum Operation {
     /// C9-B dev-bridge ingest. Everyday, and not on a shell or creative token.
     /// Route admission is [`super::component_route_permitted`], not this variant.
     InboundIngest,
+    /// Today's briefing: the daemon fetches the feed and asks Sin90 to distill it.
+    /// Everyday, so a service-mode shell calls it without a presence prompt.
+    BriefingGenerate,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -164,6 +167,7 @@ impl Operation {
             Self::SkillsInstall => "skills.install",
             Self::SkillsActivate => "skills.activate",
             Self::InboundIngest => "inbound.ingest",
+            Self::BriefingGenerate => "briefing.generate",
         }
     }
 
@@ -237,6 +241,7 @@ impl Operation {
             "skills.install" => Self::SkillsInstall,
             "skills.activate" => Self::SkillsActivate,
             "inbound.ingest" => Self::InboundIngest,
+            "briefing.generate" => Self::BriefingGenerate,
             "schedule.read" => Self::ScheduleRead,
             "usage.read" => Self::UsageRead,
             "config.read" => Self::ConfigRead,

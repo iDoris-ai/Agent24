@@ -78,6 +78,8 @@ beforeEach(() => {
       if (req.path.endsWith('/period-plans')) return periodPlans ? { ok: true, status: 200, data: periodPlans } : { ok: false, status: 404, data: {} }
       if (req.path.endsWith('/data/status')) return { ok: true, status: 200, data: dataStatus }
       if (req.path.endsWith('/templates')) return { ok: true, status: 200, data: templates }
+      if (req.path.startsWith('/api/v1/sin90/briefings/today')) return { ok: false, status: 404, data: { error: 'no_briefing', date: '2026-12-04' } }
+      if (req.path === '/api/v1/attached') return { ok: true, status: 200, data: { modules: [] } }
       throw new Error(req.path)
     },
   } })

@@ -150,6 +150,7 @@ export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   r('GET', '/api/v1/sin90/tasks/{id}/completion-evidence'),
   r('GET', '/api/v1/sin90/review/weekly/draft'),
   r('GET', '/api/v1/sin90/today'),
+  r('GET', '/api/v1/sin90/briefings/today'),
   r('GET', '/api/v1/sin90/directions'),
   r('GET', '/api/v1/sin90/tasks'),
   r('GET', '/api/v1/sin90/areas'),
