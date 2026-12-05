@@ -33,7 +33,8 @@ jobs:
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5
         with:
           node-version: '24'
-          cache: 'pnpm'
+          # This job reads the lockfile without installing packages or creating a pnpm store.
+          package-manager-cache: false
 
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal
