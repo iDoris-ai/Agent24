@@ -227,6 +227,9 @@ jobs:
 
       - name: Rebuild Open Design native modules for Agent24 Electron
         env:
+          # GCC 11 rejects the attribute placement in the Electron 45 V8 headers.
+          CC: clang-15
+          CXX: clang++-15
           A24_OPEN_DESIGN_SOURCE_DIR: ${{ github.workspace }}/open-design
         run: pnpm --filter @agent24/desktop rebuild:open-design-native
 
