@@ -2,6 +2,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { setLocale } from '../../i18n'
+import { CapabilitiesContext } from '../../capabilities/types'
 import SkillBar from './SkillBar'
 
 const DIGEST = 'ffeeddccbbaa00998877665544332211ffeeddccbbaa00998877665544332211'
@@ -248,6 +249,57 @@ describe('SkillBar', () => {
     expect(within(ambiguous).getByText(/more than one provider/)).toBeInTheDocument()
     const missing = await screen.findByRole('row', { name: 'missing Imported' })
     expect(within(missing).getByText(/\(missing\)/)).toBeInTheDocument()
+  })
+
+  it('installs written instructions through the import route and points at the assistant', async () => {
+    const open = vi.fn()
+    proxy.mockImplementation(async (req: { method: string; path: string }) => {
+      if (req.method === 'POST' && req.path === '/api/v1/skills') {
+        return { ok: true, status: 200, data: { skill_id: 'weekly-notes', inserted: true } }
+      }
+      return defaultProxy(req)
+    })
+    render(
+      <CapabilitiesContext.Provider value={{ defs: [], open }}>
+        <SkillBar />
+      </CapabilitiesContext.Provider>,
+    )
+    fireEvent.click(screen.getByText('Create a skill'))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'weekly-notes' } })
+    fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Always answer with the word acorn, and nothing else.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+    await waitFor(() => expect(proxy.mock.calls.some(([req]) => req.method === 'POST' && req.path === '/api/v1/skills')).toBe(true))
+    const posted = proxy.mock.calls
+      .map(([req]) => req as { method: string; path: string; body?: { markdown?: string; evals?: { name: string; content: string }[]; path?: unknown } })
+      .find((req) => req.method === 'POST')
+    expect(posted?.body?.markdown).toContain('name: weekly-notes')
+    expect(posted?.body?.markdown).toContain('word acorn')
+    expect(posted?.body?.evals?.[0]?.name).toBe('evals/check.jsonl')
+    expect(JSON.parse(posted?.body?.evals?.[0]?.content ?? '{}').judge).toBe('contains')
+    expect(posted?.body?.path).toBeUndefined()
+    const status = await screen.findByRole('status')
+    expect(status).toHaveTextContent('weekly-notes')
+    expect(status).toHaveTextContent(/Activate/)
+    expect(status).toHaveTextContent(/assistant/i)
+    expect(screen.queryByRole('button', { name: 'Open assistant' })).not.toBeInTheDocument()
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(skillsActivate).not.toHaveBeenCalled()
+  })
+
+  it('imports the selected manifest and its declared eval without passing file paths', async () => {
+    render(<SkillBar />)
+    fireEvent.click(screen.getByText('Install from files', { selector: 'summary' }))
+    const manifest = new File(['---\nname: weekly-notes\ndescription: test\nevals: evals/rules.jsonl\n---\nhello'], 'SKILL.md')
+    const checks = new File(['{"judge":"contains","input":"a","expect":"hello"}'], 'rules.jsonl')
+    fireEvent.change(screen.getByLabelText('SKILL.md'), { target: { files: [manifest] } })
+    fireEvent.change(screen.getByLabelText(/Evaluation file/), { target: { files: [checks] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Install from files' }))
+    await waitFor(() => expect(proxy).toHaveBeenCalledWith({
+      method: 'POST', path: '/api/v1/skills', body: {
+        markdown: expect.stringContaining('name: weekly-notes'),
+        evals: [{ name: 'evals/rules.jsonl', content: expect.stringContaining('"expect":"hello"') }],
+      },
+    }))
   })
 
   it('shows an error, not the empty text, when the list cannot be loaded', async () => {

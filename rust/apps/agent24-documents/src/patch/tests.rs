@@ -18,13 +18,13 @@ async fn with_file(file: &[u8]) -> (tempfile::TempDir, AppState, Arc<Storage>) {
     let state = AppState::open(dir.path()).await;
     let storage = state.storage().await.unwrap();
     let sha = storage.blobs.put_bytes(file).unwrap().sha256;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "INSERT INTO documents (id, title, media_type, head_revision, created_at, updated_at)
                 VALUES ('{DOC}', '租赁合同.docx', '{DOCX}', 1, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z');
          INSERT INTO revisions (document_id, revision, content_sha256, size, media_type, origin)
                 VALUES ('{DOC}', 1, '{sha}', {}, '{DOCX}', 'import');",
         file.len()
-    ))
+    )))
     .execute(storage.db.pool())
     .await
     .unwrap();
@@ -214,7 +214,7 @@ fn to_original(index: u64, text: &str, expect_revision: Option<i64>) -> serde_js
 }
 
 async fn count(storage: &Storage, sql: &str) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe((sql).to_owned()))
         .fetch_one(storage.db.pool())
         .await
         .unwrap()

@@ -401,10 +401,10 @@ fn scan_sql(q: &EventQuery) -> &'static str {
 /// appear in (owner, session?, after?, before?, limit) — shared by `scan` and
 /// `scan_stream` for the same reason `scan_sql` is shared: one binding order,
 /// not two hand-kept-in-sync copies.
-fn bind_scan_query<'q>(
-    sql: &'q str,
-    q: &'q EventQuery,
-) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
+fn bind_scan_query(
+    sql: &'static str,
+    q: &EventQuery,
+) -> sqlx::query::Query<'static, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
     let mut query = sqlx::query(sql).bind(&q.owner);
     if let Some(s) = &q.session {
         query = query.bind(s);

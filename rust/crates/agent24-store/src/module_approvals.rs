@@ -227,7 +227,7 @@ impl Store {
              WHERE id = ? AND decision = 'pending' AND expires_at >= ?",
             set_clause(&[MutableColumn::Decision, MutableColumn::DecidedAt]),
         );
-        let result = sqlx::query(&sql)
+        let result = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(decision_str(to))
             .bind(now)
             .bind(id)
@@ -260,7 +260,7 @@ impl Store {
              RETURNING id",
             set_clause(&[MutableColumn::Decision, MutableColumn::DecidedAt]),
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(decision_str(ModuleApprovalDecision::TimedOut))
             .bind(now)
             .bind(now)
@@ -293,7 +293,7 @@ impl Store {
                AND action = 'schedule_callback' AND target <= ?",
             set_clause(&[MutableColumn::ExecutedAt]),
         );
-        let result = sqlx::query(&sql)
+        let result = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(now)
             .bind(now)
             .execute(self.pool())

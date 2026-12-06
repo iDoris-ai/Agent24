@@ -96,6 +96,7 @@ export function CapabilitiesProvider({ children, rememberPage = false, daemonRea
     let disposed = false
     let modulesBusy = false
     const poll = () => {
+      if (document.visibilityState === 'hidden') return
       if (!modulesBusy) {
         modulesBusy = true
         void window.agent24.backendProxy({ method: 'GET', path: '/api/modules' }).then(res => {
@@ -116,9 +117,20 @@ export function CapabilitiesProvider({ children, rememberPage = false, daemonRea
       // Sidebar.tsx), no longer the daemon's pending approvals: an approval
       // no conversation has goes to the assistant's own (M4 A6).
     }
+    const wake = () => {
+      if (document.visibilityState === 'hidden') return
+      poll()
+    }
     poll()
     const timer = setInterval(poll, 5000)
-    return () => { disposed = true; clearInterval(timer) }
+    window.addEventListener('focus', wake)
+    document.addEventListener('visibilitychange', wake)
+    return () => {
+      disposed = true
+      clearInterval(timer)
+      window.removeEventListener('focus', wake)
+      document.removeEventListener('visibilitychange', wake)
+    }
   }, [daemonReady])
 
   return <CapabilitiesContext.Provider value={{

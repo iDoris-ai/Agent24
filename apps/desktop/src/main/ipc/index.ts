@@ -2,6 +2,7 @@
 // register their own handlers here via the module loader (later M1 task).
 
 import fs from 'node:fs'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { execFile, type ChildProcess } from 'node:child_process'
@@ -15,6 +16,8 @@ import { tryDataDir } from '../data-dir'
 import { revealDaemonLog } from '../startup-log'
 import { startupSnapshot } from '../../shared/startup-gate'
 import { findAllowedRoute, proxyError, timeoutFor, withKnowledgeBinding } from '../backend-proxy'
+import { daemonFloorReader } from '../knowledge-entry-floor'
+import { defaultPublicWebExec, installedAgentReach, parsePublicWebSearchInput, searchPublicWeb } from '../public-web-search'
 import { approvalConfirmShown } from '../elevated-request'
 import { sendModuleWrite } from '../module-delegation'
 import type { KnowledgeController } from '../knowledge-settings'
@@ -739,9 +742,11 @@ export function registerIpcHandlers(options: {
   })
   const handle: typeof ipcMain.handle = (channel, listener) => ipcMain.handle(channel, options.guard(listener))
   handle(IpcChannels.Sin90KeyStatus, () => sin90KeyAvailable())
-  handle(IpcChannels.ClipboardWriteText, (_event, text: unknown) => {
+  handle(IpcChannels.ClipboardWriteText, async (_event, text: unknown) => {
     if (typeof text !== 'string' || text.length === 0 || text.length > 4096) return false
-    clipboard.writeText(text)
+    // Electron 44+ clipboard.writeText returns a promise. Await it so a failed
+    // write is an IPC rejection instead of an unhandled rejection after `true`.
+    await clipboard.writeText(text)
     return true
   })
   handle(IpcChannels.Sin90Write, (_event, req: unknown) => desktopSin90Write(req))
@@ -873,6 +878,25 @@ export function registerIpcHandlers(options: {
     return withDocumentsDelegation(() => importFile(path, daemonCliEndpoint, (p) => {
       if (!event.sender.isDestroyed()) event.sender.send(IpcChannels.DocumentsImportProgress, p)
     }))
+  })
+  handle(IpcChannels.PublicWebSearch, async (_event, input: unknown) => {
+    const parsed = parsePublicWebSearchInput(input)
+    if (!parsed) return { ok: false, reason: 'no-query' as const }
+    const started = performance.now()
+    const result = await searchPublicWeb(parsed, {
+      executable: installedAgentReach(homedir()),
+      history: (sessionId) => {
+        try {
+          return chatHistory().get(sessionId)
+        } catch {
+          return null
+        }
+      },
+      reader: daemonFloorReader(),
+      execFile: defaultPublicWebExec(),
+    })
+    console.info('[public-web-search]', { elapsed_ms: Math.round(performance.now() - started), result: result.ok ? 'ok' : result.reason })
+    return result
   })
   handle(IpcChannels.BackendProxy, (_event, req: unknown) => {
     if (!isBackendProxyRequest(req)) {

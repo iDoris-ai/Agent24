@@ -23,7 +23,10 @@ async fn env() -> Env {
 
 async fn exec(state: &AppState, sql: &str) {
     let storage = state.storage().await.unwrap();
-    sqlx::raw_sql(sql).execute(storage.db.pool()).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe((sql).to_owned()))
+        .execute(storage.db.pool())
+        .await
+        .unwrap();
 }
 
 /// A document and its r1, created at `at` (the 0002/0003 guards want both

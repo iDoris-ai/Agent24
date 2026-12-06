@@ -107,7 +107,7 @@ async fn a_rerun_key_names_a_rerun_of_one_document() {
              FROM revisions WHERE document_id = '{DOC}'"
         ),
     ] {
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(env.storage.db.pool())
             .await
             .unwrap();
@@ -221,7 +221,7 @@ async fn bad_requests_and_what_cannot_be_extracted() {
             "0".repeat(64)
         ),
     ] {
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(env.storage.db.pool())
             .await
             .unwrap();
@@ -297,7 +297,10 @@ async fn without_a_read_engine_there_is_no_extraction() {
             "0".repeat(64)
         ),
     ] {
-        sqlx::query(&sql).execute(storage.db.pool()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(storage.db.pool())
+            .await
+            .unwrap();
     }
     let env = Env {
         _dir: dir,

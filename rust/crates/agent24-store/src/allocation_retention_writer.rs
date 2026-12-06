@@ -516,7 +516,7 @@ mod tests {
     /// This deliberately avoids decoded model values: trigger rollback must restore
     /// storage classes as well as the semantic rows consumed by the writer.
     async fn raw_table(tx: &mut Transaction<'_, Sqlite>, table: &str) -> Vec<Vec<String>> {
-        let columns = sqlx::query(&format!("PRAGMA table_info({table})"))
+        let columns = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({table})")))
             .fetch_all(&mut **tx)
             .await
             .unwrap()
@@ -528,17 +528,19 @@ mod tests {
             .map(|name| format!("quote(\"{name}\"), typeof(\"{name}\")"))
             .collect::<Vec<_>>()
             .join(", ");
-        sqlx::query(&format!("SELECT {fields} FROM \"{table}\" ORDER BY rowid"))
-            .fetch_all(&mut **tx)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|row| {
-                (0..row.len())
-                    .map(|index| row.try_get::<String, _>(index).unwrap())
-                    .collect()
-            })
-            .collect()
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {fields} FROM \"{table}\" ORDER BY rowid"
+        )))
+        .fetch_all(&mut **tx)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            (0..row.len())
+                .map(|index| row.try_get::<String, _>(index).unwrap())
+                .collect()
+        })
+        .collect()
     }
 
     async fn raw_snapshot_tx(tx: &mut Transaction<'_, Sqlite>) -> RawSnapshot {
@@ -707,9 +709,9 @@ mod tests {
                 .await;
                 let attempt = prepare(&store, &input, "io_error").await;
                 let trigger_name = format!("retention_{boundary}_{case}");
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "CREATE TRIGGER {trigger_name} {event} BEGIN {body}; END"
-                ))
+                )))
                 .execute(crate::test_hooks::pool(&store))
                 .await
                 .unwrap();

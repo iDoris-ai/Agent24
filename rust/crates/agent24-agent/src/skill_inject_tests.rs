@@ -116,13 +116,14 @@ async fn activate(store: &Store, name: &str, origin: StoredOrigin, requires: &[&
 
 fn with_skill(skill: &str) -> RunCreate {
     RunCreate {
+        thinking: None,
         skill_id: Some(skill.to_owned()),
         ..create()
     }
 }
 
 async fn count(store: &Store, table: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
         .fetch_one(agent24_store::test_hooks::pool(store))
         .await
         .unwrap()
@@ -456,6 +457,7 @@ async fn a_workspace_bound_session_with_a_skill_id_is_refused_at_admission() {
     // No skill exists at all: a refusal that read the pointer would be NotActive.
     let err = manager
         .start_run(RunCreate {
+            thinking: None,
             session_id: Some("bound".into()),
             ..with_skill("weekly-report")
         })

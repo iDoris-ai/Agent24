@@ -56,7 +56,10 @@ async fn env() -> Env {
 
 async fn exec(state: &AppState, sql: &str) {
     let storage = state.storage().await.unwrap();
-    sqlx::query(sql).execute(storage.db.pool()).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
+        .execute(storage.db.pool())
+        .await
+        .unwrap();
 }
 
 /// The error a job in `status` carries, as the contract has it. These jobs
@@ -457,10 +460,10 @@ async fn an_id_with_hidden_bytes_after_a_nul_is_never_sent() {
     .execute(&mut *tx)
     .await
     .unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO revisions (document_id, revision, content_sha256, size, media_type, origin)
          VALUES (?, 1, '{SHA}', 1, 'application/pdf', 'import')"
-    ))
+    )))
     .bind(&hidden)
     .execute(&mut *tx)
     .await

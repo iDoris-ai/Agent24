@@ -16,7 +16,10 @@ async fn open() -> (tempfile::TempDir, Db) {
 }
 
 async fn exec(db: &Db, sql: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(sql).execute(db.pool()).await.map(|_| ())
+    sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
+        .execute(db.pool())
+        .await
+        .map(|_| ())
 }
 
 /// The trigger's own message, so a test cannot pass on some other failure.
@@ -185,7 +188,7 @@ fn status(to: &str) -> String {
 
 /// Binds `value` whole, embedded NUL included.
 async fn insert_bound(db: &Db, sql: &str, value: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
         .bind(value)
         .execute(db.pool())
         .await
@@ -337,10 +340,13 @@ async fn a_chunk_is_recorded_and_completed_in_one_transaction() {
     upload(&db, 10).await;
     // Rolled back: nothing of it remains.
     let mut tx = db.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
-    sqlx::query(&chunk(0, 10)).execute(&mut *tx).await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(chunk(0, 10).to_owned()))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE uploads SET received = 10, status = 'complete' WHERE id = '{UPL}'"
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -352,17 +358,20 @@ async fn a_chunk_is_recorded_and_completed_in_one_transaction() {
     assert_eq!(chunks, 0);
     // Committed: the handler's sequence works as one step.
     let mut tx = db.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
-    sqlx::query(&chunk(0, 10)).execute(&mut *tx).await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(chunk(0, 10).to_owned()))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE uploads SET received = 10, status = 'complete' WHERE id = '{UPL}'"
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    let (received, status): (i64, String) = sqlx::query_as(&format!(
+    let (received, status): (i64, String) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT received, status FROM uploads WHERE id = '{UPL}'"
-    ))
+    )))
     .fetch_one(db.pool())
     .await
     .unwrap();
@@ -422,9 +431,9 @@ async fn an_upload_from_before_0004_is_closed() {
         .unwrap();
     before.run(&pool).await.unwrap();
     // Before 0004 a row could claim bytes without any chunk record.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO uploads (id, total_size, sha256, received) VALUES ('{UPL}', 10, '{SHA}', 4)"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();

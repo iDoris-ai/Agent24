@@ -61,6 +61,7 @@ async fn start_inbound(
     let started = manager
         .start_run_inbound(
             RunCreate {
+                thinking: None,
                 knowledge_query: None,
                 knowledge_judge: None,
                 idoris_headroom_confirmed: false,
@@ -362,6 +363,7 @@ async fn a_resume_whose_source_refusal_cannot_enter_running_releases_the_slot() 
 
 fn inbound_create(session_id: &str) -> RunCreate {
     RunCreate {
+        thinking: None,
         knowledge_query: None,
         knowledge_judge: None,
         idoris_headroom_confirmed: false,
@@ -691,6 +693,7 @@ async fn prompt_origin_lookup_failure_is_not_user_said() {
     seed_session(&store, "sess_origin_fail").await;
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,

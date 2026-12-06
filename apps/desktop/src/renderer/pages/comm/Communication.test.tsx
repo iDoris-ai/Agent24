@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within }
 import { setLocale } from '../../i18n'
 import CommunicationPage from './Communication'
 import {
-  getCommStatus, listCommContacts, listCommIdentities, listCommRelays,
+  getCommStatus, listCommContacts, listCommGroups, listCommIdentities, listCommRelays,
   startCommDaemon, stopCommDaemon, unlockComm, installComm,
   addCommContact, renameCommContact, removeCommContact, sendCommMessage, listCommHistory, getCommConversationHistory, exportCommIdentity, pickCommBackup, restoreCommIdentity,
   revealCommExport, setCommRelay, probeCommRelay,
@@ -1076,5 +1076,78 @@ describe('CommunicationPage usability', () => {
     expect(stop).toBeDisabled()
     expect(stop).toHaveAttribute('title', 'Service is not running')
     expect(screen.getByRole('button', { name: 'Start service' })).toBeEnabled()
+  })
+})
+
+describe('group refresh when the keychain is unavailable', () => {
+  beforeEach(() => { setLocale('en'); success() })
+
+  const opsGroup = {
+    group_id: 'ab'.repeat(16), name: 'Ops', state: 'active', creator_npub: identity.npub,
+    updated_at: 1_700_000_000, members: [identity.npub],
+  }
+
+  it('does not list groups before communication is ready, then loads them once it is', async () => {
+    let releaseStatus!: (value: CommDaemonStatus) => void
+    vi.mocked(getCommStatus).mockReturnValue(new Promise((resolve) => { releaseStatus = resolve }))
+    vi.mocked(listCommGroups).mockClear()
+    rtlRender(<CommunicationPage />)
+    await screen.findByRole('complementary', { name: 'Conversations' })
+    expect(listCommGroups).not.toHaveBeenCalled()
+    releaseStatus(status)
+    await waitFor(() => expect(listCommGroups).toHaveBeenCalledTimes(1))
+  })
+
+  it('does not list groups during setup, before an identity and relay exist', async () => {
+    vi.mocked(listCommIdentities).mockResolvedValue([])
+    vi.mocked(listCommGroups).mockClear()
+    rtlRender(<CommunicationPage />)
+    expect(await screen.findByRole('heading', { name: 'Communication setup' })).toBeInTheDocument()
+    await waitFor(() => expect(listCommIdentities).toHaveBeenCalled())
+    expect(listCommGroups).not.toHaveBeenCalled()
+  })
+
+  it('explains a keychain_unavailable group refresh via Settings and Unlock, then recovers on retry', async () => {
+    vi.mocked(listCommGroups)
+      .mockRejectedValueOnce(new CommApiError('keychain_unavailable: The user name or passphrase you entered is not correct.', 423, 'locked'))
+      .mockResolvedValue([opsGroup])
+    rtlRender(<CommunicationPage />)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('System keychain unavailable')
+    expect(alert).toHaveTextContent('Settings')
+    expect(alert).toHaveTextContent('Unlock')
+    expect(alert).toHaveTextContent(/signed build/i)
+    expect(alert.textContent).not.toMatch(/keychain_unavailable|passphrase|password is incorrect|reset/i)
+    expect(unlockComm).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(await screen.findByRole('button', { name: 'Unlock' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Keystore password')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to chats' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByRole('button', { name: /Ops/ })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(listCommGroups).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips group queries while status already reports keychain_unavailable, then loads groups after retry', async () => {
+    const blocked: CommDaemonStatus = {
+      ...status,
+      process: { ...status.process, state: 'gave_up', reason: 'keychain_unavailable' },
+    }
+    vi.mocked(getCommStatus).mockResolvedValueOnce(blocked).mockResolvedValue(status)
+    vi.mocked(listCommGroups).mockResolvedValue([opsGroup])
+    rtlRender(<CommunicationPage />)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('System keychain unavailable')
+    expect(alert).toHaveTextContent(/signed build/i)
+    expect(alert.textContent).not.toMatch(/password is incorrect|reset/i)
+    expect(listCommGroups).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(await screen.findByRole('button', { name: 'Unlock' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Back to chats' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByRole('button', { name: /Ops/ })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(listCommGroups).toHaveBeenCalledTimes(1)
   })
 })

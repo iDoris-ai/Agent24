@@ -5,7 +5,6 @@ import summarizeModule from './capabilities/example-summarize'
 import helloUiModule from './capabilities/example-hello-ui'
 import codeboxModule from './capabilities/example-codebox'
 import serviceBoxModule from './capabilities/example-service-box'
-import { discoverInstalledModules, loadInstalledModule } from './module-installer'
 import { startService, stopService } from './boxlite-service'
 import { isEnabled } from './module-state'
 
@@ -21,16 +20,10 @@ export const MODULES: CapabilityModule[] = [
 // Community modules installed at runtime (~/.agent24/modules/)
 const _communityModules: CapabilityModule[] = []
 
-// Called once at startup to load previously installed community modules.
+// Startup used to require packages left under <data_dir>/modules. The reference
+// process does not load them, including on recovery (UI-39 / S-03).
 export function loadCommunityModules(): void {
-  const discovered = discoverInstalledModules()
-  for (const { modulePath } of discovered) {
-    const mod = loadInstalledModule(modulePath)
-    if (mod && !_communityModules.some((m) => m.manifest.id === mod.manifest.id)) {
-      _communityModules.push(mod)
-      console.log(`[registry] loaded community module: ${mod.manifest.id}`)
-    }
-  }
+  // No discovery and no require. Built-in modules are registered separately.
 }
 
 // Returns all modules (bundled + community) for manifest listing.

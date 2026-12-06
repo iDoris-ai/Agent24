@@ -214,8 +214,10 @@ fn memory_not_after(times: &[String]) -> String {
     })
 }
 
-async fn exec(tx: &mut Transaction<'_, Sqlite>, sql: &str, ids_json: &str) -> Result<u64> {
-    Ok(sqlx::query(sql)
+async fn exec(tx: &mut Transaction<'_, Sqlite>, sql: String, ids_json: &str) -> Result<u64> {
+    // Callers pass a `format!` of fixed fragments. Moving it avoids the
+    // extra copy `AssertSqlSafe<&str>` would make into an `Arc`.
+    Ok(sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(INBOUND_SCRUB_PLACEHOLDER)
         .bind(ids_json)
         .execute(&mut **tx)
@@ -234,7 +236,7 @@ impl Store {
     pub async fn inbound_scrub_sessions(&self, cutoff: &str) -> Result<Vec<InboundScrubSession>> {
         require_inbound_timestamp("cutoff", cutoff)?;
         let sql = format!("{} ORDER BY s.id", exclusive_sessions_sql(true));
-        let ids: Vec<String> = sqlx::query_scalar(&sql)
+        let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(cutoff)
             .fetch_all(self.pool())
             .await?;
@@ -264,7 +266,7 @@ impl Store {
     pub async fn inbound_scrub_session_pending(&self, cutoff: &str, session: &str) -> Result<bool> {
         require_inbound_timestamp("cutoff", cutoff)?;
         let sql = format!("{} AND s.id = ?2", exclusive_sessions_sql(true));
-        Ok(sqlx::query_scalar::<_, String>(&sql)
+        Ok(sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
             .bind(cutoff)
             .bind(session)
             .fetch_optional(self.pool())
@@ -303,7 +305,7 @@ impl Store {
             .map_err(|e| crate::StoreError::Conflict(e.to_string()))?;
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let eligible_sql = eligible_events_sql(handled_json.is_some());
-        let mut eligible = sqlx::query(&eligible_sql)
+        let mut eligible = sqlx::query(sqlx::AssertSqlSafe(eligible_sql))
             .bind(cutoff)
             .bind(i64::from(batch));
         if let Some(json) = &handled_json {
@@ -316,10 +318,10 @@ impl Store {
             .map(|row| row.get("id"))
             .collect();
         let deferred = if let Some(json) = &handled_json {
-            sqlx::query_scalar(&format!(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM inbound_events e WHERE {BASE_EVENT_CONDITIONS} AND {}",
                 memory_unhandled_sql()
-            ))
+            )))
             .bind(cutoff)
             .bind(0_i64)
             .bind(json)
@@ -352,7 +354,7 @@ impl Store {
              AND id IN (SELECT r.session_id FROM runs r WHERE r.id IN ({runs_of}))",
             exclusive_sessions_sql(false).replace("?1", "?3")
         );
-        report.sessions = sqlx::query(&sessions_sql)
+        report.sessions = sqlx::query(sqlx::AssertSqlSafe(sessions_sql))
             .bind(INBOUND_SCRUB_PLACEHOLDER)
             .bind(&ids_json)
             .bind(cutoff)
@@ -362,7 +364,7 @@ impl Store {
 
         report.runs = exec(
             &mut tx,
-            &format!(
+            format!(
                 "UPDATE runs SET input = json_set(input, '$.prompt', ?1), \
                  output = CASE WHEN output IS NULL THEN NULL \
                                WHEN json_valid(output) THEN json_set(output, '$.text', ?1) \
@@ -378,7 +380,7 @@ impl Store {
         .await?;
         report.run_messages = exec(
             &mut tx,
-            &format!(
+            format!(
                 "UPDATE run_messages SET \
                  content = CASE WHEN content IS NULL THEN NULL ELSE ?1 END, \
                  tool_calls = '[]' \
@@ -389,7 +391,7 @@ impl Store {
         .await?;
         report.tool_calls = exec(
             &mut tx,
-            &format!(
+            format!(
                 "UPDATE tool_calls SET input = '{{}}', \
                  output_summary = CASE WHEN output_summary IS NULL THEN NULL ELSE ?1 END \
                  WHERE run_id IN ({runs_of})"
@@ -399,7 +401,7 @@ impl Store {
         .await?;
         report.approvals = exec(
             &mut tx,
-            &format!(
+            format!(
                 "UPDATE approvals SET summary = ?1, payload = '{{}}' \
                  WHERE run_id IN ({runs_of})"
             ),

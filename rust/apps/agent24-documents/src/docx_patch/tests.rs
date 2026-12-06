@@ -17,7 +17,11 @@ fn raw_entries(docx: &[u8]) -> Vec<(String, u32, Vec<u8>)> {
             let mut file = archive.by_index_raw(i).unwrap();
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes).unwrap();
-            (file.name().to_owned(), file.crc32(), bytes)
+            (
+                file.name().expect("fixture filename").into_owned(),
+                file.crc32(),
+                bytes,
+            )
         })
         .collect()
 }
@@ -351,6 +355,24 @@ fn with_entries(extra: &[(String, Vec<u8>)]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// The template plus one entry whose name is raw bytes (zip 9 `FileOptions::name`).
+fn with_raw_named_entry(name: &[u8], bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut archive = ZipArchive::new(Cursor::new(TEMPLATE)).unwrap();
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        writer
+            .raw_copy_file(archive.by_index_raw(i).unwrap())
+            .unwrap();
+    }
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .name(name);
+    writer.start_file_with_options(options).unwrap();
+    writer.write_all(bytes).unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
 /// Sets the uncompressed size the zip declares for `name` (local header and
 /// central directory) to `size`, whatever the entry really holds.
 fn declare_size(zip: &mut [u8], name: &str, size: u32) {
@@ -382,10 +404,57 @@ fn header(text_len: usize) -> Vec<u8> {
 }
 
 #[test]
-fn a_header_larger_than_its_zip_entry_says_is_read_only_up_to_the_limit() {
+fn a_header_larger_than_its_declared_size_is_rejected_by_the_zip_reader() {
     let big = (MAX_DOCUMENT_XML_BYTES + 1024) as usize;
     let mut docx = with_entries(&[("word/header9.xml".into(), header(big))]);
     declare_size(&mut docx, "word/header9.xml", 100);
+    assert!(matches!(list_fields(&docx), Err(PatchError::NotDocx(_))));
+}
+
+/// zip 9.9 `ZipFileData::name`: UTF-8 as-is, otherwise CP437, and CP437 maps
+/// every byte, so `file_names` / `name` return `Ok`. The bytes are zip 9.9's
+/// own GB18030 example (`write_non_utf8`). An unrelated media part with the
+/// language-encoding flag clear is not a text part.
+#[test]
+fn an_unrelated_media_part_with_a_legacy_name_still_lists_and_fills() {
+    let mut legacy_media = b"word/media/".to_vec();
+    legacy_media.extend_from_slice(&[0xd6, 0xd0, 0xce, 0xc4]);
+    legacy_media.extend_from_slice(b".jpeg");
+    const MEDIA: &[u8] = b"jpeg-bytes";
+    assert!(std::str::from_utf8(&legacy_media).is_err());
+    let docx = with_raw_named_entry(&legacy_media, MEDIA);
+
+    let fields = list_fields(&docx).expect("legacy media name must not reject the document");
+    assert!(fields.iter().any(|f| f.name == "出租方"));
+    let filled = fill(&docx, &values(&[("出租方", "明远置业")]), NOW).expect("fill");
+    assert!(entry(&filled, "word/document.xml").contains("明远置业"));
+
+    let mut archive = ZipArchive::new(Cursor::new(filled.as_slice())).unwrap();
+    let index = archive
+        .file_names_raw()
+        .position(|n| n == legacy_media)
+        .expect("raw media name kept");
+    let mut file = archive.by_index(index).unwrap();
+    assert!(file.name().is_ok());
+    assert_eq!(file.name_raw(), legacy_media.as_slice());
+    assert_eq!(file.flags().as_u16() & 0x800, 0, "EFS bit stays clear");
+    let mut got = Vec::new();
+    file.read_to_end(&mut got).unwrap();
+    assert_eq!(got, MEDIA);
+}
+
+/// Declared size matches the bytes. One byte over `MAX_DOCUMENT_XML_BYTES`
+/// is still this crate's `TooLarge`.
+#[test]
+fn a_header_whose_real_size_exceeds_the_part_limit_is_too_large() {
+    let body = header((MAX_DOCUMENT_XML_BYTES + 1) as usize);
+    let len = body.len() as u64;
+    let docx = with_entries(&[("word/header9.xml".into(), body)]);
+    let mut archive = ZipArchive::new(Cursor::new(docx.as_slice())).unwrap();
+    let file = archive.by_name("word/header9.xml").unwrap();
+    assert_eq!(file.size(), len);
+    assert!(file.size() > MAX_DOCUMENT_XML_BYTES);
+    drop(file);
     assert!(matches!(list_fields(&docx), Err(PatchError::TooLarge)));
 }
 

@@ -1,0 +1,50 @@
+--- a/src/util/macros.cpp
++++ b/src/util/macros.cpp
+@@ -4,7 +4,9 @@
+ #define NODE_GETTER(name) void name(v8::Local<v8::Name> _, const v8::PropertyCallbackInfo<v8::Value>& info)
+ #define INIT(name) v8::Local<v8::Function> name(v8::Isolate* isolate, v8::Local<v8::External> data)
+ 
+-#if defined(V8_MAJOR_VERSION) && V8_MAJOR_VERSION >= 13
++#if defined(V8_MAJOR_VERSION) && V8_MAJOR_VERSION >= 15
++#define GET_PROTOTYPE(obj) ((obj)->GetPrototype())
++#elif defined(V8_MAJOR_VERSION) && V8_MAJOR_VERSION >= 13
+ // v8::Object::GetPrototype has been deprecated. See http://crbug.com/333672197
+ #define GET_PROTOTYPE(obj) ((obj)->GetPrototypeV2())
+ #else
+@@ -18,7 +20,9 @@
+ //   V8_INLINE Local<Object> Holder() const;
+ //   V8_DEPRECATE_SOON("Use Holder().")
+ //   V8_INLINE Local<Object> HolderV2() const;
+-#if defined(V8_MAJOR_VERSION) && V8_MAJOR_VERSION >= 13
++#if defined(V8_MAJOR_VERSION) && V8_MAJOR_VERSION >= 15
++#define PROPERTY_HOLDER(info) (info).Holder()
++#elif defined(V8_MAJOR_VERSION) && V8_MAJOR_VERSION >= 13
+ #define PROPERTY_HOLDER(info) (info).HolderV2()
+ #else
+ #define PROPERTY_HOLDER(info) (info).This()
+@@ -27,7 +31,11 @@
+ #define EasyIsolate v8::Isolate* isolate = v8::Isolate::GetCurrent()
+ #define OnlyIsolate info.GetIsolate()
+ #define OnlyContext isolate->GetCurrentContext()
++#if defined(V8_MAJOR_VERSION) && V8_MAJOR_VERSION >= 15
++#define OnlyAddon static_cast<Addon*>(info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault))
++#else
+ #define OnlyAddon static_cast<Addon*>(info.Data().As<v8::External>()->Value())
++#endif
+ #define UseIsolate v8::Isolate* isolate = OnlyIsolate
+ #define UseContext v8::Local<v8::Context> ctx = OnlyContext
+ #define UseAddon Addon* addon = OnlyAddon
+--- a/src/better_sqlite3.cpp
++++ b/src/better_sqlite3.cpp
+@@ -57,7 +57,11 @@
+ 
+ 	// Initialize addon instance.
+ 	Addon* addon = new Addon(isolate);
++#if defined(V8_MAJOR_VERSION) && V8_MAJOR_VERSION >= 15
++	v8::Local<v8::External> data = v8::External::New(isolate, addon, v8::kExternalPointerTypeTagDefault);
++#else
+ 	v8::Local<v8::External> data = v8::External::New(isolate, addon);
++#endif
+ 	node::AddEnvironmentCleanupHook(isolate, Addon::Cleanup, addon);
+ 
+ 	// Create and export native-backed classes and functions.

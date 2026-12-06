@@ -10,6 +10,7 @@ name: Release
 # both fail to match (verified by manual dry run — see PR description).
 # UI-29: that tag push builds macos/linux × x64/arm64. workflow_dispatch is a
 # macOS-only test build.
+# UI-48: both triggers audit dependencies before any build or GitHub Release.
 
 on:
   push:
@@ -25,11 +26,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  audit:
+    name: Dependency audit
+    uses: ./.github/workflows/release-audit.yml
+    permissions:
+      contents: read
+
   build:
     # macos-13 is retired; Intel macOS stays on macos-15-intel so the label
     # does not float. Linux stays on ubuntu-22.04 / ubuntu-22.04-arm for the
     # lower glibc baseline (FU-109: brownout from 2026-09-17, retire 2027-04-17).
     name: Build (${{ matrix.os }}-${{ matrix.arch }})
+    needs: audit
     runs-on: >-
       ${{ matrix.os == 'macos'
           && (matrix.arch == 'arm64' && 'macos-latest' || 'macos-15-intel')
@@ -199,7 +207,7 @@ jobs:
   release:
     name: Collect + Release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [audit, build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -208,8 +216,15 @@ jobs:
       - name: Download artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
+          pattern: agent24-*
           path: dist
           merge-multiple: true
+
+      - name: Download audit summary
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: release-audit
+          path: release-audit
 
       - name: Checksums
         working-directory: dist
@@ -227,8 +242,11 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          printf '%s\n' '占位：正式发布说明在发布时人工补充。' '' '依赖审计：release-audit.md、release-audit.json。' > "$NOTES"
           gh release create "$TAG" \
             --verify-tag \
             --title "Agent24 $TAG" \
-            --notes "占位：正式发布说明在发布时人工补充。" \
-            dist/*.tar.gz dist/SHA256SUMS
+            --notes-file "$NOTES" \
+            dist/*.tar.gz dist/SHA256SUMS \
+            release-audit/release-audit.md release-audit/release-audit.json

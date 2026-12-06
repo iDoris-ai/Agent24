@@ -546,7 +546,7 @@ mod tests {
             "legacy_recovery.completed",
             raw,
         );
-        sqlx::raw_sql(&format!("CREATE TRIGGER audit_twist AFTER INSERT ON audit_log BEGIN UPDATE audit_log SET detail='{raw}',hash='{hash}' WHERE seq=NEW.seq; END;")).execute(store.pool()).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE TRIGGER audit_twist AFTER INSERT ON audit_log BEGIN UPDATE audit_log SET detail='{raw}',hash='{hash}' WHERE seq=NEW.seq; END;"))).execute(store.pool()).await.unwrap();
         let mut tx = store.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
         assert!(matches!(
             append_terminal_audit_tx(&mut tx, &input).await,

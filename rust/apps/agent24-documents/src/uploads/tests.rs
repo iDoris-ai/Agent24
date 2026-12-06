@@ -49,7 +49,7 @@ fn body(total: i64, filename: Option<&str>) -> String {
 
 async fn count(state: &AppState, sql: &str) -> i64 {
     let storage = state.storage().await.unwrap();
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe((sql).to_owned()))
         .fetch_one(storage.db.pool())
         .await
         .unwrap()
@@ -318,7 +318,10 @@ async fn a_replay_returns_the_upload_as_it_is_now() {
             "UPDATE uploads SET received = 4, last_chunk_at = '2030-01-02T03:04:05.678Z' WHERE id = '{id}'"
         ),
     ] {
-        sqlx::query(&sql).execute(storage.db.pool()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(storage.db.pool())
+            .await
+            .unwrap();
     }
     let (status, again) = post(&env.state, Some("k1"), &body(10, None)).await;
     assert_eq!(status, StatusCode::OK);

@@ -69,6 +69,7 @@ fn policy(max_recent: usize) -> CompactionPolicy {
 async fn run_completed(manager: &Arc<RunManager>, store: &Store, session: &str, prompt: &str) {
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,

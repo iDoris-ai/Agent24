@@ -24,13 +24,14 @@ pnpm --dir packages/contract-tests test
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `A24_BASE_URL` | `http://127.0.0.1:8765` | 被测 daemon 地址（agent24d 用动态端口时传入）。不用 `BASE_URL`——那是 Vite 内置变量，vitest 会注入 `'/'` 覆盖外部值 |
-| `A24_TOKEN` | 空 | Bearer token（agent24d 需要；node mock 免） |
+| `A24_TOKEN` | 空 | Bearer token（agent24d 需要；node mock 的 ready token 仍是空的，且空 token 不能打开社区包安装） |
 | `A24_EXPECT_LLM` | `auto` | `up`=强制断言 200 成功契约；`down`=强制断言 503 契约；`auto`=本地探测（**CI 下 auto 直接报错**，必须显式二选一，防止静默跳过造成假绿） |
 | `A24_TARGET` | `node` | `node`=运行 current（pre-v1）套件；其他值（如 `rust`）跳过 current，仅 v1 套件生效——防止把 node-daemon 专属契约误跑到 agent24d 上 |
 
 ## 结构
 
-- `src/current.test.ts` — 现状（pre-v1）端点契约：/health、/api/llm/*、/api/modules*；
+- `src/current.test.ts` — 现状（pre-v1）端点契约：/health、/api/llm/*、内置 `/api/modules`。
+  `POST /api/modules/install` 缺少 `packageName` 时仍是 400；给出包名则参考进程返回 403，不执行 npm，也不加载模块。
   `/api/modules` 的 manifest 会用 `protocol/module.schema.json` 逐个校验
 - `src/v1.test.ts` — v1 契约骨架（`it.todo`），按里程碑激活（A5 → M-A 组；C1..C5 → M-C 组）
 - LLM 相关正例按运行时探测（oMLX:8088 / Ollama:11434）自动选择 200-成功 或 503-不可用 契约

@@ -114,7 +114,9 @@ describe('A1 findAllowedRoute', () => {
     expect(ALLOWED_PROXY_ROUTES.some((route) => route.template.includes('/activate'))).toBe(false)
     expect(isAllowedProxyRoute('GET', '/api/v1/skills')).toBe(true)
     expect(isAllowedProxyRoute('GET', '/api/v1/skills/demo')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/skills')).toBe(false)
+    // Everyday install. The page posts markdown and evals; it still cannot scan or activate.
+    expect(isAllowedProxyRoute('POST', '/api/v1/skills')).toBe(true)
+    expect(isAllowedProxyRoute('POST', '/api/v1/skills/scans')).toBe(false)
   })
   it('lets the renderer read the component list and keeps the host report off the proxy', () => {
     expect(isAllowedProxyRoute('GET', '/api/v1/components')).toBe(true)

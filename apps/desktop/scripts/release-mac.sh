@@ -81,6 +81,11 @@ BUILDER_IDENTITY="${SIGN_IDENTITY#Developer ID Application: }"
 # 防止环境里的 CSC_* 把签名悄悄切到别的证书 / 或让 electron-builder 去找 p12
 unset CSC_LINK CSC_KEY_PASSWORD CSC_NAME
 
+if [[ "${SKIP_NOTARIZE:-0}" != "1" ]]; then
+  step "发布依赖公告审计"
+  node "$REPO_ROOT/scripts/release-audit.mjs" --out "$REPO_ROOT/dist/release-audit"
+fi
+
 step "1/6 构建 Rust release（agent24d、agent24、agent24-documents）"
 ( cd "$REPO_ROOT" && cargo build --release --locked -p agent24d -p agent24-cli -p agent24-documents --manifest-path rust/Cargo.toml )
 CARGO_OUT="${CARGO_TARGET_DIR:-$REPO_ROOT/rust/target}/release"

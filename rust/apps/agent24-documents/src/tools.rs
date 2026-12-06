@@ -1862,7 +1862,10 @@ mod tests {
 
     async fn exec(state: &AppState, sql: &str) {
         let storage = state.storage().await.unwrap();
-        sqlx::raw_sql(sql).execute(storage.db.pool()).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe((sql).to_owned()))
+            .execute(storage.db.pool())
+            .await
+            .unwrap();
     }
 
     /// Document `n` and its r1, titled by the SQL expression `title`.

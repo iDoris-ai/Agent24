@@ -169,7 +169,7 @@ impl<S: InsightSynth + Clone> Consolidator for EventConsolidator<S> {
                 "DELETE FROM mem_consolidations WHERE scope_owner = ? AND consol_key NOT IN ({placeholders})"
             )
         };
-        let mut del = sqlx::query(&delete_sql).bind(owner);
+        let mut del = sqlx::query(sqlx::AssertSqlSafe(delete_sql)).bind(owner);
         for k in &live_keys {
             del = del.bind(k);
         }

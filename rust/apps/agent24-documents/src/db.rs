@@ -54,9 +54,11 @@ impl Db {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&pool)
             .await?;
-        sqlx::query(&format!("PRAGMA user_version = {version}"))
-            .execute(&pool)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {version}"
+        )))
+        .execute(&pool)
+        .await?;
         Ok(Self { pool })
     }
 
@@ -86,7 +88,10 @@ mod tests {
     }
 
     async fn exec(db: &Db, sql: &str) -> Result<(), sqlx::Error> {
-        sqlx::query(sql).execute(db.pool()).await.map(|_| ())
+        sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
+            .execute(db.pool())
+            .await
+            .map(|_| ())
     }
 
     async fn add_document(db: &Db, id: &str) -> Result<(), sqlx::Error> {
@@ -109,7 +114,10 @@ mod tests {
     }
 
     async fn count(db: &Db, sql: &str) -> i64 {
-        sqlx::query_scalar(sql).fetch_one(db.pool()).await.unwrap()
+        sqlx::query_scalar(sqlx::AssertSqlSafe((sql).to_owned()))
+            .fetch_one(db.pool())
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -555,13 +563,13 @@ mod tests {
     async fn import_creates_a_document_and_r1_in_one_transaction() {
         let (_dir, db) = open().await;
         let mut tx = db.pool().begin().await.unwrap();
-        sqlx::query(&format!("INSERT INTO documents (id, title, media_type, head_revision) VALUES ('{DOC}', 't', 'application/pdf', 1)"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO documents (id, title, media_type, head_revision) VALUES ('{DOC}', 't', 'application/pdf', 1)")))
             .execute(&mut *tx)
             .await
             .unwrap();
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO revisions (document_id, revision, content_sha256, size, media_type, origin) VALUES ('{DOC}', 1, '{SHA}', 1, 'application/pdf', 'import')"
-        ))
+        )))
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -574,14 +582,19 @@ mod tests {
     async fn a_replace_before_r1_cannot_point_the_head_anywhere() {
         let (_dir, db) = open().await;
         let mut tx = db.pool().begin().await.unwrap();
-        sqlx::query(&format!("INSERT INTO documents (id, title, media_type, head_revision) VALUES ('{DOC}', 't', 'application/pdf', 1)"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO documents (id, title, media_type, head_revision) VALUES ('{DOC}', 't', 'application/pdf', 1)")))
             .execute(&mut *tx)
             .await
             .unwrap();
         let replace = format!(
             "INSERT OR REPLACE INTO documents (id, title, media_type, head_revision) VALUES ('{DOC}', 't', 'application/pdf', 77)"
         );
-        assert!(sqlx::query(&replace).execute(&mut *tx).await.is_err());
+        assert!(
+            sqlx::query(sqlx::AssertSqlSafe(replace))
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -616,14 +629,24 @@ mod tests {
                 "INSERT OR REPLACE INTO documents (id, title, media_type, head_revision) VALUES ('{id}', 't', 'application/pdf', 77)"
             )
         };
-        assert!(sqlx::query(&replace(DOC)).execute(&mut raw).await.is_err());
+        assert!(
+            sqlx::query(sqlx::AssertSqlSafe(replace(DOC).to_owned()))
+                .execute(&mut raw)
+                .await
+                .is_err()
+        );
         // Codex R3's window: the document row exists but r1 does not yet. A
         // guard keyed only on "revisions exist" would let this through.
-        sqlx::query(&format!("INSERT INTO documents (id, title, media_type, head_revision) VALUES ('{DOC2}', 't', 'application/pdf', 1)"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO documents (id, title, media_type, head_revision) VALUES ('{DOC2}', 't', 'application/pdf', 1)")))
             .execute(&mut raw)
             .await
             .unwrap();
-        assert!(sqlx::query(&replace(DOC2)).execute(&mut raw).await.is_err());
+        assert!(
+            sqlx::query(sqlx::AssertSqlSafe(replace(DOC2).to_owned()))
+                .execute(&mut raw)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

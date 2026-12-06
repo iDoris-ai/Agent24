@@ -58,9 +58,12 @@ const r = (method: HttpMethod, template: string, timeoutMs?: number): ProxyRoute
 export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   // ADR-038 C3b: read-only component list. The host report POST stays in main.
   r('GET', '/api/v1/components'),
-  // Skill list and detail are Everyday reads. Activation stays on the IPC below.
+  // Skill list and detail are Everyday reads. Install is Everyday too: the page
+  // posts markdown and one eval file, the same body as `POST /api/v1/skills`.
+  // Activation stays on the IPC below. Rescan is not a page action.
   r('GET', '/api/v1/skills'),
   r('GET', '/api/v1/skills/{id}'),
+  r('POST', '/api/v1/skills'),
   // IL-13: host-only lifecycle API; Admin credentials never enter Electron.
   r('GET', '/api/v1/idoris/status'),
   r('GET', '/api/v1/idoris/engines'),

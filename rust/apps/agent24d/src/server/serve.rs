@@ -38,6 +38,7 @@ pub async fn serve(
         &cancel,
     )?;
     let _singleton = serve_steps::acquire_singleton(ephemeral)?;
+    let mut phases = serve_steps::start_phase("run_marker_and_credentials", startup);
     let (evidence, marker) = serve_steps::install_run_marker(ephemeral, &mut config_warnings);
     let (daemon_generation, token, capability_store, product_host_token) =
         serve_steps::mint_startup_credentials(auth_mode, mode)?;
@@ -63,6 +64,7 @@ pub async fn serve(
             shutdown,
             lock: _singleton,
         };
+        drop(phases);
         return crate::docked_startup::serve_docked(launch, docking).await;
     }
 
@@ -76,15 +78,16 @@ pub async fn serve(
         idoris_stopping,
     ) = serve_steps::open_store_workspace_and_idoris(
         ephemeral,
-        &startup,
         idoris_root,
         idoris_install_root,
         &idoris_dependencies,
         &cancel,
+        &mut phases,
     )
     .await?;
     let (guardian, memory_base, memory) =
-        serve_steps::open_guardian_and_memory(ephemeral, &router, &cancel, &startup).await;
+        serve_steps::open_guardian_and_memory(ephemeral, &router, &cancel, &mut phases).await;
+    phases.phase("model_configuration");
     let persisted_daily = if let Some(kv) = &memory_base {
         let saved = crate::default_model::apply_saved(&router, kv).await;
         let seed_router = router.clone();
@@ -106,8 +109,10 @@ pub async fn serve(
     let embed_backfill = memory
         .as_ref()
         .map(agent24_agent::SessionMemory::embed_backfill);
+    phases.phase("package_discovery");
     let (state_dir, packages_root, catalogue, integrity_refusals) =
         serve_steps::discover_packages(ephemeral, &cancel).await?;
+    phases.phase("tools_and_state");
     let (
         tools,
         module_registry,
@@ -146,6 +151,7 @@ pub async fn serve(
     )
     .await?;
     state.module_tool_runtime = Some(Arc::clone(&module_tool_runtime));
+    phases.phase("durable_recovery");
     let os_config = serve_steps::recover_durable_runs(
         &state,
         ephemeral,
@@ -154,6 +160,7 @@ pub async fn serve(
         &module_registry,
     )
     .await?;
+    phases.phase("component_mount");
     let (os_root, inventory, lease) = serve_steps::prepare_os_mount(
         ephemeral,
         &state_dir,
@@ -221,6 +228,7 @@ pub async fn serve(
     // `stopping` task's own `close()` — no more racing a `set()` here
     // after the fact against a shutdown that may have already decided
     // there was nothing to stop.
+    phases.phase("communication_and_routes");
     let comm_router =
         crate::comm_routes::build(&state_dir, params.stop_grace, &comm_daemon_slot).await;
     state.comm_slot = Some(Arc::clone(&comm_daemon_slot));
@@ -249,6 +257,7 @@ pub async fn serve(
     );
     let router = build_router_with_modules(state, module_routes.merge(comm_router));
 
+    phases.phase("readiness");
     let still = serve_steps::advertise_readiness(
         &cancel,
         stopping,
@@ -269,6 +278,7 @@ pub async fn serve(
         &mut host_ready,
     )
     .await?;
+    drop(phases);
     let Some(still) = still else {
         return Ok(());
     };

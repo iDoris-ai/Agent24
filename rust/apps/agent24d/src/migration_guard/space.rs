@@ -427,7 +427,7 @@ mod tests {
                 all.push(MigrationRef {
                     database: db,
                     version: mg.version,
-                    sql: &mg.sql,
+                    sql: mg.sql.as_str(),
                 });
             }
         }

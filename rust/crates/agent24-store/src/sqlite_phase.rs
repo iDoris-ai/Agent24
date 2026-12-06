@@ -3,7 +3,6 @@
 //! `agent24-memory` calls this module so the two databases share one
 //! close-on-failure path and one pending-migration injection.
 
-use std::borrow::Cow;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::atomic::AtomicBool;
@@ -336,7 +335,7 @@ async fn poison(
         seen += 1;
         if seen == nth {
             found = Some(migration.version);
-            migration.sql = Cow::Owned("SELECT RAISE(FAIL, 'core5b');".into());
+            migration.sql = sqlx::SqlStr::from_static("SELECT RAISE(FAIL, 'core5b');");
             break;
         }
     }

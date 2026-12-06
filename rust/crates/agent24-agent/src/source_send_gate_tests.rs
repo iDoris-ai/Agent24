@@ -66,6 +66,7 @@ async fn present_prompt_without_recall_or_pause_still_forms_a_provider_request()
     let (manager, _, store) = manager_with(provider.clone()).await;
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -210,6 +211,7 @@ async fn pause_notice_completes_the_run_and_keeps_snapshot_rows() {
     kv.set_memory_enabled("test-owner", false).await.unwrap();
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,
@@ -272,6 +274,7 @@ async fn paused_remember_run_completes_and_provider_gets_notice() {
     kv.set_memory_enabled("test-owner", false).await.unwrap();
     let run = manager
         .start_run(RunCreate {
+            thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
             idoris_headroom_confirmed: false,

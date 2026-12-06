@@ -55,11 +55,17 @@ async fn log(db: &KnowledgeDb) -> Option<Result<Replayed<T>, Damaged>> {
 }
 
 async fn count(db: &KnowledgeDb, sql: &str) -> i64 {
-    sqlx::query_scalar(sql).fetch_one(db.pool()).await.unwrap()
+    sqlx::query_scalar(sqlx::AssertSqlSafe((sql).to_owned()))
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
 }
 
 async fn exec(db: &KnowledgeDb, sql: &str) {
-    sqlx::query(sql).execute(db.pool()).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe((sql).to_owned()))
+        .execute(db.pool())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

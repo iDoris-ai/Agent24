@@ -2657,6 +2657,14 @@ mod tests {
                         // Accept, say nothing, hold the connection open.
                         "silence" => std::future::pending::<()>().await,
                         "finite-chunked" => {
+                            // An HTTP server consumes the request head before closing its socket.
+                            use tokio::io::{AsyncBufReadExt, BufReader};
+                            let mut lines = BufReader::new(&mut socket).lines();
+                            while let Ok(Some(line)) = lines.next_line().await {
+                                if line.is_empty() {
+                                    break;
+                                }
+                            }
                             let _ = socket
                                 .write_all(
                                     b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nhello \r\n5\r\nworld\r\n0\r\n\r\n",

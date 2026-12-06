@@ -277,14 +277,64 @@ pub(super) fn mint_startup_credentials(
     ))
 }
 
+/// One deadline per phase, so a stalled startup names the operation even if
+/// launchd stops the process before it reaches ready.
+pub(super) struct StartupPhase {
+    name: &'static str,
+    startup: std::time::Instant,
+    entered: tokio::time::Instant,
+    reminder: tokio::task::JoinHandle<()>,
+}
+
+pub(super) fn start_phase(name: &'static str, startup: std::time::Instant) -> StartupPhase {
+    let entered = tokio::time::Instant::now();
+    let reminder = tokio::spawn(async move {
+        tokio::time::sleep_until(entered + std::time::Duration::from_secs(3)).await;
+        tracing::info!(
+            phase = name,
+            phase_ms = entered.elapsed().as_millis(),
+            "startup phase still running"
+        );
+    });
+    StartupPhase {
+        name,
+        startup,
+        entered,
+        reminder,
+    }
+}
+
+impl StartupPhase {
+    pub(super) fn phase(&mut self, name: &'static str) {
+        *self = start_phase(name, self.startup);
+    }
+}
+
+impl Drop for StartupPhase {
+    fn drop(&mut self) {
+        self.reminder.abort();
+        let phase_ms = self.entered.elapsed().as_millis();
+        let elapsed_ms = self.startup.elapsed().as_millis();
+        if phase_ms >= 500 {
+            tracing::info!(
+                phase = self.name,
+                phase_ms,
+                elapsed_ms,
+                "slow startup phase"
+            );
+        }
+        tracing::debug!(phase_ms, elapsed_ms, "startup: {}", self.name);
+    }
+}
+
 #[allow(clippy::needless_borrow)]
 pub(super) async fn open_store_workspace_and_idoris(
     ephemeral: bool,
-    startup: &std::time::Instant,
     idoris_root: std::path::PathBuf,
     idoris_install_root: std::path::PathBuf,
     idoris_dependencies: &Option<agent24_idoris::managed_idoris::ManagedDependencies>,
     cancel: &CancellationToken,
+    phases: &mut StartupPhase,
 ) -> Result<
     (
         Store,
@@ -298,6 +348,7 @@ pub(super) async fn open_store_workspace_and_idoris(
     std::io::Error,
 > {
     // Store: file-backed under ~/.agent24 (ephemeral instances get :memory:)
+    phases.phase("store");
     let store = if ephemeral {
         Store::open_memory().await.map_err(std::io::Error::other)?
     } else {
@@ -310,16 +361,17 @@ pub(super) async fn open_store_workspace_and_idoris(
             .await
             .map_err(std::io::Error::other)?
     };
-    tracing::debug!(elapsed_ms = startup.elapsed().as_millis(), "startup: store");
     // NOTE: the startup sweeps (durable-resume restore + orphan cancel) run
     // AFTER the state is built, below — the restore sweep needs the run manager.
     // Tool workspace: the fs whitelist root + shell cwd. Created up front so
     // the canonicalized whitelist is non-empty from the first request.
+    phases.phase("workspace");
     let workspace = agent24_protocol::state_file::state_dir()
         .ok_or_else(|| std::io::Error::other("HOME not set"))?
         .join("workspace");
     std::fs::create_dir_all(&workspace)?;
     // Chat goes only through the iDoris slot. model-source.json is not a provider.
+    phases.phase("idoris");
     let router = Arc::new(ModelRouter::from_env());
     let managed_idoris = if ephemeral {
         None
@@ -391,12 +443,13 @@ pub(super) async fn open_guardian_and_memory(
     ephemeral: bool,
     router: &Arc<ModelRouter>,
     cancel: &CancellationToken,
-    startup: &std::time::Instant,
+    phases: &mut StartupPhase,
 ) -> (
     Option<StdArc<agent24_policy::guardian::Guardian>>,
     Option<agent24_memory::KvStore>,
     Option<agent24_agent::SessionMemory>,
 ) {
+    phases.phase("memory_base");
     let guardian = build_guardian(&router);
     // D1 session memory: a KV file next to the main store (ephemeral daemons get
     // an in-memory one). A failure here degrades to no memory rather than
@@ -414,10 +467,7 @@ pub(super) async fn open_guardian_and_memory(
         )
         .await;
     }
-    tracing::debug!(
-        elapsed_ms = startup.elapsed().as_millis(),
-        "startup: memory_base"
-    );
+    phases.phase("session_memory");
     let memory = match memory_base.clone() {
         Some(kv) => match session_memory(kv, &router, &cancel).await {
             Ok(memory) => Some(memory),
@@ -432,10 +482,6 @@ pub(super) async fn open_guardian_and_memory(
         None => None,
     };
 
-    tracing::debug!(
-        elapsed_ms = startup.elapsed().as_millis(),
-        "startup: session_memory"
-    );
     (guardian, memory_base, memory)
 }
 
@@ -2082,6 +2128,28 @@ mod tests {
     use agent24_protocol::state_file::AuthMode;
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_start_reports_the_pending_phase_once_even_before_ready() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let mut stage = start_phase("workspace", std::time::Instant::now());
+        stage.phase("store");
+        tokio::time::advance(std::time::Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
+        let pending = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(pending.matches("startup phase still running").count(), 1);
+        assert!(pending.contains("store"));
+        assert!(!pending.contains("workspace"));
+        drop(stage);
+        let finished = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(finished.matches("slow startup phase").count(), 1);
+    }
 
     #[test]
     fn dev_wechat_seed_follows_auth_mode_and_the_dev_tool_flag() {

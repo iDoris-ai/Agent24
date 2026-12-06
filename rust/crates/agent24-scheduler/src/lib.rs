@@ -2519,11 +2519,13 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            sqlx::query(&format!("UPDATE schedules SET {set} WHERE id = ?"))
-                .bind(id)
-                .execute(agent24_store::test_hooks::pool(&store))
-                .await
-                .unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE schedules SET {set} WHERE id = ?"
+            )))
+            .bind(id)
+            .execute(agent24_store::test_hooks::pool(&store))
+            .await
+            .unwrap();
         }
         sqlx::query(
             "UPDATE schedules SET next_run_at = '2026-07-24T10:00:30Z' WHERE id = 'disabled_due'",
