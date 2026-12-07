@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use agent24_models::router::TaskProfile;
+use agent24_models::router::{Served, TaskProfile};
 use agent24_models::{CompletionRequest, ModelError};
 use agent24_protocol::{
     ChatRequest, ChatResponse, ErrorBody, ErrorEnvelope, EventBody, MemoryReceipt, Model,
@@ -13,6 +13,7 @@ use agent24_store::{CallTimingRow, CallTimingSummaryRow, ModelUsageRow};
 use axum::body::Body;
 use axum::extract::{RawQuery, State};
 use axum::http::{Request, StatusCode};
+use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Json, Response};
 use serde::{Deserialize, Serialize};
 
@@ -674,6 +675,7 @@ pub(crate) async fn chat_response(
                         prompt_tokens: None,
                         completion_tokens: None,
                         idoris_record_id: None,
+                        first_token_ms: None,
                     });
                     return error_response(
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -703,7 +705,7 @@ pub(crate) async fn chat_response(
         // /chat is the plain conversational surface — no tools offered here;
         // tool-using work goes through /runs (the agent loop)
         messages,
-        model: chat.model,
+        model: chat.model.clone(),
         tools: vec![],
         response_format: None,
         max_tokens: None,
@@ -721,29 +723,104 @@ pub(crate) async fn chat_response(
         }));
 
     // Child of the daemon shutdown token — shutdown cancels in-flight provider
-    // calls; run-level cancellation joins this in C2
-    // ME4-desktop-model-ui: timed the same way `_a24/model/complete` is
-    // (model_callback.rs's `call_start`) — the desktop chat page reads this
-    // back only indirectly today (via `GET /api/v1/timings`, not this
-    // response body — see chat-latency.ts), but the DB row exists regardless
-    // of whether any client asks.
+    // calls; run-level cancellation joins this in C2.
+    // Timed the same way `_a24/model/complete` is: one measurement feeds the
+    // timing row and `ChatResponse`.
     let prep_ms = started.elapsed().as_millis() as u64;
     let call_start = std::time::Instant::now();
+    let streaming = chat.stream;
+    let turn = ChatTurn {
+        state,
+        chat,
+        run_id,
+        request_id: request_id.to_owned(),
+        started,
+        prep_ms,
+        call_start,
+        latest_user_message,
+        explicit_remember_state,
+        memory_source_ref,
+        request,
+    };
+    if streaming {
+        return stream_turn(turn, cancel);
+    }
     // An untagged transient chat run resolves to LocalOnly; message text cannot widen it.
-    // `complete_served` (not the plain `complete`) so the timing row below can
-    // report WHICH TIER actually served this call, not just the provider name.
-    match state
+    let profile = turn
+        .state
+        .runs
+        .task_profile_for_run(&turn.run_id, TaskProfile::default())
+        .await;
+    let outcome = turn
+        .state
         .router
-        .complete_served(
-            state
-                .runs
-                .task_profile_for_run(&run_id, TaskProfile::default())
-                .await,
-            &request,
-            &cancel,
-        )
-        .await
-    {
+        .complete_served(profile, &turn.request, &cancel)
+        .await;
+    chat_http(settle_turn(turn, outcome, None).await)
+}
+
+struct ChatTurn {
+    state: ChatContext,
+    chat: ChatRequest,
+    run_id: String,
+    request_id: String,
+    started: std::time::Instant,
+    prep_ms: u64,
+    call_start: std::time::Instant,
+    latest_user_message: Option<String>,
+    explicit_remember_state: Option<agent24_agent::ExplicitRememberState>,
+    memory_source_ref: agent24_store::AssertionSourceRef,
+    request: CompletionRequest,
+}
+
+enum ChatSettled {
+    Done {
+        response: ChatResponse,
+        record_id: Option<String>,
+    },
+    Failed {
+        status: StatusCode,
+        envelope: ErrorEnvelope,
+    },
+}
+
+fn chat_http(settled: ChatSettled) -> Response {
+    match settled {
+        ChatSettled::Done {
+            response,
+            record_id,
+        } => {
+            let response = Json(response).into_response();
+            match record_id {
+                Some(record_id) => ([("x-idoris-record-id", record_id)], response).into_response(),
+                None => response,
+            }
+        }
+        ChatSettled::Failed { status, envelope } => (status, Json(envelope)).into_response(),
+    }
+}
+
+/// Bookkeeping shared by the JSON and SSE paths. Runs to completion before
+/// the caller writes the JSON body or the `done` / `error` frame.
+async fn settle_turn(
+    turn: ChatTurn,
+    outcome: Result<Served, ModelError>,
+    first_token_ms: Option<u64>,
+) -> ChatSettled {
+    let ChatTurn {
+        state,
+        chat,
+        run_id,
+        request_id,
+        started,
+        prep_ms,
+        call_start,
+        latest_user_message,
+        explicit_remember_state,
+        memory_source_ref,
+        request: _,
+    } = turn;
+    match outcome {
         Ok(served) => {
             let gateway_record_id = served.idoris.map(|evidence| evidence.record_id);
             let provider = served.provider;
@@ -755,10 +832,6 @@ pub(crate) async fn chat_response(
             };
             tracing::debug!("chat served by {provider}");
             state.usage.record(&res.usage);
-            // Review M3: the SAME model_id/latency the timing ledger records
-            // is what `ChatResponse` reports below — one measurement, two
-            // consumers, never two independently-timed/filtered numbers
-            // that could disagree.
             let latency_ms = call_start.elapsed().as_millis() as u64;
             let reported_model_id = res
                 .model_id
@@ -775,32 +848,17 @@ pub(crate) async fn chat_response(
                     total_ms: latency_ms,
                     prompt_tokens: Some(res.usage.prompt_tokens),
                     completion_tokens: Some(res.usage.completion_tokens),
+                    first_token_ms,
                     ..Default::default()
                 });
             let text = res.message.content.clone().unwrap_or_default();
+            // One whole-answer delta on the bus, for a stream and for JSON.
             state
                 .events
                 .broadcast(EventBody::ModelDelta(ModelDeltaPayload {
                     run_id: run_id.clone(),
                     text: text.clone(),
                 }));
-            // M1-T12: commit this turn to the SAME SessionLog + retain path
-            // the agent loop uses (`RunManager::chat_remember_turn`, reusing
-            // `remember_exchange` as-is) — only when the caller opted into
-            // memory. A log/retain failure is observed (`memory.write_failed`,
-            // emitted by the reused code path) but never drops this already-
-            // computed response.
-            // fix683 (PR #683 review): `explicit_remember_state` is a
-            // snapshot taken BEFORE the model call — personal memory can be
-            // paused or un-paused by the time the write below actually
-            // commits (ChatPage now stays mounted, so the memory page is
-            // reachable mid-generation). It must therefore decide ONLY
-            // whether this field is present at all (same deterministic
-            // `explicit_remember(prompt)` match the write path uses on the
-            // same prompt text, so its Some/None agrees with the live
-            // outcome's NotApplicable/not). The saved/paused_not_saved/failed
-            // verdict comes exclusively from `chat_remember_turn`'s LIVE
-            // result, computed at commit time inside the write transaction.
             let (memory_receipt, memory_error_code, memory_persisted) =
                 if let (Some(sid), Some(prompt)) =
                     (chat.session_id.as_deref(), latest_user_message.as_deref())
@@ -817,9 +875,6 @@ pub(crate) async fn chat_response(
                         agent24_agent::MemoryWriteOutcome::SkippedPaused => {
                             (explicit.then_some(MemoryReceipt::PausedNotSaved), None)
                         }
-                        // P1-02c: a failed conversation write is never silent. An
-                        // explicit "remember" keeps `failed`; an ordinary turn,
-                        // which used to carry no receipt at all, is now `not_saved`.
                         agent24_agent::MemoryWriteOutcome::Failed(f) => (
                             Some(if explicit {
                                 MemoryReceipt::Failed
@@ -828,15 +883,9 @@ pub(crate) async fn chat_response(
                             }),
                             Some(f),
                         ),
-                        // The turn is in the history, the assertion is not.
                         agent24_agent::MemoryWriteOutcome::Partial(f) => {
                             (Some(MemoryReceipt::Partial), Some(f))
                         }
-                        // Unreachable in practice when `explicit_remember_state`
-                        // is `Some`: both snapshots run the same pure
-                        // `explicit_remember(prompt)` match on the same prompt.
-                        // Falls back to "no receipt" rather than fabricating
-                        // saved/paused — never lies about a non-write.
                         agent24_agent::MemoryWriteOutcome::NotApplicable => (None, None),
                     };
                     (
@@ -848,7 +897,7 @@ pub(crate) async fn chat_response(
                     (None, None, Some(true))
                 };
             crate::request_timing::log_chat(crate::request_timing::ChatLog {
-                request_id,
+                request_id: &request_id,
                 run_id: &run_id,
                 prep_ms,
                 infer_ms: Some(latency_ms),
@@ -858,6 +907,7 @@ pub(crate) async fn chat_response(
                 prompt_tokens: Some(res.usage.prompt_tokens),
                 completion_tokens: Some(res.usage.completion_tokens),
                 idoris_record_id: gateway_record_id.as_deref(),
+                first_token_ms,
             });
             state
                 .events
@@ -867,28 +917,27 @@ pub(crate) async fn chat_response(
                     usage: res.usage.clone(),
                     memory_persisted,
                 }));
-            let response = Json(ChatResponse {
-                message: agent24_protocol::ChatMessage {
-                    role: res.message.role,
-                    content: text,
+            ChatSettled::Done {
+                response: ChatResponse {
+                    message: agent24_protocol::ChatMessage {
+                        role: res.message.role,
+                        content: text,
+                    },
+                    usage: res.usage,
+                    model_id: reported_model_id,
+                    tier: Some(tier.to_owned()),
+                    latency_ms: Some(latency_ms),
+                    first_token_ms,
+                    memory_receipt,
+                    memory_error_code,
                 },
-                usage: res.usage,
-                model_id: reported_model_id,
-                tier: Some(tier.to_owned()),
-                latency_ms: Some(latency_ms),
-                memory_receipt,
-                memory_error_code,
-            })
-            .into_response();
-            match gateway_record_id {
-                Some(record_id) => ([("x-idoris-record-id", record_id)], response).into_response(),
-                None => response,
+                record_id: gateway_record_id,
             }
         }
         Err(err) => {
             let infer_ms = call_start.elapsed().as_millis() as u64;
             crate::request_timing::log_chat(crate::request_timing::ChatLog {
-                request_id,
+                request_id: &request_id,
                 run_id: &run_id,
                 prep_ms,
                 infer_ms: Some(infer_ms),
@@ -898,6 +947,7 @@ pub(crate) async fn chat_response(
                 prompt_tokens: None,
                 completion_tokens: None,
                 idoris_record_id: None,
+                first_token_ms,
             });
             state
                 .timings
@@ -906,6 +956,7 @@ pub(crate) async fn chat_response(
                     ok: false,
                     error_kind: Some(crate::timing_recorder::timing_error_kind(&err).to_owned()),
                     total_ms: infer_ms,
+                    first_token_ms,
                     ..Default::default()
                 });
             let details = match &err {
@@ -952,8 +1003,6 @@ pub(crate) async fn chat_response(
                     "request cancelled".to_owned(),
                 ),
                 ModelError::Provider(msg) => (StatusCode::INTERNAL_SERVER_ERROR, "internal", msg),
-                // ME4-S2 L3: same handling as `Provider` — same `Display`
-                // text, so `/api/v1/chat`'s response body is unchanged.
                 ModelError::Rejected { message, .. } => {
                     (StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
                 }
@@ -970,8 +1019,170 @@ pub(crate) async fn chat_response(
                     run_id,
                     error: error.clone(),
                 }));
-            (status, Json(ErrorEnvelope { error })).into_response()
+            ChatSettled::Failed {
+                status,
+                envelope: ErrorEnvelope { error },
+            }
         }
+    }
+}
+
+fn delta_event(text: &str) -> Event {
+    Event::default()
+        .event("delta")
+        .data(serde_json::json!({ "text": text }).to_string())
+}
+
+fn settled_event(settled: &ChatSettled) -> Event {
+    match settled {
+        ChatSettled::Done { response, .. } => match serde_json::to_string(response) {
+            Ok(data) => Event::default().event("done").data(data),
+            Err(err) => {
+                tracing::error!(error = %err, "encoding the streamed chat response");
+                Event::default().event("error").data(
+                    serde_json::json!({
+                        "error": {
+                            "code": "internal",
+                            "message": "could not encode the chat response"
+                        }
+                    })
+                    .to_string(),
+                )
+            }
+        },
+        ChatSettled::Failed { envelope, .. } => match serde_json::to_string(envelope) {
+            Ok(data) => Event::default().event("error").data(data),
+            Err(err) => {
+                tracing::error!(error = %err, "encoding the streamed chat error");
+                Event::default().event("error").data(
+                    serde_json::json!({
+                        "error": {
+                            "code": "internal",
+                            "message": "could not encode the error"
+                        }
+                    })
+                    .to_string(),
+                )
+            }
+        },
+    }
+}
+
+fn note_delta(
+    text: &str,
+    call_start: std::time::Instant,
+    first_token_ms: &mut Option<u64>,
+    client_gone: &mut bool,
+    cancel: &tokio_util::sync::CancellationToken,
+    tx: &tokio::sync::mpsc::UnboundedSender<Event>,
+) {
+    if first_token_ms.is_none() {
+        *first_token_ms = Some(call_start.elapsed().as_millis() as u64);
+    }
+    if !*client_gone && tx.send(delta_event(text)).is_err() {
+        *client_gone = true;
+        cancel.cancel();
+    }
+}
+
+/// SSE body. Dropping it (the client went away) cancels the model call.
+struct StreamTail {
+    rx: tokio::sync::mpsc::UnboundedReceiver<Event>,
+    cancel: tokio_util::sync::CancellationToken,
+}
+
+impl Drop for StreamTail {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+fn stream_turn(turn: ChatTurn, cancel: tokio_util::sync::CancellationToken) -> Response {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let body_cancel = cancel.clone();
+    drop(tokio::spawn(async move {
+        drive_stream(turn, cancel, tx).await;
+    }));
+    let body = futures::stream::unfold(
+        StreamTail {
+            rx,
+            cancel: body_cancel,
+        },
+        |mut tail| async move {
+            tail.rx
+                .recv()
+                .await
+                .map(|event| (Ok::<Event, std::convert::Infallible>(event), tail))
+        },
+    );
+    Sse::new(body).into_response()
+}
+
+async fn drive_stream(
+    turn: ChatTurn,
+    cancel: tokio_util::sync::CancellationToken,
+    tx: tokio::sync::mpsc::UnboundedSender<Event>,
+) {
+    let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel();
+    let profile = turn
+        .state
+        .runs
+        .task_profile_for_run(&turn.run_id, TaskProfile::default())
+        .await;
+    let call_start = turn.call_start;
+    let (outcome, first_token_ms) = {
+        let call_cancel = cancel.clone();
+        let call = turn.state.router.complete_served_streamed(
+            profile,
+            &turn.request,
+            &call_cancel,
+            &delta_tx,
+        );
+        tokio::pin!(call);
+        let mut first_token_ms = None;
+        let mut client_gone = false;
+        let mut outcome = None;
+        loop {
+            tokio::select! {
+                biased;
+                piece = delta_rx.recv() => {
+                    match piece {
+                        Some(text) => note_delta(
+                            &text,
+                            call_start,
+                            &mut first_token_ms,
+                            &mut client_gone,
+                            &cancel,
+                            &tx,
+                        ),
+                        None => break,
+                    }
+                }
+                result = &mut call => {
+                    outcome = Some(result);
+                    break;
+                }
+            }
+        }
+        let outcome = match outcome {
+            Some(result) => result,
+            None => call.await,
+        };
+        while let Ok(text) = delta_rx.try_recv() {
+            note_delta(
+                &text,
+                call_start,
+                &mut first_token_ms,
+                &mut client_gone,
+                &cancel,
+                &tx,
+            );
+        }
+        (outcome, first_token_ms)
+    };
+    let settled = settle_turn(turn, outcome, first_token_ms).await;
+    if tx.send(settled_event(&settled)).is_err() {
+        tracing::debug!("chat stream closed before the final event");
     }
 }
 
@@ -1671,6 +1882,283 @@ mod tests {
             "tier is still reported — only model_id is unknown"
         );
         assert!(body["latency_ms"].as_u64().is_some());
+        assert!(
+            body.get("first_token_ms").is_none(),
+            "a non-stream response omits first_token_ms: {body}"
+        );
+    }
+
+    struct Chunked;
+
+    #[async_trait::async_trait]
+    impl ModelProvider for Chunked {
+        fn name(&self) -> &str {
+            "chunked"
+        }
+        async fn complete(
+            &self,
+            _req: &agent24_models::CompletionRequest,
+            _cancel: &CancellationToken,
+        ) -> Result<agent24_models::CompletionResponse, ModelError> {
+            Ok(agent24_models::CompletionResponse {
+                message: agent24_models::Msg::assistant(Some("hello".into()), vec![]),
+                usage: Usage {
+                    prompt_tokens: 3,
+                    completion_tokens: 2,
+                    total_tokens: 5,
+                    cost_usd: 0.0,
+                },
+                model_id: Some("chunked-model".into()),
+            })
+        }
+        async fn complete_with_deltas(
+            &self,
+            req: &agent24_models::CompletionRequest,
+            cancel: &CancellationToken,
+            deltas: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
+        ) -> Result<agent24_models::CompletionResponse, ModelError> {
+            if let Some(tx) = deltas {
+                tx.send("hel".into()).map_err(|_| ModelError::Cancelled)?;
+                tx.send("lo".into()).map_err(|_| ModelError::Cancelled)?;
+            }
+            self.complete(req, cancel).await
+        }
+        async fn models(&self, _cancel: &CancellationToken) -> Result<Vec<Model>, ModelError> {
+            Ok(vec![])
+        }
+    }
+
+    fn sse_frames(raw: &str) -> Vec<(String, serde_json::Value)> {
+        raw.split("\n\n")
+            .filter(|block| !block.trim().is_empty())
+            .map(|block| {
+                let mut event = String::new();
+                let mut data = String::new();
+                for line in block.lines() {
+                    let line = line.trim_end_matches('\r');
+                    if let Some(rest) = line.strip_prefix("event:") {
+                        event = rest.trim().to_owned();
+                    } else if let Some(rest) = line.strip_prefix("data:") {
+                        if !data.is_empty() {
+                            data.push('\n');
+                        }
+                        data.push_str(rest.trim_start());
+                    }
+                }
+                (event, serde_json::from_str(&data).unwrap())
+            })
+            .collect()
+    }
+
+    async fn state_with_provider(provider: std::sync::Arc<dyn ModelProvider>) -> AppState {
+        crate::server::AppState::new(crate::server::AppDeps {
+            token: "testtoken".to_owned(),
+            router: std::sync::Arc::new(ModelRouter::with_defaults(vec![(provider, Tier::Local)])),
+            tools: agent24_tools::ToolRegistry::new(),
+            store: agent24_store::Store::open_memory().await.unwrap(),
+            shutdown: crate::server::Shutdown::new(CancellationToken::new()),
+            guardian: None,
+            memory: None,
+            workspace_service: None,
+            mcp_servers: Vec::new(),
+            risk_overrides: std::sync::Arc::new(
+                agent24_policy::overrides::RiskOverrideStore::from_rows(Vec::new()),
+            ),
+            packages_root: std::sync::Arc::new(
+                tempfile::tempdir().expect("tempdir").path().to_path_buf(),
+            ),
+        })
+    }
+
+    fn chat_ws_kinds(
+        rx: &mut tokio::sync::broadcast::Receiver<(String, EventBody)>,
+    ) -> (Vec<&'static str>, Vec<String>) {
+        let mut kinds = Vec::new();
+        let mut deltas = Vec::new();
+        while let Ok((_ts, body)) = rx.try_recv() {
+            match body {
+                EventBody::RunStarted(_) => kinds.push("started"),
+                EventBody::ModelDelta(payload) => {
+                    kinds.push("delta");
+                    deltas.push(payload.text);
+                }
+                EventBody::RunCompleted(_) => kinds.push("completed"),
+                EventBody::RunFailed(_) => kinds.push("failed"),
+                _ => {}
+            }
+        }
+        (kinds, deltas)
+    }
+
+    #[tokio::test]
+    async fn post_chat_stream_emits_deltas_then_a_done_frame() {
+        let state = state_with_provider(std::sync::Arc::new(Chunked)).await;
+        let store = state.store.clone();
+        let mut events = state.events.subscribe();
+        let token = state.token.to_string();
+        let res = router(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/chat")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let content_type = res
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            content_type.starts_with("text/event-stream"),
+            "{content_type}"
+        );
+        let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let frames = sse_frames(std::str::from_utf8(&bytes).unwrap());
+        let deltas: String = frames
+            .iter()
+            .filter(|(event, _)| event == "delta")
+            .map(|(_, data)| data["text"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(frames.len() >= 3, "{frames:?}");
+        let done = frames.iter().find(|(event, _)| event == "done").unwrap();
+        assert_eq!(deltas, done.1["message"]["content"].as_str().unwrap());
+        assert_eq!(done.1["message"]["content"], "hello");
+        assert_eq!(done.1["model_id"], "chunked-model");
+        assert!(done.1["latency_ms"].as_u64().is_some());
+        assert!(done.1["first_token_ms"].as_u64().is_some());
+        let (kinds, ws_deltas) = chat_ws_kinds(&mut events);
+        assert_eq!(kinds, ["started", "delta", "completed"], "{kinds:?}");
+        assert_eq!(ws_deltas, vec!["hello".to_owned()]);
+        let rows = wait_for_timing_rows(&store, "chat").await;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].first_token_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn post_chat_stream_model_failure_is_an_error_event() {
+        let state = state_with_failing_provider().await;
+        let mut events = state.events.subscribe();
+        let token = state.token.to_string();
+        let res = router(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/chat")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let frames = sse_frames(std::str::from_utf8(&bytes).unwrap());
+        assert!(
+            frames.iter().all(|(event, _)| event != "done"),
+            "{frames:?}"
+        );
+        let error = frames.iter().find(|(event, _)| event == "error").unwrap();
+        assert_eq!(error.1["error"]["code"], "provider_unavailable");
+        let (kinds, _) = chat_ws_kinds(&mut events);
+        assert_eq!(kinds, ["started", "failed"], "{kinds:?}");
+    }
+
+    #[tokio::test]
+    async fn post_chat_stream_rejects_an_empty_message_list_as_json() {
+        let state = state_with_stub().await;
+        let token = state.token.to_string();
+        let res = router(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/chat")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"stream":true,"messages":[]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let content_type = res
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            content_type.starts_with("application/json"),
+            "{content_type}"
+        );
+        let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "invalid_request");
+    }
+
+    struct CancelWait(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    #[async_trait::async_trait]
+    impl ModelProvider for CancelWait {
+        fn name(&self) -> &str {
+            "cancel-wait"
+        }
+        async fn complete(
+            &self,
+            _req: &agent24_models::CompletionRequest,
+            cancel: &CancellationToken,
+        ) -> Result<agent24_models::CompletionResponse, ModelError> {
+            cancel.cancelled().await;
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            Err(ModelError::Cancelled)
+        }
+        async fn models(&self, _cancel: &CancellationToken) -> Result<Vec<Model>, ModelError> {
+            Ok(vec![])
+        }
+    }
+
+    #[tokio::test]
+    async fn post_chat_stream_drop_cancels_the_model_call() {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let state = state_with_provider(std::sync::Arc::new(CancelWait(flag.clone()))).await;
+        let token = state.token.to_string();
+        let res = router(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/chat")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        drop(res);
+        for _ in 0..50 {
+            if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]

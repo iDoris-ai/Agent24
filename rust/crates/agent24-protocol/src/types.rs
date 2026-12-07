@@ -335,6 +335,10 @@ pub struct ChatRequest {
     /// personal-memory owner — never taken from the request.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// When true, `POST /api/v1/chat` answers `text/event-stream` instead of one
+    /// JSON body. Omitted and false keep the JSON response byte-for-byte.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stream: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -357,6 +361,10 @@ pub struct ChatResponse {
     /// client-side timing when present.
     #[serde(default)]
     pub latency_ms: Option<u64>,
+    /// Milliseconds from the model call starting to the first streamed piece.
+    /// `None` for a non-stream response, and omitted from the JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
     /// M1-T14: what the daemon ACTUALLY did with an explicit "记住…" turn —
     /// set deterministically by the server, never inferred from the model's
     /// own reply text (the local model has been observed claiming success on
@@ -1373,5 +1381,47 @@ mod chat_thinking_tests {
             .is_err()
         );
         assert!(serde_json::from_str::<RunCreate>(r#"{"prompt":"hi","thinking":null}"#).is_ok());
+    }
+
+    #[test]
+    fn omitted_stream_stays_off_the_wire() {
+        let chat: ChatRequest =
+            serde_json::from_str(r#"{"messages":[{"role":"user","content":"hi"}]}"#).unwrap();
+        assert!(!chat.stream);
+        assert!(serde_json::to_value(&chat).unwrap().get("stream").is_none());
+
+        let on: ChatRequest =
+            serde_json::from_str(r#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#)
+                .unwrap();
+        assert!(on.stream);
+        assert_eq!(serde_json::to_value(on).unwrap()["stream"], true);
+    }
+
+    #[test]
+    fn a_non_stream_response_omits_first_token_ms() {
+        let response = ChatResponse {
+            message: ChatMessage {
+                role: "assistant".to_owned(),
+                content: "ok".to_owned(),
+            },
+            usage: Usage {
+                prompt_tokens: 1,
+                completion_tokens: 1,
+                total_tokens: 2,
+                cost_usd: 0.0,
+            },
+            model_id: None,
+            tier: None,
+            latency_ms: Some(3),
+            first_token_ms: None,
+            memory_receipt: None,
+            memory_error_code: None,
+        };
+        assert!(
+            serde_json::to_value(response)
+                .unwrap()
+                .get("first_token_ms")
+                .is_none()
+        );
     }
 }

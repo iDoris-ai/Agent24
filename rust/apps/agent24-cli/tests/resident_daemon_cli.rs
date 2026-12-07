@@ -99,9 +99,21 @@ impl FakeDaemon {
                         r#"{"error":{"code":"unauthorized"}}"#.to_owned(),
                     )
                 } else if line.starts_with("POST /api/v1/chat ") {
-                    seen.lock()
-                        .unwrap()
-                        .push(serde_json::from_slice(&body).unwrap());
+                    let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let streaming = parsed.get("stream") == Some(&serde_json::Value::Bool(true));
+                    seen.lock().unwrap().push(parsed);
+                    if streaming {
+                        let sse = format!(
+                            "event: delta\ndata: {{\"text\":\"he\"}}\n\nevent: delta\ndata: {{\"text\":\"llo\"}}\n\nevent: done\ndata: {}\n\n",
+                            chat_reply
+                        );
+                        let _ = write!(
+                            reader.get_mut(),
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                            sse.len()
+                        );
+                        continue;
+                    }
                     ("200 OK", chat_reply.to_string())
                 } else if line.starts_with("GET /api/v1/runs ") {
                     ("200 OK", r#"{"runs":[]}"#.to_owned())
@@ -201,6 +213,33 @@ fn chat_sends_its_session_and_prints_the_receipt() {
         stdout.contains("· not remembered: personal memory is paused"),
         "{stdout}"
     );
+}
+
+#[test]
+fn chat_stream_prints_deltas_then_the_receipt() {
+    let home = tmp_home();
+    let daemon = FakeDaemon::start(chat_reply(Some("paused_not_saved")));
+    daemon.discoverable_in(home.path());
+
+    let out = cli(
+        home.path(),
+        &["chat", "--stream", "记住我喜欢茶", "--session", "chat_1"],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let chats = daemon.chats.lock().unwrap();
+    assert_eq!(chats.len(), 1, "{chats:?}");
+    assert_eq!(chats[0]["stream"], true, "{}", chats[0]);
+    assert!(stdout.contains("hello"), "{stdout}");
+    assert!(
+        stdout.contains("· not remembered: personal memory is paused"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("· 2 tokens"), "{stdout}");
 }
 
 #[test]

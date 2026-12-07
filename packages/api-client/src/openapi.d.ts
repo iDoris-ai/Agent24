@@ -3163,6 +3163,8 @@ export interface components {
             model?: string | null;
             /** @description M1-T12: opt-in session id for D1 personal memory. Omitted/null keeps this endpoint stateless (no recall, no write) — the exact prior behaviour. When set, the daemon reuses the same SessionMemory recall/retain machinery the agent loop (/runs) uses, keyed by this id; the memory owner is always the daemon's own configured personal-memory owner, never taken from the request. */
             session_id?: string | null;
+            /** @description Omitted means false. When true, the 200 response is `text/event-stream` instead of one JSON body. Omitted or false keeps the JSON response. */
+            stream?: boolean;
         };
         ChatResponse: {
             message: components["schemas"]["ChatMessage"];
@@ -3173,6 +3175,8 @@ export interface components {
             tier?: string | null;
             /** @description Server-measured wall-clock milliseconds for this call. */
             latency_ms?: number | null;
+            /** @description Milliseconds from the model call starting to the first streamed piece. Omitted when the request was not streamed. */
+            first_token_ms?: number | null;
             /**
              * @description M1-T14: deterministic outcome of an explicit "记住…" turn, set by the daemon — never inferred from the model's own reply text. Omitted when this prompt was not an explicit remember (and its conversation write did not fail), or session_id was omitted. "saved" covers the write-gate's own idempotent reassert/no-op case too (an identical belief already active), not just a fresh commit. P1-02c adds the failure shapes, each with `memory_error_code`: "failed" — an explicit remember wrote NOTHING; "not_saved" — an ordinary turn (no explicit remember) was not written to the session history; "partial" — an explicit remember's conversation turn WAS saved but its assertion was not. No failure value ever reads as saved, and the model's own text is not a receipt.
              * @enum {string}
@@ -5628,13 +5632,26 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Completed chat response */
+            /**
+             * @description Completed chat response. With `stream: true` the body is
+             *     `text/event-stream`: each piece is `event: delta` with
+             *     `data: {"text":"<piece>"}`, then `event: done` whose `data` is a
+             *     ChatResponse (same object as the JSON body, including
+             *     `first_token_ms`). A model-call failure is `event: error` whose
+             *     `data` is the Error envelope, then the stream ends. Errors known
+             *     before the model is called stay ordinary JSON responses and do
+             *     not open a stream. `x-idoris-record-id` is set on the JSON
+             *     response when the gateway reports one; a stream starts before
+             *     that id exists, so the header is omitted there (the id is still
+             *     logged).
+             */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ChatResponse"];
+                    "text/event-stream": string;
                 };
             };
             400: components["responses"]["BadRequest"];
