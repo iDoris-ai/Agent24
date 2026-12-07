@@ -37,8 +37,6 @@ const ALLOWED = new Map([
   ['packages/node-daemon/src/llm-gateway.ts', 12],
   // The names appear only in the LaunchAgent env deny list and its tests.
   ['rust/apps/agent24-cli/src/service.rs', 4],
-  // The hits are in this file's test module.
-  ['rust/apps/agent24d/src/idoris_routes.rs', 2],
 ]);
 
 // Test sources only: test directories, `*.test.*` / `*.spec.*`, Rust

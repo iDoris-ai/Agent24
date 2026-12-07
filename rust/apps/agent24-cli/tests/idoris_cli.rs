@@ -147,27 +147,12 @@ fn output_json(output: &Output, success: bool) -> Value {
     }
     serde_json::from_slice(&output.stdout).unwrap()
 }
-const CONNECT: &[&str] = &[
-    "connect",
-    "--endpoint",
-    "http://127.0.0.1:8088",
-    "--daily",
-    "daily-real",
-    "--yes",
-    "--json",
-];
+const CONNECT: &[&str] = &["connect", "--daily", "daily-real", "--yes", "--json"];
 
 #[test]
 fn connect_and_install_require_explicit_non_tty_consent() {
     for args in [
-        vec![
-            "connect",
-            "--endpoint",
-            "http://127.0.0.1:8088",
-            "--daily",
-            "daily-real",
-            "--json",
-        ],
+        vec!["connect", "--daily", "daily-real", "--json"],
         vec!["install", "--json"],
     ] {
         let fixture = Fixture::new(vec![]);
@@ -326,7 +311,6 @@ fn connect_retries_with_same_key_and_verifies_through_normal_chat() {
             "deep-real",
             "--core-reserved-bytes",
             "123",
-            "--save-omlx-key",
             "--replace",
         ]);
         let output = fixture.command(&args).output().unwrap();
@@ -349,7 +333,7 @@ fn connect_retries_with_same_key_and_verifies_through_normal_chat() {
         assert_eq!(requests[0].1, requests[1].1);
         assert_eq!(
             requests[0].1,
-            json!({"source":"omlx", "endpoint":"http://127.0.0.1:8088", "daily_model":"daily-real", "deep_model":"deep-real", "core_reserved_bytes":123, "save_omlx_key":true, "replace":true, "consent":{"share_omlx_key":true, "daily_model":"daily-real", "deep_model":"deep-real"}})
+            json!({"daily_model":"daily-real", "deep_model":"deep-real", "core_reserved_bytes":123, "replace":true, "consent":{"daily_model":"daily-real", "deep_model":"deep-real"}})
         );
         assert_eq!(requests[3].1["messages"][0]["role"], "user");
         assert!(
@@ -581,14 +565,7 @@ fn tty_connect_requires_yes_and_sends_the_confirmed_models() {
             .write(true)
             .open(std::ffi::OsStr::from_bytes(name.as_bytes()))
             .unwrap();
-        let mut command = fixture.command(&[
-            "connect",
-            "--endpoint",
-            "http://127.0.0.1:8088",
-            "--daily",
-            "daily-real",
-            "--json",
-        ]);
+        let mut command = fixture.command(&["connect", "--daily", "daily-real", "--json"]);
         command.stdin(Stdio::from(slave));
         let child = command.spawn().unwrap();
         let mut master = std::fs::File::from(master);
@@ -599,7 +576,8 @@ fn tty_connect_requires_yes_and_sends_the_confirmed_models() {
         assert!(
             stderr.contains("Type yes")
                 && stderr.contains("daily-real")
-                && stderr.contains("Share the local oMLX credential"),
+                && stderr.contains("the oMLX it manages")
+                && !stderr.contains("credential with iDoris"),
             "{stderr}"
         );
         if answer == "no\n" {
@@ -610,54 +588,35 @@ fn tty_connect_requires_yes_and_sends_the_confirmed_models() {
 }
 
 #[test]
-fn upstream_models_encodes_endpoint_and_prints_only_model_ids() {
-    let fixture = Fixture::new(vec![step(
-        "GET",
-        "/api/v1/idoris/upstream-models?endpoint=http%3A%2F%2Flocalhost%3A3456",
-        json!({"models":["local-model"], "api_key":"sk-secret-sentinel"}),
-    )]);
-    let output = fixture
-        .command(&[
-            "upstream-models",
-            "--endpoint",
-            "http://localhost:3456",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(
-        output_json(&output, true),
-        json!({"models":["local-model"]})
-    );
-    fixture.finish();
-}
-
-#[test]
-fn openai_compat_connect_passes_source_to_daemon() {
-    let fixture = Fixture::new(vec![
-        step(
-            "POST",
-            "/api/v1/idoris/connect",
-            operation("connect", "done", Some("succeeded")),
-        ),
-        chat_reply(),
-    ]);
-    let output = fixture
-        .command(&[
+fn removed_model_source_flags_and_subcommand_are_rejected() {
+    for args in [
+        vec!["upstream-models", "--endpoint", "http://localhost:3456"],
+        vec![
             "connect",
             "--source",
             "openai_compat",
-            "--endpoint",
-            "http://localhost:3456",
             "--daily",
-            "daily-real",
+            "m",
             "--yes",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(output_json(&output, true)["result"], "succeeded");
-    let requests = fixture.finish();
-    assert_eq!(requests[0].1["source"], "openai_compat");
-    assert_eq!(requests[0].1["endpoint"], "http://localhost:3456");
+        ],
+        vec![
+            "connect",
+            "--endpoint",
+            "http://127.0.0.1:8088",
+            "--daily",
+            "m",
+            "--yes",
+        ],
+        vec!["connect", "--save-omlx-key", "--daily", "m", "--yes"],
+    ] {
+        let fixture = Fixture::new(vec![]);
+        let output = fixture.command(&args).output().unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unexpected argument")
+                || String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"),
+            "{args:?}"
+        );
+        assert!(fixture.finish().is_empty());
+    }
 }
