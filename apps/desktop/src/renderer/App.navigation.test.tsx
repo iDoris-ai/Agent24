@@ -30,7 +30,6 @@ beforeEach(() => {
     value: {
       backendProxy: vi.fn().mockResolvedValue({ ok: true, status: 200, data: { status: 'ok', ts: Date.now(), schedules: [], runs: [] } }),
       getAppVersion: vi.fn().mockResolvedValue('1.0.0'),
-      omlxStart: vi.fn().mockResolvedValue({ ok: true, url: '' }),
       backendEndpoint: vi.fn().mockResolvedValue({ port: 60128 }),
       getNavPrefs: vi.fn().mockResolvedValue({ pinned: ['documents'], slotCount: 3, showOverview: true }),
       setNavPrefs: vi.fn().mockResolvedValue(undefined),
