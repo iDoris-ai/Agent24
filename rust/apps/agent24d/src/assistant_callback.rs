@@ -389,6 +389,7 @@ impl Handler for AssistantChatHandler {
                             session_id: Some(session_id.clone()),
                             model: None,
                             idoris_headroom_confirmed: false,
+                            stream: false,
                         },
                         run_id.clone(),
                         cancel.clone(),

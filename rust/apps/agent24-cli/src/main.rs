@@ -73,6 +73,9 @@ enum Command {
         /// Confirm using iDoris's reserved memory headroom for this request
         #[arg(long)]
         confirm_headroom: bool,
+        /// Print the reply as it arrives, then the same token line and memory receipt
+        #[arg(long)]
+        stream: bool,
     },
     /// List or inspect models known to the daemon
     Models {
@@ -1556,6 +1559,7 @@ fn chat_request(
     model: Option<String>,
     session: Option<String>,
     confirm_headroom: bool,
+    stream: bool,
 ) -> ChatRequest {
     ChatRequest {
         thinking: None,
@@ -1566,6 +1570,7 @@ fn chat_request(
         }],
         model,
         session_id: session,
+        stream,
     }
 }
 
@@ -1583,14 +1588,132 @@ fn receipt_line(receipt: agent24_protocol::MemoryReceipt) -> &'static str {
     }
 }
 
+fn print_chat_tail(body: &ChatResponse, record_id: Option<&str>) {
+    println!("· {} tokens", body.usage.total_tokens);
+    // What the daemon did with an explicit "记住…", never what the
+    // reply claims (the desktop shows the same receipt).
+    if let Some(receipt) = body.memory_receipt {
+        println!("· {}", receipt_line(receipt));
+    }
+    if let Some(record_id) = record_id {
+        println!("· iDoris record {record_id}");
+    }
+}
+
+fn chat_failure(status: reqwest::StatusCode, body: &str) -> Result<(), String> {
+    if serde_json::from_str::<agent24_protocol::ErrorEnvelope>(body)
+        .is_ok_and(|body| body.error.code == "idoris_headroom_confirmation_required")
+    {
+        eprintln!(
+            "iDoris needs reserved memory headroom. Resend with --confirm-headroom to confirm this request."
+        );
+    }
+    Err(format!("daemon returned {status}: {body}"))
+}
+
+fn write_stdout(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn take_sse_block(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+    let mut i = 0;
+    while i + 1 < buf.len() {
+        if buf[i] == b'\n' && buf[i + 1] == b'\n' {
+            let block = buf.drain(..i + 2).collect();
+            return Some(block);
+        }
+        if i + 3 < buf.len() && buf[i..i + 4] == *b"\r\n\r\n" {
+            let block = buf.drain(..i + 4).collect();
+            return Some(block);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn sse_event(block: &[u8]) -> Option<(String, String)> {
+    let text = std::str::from_utf8(block).ok()?;
+    let mut event = String::new();
+    let mut data = String::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("event:") {
+            event = rest.trim().to_owned();
+        } else if let Some(rest) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(rest.trim_start());
+        }
+    }
+    (!event.is_empty()).then_some((event, data))
+}
+
+async fn render_chat_stream(mut res: reqwest::Response) -> Result<(), String> {
+    let record_id = res
+        .headers()
+        .get("x-idoris-record-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let mut buf = Vec::new();
+    let mut failure: Option<String> = None;
+    let mut done: Option<ChatResponse> = None;
+    while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+        buf.extend_from_slice(&chunk);
+        while let Some(block) = take_sse_block(&mut buf) {
+            let Some((event, data)) = sse_event(&block) else {
+                continue;
+            };
+            match event.as_str() {
+                "delta" => {
+                    let text = serde_json::from_str::<serde_json::Value>(&data)
+                        .ok()
+                        .and_then(|value| value["text"].as_str().map(str::to_owned))
+                        .ok_or_else(|| format!("malformed chat delta: {data}"))?;
+                    write_stdout(&text)?;
+                }
+                "done" => {
+                    done = Some(
+                        serde_json::from_str(&data)
+                            .map_err(|e| format!("malformed chat done: {e}"))?,
+                    );
+                }
+                "error" => {
+                    if serde_json::from_str::<agent24_protocol::ErrorEnvelope>(&data).is_ok_and(
+                        |body| body.error.code == "idoris_headroom_confirmation_required",
+                    ) {
+                        eprintln!(
+                            "iDoris needs reserved memory headroom. Resend with --confirm-headroom to confirm this request."
+                        );
+                    }
+                    failure = Some(format!("daemon returned error: {data}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    let body = done.ok_or_else(|| "chat stream ended before done".to_owned())?;
+    println!();
+    print_chat_tail(&body, record_id.as_deref());
+    Ok(())
+}
+
 async fn cmd_chat(req: ChatRequest) -> Result<(), String> {
     let ep = connect().await?;
+    let streaming = req.stream;
     let result = bearer(&ep, client().post(format!("{}/api/v1/chat", ep.base)))
         .timeout(Duration::from_secs(180))
         .json(&req)
         .send()
         .await;
     let out = match result {
+        Ok(res) if res.status().is_success() && streaming => render_chat_stream(res).await,
         Ok(res) if res.status().is_success() => {
             let gateway_record_id = res
                 .headers()
@@ -1599,28 +1722,13 @@ async fn cmd_chat(req: ChatRequest) -> Result<(), String> {
                 .map(str::to_owned);
             let body: ChatResponse = res.json().await.map_err(|e| e.to_string())?;
             println!("{}", body.message.content);
-            println!("· {} tokens", body.usage.total_tokens);
-            // What the daemon did with an explicit "记住…", never what the
-            // reply claims (the desktop shows the same receipt).
-            if let Some(receipt) = body.memory_receipt {
-                println!("· {}", receipt_line(receipt));
-            }
-            if let Some(record_id) = gateway_record_id {
-                println!("· iDoris record {record_id}");
-            }
+            print_chat_tail(&body, gateway_record_id.as_deref());
             Ok(())
         }
         Ok(res) => {
             let status = res.status();
             let body = res.text().await.unwrap_or_default();
-            if serde_json::from_str::<agent24_protocol::ErrorEnvelope>(&body)
-                .is_ok_and(|body| body.error.code == "idoris_headroom_confirmation_required")
-            {
-                eprintln!(
-                    "iDoris needs reserved memory headroom. Resend with --confirm-headroom to confirm this request."
-                );
-            }
-            Err(format!("daemon returned {status}: {body}"))
+            chat_failure(status, &body)
         }
         Err(e) => Err(e.to_string()),
     };
@@ -3970,7 +4078,17 @@ async fn main() -> std::process::ExitCode {
             model,
             session,
             confirm_headroom,
-        } => cmd_chat(chat_request(message, model, session, confirm_headroom)).await,
+            stream,
+        } => {
+            cmd_chat(chat_request(
+                message,
+                model,
+                session,
+                confirm_headroom,
+                stream,
+            ))
+            .await
+        }
         Command::Models { action: None } => cmd_models().await,
         Command::Models {
             action: Some(ModelsAction::Recommend { json }),
@@ -5019,17 +5137,28 @@ mod tests {
                 model,
                 session,
                 confirm_headroom,
+                stream,
             } = cli.command
             else {
                 panic!("not a chat");
             };
-            serde_json::to_value(chat_request(message, model, session, confirm_headroom)).unwrap()
+            serde_json::to_value(chat_request(
+                message,
+                model,
+                session,
+                confirm_headroom,
+                stream,
+            ))
+            .unwrap()
         };
         let body = request(&["agent24", "chat", "hi", "--session", "chat_1"]);
         assert_eq!(body["session_id"], "chat_1", "{body}");
         assert_eq!(body["messages"][0]["content"], "hi", "{body}");
+        assert!(body.get("stream").is_none(), "{body}");
         let body = request(&["agent24", "chat", "hi"]);
         assert_eq!(body.get("session_id"), Some(&serde_json::Value::Null));
+        let body = request(&["agent24", "chat", "hi", "--stream"]);
+        assert_eq!(body["stream"], true, "{body}");
     }
 
     #[test]

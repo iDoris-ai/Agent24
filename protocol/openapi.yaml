@@ -570,11 +570,30 @@ paths:
               $ref: "#/components/schemas/ChatRequest"
       responses:
         "200":
-          description: Completed chat response
+          description: |
+            Completed chat response. With `stream: true` the body is
+            `text/event-stream`: each piece is `event: delta` with
+            `data: {"text":"<piece>"}`, then `event: done` whose `data` is a
+            ChatResponse (same object as the JSON body, including
+            `first_token_ms`). A model-call failure is `event: error` whose
+            `data` is the Error envelope, then the stream ends. Errors known
+            before the model is called stay ordinary JSON responses and do
+            not open a stream. `x-idoris-record-id` is set on the JSON
+            response when the gateway reports one; a stream starts before
+            that id exists, so the header is omitted there (the id is still
+            logged).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChatResponse"
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  SSE frames separated by a blank line.
+                  `event: delta` / `data: {"text":"<piece>"}`.
+                  `event: done` / `data:` ChatResponse JSON.
+                  `event: error` / `data:` Error JSON.
         "400":
           $ref: "#/components/responses/BadRequest"
         "409":
@@ -6864,6 +6883,12 @@ components:
             uses, keyed by this id; the memory owner is always the daemon's
             own configured personal-memory owner, never taken from the
             request.
+        stream:
+          type: boolean
+          default: false
+          description: >-
+            When true, the 200 response is `text/event-stream` instead of one
+            JSON body. Omitted or false keeps the JSON response.
 
     ChatResponse:
       type: object
@@ -6885,6 +6910,11 @@ components:
         latency_ms:
           type: [integer, "null"]
           description: Server-measured wall-clock milliseconds for this call.
+        first_token_ms:
+          type: [integer, "null"]
+          description: >-
+            Milliseconds from the model call starting to the first streamed
+            piece. Omitted when the request was not streamed.
         memory_receipt:
           type: string
           enum: [saved, paused_not_saved, failed, not_saved, partial]

@@ -847,13 +847,8 @@ impl ModelRouter {
                     continue;
                 }
             }
-            match r.provider.complete(req, cancel).await {
+            match r.provider.complete_with_deltas(req, cancel, deltas).await {
                 Ok(response) => {
-                    if let Some(deltas) = deltas
-                        && let Some(text) = response.message.content.as_deref()
-                    {
-                        crate::stream::push_delta(deltas, text);
-                    }
                     self.record_success(r.provider.name());
                     return Ok(Served {
                         idoris: None,
