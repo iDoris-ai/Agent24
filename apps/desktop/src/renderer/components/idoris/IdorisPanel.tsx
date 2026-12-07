@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useId, useState } from 'react'
 import { useLocale, useT } from '../../i18n'
 import { listComponents, type ComponentView } from '../componentApi'
-import { getCandidates, getEngines, getStatus, IdorisError, submitOperation, type IdorisEngine, type IdorisStatus } from './api'
-import { idorisErrors, idorisMessages } from './IdorisPanel.i18n'
+import { getEngines, getStatus, IdorisError, submitOperation, type IdorisEngine, type IdorisStatus } from './api'
+import { idorisErrors, idorisErrorText, idorisMessages } from './IdorisPanel.i18n'
+import { OMLX_RELEASES_URL, useSetupHint } from './setupHint'
 import { Icon } from '../Icon'
 import { Button } from '../../ui'
 import { SettingsNotice } from '../../pages/settings/parts'
 import './idoris.css'
-import { isChatModelId } from '../../pages/settings/chatModels'
 
 type PanelState = { kind: 'loading' } | { kind: 'ready'; component: ComponentView | null } | { kind: 'error' }
 
@@ -50,6 +50,7 @@ export default function IdorisPanel() {
   const [componentState, setComponentState] = useState<PanelState>({ kind: 'loading' })
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
+  const hint = useSetupHint(status)
 
   const refresh = useCallback(async () => {
     void getEngines().then(({ engines: next }) => setEngines(next), () => setEngines(null))
@@ -72,20 +73,7 @@ export default function IdorisPanel() {
     if (pending) return
     setPending(true); setError(null)
     try {
-      const current = await getStatus()
-      if (current.roles.length > 0 && current.state !== 'not_configured' && current.state !== 'not_installed') {
-        await submitOperation('start')
-      } else {
-        const discovery = await getCandidates()
-        const candidate = discovery.candidates.find(item => item.identity === 'omlx' && item.authentication === 'ready' && item.models.some(isChatModelId))
-        if (!candidate) throw new IdorisError('omlx_unreachable')
-        const daily = candidate.models.find(isChatModelId)!
-        await submitOperation('connect', {
-          endpoint: candidate.endpoint, daily_model: daily, deep_model: null, save_omlx_key: false,
-          replace: false, core_reserved_bytes: current.budget_suggestion?.core_reserved_bytes ?? 0,
-          consent: { share_omlx_key: true, daily_model: daily, deep_model: null },
-        })
-      }
+      await submitOperation('start')
       await refresh()
     } catch (cause) {
       setError(cause instanceof IdorisError ? cause.code : 'invalid_response')
@@ -94,7 +82,10 @@ export default function IdorisPanel() {
 
   const component = componentState.kind === 'ready' ? componentState.component : null
   const errorCode = error ?? status?.last_error ?? null
-  const message = Object.entries(idorisErrors).find(([code]) => code === errorCode)?.[1][locale] ?? t('errorGeneric')
+  // A request that failed here has its own code; a daemon-reported one without a text is just "not ready".
+  const message = idorisErrorText(errorCode, locale) ?? t(error ? 'errorGeneric' : 'readiness.notReady')
+  // The daemon sets up and connects by itself; only an already connected service can be started from here.
+  const startable = status !== null && status.roles.length > 0 && status.state !== 'not_configured' && status.state !== 'not_installed'
   const meta = status ? [
     status.version ? <span key="v">{t('version', { version: status.version })}</span> : null,
     status.data_port !== null || status.admin_port !== null ? <span key="p">{t('ports', { data: status.data_port ?? t('unknown'), admin: status.admin_port ?? t('unknown') })}</span> : null,
@@ -110,11 +101,17 @@ export default function IdorisPanel() {
         {meta.length > 0 && <p className="idoris-meta">{meta.flatMap((item, index) => index === 0 ? [item] : [' · ', item])}</p>}
       </div>
       {status && <div className="idoris-actions">
-        <Button type="button" size="sm" disabled={pending} onClick={() => void reconnect()}>{pending ? t('phase.connecting') : t('connect')}</Button>
+        {startable && <Button type="button" size="sm" disabled={pending} onClick={() => void reconnect()}>{pending ? t('phase.connecting') : t('connect')}</Button>}
         <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={() => void refresh()}><Icon name="refresh" size={14} />{t('retry')}</Button>
       </div>}
     </header>
-    {errorCode && <SettingsNotice tone="danger" role="alert">{message}</SettingsNotice>}
+    {hint
+      ? <SettingsNotice tone="warning" role="alert"
+          action={hint === 'engine_not_installed' ? <Button type="button" size="sm" onClick={() => void window.agent24.openExternal(OMLX_RELEASES_URL)}>{t('setup.engineDownload')}</Button> : undefined}>
+          {t(hint === 'engine_not_installed' ? 'setup.engineMissing' : 'setup.modelMissing')}
+        </SettingsNotice>
+      : errorCode && <SettingsNotice tone="danger" role="alert">{message}</SettingsNotice>}
+    {status?.state === 'running' && <p className="idoris-quiet">{t('managedHint')}</p>}
     {!status && componentState.kind === 'loading' ? <p className="idoris-quiet">{t('loading')}</p> : !status ? <SettingsNotice tone="danger" role="alert">{t('component.error')}</SettingsNotice> : <>
       {componentState.kind === 'error' && <SettingsNotice tone="danger" role="alert">{t('component.error')}</SettingsNotice>}
       <section className="idoris-engines" aria-labelledby={`${id}-engines`}>
