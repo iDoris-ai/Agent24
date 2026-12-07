@@ -387,7 +387,7 @@ function AppShell({ backendReady, startup }: {
         >
           {/* M6 C2: "The assistant has something to say (n)". */}
           <ProactiveBanner />
-          <ChatPage shown={page === 'assistant'} />
+          <ChatPage shown={page === 'assistant'} onOpenSettings={() => open('settings/models', 'other')} />
         </div>}
         {backendReady && page === 'home' && (
           <HomePage

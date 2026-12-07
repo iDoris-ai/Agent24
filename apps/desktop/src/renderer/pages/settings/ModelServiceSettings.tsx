@@ -6,6 +6,7 @@ import { settingsMessages } from '../Settings.i18n'
 import { isChatModelId } from './chatModels'
 import { CHAT_DEFAULT_MODEL_EVENT } from '../../shell-status'
 import ModelSourcePanel from '../../components/idoris/ModelSourcePanel'
+import IdorisReadiness from '../../components/idoris/IdorisReadiness'
 import { Icon } from '../../components/Icon'
 import { Badge, Button } from '../../ui'
 import { SettingRow, SettingsCard, SettingsGroup, SettingsNotice } from './parts'
@@ -179,6 +180,7 @@ export function ModelServiceSettings(): JSX.Element {
   const shownState = idorisUnavailable ? null : idorisState
   return (
     <>
+      <IdorisReadiness />
       <ModelSourcePanel />
       <SettingsGroup title={t('service.title')} description={t('service.hint')}>
         <SettingsCard>

@@ -88,7 +88,12 @@ export const idorisMessages = defineMessages({
     "verificationModel": "Model: {model}",
     "verificationRecord": "Record ID: {record}",
     "verificationLocality": "Locality: {locality}",
-    "verificationTime": "Verified at: {time}"
+    "verificationTime": "Verified at: {time}",
+    "readiness.preparing": "The local model service is getting ready. One moment.",
+    "readiness.notReady": "The local model service is not ready yet.",
+    "readiness.notReadyReason": "The local model service is not ready yet: {reason}",
+    "readiness.autoRetry": "It will retry automatically.",
+    "readiness.openSettings": "Open model settings"
   },
   "zh": {
     "engines.title": "引擎",
@@ -176,7 +181,12 @@ export const idorisMessages = defineMessages({
     "verificationModel": "模型：{model}",
     "verificationRecord": "Record ID：{record}",
     "verificationLocality": "位置：{locality}",
-    "verificationTime": "验证时间：{time}"
+    "verificationTime": "验证时间：{time}",
+    "readiness.preparing": "本地模型服务正在准备，稍等片刻。",
+    "readiness.notReady": "本地模型服务还没准备好。",
+    "readiness.notReadyReason": "本地模型服务还没准备好：{reason}",
+    "readiness.autoRetry": "会自动重试。",
+    "readiness.openSettings": "打开模型设置"
   },
   "th": {
     "engines.title": "เอนจิน",
@@ -264,7 +274,12 @@ export const idorisMessages = defineMessages({
     "verificationModel": "โมเดล: {model}",
     "verificationRecord": "Record ID: {record}",
     "verificationLocality": "ตำแหน่ง: {locality}",
-    "verificationTime": "ตรวจสอบเมื่อ: {time}"
+    "verificationTime": "ตรวจสอบเมื่อ: {time}",
+    "readiness.preparing": "บริการโมเดลในเครื่องกำลังเตรียมพร้อม โปรดรอสักครู่",
+    "readiness.notReady": "บริการโมเดลในเครื่องยังไม่พร้อม",
+    "readiness.notReadyReason": "บริการโมเดลในเครื่องยังไม่พร้อม: {reason}",
+    "readiness.autoRetry": "ระบบจะลองใหม่โดยอัตโนมัติ",
+    "readiness.openSettings": "เปิดการตั้งค่าโมเดล"
   }
 })
 
@@ -305,9 +320,9 @@ export const idorisErrors = {
     "th": "ตัวตนหรือเวอร์ชัน iDoris ไม่ตรง โปรดตรวจรุ่นที่ติดตั้ง"
   },
   "start_failed": {
-    "en": "iDoris could not start. Check oMLX and retry.",
-    "zh": "iDoris 启动失败，请检查 oMLX 后重试。",
-    "th": "เริ่ม iDoris ไม่ได้ โปรดตรวจ oMLX แล้วลองใหม่"
+    "en": "The local model service could not start.",
+    "zh": "本地模型服务没能启动。",
+    "th": "บริการโมเดลในเครื่องเริ่มทำงานไม่ได้"
   },
   "stop_timeout": {
     "en": "iDoris stop timed out. Check status before retrying.",
@@ -350,9 +365,9 @@ export const idorisErrors = {
     "th": "daemon บันทึกการดำเนินการไม่ได้ โปรดตรวจสิทธิ์ดิสก์"
   },
   "omlx_unreachable": {
-    "en": "Start oMLX locally, then refresh the candidates.",
-    "zh": "请启动本机 oMLX 后刷新候选。",
-    "th": "โปรดเริ่ม oMLX ในเครื่องแล้วรีเฟรชรายการ"
+    "en": "No model engine was found on this computer.",
+    "zh": "没有找到本机的模型引擎。",
+    "th": "ไม่พบเอนจินโมเดลในเครื่องนี้"
   },
   "omlx_auth_required": {
     "en": "oMLX requires authentication. Set its key in oMLX settings and retry.",
@@ -380,14 +395,14 @@ export const idorisErrors = {
     "th": "โปรดยินยอมส่งข้อมูลรับรองและยืนยันโมเดลก่อนเชื่อมต่อ"
   },
   "setup_failed": {
-    "en": "Model setup failed. Check oMLX models and the reserved budget, then retry.",
-    "zh": "模型配置失败，请检查 oMLX 模型和预留预算后重试。",
-    "th": "ตั้งค่าโมเดลล้มเหลว โปรดตรวจโมเดล oMLX และงบสำรองแล้วลองใหม่"
+    "en": "Setting up the local model service did not finish.",
+    "zh": "本地模型服务配置没有完成。",
+    "th": "การตั้งค่าบริการโมเดลในเครื่องยังไม่เสร็จ"
   },
   "verify_failed": {
-    "en": "Daily chat verification failed. Check the model and budget before reconnecting.",
-    "zh": "daily 对话验证失败，请检查模型和预算后重新连接。",
-    "th": "ตรวจสอบแชต daily ไม่ผ่าน โปรดตรวจโมเดลและงบก่อนเชื่อมต่อใหม่"
+    "en": "The local model did not pass its chat check.",
+    "zh": "本地模型没有通过对话检查。",
+    "th": "โมเดลในเครื่องไม่ผ่านการตรวจสอบแชต"
   },
   "replace_required": {
     "en": "A connection already exists. Keep it and refresh status.",
