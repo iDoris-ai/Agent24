@@ -280,6 +280,19 @@ fn keychain_code(e: KeychainError) -> Code {
         Code::KeyUnavailable
     }
 }
+/// The gateway's error text carries only an HTTP status and a wire reason code
+/// (never body text, keys or the request), so it is safe to log as is.
+fn verify_failure(error: &crate::managed_idoris::ModelError) -> Code {
+    use crate::managed_idoris::ModelError as E;
+    tracing::warn!(%error, "iDoris connection verification failed");
+    match error {
+        E::Unavailable(reason) if reason == "idoris_unavailable: eviction_impossible" => {
+            Code::EngineBusy
+        }
+        _ => Code::VerifyFailed,
+    }
+}
+
 fn check_cancel(cancel: &CancellationToken) -> Result<(), Code> {
     if cancel.is_cancelled() {
         Err(Code::Cancelled)
@@ -1192,10 +1205,11 @@ impl IdorisHost {
             };
             let mut gateway = ManagedIdoris::prepare(&config, &secrets, cancel, self.router.as_ref())
                 .await
-                .map_err(|_| {
+                .map_err(|error| {
                     if cancel.is_cancelled() {
                         Code::Cancelled
                     } else {
+                        tracing::warn!(%error, "iDoris gateway could not be opened for verification");
                         secrets
                             .failure
                             .lock()
@@ -1209,11 +1223,11 @@ impl IdorisHost {
                 .router
                 .verify_connection(&gateway, false, cancel)
                 .await
-                .map_err(|_| {
+                .map_err(|error| {
                     if cancel.is_cancelled() {
                         Code::Cancelled
                     } else {
-                        Code::VerifyFailed
+                        verify_failure(&error)
                     }
                 })?;
             if verification.model_id.len() > 256

@@ -652,7 +652,7 @@ async fn memory_credentials_validate_and_verify_daily_chat() {
     let body: serde_json::Value =
         serde_json::from_str(chat.split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body["model"], "idoris/daily");
-    assert_eq!(body["max_tokens"], 1);
+    assert_eq!(body["max_tokens"], 16);
     assert!(
         !chat
             .to_ascii_lowercase()

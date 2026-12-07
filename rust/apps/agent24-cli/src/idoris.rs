@@ -128,6 +128,9 @@ fn english(code: &str) -> &'static str {
         "model_not_found" => "A selected model is not available in the upstream.",
         "setup_failed" => "iDoris setup failed.",
         "verify_failed" => "Normal chat did not return verified local iDoris evidence.",
+        "engine_busy" => {
+            "Other models loaded in the model engine are using its memory, so the local model does not fit yet."
+        }
         "idoris_headroom_confirmation_required" => {
             "iDoris needs reserved memory headroom. Send agent24 chat \"Hi\" --confirm-headroom to confirm this request."
         }
