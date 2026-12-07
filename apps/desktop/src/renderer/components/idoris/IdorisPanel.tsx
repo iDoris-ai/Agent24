@@ -117,7 +117,6 @@ export default function IdorisPanel() {
     {errorCode && <SettingsNotice tone="danger" role="alert">{message}</SettingsNotice>}
     {!status && componentState.kind === 'loading' ? <p className="idoris-quiet">{t('loading')}</p> : !status ? <SettingsNotice tone="danger" role="alert">{t('component.error')}</SettingsNotice> : <>
       {componentState.kind === 'error' && <SettingsNotice tone="danger" role="alert">{t('component.error')}</SettingsNotice>}
-      {status.last_error && <SettingsNotice tone="warning" role="status">{t('errorGeneric')}</SettingsNotice>}
       <section className="idoris-engines" aria-labelledby={`${id}-engines`}>
         <h3 id={`${id}-engines`}>{t('engines.title')}</h3>
         {engines === undefined ? <p className="idoris-quiet">{t('loading')}</p>
