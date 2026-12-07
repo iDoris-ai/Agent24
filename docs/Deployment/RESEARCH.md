@@ -59,6 +59,8 @@ Rust 中直接使用 `std::os::unix` 的非测试文件共 **20 个**：
 
 ### 1.5 本地模型
 
+> **已过期（2026-12-07）**：现在所有模型调用只经 iDoris，用哪个引擎由 iDoris 决定；Agent24 不再直连 oMLX / Ollama / LM Studio。下面三条是调研当时的状况，各平台的模型可用性取决于 iDoris。
+
 - `agent24-models` 默认的本地调用链是 **oMLX(8088) → Ollama(11434)**，都走同一个 `OpenAiCompatProvider`，也兼容 LM Studio 和远端 API。
 - oMLX 只能跑在 Apple Silicon 上。
 - Linux、Windows、Intel Mac 走 Ollama 这条路，**代码层面已经支持**，但没有在这些平台上实测过。
@@ -91,7 +93,7 @@ pipes，#553 已经在 `windows-latest` 上编译并测试。它和本计划有�
 | 平台 | 判断 | 理由 | 主要工作 | 工作量 |
 |---|---|---|---|---|
 | macOS arm64 | ✅ 现在（dmg 等签名） | 已发布 CLI；dmg 配置现成 | CI 化；签名与公证（等开发者账号） | 小 |
-| macOS x64（Intel） | ✅ 现在 | Rust 交叉编译即可；模型走 Ollama | 加构建目标；在 Intel 上冒烟测试 | 小 |
+| macOS x64（Intel） | ✅ 现在 | Rust 交叉编译即可；模型走 Ollama（已过期，见 1.5 的标注） | 加构建目标；在 Intel 上冒烟测试 | 小 |
 | Linux x64 / arm64 | ✅ 很快 | CI 已在 Linux 上全量测试；Unix API 全部可用 | CLI 包 + AppImage/deb；sidecar 在 Linux 上的实测；模块黑盒测试在 Linux 上跑 | 小～中 |
 | Windows x64 | ⚠️ 需要一个里程碑 | 模块传输依赖 UDS 与 fd 继承，Rust std 在 Windows 上没有 `UnixStream`。可选路线：Windows 10 1803 起支持的 AF_UNIX（`uds_windows` 等 crate）加 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 句柄继承，可能让改动小很多；另外可以复用 sidecar-host 线的 ProcessKit | 设计「模块传输跨平台抽象」（命名管道，或回环 + token）；SDK / shell_exec / 路径 / 服务注册适配；签名 | 中～大 |
 | iOS / Android | ❌ 不能装完整版 | 系统禁止常驻后台 daemon、禁止拉起子进程（模块机制跑不起来），内存也跑不了 35B 模型 | 只能做**遥控 App**：连接家里的 Mac/Mac mini 上的 daemon，前提是 daemon 支持远程访问（配对、TLS/tailscale） | 大，要先做设计 |

@@ -3,9 +3,9 @@ import { defineMessages } from '../i18n'
 export const modelsMessages = defineMessages({
   en: {
     'page.title': 'Model management',
-    'page.subtitle': '64 GB unified memory · oMLX manages primary LLMs · Ollama as fallback',
-    'live.heading': 'oMLX runtime status', 'live.loaded': 'Loaded', 'live.unloaded': 'Not loaded',
-    'live.unavailable': 'oMLX is not running — live model status will appear here after it starts',
+    'page.subtitle': '64 GB unified memory · Local models are provided by iDoris',
+    'live.heading': 'Model runtime status', 'live.loaded': 'Loaded', 'live.unloaded': 'Not loaded',
+    'live.unavailable': 'No models available yet — live model status will appear here once iDoris is connected',
     'catalog.heading': 'Recommended model catalog (64 GB Mac)',
     'badge.resident': 'Resident', 'badge.onDemand': 'On demand', 'badge.unload': 'Unload after use',
     'model.qwen30': 'MoE · 128K · Versatile everyday use',
@@ -20,9 +20,9 @@ export const modelsMessages = defineMessages({
   },
   zh: {
     'page.title': '模型管理',
-    'page.subtitle': '64 GB 统一内存 · oMLX 管理主力 LLM · Ollama 备选',
-    'live.heading': 'oMLX 运行状态', 'live.loaded': '已加载', 'live.unloaded': '未加载',
-    'live.unavailable': 'oMLX 未运行 — 启动后此处显示实时模型状态',
+    'page.subtitle': '64 GB 统一内存 · 本地模型由 iDoris 提供',
+    'live.heading': '模型运行状态', 'live.loaded': '已加载', 'live.unloaded': '未加载',
+    'live.unavailable': '暂无可用模型 — iDoris 接入后此处显示实时模型状态',
     'catalog.heading': '推荐模型目录（64 GB Mac）',
     'badge.resident': '常驻', 'badge.onDemand': '按需', 'badge.unload': '用完即卸',
     'model.qwen30': 'MoE · 128K · 日常全能',
@@ -37,9 +37,9 @@ export const modelsMessages = defineMessages({
   },
   th: {
     'page.title': 'จัดการโมเดล',
-    'page.subtitle': 'หน่วยความจำร่วม 64 GB · oMLX จัดการ LLM หลัก · Ollama เป็นตัวสำรอง',
-    'live.heading': 'สถานะการทำงานของ oMLX', 'live.loaded': 'โหลดแล้ว', 'live.unloaded': 'ยังไม่โหลด',
-    'live.unavailable': 'oMLX ยังไม่ทำงาน — สถานะโมเดลปัจจุบันจะแสดงที่นี่หลังเริ่มบริการ',
+    'page.subtitle': 'หน่วยความจำร่วม 64 GB · โมเดลในเครื่องให้บริการโดย iDoris',
+    'live.heading': 'สถานะการทำงานของโมเดล', 'live.loaded': 'โหลดแล้ว', 'live.unloaded': 'ยังไม่โหลด',
+    'live.unavailable': 'ยังไม่มีโมเดลที่ใช้งานได้ — สถานะโมเดลปัจจุบันจะแสดงที่นี่เมื่อเชื่อมต่อ iDoris แล้ว',
     'catalog.heading': 'โมเดลแนะนำ (Mac 64 GB)',
     'badge.resident': 'ประจำ', 'badge.onDemand': 'ตามต้องการ', 'badge.unload': 'ปลดหลังใช้งาน',
     'model.qwen30': 'MoE · 128K · ใช้งานทั่วไป',

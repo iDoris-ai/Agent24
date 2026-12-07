@@ -18,7 +18,7 @@ type ReadText = (req: { op: 'readText'; documentId: string; revision: number; cu
   { ok: true; data: { blocks: Array<{ text: string }>; next_cursor: string | null } } | { ok: false }
 >
 
-/** Small local models (LM Studio's default context is 4096 tokens) must
+/** Small local models (a context can be as small as 4096 tokens) must
  * still have room for the question and the answer. */
 export const MAX_DOCUMENT_CHARS = 6000
 
