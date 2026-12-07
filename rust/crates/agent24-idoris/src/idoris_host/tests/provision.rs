@@ -1484,7 +1484,7 @@ async fn system_inputs_ignore_a_saved_omlx_key() {
     let mut record = Installation {
         omlx_setup: None,
         connection: None,
-        version: "0.6.1".into(),
+        version: "0.7.0".into(),
         release_dir: dir.path().join("release"),
         archive_path: dir.path().join("archive.tar.gz"),
         components_dir: None,
