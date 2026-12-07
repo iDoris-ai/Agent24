@@ -17,3 +17,4 @@
 .idoris-engine-main strong { display: block; font-size: var(--fs-body); font-weight: 600; }
 .idoris-engine-reason { display: block; margin-top: 2px; color: var(--muted); font-size: var(--fs-small); }
 .idoris-panel :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.chat-layout > .idoris-readiness { margin: 8px 24px 0; }

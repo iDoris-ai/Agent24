@@ -138,8 +138,6 @@ export const IpcChannels = {
   OpenDesignComponentPause: 'open-design-component:pause',
   // Push channel only (main -> renderer), mirrors AgentEarEvent's pattern.
   OpenDesignComponentProgress: 'open-design-component:progress',
-  OmlxStart: 'omlx:start',
-  OmlxStop: 'omlx:stop',
   // A3-4: push channel only (main -> renderer via webContents.send). Not an
   // ipcMain.handle() target — see main/agentear-events.ts.
   AgentEarEvent: 'agentear:event',
@@ -636,18 +634,6 @@ export interface OpenDesignComponentStatusResult {
   etaSeconds?: number | null
   /** Present when the main process rewrote the download onto a loopback test origin. */
   overrideActive?: boolean
-}
-
-export interface OmlxStartResult {
-  ok: boolean
-  url: string
-  error?: string
-}
-
-export interface OmlxStopResult {
-  ok: boolean
-  /** False when this app had not spawned oMLX, so nothing was signalled. */
-  stopped: boolean
 }
 
 // ── A3 attached modules (docs/design/A3-ATTACHED-MODULE.md) ────────────────────

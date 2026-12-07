@@ -8,7 +8,6 @@ import type { IdorisStatus } from './components/idoris/api'
 
 const mockBackendProxy = vi.fn()
 const mockGetAppVersion = vi.fn()
-const mockOmlxStart = vi.fn()
 const mockBackendEndpoint = vi.fn()
 const mockRetryBackend = vi.fn()
 const mockSetNavPrefs = vi.fn()
@@ -17,7 +16,6 @@ beforeEach(() => {
   vi.clearAllMocks()
   mockGetAppVersion.mockResolvedValue('1.0.0')
   mockBackendProxy.mockResolvedValue({ ok: true, status: 200, data: { status: 'ok', ts: Date.now(), schedules: [], runs: [] } })
-  mockOmlxStart.mockResolvedValue({ ok: true, url: '' })
   mockBackendEndpoint.mockResolvedValue({ port: 60128 })
   mockRetryBackend.mockResolvedValue(null)
   mockSetNavPrefs.mockResolvedValue(undefined)
@@ -26,7 +24,6 @@ beforeEach(() => {
     value: {
       backendProxy: mockBackendProxy,
       getAppVersion: mockGetAppVersion,
-      omlxStart: mockOmlxStart,
       backendEndpoint: mockBackendEndpoint,
       retryBackend: mockRetryBackend,
       getNavPrefs: vi.fn().mockResolvedValue({ pinned: ['documents', 'design', 'create'], slotCount: 3, showOverview: true }),
@@ -385,14 +382,6 @@ describe('App', () => {
     await waitFor(() => {
       expect(screen.getByText('后端服务离线')).toBeInTheDocument()
     })
-  })
-
-  it('does not launch oMLX when the app opens or closes', async () => {
-    const view = await act(async () => render(<App />))
-    await act(async () => {})
-    expect(mockOmlxStart).not.toHaveBeenCalled()
-    view.unmount()
-    expect(mockOmlxStart).not.toHaveBeenCalled()
   })
 
   // M1-T14: switching to another page and back used to UNMOUNT ChatPage

@@ -3,10 +3,7 @@
 import { app, BrowserWindow, dialog, Menu, Tray, WebContentsView, nativeImage, net, safeStorage, session, ipcMain, shell, type MenuItemConstructorOptions } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ensureOwnedOmlxQuit, registerIpcHandlers } from './ipc/index'
-import { stopsOwnedOmlxOnQuit } from './omlx-quit-policy'
-import { keptOmlxPath, realOmlxProcessProbe, rememberKeptOmlx, stopKeptOmlx } from './omlx-kept'
-import { launchAgentPlistPath, markServiceLeft, serviceDaemonUp, serviceLeftBehind, serviceLeftPath } from './omlx-service-left'
+import { registerIpcHandlers } from './ipc/index'
 import { onChatHistoryChange } from './chat-history'
 import { createScheduleConversations, type ScheduleConversations } from './schedule-conversations'
 import { createAssistantApprovals, type AssistantApprovals, type RunOwner } from './assistant-approvals'
@@ -765,15 +762,6 @@ app.whenReady().then(async () => {
         return backendManager.whileStopped(work)
       },
     }),
-    keepOwnedOmlxOnQuit: () => {
-      // Read first: it also clears a record whose plist is gone.
-      const left = plistLeftByStop()
-      return !stopsOwnedOmlxOnQuit({ platform: process.platform, serviceInstalled: launchAgentPlistExists() && !left })
-    },
-    rememberKeptOmlx: (k) => { const dir = tryDataDir(); if (dir !== null) rememberKeptOmlx(keptOmlxPath(dir), k, realOmlxProcessProbe()) },
-    // 5s / 2s: the same bounds as ipc/index.ts OMLX_STOP_GRACE_MS / OMLX_KILL_FALLBACK_MS
-    // (FU-114 terminateOwnedOmlx), inside the same OMLX_QUIT_STOP_BUDGET_MS.
-    stopKeptOmlx: async () => { const dir = tryDataDir(); if (dir !== null) await stopKeptOmlx(keptOmlxPath(dir), realOmlxProcessProbe(), { graceMs: 5_000, killMs: 2_000 }) },
     retryDaemon: () => daemonRetry.retry(),
   })
   app.on('activate', () => showOrCreateWindow())
@@ -1352,19 +1340,7 @@ function residentStop(): Promise<StopOutcome> {
     hold: (work) => backendManager.whileServiceRestarts(work),
     record: () => recordConsent('declined'),
     refused: (pid) => refusedThisApp(backendManager.statusDetail(), pid),
-    leftInstalled: () => { const dir = tryDataDir(); if (dir !== null) markServiceLeft(serviceLeftPath(dir), launchAgentPlistPath()) },
   })))
-}
-
-/** The plist is the one a service stop left behind with no daemon
- * (omlx-service-left.ts): a quit then reads the service as not installed.
- * A service daemon up again (an enrolment socket, not our own child) ends it;
- * a live daemon whose record this app refuses keeps it for this quit (read as
- * installed) without ending it. */
-function plistLeftByStop(): boolean {
-  const dir = tryDataDir()
-  if (dir === null) return false
-  return serviceLeftBehind(serviceLeftPath(dir), launchAgentPlistPath(), () => serviceDaemonUp(readExternalDaemonState(), (p) => backendManager.spawned(p), processAlive))
 }
 
 function recordConsent(answer: ConsentAnswer): void {
@@ -1467,9 +1443,6 @@ function refreshTray(): void {
 const shutdown = createCreativeShutdown({
   prepare: () => {
     isQuitting = true
-    // before-quit below already started this (SIGTERM is synchronous there).
-    // stop() awaits the same promise, capped by OMLX_QUIT_STOP_BUDGET_MS.
-    void ensureOwnedOmlxQuit()
     openDesignComponent?.abort('Agent24 is quitting')
     void presencePoller?.stop()
     void presenceConnection?.stop()
@@ -1489,7 +1462,6 @@ const shutdown = createCreativeShutdown({
     await Promise.all([
       creativeServeWeb?.shutdown(),
       weknoraLite?.shutdown(),
-      ensureOwnedOmlxQuit(),
     ])
   },
   cleanup: () => {
@@ -1503,9 +1475,6 @@ const shutdown = createCreativeShutdown({
   },
   quit: () => app.quit(),
 })
-// SIGTERM for an oMLX this process spawned, before shutdown's microtask.
-// ensureOwnedOmlxQuit sends the signal before it returns; stop() waits.
-app.on('before-quit', () => { void ensureOwnedOmlxQuit() })
 app.on('before-quit', shutdown.beforeQuit)
 // KB-C2-03: app quit is binding-level destruction for the KnowledgeView (U4.8);
 // from here on it refuses to open again (ADR §4: stop new calls, then destroy).
