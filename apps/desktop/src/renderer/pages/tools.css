@@ -165,7 +165,6 @@
 /* ── 本地模型：运行点用状态色，内存列等宽数字 ── */
 .models-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--weak); }
 .models-dot.is-loaded { background: var(--success); }
-.models-mem { flex: none; min-width: 56px; color: var(--muted); font-size: var(--fs-small); text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ── 语音：状态卡、说一句、事件流（左）和最近模型调用（右） ── */
 .voice-dot { width: 8px; height: 8px; }

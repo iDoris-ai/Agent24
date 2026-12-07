@@ -17,24 +17,15 @@ describe('ModelsPage', () => {
     expect(screen.getByText('模型管理')).toBeInTheDocument()
   })
 
-  it('renders all model entries', () => {
+  it('shows no hard-coded model catalog', () => {
     render(<ModelsPage />)
-    expect(screen.getByText('Qwen3-30B-A3B')).toBeInTheDocument()
-    expect(screen.getByText('bge-m3')).toBeInTheDocument()
-    expect(screen.getByText('FLUX.1-schnell')).toBeInTheDocument()
+    expect(screen.queryByText('Qwen3-30B-A3B')).not.toBeInTheDocument()
+    expect(screen.queryByText(/推荐模型目录/)).not.toBeInTheDocument()
   })
 
   it('has no download button (no action behind it; David 2026-11-30)', () => {
     render(<ModelsPage />)
     expect(screen.queryByRole('button', { name: /下载模型/ })).not.toBeInTheDocument()
-  })
-
-  it('renders model badges', () => {
-    render(<ModelsPage />)
-    const badges = screen.getAllByText('常驻')
-    expect(badges.length).toBeGreaterThan(0)
-    const ondemand = screen.getAllByText('按需')
-    expect(ondemand.length).toBeGreaterThan(0)
   })
 
   // AUDIT-1: requests must hit the daemon's real route, `/api/v1/models`
