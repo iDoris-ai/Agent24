@@ -6241,6 +6241,10 @@ components:
           anyOf:
             - $ref: "#/components/schemas/IdorisErrorCode"
             - type: "null"
+        last_setup_code:
+          type: [string, "null"]
+          enum: [unreachable, auth_required, auth_failed, not_omlx, model_not_found, invalid_endpoint, invalid_role, out_dir_not_empty, validation_failed, write_failed, invalid_api_key_input, engine_not_installed, port_in_use, model_not_installed, null]
+          description: Why iDoris setup rejected the latest connect operation (same values as the operation's setup_code). Null once a connect gets past setup or the service is running. Kept in memory only; after a daemon restart the next automatic retry sets it again.
         current_operation: { type: [string, "null"] }
         verification:
           anyOf:

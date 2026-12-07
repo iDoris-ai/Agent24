@@ -61,6 +61,9 @@ function parseProgress(value: unknown): components['schemas']['IdorisDownloadPro
 const codes: readonly components['schemas']['IdorisErrorCode'][] = [
   'not_installed', 'not_configured', 'instance_conflict', 'keychain_locked', 'key_unavailable', 'contract_mismatch', 'start_failed', 'stop_timeout', 'busy', 'cancelled', 'not_found', 'not_cancellable', 'shutting_down', 'invalid_request', 'persistence_failed', 'omlx_unreachable', 'omlx_auth_required', 'omlx_auth_rejected', 'unknown_service', 'model_not_found', 'consent_required', 'setup_failed', 'verify_failed', 'engine_busy', 'replace_required',
 ]
+const setupCodes: readonly NonNullable<components['schemas']['IdorisStatus']['last_setup_code']>[] = [
+  'unreachable', 'auth_required', 'auth_failed', 'not_omlx', 'model_not_found', 'invalid_endpoint', 'invalid_role', 'out_dir_not_empty', 'validation_failed', 'write_failed', 'invalid_api_key_input', 'engine_not_installed', 'port_in_use', 'model_not_installed',
+]
 export function parseStatus(value: unknown): IdorisStatus {
   const v = object(value)
   const source = v.source ?? (v.connection == null ? undefined : object(v.connection).source)
@@ -73,6 +76,8 @@ export function parseStatus(value: unknown): IdorisStatus {
     version: v.version === null ? null : text(v.version), data_port: port(v.data_port), admin_port: port(v.admin_port),
     roles: array(v.roles).map(role => choice(role, ['daily', 'deep', 'embed'])),
     last_error: v.last_error === null ? null : choice(v.last_error, codes),
+    // An older daemon omits it; a code this build does not know reads as none.
+    ...(v.last_setup_code === undefined ? {} : { last_setup_code: setupCodes.find(code => code === v.last_setup_code) ?? null }),
     // Added with ADR-038 C1; an older daemon omits them, which reads as "no migration pending".
     migration_pending: v.migration_pending === undefined ? false : v.migration_pending === true,
     last_migration_error: v.last_migration_error == null ? null : choice(v.last_migration_error, codes),

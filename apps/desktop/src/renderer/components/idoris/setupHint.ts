@@ -1,37 +1,31 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { isChatModelId } from '../../pages/settings/chatModels'
-import { getCandidates, getOperation, type IdorisStatus } from './api'
+import { getCandidates, type IdorisStatus } from './api'
 
 export const OMLX_RELEASES_URL = 'https://github.com/jundot/omlx/releases'
 
 export type SetupHint = 'engine_not_installed' | 'model_not_installed'
 
 /** What the user has to do before the automatic setup can finish, or null.
- *  The status carries no setup code, so this remembers the operation the status
- *  named while it ran and reads that operation's code once it has ended. No
- *  operation runs when no local chat model exists; that case reads the model
- *  inventory instead. Asked once per status change, not on every poll. */
+ *  The status says why setup rejected the last connect. No connect runs when
+ *  no local chat model exists; that case reads the model inventory instead,
+ *  once each time the status comes to rest on `omlx_unreachable`. */
 export function useSetupHint(status: IdorisStatus | null): SetupHint | null {
-  const lastOperation = useRef<string | null>(null)
-  const [hint, setHint] = useState<SetupHint | null>(null)
-  const operation = status?.current_operation ?? null
-  const state = status?.state
-  const lastError = status?.last_error ?? null
+  const [noModel, setNoModel] = useState(false)
+  const settled = status !== null && !status.current_operation && status.state !== 'running' && status.state !== 'starting'
+  const code = settled ? status.last_setup_code : null
+  const rejected = code === 'engine_not_installed' || code === 'model_not_installed' ? code : null
+  const askInventory = settled && rejected === null && status.last_error === 'omlx_unreachable'
 
   useEffect(() => {
-    if (operation) { lastOperation.current = operation; setHint(null); return }
-    if (!state || state === 'running' || state === 'starting') { setHint(null); return }
+    setNoModel(false)
+    if (!askInventory) return
     let alive = true
-    void (async () => {
-      const id = lastOperation.current
-      const code = id ? await getOperation(id).then(op => op.setup_code, () => undefined) : undefined
-      if (code === 'engine_not_installed' || code === 'model_not_installed') { if (alive) setHint(code); return }
-      if (lastError !== 'omlx_unreachable') { if (alive) setHint(null); return }
-      const hasModel = await getCandidates().then(found => found.candidates.some(item => item.models.some(isChatModelId)), () => true)
-      if (alive) setHint(hasModel ? null : 'model_not_installed')
-    })()
+    void getCandidates()
+      .then(found => found.candidates.some(item => item.models.some(isChatModelId)), () => true)
+      .then(hasModel => { if (alive) setNoModel(!hasModel) })
     return () => { alive = false }
-  }, [operation, state, lastError])
+  }, [askInventory])
 
-  return hint
+  return rejected ?? (askInventory && noModel ? 'model_not_installed' : null)
 }

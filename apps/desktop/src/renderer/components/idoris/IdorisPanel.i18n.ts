@@ -256,9 +256,9 @@ export const idorisErrors = {
     "th": "ยังไม่ติดตั้ง iDoris โปรดดาวน์โหลดและติดตั้งก่อน"
   },
   "not_configured": {
-    "en": "Complete the connection setup before starting iDoris.",
-    "zh": "请先完成 iDoris 连接配置。",
-    "th": "โปรดตั้งค่าการเชื่อมต่อ iDoris ก่อนเริ่ม"
+    "en": "The local model service is still being set up automatically.",
+    "zh": "本地模型服务还在自动配置。",
+    "th": "บริการโมเดลในเครื่องยังอยู่ระหว่างการตั้งค่าอัตโนมัติ"
   },
   "instance_conflict": {
     "en": "Another iDoris instance owns this database. Stop it before retrying.",
