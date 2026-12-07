@@ -1708,7 +1708,8 @@ async fn cmd_chat(req: ChatRequest) -> Result<(), String> {
     let ep = connect().await?;
     let streaming = req.stream;
     let result = bearer(&ep, client().post(format!("{}/api/v1/chat", ep.base)))
-        .timeout(Duration::from_secs(180))
+        // A streamed answer may run to the gateway's 600s deadline.
+        .timeout(Duration::from_secs(if streaming { 610 } else { 180 }))
         .json(&req)
         .send()
         .await;

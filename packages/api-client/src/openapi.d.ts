@@ -3163,11 +3163,8 @@ export interface components {
             model?: string | null;
             /** @description M1-T12: opt-in session id for D1 personal memory. Omitted/null keeps this endpoint stateless (no recall, no write) — the exact prior behaviour. When set, the daemon reuses the same SessionMemory recall/retain machinery the agent loop (/runs) uses, keyed by this id; the memory owner is always the daemon's own configured personal-memory owner, never taken from the request. */
             session_id?: string | null;
-            /**
-             * @description When true, the 200 response is `text/event-stream` instead of one JSON body. Omitted or false keeps the JSON response.
-             * @default false
-             */
-            stream: boolean;
+            /** @description Omitted means false. When true, the 200 response is `text/event-stream` instead of one JSON body. Omitted or false keeps the JSON response. */
+            stream?: boolean;
         };
         ChatResponse: {
             message: components["schemas"]["ChatMessage"];

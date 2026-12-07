@@ -6885,9 +6885,8 @@ components:
             request.
         stream:
           type: boolean
-          default: false
           description: >-
-            When true, the 200 response is `text/event-stream` instead of one
+            Omitted means false. When true, the 200 response is `text/event-stream` instead of one
             JSON body. Omitted or false keeps the JSON response.
 
     ChatResponse:
