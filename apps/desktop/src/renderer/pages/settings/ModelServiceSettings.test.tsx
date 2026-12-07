@@ -138,46 +138,6 @@ describe('ModelServiceSettings default chat model', () => {
     expect(screen.getByRole('button', { name: 'Qwen3-8B-4bit' })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('starts local oMLX from a click when iDoris is not configured, after a failed click', async () => {
-    const omlxStart = vi.fn()
-      .mockRejectedValueOnce(new Error('spawn failed'))
-      .mockResolvedValueOnce({ ok: true, url: 'http://127.0.0.1:8000' })
-    Object.defineProperty(window, 'agent24', {
-      configurable: true,
-      value: { backendProxy: proxy, omlxStart },
-    })
-    proxy.mockImplementation(async (req: { method: string; path?: string; body?: { model?: string } }) => {
-      if (req.path === '/api/v1/idoris/status') {
-        return {
-          ok: true, status: 200, data: {
-            state: 'not_configured', version: null, data_port: null, admin_port: null,
-            roles: [], last_error: null, current_operation: null,
-            verification: null, budget_suggestion: null, budget_unavailable_reason: null,
-          },
-        }
-      }
-      if (req.path === '/api/v1/models/local') return { ok: true, data: { models: localModels } }
-      if (req.path === '/api/v1/models/recommendation?role=chat') return { ok: true, data: { recommendation } }
-      if (req.method === 'GET' && req.path === '/api/v1/models') return { ok: true, status: 200, data: daemonModels }
-      if (req.method === 'GET') return { ok: false, status: 404, data: null }
-      return { ok: true, status: 200, data: { model: req.body?.model } }
-    })
-    render(<ModelServiceSettings />)
-    expect(await screen.findByText('Installed · not connected')).toBeInTheDocument()
-    const start = screen.getByRole('button', { name: 'Start local model service' })
-    expect(start).toBeEnabled()
-    expect(omlxStart).not.toHaveBeenCalled()
-    fireEvent.click(start)
-    expect(await screen.findByRole('alert')).toHaveTextContent('The local model service did not start. Try again.')
-    expect(omlxStart).toHaveBeenCalledTimes(1)
-    expect(omlxStart.mock.calls[0]).toEqual([])
-    fireEvent.click(screen.getByRole('button', { name: 'Start local model service' }))
-    expect(await screen.findByText('The local model service is running.')).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(omlxStart).toHaveBeenCalledTimes(2)
-    expect(omlxStart.mock.calls[1]).toEqual([])
-  })
-
   it('does not offer a model list while the daemon is offline', async () => {
     proxy.mockResolvedValue({ ok: false, status: 503, data: null })
     render(<ModelServiceSettings />)

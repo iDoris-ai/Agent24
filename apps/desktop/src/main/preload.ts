@@ -62,8 +62,6 @@ import {
   type RunEvent,
   type AppUpdateState,
   type OpenDesignComponentStatusResult,
-  type OmlxStartResult,
-  type OmlxStopResult,
 } from '../shared/ipc-types'
 
 const api = {
@@ -273,10 +271,6 @@ const api = {
     ipcRenderer.on(IpcChannels.OpenDesignComponentProgress, listener)
     return () => ipcRenderer.removeListener(IpcChannels.OpenDesignComponentProgress, listener)
   },
-  omlxStart: (): Promise<OmlxStartResult> =>
-    ipcRenderer.invoke(IpcChannels.OmlxStart),
-  omlxStop: (): Promise<OmlxStopResult> =>
-    ipcRenderer.invoke(IpcChannels.OmlxStop),
   // A3-4: subscribe to agentear.event/1 envelopes pushed from main
   // (agentear-events.ts / agentear-log.ts). Returns an unsubscribe function
   // so React effects can clean up on unmount without leaking listeners

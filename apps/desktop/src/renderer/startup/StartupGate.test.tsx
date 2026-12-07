@@ -9,7 +9,6 @@ const startup = vi.fn<() => Promise<BackendStartupResult>>()
 const retry = vi.fn()
 const reveal = vi.fn()
 const proxy = vi.fn()
-const omlx = vi.fn()
 let notifyReady: (() => void) | null = null
 
 function closed(over: Partial<BackendStartupResult> = {}): BackendStartupResult {
@@ -30,7 +29,6 @@ function installAgent() {
       revealDaemonLog: reveal,
       backendProxy: proxy,
       getAppVersion: vi.fn().mockResolvedValue('1.0.0'),
-      omlxStart: omlx,
       backendEndpoint: vi.fn().mockResolvedValue({ port: 60128 }),
       getNavPrefs: vi.fn().mockResolvedValue({ pinned: ['documents', 'design', 'create'], slotCount: 3, showOverview: true }),
       setNavPrefs: vi.fn().mockResolvedValue(undefined),
@@ -59,7 +57,6 @@ beforeEach(() => {
   localStorage.clear()
   setLocale('en')
   proxy.mockResolvedValue({ ok: true, status: 200, data: { status: 'ok', schedules: [], runs: [] } })
-  omlx.mockResolvedValue({ ok: true, url: '' })
   retry.mockResolvedValue(null)
   reveal.mockResolvedValue(true)
   installAgent()
@@ -94,7 +91,6 @@ describe('StartupGate', () => {
     expect(screen.queryByRole('heading', { name: 'Recent activity' })).not.toBeInTheDocument()
     expect(screen.queryByPlaceholderText(/Type a message/)).not.toBeInTheDocument()
     expect(proxy).not.toHaveBeenCalled()
-    expect(omlx).not.toHaveBeenCalled()
     await act(async () => { resolveReady(closed({ connected: true })) })
     expect(screen.getByRole('button', { name: 'Assistant' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Recent activity' })).toBeInTheDocument()
@@ -110,7 +106,6 @@ describe('StartupGate', () => {
     expect(screen.getByRole('status', { name: 'Settings' })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: 'General' })).not.toBeInTheDocument()
     expect(proxy).not.toHaveBeenCalled()
-    expect(omlx).not.toHaveBeenCalled()
     await act(async () => { resolveReady(closed({ connected: true })) })
     expect(await screen.findByRole('tab', { name: 'General' })).toBeInTheDocument()
     expect(screen.queryByRole('status', { name: 'Settings' })).not.toBeInTheDocument()
