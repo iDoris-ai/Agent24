@@ -21,6 +21,7 @@ import {
 import { sin90ShouldRefresh } from './refresh'
 import { describeOp, sourceLabel } from './sentences'
 import { sin90Messages } from './Sin90.i18n'
+import { BriefingCard } from './BriefingCard'
 import './sin90.css'
 
 function formatBytes(bytes: number): string {
@@ -491,6 +492,7 @@ export function Sin90Page() {
       </div>
     )}
 
+    {layer === 'today' && <BriefingCard />}
     {layer === 'today' && today && <div className="sin90-view">
       <div className="sin90-cols2">
         <section className="ui-card sin90-capture-card">

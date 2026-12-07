@@ -353,6 +353,14 @@ fn section_3_rows_match_operation_and_level() {
         level: AssuranceLevel::Elevated,
     });
 
+    // Briefing P0: the shell generates a briefing without elevation.
+    fixed.push(DesignRow {
+        method: "POST".into(),
+        path: "/briefings/generate".into(),
+        operation: "BriefingGenerate".into(),
+        level: AssuranceLevel::Everyday,
+    });
+
     // CONSENT-2 extends the frozen table: showing the card is an everyday
     // module read, writing consent is elevated module admin, and stopping
     // it reuses the everyday consent-revoke operation.

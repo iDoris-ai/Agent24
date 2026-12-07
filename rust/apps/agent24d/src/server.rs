@@ -280,6 +280,10 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             post(crate::idoris_routes::cancel),
         )
         .route("/api/v1/chat", post(crate::routes::post_chat))
+        .route(
+            "/api/v1/briefings/generate",
+            post(crate::briefing::generate),
+        )
         .route("/api/v1/models", get(crate::routes::get_models))
         .route(
             "/api/v1/models/recommendation",

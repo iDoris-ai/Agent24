@@ -94,6 +94,7 @@ pub const RESERVED_KERNEL_SEGMENTS: &[&str] = &[
     // against `server::build_router_with_modules` the same way.
     "attached",
     "approvals",
+    "briefings",
     "capabilities",
     "chat",
     // COMM-2a: `/api/v1/comm/*` (`comm_routes::build`) is kernel code,

@@ -1,0 +1,43 @@
+import { defineMessages } from '../../i18n'
+
+export const briefingMessages = defineMessages({
+  en: {
+    title: 'Today’s briefing',
+    empty: 'No briefing yet today',
+    generate: 'Generate',
+    generating: 'Generating the briefing…',
+    play: 'Play',
+    stop: 'Stop',
+    playing: 'Playing…',
+    earOff: 'AgentEar is not attached or is turned off, so playback is unavailable.',
+    'reason.no_new_items': 'Nothing new was published today.',
+    'reason.nothing_matched': 'Today’s posts did not match a briefing.',
+    dismiss: 'Dismiss notice',
+  },
+  zh: {
+    title: '今日简报',
+    empty: '今天还没有简报',
+    generate: '生成',
+    generating: '正在生成简报…',
+    play: '播报',
+    stop: '停止',
+    playing: '正在播报…',
+    earOff: 'AgentEar 未附着或已停用，不能播报。',
+    'reason.no_new_items': '今天没有新文章。',
+    'reason.nothing_matched': '今天的文章没有匹配到简报内容。',
+    dismiss: '关闭提示',
+  },
+  th: {
+    title: 'สรุปวันนี้',
+    empty: 'วันนี้ยังไม่มีสรุป',
+    generate: 'สร้าง',
+    generating: 'กำลังสร้างสรุป…',
+    play: 'อ่านให้ฟัง',
+    stop: 'หยุด',
+    playing: 'กำลังอ่าน…',
+    earOff: 'AgentEar ยังไม่เชื่อมต่อหรือถูกปิดไว้ จึงอ่านให้ฟังไม่ได้',
+    'reason.no_new_items': 'วันนี้ยังไม่มีบทความใหม่',
+    'reason.nothing_matched': 'บทความวันนี้ไม่ตรงกับสรุป',
+    dismiss: 'ปิดข้อความ',
+  },
+})

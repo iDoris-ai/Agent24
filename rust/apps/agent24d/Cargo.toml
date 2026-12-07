@@ -40,6 +40,7 @@ agent24-policy = { path = "../../crates/agent24-policy" }
 agent24-scheduler = { path = "../../crates/agent24-scheduler" }
 agent24-skill = { path = "../../crates/agent24-skill" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 async-trait = "0.1"
 # T8.5c-P: cursor tokens are `base64(v2:<seq>:<fingerprint>)` (design §7.1).
 base64 = "0.22"
