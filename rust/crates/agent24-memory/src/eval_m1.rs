@@ -47,13 +47,13 @@
 //! the paraphrases**, and the new no-answer prompts must inject nothing.
 //! Pure FTS cannot see those paraphrases, so `eval_m1` (keyword only) keeps
 //! them out of the 13/14 denominator and only records the miss. The real
-//! bge-m3 run is `eval_m1_omlx` (`#[ignore]`, not CI):
+//! bge-m3 run is `eval_m1_real` (`#[ignore]`, not CI):
 //!
 //! ```text
 //! export PATH="$HOME/Library/Application Support/mbx/bin:$PATH"
 //! export AGENT24_DEV_IDORIS_URL=http://127.0.0.1:9
 //! export AGENT24_DEV_IDORIS_KEY=idk_dev_eval
-//! cd rust && cargo test -j 4 -p agent24-memory eval_m1::eval_m1_omlx -- --ignored --exact --nocapture
+//! cd rust && cargo test -j 4 -p agent24-memory eval_m1::eval_m1_real -- --ignored --exact --nocapture
 //! ```
 //!
 //! VR-6 adds three indirect food questions. Two sit in the rewrite band and
@@ -896,7 +896,7 @@ fn dev_embed_client() -> agent24_models::EmbeddingClient {
 /// whether [`crate::hybrid::MIN_COSINE`] still sits between the two.
 async fn print_real_margins(store: &KvStore) {
     use crate::vector::Embedder;
-    let embedder = omlx_embedder(store).await;
+    let embedder = dev_embedder(store).await;
     let rows = stored_vectors(store, &embedder).await;
     let mut paraphrase_min = f32::MAX;
     let mut paraphrase_min_id = "";
@@ -1019,7 +1019,7 @@ impl crate::hybrid::QueryRewriter for DevRewriter {
     }
 }
 
-async fn omlx_embedder(store: &KvStore) -> crate::embedder::LocalEmbedder {
+async fn dev_embedder(store: &KvStore) -> crate::embedder::LocalEmbedder {
     crate::embedder::LocalEmbedder::open(store, dev_embed_client())
         .await
         .unwrap()
@@ -1065,9 +1065,9 @@ async fn eval_m1_hybrid() {
     run_eval(Mode::Hybrid).await;
 }
 
-/// Real bge-m3 on the local oMLX. Not part of CI. Command in the module docs.
+/// Real bge-m3 through a dev iDoris gateway. Not part of CI. Command in the module docs.
 #[tokio::test]
 #[ignore = "real bge-m3 through a dev iDoris gateway; set AGENT24_DEV_IDORIS_URL and AGENT24_DEV_IDORIS_KEY, then --ignored --exact"]
-async fn eval_m1_omlx() {
+async fn eval_m1_real() {
     run_eval(Mode::Real).await;
 }

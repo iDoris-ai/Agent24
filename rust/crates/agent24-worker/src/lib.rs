@@ -7,7 +7,7 @@
 //! plus:
 //! - [`MlWorker`] — the async trait the daemon calls;
 //! - [`HttpMlWorker`] — an HTTP/JSON client, consistent with how `agent24d`
-//!   already talks to oMLX/ComfyUI (no bespoke transport);
+//!   already talks to iDoris/ComfyUI (no bespoke transport);
 //! - [`MockMlWorker`] — a canned in-process implementation for tests.
 //!
 //! No Python lives here yet (that is D4b). Transport is HTTP so the contract is

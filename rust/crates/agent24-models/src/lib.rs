@@ -7,9 +7,7 @@
 //!   a thinking switch the backend refused (ME4-S2c §4).
 //! - Every async call takes a [`CancellationToken`] — cancellation is a
 //!   first-class citizen from the first line (never retrofit).
-//! - Providers are registered in an ordered registry (no if/else factory).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use agent24_protocol::{Model, Usage};
@@ -1032,112 +1030,12 @@ impl ModelProvider for OpenAiCompatProvider {
     }
 }
 
-/// Last-resort chat model when nothing saved and `DEFAULT_MODEL` is unset.
-/// iDoris is not consulted here; this is the offline fallback (wire 1.2.0 §2.9).
-pub const FALLBACK_CHAT_MODEL: &str = "Qwen3-8B-4bit";
-
-/// `DEFAULT_MODEL`, trimmed. Empty or absent becomes [`FALLBACK_CHAT_MODEL`].
-/// Production `from_env` does not seed this fallback into the iDoris wire model.
-#[cfg(test)]
-pub(crate) fn default_model_from_env(value: Option<&str>) -> String {
-    match value.map(str::trim).filter(|model| !model.is_empty()) {
-        Some(model) => model.to_owned(),
-        None => FALLBACK_CHAT_MODEL.to_owned(),
-    }
-}
-
-/// Settings files larger than this are treated as unreadable. A normal oMLX
-/// settings file is a few kilobytes. The direct oMLX provider is gone; the
-/// reader stays for the unit tests of the old settings shape.
-#[cfg(test)]
-const OMLX_SETTINGS_READ_CAP: u64 = 1024 * 1024;
-
-/// oMLX bearer token, or `None` when the call should send no `Authorization`.
-///
-/// A non-empty `env_key` wins and the settings file is not opened. Otherwise
-/// `settings_path`'s `auth.api_key` is used. Missing, unreadable, oversized,
-/// or blank means no key. The key is never logged.
-#[cfg(test)]
-pub(crate) fn omlx_api_key_from(
-    env_key: Option<&str>,
-    settings_path: Option<&std::path::Path>,
-) -> Option<String> {
-    if let Some(key) = env_key.map(str::trim).filter(|key| !key.is_empty()) {
-        return Some(key.to_owned());
-    }
-    settings_path.and_then(read_omlx_settings_api_key)
-}
-
-/// `auth.api_key` from an oMLX `settings.json`. `None` on any read or parse
-/// failure. Callers pass the path so tests never touch a real home directory.
-#[cfg(test)]
-pub(crate) fn read_omlx_settings_api_key(path: &std::path::Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > OMLX_SETTINGS_READ_CAP {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.len() as u64 > OMLX_SETTINGS_READ_CAP {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let key = value.get("auth")?.get("api_key")?.as_str()?.trim();
-    if key.is_empty() {
-        None
-    } else {
-        Some(key.to_owned())
-    }
-}
-
-// ── Ordered registry (fallback chain; M-D replaces order with ModelRouter) ───
-
-pub struct ProviderRegistry {
-    providers: Vec<Arc<dyn ModelProvider>>,
-}
-
-impl ProviderRegistry {
-    pub fn new(providers: Vec<Arc<dyn ModelProvider>>) -> Self {
-        Self { providers }
-    }
-
-    /// Try providers in order; only `Unavailable` falls through to the next.
-    pub async fn complete(
-        &self,
-        req: &CompletionRequest,
-        cancel: &CancellationToken,
-    ) -> Result<(String, CompletionResponse), ModelError> {
-        let mut last = ModelError::Unavailable("no providers registered".to_owned());
-        for provider in &self.providers {
-            match provider.complete(req, cancel).await {
-                Ok(res) => return Ok((provider.name().to_owned(), res)),
-                Err(ModelError::Unavailable(msg)) => {
-                    tracing::debug!("provider {} unavailable: {msg}", provider.name());
-                    last = ModelError::Unavailable(msg);
-                }
-                Err(other) => return Err(other),
-            }
-        }
-        Err(last)
-    }
-
-    /// Union of models from reachable providers (unreachable ones are skipped).
-    pub async fn models(&self, cancel: &CancellationToken) -> Vec<Model> {
-        let mut all = Vec::new();
-        for provider in &self.providers {
-            match provider.models(cancel).await {
-                Ok(mut models) => all.append(&mut models),
-                Err(err) => tracing::debug!("models from {} failed: {err}", provider.name()),
-            }
-        }
-        all
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use std::sync::Arc;
     use std::time::Duration;
 
     #[test]
@@ -1152,71 +1050,6 @@ mod tests {
         assert_eq!(wire["json_schema"]["name"], "sin90_intent");
         assert_eq!(wire["json_schema"]["strict"], true);
         assert_eq!(wire["json_schema"]["schema"]["type"], "object");
-    }
-
-    fn scratch_dir() -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "a24-omlx-key-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&path).expect("scratch");
-        path
-    }
-
-    #[test]
-    fn default_model_falls_through_when_unset_or_blank() {
-        assert_eq!(default_model_from_env(None), FALLBACK_CHAT_MODEL);
-        assert_eq!(default_model_from_env(Some("  ")), FALLBACK_CHAT_MODEL);
-        assert_eq!(default_model_from_env(Some("  Qwen3-30B ")), "Qwen3-30B");
-    }
-
-    #[test]
-    fn omlx_api_key_env_beats_the_settings_file() {
-        let dir = scratch_dir();
-        let path = dir.join("settings.json");
-        std::fs::write(&path, r#"{"auth":{"api_key":"from-file"}}"#).unwrap();
-        assert_eq!(
-            omlx_api_key_from(Some(" from-env "), Some(&path)).as_deref(),
-            Some("from-env")
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn omlx_api_key_reads_the_settings_file_when_env_is_absent() {
-        let dir = scratch_dir();
-        let path = dir.join("settings.json");
-        std::fs::write(&path, r#"{"auth":{"api_key":" from-file "}}"#).unwrap();
-        assert_eq!(
-            omlx_api_key_from(None, Some(&path)).as_deref(),
-            Some("from-file")
-        );
-        assert_eq!(
-            omlx_api_key_from(Some("   "), Some(&path)).as_deref(),
-            Some("from-file")
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn omlx_api_key_is_absent_when_nothing_supplies_one() {
-        let dir = scratch_dir();
-        assert_eq!(omlx_api_key_from(None, None), None);
-        assert_eq!(
-            omlx_api_key_from(None, Some(&dir.join("missing.json"))),
-            None
-        );
-        let bad = dir.join("bad.json");
-        std::fs::write(&bad, "not-json").unwrap();
-        assert_eq!(omlx_api_key_from(None, Some(&bad)), None);
-        let blank = dir.join("blank.json");
-        std::fs::write(&blank, r#"{"auth":{"api_key":"  "}}"#).unwrap();
-        assert_eq!(omlx_api_key_from(None, Some(&blank)), None);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     // ── H12: friendly provider errors ────────────────────────────────────────
@@ -1278,73 +1111,6 @@ mod tests {
         let s = err.to_string();
         assert!(s.contains("rate limited"), "{s}");
         assert!(s.contains("exceeded your current quota"), "{s}");
-    }
-
-    struct HangingProvider;
-
-    #[async_trait]
-    impl ModelProvider for HangingProvider {
-        fn name(&self) -> &str {
-            "hanging"
-        }
-        async fn complete(
-            &self,
-            _req: &CompletionRequest,
-            cancel: &CancellationToken,
-        ) -> Result<CompletionResponse, ModelError> {
-            cancel.cancelled().await;
-            Err(ModelError::Cancelled)
-        }
-        async fn models(&self, _cancel: &CancellationToken) -> Result<Vec<Model>, ModelError> {
-            Ok(vec![])
-        }
-    }
-
-    struct FixedProvider(&'static str);
-
-    #[async_trait]
-    impl ModelProvider for FixedProvider {
-        fn name(&self) -> &str {
-            self.0
-        }
-        async fn complete(
-            &self,
-            _req: &CompletionRequest,
-            _cancel: &CancellationToken,
-        ) -> Result<CompletionResponse, ModelError> {
-            Ok(CompletionResponse {
-                message: Msg::assistant(Some(format!("from {}", self.0)), vec![]),
-                usage: Usage {
-                    prompt_tokens: 1,
-                    completion_tokens: 1,
-                    total_tokens: 2,
-                    cost_usd: 0.0,
-                },
-                model_id: None,
-            })
-        }
-        async fn models(&self, _cancel: &CancellationToken) -> Result<Vec<Model>, ModelError> {
-            Ok(vec![])
-        }
-    }
-
-    struct DownProvider;
-
-    #[async_trait]
-    impl ModelProvider for DownProvider {
-        fn name(&self) -> &str {
-            "down"
-        }
-        async fn complete(
-            &self,
-            _req: &CompletionRequest,
-            _cancel: &CancellationToken,
-        ) -> Result<CompletionResponse, ModelError> {
-            Err(ModelError::Unavailable("connection refused".to_owned()))
-        }
-        async fn models(&self, _cancel: &CancellationToken) -> Result<Vec<Model>, ModelError> {
-            Err(ModelError::Unavailable("connection refused".to_owned()))
-        }
     }
 
     fn req() -> CompletionRequest {
@@ -2210,71 +1976,5 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "timeout not bounded"
         );
-    }
-
-    #[tokio::test]
-    async fn cancellation_interrupts_a_hanging_provider_promptly() {
-        let registry = ProviderRegistry::new(vec![Arc::new(HangingProvider)]);
-        let cancel = CancellationToken::new();
-        let canceller = cancel.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            canceller.cancel();
-        });
-        let started = std::time::Instant::now();
-        let result = registry.complete(&req(), &cancel).await;
-        assert!(matches!(result, Err(ModelError::Cancelled)));
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "cancel was not prompt"
-        );
-    }
-
-    #[tokio::test]
-    async fn unavailable_falls_through_to_next_provider() {
-        let registry = ProviderRegistry::new(vec![
-            Arc::new(DownProvider),
-            Arc::new(FixedProvider("second")),
-        ]);
-        let cancel = CancellationToken::new();
-        let (name, res) = registry.complete(&req(), &cancel).await.unwrap();
-        assert_eq!(name, "second");
-        assert_eq!(res.message.content.as_deref(), Some("from second"));
-    }
-
-    #[tokio::test]
-    async fn all_unavailable_surfaces_unavailable() {
-        let registry = ProviderRegistry::new(vec![Arc::new(DownProvider)]);
-        let cancel = CancellationToken::new();
-        let result = registry.complete(&req(), &cancel).await;
-        assert!(matches!(result, Err(ModelError::Unavailable(_))));
-    }
-
-    #[tokio::test]
-    async fn provider_error_does_not_fall_through() {
-        struct BadProvider;
-        #[async_trait]
-        impl ModelProvider for BadProvider {
-            fn name(&self) -> &str {
-                "bad"
-            }
-            async fn complete(
-                &self,
-                _req: &CompletionRequest,
-                _cancel: &CancellationToken,
-            ) -> Result<CompletionResponse, ModelError> {
-                Err(ModelError::Provider("500 from upstream".to_owned()))
-            }
-            async fn models(&self, _cancel: &CancellationToken) -> Result<Vec<Model>, ModelError> {
-                Ok(vec![])
-            }
-        }
-        let registry = ProviderRegistry::new(vec![
-            Arc::new(BadProvider),
-            Arc::new(FixedProvider("later")),
-        ]);
-        let cancel = CancellationToken::new();
-        let result = registry.complete(&req(), &cancel).await;
-        assert!(matches!(result, Err(ModelError::Provider(_))));
     }
 }
