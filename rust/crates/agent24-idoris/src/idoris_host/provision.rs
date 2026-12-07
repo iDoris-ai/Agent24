@@ -5,7 +5,6 @@ use crate::{
     install::{InstallError, InstallOptions, OperationLock, install_locked_asset, operation_lock},
     keys::{KeyError, Keys},
     setup::{SetupBudget, SetupError},
-    upstream::{SettingsError, read_settings_key},
 };
 use sha2::{Digest, Sha256};
 
@@ -106,7 +105,6 @@ pub trait Provisioner: Send + Sync {
     async fn prepare_state(&self, _root: &Path) -> Result<(), Code> {
         Ok(())
     }
-    async fn upstream_key(&self) -> Result<Option<ApiKey>, Code>;
     async fn budget(&self, core: Option<u64>) -> Result<SetupBudget, Code>;
 }
 pub struct SystemProvisioner;
@@ -193,16 +191,6 @@ impl Provisioner for SystemProvisioner {
         .await
         .map_err(|_| Code::NotInstalled)?
         .map_err(install_code)
-    }
-    async fn upstream_key(&self) -> Result<Option<ApiKey>, Code> {
-        tokio::task::spawn_blocking(read_settings_key)
-            .await
-            .map_err(|_| Code::KeyUnavailable)?
-            .map(Some)
-            .or_else(|e| match e {
-                SettingsError::NotFound | SettingsError::MissingKey => Ok(None),
-                _ => Err(Code::KeyUnavailable),
-            })
     }
     async fn budget(&self, core: Option<u64>) -> Result<SetupBudget, Code> {
         tokio::task::spawn_blocking(move || {
@@ -412,7 +400,22 @@ impl IdorisHost {
         if status.state == State::NotConfigured || status.roles.is_empty() {
             let candidates = match candidate_override {
                 Some(candidates) => candidates,
-                None => self.candidates(None).await?,
+                None => {
+                    // Managed setup only accepts models directly under `~/.omlx/models`;
+                    // the ones kept one folder down are listed but never picked here.
+                    let flat: Vec<String> = self
+                        .local_omlx_models()
+                        .await?
+                        .into_iter()
+                        .map(|m| m.omlx_id)
+                        .filter(|id| !id.contains('/'))
+                        .collect();
+                    let mut candidates = self.candidates(None).await?;
+                    for candidate in &mut candidates.candidates {
+                        candidate.models.retain(|m| flat.contains(m));
+                    }
+                    candidates
+                }
             };
             let candidate = candidates
                 .candidates
@@ -538,7 +541,6 @@ impl IdorisHost {
         omlx_keys: Arc<dyn Keychain>,
     ) -> Result<Arc<Self>, Code> {
         let host = Arc::get_mut(&mut self).ok_or(Code::Busy)?;
-        host.runtime.rebind(provisioner.clone(), omlx_keys.clone());
         host.provisioner = provisioner;
         host.secrets = Arc::new(KeychainSource(data_keys.clone()));
         host.data_keys = data_keys;
@@ -578,7 +580,8 @@ impl IdorisHost {
                 authentication: "ready",
                 models,
             }],
-            key_from_local_settings: self.provisioner.upstream_key().await?.is_some(),
+            // Kept for the wire shape: Agent24 no longer reads any oMLX key.
+            key_from_local_settings: false,
             setup,
         })
     }
@@ -997,7 +1000,7 @@ impl IdorisHost {
             .installation
             .clone()
             .ok_or(Code::NotInstalled)?;
-        let (installed, budget, key) = tokio::select! {
+        let (installed, budget) = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(Code::Cancelled),
             prepared = async {
@@ -1006,24 +1009,7 @@ impl IdorisHost {
             .provisioner
             .budget(request.core_reserved_bytes.or(previous.core_reserved_bytes))
             .await?;
-        let key = if request.source == "openai_compat" {
-            None
-        } else if let Some(key_id) = &previous.omlx_key_id {
-            let store = self.omlx_keys.clone();
-            let key_id = key_id.clone();
-            Some(
-                ApiKey::new(
-                    tokio::task::spawn_blocking(move || store.get(&key_id))
-                        .await
-                        .map_err(|_| Code::KeyUnavailable)?
-                        .map_err(keychain_code)?,
-                )
-                .map_err(|_| Code::KeyUnavailable)?,
-            )
-        } else {
-            self.provisioner.upstream_key().await?
-        };
-                Ok::<_, Code>((installed, budget, key))
+                Ok::<_, Code>((installed, budget))
             } => prepared?,
         };
         let compat = request.source == "openai_compat";
@@ -1096,28 +1082,23 @@ impl IdorisHost {
         let mut new_supervisor = None;
         let result = async {
             self.phase(id, Phase::Setup).await;
-            let key = key.map(ApiKey::into_secret);
             let setup_result = if compat {
                 crate::setup::run_setup_upstream(
                     &installed, &self.root.join("instances/managed"), &request.endpoint,
                     &bindings, "lmstudio", cancel,
                 ).await
             } else {
-                crate::setup::run_setup_auto(&installed, &self.root.join("instances/managed"),
-                    key.clone(), &bindings, Some(budget), cancel).await
+                // oMLX is started and owned by iDoris, which also owns the engine key.
+                crate::setup::run_setup_managed(&installed, &self.root.join("instances/managed"),
+                    &bindings, Some(budget), cancel).await
             };
             let setup = match setup_result {
                 Ok(setup) => setup,
                 Err(error) => {
-                    if let Some(op) = self.inner.lock().await.operations.get_mut(id) {
-                        match &error {
-                            SetupError::Rejected(code) => op.setup_code = Some(*code),
-                            SetupError::AuthRequired { endpoint } => {
-                                op.setup_code = Some(crate::setup::SetupCode::AuthRequired);
-                                op.setup_endpoint = Some(endpoint.clone());
-                            }
-                            _ => {}
-                        }
+                    if let SetupError::Rejected(code) = &error
+                        && let Some(op) = self.inner.lock().await.operations.get_mut(id)
+                    {
+                        op.setup_code = Some(*code);
                     }
                     return Err(if matches!(error, SetupError::Cancelled) {
                         Code::Cancelled
@@ -1151,19 +1132,6 @@ impl IdorisHost {
             drop(issued.secret);
             write_json(&self.root.join("pending-connect.json"), &pending)?;
             check_cancel(cancel)?;
-            if request.save_omlx_key
-                && let Some(key) = key.as_ref()
-            {
-                let key_id = format!("omlx_{}", uuid::Uuid::new_v4().simple());
-                pending.candidate.omlx_key_id = Some(key_id.clone());
-                write_json(&self.root.join("pending-connect.json"), &pending)?;
-                let store = self.omlx_keys.clone();
-                let key = key.clone();
-                tokio::task::spawn_blocking(move || store.put(&key_id, &key))
-                    .await
-                    .map_err(|_| Code::KeyUnavailable)?
-                    .map_err(keychain_code)?;
-            }
             // Old configuration remains on disk while the replacement is tested.
             self.starting_gateway();
             let old = self.inner.lock().await.supervisor.take();
@@ -1181,7 +1149,6 @@ impl IdorisHost {
                         budget: Budget {
                             allocated_bytes: budget.bytes(),
                         },
-                        omlx_key: key.clone(),
                     }),
                 )
                 .await?;

@@ -123,7 +123,6 @@ pub struct Budget {
 /// Never derive Debug: these values must not enter logs or task diagnostics.
 pub struct LaunchInputs {
     pub budget: Budget,
-    pub omlx_key: Option<Zeroizing<String>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -840,18 +839,9 @@ impl ManagedProcess {
         inputs: LaunchInputs,
         lease: &Lease,
     ) -> Result<Self, SupervisorError> {
-        if inputs.omlx_key.as_ref().is_some_and(|key| {
-            key.is_empty() || key.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-        }) {
-            return Err(SupervisorError::Configuration);
-        }
         let token = Arc::new(mint_token()?);
         let output = logs::Output::new(&config.log_dir)?;
-        let mut command = serve_command(
-            &config,
-            &inputs.budget,
-            inputs.omlx_key.as_ref().map(|key| key.as_str()),
-        )?;
+        let mut command = serve_command(&config, &inputs.budget)?;
         let discovery = discovery::path(&config.data)?;
         let child = command.spawn()?;
         let spawned = Instant::now();
@@ -1251,11 +1241,7 @@ fn signal_group(group: Pid, signal: Signal) -> io::Result<()> {
     Ok(())
 }
 
-fn serve_command(
-    config: &StartConfig,
-    budget: &Budget,
-    key: Option<&str>,
-) -> Result<Command, SupervisorError> {
+fn serve_command(config: &StartConfig, budget: &Budget) -> Result<Command, SupervisorError> {
     // macOS has no fexecve: verify the installed bytes immediately before each
     // spawn, accepting the remaining same-UID path-swap race after this check.
     config.installed.verify_for_launch()?;
@@ -1305,9 +1291,6 @@ fn serve_command(
         .env("IDORIS_ADMIN_PORT", "0")
         .env("IDORIS_BIND_HOST", "127.0.0.1")
         .env("IDORIS_DEPLOY_MODE", "personal");
-    if let Some(key) = key {
-        command.env("IDORIS_OMLX_API_KEY", key);
-    }
     Ok(command)
 }
 

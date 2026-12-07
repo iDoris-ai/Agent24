@@ -34,7 +34,8 @@ discovery_path = Path(launcher['discovery_path'])
 assert launcher['v'] == 1 and frame.endswith(b'\n') and frame.count(b'\n') == 1
 assert discovery_path.is_absolute()
 assert launcher['orphan_timeout_s'] == (900 if 'register_socket' in launcher else 0)
-key = os.environ.get('IDORIS_OMLX_API_KEY', '')
+# The managed engine's key is iDoris's own: Agent24 must never hand one to serve.
+assert 'IDORIS_OMLX_API_KEY' not in os.environ
 report = {
     'pid': os.getpid(), 'group': os.getpgrp(), 'session': os.getsid(0),
     'argv': sys.argv[1:], 'length': len(frame),
@@ -43,7 +44,6 @@ report = {
     'token_in_env': secret in os.environ.values(),
     'env_names': sorted(os.environ),
     'budget': os.environ['IDORIS_ALLOCATED_BUDGET_BYTES'],
-    'key_hash': hashlib.sha256(key.encode()).hexdigest(),
     'db': os.environ['IDORIS_DB_PATH'],
 }
 state = Path(os.environ['IDORIS_STATE_DIR'])
@@ -52,7 +52,7 @@ with (state / 'attempts.jsonl').open('a') as output:
 # The supervisor must discard child output, even when it contains a secret.
 secret_bytes = secret.encode()
 os.write(1, b'admin=' + secret_bytes[:23])
-os.write(1, secret_bytes[23:] + b' key=' + key.encode() + b' idk_fixture-data-key\n')
+os.write(1, secret_bytes[23:] + b' idk_fixture-data-key\n')
 os.write(2, b'error idk_stderr-key ' + secret_bytes + b'\n')
 if mode == 'flood':
     os.write(1, b'x' * 20000 + secret_bytes + b'\n')

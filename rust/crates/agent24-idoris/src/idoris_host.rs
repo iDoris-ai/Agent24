@@ -13,7 +13,7 @@ use crate::{
         Budget, ComponentsDir, DataPaths, LaunchInputs, Ports, StartConfig, Supervisor,
         SupervisorError,
     },
-    upstream::{ApiKey, Endpoint},
+    upstream::Endpoint,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -432,8 +432,6 @@ pub trait Runtime: Send + Sync {
         cancel: CancellationToken,
     ) -> Result<StartConfig, Code>;
     async fn inputs(&self, record: &Installation) -> Result<LaunchInputs, Code>;
-    /// `IdorisHost::with_provisioner` installs the sources [`SystemRuntime::inputs`] reads.
-    fn rebind(&self, _provisioner: Arc<dyn Provisioner>, _omlx_keys: Arc<dyn Keychain>) {}
 }
 pub struct SystemRuntime {
     pub secrets: Arc<dyn SecretSource>,
@@ -444,9 +442,6 @@ pub struct SystemRuntime {
     /// Platform key whose asset is verified. `None` (production) means this host's
     /// platform; tests inject `darwin-arm64` so they behave the same on every OS.
     pub(crate) platform: Option<&'static str>,
-    /// Replaced by `IdorisHost::with_provisioner` before the host is shared.
-    provisioner: SyncMutex<Arc<dyn Provisioner>>,
-    omlx_keys: SyncMutex<Arc<dyn Keychain>>,
 }
 impl SystemRuntime {
     pub fn new(secrets: Arc<dyn SecretSource>) -> Self {
@@ -455,8 +450,6 @@ impl SystemRuntime {
             signature: Arc::new(Codesign),
             lock: Arc::new(IdorisLock::embedded().clone()),
             platform: None,
-            provisioner: SyncMutex::new(Arc::new(SystemProvisioner)),
-            omlx_keys: SyncMutex::new(Arc::new(crate::keychain::OmlxKeychain)),
         }
     }
 }
@@ -524,10 +517,6 @@ impl Runtime for SystemRuntime {
         config.shutdown = cancel;
         Ok(config)
     }
-    fn rebind(&self, provisioner: Arc<dyn Provisioner>, omlx_keys: Arc<dyn Keychain>) {
-        *self.provisioner.lock().unwrap_or_else(|e| e.into_inner()) = provisioner;
-        *self.omlx_keys.lock().unwrap_or_else(|e| e.into_inner()) = omlx_keys;
-    }
     async fn inputs(&self, r: &Installation) -> Result<LaunchInputs, Code> {
         let core = r.core_reserved_bytes.ok_or(Code::NotConfigured)?;
         let budget = tokio::task::spawn_blocking(move || {
@@ -536,37 +525,12 @@ impl Runtime for SystemRuntime {
         })
         .await
         .map_err(|_| Code::StartFailed)?;
-        if r.connection
-            .as_ref()
-            .is_some_and(|c| c.source == "openai_compat")
-        {
-            return Ok(LaunchInputs {
-                budget: Budget {
-                    allocated_bytes: budget,
-                },
-                omlx_key: None,
-            });
-        }
-        let key = if let Some(id) = &r.omlx_key_id {
-            let keys = self
-                .omlx_keys
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            Some(KeychainSource(keys).secret(id).await.map_err(secret_code)?)
-        } else {
-            let provisioner = self
-                .provisioner
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            provisioner.upstream_key().await?.map(ApiKey::into_secret)
-        };
+        // No oMLX key: the managed engine's key is generated and held by iDoris,
+        // whatever an older receipt (`omlx_key_id`) or `~/.omlx/settings.json` holds.
         Ok(LaunchInputs {
             budget: Budget {
                 allocated_bytes: budget,
             },
-            omlx_key: key,
         })
     }
 }
@@ -1252,11 +1216,6 @@ impl IdorisHost {
         };
         let runtime = self.runtime.clone();
         let refresh_record = record.clone();
-        let transient = if !publish && record.omlx_key_id.is_none() {
-            inputs.omlx_key.clone()
-        } else {
-            None
-        };
         let mut initial = Some(inputs);
         let refresh_failure = Arc::new(SyncMutex::new(None));
         let input_failure = refresh_failure.clone();
@@ -1268,22 +1227,13 @@ impl IdorisHost {
                 let runtime = runtime.clone();
                 let r = refresh_record.clone();
                 let failure = input_failure.clone();
-                let transient = transient.clone();
                 async move {
                     match first {
                         Some(inputs) => Ok(inputs),
-                        None => {
-                            let result = runtime.inputs(&r).await.map(|mut inputs| {
-                                if transient.is_some() {
-                                    inputs.omlx_key = transient;
-                                }
-                                inputs
-                            });
-                            result.map_err(|code| {
-                                *failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
-                                SupervisorError::Configuration
-                            })
-                        }
+                        None => runtime.inputs(&r).await.map_err(|code| {
+                            *failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
+                            SupervisorError::Configuration
+                        }),
                     }
                 }
             },

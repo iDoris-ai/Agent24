@@ -5,17 +5,15 @@ use agent24_idoris::{
     IdorisLock,
     download::{DownloadOptions, download_locked_asset},
     install::{Codesign, InstallOptions, install_locked_asset},
-    setup::{Role, SetupBudget, run_setup_auto},
-    upstream::read_settings_key,
+    setup::{Role, SetupBudget, run_setup_managed},
 };
 use tokio_util::sync::CancellationToken;
 
 /// Run manually with A24_IL05_MODEL_ID and A24_IL05_CORE_RESERVED_BYTES set.
-/// Credentials come only from the in-memory oMLX settings reader.
+/// No oMLX credential is read: the managed engine's key belongs to iDoris.
 #[tokio::test]
-#[ignore = "requires signed v0.6.0, local oMLX:8088, and explicit model/core selection"]
-async fn real_v0_6_0_setup_with_local_omlx() {
-    let key = read_settings_key().ok();
+#[ignore = "requires the signed pinned release, an installed oMLX, and explicit model/core selection"]
+async fn real_managed_setup_with_local_omlx() {
     let model = std::env::var("A24_IL05_MODEL_ID").unwrap();
     let core = std::env::var("A24_IL05_CORE_RESERVED_BYTES")
         .unwrap()
@@ -24,12 +22,14 @@ async fn real_v0_6_0_setup_with_local_omlx() {
     let report = agent24_hw::HardwareReport::from_env(&agent24_hw::SystemProbe::new());
     let budget = SetupBudget::from_report(Some(&report), Some(core)).unwrap();
     let dir = tempfile::tempdir().unwrap();
+    // The installer only works inside a components/<id> tree.
+    let root = dir.path().join("components/idoris");
     let cancel = CancellationToken::new();
     let lock = IdorisLock::embedded();
     let archive = download_locked_asset(
         lock,
         "aarch64-apple-darwin",
-        &dir.path().join("cache"),
+        &root.join("cache"),
         &DownloadOptions::default(),
         &cancel,
     )
@@ -40,7 +40,7 @@ async fn real_v0_6_0_setup_with_local_omlx() {
         "aarch64-apple-darwin",
         &archive,
         &InstallOptions::new(
-            dir.path().join("install"),
+            root.join("install"),
             env!("CARGO_BIN_EXE_idoris-install-child"),
         ),
         Codesign,
@@ -48,10 +48,9 @@ async fn real_v0_6_0_setup_with_local_omlx() {
     )
     .await
     .unwrap();
-    let result = run_setup_auto(
+    let result = run_setup_managed(
         &installed,
-        &dir.path().join("instances/smoke"),
-        key.map(|k| k.into_secret()),
+        &root.join("instances/smoke"),
         &[(Role::Daily, model.clone())],
         Some(budget),
         &cancel,
@@ -62,7 +61,7 @@ async fn real_v0_6_0_setup_with_local_omlx() {
     assert!(result.components_dir.join("omlx.yaml").is_file());
     assert!(result.components_dir.join("subscription.yaml").is_file());
     eprintln!(
-        "PASS real v0.6.0 setup: validated generation, daily binding, budget={} bytes",
+        "PASS real managed setup: validated generation, daily binding, budget={} bytes",
         budget.bytes()
     );
 }
