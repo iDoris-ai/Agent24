@@ -7,10 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
-import { EventEmitter } from 'node:events'
 import type { AddressInfo } from 'node:net'
-import type { ChildProcess } from 'node:child_process'
-import { spawn } from 'node:child_process'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
@@ -23,16 +20,6 @@ const promptBackupPassword = vi.fn()
 const promptRestorePassword = vi.fn()
 const promptUnlockPassword = vi.fn()
 const promptHomeImportPassword = vi.fn()
-const execFileMock = vi.fn()
-/** When set, the execFile mock returns this child instead of a dummy. */
-const omlxExecFile: { current: ((...args: unknown[]) => unknown) | null } = { current: null }
-/** What registerIpcHandlers' keepOwnedOmlxOnQuit answers (the resident service installed). */
-const keepOmlx = { current: false }
-/** What registerIpcHandlers' rememberKeptOmlx was told (ruling 乙). */
-const keptOmlx: Array<{ pid: number; port: number }> = []
-const rememberThrows = { current: false }
-/** What registerIpcHandlers' stopKeptOmlx does and how often it was asked (ruling A). */
-const keptStop: { calls: number; impl: () => Promise<void> } = { calls: 0, impl: () => Promise.resolve() }
 const appListeners = new Map<string, Set<() => void>>()
 const appFocus = vi.fn()
 function listenApp(event: string, fn: () => void): void {
@@ -118,13 +105,8 @@ vi.mock('electron', () => ({
 
 vi.mock('node:child_process', async (orig) => ({
   ...(await orig<typeof import('node:child_process')>()),
-  execFile: (...a: unknown[]) => {
-    execFileMock(...a)
-    // Only the omlx spawn is replaced. A `pkill` call is recorded and not executed,
-    // so the suite cannot signal a server the user started themselves.
-    if (a[0] === 'omlx' && omlxExecFile.current) return omlxExecFile.current(...a)
-    return { on: vi.fn(), kill: vi.fn() }
-  },
+  // Nothing in this suite may run a real command.
+  execFile: () => ({ on: vi.fn(), kill: vi.fn() }),
 }))
 
 const endpoint = { port: 0, token: 'daemon-secret' }
@@ -142,8 +124,7 @@ vi.mock('../backend-manager', () => ({
 
 import { IpcChannels } from '../../shared/ipc-types'
 import { createIpcGuard } from './guard'
-import { OMLX_DEFAULT_PORT } from '../omlx-kept'
-import { ensureOwnedOmlxQuit, OMLX_QUIT_STOP_BUDGET_MS, reachesHostInterface, reachesPresenceChannel, registerIpcHandlers, resetLastCommExportForTests, resetOmlxProcessForTests, setOmlxKillFallbackMsForTests, setOmlxPortOccupiedForTests, setOmlxStopGraceMsForTests, stopOwnedOmlx } from './index'
+import { reachesHostInterface, reachesPresenceChannel, registerIpcHandlers, resetLastCommExportForTests } from './index'
 
 const APP_URL = 'file:///app/renderer/index.html'
 const mainFrame = { url: APP_URL }
@@ -277,12 +258,6 @@ beforeAll(async () => {
     promptUnlockPassword: (...a: unknown[]) => promptUnlockPassword(...a) as never,
     promptHomeImportPassword: (...a: unknown[]) => promptHomeImportPassword(...a) as never,
     exportTimeoutMs,
-    keepOwnedOmlxOnQuit: () => keepOmlx.current,
-    rememberKeptOmlx: (k: { pid: number; port: number }) => {
-      if (rememberThrows.current) throw new Error('disk full')
-      keptOmlx.push(k)
-    },
-    stopKeptOmlx: () => { keptStop.calls++; return keptStop.impl() },
     retryDaemon: () => { retried.n += 1 },
     documentsModule: () => docStatus,
     documentsModuleActions: { uninstall: () => docUninstall(), install: () => docInstall() },
@@ -324,15 +299,6 @@ beforeEach(() => {
   hangExport = false
   for (const r of hungExports.splice(0)) r.end(JSON.stringify({ ok: true, data: {} }))
   resetLastCommExportForTests()
-  execFileMock.mockReset()
-  omlxExecFile.current = null
-  keepOmlx.current = false
-  keptOmlx.length = 0
-  rememberThrows.current = false
-  keptStop.calls = 0
-  keptStop.impl = () => Promise.resolve()
-  resetOmlxProcessForTests()
-  setOmlxPortOccupiedForTests(async () => false)
 })
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- tests poke at several result shapes
@@ -1927,7 +1893,7 @@ describe('sensitive IPCs share one in-flight slot (no dialog stacking)', () => {
 
 describe('A3 sender guard on every handler', () => {
   it('rejects a call whose senderFrame is not the main frame', async () => {
-    const h = handlers.get(IpcChannels.OmlxStop)!
+    const h = handlers.get(IpcChannels.Sin90KeyStatus)!
     await expect(Promise.resolve().then(() => h({ senderFrame: { url: APP_URL } }))).rejects.toThrow(/untrusted/)
   })
   it('rejects a call from a foreign URL even on the main frame', async () => {
@@ -1956,34 +1922,6 @@ describe('A3 sender guard on every handler', () => {
 })
 
 describe('A4 oMLX IPC hardening', () => {
-  it.each([0, -1, 65536, 1.5, '8080; rm -rf', NaN, null])('OmlxStart rejects port %j without spawning', async (port) => {
-    const res = await call(IpcChannels.OmlxStart, port === null ? 'x' : port, 'secret-key')
-    expect(res.ok).toBe(false)
-    expect(execFileMock).not.toHaveBeenCalled()
-  })
-  it('OmlxStart passes the api key via env, never argv', async () => {
-    const res = await call(IpcChannels.OmlxStart, 8123, 'secret-key-123')
-    expect(res.ok).toBe(true)
-    expect(execFileMock).toHaveBeenCalledTimes(1)
-    const [cmd, args, opts] = execFileMock.mock.calls[0] as [string, string[], { env: Record<string, string> }]
-    expect(cmd).toBe('omlx')
-    expect(args.join(' ')).not.toContain('secret-key-123')
-    expect(args).not.toContain('--api-key')
-    expect(args).toEqual(expect.arrayContaining(['serve', '--port', '8123']))
-    expect(opts.env['OMLX_API_KEY']).toBe('secret-key-123')
-  })
-  it('OmlxStart with no port uses the default and still spawns when the port is free', async () => {
-    const res = await call(IpcChannels.OmlxStart)
-    expect(res.ok).toBe(true)
-    const [, args] = execFileMock.mock.calls[0] as [string, string[]]
-    expect(args).toEqual(expect.arrayContaining(['serve', '--port', String(OMLX_DEFAULT_PORT)]))
-  })
-  it('OmlxStart does not spawn when the port is already taken', async () => {
-    setOmlxPortOccupiedForTests(async () => true)
-    const res = await call(IpcChannels.OmlxStart, 8123)
-    expect(res.ok).toBe(true)
-    expect(execFileMock).not.toHaveBeenCalled()
-  })
   it('the legacy hardcoded default key is gone from the source tree', async () => {
     const { execFileSync } = await vi.importActual<typeof import('node:child_process')>('node:child_process')
     const needle = 'xiao' + 'bao8088'
@@ -1993,406 +1931,6 @@ describe('A4 oMLX IPC hardening', () => {
     } catch { /* grep exit 1 = no match */ }
     // This test file builds the needle by concatenation, so it never matches itself.
     expect(out).toBe('')
-  })
-})
-
-describe('FU-114 OmlxStop only kills the process this app started', () => {
-  function alive(pid: number): boolean {
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  /** Fields ChildProcess marks readonly; the fakes assign them. */
-  type MutableChild = EventEmitter & {
-    pid: number
-    exitCode: number | null
-    signalCode: NodeJS.Signals | null
-    kill: ChildProcess['kill']
-    signals: Array<NodeJS.Signals | number | undefined>
-  }
-
-  function asChild(child: MutableChild): ChildProcess {
-    return child as unknown as ChildProcess
-  }
-
-  /** Exits on the first signal, so stop resolves without waiting out the grace. */
-  function dyingChild(): ChildProcess {
-    const child: MutableChild = Object.assign(new EventEmitter(), {
-      pid: 42,
-      exitCode: null as number | null,
-      signalCode: null as NodeJS.Signals | null,
-      signals: [] as Array<NodeJS.Signals | number | undefined>,
-      kill: (() => true) as ChildProcess['kill'],
-    })
-    child.kill = (() => {
-      setImmediate(() => child.emit('exit', null, 'SIGTERM'))
-      return true
-    }) as ChildProcess['kill']
-    return asChild(child)
-  }
-
-  /** Records signals and stays up until the test emits `exit`. */
-  function heldChild(pid: number): MutableChild {
-    const child: MutableChild = Object.assign(new EventEmitter(), {
-      pid,
-      exitCode: null as number | null,
-      signalCode: null as NodeJS.Signals | null,
-      signals: [] as Array<NodeJS.Signals | number | undefined>,
-      kill: (() => true) as ChildProcess['kill'],
-    })
-    child.kill = ((signal?: NodeJS.Signals | number) => {
-      child.signals.push(signal)
-      return true
-    }) as ChildProcess['kill']
-    return child
-  }
-
-  function spawnNode(script: string, extraArgs: string[] = []): ChildProcess {
-    // stdout stays paused so `untilReady` still sees the buffered "ready" line.
-    return spawn(process.execPath, ['-e', script, ...extraArgs], { stdio: ['ignore', 'pipe', 'ignore'] })
-  }
-
-  async function untilReady(child: ChildProcess): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('child did not become ready')), 2_000)
-      const onData = (buf: Buffer): void => {
-        if (!buf.toString().includes('ready')) return
-        clearTimeout(timer)
-        child.stdout?.off('data', onData)
-        resolve()
-      }
-      child.stdout?.on('data', onData)
-      child.once('exit', () => {
-        clearTimeout(timer)
-        reject(new Error('child exited before ready'))
-      })
-    })
-  }
-
-  function killQuiet(pid: number | undefined): void {
-    if (pid == null) return
-    try { process.kill(pid, 'SIGKILL') } catch { /* already gone */ }
-  }
-
-  it('OmlxStop never invokes pkill', async () => {
-    expect(await call(IpcChannels.OmlxStop)).toEqual({ ok: true, stopped: false })
-    omlxExecFile.current = () => dyingChild()
-    await call(IpcChannels.OmlxStart, 8123, 'k')
-    expect(await call(IpcChannels.OmlxStop)).toEqual({ ok: true, stopped: true })
-    expect(execFileMock.mock.calls.map((c) => c[0])).not.toContain('pkill')
-  })
-
-  it('does not call pkill when the slot is empty', async () => {
-    // pkill is mocked and never runs (see the execFile mock). This locks
-    // "OmlxStop does not invoke pkill", not that a real pkill would spare a
-    // process. The child below only shows this handler sent it no signal.
-    // Its argv contains "omlx serve", which `pkill -f 'omlx serve'` would match.
-    const external = spawnNode(
-      'process.stdout.write("ready\\n"); setInterval(() => {}, 1000)',
-      ['omlx', 'serve'],
-    )
-    try {
-      await untilReady(external)
-      expect(external.pid).toEqual(expect.any(Number))
-      expect(alive(external.pid!)).toBe(true)
-      expect(await call(IpcChannels.OmlxStop)).toEqual({ ok: true, stopped: false })
-      expect(alive(external.pid!)).toBe(true)
-      expect(execFileMock.mock.calls.map((c) => c[0])).not.toContain('pkill')
-    } finally {
-      killQuiet(external.pid)
-    }
-  })
-
-  it('stops the process this app spawned', async () => {
-    const owned: { current: ChildProcess | null } = { current: null }
-    omlxExecFile.current = () => {
-      owned.current = spawnNode('process.stdout.write("ready\\n"); setInterval(() => {}, 1000)')
-      return owned.current
-    }
-    try {
-      await call(IpcChannels.OmlxStart, 8123, 'k')
-      const child = owned.current
-      if (!child?.pid) throw new Error('owned child missing')
-      await untilReady(child)
-      const started = Date.now()
-      expect(await call(IpcChannels.OmlxStop)).toEqual({ ok: true, stopped: true })
-      expect(alive(child.pid)).toBe(false)
-      // Died on SIGTERM, inside the grace window.
-      expect(Date.now() - started).toBeLessThan(5_000)
-    } finally {
-      killQuiet(owned.current?.pid)
-    }
-  })
-
-  it('escalates to SIGKILL when SIGTERM is ignored', async () => {
-    const graceMs = 400
-    setOmlxStopGraceMsForTests(graceMs)
-    const owned: { current: ChildProcess | null } = { current: null }
-    omlxExecFile.current = () => {
-      owned.current = spawnNode('process.on("SIGTERM", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000)')
-      return owned.current
-    }
-    try {
-      await call(IpcChannels.OmlxStart, 8123, 'k')
-      const child = owned.current
-      if (!child?.pid) throw new Error('owned child missing')
-      await untilReady(child)
-      const started = Date.now()
-      expect(await call(IpcChannels.OmlxStop)).toEqual({ ok: true, stopped: true })
-      const elapsed = Date.now() - started
-      expect(alive(child.pid)).toBe(false)
-      expect(elapsed).toBeGreaterThanOrEqual(graceMs - 50)
-    } finally {
-      killQuiet(owned.current?.pid)
-    }
-  })
-
-  it('resolves when exit never follows SIGKILL', async () => {
-    setOmlxStopGraceMsForTests(20)
-    setOmlxKillFallbackMsForTests(30)
-    const children: MutableChild[] = []
-    omlxExecFile.current = () => {
-      const child = heldChild(7101)
-      children.push(child)
-      return asChild(child)
-    }
-    await call(IpcChannels.OmlxStart, 8123, 'k')
-    const started = Date.now()
-    expect(await call(IpcChannels.OmlxStop)).toEqual({ ok: true, stopped: true })
-    expect(children[0]!.signals).toEqual(['SIGTERM', 'SIGKILL'])
-    expect(Date.now() - started).toBeLessThan(1_000)
-  })
-
-  it('treats kill() returning false as the pid already being gone', async () => {
-    const children: MutableChild[] = []
-    omlxExecFile.current = () => {
-      const child = heldChild(7102)
-      child.kill = (() => false) as ChildProcess['kill']
-      children.push(child)
-      return asChild(child)
-    }
-    await call(IpcChannels.OmlxStart, 8123, 'k')
-    const started = Date.now()
-    expect(await call(IpcChannels.OmlxStop)).toEqual({ ok: true, stopped: true })
-    expect(Date.now() - started).toBeLessThan(500)
-    expect(children[0]!.signals).toEqual([])
-  })
-
-  it('start during stop spawns only after the old process exits', async () => {
-    setOmlxStopGraceMsForTests(400)
-    const children: MutableChild[] = []
-    omlxExecFile.current = () => {
-      const child = heldChild(7_000 + children.length)
-      children.push(child)
-      return asChild(child)
-    }
-    await call(IpcChannels.OmlxStart, 8123, 'k')
-    const stopping = call(IpcChannels.OmlxStop)
-    await vi.waitFor(() => expect(children[0]!.signals).toContain('SIGTERM'))
-    const starting = call(IpcChannels.OmlxStart, 8124, 'k')
-    await new Promise((r) => setTimeout(r, 40))
-    expect(children).toHaveLength(1)
-    children[0]!.emit('exit', null, 'SIGTERM')
-    expect(await stopping).toEqual({ ok: true, stopped: true })
-    expect(await starting).toMatchObject({ ok: true })
-    expect(children).toHaveLength(2)
-    expect(children[1]!.signals).toEqual([])
-    const stoppingNext = call(IpcChannels.OmlxStop)
-    await vi.waitFor(() => expect(children[1]!.signals).toContain('SIGTERM'))
-    children[1]!.emit('exit', null, 'SIGTERM')
-    expect(await stoppingNext).toEqual({ ok: true, stopped: true })
-  })
-
-  it('before-quit sends SIGTERM before the caller awaits, and bounds the wait', async () => {
-    expect(OMLX_QUIT_STOP_BUDGET_MS).toBe(5_000 + 2_000 + 1_000)
-    expect(OMLX_QUIT_STOP_BUDGET_MS).toBeLessThan(22_000)
-    setOmlxStopGraceMsForTests(20)
-    setOmlxKillFallbackMsForTests(30)
-    const children: MutableChild[] = []
-    omlxExecFile.current = () => {
-      const child = heldChild(7103)
-      children.push(child)
-      return asChild(child)
-    }
-    await call(IpcChannels.OmlxStart, 8123, 'k')
-    const pending = stopOwnedOmlx()
-    expect(children[0]!.signals[0]).toBe('SIGTERM')
-    children[0]!.emit('exit', null, 'SIGTERM')
-    expect(await pending).toBe(true)
-    omlxExecFile.current = () => {
-      const child = heldChild(7104)
-      children.push(child)
-      return asChild(child)
-    }
-    await call(IpcChannels.OmlxStart, 8124, 'k')
-    emitApp('before-quit')
-    expect(children[1]!.signals[0]).toBe('SIGTERM')
-    const started = Date.now()
-    const quit = ensureOwnedOmlxQuit()
-    children[1]!.emit('exit', null, 'SIGTERM')
-    await quit
-    expect(Date.now() - started).toBeLessThan(1_000)
-  })
-
-  // PR#1 F1 (ruling 2026-11-13-pr1-omlx-quit-resident, A): with the resident
-  // service installed the daemon keeps running after the app quits and uses
-  // this oMLX, so quitting leaves it running; the user's own stop still stops it.
-  it('leaves the oMLX this app started running on quit when the resident service is installed', async () => {
-    keepOmlx.current = true
-    const children: MutableChild[] = []
-    omlxExecFile.current = () => {
-      const child = heldChild(7105)
-      children.push(child)
-      return asChild(child)
-    }
-    await call(IpcChannels.OmlxStart, 8123, 'k')
-    emitApp('before-quit')
-    expect(await ensureOwnedOmlxQuit()).toBe(false)
-    expect(await ensureOwnedOmlxQuit()).toBe(false)
-    expect(children[0]!.signals).toEqual([])
-    // Recorded once, with the port it was started on (ruling 乙).
-    expect(keptOmlx).toEqual([{ pid: 7105, port: 8123 }])
-    // A quit that keeps stops nothing kept earlier either (ruling A).
-    expect(keptStop.calls).toBe(0)
-    const stopping = call(IpcChannels.OmlxStop)
-    await vi.waitFor(() => expect(children[0]!.signals).toContain('SIGTERM'))
-    children[0]!.emit('exit', null, 'SIGTERM')
-    expect(await stopping).toEqual({ ok: true, stopped: true })
-  })
-
-  it('reads whether to keep it at the quit, not when the handlers were registered', async () => {
-    keepOmlx.current = true
-    const children: MutableChild[] = []
-    omlxExecFile.current = () => {
-      const child = heldChild(7106)
-      children.push(child)
-      return asChild(child)
-    }
-    await call(IpcChannels.OmlxStart, 8123, 'k')
-    // 「完全退出」 removed the LaunchAgent before it quits.
-    keepOmlx.current = false
-    emitApp('before-quit')
-    expect(children[0]!.signals[0]).toBe('SIGTERM')
-    const quit = ensureOwnedOmlxQuit()
-    children[0]!.emit('exit', null, 'SIGTERM')
-    expect(await quit).toBe(true)
-    // Stopped, so nothing is left to record.
-    expect(keptOmlx).toEqual([])
-  })
-
-  // Ruling 2026-11-13-pr1-omlx-kept-deactivate (A): a quit with the plist gone
-  // stops what earlier quits left running, once, inside the same budget.
-  it('a quit that stops also stops what earlier quits left running, once for all its entries', async () => {
-    let release = () => {}
-    keptStop.impl = () => new Promise<void>((r) => { release = r })
-    emitApp('before-quit')
-    const quits = [ensureOwnedOmlxQuit(), ensureOwnedOmlxQuit()]
-    expect(keptStop.calls).toBe(1)
-    release()
-    expect(await Promise.all(quits)).toEqual([true, true])
-  })
-
-  it('the quit waits for the stop of what earlier quits left running, but no longer than its budget', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      keptStop.impl = () => new Promise<void>(() => {})
-      let settled: boolean | null = null
-      void ensureOwnedOmlxQuit().then((v) => { settled = v })
-      await vi.advanceTimersByTimeAsync(OMLX_QUIT_STOP_BUDGET_MS - 1)
-      expect(settled).toBeNull()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(settled).toBe(false)
-      expect(keptStop.calls).toBe(1)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('looks at what earlier quits left running once per process, even when a quit enters again later', async () => {
-    expect(await ensureOwnedOmlxQuit()).toBe(true)
-    // app.quit() fires before-quit again after the latch cleared.
-    expect(await ensureOwnedOmlxQuit()).toBe(true)
-    expect(keptStop.calls).toBe(1)
-  })
-
-  it('a quit that stops goes on when stopping what earlier quits left running throws or fails', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    keptStop.impl = () => { throw new Error('ps failed') }
-    expect(await ensureOwnedOmlxQuit()).toBe(true)
-    resetOmlxProcessForTests()
-    keptStop.impl = () => Promise.reject(new Error('lsof failed'))
-    expect(await ensureOwnedOmlxQuit()).toBe(true)
-    expect(keptStop.calls).toBe(2)
-  })
-
-  it('a quit that keeps goes on when recording it fails', async () => {
-    keepOmlx.current = true
-    rememberThrows.current = true
-    omlxExecFile.current = () => asChild(heldChild(7109))
-    await call(IpcChannels.OmlxStart, 8123, 'k')
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    expect(() => emitApp('before-quit')).not.toThrow()
-    expect(await ensureOwnedOmlxQuit()).toBe(false)
-  })
-
-  it('an older child exiting late does not clear the port of the one started after it', async () => {
-    setOmlxStopGraceMsForTests(10)
-    setOmlxKillFallbackMsForTests(10)
-    const children: MutableChild[] = []
-    omlxExecFile.current = () => {
-      const child = heldChild(7110 + children.length)
-      children.push(child)
-      return asChild(child)
-    }
-    await call(IpcChannels.OmlxStart, 8123, 'k')
-    // It ignores both signals: the stop gives up after the kill fallback.
-    expect(await call(IpcChannels.OmlxStop)).toEqual({ ok: true, stopped: true })
-    await call(IpcChannels.OmlxStart, 8124, 'k')
-    expect(children).toHaveLength(2)
-    children[0]!.emit('exit', null, 'SIGKILL')
-    keepOmlx.current = true
-    expect(await ensureOwnedOmlxQuit()).toBe(false)
-    expect(keptOmlx).toEqual([{ pid: 7111, port: 8124 }])
-  })
-
-  it('records nothing on a quit that keeps when this app started no oMLX, or it already exited', async () => {
-    keepOmlx.current = true
-    emitApp('before-quit')
-    expect(await ensureOwnedOmlxQuit()).toBe(false)
-    expect(keptOmlx).toEqual([])
-    const children: MutableChild[] = []
-    omlxExecFile.current = () => {
-      const child = heldChild(7108)
-      children.push(child)
-      return asChild(child)
-    }
-    await call(IpcChannels.OmlxStart, 8123, 'k')
-    children[0]!.emit('exit', 0, null)
-    expect(await ensureOwnedOmlxQuit()).toBe(false)
-    expect(keptOmlx).toEqual([])
-  })
-
-  it('a stop the quit already started is waited for, whatever is read after it', async () => {
-    const children: MutableChild[] = []
-    omlxExecFile.current = () => {
-      const child = heldChild(7107)
-      children.push(child)
-      return asChild(child)
-    }
-    await call(IpcChannels.OmlxStart, 8123, 'k')
-    emitApp('before-quit')
-    expect(children[0]!.signals[0]).toBe('SIGTERM')
-    keepOmlx.current = true
-    let settled = false
-    const quit = ensureOwnedOmlxQuit().then((v) => { settled = true; return v })
-    await new Promise((r) => setTimeout(r, 10))
-    expect(settled).toBe(false)
-    children[0]!.emit('exit', null, 'SIGTERM')
-    expect(await quit).toBe(true)
   })
 })
 
