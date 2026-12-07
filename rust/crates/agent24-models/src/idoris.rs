@@ -314,6 +314,14 @@ impl IdorisGateway {
             response = request.send() =>
                 response.map_err(transport_error)?,
         };
+        Self::finish_response(response, cancel, role).await
+    }
+
+    async fn finish_response(
+        response: reqwest::Response,
+        cancel: &CancellationToken,
+        role: &str,
+    ) -> Result<reqwest::Response, ModelError> {
         let status = response.status();
         if !status.is_success() {
             let code = status.as_u16();
@@ -426,7 +434,7 @@ impl IdorisGateway {
         Ok(identity)
     }
 
-    async fn wait_model_ready(&self, cancel: &CancellationToken) -> Result<(), ModelError> {
+    async fn wait_model_ready(&self, cancel: &CancellationToken) -> Result<String, ModelError> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         loop {
             let identity = tokio::time::timeout_at(deadline, self.health_identity(cancel))
@@ -437,7 +445,7 @@ impl IdorisGateway {
                     )
                 })??;
             if identity.model_ready()? {
-                return Ok(());
+                return Ok(identity.contract_version);
             }
             tokio::select! {
                 _ = cancel.cancelled() => return Err(ModelError::Cancelled),
@@ -498,10 +506,61 @@ impl IdorisGateway {
         self.wait_model_ready(cancel).await?;
         tokio::time::timeout(
             self.request_timeout,
-            self.complete_inner(profile, req, cancel, request_id, inference_id),
+            self.complete_inner(
+                profile,
+                req,
+                cancel,
+                request_id,
+                inference_id,
+                ChatDelivery::Buffered,
+            ),
         )
         .await
         .map_err(|_| ModelError::Unavailable("iDoris request timed out".into()))?
+    }
+
+    /// One answer, with each content piece sent on `deltas` as it arrives.
+    /// Tools, or a contract older than 1.4.0 (or none we could read), stay on
+    /// [`Self::complete`] and emit the finished text once.
+    pub(crate) async fn complete_streamed(
+        &self,
+        profile: TaskProfile,
+        req: &CompletionRequest,
+        cancel: &CancellationToken,
+        request_id: Option<&str>,
+        inference_id: &str,
+        deltas: &tokio::sync::mpsc::UnboundedSender<String>,
+    ) -> Result<Served, ModelError> {
+        // Health is where the gateway's contract version is read. A failure
+        // here is the same failure `complete` would return; an absent version
+        // is "not 1.4.0", not a second error.
+        let version = if req.tools.is_empty() {
+            Some(self.wait_model_ready(cancel).await?)
+        } else {
+            None
+        };
+        if version
+            .as_deref()
+            .is_some_and(contract_supports_ondemand_stream)
+        {
+            return self
+                .complete_inner(
+                    profile,
+                    req,
+                    cancel,
+                    request_id,
+                    inference_id,
+                    ChatDelivery::Incremental(deltas),
+                )
+                .await;
+        }
+        let served = self
+            .complete(profile, req, cancel, request_id, inference_id)
+            .await?;
+        if let Some(text) = served.response.message.content.as_deref() {
+            crate::stream::push_delta(deltas, text);
+        }
+        Ok(served)
     }
 
     async fn complete_inner(
@@ -511,13 +570,25 @@ impl IdorisGateway {
         cancel: &CancellationToken,
         request_id: Option<&str>,
         inference_id: &str,
+        delivery: ChatDelivery<'_>,
     ) -> Result<Served, ModelError> {
         let (complexity, role) = match profile.complexity {
             Complexity::Simple => ("simple", "idoris/daily"),
             Complexity::Complex => ("complex", "idoris/deep"),
         };
+        let streaming = matches!(delivery, ChatDelivery::Incremental(_));
         // This first consumer supports local-only execution; Any may tighten to local.
-        let body = gateway_body(req, role);
+        let mut body = gateway_body(req, role);
+        if streaming {
+            let Some(obj) = body.as_object_mut() else {
+                return Err(invalid("iDoris request body is not an object"));
+            };
+            obj.insert("stream".into(), serde_json::Value::Bool(true));
+            obj.insert(
+                "stream_options".into(),
+                serde_json::json!({ "include_usage": true }),
+            );
+        }
         // Request-Id is iDoris's idempotency key: the same id with a different
         // payload is 409 `request_id_conflict`. One admitted kernel id may bind
         // many calls, so it travels on Trace-Id. The router mints a separate key
@@ -535,13 +606,46 @@ impl IdorisGateway {
         if req.idoris_headroom_confirmed {
             call = call.header("X-iDoris-Headroom-Breach", "confirmed");
         }
+        // The client timeout is 120s for a whole answer. A stream is bounded
+        // by Progress instead (first chunk 120s, stall 60s, deadline 600s),
+        // so this request must outlive that deadline.
+        if streaming {
+            call = call.timeout(Duration::from_secs(601));
+        }
         let call = call.json(&body);
+        let started = std::time::Instant::now();
+        let progress = if streaming {
+            let deadline = started
+                .checked_add(Duration::from_secs(600))
+                .ok_or_else(|| {
+                    ModelError::Unavailable("iDoris: past the call's deadline".into())
+                })?;
+            Some(Progress {
+                deadline,
+                first_chunk: Duration::from_secs(120),
+                stall: Duration::from_secs(60),
+            })
+        } else {
+            None
+        };
         let mut retries = 0;
         let response = loop {
             let attempt = call
                 .try_clone()
                 .ok_or_else(|| invalid("cannot replay iDoris request"))?;
-            match self.send(attempt, cancel, role).await {
+            let result = if let Some(p) = progress {
+                let (at, what) = crate::stream::due(&p, started, None);
+                match crate::stream::until(attempt.send(), at, cancel).await? {
+                    None => {
+                        return Err(ModelError::Unavailable(format!("iDoris: {what}")));
+                    }
+                    Some(Ok(response)) => Self::finish_response(response, cancel, role).await,
+                    Some(Err(error)) => Err(transport_error(error)),
+                }
+            } else {
+                self.send(attempt, cancel, role).await
+            };
+            match result {
                 Err(ModelError::IdorisSupervisorBusy) if retries < 3 => {
                     let delay = Duration::from_secs(1 << retries);
                     retries += 1;
@@ -554,73 +658,49 @@ impl IdorisGateway {
                 result => break result?,
             }
         };
-        // Evidence headers must be unambiguous: absent, or exactly one valid UTF-8
-        // value. Repeated or non-UTF-8 values are contradictory evidence and fail closed.
-        let header = |name: &str| -> Result<Option<&str>, ModelError> {
-            let mut values = response.headers().get_all(name).iter();
-            let Some(first) = values.next() else {
-                return Ok(None);
-            };
-            if values.next().is_some() {
-                return Err(invalid("iDoris sent a duplicated evidence header"));
+        // Evidence arrives with the headers, before any event of the body.
+        let evidence = attested(&response)?;
+        let response = match delivery {
+            ChatDelivery::Buffered => {
+                let parsed = read_gateway_json(response, MAX_CHAT_RESPONSE_BYTES, cancel)
+                    .await
+                    .map_err(response_error)?;
+                completion_response(parsed, "iDoris").map_err(response_error)?
             }
-            first
-                .to_str()
-                .map(Some)
-                .map_err(|_| invalid("iDoris evidence header is not valid UTF-8"))
+            ChatDelivery::Incremental(deltas) => {
+                let Some(p) = progress else {
+                    return Err(invalid("iDoris stream has no progress budget"));
+                };
+                let streamed = crate::stream::read(
+                    response,
+                    &p,
+                    started,
+                    cancel,
+                    "iDoris",
+                    Some(deltas),
+                    crate::stream::StreamEnd::Done,
+                )
+                .await
+                .map_err(|error| match error {
+                    ModelError::Unavailable(_) | ModelError::Cancelled => error,
+                    other => response_error(other),
+                })?;
+                CompletionResponse {
+                    message: Msg::assistant(Some(streamed.content), vec![]),
+                    usage: usage_of(streamed.usage),
+                    model_id: streamed.model,
+                }
+            }
         };
-        if header("x-idoris-served-locality")? != Some("loopback") {
-            return Err(invalid("iDoris did not attest loopback inference"));
-        }
-        let record_id = header("x-idoris-record-id")?
-            .filter(|id| {
-                !id.is_empty()
-                    && id.len() <= 128
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            })
-            .ok_or_else(|| invalid("iDoris response has no valid record ID"))?
-            .to_owned();
-        let cached = match header("x-idoris-cached")? {
-            None | Some("false") => false,
-            Some("true") => true,
-            _ => return Err(invalid("invalid iDoris cache evidence")),
-        };
-        let origin_record_id = if cached {
-            Some(
-                header("x-idoris-origin-record-id")?
-                    .filter(|id| {
-                        !id.is_empty()
-                            && id.len() <= 128
-                            && id
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    })
-                    .ok_or_else(|| invalid("cached iDoris response has no valid origin record ID"))?
-                    .to_owned(),
-            )
-        } else {
-            None
-        };
-        let parsed = read_gateway_json(response, MAX_CHAT_RESPONSE_BYTES, cancel)
-            .await
-            .map_err(response_error)?;
-        let response = completion_response(parsed, "iDoris").map_err(response_error)?;
         if response.model_id.is_none() {
             return Err(invalid("iDoris response has no actual model identity"));
         }
-        tracing::info!(idoris_record_id = %record_id, served_locality = "loopback", actual_model_id = ?response.model_id, cached, origin_record_id = ?origin_record_id, "iDoris completion");
+        tracing::info!(idoris_record_id = %evidence.record_id, served_locality = "loopback", actual_model_id = ?response.model_id, cached = evidence.cached, origin_record_id = ?evidence.origin_record_id, "iDoris completion");
         Ok(Served {
             provider: "idoris-local".into(),
             tier: Tier::Local,
             response,
-            idoris: Some(IdorisEvidence {
-                record_id,
-                served_locality: "loopback".into(),
-                cached,
-                origin_record_id,
-            }),
+            idoris: Some(evidence),
         })
     }
 
@@ -660,6 +740,65 @@ impl IdorisGateway {
     }
 }
 
+/// Buffered is today's whole answer. Incremental emits each content piece.
+enum ChatDelivery<'a> {
+    Buffered,
+    Incremental(&'a tokio::sync::mpsc::UnboundedSender<String>),
+}
+
+/// Evidence headers must be unambiguous: absent, or exactly one valid UTF-8
+/// value. Repeated or non-UTF-8 values are contradictory evidence and fail closed.
+fn attested(response: &reqwest::Response) -> Result<IdorisEvidence, ModelError> {
+    let header = |name: &str| -> Result<Option<&str>, ModelError> {
+        let mut values = response.headers().get_all(name).iter();
+        let Some(first) = values.next() else {
+            return Ok(None);
+        };
+        if values.next().is_some() {
+            return Err(invalid("iDoris sent a duplicated evidence header"));
+        }
+        first
+            .to_str()
+            .map(Some)
+            .map_err(|_| invalid("iDoris evidence header is not valid UTF-8"))
+    };
+    if header("x-idoris-served-locality")? != Some("loopback") {
+        return Err(invalid("iDoris did not attest loopback inference"));
+    }
+    let record_ok = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let record_id = header("x-idoris-record-id")?
+        .filter(|id| record_ok(id))
+        .ok_or_else(|| invalid("iDoris response has no valid record ID"))?
+        .to_owned();
+    let cached = match header("x-idoris-cached")? {
+        None | Some("false") => false,
+        Some("true") => true,
+        _ => return Err(invalid("invalid iDoris cache evidence")),
+    };
+    let origin_record_id = if cached {
+        Some(
+            header("x-idoris-origin-record-id")?
+                .filter(|id| record_ok(id))
+                .ok_or_else(|| invalid("cached iDoris response has no valid origin record ID"))?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    Ok(IdorisEvidence {
+        record_id,
+        served_locality: "loopback".into(),
+        cached,
+        origin_record_id,
+    })
+}
+
 /// Request body for the iDoris gateway. The lifecycle path whitelists request
 /// fields (`model, messages, stream, max_tokens, tools, response_format,
 /// chat_template_kwargs, disable_thinking`) and answers 400
@@ -688,6 +827,30 @@ fn contract_version_accepted(v: &str) -> bool {
     agent24_idoris::IdorisLock::embedded()
         .check_contract(v)
         .is_ok()
+}
+
+/// On-demand `stream: true` starts at contract 1.4.0. A missing, unparseable,
+/// or pre-release version does not have it.
+fn contract_supports_ondemand_stream(version: &str) -> bool {
+    let Some((major, minor, patch)) = parse_release(version) else {
+        return false;
+    };
+    (major, minor, patch) >= (1, 4, 0)
+}
+
+fn parse_release(version: &str) -> Option<(u64, u64, u64)> {
+    if version.split_once('-').is_some() {
+        return None;
+    }
+    let version = match version.split_once('+') {
+        Some((core, _)) => core,
+        None => version,
+    };
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    parts.next().is_none().then_some((major, minor, patch))
 }
 
 #[cfg(test)]
@@ -1159,6 +1322,248 @@ mod tests {
         assert!(
             matches!(result,Err(ModelError::Unavailable(message)) if message=="iDoris request timed out")
         );
+    }
+    #[test]
+    fn ondemand_stream_starts_at_contract_1_4() {
+        assert!(contract_supports_ondemand_stream("1.4.0"));
+        assert!(contract_supports_ondemand_stream("1.4.0+build"));
+        assert!(contract_supports_ondemand_stream("1.10.0"));
+        assert!(!contract_supports_ondemand_stream("1.3.9"));
+        assert!(!contract_supports_ondemand_stream("1.4.0-rc1"));
+        assert!(!contract_supports_ondemand_stream(""));
+        assert!(!contract_supports_ondemand_stream("1.4"));
+    }
+
+    #[derive(Clone, Copy)]
+    enum ChatScript {
+        Json(&'static str),
+        Sse(&'static str),
+        Hang,
+    }
+
+    async fn streaming_gateway(
+        contract: &'static str,
+        chat: ChatScript,
+    ) -> (IdorisGateway, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base =
+            reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saved = posts.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let saved = saved.clone();
+                tokio::spawn(async move {
+                    let mut data = Vec::new();
+                    let mut buf = [0_u8; 4096];
+                    loop {
+                        let n = socket.read(&mut buf).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        data.extend_from_slice(&buf[..n]);
+                        if let Some(end) = data.windows(4).position(|s| s == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&data[..end]);
+                            let len = headers
+                                .lines()
+                                .find_map(|s| {
+                                    s.split_once(':')
+                                        .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            if data.len() >= end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&data);
+                    if text.starts_with("POST ") {
+                        let body = text
+                            .split_once("\r\n\r\n")
+                            .map(|(_, body)| body.to_owned())
+                            .unwrap_or_default();
+                        saved.lock().unwrap().push(body);
+                        match chat {
+                            ChatScript::Hang => {
+                                socket
+                                    .write_all(
+                                        b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+                                    )
+                                    .await
+                                    .unwrap();
+                                std::future::pending::<()>().await;
+                            }
+                            ChatScript::Json(body) | ChatScript::Sse(body) => {
+                                let kind = if matches!(chat, ChatScript::Sse(_)) {
+                                    "text/event-stream"
+                                } else {
+                                    "application/json"
+                                };
+                                let head = format!(
+                                    "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\nx-idoris-served-locality: loopback\r\nx-idoris-record-id: rec-1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                socket.write_all(head.as_bytes()).await.unwrap();
+                                socket.write_all(body.as_bytes()).await.unwrap();
+                            }
+                        }
+                    } else {
+                        let body = format!(
+                            r#"{{"service":"idoris","version":"0.7.0","contract_version":"{contract}","instance_id":"fixture","dev_no_key_enabled":false}}"#
+                        );
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        socket.write_all(head.as_bytes()).await.unwrap();
+                        socket.write_all(body.as_bytes()).await.unwrap();
+                    }
+                });
+            }
+        });
+        let gateway = IdorisGateway {
+            base,
+            key: HeaderValue::from_static("Bearer idk_fixture"),
+            client: base_client_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
+            request_timeout: Duration::from_secs(5),
+            embedding_enabled: std::sync::atomic::AtomicBool::new(true),
+        };
+        (gateway, posts)
+    }
+
+    fn chat_req(tools: Vec<ToolSpec>) -> CompletionRequest {
+        CompletionRequest {
+            messages: vec![Msg::user("hi")],
+            model: None,
+            tools,
+            response_format: None,
+            max_tokens: None,
+            disable_thinking: false,
+            idoris_headroom_confirmed: false,
+            progress: None,
+            temperature: None,
+        }
+    }
+
+    async fn take_stream(
+        gateway: &IdorisGateway,
+        req: &CompletionRequest,
+    ) -> (Result<Served, ModelError>, Vec<String>) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let result = gateway
+            .complete_streamed(
+                TaskProfile::default(),
+                req,
+                &CancellationToken::new(),
+                None,
+                "inf-1",
+                &tx,
+            )
+            .await;
+        drop(tx);
+        let mut deltas = Vec::new();
+        while let Some(piece) = rx.recv().await {
+            deltas.push(piece);
+        }
+        (result, deltas)
+    }
+
+    #[tokio::test]
+    async fn contract_1_4_streams_each_content_piece() {
+        let sse = concat!(
+            "data: {\"model\":\"served-model\",\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"secret\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (gateway, posts) = streaming_gateway("1.4.0", ChatScript::Sse(sse)).await;
+        let (result, deltas) = take_stream(&gateway, &chat_req(vec![])).await;
+        let served = result.unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(posts.lock().unwrap().last().unwrap()).unwrap();
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert!(body.get("tools").is_none());
+        assert_eq!(deltas, vec!["Hel".to_owned(), "lo".to_owned()]);
+        assert_eq!(served.response.message.content.as_deref(), Some("Hello"));
+        assert!(!served.response.message.content.unwrap().contains("secret"));
+        assert_eq!(served.response.model_id.as_deref(), Some("served-model"));
+        assert_eq!(
+            (
+                served.response.usage.prompt_tokens,
+                served.response.usage.completion_tokens,
+                served.response.usage.total_tokens
+            ),
+            (4, 2, 6)
+        );
+        assert_eq!(served.idoris.unwrap().record_id, "rec-1");
+    }
+
+    #[tokio::test]
+    async fn contract_1_3_emits_the_whole_answer_once() {
+        let (gateway, posts) = streaming_gateway(
+            "1.3.0",
+            ChatScript::Json(
+                r#"{"model":"legacy-model","choices":[{"message":{"role":"assistant","content":"whole answer"}}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#,
+            ),
+        )
+        .await;
+        let (result, deltas) = take_stream(&gateway, &chat_req(vec![])).await;
+        let served = result.unwrap();
+        let body: serde_json::Value = serde_json::from_str(&posts.lock().unwrap()[0]).unwrap();
+        assert_eq!(body["stream"], false);
+        assert!(body.get("stream_options").is_none());
+        assert_eq!(deltas, vec!["whole answer".to_owned()]);
+        assert_eq!(served.response.model_id.as_deref(), Some("legacy-model"));
+        assert_eq!(served.response.usage.total_tokens, 5);
+    }
+
+    #[tokio::test]
+    async fn tools_stay_on_the_buffered_request() {
+        let (gateway, posts) = streaming_gateway(
+            "1.4.0",
+            ChatScript::Json(
+                r#"{"model":"tool-model","choices":[{"message":{"role":"assistant","content":"no tools"}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#,
+            ),
+        )
+        .await;
+        let req = chat_req(vec![ToolSpec {
+            name: "lookup".into(),
+            description: "lookup".into(),
+            parameters: serde_json::json!({"type": "object"}),
+        }]);
+        let (result, deltas) = take_stream(&gateway, &req).await;
+        result.unwrap();
+        let body: serde_json::Value = serde_json::from_str(&posts.lock().unwrap()[0]).unwrap();
+        assert_eq!(body["stream"], false);
+        assert!(body.get("tools").is_some());
+        assert_eq!(deltas, vec!["no tools".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn missing_evidence_fails_before_the_body_is_read() {
+        let (gateway, _) = streaming_gateway("1.4.0", ChatScript::Hang).await;
+        let raced = tokio::time::timeout(
+            Duration::from_secs(2),
+            take_stream(&gateway, &chat_req(vec![])),
+        )
+        .await;
+        let (result, _) = raced.expect("evidence check waited on the body");
+        match result {
+            Err(ModelError::Provider(message)) => {
+                assert!(message.contains("loopback"), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
 

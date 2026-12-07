@@ -4,7 +4,9 @@
 //! all of it before the call's `deadline`. Only `data:` events count as
 //! coming: a comment (`: keep-alive`), an `event:` or an `id:` line moves no
 //! timer. A stream that ends before `[DONE]` and before any `finish_reason`
-//! is a backend that broke off, not an answer.
+//! is a backend that broke off, not an answer. `StreamEnd::Done` (iDoris
+//! on-demand) accepts only `[DONE]`. Each non-empty `delta.content` can be
+//! handed to the caller as it arrives; `delta.reasoning` is not content.
 
 use std::time::{Duration, Instant};
 
@@ -48,8 +50,28 @@ struct Delta {
     content: Option<String>,
 }
 
+/// What closes the answer. OpenAI-compatible callers accept a `finish_reason`
+/// and then a clean end. iDoris on-demand streams are done only at `[DONE]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StreamEnd {
+    FinishOrDone,
+    Done,
+}
+
+/// Forwards one non-empty answer piece. A dropped receiver is not a failure:
+/// the caller still returns the finished answer.
+pub(crate) fn push_delta(deltas: &tokio::sync::mpsc::UnboundedSender<String>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if deltas.send(text.to_owned()).is_err() {
+        // The caller dropped the receiver. Keep reading so the answer still completes.
+        tracing::debug!("chat delta receiver dropped");
+    }
+}
+
 /// When the next event must have come by, and what it is called if it has not.
-fn due(p: &Progress, started: Instant, last: Option<Instant>) -> (Instant, String) {
+pub(crate) fn due(p: &Progress, started: Instant, last: Option<Instant>) -> (Instant, String) {
     let (at, what) = match last {
         None => (
             started.checked_add(p.first_chunk),
@@ -91,6 +113,8 @@ pub(crate) async fn read(
     started: Instant,
     cancel: &CancellationToken,
     name: &str,
+    deltas: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
+    end: StreamEnd,
 ) -> Result<Streamed, ModelError> {
     let mut out = Streamed::default();
     let (mut pending, mut data, mut total) = (Vec::<u8>::new(), None::<String>, 0usize);
@@ -111,7 +135,9 @@ pub(crate) async fn read(
             // The end. Without [DONE] or a finish_reason, the backend broke off.
             // An event not ended by a blank line is no event (the SSE rule), so
             // a `[DONE]` written without one does not count either.
-            return if finished {
+            // iDoris requires [DONE] even after a finish_reason.
+            let complete = finished && end == StreamEnd::FinishOrDone;
+            return if complete {
                 Ok(out)
             } else {
                 Err(ModelError::Unavailable(format!(
@@ -147,7 +173,7 @@ pub(crate) async fn read(
                 if event == "[DONE]" {
                     return Ok(out);
                 }
-                finished |= take(&mut out, &event, name)?;
+                finished |= take(&mut out, &event, name, deltas)?;
             } else if let Some(v) = line.strip_prefix("data:") {
                 let v = v.strip_prefix(' ').unwrap_or(v);
                 // Several data lines of one event are one value, joined by line breaks.
@@ -167,14 +193,26 @@ pub(crate) async fn read(
 }
 
 /// Adds one event to `out`; whether it finished the answer.
-fn take(out: &mut Streamed, event: &str, name: &str) -> Result<bool, ModelError> {
+fn take(
+    out: &mut Streamed,
+    event: &str,
+    name: &str,
+    deltas: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
+) -> Result<bool, ModelError> {
     let chunk: Chunk = serde_json::from_str(event).map_err(|e| {
         ModelError::Provider(format!("{name} returned an event that is not JSON: {e}"))
     })?;
-    if chunk.error.is_some() {
-        return Err(ModelError::Unavailable(format!(
-            "{name}: the backend failed while it wrote"
-        )));
+    if let Some(error) = chunk.error {
+        // Keep the old sentence so a frame with no message reads as before.
+        let message = error
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .filter(|message| !message.is_empty());
+        let detail = match message {
+            Some(message) => format!("{name}: the backend failed while it wrote: {message}"),
+            None => format!("{name}: the backend failed while it wrote"),
+        };
+        return Err(ModelError::Unavailable(detail));
     }
     if out.model.is_none() {
         out.model = chunk.model.filter(|m| !m.is_empty());
@@ -185,6 +223,11 @@ fn take(out: &mut Streamed, event: &str, name: &str) -> Result<bool, ModelError>
     let mut finished = false;
     for c in chunk.choices {
         if let Some(text) = c.delta.and_then(|d| d.content) {
+            if !text.is_empty()
+                && let Some(tx) = deltas
+            {
+                push_delta(tx, &text);
+            }
             out.content.push_str(&text);
         }
         finished |= c.finish_reason.is_some();

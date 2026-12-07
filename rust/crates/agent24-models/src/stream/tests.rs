@@ -791,3 +791,113 @@ async fn a_backend_that_hangs_up_while_a_large_prompt_is_written_is_unavailable(
         assert!(m.contains("error sending request"), "{m}");
     }
 }
+
+async fn sse_response(body: &str) -> reqwest::Response {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let body = body.to_owned();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = request(&mut socket).await;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        );
+        if socket.write_all(head.as_bytes()).await.is_ok() {
+            socket.write_all(body.as_bytes()).await.ok();
+        }
+    });
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(url)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn read_sse(
+    body: &str,
+    deltas: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
+    end: super::StreamEnd,
+) -> Result<super::Streamed, ModelError> {
+    super::read(
+        sse_response(body).await,
+        &progress(2_000, 2_000, 5_000),
+        Instant::now(),
+        &CancellationToken::new(),
+        "stub",
+        deltas,
+        end,
+    )
+    .await
+}
+
+fn unavailable_stream(result: Result<super::Streamed, ModelError>) -> String {
+    match result {
+        Err(ModelError::Unavailable(message)) => message,
+        other => panic!("not Unavailable: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn deltas_are_content_pieces_and_none_keeps_the_old_read() {
+    let body = concat!(
+        "data: {\"model\":\"served\",\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning\":\"secret\",\"content\":\"\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n",
+        "data: {\"model\":\"later\",\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let streamed = read_sse(body, Some(&tx), super::StreamEnd::Done)
+        .await
+        .unwrap();
+    drop(tx);
+    let mut got = Vec::new();
+    while let Some(piece) = rx.recv().await {
+        got.push(piece);
+    }
+    assert_eq!(got, vec!["Hel".to_owned(), "lo".to_owned()]);
+    assert_eq!(streamed.content, "Hello");
+    assert!(!streamed.content.contains("secret"));
+    assert_eq!(streamed.model.as_deref(), Some("served"));
+    let plain = read_sse(body, None, super::StreamEnd::FinishOrDone)
+        .await
+        .unwrap();
+    assert_eq!(plain, streamed);
+
+    // A dropped receiver is not a failed answer.
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    drop(rx);
+    let streamed = read_sse(body, Some(&tx), super::StreamEnd::Done)
+        .await
+        .unwrap();
+    assert_eq!(streamed.content, "Hello");
+}
+
+#[tokio::test]
+async fn an_error_frame_or_a_missing_done_fails_the_read() {
+    let err = "data: {\"error\":{\"type\":\"upstream_stream_aborted\",\"message\":\"upstream died\"}}\n\n";
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let message = unavailable_stream(read_sse(err, Some(&tx), super::StreamEnd::Done).await);
+    assert!(message.contains("upstream died"), "{message}");
+    assert!(message.contains("failed while it wrote"), "{message}");
+
+    let cut = "data: {\"choices\":[{\"delta\":{\"content\":\"half\"}}]}\n\n";
+    let message = unavailable_stream(read_sse(cut, Some(&tx), super::StreamEnd::Done).await);
+    assert!(message.contains("ended before"), "{message}");
+
+    // None + FinishOrDone is the OpenAI rule: finish_reason, then end, is whole.
+    let finished = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"whole\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+    );
+    let plain = read_sse(finished, None, super::StreamEnd::FinishOrDone)
+        .await
+        .unwrap();
+    assert_eq!(plain.content, "whole");
+    let message = unavailable_stream(read_sse(finished, None, super::StreamEnd::Done).await);
+    assert!(message.contains("ended before"), "{message}");
+}

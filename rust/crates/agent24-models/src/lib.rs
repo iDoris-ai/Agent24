@@ -426,7 +426,16 @@ impl OpenAiCompatProvider {
             };
             return self.answer(parsed?);
         }
-        let s = stream::read(response, p, started, cancel, &self.name).await?;
+        let s = stream::read(
+            response,
+            p,
+            started,
+            cancel,
+            &self.name,
+            None,
+            stream::StreamEnd::FinishOrDone,
+        )
+        .await?;
         Ok(CompletionResponse {
             message: Msg {
                 role: "assistant".to_owned(),
