@@ -57,6 +57,7 @@ import './chat/chat.css'
 import { setConversationSkill, skillForConversation } from './chat/session-skill'
 import { userWords } from './chat/user-words'
 import { showingConversation } from '../nav/places'
+import { takeOrdinaryChat } from './chat/ordinary-chat'
 
 /** M1-T14: what `/api/v1/chat` ACTUALLY did with an explicit "记住…" turn —
  *  read off the response field, never off the model's own reply text (the
@@ -262,6 +263,9 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   const [checkingWeb, setCheckingWeb] = useState(false)
   const [thinking, setThinking] = useState<'direct' | 'deep'>('direct')
   const [loading, setLoading] = useState(false)
+  // UI-59: true once the ordinary reply's first delta is on screen, so the
+  // thinking bubble gives way to that message. Input and send stay as they are.
+  const [replyStarted, setReplyStarted] = useState(false)
   // One id per conversation. ChatPage stays mounted for the whole app
   // lifetime (M1-T14), so a new conversation is started explicitly via
   // `newChat` below, which swaps in a fresh id.
@@ -289,6 +293,10 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const draft = useKnowledgeDraft()
   const requestInFlight = useRef(false)
+  // UI-59: bumped when a streamed ordinary turn is dropped, so its deltas
+  // cannot land in the conversation that replaced it.
+  const turnToken = useRef(0)
+  const streamCancel = useRef<(() => void) | null>(null)
   // L7-K2: onboarding in progress for this chat, keyed by session. Not the model.
   const onboard = useRef(new Map<string, OnboardStep>())
   /** L9-1b: the template each conversation's form fill uses, for the turns that answer it. */
@@ -313,6 +321,12 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   useEffect(() => { setChatBusy(loading) }, [loading])
   useEffect(() => { showingConversation(sessionId) }, [sessionId])
   useEffect(() => () => { showingConversation(null) }, [])
+  useEffect(() => () => {
+    turnToken.current += 1
+    const cancel = streamCancel.current
+    streamCancel.current = null
+    cancel?.()
+  }, [])
 
   // Every change to a conversation with a prompt in it is saved, memory
   // paused or not (David 11-08).
@@ -798,14 +812,25 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     await requestReply(messages.length, request, said?.role === 'user' && said.content === text.trim())
   }
 
-  // Issue #1517: start a fresh conversation. Disabled while a reply is in
-  // flight (the chat call is a single blocking IPC with no abort handle, so
-  // the button is disabled rather than aborting) — hence no stale reply can
-  // land in the new conversation.
+  // Issue #1517: start a fresh conversation. The button stays disabled while
+  // a reply is in flight. A streamed ordinary turn can still be dropped from
+  // here (history opens another conversation): its HTTP request is cancelled
+  // and later deltas are ignored. A blocking turn has nothing to cancel.
+  const abandonStream = (): boolean => {
+    const cancel = streamCancel.current
+    if (!cancel) return false
+    turnToken.current += 1
+    streamCancel.current = null
+    cancel()
+    requestInFlight.current = false
+    setLoading(false)
+    setReplyStarted(false)
+    return true
+  }
   // A skill is chosen only for a conversation that has no turns yet, so
   // every turn of a skill conversation goes to /runs from the first one.
   const startNewChat = (skill: string | null) => {
-    if (requestInFlight.current) return
+    if (requestInFlight.current && !abandonStream()) return
     switchGen.current += 1
     setMessages([])
     setInput('')
@@ -827,7 +852,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   // back when it is opened again.
   const drafts = useRef(new Map<string, string>())
   const showPanel = () => {
-    if (requestInFlight.current) return
+    if (requestInFlight.current && !abandonStream()) return
     // Already the panel: its draft, skill and document stay. A conversation
     // still loading is not shown over it.
     if (messages.length === 0) {
@@ -842,7 +867,9 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   // is in flight, for the same reason as `newChat`. It continues under its
   // own session_id; Knowledge turns start a new run session.
   const openSaved = async (id: string) => {
-    if (requestInFlight.current) return
+    // The open conversation's own row stays clickable while it streams.
+    if (requestInFlight.current && id === sessionId) return
+    if (requestInFlight.current && !abandonStream()) return
     const gen = ++switchGen.current
     showingConversation(id)
     // Already open: nothing to load (the page may be newer than the file);
@@ -929,6 +956,9 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     requestInFlight.current = true
     setDelivery(index, { kind: 'sending' })
     setLoading(true)
+    // Click (or the headroom confirm) → first delta. `sentAt` below stays the
+    // old one-shot clock, after the web and knowledge checks.
+    const askedAt = performance.now()
 
     const last = request.messages.at(-1)
     const consent = confirmExplicitWeb(request.messages.at(-2)?.content, last?.content ?? '')
@@ -976,11 +1006,8 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       return
     }
 
-    // ME4-desktop-model-ui: total wall-clock time for THIS call, timed on the
-    // renderer side with performance.now() (monotonic, sub-ms) — `/api/v1/chat`
-    // is a single blocking call today (no streaming), so this IS the reply's
-    // whole latency; extractServerReported still gets first crack at it in
-    // case a future daemon response reports its own (see chat-latency.ts).
+    // One-shot total, from the moment we ask the model. A stream's 首字 uses
+    // `askedAt` (the click); a one-shot body leaves firstToken null.
     const sentAt = performance.now()
 
     // Asked of main on every turn: it may have turned On since the page opened.
@@ -1020,14 +1047,36 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
     // An incomplete remote setup says so; anything else keeps the longer note.
     const knowledgeNotice = knowledgeNoticeFor(knowledge, knowledgeDown)
 
-    // Call backend LLM gateway via IPC proxy
+    const myTurn = turnToken.current
+    let streamed = ''
+    let drafted = false
+    let clientFirst: number | null = null
     try {
-      const res = await window.agent24.backendProxy({
-        method: 'POST',
-        path: '/api/v1/chat',
-        body: request,
+      const res = await takeOrdinaryChat(request, {
+        alive: () => turnToken.current === myTurn,
+        onDelta: (full) => {
+          if (turnToken.current !== myTurn) return
+          if (clientFirst === null) clientFirst = performance.now() - askedAt
+          const place = drafted
+          drafted = true
+          streamed = full
+          setReplyStarted(true)
+          setMessages(prev => place && prev.at(-1)?.role === 'assistant'
+            ? prev.map((m, i) => (i === prev.length - 1 ? { ...m, content: full } : m))
+            : [...prev, { role: 'assistant', content: full }])
+        },
+        arm: (cancel) => { streamCancel.current = cancel },
       })
+      if (turnToken.current !== myTurn || res === 'cancelled') return
+      streamCancel.current = null
+      const dropDraft = (): void => {
+        if (!drafted) return
+        drafted = false
+        setReplyStarted(false)
+        setMessages(prev => (prev.at(-1)?.role === 'assistant' ? prev.slice(0, -1) : prev))
+      }
       if (!res.ok) {
+        dropDraft()
         // v1 error envelope { error: { code, message } }
         const err = (res.data as { error?: { code?: string; message?: string } } | null)?.error
         if (err?.code === 'idoris_headroom_confirmation_required') {
@@ -1050,7 +1099,8 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
         throw failure
       }
       const totalMs = performance.now() - sentAt
-      const reply = (res.data as { message?: { content?: string } })?.message?.content ?? t('reply.empty')
+      const serverText = (res.data as { message?: { content?: string } })?.message?.content
+      const reply = typeof serverText === 'string' ? serverText : (streamed || t('reply.empty'))
       const server = extractServerReported(res.data)
       // M1-T14: a deterministic receipt — present only when this prompt was
       // an explicit "记住…" and session_id was set; absent otherwise.
@@ -1067,11 +1117,14 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       const suffix: ReplyLatency = {
         modelName: server.modelId,
         tier: server.tier,
-        firstTokenMs: server.firstTokenMs,
+        firstTokenMs: drafted ? clientFirst : server.firstTokenMs,
         totalMs: server.totalMs ?? totalMs,
       }
+      const assistant: AssistantMessage = { role: 'assistant', content: reply, suffix, memoryReceipt, knowledgeNotice, ...(knowledgeDown ? { knowledgeDown } : {}) }
       setDelivery(index, { kind: 'sent' })
-      setMessages(prev => [...prev, { role: 'assistant', content: reply, suffix, memoryReceipt, knowledgeNotice, ...(knowledgeDown ? { knowledgeDown } : {}) }])
+      setMessages(prev => drafted && prev.at(-1)?.role === 'assistant'
+        ? prev.map((m, i) => (i === prev.length - 1 ? assistant : m))
+        : [...prev, assistant])
     } catch (e) {
       setDelivery(index, { kind: 'notSent' })
       // `failure.code` above is the only input: `backend_not_ready` gets the
@@ -1081,8 +1134,12 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
         : t('reply.connectionError', { error: String(e) })
       setMessages(prev => [...prev, { role: 'assistant', content, warning: true }])
     } finally {
-      requestInFlight.current = false
-      setLoading(false)
+      if (turnToken.current === myTurn) {
+        streamCancel.current = null
+        requestInFlight.current = false
+        setLoading(false)
+        setReplyStarted(false)
+      }
     }
   }
 
@@ -1336,7 +1393,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
             </div>
           </div>
         ))}
-        {loading && (
+        {loading && !replyStarted && (
           <div className="message assistant">
             <div className="message-avatar"><BrandMark /></div>
             <div className="message-bubble message-thinking">

@@ -16,6 +16,7 @@ import { tryDataDir } from '../data-dir'
 import { revealDaemonLog } from '../startup-log'
 import { startupSnapshot } from '../../shared/startup-gate'
 import { findAllowedRoute, proxyError, timeoutFor, withKnowledgeBinding } from '../backend-proxy'
+import { openChatStream } from '../chat-stream'
 import { daemonFloorReader } from '../knowledge-entry-floor'
 import { defaultPublicWebExec, installedAgentReach, parsePublicWebSearchInput, searchPublicWeb } from '../public-web-search'
 import { approvalConfirmShown } from '../elevated-request'
@@ -929,6 +930,38 @@ export function registerIpcHandlers(options: {
     const forwarded = withKnowledgeBinding(route, req, knowledge()?.bindingForRun() ?? null)
     if (!forwarded) return proxyError('invalid_request', 'A run is created from a JSON object')
     return proxyToBackend(forwarded, timeoutFor(route))
+  })
+
+  // UI-59: one streamed POST /api/v1/chat per id. The renderer cannot name a path.
+  const chatStreams = new Map<string, { cancel: () => void }>()
+  handle(IpcChannels.ChatStreamStart, (event, body: unknown) => {
+    const conn = daemonConnection()
+    if (!conn) return proxyError('backend_not_ready', 'Backend daemon is not ready (no announced port or credential)')
+    const id = randomBytes(8).toString('hex')
+    const sender = event.sender
+    const opened = openChatStream(conn, body, (notice) => {
+      if (!sender.isDestroyed()) sender.send(IpcChannels.ChatStreamEvent, { id, ...notice })
+    })
+    chatStreams.set(id, opened)
+    const drop = (): void => {
+      const row = chatStreams.get(id)
+      if (!row) return
+      chatStreams.delete(id)
+      row.cancel()
+    }
+    sender.once('destroyed', drop)
+    void opened.settled.finally(() => {
+      chatStreams.delete(id)
+      try { sender.removeListener('destroyed', drop) } catch { /* window already gone */ }
+    })
+    return { id }
+  })
+  handle(IpcChannels.ChatStreamCancel, (_event, id: unknown) => {
+    if (typeof id !== 'string') return
+    const row = chatStreams.get(id)
+    if (!row) return
+    chatStreams.delete(id)
+    row.cancel()
   })
 
   const withLocal = (status: KnowledgeStatus | null): KnowledgeStatus | null => {

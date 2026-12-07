@@ -50,6 +50,11 @@ export const IpcChannels = {
   AppSetLocale: 'app:set-locale',
   ShellOpenExternal: 'shell:open-external',
   BackendProxy: 'backend:proxy',
+  // UI-59: ordinary chat, streamed. The renderer names no path; main posts
+  // only `/api/v1/chat`. Events go to the window that started the turn.
+  ChatStreamStart: 'chat:stream-start',
+  ChatStreamCancel: 'chat:stream-cancel',
+  ChatStreamEvent: 'chat:stream-event',
   // UI-43: ordinary chat's public web search. Main runs the fixed agent-reach.
   PublicWebSearch: 'public-web:search',
   BackendEndpoint: 'backend:endpoint',
@@ -529,6 +534,21 @@ export interface BackendProxyResponse {
   status: number
   data: unknown
 }
+
+/** One SSE notice from `POST /api/v1/chat` with `stream: true`, or the whole
+ *  JSON body when the daemon did not speak SSE. `id` is added on the wire. */
+export type ChatStreamNotice =
+  | { kind: 'delta'; text: string }
+  | { kind: 'done'; data: unknown }
+  | { kind: 'error'; data: unknown }
+  | { kind: 'response'; response: BackendProxyResponse }
+
+export type ChatStreamEvent = ChatStreamNotice & { id: string }
+
+/** `start` resolves with an id while events follow, or with the daemon's
+ *  JSON when the failure is known before a stream exists (daemon not ready,
+ *  body refused). */
+export type ChatStreamStartResult = { id: string } | BackendProxyResponse
 
 /** OSI-1: main → renderer while `OsPackageInstall` is downloading. */
 export interface OsPackageProgress {

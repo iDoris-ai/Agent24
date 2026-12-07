@@ -53,6 +53,8 @@ import {
   type DeliverResult,
   type BackendProxyRequest,
   type BackendProxyResponse,
+  type ChatStreamEvent,
+  type ChatStreamStartResult,
   type ApprovalDecisionInput,
   type CreativeViewBounds,
   type CreativeViewResult,
@@ -133,6 +135,16 @@ const api = {
     ipcRenderer.invoke(IpcChannels.PublicWebSearch, input),
   backendProxy: (req: BackendProxyRequest): Promise<BackendProxyResponse> =>
     ipcRenderer.invoke(IpcChannels.BackendProxy, req),
+  /** UI-59: ordinary chat. `start` returns an id; events are that turn only. Cancel aborts the daemon call. */
+  chatStream: {
+    start: (body: unknown): Promise<ChatStreamStartResult> => ipcRenderer.invoke(IpcChannels.ChatStreamStart, body),
+    cancel: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatStreamCancel, id),
+    onEvent: (cb: (event: ChatStreamEvent) => void): (() => void) => {
+      const listener = (_event: unknown, event: ChatStreamEvent): void => cb(event)
+      ipcRenderer.on(IpcChannels.ChatStreamEvent, listener)
+      return () => ipcRenderer.removeListener(IpcChannels.ChatStreamEvent, listener)
+    },
+  },
   /** Sin90 write. Main attaches the human key. The page never sees the key. */
   sin90Write: (req: unknown): Promise<BackendProxyResponse> =>
     ipcRenderer.invoke(IpcChannels.Sin90Write, req),

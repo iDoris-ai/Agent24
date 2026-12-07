@@ -8,8 +8,39 @@ import { chatMessages } from './Chat.i18n'
 import { chatHistorySummary } from '../../shared/chat-history'
 import { resetConversationSkillsForTests } from './chat/session-skill'
 import { aside, resetSkillListing, skillListing } from './chat/skill-list-aside'
+import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, type ChatHistoryRecord } from '../../shared/chat-history'
+import { openConversation, resetHistoryStore } from './chat/history'
+import type { ChatStreamEvent, ChatStreamNotice } from '../../shared/ipc-types'
 
 const mockBackendProxy = vi.fn()
+
+function installChatStream() {
+  const listeners = new Set<(event: ChatStreamEvent) => void>()
+  let markReady: () => void = () => {}
+  const ready = new Promise<void>((resolve) => { markReady = resolve })
+  const cancel = vi.fn(async () => {})
+  Object.assign(window.agent24, {
+    chatStream: {
+      start: async () => {
+        markReady()
+        return { id: 'stream-1' }
+      },
+      cancel,
+      onEvent: (cb: (event: ChatStreamEvent) => void) => {
+        listeners.add(cb)
+        return () => { listeners.delete(cb) }
+      },
+    },
+  })
+  return {
+    cancel,
+    ready,
+    emit(event: ChatStreamNotice) {
+      const wire = { ...event, id: 'stream-1' } as ChatStreamEvent
+      for (const cb of [...listeners]) cb(wire)
+    },
+  }
+}
 
 /** What a Knowledge turn's run carries besides its prompt (UI-23). */
 const knowledgeBody = (text: string, before: string | null = null) => {
@@ -444,6 +475,113 @@ describe('ChatPage', () => {
 
     await waitFor(() => expect(screen.getByText('Hello from AI!')).toBeInTheDocument())
     expect(screen.queryByText(/已记住|记忆已暂停|记住失败/)).not.toBeInTheDocument()
+  })
+
+  it('shows the reply as deltas arrive, then a suffix with 首字', async () => {
+    const { emit, ready } = installChatStream()
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: 'Hi there' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    expect(await screen.findByText('思考中…')).toBeInTheDocument()
+    fireEvent.change(textarea, { target: { value: 'more' } })
+    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
+    await ready
+    await act(async () => {})
+    emit({ kind: 'delta', text: '你' })
+    emit({ kind: 'delta', text: '好世界' })
+    expect(await screen.findByText('你好世界')).toBeInTheDocument()
+    expect(screen.queryByText('思考中…')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
+    emit({
+      kind: 'done',
+      data: {
+        message: { content: '你好世界' },
+        model_id: 'Qwen3.6',
+        tier: 'local',
+        latency_ms: 1800,
+        memory_receipt: 'saved',
+      },
+    })
+    expect(await screen.findByText(/Qwen3\.6 · 本地 · 首字 .+ · 用时 1\.8 秒/)).toBeInTheDocument()
+    expect(screen.getByText('✓ 已记住，可在「记忆」页查看或撤回')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
+  })
+
+  it('shows the same failure as a non-streaming error, and marks the prompt not sent', async () => {
+    const { emit, ready } = installChatStream()
+    render(<ChatPage />)
+    fireEvent.change(screen.getByPlaceholderText(/输入消息/), { target: { value: 'test' } })
+    fireEvent.keyDown(screen.getByPlaceholderText(/输入消息/), { key: 'Enter', shiftKey: false })
+    await screen.findByText('思考中…')
+    await ready
+    await act(async () => {})
+    emit({ kind: 'error', data: { error: { code: 'provider_unavailable', message: 'Service unavailable' } } })
+    expect(await screen.findByText(/对话请求失败/)).toBeInTheDocument()
+    expect(screen.getByText('未发送')).toBeInTheDocument()
+    expect(screen.queryByText(/用时/)).not.toBeInTheDocument()
+  })
+
+  it('drops a late delta after the conversation changes', async () => {
+    resetHistoryStore()
+    const other: ChatHistoryRecord = {
+      format: CHAT_HISTORY_FORMAT, version: CHAT_HISTORY_VERSION, id: 'chat_other', title: '别处', title_source: 'prompt',
+      group_id: null, archived_at: null, runs: [], pending: [], initiator: 'user', unseen: [],
+      created_at: '2026-11-07T10:00:00.000Z', updated_at: '2026-11-07T10:00:02.000Z',
+      messages: [
+        { role: 'user', content: '别处的问题', at: '2026-11-07T10:00:00.000Z', delivered: true },
+        { role: 'assistant', content: '别处的回答', at: '2026-11-07T10:00:01.000Z', run_id: null, latency: null },
+      ],
+    }
+    const { emit, cancel, ready } = installChatStream()
+    Object.assign(window.agent24, {
+      chatHistory: {
+        get: async (id: string) => (id === 'chat_other' ? other : null),
+        save: async (record: ChatHistoryRecord) => chatHistorySummary(record),
+        list: async () => [],
+      },
+    })
+    render(<ChatPage />)
+    fireEvent.change(screen.getByPlaceholderText(/输入消息/), { target: { value: 'stream me' } })
+    fireEvent.keyDown(screen.getByPlaceholderText(/输入消息/), { key: 'Enter', shiftKey: false })
+    await screen.findByText('思考中…')
+    await ready
+    await act(async () => {})
+    emit({ kind: 'delta', text: '流式甲' })
+    expect(await screen.findByText('流式甲')).toBeInTheDocument()
+    await act(async () => { openConversation('chat_other') })
+    expect(await screen.findByText('别处的回答')).toBeInTheDocument()
+    emit({ kind: 'delta', text: '不该出现' })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.queryByText('流式甲')).not.toBeInTheDocument()
+    expect(screen.queryByText('不该出现')).not.toBeInTheDocument()
+    expect(cancel).toHaveBeenCalled()
+  })
+
+  it('keeps streaming when the open conversation is opened again', async () => {
+    resetHistoryStore()
+    const saved: string[] = []
+    const { emit, cancel, ready } = installChatStream()
+    Object.assign(window.agent24, {
+      chatHistory: {
+        get: async () => null,
+        save: async (record: ChatHistoryRecord) => { saved.push(record.id); return chatHistorySummary(record) },
+        list: async () => [],
+      },
+    })
+    render(<ChatPage />)
+    fireEvent.change(screen.getByPlaceholderText(/输入消息/), { target: { value: 'stream me' } })
+    fireEvent.keyDown(screen.getByPlaceholderText(/输入消息/), { key: 'Enter', shiftKey: false })
+    await screen.findByText('思考中…')
+    await ready
+    await act(async () => {})
+    emit({ kind: 'delta', text: '流式甲' })
+    expect(await screen.findByText('流式甲')).toBeInTheDocument()
+    await waitFor(() => expect(saved.length).toBeGreaterThan(0))
+    await act(async () => { openConversation(saved[0]!) })
+    expect(cancel).not.toHaveBeenCalled()
+    emit({ kind: 'delta', text: '乙' })
+    expect(await screen.findByText('流式甲乙')).toBeInTheDocument()
   })
 
   it('clicking a suggestion sends it as a message', async () => {
