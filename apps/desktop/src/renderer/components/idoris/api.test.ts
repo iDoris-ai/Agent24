@@ -39,6 +39,13 @@ describe('iDoris response validation', () => {
     expect(parseStatus(status)).toEqual(status)
     expect(parseOperation(operation)).toEqual(operation)
   })
+  it('reads the last setup rejection, and an unknown one as none, without failing the status', () => {
+    expect(parseStatus({ ...status, last_setup_code: 'engine_not_installed' }).last_setup_code).toBe('engine_not_installed')
+    expect(parseStatus({ ...status, last_setup_code: null }).last_setup_code).toBeNull()
+    expect(parseStatus({ ...status, last_setup_code: 'future_code' }).last_setup_code).toBeNull()
+    expect(parseStatus({ ...status, last_setup_code: 7 }).last_setup_code).toBeNull()
+    expect(parseStatus(status).last_setup_code).toBeUndefined()
+  })
   it('preserves unknown operation errors for display', () => {
     expect(parseOperation({ ...operation, result: 'failed', error_code: 'future_error' }).error_code).toBe('future_error')
   })

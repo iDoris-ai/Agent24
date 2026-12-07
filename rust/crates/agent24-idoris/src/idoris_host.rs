@@ -262,6 +262,11 @@ pub struct Status {
     pub admin_port: Option<u16>,
     pub roles: Vec<Role>,
     pub last_error: Option<Code>,
+    /// Why iDoris setup rejected the latest connect; null once a connect gets
+    /// past setup or the service is running. In memory only: the next
+    /// automatic retry sets it again after a daemon restart.
+    #[serde(default)]
+    pub last_setup_code: Option<crate::setup::SetupCode>,
     pub current_operation: Option<String>,
     pub verification: Option<VerificationReceipt>,
     pub budget_suggestion: Option<agent24_hw::IdorisBudgetSuggestion>,
@@ -546,6 +551,7 @@ struct Inner {
     installation: Option<Installation>,
     state: State,
     last_error: Option<Code>,
+    last_setup_code: Option<crate::setup::SetupCode>,
     operations: BTreeMap<String, Operation>,
     active: Option<(String, CancellationToken)>,
     supervisor: Option<Supervisor>,
@@ -733,6 +739,7 @@ impl IdorisHost {
                 installation,
                 state,
                 last_error: None,
+                last_setup_code: None,
                 operations,
                 active: None,
                 supervisor: None,
@@ -782,6 +789,7 @@ impl IdorisHost {
             admin_port: r.map(|r| r.admin_port),
             roles: r.map(|r| r.roles.clone()).unwrap_or_default(),
             last_error: i.last_error,
+            last_setup_code: i.last_setup_code,
             current_operation: i.active.as_ref().map(|a| a.0.clone()),
             verification: r.and_then(|r| r.verification.clone()),
             budget_suggestion: None,
@@ -1464,6 +1472,7 @@ impl IdorisHost {
                             saved.admin_port = record.admin_port;
                         }
                         i.state = State::Running;
+                        i.last_setup_code = None;
                     } else {
                         host.fail_gateway();
                         i.last_error = result.err();
@@ -1535,6 +1544,11 @@ impl IdorisHost {
             },
             Err(_) => State::Failed,
         };
+        if i.state == State::Running {
+            i.last_setup_code = None;
+        } else if action == Action::Connect {
+            i.last_setup_code = i.operations.get(id).and_then(|op| op.setup_code);
+        }
         // After every operation: if a migrated-away release is no longer in use, publish it.
         self.finalize_legacy_marks(&i);
         if let Some(op) = i.operations.get_mut(id) {

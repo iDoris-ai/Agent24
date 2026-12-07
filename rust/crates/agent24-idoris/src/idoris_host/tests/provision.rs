@@ -774,11 +774,33 @@ async fn managed_setup_rejections_reach_the_operation() {
         let done = x.f.complete(&op).await;
         assert_eq!(done.error_code, Some(Code::SetupFailed));
         assert_eq!(done.setup_code, Some(expected));
+        assert_eq!(x.f.host.status().await.last_setup_code, Some(expected));
         assert!(done.setup_endpoint.is_none());
         assert!(x.keys().is_empty());
         x.f.assert_clean();
         x.assert_safe();
     }
+}
+/// The status keeps the rejection only until a connect gets through.
+#[tokio::test]
+async fn status_drops_the_setup_rejection_once_a_connect_succeeds() {
+    let x = ConnectedFixture::new().await;
+    x.installed().await;
+    x.scenario(json!({ "setup_code": "engine_not_installed" }));
+    let op =
+        x.f.host
+            .connect(x.request(), Some("rejected"))
+            .await
+            .unwrap();
+    x.f.complete(&op).await;
+    assert_eq!(
+        x.f.host.status().await.last_setup_code,
+        Some(crate::setup::SetupCode::EngineNotInstalled)
+    );
+    x.scenario(json!({}));
+    let op = x.f.host.connect(x.request(), Some("retry")).await.unwrap();
+    assert_eq!(x.f.complete(&op).await.result, Some(Outcome::Succeeded));
+    assert_eq!(x.f.host.status().await.last_setup_code, None);
 }
 /// A shared engine with no room is told apart from every other failed verification.
 #[tokio::test]

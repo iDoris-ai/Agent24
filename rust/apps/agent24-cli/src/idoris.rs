@@ -175,6 +175,8 @@ struct Status {
     admin_port: Option<u16>,
     roles: Vec<String>,
     last_error: Option<String>,
+    #[serde(default)]
+    last_setup_code: Option<String>,
     current_operation: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
@@ -594,6 +596,9 @@ fn print_human(value: &Value) {
         );
         if let Some(error) = value["last_error"].as_str() {
             println!("Last error: {error} — {}", english(error));
+        }
+        if let Some(code) = value["last_setup_code"].as_str() {
+            println!("Last setup rejection: {code}");
         }
         if let Some(op) = value["current_operation"].as_str() {
             println!("Current operation: {op}");

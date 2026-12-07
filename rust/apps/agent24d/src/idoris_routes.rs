@@ -171,6 +171,7 @@ pub async fn status(State(state): State<AppState>) -> Response {
             admin_port: None,
             roles: Vec::new(),
             last_error: state.idoris_unavailable.then_some(Code::PersistenceFailed),
+            last_setup_code: None,
             current_operation: None,
             verification: None,
             budget_suggestion: None,

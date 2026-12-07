@@ -2806,6 +2806,11 @@ export interface components {
             admin_port: number | null;
             roles: ("daily" | "deep" | "embed")[];
             last_error: components["schemas"]["IdorisErrorCode"] | null;
+            /**
+             * @description Why iDoris setup rejected the latest connect operation (same values as the operation's setup_code). Null once a connect gets past setup or the service is running. Kept in memory only; after a daemon restart the next automatic retry sets it again.
+             * @enum {string|null}
+             */
+            last_setup_code?: "unreachable" | "auth_required" | "auth_failed" | "not_omlx" | "model_not_found" | "invalid_endpoint" | "invalid_role" | "out_dir_not_empty" | "validation_failed" | "write_failed" | "invalid_api_key_input" | "engine_not_installed" | "port_in_use" | "model_not_installed" | null;
             current_operation: string | null;
             verification: components["schemas"]["IdorisVerification"] | null;
             budget_suggestion: components["schemas"]["IdorisBudgetSuggestion"] | null;
