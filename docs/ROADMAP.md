@@ -50,7 +50,7 @@ TypeScript `CapabilityModule`、BoxLite 服务容器）。ADR-023 / ADR-026 之�
 **UI**
 - [x] 动态 sidebar：从 daemon manifest 自动注入 `ui`/`hybrid` 模块导航项（5 秒轮询）
 - [x] Chat、Workbench、Models、Settings 页面骨架
-- [x] oMLX 开机自启动检测（`omlxDetect` → `omlxStart` → 轮询）
+- [x] oMLX 开机自启动检测（`omlxDetect` → `omlxStart` → 轮询）——已于 2026-12 删除：oMLX 只由 iDoris 拉起和管理，桌面端不再探测或启动
 
 **质量保障**
 - [x] 单元测试覆盖（87%+ 行覆盖率），Vitest + @testing-library/react

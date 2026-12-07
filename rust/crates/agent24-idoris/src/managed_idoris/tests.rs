@@ -123,7 +123,7 @@ async fn verify(router: &ModelRouter) -> String {
         model: None,
         tools: vec![],
         response_format: None,
-        max_tokens: std::num::NonZeroU32::new(1),
+        max_tokens: std::num::NonZeroU32::new(16),
         disable_thinking: true,
         idoris_headroom_confirmed: false,
         temperature: None,

@@ -28,20 +28,8 @@ const SOURCE_EXT = new Set(['.rs', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']
 // direct endpoint added to an exempt file still fails. Do not raise a cap to
 // hide a new direct model path.
 const ALLOWED = new Map([
-  // IC-4 deletes these desktop / node-daemon direct oMLX calls; omlx-kept and
-  // omlx-quit-policy stay until iDoris owns the oMLX lifecycle (ID-3).
-  ['apps/desktop/src/main/omlx-kept.ts', 3],
-  ['apps/desktop/src/main/omlx-quit-policy.ts', 1],
-  ['apps/desktop/src/main/ipc/index.ts', 6],
-  ['apps/desktop/src/renderer/App.tsx', 1],
-  ['apps/desktop/src/renderer/pages/Settings.i18n.ts', 3],
-  ['apps/desktop/src/renderer/pages/Chat.i18n.ts', 3],
-  ['apps/desktop/src/renderer/pages/settings/ModelServiceSettings.tsx', 2],
-  ['packages/node-daemon/src/llm-gateway.ts', 12],
   // The names appear only in the LaunchAgent env deny list and its tests.
-  ['rust/apps/agent24-cli/src/service.rs', 4],
-  // The hits are in this file's test module.
-  ['rust/apps/agent24d/src/idoris_routes.rs', 2],
+  ['rust/apps/agent24-cli/src/service.rs', 3],
 ]);
 
 // Test sources only: test directories, `*.test.*` / `*.spec.*`, Rust

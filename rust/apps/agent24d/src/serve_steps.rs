@@ -2588,6 +2588,7 @@ mod bootstrap_retry_tests {
         assert!(!super::bootstrap_retryable(Code::ContractMismatch));
         for code in [
             Code::VerifyFailed,
+            Code::EngineBusy,
             Code::OmlxUnreachable,
             Code::Busy,
             Code::SetupFailed,

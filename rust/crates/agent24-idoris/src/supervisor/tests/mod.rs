@@ -11,7 +11,7 @@ const FIXTURE_FILES: [&str; 3] = [
 
 fn healthy() -> serde_json::Value {
     serde_json::json!({
-        "status": "ok", "service": "idoris", "version": "0.6.1",
+        "status": "ok", "service": "idoris", "version": "0.7.0",
         "contract_version": IdorisLock::embedded().tested_contract_version,
         "instance_id": "fixture-instance", "dev_no_key_enabled": false
     })
@@ -151,7 +151,6 @@ impl Fixture {
 async fn inputs() -> Result<LaunchInputs, SupervisorError> {
     Ok(LaunchInputs {
         budget: Budget { allocated_bytes: 0 },
-        omlx_key: Some(Zeroizing::new("fixture-upstream-secret".into())),
     })
 }
 
@@ -205,7 +204,6 @@ async fn launcher_frame_environment_readiness_and_stop() {
         "IDORIS_ADMIN_PORT",
         "IDORIS_BIND_HOST",
         "IDORIS_DEPLOY_MODE",
-        "IDORIS_OMLX_API_KEY",
     ];
     for name in report["env_names"].as_array().unwrap() {
         assert!(
@@ -229,7 +227,6 @@ async fn launcher_frame_environment_readiness_and_stop() {
     let logs = fs::read_to_string(fixture.root.join("logs/idoris.log")).unwrap();
     assert!(logs.contains("idoris: ready"));
     assert!(logs.contains("idoris: stopped"));
-    assert!(!logs.contains("fixture-upstream-secret"));
     assert!(!logs.contains("idk_"));
     assert!(!logs.contains(&"x".repeat(100)));
 }
@@ -384,7 +381,6 @@ async fn crash_restarts_three_times_with_fresh_inputs_and_tokens() {
                     budget: Budget {
                         allocated_bytes: number as u64,
                     },
-                    omlx_key: Some(Zeroizing::new(format!("fresh-key-{number}"))),
                 })
             }
         },
@@ -409,12 +405,7 @@ async fn crash_restarts_three_times_with_fresh_inputs_and_tokens() {
         .iter()
         .map(|item| item["token_hash"].as_str().unwrap())
         .collect();
-    let keys: std::collections::BTreeSet<_> = attempts
-        .iter()
-        .map(|item| item["key_hash"].as_str().unwrap())
-        .collect();
     assert_eq!(hashes.len(), 7);
-    assert_eq!(keys.len(), 7);
     for (number, item) in attempts.iter().enumerate() {
         assert_eq!(item["budget"], number.to_string());
     }
@@ -463,7 +454,6 @@ async fn no_restart_for_l4_config_auth_budget_contract_or_user_stop() {
                     called = true;
                     Ok(LaunchInputs {
                         budget: Budget { allocated_bytes: 0 },
-                        omlx_key: None,
                     })
                 };
                 async move { value }
@@ -581,7 +571,6 @@ async fn real_v060_ready_then_stop() {
                 budget: Budget {
                     allocated_bytes: 8_000_000_000,
                 },
-                omlx_key: None,
             })
         },
         || async {},
@@ -806,7 +795,7 @@ async fn modified_installed_files_are_rejected_before_spawn() {
         bytes[0] ^= 1;
         fs::write(&path, bytes).unwrap();
         assert!(
-            serve_command(&config, &Budget { allocated_bytes: 0 }, None).is_err(),
+            serve_command(&config, &Budget { allocated_bytes: 0 }).is_err(),
             "accepted changed {name}"
         );
         assert!(fixture.attempts().is_empty());
@@ -863,7 +852,7 @@ async fn symlinked_installed_files_are_rejected_before_spawn() {
         fs::rename(&path, &target).unwrap();
         std::os::unix::fs::symlink(target, path).unwrap();
         assert!(
-            serve_command(&config, &Budget { allocated_bytes: 0 }, None).is_err(),
+            serve_command(&config, &Budget { allocated_bytes: 0 }).is_err(),
             "followed {name} symlink"
         );
         assert!(fixture.attempts().is_empty());

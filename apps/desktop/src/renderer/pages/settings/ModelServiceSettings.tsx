@@ -5,9 +5,9 @@ import { idorisMessages } from '../../components/idoris/IdorisPanel.i18n'
 import { settingsMessages } from '../Settings.i18n'
 import { isChatModelId } from './chatModels'
 import { CHAT_DEFAULT_MODEL_EVENT } from '../../shell-status'
-import ModelSourcePanel from '../../components/idoris/ModelSourcePanel'
+import IdorisReadiness from '../../components/idoris/IdorisReadiness'
 import { Icon } from '../../components/Icon'
-import { Badge, Button } from '../../ui'
+import { Badge } from '../../ui'
 import { SettingRow, SettingsCard, SettingsGroup, SettingsNotice } from './parts'
 
 const IDORIS_STATE: Record<IdorisStatus['state'], 'state.not_installed' | 'state.not_configured' | 'state.stopped' | 'state.starting' | 'state.recovering' | 'state.running' | 'state.failed' | 'state.instance_conflict'> = {
@@ -89,7 +89,6 @@ export function ModelServiceSettings(): JSX.Element {
   const [saveError, setSaveError] = useState(false)
   const [idorisState, setIdorisState] = useState<IdorisStatus['state'] | null>(null)
   const [idorisUnavailable, setIdorisUnavailable] = useState(false)
-  const [omlxPhase, setOmlxPhase] = useState<'idle' | 'starting' | 'started' | 'failed'>('idle')
 
   useEffect(() => { void load() }, [])
 
@@ -130,27 +129,6 @@ export function ModelServiceSettings(): JSX.Element {
     }
   }
 
-  async function startLocalOmlx() {
-    if (omlxPhase === 'starting') return
-    const start = window.agent24.omlxStart
-    if (typeof start !== 'function') {
-      setOmlxPhase('failed')
-      return
-    }
-    setOmlxPhase('starting')
-    try {
-      const result = await start()
-      if (!result.ok) {
-        setOmlxPhase('failed')
-        return
-      }
-      setOmlxPhase('started')
-      void load()
-    } catch {
-      setOmlxPhase('failed')
-    }
-  }
-
   async function selectDefault(model: string) {
     if (daemonOffline) return
     const proxy = window.agent24.backendProxy
@@ -179,7 +157,7 @@ export function ModelServiceSettings(): JSX.Element {
   const shownState = idorisUnavailable ? null : idorisState
   return (
     <>
-      <ModelSourcePanel />
+      <IdorisReadiness />
       <SettingsGroup title={t('service.title')} description={t('service.hint')}>
         <SettingsCard>
           <SettingRow title={t('idoris.heading')}
@@ -190,16 +168,7 @@ export function ModelServiceSettings(): JSX.Element {
                 </Badge>
               </span>
             )} />
-          <SettingRow title={t('omlx.row')} hint={t('omlx.hint')}
-            control={(
-              <Button type="button" variant="secondary" disabled={omlxPhase === 'starting'} aria-busy={omlxPhase === 'starting'}
-                onClick={() => { void startLocalOmlx() }}>
-                {omlxPhase === 'starting' ? t('omlx.starting') : t('omlx.start')}
-              </Button>
-            )} />
         </SettingsCard>
-        {omlxPhase === 'started' && <SettingsNotice tone="success" role="status">{t('omlx.started')}</SettingsNotice>}
-        {omlxPhase === 'failed' && <SettingsNotice tone="danger" role="alert">{t('omlx.startFailed')}</SettingsNotice>}
         {daemonOffline && <SettingsNotice tone="warning">{t('models.daemonOffline')}</SettingsNotice>}
         {saveError && <SettingsNotice tone="danger">{t('models.saveError')}</SettingsNotice>}
         <h4 className="set-subtitle">{t('models.heading')}</h4>

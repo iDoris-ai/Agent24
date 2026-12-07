@@ -34,7 +34,8 @@ discovery_path = Path(launcher['discovery_path'])
 assert launcher['v'] == 1 and frame.endswith(b'\n') and frame.count(b'\n') == 1
 assert discovery_path.is_absolute()
 assert launcher['orphan_timeout_s'] == (900 if 'register_socket' in launcher else 0)
-key = os.environ.get('IDORIS_OMLX_API_KEY', '')
+# The managed engine's key is iDoris's own: Agent24 must never hand one to serve.
+assert 'IDORIS_OMLX_API_KEY' not in os.environ
 report = {
     'pid': os.getpid(), 'group': os.getpgrp(), 'session': os.getsid(0),
     'argv': sys.argv[1:], 'length': len(frame),
@@ -43,7 +44,6 @@ report = {
     'token_in_env': secret in os.environ.values(),
     'env_names': sorted(os.environ),
     'budget': os.environ['IDORIS_ALLOCATED_BUDGET_BYTES'],
-    'key_hash': hashlib.sha256(key.encode()).hexdigest(),
     'db': os.environ['IDORIS_DB_PATH'],
 }
 state = Path(os.environ['IDORIS_STATE_DIR'])
@@ -52,7 +52,7 @@ with (state / 'attempts.jsonl').open('a') as output:
 # The supervisor must discard child output, even when it contains a secret.
 secret_bytes = secret.encode()
 os.write(1, b'admin=' + secret_bytes[:23])
-os.write(1, secret_bytes[23:] + b' key=' + key.encode() + b' idk_fixture-data-key\n')
+os.write(1, secret_bytes[23:] + b' idk_fixture-data-key\n')
 os.write(2, b'error idk_stderr-key ' + secret_bytes + b'\n')
 if mode == 'flood':
     os.write(1, b'x' * 20000 + secret_bytes + b'\n')
@@ -103,11 +103,11 @@ if mode == 'worker_then_crash_before_ready':
 
 instance_id = str(uuid.uuid4())
 health = {
-    'status': 'ok', 'service': 'idoris', 'version': '0.6.1',
+    'status': 'ok', 'service': 'idoris', 'version': '0.7.0',
     'phase': 'ready', 'ready': True,
     'upstreams': [{'id': 'fixture-upstream', 'engine_kind': 'omlx', 'state': 'ready',
                    'managed': False, 'owned': False}],
-    'contract_version': scenario.get('contract', '1.3.0'),
+    'contract_version': scenario.get('contract', '1.4.0'),
     'instance_id': instance_id, 'dev_no_key_enabled': False,
 }
 health.update(scenario.get('health', {}))
@@ -147,6 +147,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         bindings = scenario.get('bindings') or {}
         served = scenario.get('verify_model') or bindings.get(role.split('/', 1)[-1]) or 'real-model'
         payload = json.dumps({'model': served, 'choices': [{'message': {'role': 'assistant', 'content': 'Hi'}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 1}}).encode()
+        if 'verify_body' in scenario:
+            payload = json.dumps(scenario['verify_body']).encode()
         self.send_response(scenario.get('verify_status', 200))
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('X-iDoris-Served-Locality', 'loopback')
@@ -173,8 +175,8 @@ record = {
     'instance_nonce': os.urandom(32).hex(), 'instance_id': instance_id,
     'data_port': server.server_port,
     'admin_port': scenario.get('discovery_admin_port', admin.server_port),
-    'started_at_ms': int(time.time() * 1000), 'version': '0.6.1',
-    'contract_version': '1.3.0',
+    'started_at_ms': int(time.time() * 1000), 'version': '0.7.0',
+    'contract_version': '1.4.0',
     'launch': {'db_path': os.environ['IDORIS_DB_PATH'], 'state_dir': str(state),
                'components_dir': str(root), 'allocated_budget_bytes': int(report['budget'])},
 }

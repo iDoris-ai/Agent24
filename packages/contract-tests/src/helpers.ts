@@ -41,39 +41,20 @@ export const post = (path: string, body?: unknown) => request('POST', path, body
 export const patch = (path: string, body?: unknown) => request('PATCH', path, body)
 export const del = (path: string) => request('DELETE', path)
 
-// LLM expectation mode — prevents silent false-greens from auto-skipping:
+// LLM expectation mode — the suite never probes a model service itself:
 //   A24_EXPECT_LLM=up    assert the 200-success chat contract (fail if provider down)
 //   A24_EXPECT_LLM=down  assert the 503-unavailable contract (fail if provider up)
-//   unset/auto           probe once and pick the matching branch (local dev convenience)
+//   unset/other          treated as down outside CI, with a one-line notice
 // CI MUST set an explicit mode so both contracts are knowingly exercised.
 export async function resolveLlmExpectation(): Promise<boolean> {
-  const mode = process.env['A24_EXPECT_LLM'] || 'auto'
+  const mode = process.env['A24_EXPECT_LLM']
   if (mode === 'up') return true
   if (mode === 'down') return false
   if (process.env['CI']) {
     throw new Error(
-      'A24_EXPECT_LLM must be explicitly "up" or "down" in CI — auto-probing would silently skip one chat contract',
+      'A24_EXPECT_LLM must be explicitly "up" or "down" in CI — a default would silently skip one chat contract',
     )
   }
-  return llmProviderAvailable()
-}
-
-// Probe whether a local LLM provider (oMLX/Ollama) is actually reachable.
-// NOTE: probes the test runner's localhost providers — valid for the node
-// daemon (same-host gateway); the future agent24d dual-run suite must not
-// rely on this (see current.test.ts header).
-export async function llmProviderAvailable(): Promise<boolean> {
-  const probes = [
-    { url: 'http://127.0.0.1:8088/v1/models', headers: { Authorization: 'Bearer xiaobao8088' } },
-    { url: 'http://127.0.0.1:11434/api/tags', headers: {} },
-  ]
-  for (const p of probes) {
-    try {
-      const res = await fetch(p.url, { headers: p.headers, signal: AbortSignal.timeout(2000) })
-      if (res.ok) return true
-    } catch {
-      /* try next */
-    }
-  }
+  console.warn('A24_EXPECT_LLM is not "up" or "down" — assuming "down" (503 chat contract); set it to "up" to assert the 200 contract')
   return false
 }

@@ -38,14 +38,7 @@ pub enum IdorisAction {
     Stop(Output),
     /// List oMLX endpoints, identity, authentication and model IDs
     Candidates(Output),
-    /// List models from a local OpenAI-compatible upstream
-    UpstreamModels {
-        #[arg(long)]
-        endpoint: String,
-        #[command(flatten)]
-        output: Output,
-    },
-    /// Configure a local source, issue credentials, start and verify normal chat
+    /// Connect the oMLX that iDoris manages, issue credentials, start and verify normal chat
     Connect(Connect),
 }
 #[derive(Args)]
@@ -55,10 +48,6 @@ pub struct Output {
 }
 #[derive(Args)]
 pub struct Connect {
-    #[arg(long, default_value = "omlx", value_parser = ["omlx", "openai_compat"])]
-    source: String,
-    #[arg(long)]
-    endpoint: String,
     #[arg(long)]
     daily: String,
     #[arg(long)]
@@ -66,10 +55,8 @@ pub struct Connect {
     #[arg(long)]
     core_reserved_bytes: Option<u64>,
     #[arg(long)]
-    save_omlx_key: bool,
-    #[arg(long)]
     replace: bool,
-    /// Accept credential sharing and the selected models without prompting
+    /// Accept the selected models without prompting
     #[arg(long)]
     yes: bool,
     #[command(flatten)]
@@ -128,6 +115,9 @@ fn english(code: &str) -> &'static str {
         "model_not_found" => "A selected model is not available in the upstream.",
         "setup_failed" => "iDoris setup failed.",
         "verify_failed" => "Normal chat did not return verified local iDoris evidence.",
+        "engine_busy" => {
+            "Other models loaded in the model engine are using its memory, so the local model does not fit yet."
+        }
         "idoris_headroom_confirmation_required" => {
             "iDoris needs reserved memory headroom. Send agent24 chat \"Hi\" --confirm-headroom to confirm this request."
         }
@@ -185,6 +175,8 @@ struct Status {
     admin_port: Option<u16>,
     roles: Vec<String>,
     last_error: Option<String>,
+    #[serde(default)]
+    last_setup_code: Option<String>,
     current_operation: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
@@ -206,10 +198,6 @@ struct Candidate {
     endpoint: String,
     identity: String,
     authentication: String,
-    models: Vec<String>,
-}
-#[derive(Deserialize, Serialize)]
-struct UpstreamModels {
     models: Vec<String>,
 }
 #[derive(Deserialize, Serialize)]
@@ -465,12 +453,7 @@ async fn verify(ep: &Endpoint) -> Result<Value, Failure> {
 }
 
 async fn execute(action: IdorisAction, json_output: bool) -> Result<Value, Failure> {
-    let mut query = None;
     let (method, path, body) = match action {
-        IdorisAction::UpstreamModels { endpoint, .. } => {
-            query = Some(endpoint);
-            (Method::GET, "/api/v1/idoris/upstream-models", None)
-        }
         IdorisAction::Status(_) => (Method::GET, "/api/v1/idoris/status", None),
         IdorisAction::Engines(_) => (Method::GET, "/api/v1/idoris/engines", None),
         IdorisAction::Candidates(_) => (Method::GET, "/api/v1/idoris/omlx/candidates", None),
@@ -491,24 +474,9 @@ async fn execute(action: IdorisAction, json_output: bool) -> Result<Value, Failu
             consent(
                 options.yes,
                 &format!(
-                    "Connect iDoris to {} at {} using daily={} and deep={}. {} Issue a data credential, start iDoris and verify normal chat. Save oMLX credential: {}. Replace existing connection: {}. Core reserved bytes: {}.",
-                    options.source,
-                    options.endpoint,
+                    "Connect iDoris to the oMLX it manages using daily={} and deep={}. Issue a data credential, start iDoris and verify normal chat. Replace existing connection: {}. Core reserved bytes: {}.",
                     options.daily,
-                    options
-                        .deep
-                        .as_deref()
-                        .unwrap_or(if options.source == "openai_compat" {
-                            &options.daily
-                        } else {
-                            "none"
-                        }),
-                    if options.source == "omlx" {
-                        "Share the local oMLX credential with iDoris."
-                    } else {
-                        "The upstream is accessed without credentials."
-                    },
-                    options.save_omlx_key,
+                    options.deep.as_deref().unwrap_or("none"),
                     options.replace,
                     options
                         .core_reserved_bytes
@@ -520,8 +488,8 @@ async fn execute(action: IdorisAction, json_output: bool) -> Result<Value, Failu
                 Method::POST,
                 "/api/v1/idoris/connect",
                 Some(
-                    json!({"source":options.source, "endpoint":options.endpoint, "daily_model":options.daily, "deep_model":options.deep, "core_reserved_bytes":options.core_reserved_bytes, "save_omlx_key":options.save_omlx_key, "replace":options.replace,
-                "consent":{"share_omlx_key":true, "daily_model":options.daily, "deep_model":options.deep}}),
+                    json!({"daily_model":options.daily, "deep_model":options.deep, "core_reserved_bytes":options.core_reserved_bytes, "replace":options.replace,
+                "consent":{"daily_model":options.daily, "deep_model":options.deep}}),
                 ),
             )
         }
@@ -532,17 +500,7 @@ async fn execute(action: IdorisAction, json_output: bool) -> Result<Value, Failu
     let ep = host().await?;
     let result = async {
         let key = mutation.then(|| uuid::Uuid::new_v4().to_string());
-        let request_path = query
-            .as_ref()
-            .map(|endpoint| format!("{path}?endpoint={}", super::qs_encode(endpoint)));
-        let response = request(
-            &ep,
-            method,
-            request_path.as_deref().unwrap_or(path),
-            body.as_ref(),
-            key.as_deref(),
-        )
-        .await?;
+        let response = request(&ep, method, path, body.as_ref(), key.as_deref()).await?;
         if mutation {
             let op = poll(&ep, decode(response).await?, json_output, &mut interrupt).await?;
             let mut value =
@@ -560,9 +518,6 @@ async fn execute(action: IdorisAction, json_output: bool) -> Result<Value, Failu
         } else if path == "/api/v1/idoris/engines" {
             let engines: Engines = decode(response).await?;
             serde_json::to_value(engines).map_err(|_| Failure::local("invalid_response"))
-        } else if path == "/api/v1/idoris/upstream-models" {
-            let models: UpstreamModels = decode(response).await?;
-            serde_json::to_value(models).map_err(|_| Failure::local("invalid_response"))
         } else {
             let candidates: Candidates = decode(response).await?;
             serde_json::to_value(candidates).map_err(|_| Failure::local("invalid_response"))
@@ -580,8 +535,7 @@ pub async fn run(action: IdorisAction) -> Result<(), String> {
         | IdorisAction::Start(o)
         | IdorisAction::Stop(o)
         | IdorisAction::Candidates(o)
-        | IdorisAction::Install { output: o, .. }
-        | IdorisAction::UpstreamModels { output: o, .. } => o.json,
+        | IdorisAction::Install { output: o, .. } => o.json,
         IdorisAction::Connect(c) => c.output.json,
     };
     match execute(action, json_output).await {
@@ -615,10 +569,6 @@ fn print_human(value: &Value) {
                 c["models"]
             );
         }
-    } else if let Some(models) = value["models"].as_array() {
-        for model in models {
-            println!("{}", model.as_str().unwrap_or_default());
-        }
     } else if let Some(engines) = value["engines"].as_array() {
         if engines.is_empty() {
             println!("No iDoris engines reported.");
@@ -646,6 +596,9 @@ fn print_human(value: &Value) {
         );
         if let Some(error) = value["last_error"].as_str() {
             println!("Last error: {error} — {}", english(error));
+        }
+        if let Some(code) = value["last_setup_code"].as_str() {
+            println!("Last setup rejection: {code}");
         }
         if let Some(op) = value["current_operation"].as_str() {
             println!("Current operation: {op}");

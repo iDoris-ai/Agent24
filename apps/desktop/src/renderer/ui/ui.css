@@ -60,16 +60,15 @@
 .ui-list-row-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
 /* ── 标签：状态色文字加中性底，不拿金色表示状态 ── */
-.ui-badge, .tag, .model-badge {
+.ui-badge, .tag {
   display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding: 1px 8px;
   border: 1px solid var(--border); border-radius: 999px; background: var(--surface2); color: var(--muted);
   font-size: var(--fs-label); font-weight: 600; line-height: 1.6; white-space: nowrap;
 }
 .ui-badge--accent { color: var(--accent); border-color: var(--accent-border); background: var(--accent-surface); }
-.ui-badge--success, .badge-fixed { color: var(--success); }
+.ui-badge--success { color: var(--success); }
 .ui-badge--warning { color: var(--warning); }
 .ui-badge--danger { color: var(--danger); }
-.badge-ondemand { color: var(--text); }
 
 /* ── 开关：开启态正文色，圆钮是背景色 ── */
 .ui-switch {

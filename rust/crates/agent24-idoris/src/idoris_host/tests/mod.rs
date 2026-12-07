@@ -133,7 +133,6 @@ impl Runtime for FixtureRuntime {
             budget: Budget {
                 allocated_bytes: 8_000_000_000,
             },
-            omlx_key: Some(Zeroizing::new("sk-upstream-sensitive".into())),
         })
     }
 }
@@ -203,7 +202,7 @@ impl Fixture {
         let record = Installation {
             omlx_setup: None,
             connection: None,
-            version: "0.6.1".into(),
+            version: "0.7.0".into(),
             release_dir: root.join("release"),
             archive_path,
             components_dir: Some(root.join("components")),
@@ -727,7 +726,6 @@ impl Runtime for SmokeRuntime {
             budget: Budget {
                 allocated_bytes: 8_000_000_000,
             },
-            omlx_key: None,
         })
     }
 }

@@ -551,12 +551,7 @@ impl Daemon {
 /// from_env`, `router.rs:258`, reads them once at `serve()` startup — design
 /// §2.3/J16). Same shape as `me3f_blackbox.rs::start`. `extra_env` is layered
 /// on top (after `OMLX_URL`/`OLLAMA_URL`, so it can override either) — empty
-/// for every caller except [`real_omlx_smoke`] (L5), which uses it to pass
-/// `OMLX_API_KEY`/`DEFAULT_MODEL` through from this test process's own
-/// environment into the spawned daemon's (`env_clear()` below would
-/// otherwise silently drop them and fall back to the built-in defaults,
-/// `agent24-models/src/router.rs:261`/`:263`, which is not what a real smoke
-/// run against the operator's own oMLX server wants).
+/// for every current caller.
 fn start(home: &Path, omlx_url: &str, ollama_url: &str, extra_env: &[(&str, &str)]) -> Daemon {
     let mut cmd = signature_command::clear_command(env!("CARGO_BIN_EXE_agent24d"));
     cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -1121,57 +1116,4 @@ fn model_complete_blackbox_round_trip() {
     }
 
     stop(d2);
-}
-
-/// v3.1 L-4: a real oMLX smoke test — NOT part of the ordinary suite (no
-/// stub, no CI-controlled backend). Run with the exact test name so it is
-/// not swept in with any other `#[ignore]`d test:
-/// `cargo test -p agent24d --test me4_model_blackbox -- --exact real_omlx_smoke --ignored`.
-/// Requires a real oMLX server already listening on `OMLX_URL`
-/// (`http://127.0.0.1:8088` by default) with a model actually loaded. L5:
-/// `OMLX_API_KEY`/`DEFAULT_MODEL`, if this test process itself has them set,
-/// are passed through to the spawned daemon (`start`'s `extra_env`) — the
-/// daemon's own `env_clear()` would otherwise drop them. With no key in the
-/// environment or in `~/.omlx/settings.json`, chat goes out with no
-/// `Authorization` header. Unset `DEFAULT_MODEL` still falls back to
-/// `Qwen3-8B-4bit`. Pass both through when the real server expects them.
-#[test]
-#[ignore = "requires a real oMLX server listening on OMLX_URL; run with --exact --ignored"]
-fn real_omlx_smoke() {
-    let home = tmp_home();
-    install(home.path(), "m_local", "models", "");
-    kernel_consent_fixture::allow_kernel(home.path(), "m_local", &["models"]);
-    let omlx_url = std::env::var("OMLX_URL").unwrap_or_else(|_| "http://127.0.0.1:8088".to_owned());
-    let omlx_key = std::env::var("OMLX_API_KEY").ok();
-    let default_model = std::env::var("DEFAULT_MODEL").ok();
-    let mut extra_env = Vec::new();
-    if let Some(k) = &omlx_key {
-        extra_env.push(("OMLX_API_KEY", k.as_str()));
-    }
-    if let Some(m) = &default_model {
-        extra_env.push(("DEFAULT_MODEL", m.as_str()));
-    }
-    // `OLLAMA_URL=http://127.0.0.1:1` — plain loopback, NOT the
-    // `[::ffff:127.0.0.1]` trick this file's scenario 3 uses, so J16/§2.3
-    // judges it Local, not Remote: it is a SECOND local provider here, not
-    // a stand-in for "no remote provider configured". A router with no
-    // `OLLAMA_URL` at all falls back to its own default (`router.rs:271`),
-    // which could be a REAL Ollama actually running on this machine on its
-    // usual port; pointing it at a closed port instead means that if oMLX
-    // is down or hung, this local fallback fails fast (connection refused)
-    // instead of quietly, non-deterministically succeeding against a real
-    // local Ollama this smoke test never asked for.
-    let d = start(home.path(), &omlx_url, "http://127.0.0.1:1", &extra_env);
-    assert_stays_cold(d.port, &d.token, "m_local");
-    let r = call_model(d.port, &d.token, "m_local", "{}");
-    assert!(
-        r.get("error").is_none(),
-        "a real oMLX server on {omlx_url} must answer a LocalOnly call: {r}"
-    );
-    assert_eq!(r["result"]["tier"], "local", "{r}");
-    assert!(
-        !r["result"]["text"].as_str().unwrap_or_default().is_empty(),
-        "{r}"
-    );
-    stop(d);
 }

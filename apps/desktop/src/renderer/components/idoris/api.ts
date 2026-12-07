@@ -5,8 +5,7 @@ export type ModelSource = NonNullable<components['schemas']['IdorisConnectReques
 export type IdorisStatus = components['schemas']['IdorisStatus'] & { source?: ModelSource }
 export type IdorisEngine = components['schemas']['IdorisEngine']
 export type IdorisOperation = Omit<components['schemas']['IdorisOperation'], 'error_code' | 'setup_code'> & { error_code: string | null; setup_code?: string; setup_endpoint?: string }
-export type IdorisCandidates = components['schemas']['IdorisCandidates'] & { setup?: ReturnType<typeof parseOmlxSetup> }
-export type ConnectRequest = components['schemas']['IdorisConnectRequest']
+export type IdorisCandidates = Omit<components['schemas']['IdorisCandidates'], 'key_from_local_settings'> & { setup?: ReturnType<typeof parseOmlxSetup> }
 
 export class IdorisError extends Error {
   constructor(readonly code: string) { super(code) }
@@ -60,7 +59,10 @@ function parseProgress(value: unknown): components['schemas']['IdorisDownloadPro
   return { bytes_done: done, bytes_total: total }
 }
 const codes: readonly components['schemas']['IdorisErrorCode'][] = [
-  'not_installed', 'not_configured', 'instance_conflict', 'keychain_locked', 'key_unavailable', 'contract_mismatch', 'start_failed', 'stop_timeout', 'busy', 'cancelled', 'not_found', 'not_cancellable', 'shutting_down', 'invalid_request', 'persistence_failed', 'omlx_unreachable', 'omlx_auth_required', 'omlx_auth_rejected', 'unknown_service', 'model_not_found', 'consent_required', 'setup_failed', 'verify_failed', 'replace_required',
+  'not_installed', 'not_configured', 'instance_conflict', 'keychain_locked', 'key_unavailable', 'contract_mismatch', 'start_failed', 'stop_timeout', 'busy', 'cancelled', 'not_found', 'not_cancellable', 'shutting_down', 'invalid_request', 'persistence_failed', 'omlx_unreachable', 'omlx_auth_required', 'omlx_auth_rejected', 'unknown_service', 'model_not_found', 'consent_required', 'setup_failed', 'verify_failed', 'engine_busy', 'replace_required',
+]
+const setupCodes: readonly NonNullable<components['schemas']['IdorisStatus']['last_setup_code']>[] = [
+  'unreachable', 'auth_required', 'auth_failed', 'not_omlx', 'model_not_found', 'invalid_endpoint', 'invalid_role', 'out_dir_not_empty', 'validation_failed', 'write_failed', 'invalid_api_key_input', 'engine_not_installed', 'port_in_use', 'model_not_installed',
 ]
 export function parseStatus(value: unknown): IdorisStatus {
   const v = object(value)
@@ -74,6 +76,8 @@ export function parseStatus(value: unknown): IdorisStatus {
     version: v.version === null ? null : text(v.version), data_port: port(v.data_port), admin_port: port(v.admin_port),
     roles: array(v.roles).map(role => choice(role, ['daily', 'deep', 'embed'])),
     last_error: v.last_error === null ? null : choice(v.last_error, codes),
+    // An older daemon omits it; a code this build does not know reads as none.
+    ...(v.last_setup_code === undefined ? {} : { last_setup_code: setupCodes.find(code => code === v.last_setup_code) ?? null }),
     // Added with ADR-038 C1; an older daemon omits them, which reads as "no migration pending".
     migration_pending: v.migration_pending === undefined ? false : v.migration_pending === true,
     last_migration_error: v.last_migration_error == null ? null : choice(v.last_migration_error, codes),
@@ -122,7 +126,6 @@ function parseOmlxSetup(value: unknown) {
 function parseCandidates(value: unknown): IdorisCandidates {
   const v = object(value)
   return {
-    key_from_local_settings: bool(v.key_from_local_settings),
     ...(v.setup === undefined ? {} : { setup: parseOmlxSetup(v.setup) }),
     candidates: array(v.candidates).map(value => {
       const c = object(value)
@@ -141,13 +144,11 @@ async function request<T>(req: BackendProxyRequest, parse: (value: unknown) => T
 }
 export const getStatus = () => request({ method: 'GET', path: '/api/v1/idoris/status' }, parseStatus)
 export const getEngines = () => request({ method: 'GET', path: '/api/v1/idoris/engines' }, parseEngines)
-export const getUpstreamModels = (endpoint: string) => request({ method: 'GET', path: `/api/v1/idoris/upstream-models?endpoint=${encodeURIComponent(endpoint)}` }, value => ({ models: array(object(value).models).map(text) }))
 export const getOperation = (id: string) => request({ method: 'GET', path: `/api/v1/idoris/operations/${encodeURIComponent(id)}` }, parseOperation)
-const candidatesPath = '/api/v1/idoris/omlx/candidates'
-export const getCandidates = (endpoint?: string) => request({ method: 'GET', path: endpoint ? `${candidatesPath}?endpoint=${encodeURIComponent(endpoint)}` : candidatesPath }, parseCandidates)
+export const getCandidates = () => request({ method: 'GET', path: '/api/v1/idoris/omlx/candidates' }, parseCandidates)
 export const cancelOperation = (id: string) => request({ method: 'POST', path: `/api/v1/idoris/operations/${encodeURIComponent(id)}/cancel` }, parseOperation)
 const actionPaths = {
   install: '/api/v1/idoris/install', connect: '/api/v1/idoris/connect',
   start: '/api/v1/idoris/start', stop: '/api/v1/idoris/stop',
 } satisfies Record<IdorisOperation['action'], string>
-export const submitOperation = (action: IdorisOperation['action'], body?: ConnectRequest | { consent: boolean }) => request({ method: 'POST', path: actionPaths[action], ...(body === undefined ? {} : { body }), idempotencyKey: crypto.randomUUID() }, parseOperation)
+export const submitOperation = (action: IdorisOperation['action'], body?: { consent: boolean }) => request({ method: 'POST', path: actionPaths[action], ...(body === undefined ? {} : { body }), idempotencyKey: crypto.randomUUID() }, parseOperation)

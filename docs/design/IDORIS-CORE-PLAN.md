@@ -22,7 +22,7 @@
 | B3 | `router.rs:669` | iDoris 分支不应用保存的默认模型 |
 | B4 | `apps/desktop/src/main/ipc/index.ts:310-357,786-883` | `OmlxDetect`、`OmlxModels`、`OmlxWarmup`、`LlmStatus` 直连 oMLX 和 Ollama |
 | B5 | `App.tsx:196-228`、`ModelServiceSettings.tsx`、`ModelSourceSettings.tsx:38` | 渲染层直接探测或启动 oMLX，模型来源页直接请求 `{url}/v1/models` |
-| B6 | `OmlxStart`、`omlx-kept.ts`、`omlx-quit-policy.ts` | oMLX 由桌面端启停 |
+| B6 | `OmlxStart`、`omlx-kept.ts`、`omlx-quit-policy.ts` | oMLX 由桌面端启停（已删除，UI-63：桌面端不再启停 oMLX，退出流程不再涉及它） |
 | B7 | iDoris 安装 | 按需安装，需要用户点击并同意，从 GitHub 下载；端口固定为 9011/9012 |
 | B8 | `packages/node-daemon/src/llm-gateway.ts` | 开发用路径，直连 oMLX，key 写死 |
 | B9 | `agent24-cli/src/service.rs:269-276` | 向 LaunchAgent 透传 `IDORIS_URL`、`OMLX_URL` |

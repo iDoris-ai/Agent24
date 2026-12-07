@@ -66,7 +66,7 @@ export function createV1Handler(gateway: LLMGateway, hub: EventsHub) {
       const entries = await gateway.listModels()
       const models = entries.map((m) => ({
         id: m.id,
-        provider: 'omlx',
+        provider: 'idoris-local',
         tier: 'local',
         loaded: m.engine === 'loaded' || m.status === 'loaded',
       }))

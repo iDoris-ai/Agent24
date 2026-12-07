@@ -2403,26 +2403,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/idoris/upstream-models": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read model IDs from a local OpenAI-compatible upstream
-         * @description Host-only configuration probe. HTTP loopback origin only, no credentials or redirects, five second timeout. Does not perform inference.
-         */
-        get: operations["getIdorisUpstreamModels"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/idoris/connect": {
         parameters: {
             query?: never;
@@ -2433,9 +2413,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Connect the managed installation to a local model backend
+         * Connect the managed installation to the oMLX that iDoris manages
          * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
-         *     Automatically provisions the selected source. openai_compat probes a loopback HTTP origin without credentials or redirects (five second timeout), writes only lmstudio.yaml and binds daily/deep (deep defaults to daily), never embed. omlx runs setup. Runs setup, issues a data key, starts iDoris, and verifies one minimal daily chat before committing. A connected installation requires replace=true; failures compensate the new key and process and retain the previous configuration. Credentials are never accepted in the request or returned. Unknown setup failures retain the frozen setup_code on the operation. The first connection requires explicit core_reserved_bytes; subsequent connections may reuse the saved allocation.
+         *     The only source is the oMLX that iDoris starts and owns; any other source is rejected with invalid_request. Runs setup, issues a data key, starts iDoris, and verifies one minimal daily chat before committing. A connected installation requires replace=true; failures compensate the new key and process and retain the previous configuration. Credentials are never accepted in the request or returned. Unknown setup failures retain the frozen setup_code on the operation. The first connection requires explicit core_reserved_bytes; subsequent connections may reuse the saved allocation.
          *     Idempotency-Key is required. Replays return the original operation across restarts.
          *     Reusing a key with different input returns invalid_request. Other concurrent mutations return busy.
          *     The server records consent with its own timestamp. HTTP disconnect does not cancel an operation.
@@ -2716,21 +2696,33 @@ export interface components {
             consent: boolean;
         };
         IdorisConnectConsent: {
-            share_omlx_key: boolean;
+            /**
+             * @deprecated
+             * @description Ignored. Agent24 hands no oMLX key over.
+             */
+            share_omlx_key?: boolean;
             daily_model: string;
             deep_model?: string | null;
         };
         IdorisConnectRequest: {
             /**
-             * @description Defaults to omlx when omitted.
+             * @deprecated
+             * @description Omit it. Only omlx (the default) is accepted; openai_compat is rejected with invalid_request.
              * @enum {string}
              */
             source?: "omlx" | "openai_compat";
-            /** @description Ignored for omlx with iDoris v0.6.0 (--auto); may be empty. Otherwise a loopback origin (openai_compat requires HTTP and 127.0.0.1, localhost or [::1]), without credentials, path, query or fragment. */
-            endpoint: string;
+            /**
+             * @deprecated
+             * @description Ignored. iDoris chooses the endpoint of the oMLX it manages.
+             */
+            endpoint?: string;
             daily_model: string;
             deep_model?: string | null;
-            /** @default false */
+            /**
+             * @deprecated
+             * @description Ignored.
+             * @default false
+             */
             save_omlx_key: boolean;
             /** @default false */
             replace: boolean;
@@ -2763,7 +2755,7 @@ export interface components {
             }[];
         };
         /** @enum {string} */
-        IdorisErrorCode: "not_installed" | "not_configured" | "instance_conflict" | "keychain_locked" | "key_unavailable" | "contract_mismatch" | "start_failed" | "stop_timeout" | "busy" | "cancelled" | "not_found" | "not_cancellable" | "shutting_down" | "invalid_request" | "persistence_failed" | "omlx_unreachable" | "omlx_auth_required" | "omlx_auth_rejected" | "unknown_service" | "model_not_found" | "consent_required" | "setup_failed" | "verify_failed" | "replace_required";
+        IdorisErrorCode: "not_installed" | "not_configured" | "instance_conflict" | "keychain_locked" | "key_unavailable" | "contract_mismatch" | "start_failed" | "stop_timeout" | "busy" | "cancelled" | "not_found" | "not_cancellable" | "shutting_down" | "invalid_request" | "persistence_failed" | "omlx_unreachable" | "omlx_auth_required" | "omlx_auth_rejected" | "unknown_service" | "model_not_found" | "consent_required" | "setup_failed" | "verify_failed" | "engine_busy" | "replace_required";
         IdorisError: {
             error: {
                 code: components["schemas"]["IdorisErrorCode"] | ("unauthorized" | "forbidden" | "idoris_unavailable");
@@ -2814,6 +2806,11 @@ export interface components {
             admin_port: number | null;
             roles: ("daily" | "deep" | "embed")[];
             last_error: components["schemas"]["IdorisErrorCode"] | null;
+            /**
+             * @description Why iDoris setup rejected the latest connect operation (same values as the operation's setup_code). Null once a connect gets past setup or the service is running. Kept in memory only; after a daemon restart the next automatic retry sets it again.
+             * @enum {string|null}
+             */
+            last_setup_code?: "unreachable" | "auth_required" | "auth_failed" | "not_omlx" | "model_not_found" | "invalid_endpoint" | "invalid_role" | "out_dir_not_empty" | "validation_failed" | "write_failed" | "invalid_api_key_input" | "engine_not_installed" | "port_in_use" | "model_not_installed" | null;
             current_operation: string | null;
             verification: components["schemas"]["IdorisVerification"] | null;
             budget_suggestion: components["schemas"]["IdorisBudgetSuggestion"] | null;
@@ -10320,35 +10317,6 @@ export interface operations {
             502: components["responses"]["IdorisFailure"];
             503: components["responses"]["IdorisFailure"];
             504: components["responses"]["IdorisFailure"];
-        };
-    };
-    getIdorisUpstreamModels: {
-        parameters: {
-            query: {
-                endpoint: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Available upstream model IDs */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        models: string[];
-                    };
-                };
-            };
-            400: components["responses"]["IdorisFailure"];
-            401: components["responses"]["IdorisFailure"];
-            403: components["responses"]["IdorisFailure"];
-            422: components["responses"]["IdorisFailure"];
-            503: components["responses"]["IdorisFailure"];
         };
     };
     connectIdoris: {

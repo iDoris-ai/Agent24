@@ -31,6 +31,8 @@
 
 ### 1. oMLX 开机自启与自动检测
 
+> 已删除（2026-12）：oMLX 只由 iDoris 拉起和管理，桌面端不再探测、启动或停止 oMLX，`omlxDetect` / `omlxStart` 及其处理器已不存在。以下为 M1 当时的记录。
+
 **功能描述**
 
 应用启动时，渲染进程通过 `window.agent24.omlxDetect()` IPC 调用，依次探测

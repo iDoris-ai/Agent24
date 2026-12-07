@@ -171,6 +171,7 @@ pub async fn status(State(state): State<AppState>) -> Response {
             admin_port: None,
             roles: Vec::new(),
             last_error: state.idoris_unavailable.then_some(Code::PersistenceFailed),
+            last_setup_code: None,
             current_operation: None,
             verification: None,
             budget_suggestion: None,
@@ -274,17 +275,6 @@ pub async fn candidates(
         Err(code) => failure(code),
     }
 }
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UpstreamQuery {
-    endpoint: String,
-}
-pub async fn upstream_models(Query(query): Query<UpstreamQuery>) -> Response {
-    match agent24_idoris::idoris_host::upstream_models(&query.endpoint).await {
-        Ok(models) => Json(serde_json::json!({"models": models})).into_response(),
-        Err(code) => failure(code),
-    }
-}
 pub async fn operation(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let Some(host) = state.idoris_host else {
         return failure(Code::NotFound);
@@ -320,10 +310,6 @@ mod tests {
         for (method, path) in [
             (Method::GET, "/api/v1/idoris/status"),
             (Method::GET, "/api/v1/idoris/engines"),
-            (
-                Method::GET,
-                "/api/v1/idoris/upstream-models?endpoint=http%3A%2F%2Fexample.com",
-            ),
             (Method::POST, "/api/v1/idoris/install"),
             (Method::GET, "/api/v1/idoris/omlx/candidates"),
             (Method::POST, "/api/v1/idoris/connect"),
@@ -434,56 +420,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upstream_models_returns_catalogue_only_to_host_and_rejects_remote_origin() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let upstream = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                axum::Router::new().route(
-                    "/v1/models",
-                    axum::routing::get(|| async {
-                        axum::Json(serde_json::json!({"data":[{"id":"local-model"}]}))
-                    }),
-                ),
-            )
-            .await
-            .unwrap();
-        });
-        let (state, host, creative) = crate::server::tests::capability_state().await;
-        let app = crate::server::build_router(state);
-        for (token, endpoint, expected) in [
-            (&host, endpoint.as_str(), StatusCode::OK),
-            (&creative, endpoint.as_str(), StatusCode::FORBIDDEN),
-            (&host, "http://example.com", StatusCode::BAD_REQUEST),
-        ] {
-            let response = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri(format!(
-                            "/api/v1/idoris/upstream-models?endpoint={endpoint}"
-                        ))
-                        .header("authorization", format!("Bearer {token}"))
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), expected);
-            let body: serde_json::Value = serde_json::from_slice(
-                &axum::body::to_bytes(response.into_body(), 8192)
-                    .await
-                    .unwrap(),
-            )
-            .unwrap();
-            if expected == StatusCode::OK {
-                assert_eq!(body, serde_json::json!({"models":["local-model"]}));
-            }
-        }
-        upstream.abort();
-    }
-    #[tokio::test]
     async fn core_connect_does_not_require_consent_and_plaintext_credentials_are_rejected() {
         use agent24_idoris::{idoris_host::IdorisHost, managed_idoris::ManagedIdoris};
         use std::sync::Arc;
@@ -505,13 +441,13 @@ mod tests {
         for (path, body, expected, code) in [
             (
                 "connect",
-                serde_json::json!({"endpoint":"http://127.0.0.1:8088", "daily_model":"real-model"}),
+                serde_json::json!({"daily_model":"real-model"}),
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "not_installed",
             ),
             (
                 "connect",
-                serde_json::json!({"endpoint":"http://127.0.0.1:8088", "daily_model":"real-model", "omlx_key":"sk-request-sentinel"}),
+                serde_json::json!({"daily_model":"real-model", "omlx_key":"sk-request-sentinel"}),
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
             ),

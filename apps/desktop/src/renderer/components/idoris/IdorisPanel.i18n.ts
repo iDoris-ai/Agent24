@@ -22,29 +22,12 @@ export const idorisMessages = defineMessages({
     "start": "Start",
     "stop": "Stop",
     "cancel": "Cancel",
-    "endpoint": "oMLX endpoint",
-    "chooseEndpoint": "Choose an oMLX instance",
-    "identity": "Identity: {identity} · Authentication: {authentication}",
-    "identity.omlx": "oMLX",
-    "identity.unknown_service": "Unconfirmed service",
-    "auth.ready": "Ready",
-    "auth.auth_required": "Authentication required",
-    "auth.auth_rejected": "Key rejected",
-    "auth.unreachable": "Unreachable",
-    "auth.unknown_service": "Unknown service",
-    "auth.invalid_response": "Invalid response",
-    "localKey": "Read from local oMLX settings",
-    "authHelp": "Open oMLX settings, enable authentication and configure the API key, then refresh here. Agent24 reads it locally after you confirm the endpoint.",
-    "noCandidates": "No oMLX instance found. Start oMLX and prepare a model, then refresh.",
-    "noModels": "No models available. Prepare a model in oMLX, then refresh.",
     "daily": "Daily model (required)",
     "deep": "Deep model (optional)",
     "chooseModel": "Choose a real model ID",
     "noDeep": "Deep capability is not enabled",
     "core": "Core reserved memory (bytes)",
     "budgetHelp": "Review the estimate against the actual memory reserved for speech, decision and embedding models. Confirm the allocation before connecting.",
-    "consent": "I agree to share the selected oMLX key with iDoris, bind the selected models, issue a local data key into Keychain, and confirm this core memory allocation.",
-    "saveKey": "Save oMLX key to Keychain",
     "version": "Version: {version}",
     "ports": "Data port: {data} · Admin port: {admin}",
     "roles": "Bound roles: {roles}",
@@ -88,7 +71,16 @@ export const idorisMessages = defineMessages({
     "verificationModel": "Model: {model}",
     "verificationRecord": "Record ID: {record}",
     "verificationLocality": "Locality: {locality}",
-    "verificationTime": "Verified at: {time}"
+    "verificationTime": "Verified at: {time}",
+    "readiness.preparing": "The local model service is getting ready. One moment.",
+    "readiness.notReady": "The local model service is not ready yet.",
+    "readiness.notReadyReason": "The local model service is not ready yet: {reason}",
+    "readiness.autoRetry": "It will retry automatically.",
+    "readiness.openSettings": "Open model settings",
+    "setup.engineMissing": "oMLX is not installed yet. Install it first; setup continues automatically once it is installed.",
+    "setup.engineDownload": "Open the oMLX download page",
+    "setup.modelMissing": "No usable local model was found. Put the model directly under ~/.omlx/models/<model name>.",
+    "managedHint": "Local models are managed by iDoris. You do not need to open oMLX.app."
   },
   "zh": {
     "engines.title": "引擎",
@@ -110,29 +102,12 @@ export const idorisMessages = defineMessages({
     "start": "启动",
     "stop": "停止",
     "cancel": "取消",
-    "endpoint": "oMLX 端点",
-    "chooseEndpoint": "请选择 oMLX 实例",
-    "identity": "身份：{identity} · 认证：{authentication}",
-    "identity.omlx": "oMLX",
-    "identity.unknown_service": "未确认的服务",
-    "auth.ready": "已就绪",
-    "auth.auth_required": "需要认证",
-    "auth.auth_rejected": "凭据被拒绝",
-    "auth.unreachable": "不可达",
-    "auth.unknown_service": "未知服务",
-    "auth.invalid_response": "响应无效",
-    "localKey": "已从本机 oMLX 设置读取",
-    "authHelp": "请前往 oMLX 设置开启认证并配置 API key，再回此处刷新。确认端点后 Agent24 会在本机读取。",
-    "noCandidates": "未找到 oMLX 实例。请启动 oMLX 并准备模型，再刷新。",
-    "noModels": "没有可用模型。请在 oMLX 准备模型后刷新。",
     "daily": "daily 模型（必选）",
     "deep": "deep 模型（可选）",
     "chooseModel": "请选择真实模型 ID",
     "noDeep": "深度能力未启用",
     "core": "core 预留内存（字节）",
     "budgetHelp": "请按语音、决策和嵌入模型的实际预留核对估算值，确认分配后再连接。",
-    "consent": "我同意将所选 oMLX 的凭据交给 iDoris、绑定所选模型、签发本机数据 key 并存入钥匙串，并确认当前 core 内存分配。",
-    "saveKey": "保存 oMLX key 到钥匙串",
     "version": "版本：{version}",
     "ports": "数据端口：{data} · Admin 端口：{admin}",
     "roles": "绑定角色：{roles}",
@@ -176,7 +151,16 @@ export const idorisMessages = defineMessages({
     "verificationModel": "模型：{model}",
     "verificationRecord": "Record ID：{record}",
     "verificationLocality": "位置：{locality}",
-    "verificationTime": "验证时间：{time}"
+    "verificationTime": "验证时间：{time}",
+    "readiness.preparing": "本地模型服务正在准备，稍等片刻。",
+    "readiness.notReady": "本地模型服务还没准备好。",
+    "readiness.notReadyReason": "本地模型服务还没准备好：{reason}",
+    "readiness.autoRetry": "会自动重试。",
+    "readiness.openSettings": "打开模型设置",
+    "setup.engineMissing": "还没有安装 oMLX。请先安装，装好后会自动继续。",
+    "setup.engineDownload": "打开 oMLX 下载页",
+    "setup.modelMissing": "没有找到可用的本地模型。请把模型放到 ~/.omlx/models/<模型名> 这一层目录下。",
+    "managedHint": "本地模型由 iDoris 管理，不需要再打开 oMLX.app。"
   },
   "th": {
     "engines.title": "เอนจิน",
@@ -198,29 +182,12 @@ export const idorisMessages = defineMessages({
     "start": "เริ่ม",
     "stop": "หยุด",
     "cancel": "ยกเลิก",
-    "endpoint": "ปลายทาง oMLX",
-    "chooseEndpoint": "เลือกอินสแตนซ์ oMLX",
-    "identity": "ตัวตน: {identity} · การยืนยันตัวตน: {authentication}",
-    "identity.omlx": "oMLX",
-    "identity.unknown_service": "บริการที่ยังไม่ยืนยัน",
-    "auth.ready": "พร้อม",
-    "auth.auth_required": "ต้องยืนยันตัวตน",
-    "auth.auth_rejected": "คีย์ถูกปฏิเสธ",
-    "auth.unreachable": "เชื่อมต่อไม่ได้",
-    "auth.unknown_service": "ไม่รู้จักบริการ",
-    "auth.invalid_response": "การตอบกลับไม่ถูกต้อง",
-    "localKey": "อ่านจากการตั้งค่า oMLX ในเครื่องแล้ว",
-    "authHelp": "เปิดการตั้งค่า oMLX เปิดการยืนยันตัวตนและตั้งค่า API key แล้วรีเฟรชที่นี่ Agent24 จะอ่านคีย์ในเครื่องหลังคุณยืนยันปลายทาง",
-    "noCandidates": "ไม่พบ oMLX โปรดเริ่ม oMLX และเตรียมโมเดล แล้วรีเฟรช",
-    "noModels": "ไม่มีโมเดล โปรดเตรียมโมเดลใน oMLX แล้วรีเฟรช",
     "daily": "โมเดล daily (จำเป็น)",
     "deep": "โมเดล deep (ไม่บังคับ)",
     "chooseModel": "เลือก ID โมเดลจริง",
     "noDeep": "ยังไม่เปิดความสามารถ deep",
     "core": "หน่วยความจำสำรอง core (ไบต์)",
     "budgetHelp": "ตรวจค่าประมาณกับหน่วยความจำที่สำรองจริงสำหรับเสียง การตัดสินใจ และ embedding แล้วยืนยันก่อนเชื่อมต่อ",
-    "consent": "ฉันยินยอมส่งคีย์ oMLX ให้ iDoris ผูกโมเดลที่เลือก ออกคีย์ข้อมูลเก็บใน Keychain และยืนยันการจัดสรรหน่วยความจำ core นี้",
-    "saveKey": "บันทึกคีย์ oMLX ใน Keychain",
     "version": "เวอร์ชัน: {version}",
     "ports": "พอร์ตข้อมูล: {data} · พอร์ต Admin: {admin}",
     "roles": "บทบาทที่ผูก: {roles}",
@@ -264,7 +231,16 @@ export const idorisMessages = defineMessages({
     "verificationModel": "โมเดล: {model}",
     "verificationRecord": "Record ID: {record}",
     "verificationLocality": "ตำแหน่ง: {locality}",
-    "verificationTime": "ตรวจสอบเมื่อ: {time}"
+    "verificationTime": "ตรวจสอบเมื่อ: {time}",
+    "readiness.preparing": "บริการโมเดลในเครื่องกำลังเตรียมพร้อม โปรดรอสักครู่",
+    "readiness.notReady": "บริการโมเดลในเครื่องยังไม่พร้อม",
+    "readiness.notReadyReason": "บริการโมเดลในเครื่องยังไม่พร้อม: {reason}",
+    "readiness.autoRetry": "ระบบจะลองใหม่โดยอัตโนมัติ",
+    "readiness.openSettings": "เปิดการตั้งค่าโมเดล",
+    "setup.engineMissing": "ยังไม่ได้ติดตั้ง oMLX โปรดติดตั้งก่อน เมื่อติดตั้งเสร็จระบบจะดำเนินการต่อโดยอัตโนมัติ",
+    "setup.engineDownload": "เปิดหน้าดาวน์โหลด oMLX",
+    "setup.modelMissing": "ไม่พบโมเดลในเครื่องที่ใช้งานได้ โปรดวางโมเดลไว้ในโฟลเดอร์ ~/.omlx/models/<ชื่อโมเดล> โดยตรง",
+    "managedHint": "โมเดลในเครื่องจัดการโดย iDoris ไม่จำเป็นต้องเปิด oMLX.app อีก"
   }
 })
 
@@ -280,9 +256,9 @@ export const idorisErrors = {
     "th": "ยังไม่ติดตั้ง iDoris โปรดดาวน์โหลดและติดตั้งก่อน"
   },
   "not_configured": {
-    "en": "Complete the connection setup before starting iDoris.",
-    "zh": "请先完成 iDoris 连接配置。",
-    "th": "โปรดตั้งค่าการเชื่อมต่อ iDoris ก่อนเริ่ม"
+    "en": "The local model service is still being set up automatically.",
+    "zh": "本地模型服务还在自动配置。",
+    "th": "บริการโมเดลในเครื่องยังอยู่ระหว่างการตั้งค่าอัตโนมัติ"
   },
   "instance_conflict": {
     "en": "Another iDoris instance owns this database. Stop it before retrying.",
@@ -294,20 +270,15 @@ export const idorisErrors = {
     "zh": "请解锁钥匙串并允许 Agent24 访问。",
     "th": "โปรดปลดล็อก Keychain และอนุญาตให้ Agent24 เข้าถึง"
   },
-  "key_unavailable": {
-    "en": "The local credential is unavailable. Check Keychain and oMLX settings.",
-    "zh": "本机凭据不可用，请检查钥匙串和 oMLX 设置。",
-    "th": "ไม่พบข้อมูลรับรองในเครื่อง โปรดตรวจ Keychain และการตั้งค่า oMLX"
-  },
   "contract_mismatch": {
     "en": "iDoris identity or version did not match. Check the installed release.",
     "zh": "iDoris 身份或版本契约不匹配，请检查安装版本。",
     "th": "ตัวตนหรือเวอร์ชัน iDoris ไม่ตรง โปรดตรวจรุ่นที่ติดตั้ง"
   },
   "start_failed": {
-    "en": "iDoris could not start. Check oMLX and retry.",
-    "zh": "iDoris 启动失败，请检查 oMLX 后重试。",
-    "th": "เริ่ม iDoris ไม่ได้ โปรดตรวจ oMLX แล้วลองใหม่"
+    "en": "The local model service could not start.",
+    "zh": "本地模型服务没能启动。",
+    "th": "บริการโมเดลในเครื่องเริ่มทำงานไม่ได้"
   },
   "stop_timeout": {
     "en": "iDoris stop timed out. Check status before retrying.",
@@ -350,19 +321,9 @@ export const idorisErrors = {
     "th": "daemon บันทึกการดำเนินการไม่ได้ โปรดตรวจสิทธิ์ดิสก์"
   },
   "omlx_unreachable": {
-    "en": "Start oMLX locally, then refresh the candidates.",
-    "zh": "请启动本机 oMLX 后刷新候选。",
-    "th": "โปรดเริ่ม oMLX ในเครื่องแล้วรีเฟรชรายการ"
-  },
-  "omlx_auth_required": {
-    "en": "oMLX requires authentication. Set its key in oMLX settings and retry.",
-    "zh": "oMLX 需要认证，请在 oMLX 设置配置 key 后重试。",
-    "th": "oMLX ต้องการการยืนยันตัวตน โปรดตั้งค่าคีย์ใน oMLX แล้วลองอีกครั้ง"
-  },
-  "omlx_auth_rejected": {
-    "en": "oMLX rejected the key. Check the key in oMLX settings and retry.",
-    "zh": "oMLX 拒绝了凭据，请核对 oMLX 设置中的 key 后重试。",
-    "th": "oMLX ปฏิเสธคีย์ โปรดตรวจคีย์ในการตั้งค่า oMLX แล้วลองใหม่"
+    "en": "No model engine was found on this computer.",
+    "zh": "没有找到本机的模型引擎。",
+    "th": "ไม่พบเอนจินโมเดลในเครื่องนี้"
   },
   "unknown_service": {
     "en": "The selected endpoint is not a confirmed oMLX service.",
@@ -374,20 +335,20 @@ export const idorisErrors = {
     "zh": "模型不存在，请刷新并选择真实 oMLX 模型 ID。",
     "th": "ไม่พบโมเดล โปรดรีเฟรชและเลือก ID โมเดล oMLX จริง"
   },
-  "consent_required": {
-    "en": "Confirm credential sharing and the selected models before connecting.",
-    "zh": "连接前请同意凭据交接和所选模型。",
-    "th": "โปรดยินยอมส่งข้อมูลรับรองและยืนยันโมเดลก่อนเชื่อมต่อ"
-  },
   "setup_failed": {
-    "en": "Model setup failed. Check oMLX models and the reserved budget, then retry.",
-    "zh": "模型配置失败，请检查 oMLX 模型和预留预算后重试。",
-    "th": "ตั้งค่าโมเดลล้มเหลว โปรดตรวจโมเดล oMLX และงบสำรองแล้วลองใหม่"
+    "en": "Setting up the local model service did not finish.",
+    "zh": "本地模型服务配置没有完成。",
+    "th": "การตั้งค่าบริการโมเดลในเครื่องยังไม่เสร็จ"
   },
   "verify_failed": {
-    "en": "Daily chat verification failed. Check the model and budget before reconnecting.",
-    "zh": "daily 对话验证失败，请检查模型和预算后重新连接。",
-    "th": "ตรวจสอบแชต daily ไม่ผ่าน โปรดตรวจโมเดลและงบก่อนเชื่อมต่อใหม่"
+    "en": "The local model did not pass its chat check.",
+    "zh": "本地模型没有通过对话检查。",
+    "th": "โมเดลในเครื่องไม่ผ่านการตรวจสอบแชต"
+  },
+  "engine_busy": {
+    "en": "Other models loaded in the model engine are using its memory, so the local model does not fit yet. Unload that model in the engine, or wait for it to be released.",
+    "zh": "模型引擎里已加载的其他模型占用了内存，本地模型暂时放不进去。在引擎里卸载那个模型，或者稍等它自动释放。",
+    "th": "โมเดลอื่นที่โหลดอยู่ในเอนจินโมเดลใช้หน่วยความจำอยู่ จึงยังโหลดโมเดลในเครื่องไม่ได้ โปรดยกเลิกการโหลดโมเดลนั้นในเอนจิน หรือรอให้ระบบคืนหน่วยความจำเอง"
   },
   "replace_required": {
     "en": "A connection already exists. Keep it and refresh status.",
@@ -404,4 +365,9 @@ export const idorisErrors = {
     "zh": "当前 daemon 会话无权管理本机 iDoris，请使用宿主桌面会话。",
     "th": "เซสชัน daemon นี้จัดการ iDoris ไม่ได้ โปรดใช้เซสชันเดสก์ท็อปของโฮสต์"
   }
-} satisfies Record<components['schemas']['IdorisError']['error']['code'], Record<Locale, string>>
+} satisfies Partial<Record<components['schemas']['IdorisError']['error']['code'], Record<Locale, string>>>
+
+/** The text for a code, or null when it has none here (the credential and consent steps are gone). */
+export function idorisErrorText(code: string | null, locale: Locale): string | null {
+  return Object.entries(idorisErrors).find(([known]) => known === code)?.[1][locale] ?? null
+}

@@ -45,24 +45,15 @@ curl -s "http://127.0.0.1:$PORT/api/v1/schedules" -H "Authorization: Bearer $TOK
 
 ```
 
-### 🟡 模型运行时：没有它，判据 2 会挂
+### 🟡 模型：没有它，判据 2 会挂
+
+模型由 iDoris 提供，随 App 自动接入，无需设置。起跑前确认一下：
 
 ```bash
-agent24 models        # 输出 "(no models — is a local LLM runtime running?)" 就是没有
-curl -s http://127.0.0.1:8088/v1/models | head -c 200
+agent24 models        # 要列出模型；没有就是 iDoris 还没接入
 ```
 
-起法（`omlx start` 需要 GUI 的 oMLX.app；headless 用 `serve`，2026-09-09 实测可用）：
-
-```bash
-nohup omlx serve --port 8088 --api-key xiaobao8088 --memory-guard safe > ~/.agent24/omlx.log 2>&1 &
-agent24 models                                   # 要列出模型
-agent24 chat "reply with the single word OK" --model Qwen3-0.6B-4bit   # 端到端 2.4s
-```
-
-泡测的定时任务要调模型。**连续失败 5 次，daemon 会把 schedule 置 `enabled=false, next_run_at=null`**——行还在，调度器已死，而判据 2 明确把 `auto_disabled` 判为失败。所以起跑前 oMLX（或 Ollama / LM Studio）必须在跑。
-
-**且注意**：`agent24 service install` 捕获的 `EnvironmentVariables` **只有 `PATH`**（2026-09-09 实测）。`OMLX_URL` / `OMLX_API_KEY` 若非默认值，必须手工写进 plist，不能只 `export` 在 shell 里。默认值是 `http://127.0.0.1:8088` + key `xiaobao8088`（`agent24-models/src/router.rs` 的 `from_env`）。
+泡测的定时任务要调模型。**连续失败 5 次，daemon 会把 schedule 置 `enabled=false, next_run_at=null`**——行还在，调度器已死，而判据 2 明确把 `auto_disabled` 判为失败。所以起跑前 iDoris 必须已接入。
 
 ---
 

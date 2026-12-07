@@ -389,6 +389,36 @@ describe('ChatPage', () => {
     })
   })
 
+  it('says the local model is unavailable, with the code only under details, when iDoris is not ready', async () => {
+    mockBackendProxy.mockResolvedValue({
+      ok: false,
+      status: 503,
+      data: { error: { code: 'idoris_unavailable', message: 'failed' } },
+    })
+
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: 'test' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+
+    const said = await screen.findByText(chatMessages.zh['fail.model'])
+    expect(screen.queryByText(/对话请求失败/)).not.toBeInTheDocument()
+    expect(said.closest('.message-warning')).not.toHaveTextContent('idoris_unavailable')
+    expect(document.querySelector('.message-detail')).toHaveTextContent('idoris_unavailable: failed')
+    expect(screen.getByText('未发送')).toBeInTheDocument()
+  })
+
+  it('shows the readiness line above the messages when the page is shown', async () => {
+    mockBackendProxy.mockImplementation(async (req: { path: string }) => req.path === '/api/v1/idoris/status'
+      ? { ok: true, status: 200, data: { state: 'failed', version: null, data_port: null, admin_port: null, roles: [], last_error: 'verify_failed', current_operation: null, verification: null, budget_suggestion: null, budget_unavailable_reason: null } }
+      : { ok: false, status: 404, data: { error: { code: 'not_found' } } })
+    const onOpenSettings = vi.fn()
+    render(<ChatPage shown onOpenSettings={onOpenSettings} />)
+    expect(await screen.findByText(/本地模型服务还没准备好：本地模型没有通过对话检查。/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '打开模型设置' }))
+    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+  })
+
   it('Shift+Enter does not send', () => {
     render(<ChatPage />)
     const textarea = screen.getByPlaceholderText(/输入消息/)
@@ -520,6 +550,21 @@ describe('ChatPage', () => {
     expect(await screen.findByText(/对话请求失败/)).toBeInTheDocument()
     expect(screen.getByText('未发送')).toBeInTheDocument()
     expect(screen.queryByText(/用时/)).not.toBeInTheDocument()
+  })
+
+  it('says the local model is unavailable when the stream ends with an iDoris error', async () => {
+    const { emit, ready } = installChatStream()
+    render(<ChatPage />)
+    fireEvent.change(screen.getByPlaceholderText(/输入消息/), { target: { value: 'test' } })
+    fireEvent.keyDown(screen.getByPlaceholderText(/输入消息/), { key: 'Enter', shiftKey: false })
+    await screen.findByText('思考中…')
+    await ready
+    await act(async () => {})
+    emit({ kind: 'error', data: { error: { code: 'idoris_unavailable', message: 'failed' } } })
+    const said = await screen.findByText(chatMessages.zh['fail.model'])
+    expect(screen.queryByText(/对话请求失败/)).not.toBeInTheDocument()
+    expect(said.closest('.message-warning')).not.toHaveTextContent('idoris_unavailable')
+    expect(document.querySelector('.message-detail')).toHaveTextContent('idoris_unavailable: failed')
   })
 
   it('drops a late delta after the conversation changes', async () => {

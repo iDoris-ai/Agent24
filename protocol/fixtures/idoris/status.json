@@ -9,6 +9,7 @@
     "daily"
   ],
   "last_error": null,
+  "last_setup_code": null,
   "current_operation": null,
   "verification": {
     "model_id": "real-model",

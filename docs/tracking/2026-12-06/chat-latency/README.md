@@ -48,11 +48,11 @@
 
 | 文件 | 内容 |
 |---|---|
-| `direct-omlx-a3b-vs-27b.jsonl`、`bench_omlx.py` | 直连对照的逐次结果和脚本 |
-| `tool-calls-simple.jsonl`、`bench_tools.py` | 工具调用简单轮 |
-| `tool-calls-multistep.jsonl`、`bench_tools_hard.py` | 工具调用多步轮 |
+| `direct-omlx-a3b-vs-27b.jsonl` | 直连对照的逐次结果 |
+| `tool-calls-simple.jsonl` | 工具调用简单轮 |
+| `tool-calls-multistep.jsonl` | 工具调用多步轮 |
 | `omlx-completions-and-loads.log`、`omlxlog.py` | oMLX 日志里的请求、加载、换出记录及汇总脚本 |
 | `daemon-model-call-timings.csv` | daemon 的 `model_call_timings` 表，12 月 3 日起 |
 | `daemon-chat-timing.log` | daemon 日志里的 `chat timing` 行（已去掉各类 ID） |
 
-脚本在运行时从 `~/.omlx/settings.json` 读 oMLX 的 key，文件里不含 key。
+直连 oMLX 的三个测试脚本已于 2026-12-07 删除：模型调用一律经 iDoris，不再直连。数据文件保留作记录。

@@ -1,17 +1,17 @@
 {
   "schema": 2,
   "id": "idoris",
-  "version": "v0.6.1",
+  "version": "v0.7.0",
   "source": {
     "repo": "https://github.com/iDoris-ai/iDoris",
-    "commit": "33ea2be3d69580f08d35e1b5466d3d219edec09d"
+    "commit": "dcd29767db31435a211c7014cbe8d427b490640c"
   },
-  "contract": { "name": "idoris-http", "major": 1, "min_minor": 1, "tested": "1.3.0" },
+  "contract": { "name": "idoris-http", "major": 1, "min_minor": 1, "tested": "1.4.0" },
   "release_url_base": "https://github.com/iDoris-ai/iDoris/releases/download",
   "assets": {
     "darwin-arm64": {
-      "name": "idoris-v0.6.1-aarch64-apple-darwin.tar.gz",
-      "sha256": "941a2620bac2bad0913f7a5d9df1c9749b7b0642c323cca24586c2972464237d",
+      "name": "idoris-v0.7.0-aarch64-apple-darwin.tar.gz",
+      "sha256": "c67e1dc51c6206c29599e68fe536e4acb4bebd846f6913008be494c1a48acda8",
       "files": [
         "idoris",
         "config/catalog.yaml",
@@ -42,6 +42,6 @@
     { "id": "L3", "source": "https://github.com/iDoris-ai/iDoris/pull/589" },
     { "id": "L4", "source": "https://github.com/iDoris-ai/iDoris/pull/591; https://github.com/iDoris-ai/iDoris/pull/594" },
     { "id": "L5", "source": "https://github.com/iDoris-ai/iDoris/pull/586" },
-    { "id": "L6", "source": "https://github.com/iDoris-ai/iDoris/releases/tag/v0.6.1; Developer ID notarization 57bc6d62-ffa8-4b21-b0fa-cf1cce557ddb" }
+    { "id": "L6", "source": "https://github.com/iDoris-ai/iDoris/releases/tag/v0.7.0; Developer ID notarization 362d894a-4185-4c3b-bce3-e81c295b1ff5" }
   ]
 }

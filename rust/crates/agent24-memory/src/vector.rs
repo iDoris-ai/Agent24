@@ -22,11 +22,11 @@
 //!   so an interrupted run resumes where it left off. A finished run whose key
 //!   is already complete inserts nothing, and still deletes the other keys.
 //!
-//! The production embedder is [`crate::embedder::LocalEmbedder`] (loopback oMLX
-//! or iDoris). Daemon startup attaches it from `agent24d`'s embed backfill.
+//! The production embedder is [`crate::embedder::LocalEmbedder`] (through the
+//! iDoris gateway). Daemon startup attaches it from `agent24d`'s embed backfill.
 //! This module is the trait, the storage, and the cosine / reindex mechanics.
 //! CI exercises them with deterministic test embedders. The real-model Hit@5
-//! comparison is the ignored `eval_m1_omlx` test, not part of CI.
+//! comparison is the ignored `eval_m1_real` test, not part of CI.
 
 use async_trait::async_trait;
 use sqlx::{Row, SqlitePool};

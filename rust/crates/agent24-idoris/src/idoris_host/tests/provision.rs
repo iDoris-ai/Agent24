@@ -59,9 +59,6 @@ struct Provision {
     initial_gate: AtomicBool,
     budget_probes: AtomicUsize,
     verifications: AtomicUsize,
-    no_key: AtomicBool,
-    settings_dir: tempfile::TempDir,
-    key_waiting: AtomicBool,
     budget_unavailable: AtomicBool,
     fail_install: AtomicBool,
     signature: Gatekeeper,
@@ -159,21 +156,6 @@ impl Provisioner for Provision {
         }
         self.verify(&self.record, VerifyMode::Install).await
     }
-    async fn upstream_key(&self) -> Result<Option<ApiKey>, Code> {
-        if self.gate.load(Ordering::SeqCst) {
-            self.key_waiting.store(true, Ordering::SeqCst);
-            std::future::pending::<()>().await;
-        }
-        if self.no_key.load(Ordering::SeqCst) {
-            return Ok(None);
-        }
-        crate::upstream::read_settings_key_at(
-            &self.settings_dir.path().join("settings.json"),
-            nix::unistd::geteuid().as_raw(),
-        )
-        .map(Some)
-        .map_err(|_| Code::KeyUnavailable)
-    }
     async fn budget(&self, core: Option<u64>) -> Result<SetupBudget, Code> {
         SystemProvisioner.budget(core).await
     }
@@ -188,14 +170,6 @@ struct ConnectedFixture {
 impl ConnectedFixture {
     async fn new() -> Self {
         let mut f = Fixture::new().await;
-        let settings_dir = tempfile::tempdir().unwrap();
-        let settings_path = settings_dir.path().join("settings.json");
-        fs::write(
-            &settings_path,
-            r#"{"auth":{"api_key":"sk-upstream-sensitive"}}"#,
-        )
-        .unwrap();
-        mode(&settings_path, 0o600);
         let provision = Arc::new(Provision {
             record: f.record.clone(),
             lock: f.runtime.lock.clone(),
@@ -204,9 +178,6 @@ impl ConnectedFixture {
             initial_gate: AtomicBool::new(false),
             budget_probes: AtomicUsize::new(0),
             verifications: AtomicUsize::new(0),
-            no_key: AtomicBool::new(false),
-            settings_dir,
-            key_waiting: AtomicBool::new(false),
             budget_unavailable: AtomicBool::new(false),
             fail_install: AtomicBool::new(false),
             signature: Gatekeeper::default(),
@@ -587,7 +558,8 @@ async fn candidates_expose_identity_models_and_source_but_never_credentials() {
     let x = ConnectedFixture::new().await;
     x.installed().await;
     let value = serde_json::to_value(x.f.host.candidates(None).await.unwrap()).unwrap();
-    assert_eq!(value["key_from_local_settings"], true);
+    // The field stays on the wire, but no oMLX key is ever looked for.
+    assert_eq!(value["key_from_local_settings"], false);
     let candidate = &value["candidates"][0];
     assert_eq!(candidate["endpoint"], "");
     assert_eq!(candidate["identity"], "omlx");
@@ -727,10 +699,9 @@ async fn core_connect_needs_no_consent_and_still_checks_selected_models() {
 }
 #[tokio::test]
 async fn each_connect_failure_preserves_receipt_and_revokes_new_keys() {
-    for (scenario, locked, upstream_locked, expected, issued) in [
+    for (scenario, locked, expected, issued) in [
         (
             json!({"setup_code":"write_failed"}),
-            false,
             false,
             Code::SetupFailed,
             false,
@@ -738,22 +709,18 @@ async fn each_connect_failure_preserves_receipt_and_revokes_new_keys() {
         (
             json!({"issue_fail":true}),
             false,
-            false,
             Code::KeyUnavailable,
             false,
         ),
-        (json!({}), true, false, Code::KeychainLocked, true),
-        (json!({}), false, true, Code::KeychainLocked, true),
+        (json!({}), true, Code::KeychainLocked, true),
         (
             json!({"serve":{"mode":"exit", "code":2}}),
-            false,
             false,
             Code::StartFailed,
             true,
         ),
         (
             json!({"serve":{"verify_status":500}}),
-            false,
             false,
             Code::VerifyFailed,
             true,
@@ -763,11 +730,12 @@ async fn each_connect_failure_preserves_receipt_and_revokes_new_keys() {
         x.installed().await;
         x.scenario(scenario);
         x.data.fail_put.store(locked, Ordering::SeqCst);
-        x.upstream.fail_put.store(upstream_locked, Ordering::SeqCst);
         let before = fs::read(x.f.host.root.join("installation.json")).unwrap();
-        let mut request = x.request();
-        request.save_omlx_key = upstream_locked;
-        let op = x.f.host.connect(request, Some("failure")).await.unwrap();
+        let op =
+            x.f.host
+                .connect(x.request(), Some("failure"))
+                .await
+                .unwrap();
         let done = x.f.complete(&op).await;
         assert_eq!(done.error_code, Some(expected));
         if expected == Code::SetupFailed {
@@ -786,6 +754,95 @@ async fn each_connect_failure_preserves_receipt_and_revokes_new_keys() {
         x.assert_safe();
     }
 }
+/// What iDoris refuses about the engine it manages reaches the operation as is.
+#[tokio::test]
+async fn managed_setup_rejections_reach_the_operation() {
+    use crate::setup::SetupCode;
+    for (code, expected) in [
+        ("engine_not_installed", SetupCode::EngineNotInstalled),
+        ("model_not_installed", SetupCode::ModelNotInstalled),
+        ("port_in_use", SetupCode::PortInUse),
+    ] {
+        let x = ConnectedFixture::new().await;
+        x.installed().await;
+        x.scenario(json!({ "setup_code": code }));
+        let op =
+            x.f.host
+                .connect(x.request(), Some("rejected"))
+                .await
+                .unwrap();
+        let done = x.f.complete(&op).await;
+        assert_eq!(done.error_code, Some(Code::SetupFailed));
+        assert_eq!(done.setup_code, Some(expected));
+        assert_eq!(x.f.host.status().await.last_setup_code, Some(expected));
+        assert!(done.setup_endpoint.is_none());
+        assert!(x.keys().is_empty());
+        x.f.assert_clean();
+        x.assert_safe();
+    }
+}
+/// The status keeps the rejection only until a connect gets through.
+#[tokio::test]
+async fn status_drops_the_setup_rejection_once_a_connect_succeeds() {
+    let x = ConnectedFixture::new().await;
+    x.installed().await;
+    x.scenario(json!({ "setup_code": "engine_not_installed" }));
+    let op =
+        x.f.host
+            .connect(x.request(), Some("rejected"))
+            .await
+            .unwrap();
+    x.f.complete(&op).await;
+    assert_eq!(
+        x.f.host.status().await.last_setup_code,
+        Some(crate::setup::SetupCode::EngineNotInstalled)
+    );
+    x.scenario(json!({}));
+    let op = x.f.host.connect(x.request(), Some("retry")).await.unwrap();
+    assert_eq!(x.f.complete(&op).await.result, Some(Outcome::Succeeded));
+    assert_eq!(x.f.host.status().await.last_setup_code, None);
+}
+/// A shared engine with no room is told apart from every other failed verification.
+#[tokio::test]
+async fn a_full_engine_is_reported_apart_from_other_verify_failures() {
+    for (body, expected) in [
+        (
+            json!({"type":"local_only_unavailable","reason_code":"eviction_impossible","remediation":"cannot admit real-model: no viable eviction plan"}),
+            Code::EngineBusy,
+        ),
+        (
+            json!({"type":"upstream_error","reason_code":"upstream_error"}),
+            Code::VerifyFailed,
+        ),
+    ] {
+        let x = ConnectedFixture::new().await;
+        x.installed().await;
+        x.scenario(json!({"serve":{"verify_status":503, "verify_body":body}}));
+        let op = x.f.host.connect(x.request(), Some("engine")).await.unwrap();
+        assert_eq!(x.f.complete(&op).await.error_code, Some(expected));
+        assert!(!x.f.host.root.join("pending-connect.json").exists());
+        x.f.assert_clean();
+        x.assert_safe();
+    }
+}
+
+#[test]
+fn engine_busy_wire_name_and_status_match_verify_failed() {
+    assert_eq!(
+        serde_json::to_value(Code::EngineBusy).unwrap(),
+        json!("engine_busy")
+    );
+    assert_eq!(
+        Code::EngineBusy.http_status(),
+        Code::VerifyFailed.http_status()
+    );
+    assert_eq!(
+        Code::EngineBusy.http_status(),
+        http::StatusCode::BAD_GATEWAY
+    );
+    assert!(Code::EngineBusy.message().contains("模型引擎"));
+}
+
 #[tokio::test]
 async fn cancel_after_issuance_revokes_and_reaps() {
     let x = ConnectedFixture::new().await;
@@ -813,7 +870,7 @@ async fn cancel_after_issuance_revokes_and_reaps() {
 }
 
 #[tokio::test]
-async fn explicit_replace_retires_old_key_only_after_success_and_saves_upstream_separately() {
+async fn explicit_replace_retires_old_key_only_after_success_and_saves_no_omlx_key() {
     let x = ConnectedFixture::new().await;
     x.installed().await;
     let op = x.f.host.connect(x.request(), Some("first")).await.unwrap();
@@ -825,13 +882,16 @@ async fn explicit_replace_retires_old_key_only_after_success_and_saves_upstream_
     let op = x.f.host.connect(request, Some("replace")).await.unwrap();
     assert_eq!(x.f.complete(&op).await.result, Some(Outcome::Succeeded));
     let keys = x.keys();
+    let record = x.f.host.inner.lock().await.installation.clone().unwrap();
     // Stop before assertions so a failing regression cannot leave a child behind.
     x.f.host.shutdown().await.unwrap();
     x.f.assert_clean();
     assert_eq!(keys[0]["status"], "revoked");
     assert_eq!(keys[1]["status"], "active");
     assert!(!x.data.entries.lock().unwrap().contains_key(&old));
-    assert_eq!(x.upstream.entries.lock().unwrap().len(), 1);
+    // The managed engine's key is iDoris's own: asking to save one stores nothing.
+    assert!(x.upstream.entries.lock().unwrap().is_empty());
+    assert!(record.omlx_key_id.is_none());
     assert!(
         x.data
             .entries
@@ -1316,10 +1376,9 @@ async fn real_v060_install_reverify_and_connect_when_omlx_available() {
 
 #[tokio::test]
 async fn preflight_failures_are_stable_and_do_not_issue_keys() {
-    for (no_key, model, consent_model, core, expected) in [
-        (true, "real-model", "real-model", Some(0), Code::SetupFailed),
-        (false, "missing", "missing", Some(0), Code::ModelNotFound),
-        (false, "real-model", "real-model", None, Code::NotConfigured),
+    for (model, consent_model, core, expected) in [
+        ("missing", "missing", Some(0), Code::ModelNotFound),
+        ("real-model", "real-model", None, Code::NotConfigured),
     ] {
         let x = ConnectedFixture::new().await;
         x.installed().await;
@@ -1328,7 +1387,6 @@ async fn preflight_failures_are_stable_and_do_not_issue_keys() {
             r.core_reserved_bytes = None;
             x.f.host.record_installation(r).await.unwrap();
         }
-        x.provision.no_key.store(no_key, Ordering::SeqCst);
         let mut request = x.request();
         request.daily_model = model.into();
         request.consent.as_mut().unwrap().daily_model = consent_model.into();
@@ -1377,89 +1435,56 @@ async fn launcher_lock_rejects_other_hosts_and_cancel_retains_the_lock_until_don
     x.f.assert_clean();
 }
 
+/// A receipt written before oMLX became iDoris-managed still names a saved oMLX key.
+/// Neither connecting nor a later start may read it or hand it to iDoris: the fake
+/// `serve` refuses to run with `IDORIS_OMLX_API_KEY` in its environment.
 #[tokio::test]
-async fn connect_cancel_interrupts_pending_upstream_credential_read() {
+async fn an_old_saved_omlx_key_is_never_passed_to_idoris() {
     let x = ConnectedFixture::new().await;
     x.installed().await;
-    x.provision.gate.store(true, Ordering::SeqCst);
+    x.upstream
+        .put("omlx_saved", "sk-upstream-sensitive")
+        .unwrap();
+    // Counts every read of the oMLX keychain from here on.
+    x.upstream
+        .lock_after_first_read
+        .store(true, Ordering::SeqCst);
     let op =
         x.f.host
-            .connect(x.request(), Some("pending-key-read"))
+            .connect(x.request(), Some("old-key"))
             .await
             .unwrap();
-    tokio::time::timeout(Duration::from_secs(60), async {
-        while !x.provision.key_waiting.load(Ordering::SeqCst) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    x.f.host.cancel(&op.operation_id).await.unwrap();
-    let completed = tokio::time::timeout(Duration::from_secs(60), x.f.complete(&op))
-        .await
-        .expect("cancellation must interrupt a pending read");
-    assert_eq!(completed.result, Some(Outcome::Cancelled));
-    assert!(x.keys().is_empty());
+    assert_eq!(x.f.complete(&op).await.result, Some(Outcome::Succeeded));
+    let op = x.f.host.submit(Action::Stop, None).await.unwrap();
+    assert_eq!(x.f.complete(&op).await.result, Some(Outcome::Succeeded));
+    let mut record = x.f.host.inner.lock().await.installation.clone().unwrap();
+    record.omlx_key_id = Some("omlx_saved".into());
+    x.f.host.record_installation(record).await.unwrap();
+    let op = x.f.host.submit(Action::Start, None).await.unwrap();
+    assert_eq!(x.f.complete(&op).await.result, Some(Outcome::Succeeded));
+    let attempts = fs::read_to_string(x.f.host.root.join("data/state/attempts.jsonl")).unwrap();
+    assert!(attempts.contains("IDORIS_ALLOCATED_BUDGET_BYTES"));
+    assert!(!attempts.contains("IDORIS_OMLX_API_KEY"));
+    assert_eq!(x.upstream.reads.load(Ordering::SeqCst), 0);
+    x.f.host.shutdown().await.unwrap();
     x.f.assert_clean();
+    x.assert_safe();
 }
 
-/// A provisioner whose only observable behavior is the upstream key it returns.
-struct FixedUpstream(&'static str);
-#[async_trait]
-impl Provisioner for FixedUpstream {
-    async fn download(
-        &self,
-        _: &Path,
-        _: &CancellationToken,
-        _: watch::Sender<crate::download::DownloadProgress>,
-    ) -> Result<VerifiedArchive, Code> {
-        Err(Code::NotInstalled)
-    }
-    async fn install(
-        &self,
-        _: &Path,
-        _: &VerifiedArchive,
-        _: &CancellationToken,
-    ) -> Result<InstalledVersion, Code> {
-        Err(Code::NotInstalled)
-    }
-    async fn verify(&self, _: &Installation, _: VerifyMode) -> Result<InstalledVersion, Code> {
-        Err(Code::NotInstalled)
-    }
-    async fn upstream_key(&self) -> Result<Option<ApiKey>, Code> {
-        Ok(Some(ApiKey::new(Zeroizing::new(self.0.into())).unwrap()))
-    }
-    async fn budget(&self, core: Option<u64>) -> Result<SetupBudget, Code> {
-        SystemProvisioner.budget(core).await
-    }
-}
-
+/// The production launch inputs: only the budget, with no keychain or settings read.
 #[tokio::test]
-async fn inputs_reads_the_injected_upstream_key() {
-    const KEY: &str = "sk-injected-fixed";
+async fn system_inputs_ignore_a_saved_omlx_key() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().to_owned();
+    // Every read fails: asking for the saved key would surface as an error.
     let secrets: Arc<dyn SecretSource> = Arc::new(KeychainSource(Arc::new(MemoryKeychain {
-        locked: AtomicBool::new(false),
-        reads_left: std::sync::Mutex::new(usize::MAX),
+        locked: AtomicBool::new(true),
+        reads_left: std::sync::Mutex::new(0),
     })));
-    let runtime = Arc::new(SystemRuntime::new(secrets.clone()));
-    let router = Arc::new(ModelRouter::idoris_unavailable("inputs"));
-    let managed =
-        Arc::new(ManagedIdoris::new(router.clone(), root.join("connection.json")).unwrap());
-    let host = IdorisHost::open(root, managed, router, runtime.clone(), secrets).unwrap();
-    let omlx = Arc::new(Store::default());
-    let host = host
-        .with_provisioner(
-            Arc::new(FixedUpstream(KEY)),
-            Arc::new(Store::default()),
-            omlx.clone(),
-        )
-        .unwrap();
+    let runtime = SystemRuntime::new(secrets);
     let mut record = Installation {
         omlx_setup: None,
         connection: None,
-        version: "0.6.0".into(),
+        version: "0.7.0".into(),
         release_dir: dir.path().join("release"),
         archive_path: dir.path().join("archive.tar.gz"),
         components_dir: None,
@@ -1469,34 +1494,20 @@ async fn inputs_reads_the_injected_upstream_key() {
         roles: vec![],
         core_reserved_bytes: Some(0),
         omlx_url: Some("http://127.0.0.1:9".into()),
-        omlx_key_id: None,
+        omlx_key_id: Some("omlx_saved".into()),
         desired_running: false,
         verification: None,
         install_root: None,
         notarized_verified_at: None,
     };
+    let expected = SystemProvisioner.budget(Some(0)).await.unwrap().bytes();
     let inputs = runtime.inputs(&record).await.unwrap();
-    assert_eq!(inputs.omlx_key.as_ref().map(|key| key.as_str()), Some(KEY));
-
-    omlx.put("omlx_saved", KEY).unwrap();
-    let host = host
-        .with_provisioner(
-            Arc::new(FixedUpstream("sk-not-the-injected-key")),
-            Arc::new(Store::default()),
-            omlx,
-        )
-        .unwrap();
-    record.omlx_key_id = Some("omlx_saved".into());
-    let inputs = runtime.inputs(&record).await.unwrap();
-    assert_eq!(inputs.omlx_key.as_ref().map(|key| key.as_str()), Some(KEY));
-    record.omlx_url = None;
-    record.omlx_key_id = None;
-    record.connection = Some(serde_json::from_value(json!({
-        "source":"openai_compat", "endpoint":"http://localhost:3456", "daily_model":"local-model"
-    })).unwrap());
-    let inputs = runtime.inputs(&record).await.unwrap();
-    assert!(inputs.omlx_key.is_none());
-    drop(host);
+    assert_eq!(inputs.budget.allocated_bytes, expected);
+    record.core_reserved_bytes = None;
+    assert!(matches!(
+        runtime.inputs(&record).await,
+        Err(Code::NotConfigured)
+    ));
 }
 
 #[tokio::test]
@@ -1932,176 +1943,63 @@ async fn receipt_fields_added_in_c1_are_omitted_when_unset() {
 }
 
 #[tokio::test]
-async fn openai_compat_connect_single_card_roles() {
-    use axum::{Json, Router, routing::get};
-    for embed in [None, Some("text-embedding-BGE-M3")] {
-        let x = ConnectedFixture::new().await;
-        x.installed().await;
-        let original =
-            x.f.host
-                .connect(x.request(), Some("original-omlx"))
-                .await
-                .unwrap();
-        assert_eq!(
-            x.f.complete(&original).await.result,
-            Some(Outcome::Succeeded)
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().route(
-                    "/v1/models",
-                    get(move |headers: axum::http::HeaderMap| async move {
-                        assert!(!headers.contains_key("authorization"));
-                        let mut data = vec![json!({"id":"real-model"}), json!({"id":"next-model"})];
-                        if let Some(embed) = embed {
-                            data.push(json!({"id":embed}));
-                        }
-                        Json(json!({"data":data}))
-                    }),
-                ),
-            )
-            .await
-            .unwrap();
-        });
-        let mut request = x.request();
-        request.source = "openai_compat".into();
-        request.replace = true;
-        request.endpoint = endpoint;
-        let op =
-            x.f.host
-                .connect(request, Some("compat-connect"))
-                .await
-                .unwrap();
-        let completed = x.f.complete(&op).await;
-        assert_eq!(
-            completed.result,
-            Some(Outcome::Succeeded),
-            "{:?}",
-            completed.error_code
-        );
-        let record = x.f.host.inner.lock().await.installation.clone().unwrap();
-        let mut roles = vec![Role::Daily, Role::Deep];
-        let mut allowed = vec!["daily", "deep"];
-        if embed.is_some() {
-            roles.push(Role::Embed);
-            allowed.push("embed");
-        }
-        assert_eq!(record.roles, roles);
-        assert_eq!(
-            x.f.router
-                .idoris_gateway()
-                .unwrap()
-                .embedding_available()
-                .is_ok(),
-            embed.is_some()
-        );
-        let dir = record.components_dir.unwrap();
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        assert!(dir.join("lmstudio.yaml").is_file());
-        assert_eq!(x.keys()[1]["allowed_roles"], json!(allowed));
-        // No upstream credential may be read on connect, replace or later restart.
-        x.provision.gate.store(true, Ordering::SeqCst);
-        x.f.host.replace_daily_model("next-model").await.unwrap();
-        let replaced = x.f.host.inner.lock().await.installation.clone().unwrap();
-        assert_eq!(replaced.roles, roles);
-        assert_eq!(
-            x.f.router
-                .idoris_gateway()
-                .unwrap()
-                .embedding_available()
-                .is_ok(),
-            embed.is_some()
-        );
-        assert_eq!(x.keys()[2]["allowed_roles"], json!(allowed));
-        let selection = replaced.connection.as_ref().unwrap();
-        assert_eq!(selection.source, "openai_compat");
-        assert_eq!(selection.daily_model, "next-model");
-        assert_eq!(selection.deep_model.as_deref(), Some("real-model"));
-        assert_eq!(x.keys()[0]["status"], "revoked");
-        assert_eq!(x.keys()[1]["status"], "revoked");
-        assert_eq!(
-            x.f.host.replace_daily_model("missing").await,
-            Err(Code::ModelNotFound)
-        );
-        assert_eq!(
-            x.f.host
-                .inner
-                .lock()
-                .await
-                .installation
-                .as_ref()
-                .unwrap()
-                .key_id,
-            replaced.key_id
-        );
-        let stop = x.f.host.submit(Action::Stop, None).await.unwrap();
-        wait_operation(&x.f.host, &stop.operation_id).await.unwrap();
-        let start = x.f.host.submit(Action::Start, None).await.unwrap();
-        wait_operation(&x.f.host, &start.operation_id)
-            .await
-            .unwrap();
-        assert_eq!(
-            x.f.router
-                .idoris_gateway()
-                .unwrap()
-                .embedding_available()
-                .is_ok(),
-            embed.is_some()
-        );
-        x.assert_safe();
-        server.abort();
-    }
-}
-
-#[tokio::test]
-async fn openai_compat_validation_rejects_invalid_models_origins_and_redirects() {
+async fn connect_accepts_only_the_managed_omlx_source_and_valid_model_ids() {
     let x = ConnectedFixture::new().await;
     x.installed().await;
+    let mut request = x.request();
+    request.source = "openai_compat".into();
+    assert!(matches!(
+        x.f.host.connect(request, Some("removed-source")).await,
+        Err(Code::InvalidRequest)
+    ));
     for model in ["", "bad\nmodel", "bad model", "bad#model", &"a".repeat(129)] {
         let mut request = x.request();
-        request.source = "openai_compat".into();
         request.daily_model = model.into();
         assert!(matches!(
             x.f.host.connect(request, Some("invalid-model")).await,
             Err(Code::InvalidRequest)
         ));
     }
-    for origin in [
-        "http://example.com",
-        "http://192.168.1.1",
-        "https://127.0.0.1",
-        "http://localhost.evil",
-        "http://127.0.0.1/path",
-        "http://u:p@localhost",
-        "http://[::2]",
-    ] {
-        assert_eq!(
-            upstream_models(origin).await,
-            Err(Code::InvalidRequest),
-            "{origin}"
-        );
-    }
-    assert!(Endpoint::parse_openai_compat("http://localhost:3456").is_ok());
-    assert!(Endpoint::parse_openai_compat("http://[::1]:3456").is_ok());
-    use axum::{Router, response::Redirect, routing::get};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            Router::new().route(
-                "/v1/models",
-                get(|| async { Redirect::temporary("http://example.com/v1/models") }),
-            ),
-        )
-        .await
-        .unwrap();
-    });
-    assert_eq!(upstream_models(&endpoint).await, Err(Code::OmlxUnreachable));
-    server.abort();
+}
+
+#[tokio::test]
+async fn a_receipt_from_the_removed_source_opens_as_not_configured_and_reconnects_managed() {
+    let _serial = BOOTSTRAP_SERIAL.lock().await;
+    let x = ConnectedFixture::new().await;
+    x.scenario(json!({}));
+    // What a daemon that connected an OpenAI-compatible service left behind.
+    let mut record = x.f.record.clone();
+    let mut connection = x.request();
+    connection.source = "openai_compat".into();
+    connection.endpoint = "http://127.0.0.1:1234/".into();
+    record.connection = Some(connection);
+    write_receipt(&x, &record);
+    let host = reopen(&x).expect("a receipt from the removed source must still load");
+    let status = host.status().await;
+    assert_eq!(status.state, State::NotConfigured);
+    assert!(status.roles.is_empty());
+    assert_eq!(host.daily_model().await, None);
+    // restore must not start the old cards (desired_running is true in the receipt).
+    host.restore().await.unwrap();
+    assert!(host.inner.lock().await.active.is_none());
+    host.bootstrap_core_with_candidates(Candidates {
+        setup: None,
+        candidates: vec![Candidate {
+            endpoint: x.endpoint.clone(),
+            identity: "omlx",
+            authentication: "ready",
+            models: vec!["real-model".into()],
+        }],
+        key_from_local_settings: false,
+    })
+    .await
+    .unwrap();
+    let record = host.inner.lock().await.installation.clone().unwrap();
+    assert_eq!(record.connection.unwrap().source, "omlx");
+    assert!(record.components_dir.unwrap().join("omlx.yaml").is_file());
+    let saved: Installation =
+        serde_json::from_slice(&fs::read(host.root.join("installation.json")).unwrap()).unwrap();
+    assert_eq!(saved.connection.unwrap().source, "omlx");
 }
 
 #[tokio::test]
@@ -2164,46 +2062,28 @@ fn bootstrap_recommendation_requires_installed_candidate() {
 }
 
 #[tokio::test]
-async fn auto_connect_uses_local_models_and_upstream_discovery() {
+async fn auto_connect_uses_local_models_and_managed_setup() {
     let x = ConnectedFixture::new().await;
     x.installed().await;
     let discovery = x.f.host.candidates(None).await.unwrap();
     assert!(discovery.setup.is_none());
-    assert!(discovery.key_from_local_settings);
+    assert!(!discovery.key_from_local_settings);
     assert_eq!(discovery.candidates.len(), 1);
     assert_eq!(discovery.candidates[0].endpoint, "");
     assert_eq!(discovery.candidates[0].models, ["real-model"]);
-    x.provision.no_key.store(true, Ordering::SeqCst);
-    assert!(
-        !x.f.host
-            .candidates(None)
-            .await
-            .unwrap()
-            .key_from_local_settings
-    );
-    let operation =
-        x.f.host
-            .connect(x.request(), Some("auto-without-key"))
-            .await
-            .unwrap();
-    let done = x.f.complete(&operation).await;
-    assert_eq!(done.setup_code, Some(crate::setup::SetupCode::AuthRequired));
-    assert_eq!(done.setup_endpoint.as_deref(), Some(x.endpoint.as_str()));
-    let view = serde_json::to_value(done.view()).unwrap();
-    assert_eq!(view["setup_endpoint"], x.endpoint);
     let x = ConnectedFixture::new().await;
     x.installed().await;
     x.scenario(json!({"local_models": [
         {"omlx_id":"real-model", "kind":"chat", "size_bytes":42},
         {"omlx_id":"bge-m3-mlx-fp16", "kind":"embedding", "size_bytes":42}
     ]}));
-    // No selected endpoint is needed for bootstrap; only iDoris discovers it.
+    // No selected endpoint or key is needed for bootstrap; iDoris owns the engine.
     x.f.host.bootstrap_core().await.unwrap();
     assert_eq!(x.f.host.status().await.state, State::Running);
     let discovery = x.f.host.candidates(None).await.unwrap();
     let result = discovery.setup.unwrap();
     assert_eq!(result.endpoint, x.endpoint);
-    assert!(matches!(result.mode, crate::setup::OmlxMode::Adopt));
+    assert!(matches!(result.mode, crate::setup::OmlxMode::Managed));
     assert!(result.engine.installed);
     assert_eq!(
         x.keys()[0]["allowed_roles"],
@@ -2405,24 +2285,33 @@ async fn candidates_stay_empty_without_models_in_either_layout() {
     assert!(discovery.candidates[0].models.is_empty());
 }
 
+/// Managed setup only knows `~/.omlx/models/<model>`, so the automatic choice skips
+/// the models one organisation folder down even though they are still listed.
 #[tokio::test]
-async fn bootstrap_connects_and_starts_with_models_one_folder_down() {
+async fn bootstrap_does_not_pick_models_one_folder_down() {
     let _serial = BOOTSTRAP_SERIAL.lock().await;
     let mut x = ConnectedFixture::new().await;
     x.scenario(json!({"local_models": []}));
     let dir = nested_models_dir(&x);
     Arc::get_mut(&mut x.f.host).unwrap().omlx_models_dir = Some(dir);
+    assert_eq!(x.f.host.bootstrap_core().await, Err(Code::OmlxUnreachable));
+    assert_eq!(
+        x.f.host.candidates(None).await.unwrap().candidates[0].models,
+        ["Qwen3-8B-4bit"]
+    );
+    assert!(x.f.host.daily_model().await.is_none());
+    assert!(x.keys().is_empty());
+    x.f.host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn bootstrap_prefers_the_flat_model_over_one_folder_down() {
+    let _serial = BOOTSTRAP_SERIAL.lock().await;
+    let mut x = ConnectedFixture::new().await;
+    let dir = nested_models_dir(&x);
+    Arc::get_mut(&mut x.f.host).unwrap().omlx_models_dir = Some(dir);
     x.f.host.bootstrap_core().await.unwrap();
-    assert_eq!(x.f.host.status().await.state, State::Running);
-    assert_eq!(
-        x.f.host.daily_model().await.as_deref(),
-        Some("Qwen3-8B-4bit")
-    );
-    // connect checked the selection against the same list and bound embed too.
-    assert_eq!(
-        x.keys()[0]["allowed_roles"],
-        json!(["daily", "deep", "embed"])
-    );
+    assert_eq!(x.f.host.daily_model().await.as_deref(), Some("real-model"));
     x.f.host.shutdown().await.unwrap();
 }
 
@@ -2588,7 +2477,7 @@ async fn ui26_chat(
                 model: None,
                 tools: vec![],
                 response_format: None,
-                max_tokens: std::num::NonZeroU32::new(1),
+                max_tokens: std::num::NonZeroU32::new(16),
                 disable_thinking: true,
                 idoris_headroom_confirmed: false,
                 temperature: None,

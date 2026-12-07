@@ -13,7 +13,7 @@
 | 媒体库、创作、Cos72 | 能力中心「打开」，只有占位页（尚未设置 / 不在登记表） | `cap` 右侧的状态列表，不单画 |
 | 技能 | 没有独立入口，是能力中心最下面的区块（`SkillBar`）；对话里另有技能选择（`SkillPicker`，归 P3-A） | `skills` |
 | 运行记录（`Runs.tsx`） | 设置 › 活动 | 不在本片（P3-D） |
-| 模型服务（`ModelSourcePanel`） | 设置 › 模型 | 不在本片（P3-D） |
+| 模型服务（原 `ModelSourcePanel`，UI-67 已删除：模型来源由 iDoris 决定） | 设置 › 模型 | 已删除 |
 
 **没有入口的页面：没有。** `App.tsx` 引入的页面都能从能力中心或设置进到。只有两处死代码，记 FU：`VoicePanel.i18n` 的 `attachment.open`「打开 AgentEar」、`Communication.i18n` 的 `page.title`「通信概览」和「最近消息」都没有被页面用到。
 

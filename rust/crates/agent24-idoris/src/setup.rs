@@ -2,10 +2,11 @@
 //!
 //! Each attempt gets a fresh `instances/<id>/components/gen-<random>` directory.
 //! Generations are never overwritten: no `--force` or default model selection.
-//! iDoris discovers the endpoint and validates model bindings via setup --auto.
+//! oMLX is always managed by iDoris (`setup omlx --managed`): iDoris picks the port,
+//! owns the engine key and checks the bound models under `~/.omlx/models`.
 //! The caller serializes instance operations.
 //!
-//! Contract source: iDoris tag v0.6.0, crates/idoris-router/src/{cli,setup_omlx}.rs
+//! Contract source: iDoris tag v0.6.1, crates/idoris-router/src/{cli,setup_omlx,setup_engine}.rs
 //! and docs/interfaces/iDoris-Agent24-边界与接口规范.md (L2). The released
 //! binary's `setup --help` prints the same unified usage as `cli.rs`.
 
@@ -100,8 +101,6 @@ pub enum SetupError {
     Rejected(SetupCode),
     #[error("iDoris budget or explicit core reservation is unavailable")]
     BudgetUnavailable,
-    #[error("oMLX authentication required at {endpoint}")]
-    AuthRequired { endpoint: String },
     #[error("setup requires unique role bindings including daily")]
     InvalidBindings,
     #[error("setup path is outside the managed instance")]
@@ -167,69 +166,52 @@ pub struct Engine {
     pub version: Option<String>,
 }
 
-/// Generate a loopback OpenAI-compatible card using iDoris's upstream contract.
-pub async fn run_setup_upstream(
+const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
+
+/// Generate the cards for an oMLX that iDoris starts and owns. No key is read or passed.
+pub async fn run_setup_managed(
     installed: &InstalledVersion,
-    instance_root: &Path,
-    endpoint: &str,
+    instance: &Path,
     bindings: &[(Role, String)],
-    id: &str,
+    budget: Option<SetupBudget>,
     cancel: &CancellationToken,
 ) -> Result<SetupOutcome, SetupError> {
-    run_setup_upstream_with_timeout(
+    run_omlx_setup(
         installed,
-        instance_root,
-        endpoint,
+        instance,
         bindings,
-        id,
+        budget,
         cancel,
         Duration::from_secs(30),
     )
     .await
 }
 
-async fn run_setup_upstream_with_timeout(
+async fn run_omlx_setup(
     installed: &InstalledVersion,
-    instance_root: &Path,
-    endpoint: &str,
+    instance: &Path,
     bindings: &[(Role, String)],
-    id: &str,
+    budget: Option<SetupBudget>,
     cancel: &CancellationToken,
     timeout: Duration,
 ) -> Result<SetupOutcome, SetupError> {
     use std::process::Stdio;
     use tokio::process::Command;
 
+    let budget = budget.ok_or(SetupError::BudgetUnavailable)?;
     if cancel.is_cancelled() {
         return Err(SetupError::Cancelled);
     }
-    let mut url =
-        url::Url::parse(endpoint).map_err(|_| SetupError::Rejected(SetupCode::InvalidEndpoint))?;
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(SetupError::Rejected(SetupCode::InvalidEndpoint));
-    }
-    url.set_path("");
-    url.set_query(None);
-    url.set_fragment(None);
-    // Validate the origin after dropping OpenAI API suffixes such as /v1.
-    let origin = url.origin().ascii_serialization();
-    let origin = if url.host_str() == Some("localhost") {
-        origin.replacen("://localhost", "://127.0.0.1", 1)
-    } else {
-        origin
-    };
-    Endpoint::parse(&origin).map_err(|_| SetupError::Rejected(SetupCode::InvalidEndpoint))?;
     let expected: BTreeMap<_, _> = bindings.iter().cloned().collect();
-    if expected.len() != bindings.len()
-        || !expected.contains_key(&Role::Daily)
-        || !expected.contains_key(&Role::Deep)
+    if !expected.contains_key(&Role::Daily)
+        || expected.len() != bindings.len()
         || bindings
             .iter()
             .any(|(_, model)| model.is_empty() || model.chars().any(char::is_control))
     {
         return Err(SetupError::InvalidBindings);
     }
-    let components = components_root(instance_root)?;
+    let components = components_root(instance)?;
     let generation = tempfile::Builder::new()
         .prefix("gen-")
         .tempdir_in(&components)
@@ -245,27 +227,27 @@ async fn run_setup_upstream_with_timeout(
             .map_err(|_| SetupError::Io)?,
     );
     cmd.env_clear()
-        .env("PATH", "/usr/bin:/bin")
+        .env("IDORIS_ALLOCATED_BUDGET_BYTES", budget.bytes().to_string())
         .current_dir(&components)
-        .args([
-            "setup",
-            "upstream",
-            "--kind",
-            "openai_compat",
-            "--endpoint",
-            &origin,
-            "--out-dir",
-        ])
-        .arg(&out_dir);
-    for (role, model) in &expected {
-        cmd.arg("--bind").arg(format!("{}={model}", role.as_str()));
+        .args(["setup", "omlx"]);
+    // iDoris chooses the engine port itself; `--managed-port` is deliberately absent.
+    cmd.arg("--out-dir").arg(&out_dir).arg("--managed");
+    // iDoris reads the local model directory and discovers the installed engine.
+    if let Some(home) = std::env::var_os("HOME") {
+        cmd.env("HOME", home);
     }
-    cmd.args(["--id", id])
-        .stdin(Stdio::null())
+    cmd.env(
+        "PATH",
+        std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+    );
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    for (role, model) in bindings {
+        cmd.arg("--bind").arg(format!("{}={model}", role.as_str()));
+    }
     let mut child = cmd.spawn().map_err(|_| SetupError::Io)?;
     let process_group = child
         .id()
@@ -294,254 +276,35 @@ async fn run_setup_upstream_with_timeout(
         let _ = child.wait().await;
     }
     let (stdout, status) = result?;
-    let reply: UpstreamReply =
-        serde_json::from_slice(&stdout).map_err(|_| SetupError::InvalidResponse)?;
-    match reply {
-        UpstreamReply::Error { code } if status.code() == Some(1) => {
-            let code = serde_json::from_value(serde_json::Value::String(code))
-                .unwrap_or(SetupCode::SetupFailed);
-            Err(SetupError::Rejected(code))
-        }
-        UpstreamReply::Ok {
-            card_file,
-            models,
-            bindings,
-            id: returned_id,
-        } if status.success() => {
-            if returned_id != id
-                || bindings != expected
-                || bindings.values().any(|model| !models.contains(model))
-            {
-                return Err(SetupError::InvalidResponse);
-            }
-            let card = out_dir
-                .join(card_file)
-                .canonicalize()
-                .map_err(|_| SetupError::UnsafePath)?;
-            if !card.starts_with(&out_dir) || !card.is_file() {
-                return Err(SetupError::UnsafePath);
-            }
-            let _ = generation.keep();
-            Ok(SetupOutcome {
-                components_dir: out_dir,
-                bindings,
-                auth_required: false,
-                omlx: None,
-            })
-        }
-        _ => Err(SetupError::InvalidResponse),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-enum UpstreamReply {
-    Ok {
-        card_file: PathBuf,
-        models: Vec<String>,
-        bindings: BTreeMap<Role, String>,
-        id: String,
-    },
-    Error {
-        code: String,
-    },
-}
-
-const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
-
-/// v0.6.0 delegates endpoint discovery and model validation to iDoris.
-pub async fn run_setup_auto(
-    installed: &InstalledVersion,
-    instance: &Path,
-    key: Option<Zeroizing<String>>,
-    bindings: &[(Role, String)],
-    budget: Option<SetupBudget>,
-    cancel: &CancellationToken,
-) -> Result<SetupOutcome, SetupError> {
-    let first = run_omlx_setup(
-        installed,
-        instance,
-        None,
-        None,
-        bindings,
-        budget,
-        cancel,
-        Duration::from_secs(30),
-    )
-    .await;
-    match first {
-        Err(SetupError::AuthRequired { endpoint }) if key.is_some() => {
-            run_omlx_setup(
-                installed,
-                instance,
-                Some(&endpoint),
-                key,
-                bindings,
-                budget,
-                cancel,
-                Duration::from_secs(30),
-            )
-            .await
-        }
-        result => result,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_omlx_setup(
-    installed: &InstalledVersion,
-    instance: &Path,
-    discovered_endpoint: Option<&str>,
-    key: Option<Zeroizing<String>>,
-    bindings: &[(Role, String)],
-    budget: Option<SetupBudget>,
-    cancel: &CancellationToken,
-    timeout: Duration,
-) -> Result<SetupOutcome, SetupError> {
-    use std::process::Stdio;
-    use tokio::{io::AsyncWriteExt, process::Command};
-
-    let budget = budget.ok_or(SetupError::BudgetUnavailable)?;
-    if cancel.is_cancelled() {
-        return Err(SetupError::Cancelled);
-    }
-    let expected: BTreeMap<_, _> = bindings.iter().cloned().collect();
-    if !expected.contains_key(&Role::Daily)
-        || expected.len() != bindings.len()
-        || bindings
-            .iter()
-            .any(|(_, model)| model.is_empty() || model.chars().any(char::is_control))
-    {
-        return Err(SetupError::InvalidBindings);
-    }
-    if key.as_ref().is_some_and(|key| {
-        key.is_empty()
-            || key.len() > 4095
-            || key.chars().any(|c| c.is_whitespace() || c.is_control())
-    }) {
-        return Err(SetupError::Rejected(SetupCode::InvalidApiKeyInput));
-    }
-    let components = components_root(instance)?;
-    let generation = tempfile::Builder::new()
-        .prefix("gen-")
-        .tempdir_in(&components)
-        .map_err(|_| SetupError::Io)?;
-    let out_dir = generation
-        .path()
-        .canonicalize()
-        .map_err(|_| SetupError::Io)?;
-    let mut cmd = Command::new(
-        installed
-            .binary()
-            .canonicalize()
-            .map_err(|_| SetupError::Io)?,
-    );
-    cmd.env_clear()
-        .env("IDORIS_ALLOCATED_BUDGET_BYTES", budget.bytes().to_string())
-        .current_dir(&components)
-        .args(["setup", "omlx"]);
-    cmd.arg("--out-dir").arg(&out_dir);
-    if let Some(endpoint) = discovered_endpoint {
-        cmd.args(["--endpoint", endpoint]);
-    } else {
-        cmd.arg("--auto");
-    }
-    // iDoris reads the local model directory and discovers the installed engine.
-    if let Some(home) = std::env::var_os("HOME") {
-        cmd.env("HOME", home);
-    }
-    cmd.env(
-        "PATH",
-        std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
-    );
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
-    for (role, model) in bindings {
-        cmd.arg("--bind").arg(format!("{}={model}", role.as_str()));
-    }
-    if key.is_some() {
-        cmd.arg("--api-key-stdin");
-    }
-    let mut child = cmd.spawn().map_err(|_| SetupError::Io)?;
-    let process_group = child
-        .id()
-        .and_then(|pid| i32::try_from(pid).ok())
-        .and_then(rustix::process::Pid::from_raw);
-    let mut stdin = child.stdin.take().ok_or(SetupError::Io)?;
-    let stdout = child.stdout.take().ok_or(SetupError::Io)?;
-    let stderr = child.stderr.take().ok_or(SetupError::Io)?;
-    let operation = async {
-        let write = async {
-            if let Some(key) = &key {
-                stdin
-                    .write_all(key.as_bytes())
-                    .await
-                    .map_err(|_| SetupError::Io)?;
-                stdin.write_all(b"\n").await.map_err(|_| SetupError::Io)?;
-            }
-            // EOF is part of the protocol, including the unauthenticated case.
-            drop(stdin);
-            Ok::<_, SetupError>(())
-        };
-        let wait = async { child.wait().await.map_err(|_| SetupError::Io) };
-        let (_, stdout, _, status) =
-            tokio::try_join!(write, read_bounded(stdout), read_bounded(stderr), wait)?;
-        Ok::<_, SetupError>((stdout, status))
-    };
-    let result = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Err(SetupError::Cancelled),
-        result = tokio::time::timeout(timeout, operation) => result.unwrap_or(Err(SetupError::TimedOut)),
-    };
-    // Descendants can close the pipes and outlive even a successful child.
-    // Stop them before validating or retaining the generation directory.
-    if let Some(pid) = process_group {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-    }
-    if result.is_err() {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-    }
-    let (stdout, status) = result?;
     // Raw output and upstream messages never become diagnostics or log text.
     let reply: Reply = serde_json::from_slice(&stdout).map_err(|_| SetupError::InvalidResponse)?;
     match reply {
-        Reply::Error {
-            code: SetupCode::AuthRequired,
-            endpoint: Some(endpoint),
-        } if !status.success() => {
-            Endpoint::parse(&endpoint).map_err(|_| SetupError::InvalidResponse)?;
-            Err(SetupError::AuthRequired { endpoint })
-        }
-        Reply::Error { code, .. } if !status.success() => Err(SetupError::Rejected(code)),
+        Reply::Error { code } if !status.success() => Err(SetupError::Rejected(code)),
         Reply::Ok {
             endpoint,
             auth,
-            models,
             bindings,
             components_dir,
             next,
             mode,
             engine,
         } if status.success() => {
+            // A managed engine is not probed: iDoris reports `auth: "unknown"` and an
+            // empty `models`, and has itself checked the bindings against the model folder.
             if bindings != expected
-                || bindings.values().any(|model| !models.contains(model))
-                || !matches!(auth.as_str(), "none" | "required")
+                || auth != "unknown"
+                || !matches!(mode, Some(OmlxMode::Managed))
                 || next.env.get("IDORIS_COMPONENTS_DIR") != Some(&components_dir)
             {
                 return Err(SetupError::InvalidResponse);
             }
-            let mode = mode.ok_or(SetupError::InvalidResponse)?;
             let engine = engine
-                .filter(|e| e.engine_kind == "omlx")
+                .filter(|e| e.engine_kind == "omlx" && e.installed)
                 .ok_or(SetupError::InvalidResponse)?;
             Endpoint::parse(&endpoint).map_err(|_| SetupError::InvalidResponse)?;
             let omlx = Some(OmlxSetup {
                 endpoint,
-                mode,
+                mode: OmlxMode::Managed,
                 engine: *engine,
             });
             let returned = Path::new(&components_dir)
@@ -582,7 +345,7 @@ async fn run_omlx_setup(
             Ok(SetupOutcome {
                 components_dir: returned,
                 bindings,
-                auth_required: auth == "required",
+                auth_required: false,
                 omlx,
             })
         }
@@ -658,7 +421,6 @@ enum Reply {
     Ok {
         endpoint: String,
         auth: String,
-        models: Vec<String>,
         bindings: BTreeMap<Role, String>,
         components_dir: String,
         next: Next,
@@ -669,8 +431,6 @@ enum Reply {
     },
     Error {
         code: SetupCode,
-        #[serde(default)]
-        endpoint: Option<String>,
     },
 }
 #[derive(Deserialize)]

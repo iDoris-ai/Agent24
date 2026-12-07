@@ -58,6 +58,7 @@ import { setConversationSkill, skillForConversation } from './chat/session-skill
 import { userWords } from './chat/user-words'
 import { showingConversation } from '../nav/places'
 import { takeOrdinaryChat } from './chat/ordinary-chat'
+import IdorisReadiness from '../components/idoris/IdorisReadiness'
 
 /** M1-T14: what `/api/v1/chat` ACTUALLY did with an explicit "记住…" turn —
  *  read off the response field, never off the model's own reply text (the
@@ -256,7 +257,7 @@ function WebSources({ sources }: { sources: readonly PublicWebItem[] }) {
 }
 
 /** `shown`: the assistant is the page showing, so the right column is its. */
-export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
+export default function ChatPage({ shown = false, onOpenSettings }: { shown?: boolean; onOpenSettings?: () => void } = {}) {
   const t = useT(chatMessages)
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
@@ -1129,7 +1130,14 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
       setDelivery(index, { kind: 'notSent' })
       // `failure.code` above is the only input: `backend_not_ready` gets the
       // daemon-startup message, everything else the generic request failure.
-      const content = (e as { code?: string } | null)?.code === 'backend_not_ready'
+      const code = (e as { code?: string } | null)?.code
+      const raw = e instanceof Error ? e.message : String(e)
+      if (code?.startsWith('idoris') || raw.startsWith('idoris')) {
+        // The model service is not ready: the user's words, the code under 「详情」, as a run's failure reads.
+        setMessages(prev => [...prev, { role: 'assistant', content: t('fail.model'), detail: code && code !== raw ? `${code}: ${raw}` : raw, warning: true }])
+        return
+      }
+      const content = code === 'backend_not_ready'
         ? t('reply.backendNotReady', { error: String(e) })
         : t('reply.connectionError', { error: String(e) })
       setMessages(prev => [...prev, { role: 'assistant', content, warning: true }])
@@ -1285,6 +1293,7 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
         <SkillPicker conversation={sessionId} hasMessages={messages.length > 0} busy={loading} onStartWithSkill={startNewChat} />
       </div>
       {turns.length >= 2 && <TurnRail turns={turns} active={currentTurn} onSelect={jumpToTurn} />}
+      {shown && <IdorisReadiness onOpenSettings={onOpenSettings} />}
       <div className="chat-messages" ref={messagesRef} onScroll={followScroll}>
         {messages.length === 0 && (
           <div className="chat-empty">
