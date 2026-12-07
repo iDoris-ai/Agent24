@@ -1921,176 +1921,63 @@ async fn receipt_fields_added_in_c1_are_omitted_when_unset() {
 }
 
 #[tokio::test]
-async fn openai_compat_connect_single_card_roles() {
-    use axum::{Json, Router, routing::get};
-    for embed in [None, Some("text-embedding-BGE-M3")] {
-        let x = ConnectedFixture::new().await;
-        x.installed().await;
-        let original =
-            x.f.host
-                .connect(x.request(), Some("original-omlx"))
-                .await
-                .unwrap();
-        assert_eq!(
-            x.f.complete(&original).await.result,
-            Some(Outcome::Succeeded)
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().route(
-                    "/v1/models",
-                    get(move |headers: axum::http::HeaderMap| async move {
-                        assert!(!headers.contains_key("authorization"));
-                        let mut data = vec![json!({"id":"real-model"}), json!({"id":"next-model"})];
-                        if let Some(embed) = embed {
-                            data.push(json!({"id":embed}));
-                        }
-                        Json(json!({"data":data}))
-                    }),
-                ),
-            )
-            .await
-            .unwrap();
-        });
-        let mut request = x.request();
-        request.source = "openai_compat".into();
-        request.replace = true;
-        request.endpoint = endpoint;
-        let op =
-            x.f.host
-                .connect(request, Some("compat-connect"))
-                .await
-                .unwrap();
-        let completed = x.f.complete(&op).await;
-        assert_eq!(
-            completed.result,
-            Some(Outcome::Succeeded),
-            "{:?}",
-            completed.error_code
-        );
-        let record = x.f.host.inner.lock().await.installation.clone().unwrap();
-        let mut roles = vec![Role::Daily, Role::Deep];
-        let mut allowed = vec!["daily", "deep"];
-        if embed.is_some() {
-            roles.push(Role::Embed);
-            allowed.push("embed");
-        }
-        assert_eq!(record.roles, roles);
-        assert_eq!(
-            x.f.router
-                .idoris_gateway()
-                .unwrap()
-                .embedding_available()
-                .is_ok(),
-            embed.is_some()
-        );
-        let dir = record.components_dir.unwrap();
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        assert!(dir.join("lmstudio.yaml").is_file());
-        assert_eq!(x.keys()[1]["allowed_roles"], json!(allowed));
-        // No upstream credential may be read on connect, replace or later restart.
-        x.provision.gate.store(true, Ordering::SeqCst);
-        x.f.host.replace_daily_model("next-model").await.unwrap();
-        let replaced = x.f.host.inner.lock().await.installation.clone().unwrap();
-        assert_eq!(replaced.roles, roles);
-        assert_eq!(
-            x.f.router
-                .idoris_gateway()
-                .unwrap()
-                .embedding_available()
-                .is_ok(),
-            embed.is_some()
-        );
-        assert_eq!(x.keys()[2]["allowed_roles"], json!(allowed));
-        let selection = replaced.connection.as_ref().unwrap();
-        assert_eq!(selection.source, "openai_compat");
-        assert_eq!(selection.daily_model, "next-model");
-        assert_eq!(selection.deep_model.as_deref(), Some("real-model"));
-        assert_eq!(x.keys()[0]["status"], "revoked");
-        assert_eq!(x.keys()[1]["status"], "revoked");
-        assert_eq!(
-            x.f.host.replace_daily_model("missing").await,
-            Err(Code::ModelNotFound)
-        );
-        assert_eq!(
-            x.f.host
-                .inner
-                .lock()
-                .await
-                .installation
-                .as_ref()
-                .unwrap()
-                .key_id,
-            replaced.key_id
-        );
-        let stop = x.f.host.submit(Action::Stop, None).await.unwrap();
-        wait_operation(&x.f.host, &stop.operation_id).await.unwrap();
-        let start = x.f.host.submit(Action::Start, None).await.unwrap();
-        wait_operation(&x.f.host, &start.operation_id)
-            .await
-            .unwrap();
-        assert_eq!(
-            x.f.router
-                .idoris_gateway()
-                .unwrap()
-                .embedding_available()
-                .is_ok(),
-            embed.is_some()
-        );
-        x.assert_safe();
-        server.abort();
-    }
-}
-
-#[tokio::test]
-async fn openai_compat_validation_rejects_invalid_models_origins_and_redirects() {
+async fn connect_accepts_only_the_managed_omlx_source_and_valid_model_ids() {
     let x = ConnectedFixture::new().await;
     x.installed().await;
+    let mut request = x.request();
+    request.source = "openai_compat".into();
+    assert!(matches!(
+        x.f.host.connect(request, Some("removed-source")).await,
+        Err(Code::InvalidRequest)
+    ));
     for model in ["", "bad\nmodel", "bad model", "bad#model", &"a".repeat(129)] {
         let mut request = x.request();
-        request.source = "openai_compat".into();
         request.daily_model = model.into();
         assert!(matches!(
             x.f.host.connect(request, Some("invalid-model")).await,
             Err(Code::InvalidRequest)
         ));
     }
-    for origin in [
-        "http://example.com",
-        "http://192.168.1.1",
-        "https://127.0.0.1",
-        "http://localhost.evil",
-        "http://127.0.0.1/path",
-        "http://u:p@localhost",
-        "http://[::2]",
-    ] {
-        assert_eq!(
-            upstream_models(origin).await,
-            Err(Code::InvalidRequest),
-            "{origin}"
-        );
-    }
-    assert!(Endpoint::parse_openai_compat("http://localhost:3456").is_ok());
-    assert!(Endpoint::parse_openai_compat("http://[::1]:3456").is_ok());
-    use axum::{Router, response::Redirect, routing::get};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            Router::new().route(
-                "/v1/models",
-                get(|| async { Redirect::temporary("http://example.com/v1/models") }),
-            ),
-        )
-        .await
-        .unwrap();
-    });
-    assert_eq!(upstream_models(&endpoint).await, Err(Code::OmlxUnreachable));
-    server.abort();
+}
+
+#[tokio::test]
+async fn a_receipt_from_the_removed_source_opens_as_not_configured_and_reconnects_managed() {
+    let _serial = BOOTSTRAP_SERIAL.lock().await;
+    let x = ConnectedFixture::new().await;
+    x.scenario(json!({}));
+    // What a daemon that connected an OpenAI-compatible service left behind.
+    let mut record = x.f.record.clone();
+    let mut connection = x.request();
+    connection.source = "openai_compat".into();
+    connection.endpoint = "http://127.0.0.1:1234/".into();
+    record.connection = Some(connection);
+    write_receipt(&x, &record);
+    let host = reopen(&x).expect("a receipt from the removed source must still load");
+    let status = host.status().await;
+    assert_eq!(status.state, State::NotConfigured);
+    assert!(status.roles.is_empty());
+    assert_eq!(host.daily_model().await, None);
+    // restore must not start the old cards (desired_running is true in the receipt).
+    host.restore().await.unwrap();
+    assert!(host.inner.lock().await.active.is_none());
+    host.bootstrap_core_with_candidates(Candidates {
+        setup: None,
+        candidates: vec![Candidate {
+            endpoint: x.endpoint.clone(),
+            identity: "omlx",
+            authentication: "ready",
+            models: vec!["real-model".into()],
+        }],
+        key_from_local_settings: false,
+    })
+    .await
+    .unwrap();
+    let record = host.inner.lock().await.installation.clone().unwrap();
+    assert_eq!(record.connection.unwrap().source, "omlx");
+    assert!(record.components_dir.unwrap().join("omlx.yaml").is_file());
+    let saved: Installation =
+        serde_json::from_slice(&fs::read(host.root.join("installation.json")).unwrap()).unwrap();
+    assert_eq!(saved.connection.unwrap().source, "omlx");
 }
 
 #[tokio::test]

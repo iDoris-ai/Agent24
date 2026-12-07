@@ -31,7 +31,7 @@ use zeroize::Zeroizing;
 mod provision;
 pub use provision::{
     Candidates, ConnectConsent, ConnectRequest, InstallRequest, LiteEmbedding, Provisioner,
-    SystemProvisioner, is_chat_model_id, upstream_models,
+    SystemProvisioner, is_chat_model_id,
 };
 
 /// Drain (30s), TERM (17s), KILL/reap and scheduling margin.
@@ -668,6 +668,27 @@ impl IdorisHost {
                 );
             }
             current
+        });
+        // Only the iDoris-managed oMLX is a connect source now. A receipt left by the
+        // removed OpenAI-compatible source reads as installed but not configured, so
+        // the startup bootstrap connects it again as managed. The file itself is
+        // replaced when that connect commits.
+        let installation = installation.map(|mut record| {
+            if record
+                .connection
+                .as_ref()
+                .is_some_and(|c| c.source != "omlx")
+            {
+                tracing::warn!(
+                    "iDoris receipt uses a removed model source; it will be configured again"
+                );
+                record.connection = None;
+                record.components_dir = None;
+                record.key_id = None;
+                record.roles.clear();
+                record.verification = None;
+            }
+            record
         });
         let mut operations: BTreeMap<String, Operation> =
             match std::fs::read(root.join("operations.json")) {

@@ -23,6 +23,8 @@ pub struct InstallRequest {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectConsent {
+    /// Unused: Agent24 hands no oMLX key over. Kept so saved requests still load.
+    #[serde(default)]
     pub share_omlx_key: bool,
     pub daily_model: String,
     #[serde(default)]
@@ -33,10 +35,13 @@ pub struct ConnectConsent {
 pub struct ConnectRequest {
     #[serde(default = "default_source")]
     pub source: String,
+    /// Not an input: the committed receipt records the endpoint iDoris chose.
+    #[serde(default)]
     pub endpoint: String,
     pub daily_model: String,
     #[serde(default)]
     pub deep_model: Option<String>,
+    /// Unused; kept so saved requests still load.
     #[serde(default)]
     pub save_omlx_key: bool,
     #[serde(default)]
@@ -306,36 +311,6 @@ pub(super) async fn wait_operation(host: &Arc<IdorisHost>, id: &str) -> Result<(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
-/// Read only the local upstream's model catalogue, never sending credentials.
-pub async fn upstream_models(input: &str) -> Result<Vec<String>, Code> {
-    let endpoint = Endpoint::parse_openai_compat(input).map_err(|_| Code::InvalidRequest)?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|_| Code::OmlxUnreachable)?;
-    let response = client
-        .get(format!("{}v1/models", endpoint.as_str()))
-        .send()
-        .await
-        .map_err(|_| Code::OmlxUnreachable)?;
-    if !response.status().is_success() {
-        return Err(Code::OmlxUnreachable);
-    }
-    #[derive(Deserialize)]
-    struct Model {
-        id: String,
-    }
-    #[derive(Deserialize)]
-    struct Catalogue {
-        data: Vec<Model>,
-    }
-    let body = response.bytes().await.map_err(|_| Code::UnknownService)?;
-    let catalogue: Catalogue = serde_json::from_slice(&body).map_err(|_| Code::UnknownService)?;
-    Ok(catalogue.data.into_iter().map(|m| m.id).collect())
-}
-
 pub(super) fn bootstrap_daily(
     models: &[String],
     recommendation: Option<&serde_json::Value>,
@@ -636,18 +611,6 @@ impl IdorisHost {
         request: ConnectRequest,
         key: Option<&str>,
     ) -> Result<Operation, Code> {
-        let mut request = request;
-        if request.source == "openai_compat" {
-            if request.save_omlx_key {
-                return Err(Code::InvalidRequest);
-            }
-            let endpoint = Endpoint::parse_openai_compat(&request.endpoint)
-                .map_err(|_| Code::InvalidRequest)?;
-            request.endpoint = endpoint.as_str().into();
-        }
-        if request.source == "openai_compat" && request.deep_model.is_none() {
-            request.deep_model = Some(request.daily_model.clone());
-        }
         // Core bootstrap is automatic. The selected models and upstream key are
         // local configuration used only by iDoris and do not need a separate prompt.
         if std::iter::once(&request.daily_model)
@@ -659,7 +622,7 @@ impl IdorisHost {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
             })
-            || !matches!(request.source.as_str(), "omlx" | "openai_compat")
+            || request.source != "omlx"
         {
             return Err(Code::InvalidRequest);
         }
@@ -1012,19 +975,12 @@ impl IdorisHost {
                 Ok::<_, Code>((installed, budget))
             } => prepared?,
         };
-        let compat = request.source == "openai_compat";
-        let models = if compat {
-            tokio::select! {
-                biased; _ = cancel.cancelled() => return Err(Code::Cancelled),
-                result = upstream_models(&request.endpoint) => result?,
-            }
-        } else {
-            self.omlx_models()
-                .await?
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect()
-        };
+        let models: Vec<String> = self
+            .omlx_models()
+            .await?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
         if !models.contains(&request.daily_model)
             || request
                 .deep_model
@@ -1044,14 +1000,7 @@ impl IdorisHost {
             bindings.push((Role::Deep, deep));
         }
         const EMBED_MODEL: &str = "bge-m3-mlx-fp16";
-        let embed = models.iter().find(|model| {
-            if compat {
-                model.to_ascii_lowercase().contains("bge-m3")
-            } else {
-                model.as_str() == EMBED_MODEL
-            }
-        });
-        if let Some(embed) = embed {
+        if let Some(embed) = models.iter().find(|model| model.as_str() == EMBED_MODEL) {
             bindings.push((Role::Embed, embed.clone()));
         }
         let mut pending = PendingConnect {
@@ -1082,16 +1031,10 @@ impl IdorisHost {
         let mut new_supervisor = None;
         let result = async {
             self.phase(id, Phase::Setup).await;
-            let setup_result = if compat {
-                crate::setup::run_setup_upstream(
-                    &installed, &self.root.join("instances/managed"), &request.endpoint,
-                    &bindings, "lmstudio", cancel,
-                ).await
-            } else {
-                // oMLX is started and owned by iDoris, which also owns the engine key.
-                crate::setup::run_setup_managed(&installed, &self.root.join("instances/managed"),
-                    &bindings, Some(budget), cancel).await
-            };
+            // oMLX is started and owned by iDoris, which also owns the engine key.
+            let setup_result = crate::setup::run_setup_managed(
+                &installed, &self.root.join("instances/managed"), &bindings, Some(budget), cancel,
+            ).await;
             let setup = match setup_result {
                 Ok(setup) => setup,
                 Err(error) => {

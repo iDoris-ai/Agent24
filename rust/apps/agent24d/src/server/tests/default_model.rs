@@ -208,7 +208,7 @@
         let managed = Arc::new(ManagedIdoris::new(state.router.clone(), dir.path().join("connection.json")).unwrap());
         let idoris = IdorisHost::system(dir.path().to_path_buf(), dir.path().to_path_buf(), managed, state.router.clone()).unwrap();
         let connection: ConnectRequest = serde_json::from_value(serde_json::json!({
-            "source":"openai_compat", "endpoint":"http://127.0.0.1:3456/", "daily_model":"old-model", "deep_model":"deep-model", "core_reserved_bytes":0
+            "source":"omlx", "endpoint":"http://127.0.0.1:3456/", "daily_model":"old-model", "deep_model":"deep-model", "core_reserved_bytes":0
         })).unwrap();
         idoris.record_installation(Installation {
         omlx_setup: None,
@@ -270,7 +270,7 @@
         let host = IdorisHost::system(dir.to_path_buf(), dir.to_path_buf(), managed, router).unwrap();
         let connection = daily.map(|model| {
             serde_json::from_value(serde_json::json!({
-                "source": "openai_compat",
+                "source": "omlx",
                 "endpoint": "http://127.0.0.1:3456/",
                 "daily_model": model,
                 "deep_model": "deep-model",

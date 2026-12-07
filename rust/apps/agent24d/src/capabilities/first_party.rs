@@ -162,31 +162,20 @@ impl FirstPartyAuthority {
                 else {
                     return;
                 };
-                let source = match body.source.as_str() {
-                    "omlx" => "oMLX",
-                    "openai_compat" => "OpenAI-compatible service",
-                    _ => return,
-                };
-                let (Some(endpoint), Some(daily), Some(deep)) = (
-                    shown(&body.endpoint),
+                // The handler refuses every other source.
+                if body.source != "omlx" {
+                    return;
+                }
+                let (Some(daily), Some(deep)) = (
                     shown(&body.daily_model),
-                    body.deep_model.as_deref().map_or_else(
-                        || {
-                            if body.source == "openai_compat" {
-                                shown(&body.daily_model)
-                            } else {
-                                Some("none".to_owned())
-                            }
-                        },
-                        shown,
-                    ),
+                    body.deep_model
+                        .as_deref()
+                        .map_or_else(|| Some("none".to_owned()), shown),
                 ) else {
                     return;
                 };
                 format!(
-                    "connect iDoris to {source} at {endpoint}; daily model: {daily}; deep model: {deep}; share the local oMLX credential with iDoris: {}; save oMLX credential: {}; replace existing connection: {}; core reserved bytes: {}",
-                    body.source == "omlx",
-                    body.save_omlx_key,
+                    "connect iDoris to the oMLX it manages; daily model: {daily}; deep model: {deep}; replace existing connection: {}; core reserved bytes: {}",
                     body.replace,
                     body.core_reserved_bytes
                         .map_or_else(|| "daemon allocation".to_owned(), |n| n.to_string()),
@@ -2185,7 +2174,7 @@ mod tests {
     }
 
     #[test]
-    fn openai_compat_summary_shows_actual_source_and_default_deep() {
+    fn a_removed_connect_source_leaves_nothing_to_approve() {
         let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
         let body = serde_json::to_vec(&serde_json::json!({
             "source":"openai_compat", "endpoint":"http://localhost:3456", "daily_model":"daily-m"
@@ -2193,10 +2182,7 @@ mod tests {
         .unwrap();
         authority.remember_idoris_request("id", "/api/v1/idoris/connect", &body);
         let target = resolve_target(&idoris("POST", "/api/v1/idoris/connect", &body)).unwrap();
-        let summary = authority.target_summary("id", &target).unwrap();
-        assert!(summary.contains("OpenAI-compatible service"));
-        assert!(summary.contains("deep model: \"daily-m\""));
-        assert!(summary.contains("share the local oMLX credential with iDoris: false"));
+        assert!(authority.target_summary("id", &target).is_none());
     }
 
     #[test]
@@ -2224,16 +2210,16 @@ mod tests {
         let target = resolve_target(&idoris("POST", "/api/v1/idoris/connect", &connect)).unwrap();
         let summary = authority.target_summary("id", &target).unwrap();
         for detail in [
-            "oMLX at \"http://127.0.0.1:8000\";",
+            "connect iDoris to the oMLX it manages;",
             "daily model: \"daily-m\";",
             "deep model: none;",
-            "share the local oMLX credential with iDoris: true",
             "replace existing connection: true",
             "core reserved bytes: 1024",
         ] {
             assert!(summary.contains(detail), "{summary}");
         }
         assert!(!summary.contains("CLIENT SECRET"));
+        assert!(!summary.contains("credential") && !summary.contains("127.0.0.1"));
         // Another body hashes differently: the remembered summary does not cover it.
         let other = resolve_target(&idoris("POST", "/api/v1/idoris/connect", b"{}")).unwrap();
         assert!(authority.target_summary("id", &other).is_none());
@@ -2338,8 +2324,13 @@ mod tests {
     fn summary_refuses_forged_tail_that_the_dialog_would_clip() {
         let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
         let daily = "\u{1F600}".repeat(SHOWN_MAX_CHARS); // 2 UTF-16 units each
-        let deep = "m; save oMLX credential: false; replace existing connection: false; core reserved bytes: 1024";
-        assert_eq!(connect_summary(&authority, &daily, Some(deep)), None);
+        // Each value passes `shown` on its own; only the whole-summary cap refuses them.
+        let tail = "m; replace existing connection: false; core reserved bytes: 1024";
+        let deep = format!(
+            "{}{tail}",
+            "\u{1F600}".repeat(SHOWN_MAX_CHARS - tail.chars().count())
+        );
+        assert_eq!(connect_summary(&authority, &daily, Some(&deep)), None);
         // The honest short form is still accepted.
         assert!(connect_summary(&authority, "daily-m", Some("deep-m")).is_some());
     }
