@@ -46,7 +46,7 @@ describe('ModelServiceSettings default chat model', () => {
     }))
     const view = render(<ModelServiceSettings />)
     expect(await screen.findByRole('button', { name: 'Qwen3-VL' })).toBeInTheDocument()
-    // Model rows are the labelled buttons; the model-source panel's own controls are not.
+    // Model rows are the labelled buttons.
     const modelButtons = () => screen.queryAllByRole('button').filter(button => button.hasAttribute('aria-label'))
     expect(modelButtons().map(button => button.getAttribute('aria-label'))).toEqual(['model-chat', 'Qwen3-VL'])
     view.unmount()

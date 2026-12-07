@@ -14,7 +14,7 @@ export interface LLMRequest {
   stream?: boolean
 }
 
-export type LLMProvider = 'omlx' | 'ollama' | 'claude' | 'openai'
+export type LLMProvider = 'idoris-local' | 'ollama' | 'claude' | 'openai'
 
 export interface LLMUsage {
   tokens: number

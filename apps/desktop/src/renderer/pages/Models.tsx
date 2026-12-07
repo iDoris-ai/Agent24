@@ -10,7 +10,7 @@ import { ToolGroup, ToolNotice } from './toolParts'
 // (`agent24_protocol::Model`, `rust/crates/agent24-protocol/src/types.rs`):
 // `{ id, provider, tier, loaded }`. Mirrors how `App.tsx`'s
 // `extractDaemonDefaultModel` reads the same endpoint's `default_model`.
-interface OmlxModel {
+interface LiveModel {
   id: string
   provider?: string
   tier?: string
@@ -29,7 +29,7 @@ const STATIC_MODELS = [
   { name: 'CosyVoice2-0.5B', desc: 'model.cosy', mem: '3 GB', badge: 'badge-unload', label: 'badge.unload' },
 ] as const
 
-function statusDot(model: OmlxModel) {
+function statusDot(model: LiveModel) {
   const loaded = model.loaded === true
   const title = translate(modelsMessages, loaded ? 'live.loaded' : 'live.unloaded')
   return <span title={title} className={`models-dot${loaded ? ' is-loaded' : ''}`} />
@@ -37,7 +37,7 @@ function statusDot(model: OmlxModel) {
 
 export default function ModelsPage() {
   const t = useT(modelsMessages)
-  const [liveModels, setLiveModels] = useState<OmlxModel[]>([])
+  const [liveModels, setLiveModels] = useState<LiveModel[]>([])
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -49,9 +49,9 @@ export default function ModelsPage() {
       .then((res) => {
         if (!res.ok) return
         const data = res.data as { models?: unknown } | null
-        if (Array.isArray(data?.models)) setLiveModels(data.models as OmlxModel[])
+        if (Array.isArray(data?.models)) setLiveModels(data.models as LiveModel[])
       })
-      .catch(() => {/* oMLX not running */})
+      .catch(() => {/* no live models to show */})
       .finally(() => setLoading(false))
   }, [])
 
@@ -63,7 +63,7 @@ export default function ModelsPage() {
 
       <IdorisPanel />
 
-      {/* Live oMLX model status */}
+      {/* Live model status */}
       {hasLive && (
         <ToolGroup title={t('live.heading')}>
           <ul className="tl-card tl-list">

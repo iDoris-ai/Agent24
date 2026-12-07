@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { useLocale, useT } from '../../i18n'
 import { Button, Notice } from '../../ui'
 import { getStatus, type IdorisStatus } from './api'
-import { idorisErrors, idorisMessages } from './IdorisPanel.i18n'
+import { idorisErrorText, idorisMessages } from './IdorisPanel.i18n'
+import { OMLX_RELEASES_URL, useSetupHint } from './setupHint'
 import './idoris.css'
 
 const READY_POLL_MS = 30_000
@@ -17,6 +18,7 @@ export default function IdorisReadiness({ onOpenSettings }: { onOpenSettings?: (
   const t = useT(idorisMessages)
   const locale = useLocale()
   const [status, setStatus] = useState<IdorisStatus | null>(null)
+  const hint = useSetupHint(status)
 
   useEffect(() => {
     let alive = true
@@ -34,12 +36,22 @@ export default function IdorisReadiness({ onOpenSettings }: { onOpenSettings?: (
   if (!status || status.state === 'running') return null
   const preparing = status.state === 'starting' || Boolean(status.current_operation)
   const code = !preparing && EXPLAINED.includes(status.state) ? status.last_error : null
-  const reason = code ? idorisErrors[code][locale] : null
-  const action = onOpenSettings
+  const reason = idorisErrorText(code, locale)
+  const settings = onOpenSettings
     ? <Button type="button" size="sm" onClick={onOpenSettings}>{t('readiness.openSettings')}</Button>
     : undefined
+  if (!preparing && hint) {
+    const download = hint === 'engine_not_installed'
+      ? <Button type="button" size="sm" onClick={() => void window.agent24.openExternal(OMLX_RELEASES_URL)}>{t('setup.engineDownload')}</Button>
+      : undefined
+    return (
+      <Notice tone="warning" role="status" className="idoris-readiness" action={download || settings ? <>{download}{settings}</> : undefined}>
+        {t(hint === 'engine_not_installed' ? 'setup.engineMissing' : 'setup.modelMissing')}
+      </Notice>
+    )
+  }
   return (
-    <Notice tone={preparing ? 'info' : 'warning'} role="status" className="idoris-readiness" action={action}>
+    <Notice tone={preparing ? 'info' : 'warning'} role="status" className="idoris-readiness" action={settings}>
       {preparing ? t('readiness.preparing')
         : reason ? `${t('readiness.notReadyReason', { reason })}${code === 'contract_mismatch' ? '' : ` ${t('readiness.autoRetry')}`}`
         : t('readiness.notReady')}

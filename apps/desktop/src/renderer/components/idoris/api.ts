@@ -5,8 +5,7 @@ export type ModelSource = NonNullable<components['schemas']['IdorisConnectReques
 export type IdorisStatus = components['schemas']['IdorisStatus'] & { source?: ModelSource }
 export type IdorisEngine = components['schemas']['IdorisEngine']
 export type IdorisOperation = Omit<components['schemas']['IdorisOperation'], 'error_code' | 'setup_code'> & { error_code: string | null; setup_code?: string; setup_endpoint?: string }
-export type IdorisCandidates = components['schemas']['IdorisCandidates'] & { setup?: ReturnType<typeof parseOmlxSetup> }
-export type ConnectRequest = components['schemas']['IdorisConnectRequest']
+export type IdorisCandidates = Omit<components['schemas']['IdorisCandidates'], 'key_from_local_settings'> & { setup?: ReturnType<typeof parseOmlxSetup> }
 
 export class IdorisError extends Error {
   constructor(readonly code: string) { super(code) }
@@ -122,7 +121,6 @@ function parseOmlxSetup(value: unknown) {
 function parseCandidates(value: unknown): IdorisCandidates {
   const v = object(value)
   return {
-    key_from_local_settings: bool(v.key_from_local_settings),
     ...(v.setup === undefined ? {} : { setup: parseOmlxSetup(v.setup) }),
     candidates: array(v.candidates).map(value => {
       const c = object(value)
@@ -141,13 +139,11 @@ async function request<T>(req: BackendProxyRequest, parse: (value: unknown) => T
 }
 export const getStatus = () => request({ method: 'GET', path: '/api/v1/idoris/status' }, parseStatus)
 export const getEngines = () => request({ method: 'GET', path: '/api/v1/idoris/engines' }, parseEngines)
-export const getUpstreamModels = (endpoint: string) => request({ method: 'GET', path: `/api/v1/idoris/upstream-models?endpoint=${encodeURIComponent(endpoint)}` }, value => ({ models: array(object(value).models).map(text) }))
 export const getOperation = (id: string) => request({ method: 'GET', path: `/api/v1/idoris/operations/${encodeURIComponent(id)}` }, parseOperation)
-const candidatesPath = '/api/v1/idoris/omlx/candidates'
-export const getCandidates = (endpoint?: string) => request({ method: 'GET', path: endpoint ? `${candidatesPath}?endpoint=${encodeURIComponent(endpoint)}` : candidatesPath }, parseCandidates)
+export const getCandidates = () => request({ method: 'GET', path: '/api/v1/idoris/omlx/candidates' }, parseCandidates)
 export const cancelOperation = (id: string) => request({ method: 'POST', path: `/api/v1/idoris/operations/${encodeURIComponent(id)}/cancel` }, parseOperation)
 const actionPaths = {
   install: '/api/v1/idoris/install', connect: '/api/v1/idoris/connect',
   start: '/api/v1/idoris/start', stop: '/api/v1/idoris/stop',
 } satisfies Record<IdorisOperation['action'], string>
-export const submitOperation = (action: IdorisOperation['action'], body?: ConnectRequest | { consent: boolean }) => request({ method: 'POST', path: actionPaths[action], ...(body === undefined ? {} : { body }), idempotencyKey: crypto.randomUUID() }, parseOperation)
+export const submitOperation = (action: IdorisOperation['action'], body?: { consent: boolean }) => request({ method: 'POST', path: actionPaths[action], ...(body === undefined ? {} : { body }), idempotencyKey: crypto.randomUUID() }, parseOperation)

@@ -197,7 +197,7 @@ cd rust && cargo build -p agent24d -p agent24-cli
 # 常驻模式：启动 daemon（~/.agent24/daemon.json 供发现）
 ./target/debug/agent24 daemon start
 ./target/debug/agent24 daemon status     # running · pid … · backend rust
-./target/debug/agent24 models            # 需本地 oMLX(8088)/Ollama(11434)
+./target/debug/agent24 models            # 需 iDoris 已接入
 ./target/debug/agent24 chat "你好"        # attached：连上已运行的 daemon
 ./target/debug/agent24 daemon stop
 

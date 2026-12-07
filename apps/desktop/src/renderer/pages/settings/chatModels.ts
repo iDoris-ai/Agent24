@@ -1,4 +1,4 @@
-// Chat-model name heuristic. oMLX's model list has no kind, so Settings and
+// Chat-model name heuristic. The model list has no kind, so Settings and
 // the topbar share this filter. iDoris `/v1/models/local` `kind` replaces it.
 //
 // `mage` is a substring, so it also matches `image`.

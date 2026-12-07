@@ -88,16 +88,15 @@ ls ~/agent24-uat/samples
 
 ### 1.3 模型
 
-知识库问答要一个能调用工具的本地模型。我们回归时用的是 Ollama 上的 `qwen3.8:27b`（11434 端口）。没有本地模型时，第 A–C 组和第 F 组里不问问题的步骤照样能做。
+知识库问答要一个能调用工具的本地模型。模型由 iDoris 提供，随 App 自动接入，无需设置。iDoris 未接入时，第 A–C 组和第 F 组里不问问题的步骤照样能做。
 
 下文「按 1.3 启动」一律指在终端 1 里这样启动。日志写进 `~/agent24-uat/app.log`，**每次启动都覆盖上一次的**，所以下面查日志看的都只是这一次启动。终端不要关，退出 App 用 ⌘Q：
 
 ```sh
 mkdir -p ~/agent24-uat
-DEFAULT_MODEL=qwen3.8:27b OMLX_URL=http://127.0.0.1:1 /Applications/Agent24.app/Contents/MacOS/Agent24 2>&1 | tee ~/agent24-uat/app.log
+/Applications/Agent24.app/Contents/MacOS/Agent24 2>&1 | tee ~/agent24-uat/app.log
 ```
 
-- 用 oMLX 的话，把两个变量换成你平时的设置。
 - 再开一个终端（下文叫「终端 2」）跑命令。先把 App 自带的 `agent24` 命令放进 PATH，再定义查日志的 `dm` 和卸载标记的位置 `MK`：
 
   ```sh

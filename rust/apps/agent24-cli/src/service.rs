@@ -256,7 +256,7 @@ pub fn render_plist(
 /// Config the daemon reads from the environment. launchd gives a LaunchAgent
 /// NONE of the login shell's environment, so without capturing these the 24/7
 /// daemon silently behaves differently from a manually started one.
-pub const PASSTHROUGH_VARS: [&str; 22] = [
+pub const PASSTHROUGH_VARS: [&str; 21] = [
     // MAINT-03: the data root (`daemon.json`, `agent24.db`, `logs/`, the tool
     // workspace). Without it a LaunchAgent-started daemon keeps using
     // `~/.agent24` while the CLI that ran `service install` and the desktop app
@@ -273,10 +273,6 @@ pub const PASSTHROUGH_VARS: [&str; 22] = [
     // A LaunchAgent that should pin another local embedding model only sees it
     // if install snapshotted it.
     "A24_EMBED_MODEL",
-    // ME4-S2 v3 N2 / ME4-4.2.2a: `ModelRouter::from_env` reads this (was
-    // hard-coded) so the Ollama endpoint can be pointed off the default port
-    // too; a launchd-started daemon must see it or it silently falls back.
-    "OLLAMA_URL",
     "A24_GUARDIAN",
     "A24_GUARDIAN_ALWAYS_REVIEW",
     // D0-3: decision-model download consent (`GET /api/v1/decide/profile`).

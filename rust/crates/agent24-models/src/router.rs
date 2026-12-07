@@ -202,7 +202,9 @@ pub(crate) fn is_loopback_url(url: &str) -> bool {
 /// The tier an env-configured "local" provider actually deserves: `Local`
 /// only if the base URL AND every URL the adapter will actually request
 /// (`{base}/v1/chat/completions`, `{base}/v1/models`) are loopback under the
-/// client's own parser; else `Remote` (fail-safe).
+/// client's own parser; else `Remote` (fail-safe). Production routing no
+/// longer builds env-configured providers; the rule stays for its unit tests.
+#[cfg(test)]
 fn env_local_tier(url: &str) -> Tier {
     let requested = [
         url.to_owned(),
@@ -250,69 +252,6 @@ fn thinking_switch(backend: &str, tier: Tier) -> ThinkingSwitch {
         "ollama" => ThinkingSwitch::ReasoningEffort,
         _ => ThinkingSwitch::None,
     }
-}
-
-/// A user-chosen local OpenAI-compatible endpoint (model source setting):
-/// `<data_dir>/model-source.json`, `{"url": "...", "model": "..."}`, written
-/// by the desktop app. Only a loopback `url` is ever used.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelSource {
-    pub url: String,
-    pub model: String,
-}
-
-/// Read and check `path`. `None` when it is not there (silently), or is not
-/// a usable source (with a warning): the router is then built as before.
-pub fn read_model_source(path: &std::path::Path) -> Option<ModelSource> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct File {
-        url: String,
-        model: String,
-    }
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            tracing::warn!("model source {}: unreadable ({e}); ignored", path.display());
-            return None;
-        }
-    };
-    let checked = serde_json::from_str::<File>(&text)
-        .map_err(|_| "not {\"url\", \"model\"} JSON")
-        .and_then(|f| check_model_source(f.url, f.model));
-    match checked {
-        Ok(source) => Some(source),
-        Err(why) => {
-            // Never the url itself: a rejected one may carry credentials.
-            tracing::warn!("model source {}: {why}; ignored", path.display());
-            None
-        }
-    }
-}
-
-const MODEL_SOURCE_MAX_MODEL: usize = 256;
-
-/// The url is a bare origin (`scheme://host[:port]`: no credentials, path,
-/// query or fragment; the provider adds `/v1/...`) that `env_local_tier`
-/// judges Local, so it is labeled and built exactly as a loopback
-/// local override is. Anything else is refused, never made Remote.
-fn check_model_source(url: String, model: String) -> Result<ModelSource, &'static str> {
-    let parsed = reqwest::Url::parse(&url).map_err(|_| "url does not parse")?;
-    if url != parsed.origin().ascii_serialization() {
-        return Err("url is not a bare scheme://host:port");
-    }
-    if env_local_tier(&url) != Tier::Local {
-        return Err("url is not loopback");
-    }
-    let model = model.trim().to_owned();
-    if model.is_empty()
-        || model.len() > MODEL_SOURCE_MAX_MODEL
-        || model.chars().any(char::is_control)
-    {
-        return Err("model name is empty, too long or has control characters");
-    }
-    Ok(ModelSource { url, model })
 }
 
 /// The open-enum tier string reported on `/models` for a judged tier.
@@ -554,14 +493,6 @@ impl ModelRouter {
             None => {}
         }
         router
-    }
-
-    /// [`Self::from_env`]. `model-source.json` is not a provider.
-    pub fn from_env_with_source(source: Option<ModelSource>) -> Self {
-        if source.is_some() {
-            tracing::warn!("model-source.json is ignored; models go through iDoris only");
-        }
-        Self::from_env()
     }
 
     /// Provider indices to try, in order, for `profile` at `now`: tier
@@ -869,7 +800,7 @@ impl ModelRouter {
                     tried.push(format!("{}: {msg}", r.provider.name()));
                 }
                 // A reachable-but-failed call or a cancellation is terminal —
-                // never retried on another provider (mirrors ProviderRegistry).
+                // never retried on another provider.
                 Err(other) => return Err(other),
             }
         }
@@ -2006,160 +1937,6 @@ mod tests {
         );
         let _ = p.complete(&req, &c).await;
         assert_eq!(redirected.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    // ── Model source setting (M1) ──────────────────────────────────────────
-    fn source_file(body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("a24-model-source-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("model-source.json");
-        std::fs::write(&file, body).unwrap();
-        (dir, file)
-    }
-
-    fn read_source(url: &str, model: &str) -> Option<ModelSource> {
-        let body = serde_json::json!({ "url": url, "model": model }).to_string();
-        let (dir, file) = source_file(&body);
-        let got = read_model_source(&file);
-        std::fs::remove_dir_all(dir).unwrap();
-        got
-    }
-
-    #[test]
-    fn a_model_source_must_be_loopback() {
-        for url in [
-            "http://127.0.0.1:1234",
-            "http://localhost:1234",
-            "http://[::1]:1234",
-            "http://127.0.0.2:1234",
-        ] {
-            assert_eq!(
-                read_source(url, "qwen"),
-                Some(ModelSource {
-                    url: url.to_owned(),
-                    model: "qwen".to_owned()
-                }),
-                "{url}"
-            );
-        }
-        for url in [
-            "http://localhost.evil:1234",
-            "http://localhost.evil.com",
-            "http://127.0.0.1.nip.io:1234",
-            "http://127.0.0.1@evil.com:1234",
-            "http://user:pw@127.0.0.1:1234",
-            "http://evil@localhost:1234",
-            "http://0.0.0.0:1234",
-            "http://[::ffff:127.0.0.1]:1234",
-            "http://10.0.0.5:1234",
-            "http://192.168.1.2:1234",
-            "https://api.openai.com",
-            "ftp://127.0.0.1:1234",
-            "127.0.0.1:1234",
-            "http://127.0.0.1:1234?x=1",
-            "http://127.0.0.1:1234#frag",
-            "http://127.0.0.1:1234/v1",
-            "",
-        ] {
-            assert_eq!(read_source(url, "qwen"), None, "{url}");
-        }
-    }
-
-    #[test]
-    fn a_model_source_needs_a_model_name_and_a_well_formed_file() {
-        assert_eq!(read_source("http://127.0.0.1:1234", ""), None);
-        assert_eq!(read_source("http://127.0.0.1:1234", "   "), None);
-        assert_eq!(read_source("http://127.0.0.1:1234", "a\nb"), None);
-        assert_eq!(read_source("http://127.0.0.1:1234", &"m".repeat(300)), None);
-        for body in [
-            "",
-            "{",
-            "[]",
-            r#"{"url":"http://127.0.0.1:1234"}"#,
-            r#"{"model":"m"}"#,
-        ] {
-            let (dir, file) = source_file(body);
-            assert_eq!(read_model_source(&file), None, "{body}");
-            std::fs::remove_dir_all(dir).unwrap();
-        }
-        let missing = std::env::temp_dir().join(format!(
-            "a24-none-{}/model-source.json",
-            uuid::Uuid::new_v4()
-        ));
-        assert_eq!(read_model_source(&missing), None);
-    }
-
-    #[test]
-    fn without_a_model_source_the_chain_is_unchanged() {
-        let a = ModelRouter::from_env();
-        let b = ModelRouter::from_env_with_source(None);
-        let names = |r: &ModelRouter| {
-            r.providers
-                .iter()
-                .map(|p| (p.provider.name().to_owned(), p.tier))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names(&a), names(&b));
-        assert!(names(&b).is_empty());
-        assert_eq!(a.default_model(), b.default_model());
-    }
-
-    #[tokio::test]
-    async fn a_model_source_goes_first_with_its_model_and_no_thinking_switch() {
-        use std::io::{Read, Write};
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            for s in l.incoming() {
-                let Ok(mut s) = s else { continue };
-                let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
-                let mut got = Vec::new();
-                let mut buf = [0u8; 65536];
-                while let Ok(n) = s.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    got.extend_from_slice(&buf[..n]);
-                }
-                let text = String::from_utf8_lossy(&got).to_string();
-                let _ = tx.send(
-                    text.split_once("\r\n\r\n")
-                        .map(|(_, b)| b.to_owned())
-                        .unwrap_or_default(),
-                );
-                let _ = s.write_all(http_ok().as_bytes());
-            }
-        });
-        let source = ModelSource {
-            url: format!("http://127.0.0.1:{port}"),
-            model: "lm-qwen".to_owned(),
-        };
-        let r = ModelRouter::from_env_with_source(Some(source));
-        assert!(r.providers.is_empty());
-        let err = r
-            .complete(
-                TaskProfile {
-                    privacy: Privacy::LocalOnly,
-                    ..Default::default()
-                },
-                &secret_request(),
-                &CancellationToken::new(),
-            )
-            .await;
-        // A developer machine may already publish a dev gateway. Either way
-        // the model-source listener is not a provider.
-        match err {
-            Ok(_) => assert!(r.idoris_gateway().is_ok()),
-            Err(err) => {
-                let message = err.to_string();
-                assert!(message.contains("iDoris"), "{message}");
-            }
-        }
-        assert!(
-            rx.recv_timeout(Duration::from_millis(200)).is_err(),
-            "model-source.json must not be dialed"
-        );
     }
 
     #[test]
