@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BackendProxyRequest } from '../../../shared/ipc-types'
 import { setLocale } from '../../i18n'
@@ -7,9 +7,16 @@ import IdorisReadiness from './IdorisReadiness'
 
 const base = { state: 'running', version: '0.6.0', data_port: 8740, admin_port: 8741, roles: ['daily'], last_error: null, migration_pending: false, last_migration_error: null, current_operation: null, verification: null, budget_suggestion: null, budget_unavailable_reason: null }
 let status: Record<string, unknown>
-const proxy = vi.fn(async (_request: BackendProxyRequest) => ({ ok: true, status: 200, data: status }))
+let setupCode: string
+let candidateModels: string[]
+const openExternal = vi.fn(async () => undefined)
+const proxy = vi.fn(async (request: BackendProxyRequest) => {
+  if (request.path.includes('/operations/')) return { ok: true, status: 200, data: { operation_id: 'op-9', action: 'connect', phase: 'done', result: 'failed', error_code: 'setup_failed', cancellable: false, setup_code: setupCode } }
+  if (request.path.endsWith('/omlx/candidates')) return { ok: true, status: 200, data: { candidates: [{ endpoint: '', identity: 'omlx', authentication: 'ready', models: candidateModels }] } }
+  return { ok: true, status: 200, data: status }
+})
 
-beforeEach(() => { status = base; setLocale('zh'); proxy.mockClear(); window.agent24 = { backendProxy: proxy } as never })
+beforeEach(() => { status = base; setupCode = 'engine_not_installed'; candidateModels = []; setLocale('zh'); proxy.mockClear(); openExternal.mockClear(); window.agent24 = { backendProxy: proxy, openExternal } as never })
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
 describe('IdorisReadiness', () => {
@@ -49,6 +56,53 @@ describe('IdorisReadiness', () => {
     status = { ...base, state: 'not_installed', last_error: 'not_installed' }
     render(<IdorisReadiness />)
     expect(await screen.findByRole('status')).toHaveTextContent(/^本地模型服务还没准备好。$/)
+  })
+
+  it('asks to install oMLX with a download button once setup reported no engine', async () => {
+    vi.useFakeTimers()
+    status = { ...base, state: 'starting', roles: [], current_operation: 'op-9' }
+    render(<IdorisReadiness onOpenSettings={() => undefined} />)
+    await vi.advanceTimersByTimeAsync(0)
+    status = { ...base, state: 'failed', roles: [], last_error: 'setup_failed' }
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    const notice = screen.getByRole('status')
+    expect(notice).toHaveTextContent('还没有安装 oMLX。请先安装，装好后会自动继续。')
+    expect(notice).not.toHaveTextContent('本地模型服务还没准备好')
+    expect(proxy).toHaveBeenCalledWith({ method: 'GET', path: '/api/v1/idoris/operations/op-9' })
+    expect(screen.getByRole('button', { name: '打开模型设置' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '打开 oMLX 下载页' }))
+    expect(openExternal).toHaveBeenCalledWith('https://github.com/jundot/omlx/releases')
+  })
+
+  it('says where to put a model once setup reported the model missing', async () => {
+    vi.useFakeTimers()
+    setupCode = 'model_not_installed'
+    status = { ...base, state: 'starting', roles: [], current_operation: 'op-9' }
+    render(<IdorisReadiness />)
+    await vi.advanceTimersByTimeAsync(0)
+    status = { ...base, state: 'failed', roles: [], last_error: 'setup_failed' }
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByRole('status')).toHaveTextContent('没有找到可用的本地模型。请把模型放到 ~/.omlx/models/<模型名> 这一层目录下。')
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('says where to put a model when no local chat model exists', async () => {
+    status = { ...base, state: 'not_configured', roles: [], last_error: 'omlx_unreachable' }
+    candidateModels = ['bge-m3']
+    render(<IdorisReadiness />)
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('没有找到可用的本地模型。请把模型放到 ~/.omlx/models/<模型名> 这一层目录下。'))
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('keeps the existing reason when a local chat model exists', async () => {
+    status = { ...base, state: 'not_configured', roles: [], last_error: 'omlx_unreachable' }
+    candidateModels = ['Qwen3-8B-4bit']
+    render(<IdorisReadiness />)
+    await waitFor(() => expect(proxy).toHaveBeenCalledWith({ method: 'GET', path: '/api/v1/idoris/omlx/candidates' }))
+    await Promise.resolve()
+    expect(screen.getByRole('status')).toHaveTextContent('本地模型服务还没准备好：没有找到本机的模型引擎。 会自动重试。')
   })
 
   it('offers the settings button only when given a handler', async () => {
