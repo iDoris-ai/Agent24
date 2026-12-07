@@ -95,6 +95,9 @@ pub(crate) struct ChatLog<'a> {
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub idoris_record_id: Option<&'a str>,
+    /// Model-call start to the first streamed piece. `None` when the request
+    /// was not streamed, or no piece arrived.
+    pub first_token_ms: Option<u64>,
 }
 
 pub(crate) fn log_chat(entry: ChatLog<'_>) {
@@ -116,6 +119,7 @@ pub(crate) fn log_chat(entry: ChatLog<'_>) {
         prompt_tokens = ?entry.prompt_tokens,
         completion_tokens = ?entry.completion_tokens,
         idoris_record_id = ?idoris_record_id,
+        first_token_ms = ?entry.first_token_ms,
         "chat timing"
     );
 }

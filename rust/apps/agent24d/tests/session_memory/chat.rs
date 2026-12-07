@@ -664,3 +664,62 @@ async fn chat_with_room_never_carries_a_memory_error_code() {
     assert_eq!(body["memory_receipt"], json!("saved"));
     assert!(body.get("memory_error_code").is_none(), "{body}");
 }
+
+#[tokio::test]
+async fn explicit_remember_over_a_stream_puts_the_receipt_on_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let kv = KvStore::open(&dir.path().join("memory.db")).await.unwrap();
+    let state = app(kv, dir.path(), Arc::new(Provider::default())).await;
+    ensure_session(&state, "chat-session-stream").await;
+    let response = crate::routes::post_chat(
+        State(state),
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/chat")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "stream": true,
+                    "session_id": "chat-session-stream",
+                    "messages": [{ "role": "user", "content": "记住我对花生过敏" }],
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let kind = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(kind.starts_with("text/event-stream"), "{kind}");
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let raw = std::str::from_utf8(&bytes).unwrap();
+    let mut deltas = String::new();
+    let mut done = None;
+    for block in raw.split("\n\n") {
+        let mut event = "";
+        let mut data = String::new();
+        for line in block.lines() {
+            if let Some(rest) = line.strip_prefix("event:") {
+                event = rest.trim();
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                data.push_str(rest.trim());
+            }
+        }
+        if event == "delta" {
+            let value: serde_json::Value = serde_json::from_str(&data).unwrap();
+            deltas.push_str(value["text"].as_str().unwrap());
+        } else if event == "done" {
+            done = Some(serde_json::from_str::<serde_json::Value>(&data).unwrap());
+        }
+    }
+    let done = done.expect("done frame");
+    assert_eq!(done["memory_receipt"], json!("saved"));
+    assert_eq!(deltas, done["message"]["content"].as_str().unwrap());
+    assert!(!deltas.is_empty());
+}

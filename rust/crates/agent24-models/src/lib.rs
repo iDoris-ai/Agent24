@@ -244,6 +244,24 @@ pub trait ModelProvider: Send + Sync {
         cancel: &CancellationToken,
     ) -> Result<CompletionResponse, ModelError>;
 
+    /// When `deltas` is set, push each text piece before returning the full
+    /// answer. The default runs [`complete`] and pushes that answer once.
+    /// A provider that can split its answer overrides this.
+    async fn complete_with_deltas(
+        &self,
+        req: &CompletionRequest,
+        cancel: &CancellationToken,
+        deltas: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
+    ) -> Result<CompletionResponse, ModelError> {
+        let response = self.complete(req, cancel).await?;
+        if let Some(deltas) = deltas
+            && let Some(text) = response.message.content.as_deref()
+        {
+            crate::stream::push_delta(deltas, text);
+        }
+        Ok(response)
+    }
+
     async fn models(&self, cancel: &CancellationToken) -> Result<Vec<Model>, ModelError>;
 }
 
@@ -426,7 +444,16 @@ impl OpenAiCompatProvider {
             };
             return self.answer(parsed?);
         }
-        let s = stream::read(response, p, started, cancel, &self.name).await?;
+        let s = stream::read(
+            response,
+            p,
+            started,
+            cancel,
+            &self.name,
+            None,
+            stream::StreamEnd::FinishOrDone,
+        )
+        .await?;
         Ok(CompletionResponse {
             message: Msg {
                 role: "assistant".to_owned(),

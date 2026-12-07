@@ -681,6 +681,30 @@ impl ModelRouter {
             <dyn EgressGate>::deny_all(),
             Vec::new(),
             0,
+            None,
+        )
+        .await
+    }
+
+    /// Same route as [`Self::complete_served`]. The iDoris gateway streams
+    /// when its contract allows; every other provider emits its whole answer
+    /// as one delta. The caller times the first delta on `deltas`.
+    pub async fn complete_served_streamed(
+        &self,
+        profile: TaskProfile,
+        req: &CompletionRequest,
+        cancel: &CancellationToken,
+        deltas: &tokio::sync::mpsc::UnboundedSender<String>,
+    ) -> Result<Served, ModelError> {
+        self.complete_served_inner(
+            profile,
+            req,
+            cancel,
+            None,
+            <dyn EgressGate>::deny_all(),
+            Vec::new(),
+            0,
+            Some(deltas),
         )
         .await
     }
@@ -704,6 +728,7 @@ impl ModelRouter {
             gate,
             resources,
             authorization_generation,
+            None,
         )
         .await
     }
@@ -718,6 +743,7 @@ impl ModelRouter {
         gate: std::sync::Arc<dyn EgressGate>,
         resources: Vec<EgressResource>,
         authorization_generation: u64,
+        deltas: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
     ) -> Result<Served, ModelError> {
         if profile.complexity == Complexity::Simple
             && let Some(reason) = self.ordinary_chat_hold()
@@ -729,15 +755,32 @@ impl ModelRouter {
             let gateway = self
                 .wait_idoris(cancel, Duration::from_secs(30), false)
                 .await?;
-            let result = gateway
-                .complete(profile, req, cancel, request_id, &inference_id)
-                .await;
+            let result = call_gateway(
+                &gateway,
+                profile,
+                req,
+                cancel,
+                request_id,
+                &inference_id,
+                deltas,
+            )
+            .await;
             if matches!(&result, Err(ModelError::Unavailable(reason)) if reason == "idoris_connection_lost")
             {
                 let gateway = self
                     .wait_idoris(cancel, Duration::from_secs(30), true)
                     .await?;
-                return gateway.complete(profile, req, cancel, request_id, &inference_id).await.map_err(|error| {
+                return call_gateway(
+                    &gateway,
+                    profile,
+                    req,
+                    cancel,
+                    request_id,
+                    &inference_id,
+                    deltas,
+                )
+                .await
+                .map_err(|error| {
                     if matches!(&error, ModelError::Unavailable(reason) if reason == "idoris_connection_lost") {
                         ModelError::Unavailable("idoris_unavailable: connection_lost; retry_after=5".into())
                     } else { error }
@@ -804,7 +847,7 @@ impl ModelRouter {
                     continue;
                 }
             }
-            match r.provider.complete(req, cancel).await {
+            match r.provider.complete_with_deltas(req, cancel, deltas).await {
                 Ok(response) => {
                     self.record_success(r.provider.name());
                     return Ok(Served {
@@ -915,6 +958,29 @@ impl ModelRouter {
             }
         }
         inv
+    }
+}
+
+async fn call_gateway(
+    gateway: &crate::IdorisGateway,
+    profile: TaskProfile,
+    req: &CompletionRequest,
+    cancel: &CancellationToken,
+    request_id: Option<&str>,
+    inference_id: &str,
+    deltas: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
+) -> Result<Served, ModelError> {
+    match deltas {
+        Some(deltas) => {
+            gateway
+                .complete_streamed(profile, req, cancel, request_id, inference_id, deltas)
+                .await
+        }
+        None => {
+            gateway
+                .complete(profile, req, cancel, request_id, inference_id)
+                .await
+        }
     }
 }
 
@@ -1221,6 +1287,34 @@ mod tests {
             .unwrap();
         assert_eq!(name, "local");
         assert_eq!(remote.calls(), 0); // remote never touched
+    }
+
+    #[tokio::test]
+    async fn a_direct_provider_emits_its_whole_answer_as_one_delta() {
+        let local = StubProvider::ok("ollama");
+        let r = router(vec![(local.clone(), Tier::Local)]);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let served = r
+            .complete_served_streamed(
+                TaskProfile::default(),
+                &req(),
+                &CancellationToken::new(),
+                &tx,
+            )
+            .await
+            .unwrap();
+        drop(tx);
+        let mut deltas = Vec::new();
+        while let Some(piece) = rx.recv().await {
+            deltas.push(piece);
+        }
+        assert_eq!(deltas, vec!["from ollama".to_owned()]);
+        assert_eq!(served.provider, "ollama");
+        assert_eq!(
+            served.response.message.content.as_deref(),
+            Some("from ollama")
+        );
+        assert_eq!(local.calls(), 1);
     }
 
     #[tokio::test]

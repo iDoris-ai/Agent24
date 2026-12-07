@@ -10,7 +10,8 @@
 // `null` and the suffix shows no model name at all — Chat.tsx must NOT
 // substitute a guess (e.g. the topbar's daemon-default model) in its place;
 // that would show a model that may not be the one that actually answered.
-// `firstTokenMs` stays `null` today (no streaming yet), so only `用时` shows.
+// A streamed reply sets `firstTokenMs` from the click to the first delta.
+// A one-shot body leaves it null, so only `用时` shows.
 
 import { translate } from '../i18n'
 import { chatMessages } from './Chat.i18n'
@@ -20,8 +21,7 @@ export interface ReplyLatency {
   modelName: string | null
   tier: 'local' | 'remote' | null
   /** `null`, or equal to `totalMs`, when there is no separate first-token
-   *  measurement (today: always, since `/api/v1/chat` doesn't stream) — either
-   *  way, only `总计` is shown, never a redundant identical `首字`. */
+   *  measurement — either way, only `总计` is shown, never a redundant `首字`. */
   firstTokenMs: number | null
   totalMs: number
 }
