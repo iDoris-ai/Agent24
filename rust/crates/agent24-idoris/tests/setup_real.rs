@@ -22,12 +22,14 @@ async fn real_managed_setup_with_local_omlx() {
     let report = agent24_hw::HardwareReport::from_env(&agent24_hw::SystemProbe::new());
     let budget = SetupBudget::from_report(Some(&report), Some(core)).unwrap();
     let dir = tempfile::tempdir().unwrap();
+    // The installer only works inside a components/<id> tree.
+    let root = dir.path().join("components/idoris");
     let cancel = CancellationToken::new();
     let lock = IdorisLock::embedded();
     let archive = download_locked_asset(
         lock,
         "aarch64-apple-darwin",
-        &dir.path().join("cache"),
+        &root.join("cache"),
         &DownloadOptions::default(),
         &cancel,
     )
@@ -38,7 +40,7 @@ async fn real_managed_setup_with_local_omlx() {
         "aarch64-apple-darwin",
         &archive,
         &InstallOptions::new(
-            dir.path().join("install"),
+            root.join("install"),
             env!("CARGO_BIN_EXE_idoris-install-child"),
         ),
         Codesign,
@@ -48,7 +50,7 @@ async fn real_managed_setup_with_local_omlx() {
     .unwrap();
     let result = run_setup_managed(
         &installed,
-        &dir.path().join("instances/smoke"),
+        &root.join("instances/smoke"),
         &[(Role::Daily, model.clone())],
         Some(budget),
         &cancel,
