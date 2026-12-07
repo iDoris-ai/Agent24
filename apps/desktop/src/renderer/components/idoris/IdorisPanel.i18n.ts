@@ -404,6 +404,11 @@ export const idorisErrors = {
     "zh": "本地模型没有通过对话检查。",
     "th": "โมเดลในเครื่องไม่ผ่านการตรวจสอบแชต"
   },
+  "engine_busy": {
+    "en": "Other models loaded in the model engine are using its memory, so the local model does not fit yet. Unload that model in the engine, or wait for it to be released.",
+    "zh": "模型引擎里已加载的其他模型占用了内存，本地模型暂时放不进去。在引擎里卸载那个模型，或者稍等它自动释放。",
+    "th": "โมเดลอื่นที่โหลดอยู่ในเอนจินโมเดลใช้หน่วยความจำอยู่ จึงยังโหลดโมเดลในเครื่องไม่ได้ โปรดยกเลิกการโหลดโมเดลนั้นในเอนจิน หรือรอให้ระบบคืนหน่วยความจำเอง"
+  },
   "replace_required": {
     "en": "A connection already exists. Keep it and refresh status.",
     "zh": "已有连接，请保留当前连接并刷新状态。",

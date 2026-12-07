@@ -193,23 +193,31 @@ async fn error_fields(
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) else {
         return Ok(GatewayError::default());
     };
-    let reason_code = value
-        .pointer("/error/reason_code")
-        .or_else(|| value.get("reason_code"))
-        .or_else(|| value.pointer("/error/type"))
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
+    // iDoris sends these inside `error` or at the top level; read both.
+    let field = |name: &str| {
+        value
+            .get("error")
+            .and_then(|error| error.get(name))
+            .or_else(|| value.get(name))
+            .and_then(serde_json::Value::as_str)
+    };
     Ok(GatewayError {
-        error_type: value
-            .pointer("/error/type")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
-        reason_code,
-        remediation: value
-            .pointer("/error/remediation")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
+        error_type: field("type").and_then(wire_code),
+        reason_code: field("reason_code")
+            .or_else(|| field("type"))
+            .and_then(wire_code),
+        remediation: field("remediation")
+            .map(|text| text.chars().filter(|c| !c.is_control()).take(200).collect()),
     })
+}
+
+/// A wire code is a short identifier. Anything else is body text and is dropped,
+/// because codes are copied into error messages and logs.
+fn wire_code(raw: &str) -> Option<String> {
+    (!raw.is_empty()
+        && raw.len() <= 64
+        && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    .then(|| raw.to_owned())
 }
 
 impl IdorisGateway {
@@ -325,8 +333,19 @@ impl IdorisGateway {
         let status = response.status();
         if !status.is_success() {
             let code = status.as_u16();
+            let mut reason = None;
             if code == 503 || code == 502 {
                 let fields = error_fields(response, cancel).await?;
+                // Health polls pass no role; only a refused model call is logged.
+                if !role.is_empty() {
+                    tracing::warn!(
+                        status = code,
+                        error_type = fields.error_type.as_deref(),
+                        reason_code = fields.reason_code.as_deref(),
+                        remediation = fields.remediation.as_deref(),
+                        "iDoris refused a model call"
+                    );
+                }
                 // iDoris wire contract §2.8: confirmation is a type; lifecycle
                 // contention is a reason. Remediation is display guidance only.
                 match (
@@ -364,11 +383,14 @@ impl IdorisGateway {
                     }
                     _ => {}
                 }
+                reason = fields.reason_code;
             }
             if status.is_server_error() || code == 429 {
-                return Err(ModelError::Unavailable(format!(
-                    "iDoris unavailable (HTTP {code})"
-                )));
+                // Keep the gateway's reason: "HTTP 503" alone cannot be diagnosed.
+                return Err(ModelError::Unavailable(match reason {
+                    Some(reason) => format!("iDoris unavailable (HTTP {code}: {reason})"),
+                    None => format!("iDoris unavailable (HTTP {code})"),
+                }));
             }
             let message = match code {
                 401 => "iDoris rejected the data key (HTTP 401): check the data key".to_string(),
@@ -467,7 +489,8 @@ impl IdorisGateway {
             model: None,
             tools: vec![],
             response_format: None,
-            max_tokens: std::num::NonZeroU32::new(1),
+            // One token can come back with no content, which iDoris 0.6.1 reports as 503.
+            max_tokens: std::num::NonZeroU32::new(16),
             disable_thinking: true,
             idoris_headroom_confirmed: headroom_confirmed,
             temperature: None,
@@ -1141,13 +1164,40 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        for (body, expected) in [
+            (
+                r#"{"error":{"reason_code":"other","detail":"LEAK"}}"#,
+                "iDoris unavailable (HTTP 503: other)",
+            ),
+            // iDoris 0.6.1 answers a contentless upstream reply like this.
+            (
+                r#"{"type":"upstream_error","reason_code":"upstream_error","detail":"LEAK"}"#,
+                "iDoris unavailable (HTTP 503: upstream_error)",
+            ),
+            // A reason that is not a wire code is body text and is not copied.
+            (
+                r#"{"reason_code":"LEAK idk_secret_fixture_key"}"#,
+                "iDoris unavailable (HTTP 503)",
+            ),
+            ("not json", "iDoris unavailable (HTTP 503)"),
+        ] {
+            match error_for(503, body).await {
+                ModelError::Unavailable(message) => assert_eq!(message, expected),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// The shared engine holds other models: the reason survives in both body shapes.
+    #[tokio::test]
+    async fn status_503_eviction_impossible_keeps_its_reason() {
         for body in [
-            r#"{"error":{"reason_code":"other","detail":"LEAK"}}"#,
-            "not json",
+            r#"{"type":"local_only_unavailable","reason_code":"eviction_impossible","remediation":"cannot admit m: no viable eviction plan"}"#,
+            r#"{"error":{"type":"local_only_unavailable","reason_code":"eviction_impossible","remediation":"cannot admit m: no viable eviction plan"}}"#,
         ] {
             match error_for(503, body).await {
                 ModelError::Unavailable(message) => {
-                    assert_eq!(message, "iDoris unavailable (HTTP 503)")
+                    assert_eq!(message, "idoris_unavailable: eviction_impossible")
                 }
                 other => panic!("{other:?}"),
             }
@@ -1219,15 +1269,16 @@ mod tests {
 
     #[tokio::test]
     async fn status_502_without_the_code_stays_unavailable() {
-        for body in [
-            r#"{"error":{"reason_code":"other","detail":"LEAK"}}"#,
-            "not json",
-            "{}",
+        for (body, expected) in [
+            (
+                r#"{"error":{"reason_code":"other","detail":"LEAK"}}"#,
+                "iDoris unavailable (HTTP 502: other)",
+            ),
+            ("not json", "iDoris unavailable (HTTP 502)"),
+            ("{}", "iDoris unavailable (HTTP 502)"),
         ] {
             match error_for(502, body).await {
-                ModelError::Unavailable(message) => {
-                    assert_eq!(message, "iDoris unavailable (HTTP 502)")
-                }
+                ModelError::Unavailable(message) => assert_eq!(message, expected),
                 other => panic!("{other:?}"),
             }
         }

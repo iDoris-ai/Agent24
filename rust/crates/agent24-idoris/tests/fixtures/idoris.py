@@ -147,6 +147,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         bindings = scenario.get('bindings') or {}
         served = scenario.get('verify_model') or bindings.get(role.split('/', 1)[-1]) or 'real-model'
         payload = json.dumps({'model': served, 'choices': [{'message': {'role': 'assistant', 'content': 'Hi'}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 1}}).encode()
+        if 'verify_body' in scenario:
+            payload = json.dumps(scenario['verify_body']).encode()
         self.send_response(scenario.get('verify_status', 200))
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('X-iDoris-Served-Locality', 'loopback')

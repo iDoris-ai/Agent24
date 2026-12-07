@@ -169,6 +169,8 @@ pub enum Code {
     ConsentRequired,
     SetupFailed,
     VerifyFailed,
+    /// Models already loaded in the shared engine leave no room for the local one.
+    EngineBusy,
     ReplaceRequired,
 }
 impl Code {
@@ -193,7 +195,9 @@ impl Code {
             | Self::KeychainLocked
             | Self::KeyUnavailable
             | Self::ShuttingDown => H::SERVICE_UNAVAILABLE,
-            Self::SetupFailed | Self::VerifyFailed | Self::StartFailed => H::BAD_GATEWAY,
+            Self::SetupFailed | Self::VerifyFailed | Self::EngineBusy | Self::StartFailed => {
+                H::BAD_GATEWAY
+            }
             Self::StopTimeout => H::GATEWAY_TIMEOUT,
             Self::InvalidRequest => H::BAD_REQUEST,
             Self::PersistenceFailed => H::INTERNAL_SERVER_ERROR,
@@ -209,6 +213,7 @@ impl Code {
             Self::ConsentRequired => "请确认凭据交接与选定模型",
             Self::SetupFailed => "iDoris 配置失败",
             Self::VerifyFailed => "iDoris 对话验证失败",
+            Self::EngineBusy => "模型引擎里已加载的其他模型占用了内存，本地模型暂时放不进去",
             Self::ReplaceRequired => "已有连接，请显式确认替换",
             Self::NotInstalled => "尚未安装 iDoris",
             Self::NotConfigured => "请先完成 iDoris 配置",

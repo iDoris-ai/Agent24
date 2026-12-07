@@ -786,6 +786,47 @@ async fn each_connect_failure_preserves_receipt_and_revokes_new_keys() {
         x.assert_safe();
     }
 }
+/// A shared engine with no room is told apart from every other failed verification.
+#[tokio::test]
+async fn a_full_engine_is_reported_apart_from_other_verify_failures() {
+    for (body, expected) in [
+        (
+            json!({"type":"local_only_unavailable","reason_code":"eviction_impossible","remediation":"cannot admit real-model: no viable eviction plan"}),
+            Code::EngineBusy,
+        ),
+        (
+            json!({"type":"upstream_error","reason_code":"upstream_error"}),
+            Code::VerifyFailed,
+        ),
+    ] {
+        let x = ConnectedFixture::new().await;
+        x.installed().await;
+        x.scenario(json!({"serve":{"verify_status":503, "verify_body":body}}));
+        let op = x.f.host.connect(x.request(), Some("engine")).await.unwrap();
+        assert_eq!(x.f.complete(&op).await.error_code, Some(expected));
+        assert!(!x.f.host.root.join("pending-connect.json").exists());
+        x.f.assert_clean();
+        x.assert_safe();
+    }
+}
+
+#[test]
+fn engine_busy_wire_name_and_status_match_verify_failed() {
+    assert_eq!(
+        serde_json::to_value(Code::EngineBusy).unwrap(),
+        json!("engine_busy")
+    );
+    assert_eq!(
+        Code::EngineBusy.http_status(),
+        Code::VerifyFailed.http_status()
+    );
+    assert_eq!(
+        Code::EngineBusy.http_status(),
+        http::StatusCode::BAD_GATEWAY
+    );
+    assert!(Code::EngineBusy.message().contains("模型引擎"));
+}
+
 #[tokio::test]
 async fn cancel_after_issuance_revokes_and_reaps() {
     let x = ConnectedFixture::new().await;
@@ -2588,7 +2629,7 @@ async fn ui26_chat(
                 model: None,
                 tools: vec![],
                 response_format: None,
-                max_tokens: std::num::NonZeroU32::new(1),
+                max_tokens: std::num::NonZeroU32::new(16),
                 disable_thinking: true,
                 idoris_headroom_confirmed: false,
                 temperature: None,
