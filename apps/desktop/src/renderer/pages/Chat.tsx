@@ -867,6 +867,8 @@ export default function ChatPage({ shown = false }: { shown?: boolean } = {}) {
   // is in flight, for the same reason as `newChat`. It continues under its
   // own session_id; Knowledge turns start a new run session.
   const openSaved = async (id: string) => {
+    // The open conversation's own row stays clickable while it streams.
+    if (requestInFlight.current && id === sessionId) return
     if (requestInFlight.current && !abandonStream()) return
     const gen = ++switchGen.current
     showingConversation(id)

@@ -558,6 +558,32 @@ describe('ChatPage', () => {
     expect(cancel).toHaveBeenCalled()
   })
 
+  it('keeps streaming when the open conversation is opened again', async () => {
+    resetHistoryStore()
+    const saved: string[] = []
+    const { emit, cancel, ready } = installChatStream()
+    Object.assign(window.agent24, {
+      chatHistory: {
+        get: async () => null,
+        save: async (record: ChatHistoryRecord) => { saved.push(record.id); return chatHistorySummary(record) },
+        list: async () => [],
+      },
+    })
+    render(<ChatPage />)
+    fireEvent.change(screen.getByPlaceholderText(/输入消息/), { target: { value: 'stream me' } })
+    fireEvent.keyDown(screen.getByPlaceholderText(/输入消息/), { key: 'Enter', shiftKey: false })
+    await screen.findByText('思考中…')
+    await ready
+    await act(async () => {})
+    emit({ kind: 'delta', text: '流式甲' })
+    expect(await screen.findByText('流式甲')).toBeInTheDocument()
+    await waitFor(() => expect(saved.length).toBeGreaterThan(0))
+    await act(async () => { openConversation(saved[0]!) })
+    expect(cancel).not.toHaveBeenCalled()
+    emit({ kind: 'delta', text: '乙' })
+    expect(await screen.findByText('流式甲乙')).toBeInTheDocument()
+  })
+
   it('clicking a suggestion sends it as a message', async () => {
     mockBackendProxy.mockResolvedValue({
       ok: true,
