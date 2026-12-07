@@ -212,6 +212,11 @@ const POLICIES: &[RoutePolicy] = &[
     row("POST", "/api/v1/skills", Operation::SkillsInstall, AssuranceLevel::Everyday),
     row("POST", "/api/v1/skills/scans", Operation::SkillsInstall, AssuranceLevel::Everyday),
     row("POST", "/api/v1/skills/{id}/activate", Operation::SkillsActivate, AssuranceLevel::Elevated),
+    // Today's briefing. Everyday, like chat and skill install: a shell calls it
+    // without elevation. The feed fetch and the Sin90 call happen in the daemon.
+    // A kernel route, so the module-delegation check for `/api/v1/sin90/*` does
+    // not run here; Sin90 itself refuses the write without the human actor key.
+    row("POST", "/api/v1/briefings/generate", Operation::BriefingGenerate, AssuranceLevel::Everyday),
 ];
 
 pub fn policies() -> &'static [RoutePolicy] {

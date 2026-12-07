@@ -52,6 +52,11 @@
 .sin90-check:has(.icon-line) { background: var(--surface2); opacity: 1; }
 .sin90-task-title { min-width: 0; color: var(--text); font-size: var(--fs-body); font-weight: 600; overflow-wrap: anywhere; }
 .sin90-task-done { color: var(--muted); text-decoration: line-through; }
+.sin90-briefing-opening { margin: 0 0 8px; color: var(--text); font-size: var(--fs-body); line-height: 1.5; }
+.sin90-briefing-link { color: var(--muted); font-size: var(--fs-small); font-weight: 400; }
+.sin90-briefing-heard,
+.sin90-briefing-heard .sin90-row-title,
+.sin90-briefing-heard .sin90-briefing-link { color: var(--muted); }
 
 /* 今天先做这三件：圆 | 标题 / 方向 | 更多 */
 .sin90-task-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; }
