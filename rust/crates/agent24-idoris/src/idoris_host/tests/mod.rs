@@ -133,7 +133,6 @@ impl Runtime for FixtureRuntime {
             budget: Budget {
                 allocated_bytes: 8_000_000_000,
             },
-            omlx_key: Some(Zeroizing::new("sk-upstream-sensitive".into())),
         })
     }
 }
@@ -727,7 +726,6 @@ impl Runtime for SmokeRuntime {
             budget: Budget {
                 allocated_bytes: 8_000_000_000,
             },
-            omlx_key: None,
         })
     }
 }

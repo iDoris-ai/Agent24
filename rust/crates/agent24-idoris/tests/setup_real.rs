@@ -5,17 +5,15 @@ use agent24_idoris::{
     IdorisLock,
     download::{DownloadOptions, download_locked_asset},
     install::{Codesign, InstallOptions, install_locked_asset},
-    setup::{Role, SetupBudget, run_setup_auto},
-    upstream::read_settings_key,
+    setup::{Role, SetupBudget, run_setup_managed},
 };
 use tokio_util::sync::CancellationToken;
 
 /// Run manually with A24_IL05_MODEL_ID and A24_IL05_CORE_RESERVED_BYTES set.
-/// Credentials come only from the in-memory oMLX settings reader.
+/// No oMLX credential is read: the managed engine's key belongs to iDoris.
 #[tokio::test]
-#[ignore = "requires signed v0.6.0, local oMLX:8088, and explicit model/core selection"]
-async fn real_v0_6_0_setup_with_local_omlx() {
-    let key = read_settings_key().ok();
+#[ignore = "requires the signed pinned release, an installed oMLX, and explicit model/core selection"]
+async fn real_managed_setup_with_local_omlx() {
     let model = std::env::var("A24_IL05_MODEL_ID").unwrap();
     let core = std::env::var("A24_IL05_CORE_RESERVED_BYTES")
         .unwrap()
@@ -48,10 +46,9 @@ async fn real_v0_6_0_setup_with_local_omlx() {
     )
     .await
     .unwrap();
-    let result = run_setup_auto(
+    let result = run_setup_managed(
         &installed,
         &dir.path().join("instances/smoke"),
-        key.map(|k| k.into_secret()),
         &[(Role::Daily, model.clone())],
         Some(budget),
         &cancel,
@@ -62,7 +59,7 @@ async fn real_v0_6_0_setup_with_local_omlx() {
     assert!(result.components_dir.join("omlx.yaml").is_file());
     assert!(result.components_dir.join("subscription.yaml").is_file());
     eprintln!(
-        "PASS real v0.6.0 setup: validated generation, daily binding, budget={} bytes",
+        "PASS real managed setup: validated generation, daily binding, budget={} bytes",
         budget.bytes()
     );
 }
