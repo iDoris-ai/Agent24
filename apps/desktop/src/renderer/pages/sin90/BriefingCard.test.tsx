@@ -102,6 +102,28 @@ describe('今日简报', () => {
     expect(screen.getByRole('button', { name: '生成' })).toBeEnabled()
   })
 
+  it('says the local model is not ready instead of unavailable.no_provider', async () => {
+    generated = {
+      ok: false, status: 503,
+      data: { error: { code: 'unavailable.no_provider', message: 'unavailable.no_provider' } },
+    }
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: '生成' }))
+    expect(await screen.findByText('本地模型服务还没就绪。请到设置里的 iDoris 检查连接，然后再试。')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('unavailable.no_provider')
+  })
+
+  it('hides an unknown generate code behind a generic sentence', async () => {
+    generated = {
+      ok: false, status: 500,
+      data: { error: { code: 'zz_unknown_code', message: 'zz_unknown_code' } },
+    }
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: '生成' }))
+    expect(await screen.findByText('简报生成失败，请稍后再试。')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('zz_unknown_code')
+  })
+
   it('lists the briefing after generate succeeds', async () => {
     mount()
     fireEvent.click(await screen.findByRole('button', { name: '生成' }))

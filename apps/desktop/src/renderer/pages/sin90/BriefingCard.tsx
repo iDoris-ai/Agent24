@@ -4,7 +4,7 @@ import { Button, Card, EmptyState, ErrorNotice } from '../../ui'
 import { useT } from '../../i18n'
 import { errorMessage } from '../agent/api'
 import { getAgentEarAttachment, sendSpeak, sendStopPlayback } from '../voice/api'
-import { sin90Write } from './api'
+import { sin90Write, WriteFailed } from './api'
 import { briefingMessages } from './Briefing.i18n'
 
 interface BriefingItem {
@@ -59,6 +59,29 @@ function isNoBriefing(data: unknown): boolean {
 
 const TERMINAL = new Set(['completed', 'stopped', 'failed', 'error'])
 
+// briefing.rs codes, plus Sin90's body (returned unchanged), including `unavailable.<cause>`.
+const GENERATE_FAILURE = {
+  no_provider: 'fail.model', model_unavailable: 'fail.model', unavailable: 'fail.model',
+  request_rejected: 'fail.rejected', backend_config: 'fail.config', response_too_large: 'fail.too_large',
+  invalid_request: 'fail.invalid_request', feed_unavailable: 'fail.feed', internal: 'fail.internal',
+  upstream_timeout: 'fail.timeout', module_unavailable: 'fail.module', invalid_output: 'fail.output',
+} as const
+type GenerateFailureKey = (typeof GENERATE_FAILURE)[keyof typeof GENERATE_FAILURE] | 'fail.generic'
+
+function generateFailureKey(code: string, message: string): GenerateFailureKey {
+  for (const value of [code, message]) {
+    if (!value || value.includes(' ')) continue
+    const dot = value.indexOf('.')
+    const head = dot === -1 ? value : value.slice(0, dot)
+    const reason = dot === -1 ? '' : value.slice(dot + 1)
+    const hit = (reason && GENERATE_FAILURE[reason as keyof typeof GENERATE_FAILURE])
+      || GENERATE_FAILURE[head as keyof typeof GENERATE_FAILURE]
+    if (hit) return hit
+    if (value.includes('no_provider')) return 'fail.model'
+  }
+  return 'fail.generic'
+}
+
 export function BriefingCard() {
   const t = useT(briefingMessages)
   const [date] = useState(localDate)
@@ -67,6 +90,11 @@ export function BriefingCard() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<'generate' | 'play' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [errorCode, setErrorCode] = useState('')
+  function report(text: string | null, code = ''): void {
+    setError(text)
+    setErrorCode(code)
+  }
   const [ear, setEar] = useState<'unknown' | 'ready' | 'off'>('unknown')
   const stopRef = useRef(false)
   const playing = useRef(false)
@@ -86,15 +114,15 @@ export function BriefingCard() {
         if (!res.ok) {
           setView(null)
           setEmpty(isNoBriefing(res.data))
-          setError(isNoBriefing(res.data) ? null : errorMessage(res))
+          report(isNoBriefing(res.data) ? null : errorMessage(res))
           return
         }
         const briefing = readBriefing(res.data)
         setView(briefing)
         setEmpty(briefing === null)
-        setError(briefing === null ? errorMessage(res) : null)
+        report(briefing === null ? errorMessage(res) : null)
       } catch (caught) {
-        if (!cancelled) setError(caught instanceof Error ? caught.message : String(caught))
+        if (!cancelled) report(caught instanceof Error ? caught.message : String(caught))
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -134,7 +162,7 @@ export function BriefingCard() {
 
   async function generate(): Promise<void> {
     setBusy('generate')
-    setError(null)
+    report(null)
     try {
       // Through the Sin90 write channel: main attaches the human key Sin90 asks for.
       const briefing = readBriefing(await sin90Write({ op: 'briefingGenerate', date }))
@@ -145,7 +173,10 @@ export function BriefingCard() {
       setView(briefing)
       setEmpty(false)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught))
+      const code = caught instanceof WriteFailed ? caught.code : ''
+      const message = caught instanceof Error ? caught.message : ''
+      const raw = code || (message.includes(' ') ? '' : message)
+      report(t(generateFailureKey(code, message)), raw)
     } finally {
       setBusy(null)
     }
@@ -156,7 +187,7 @@ export function BriefingCard() {
     playing.current = true
     stopRef.current = false
     setBusy('play')
-    setError(null)
+    report(null)
     const lines: Array<{ text: string; id?: string }> = []
     if (view.opening.trim()) lines.push({ text: view.opening })
     for (const item of view.items) lines.push({ text: item.sentence, id: item.id })
@@ -183,7 +214,7 @@ export function BriefingCard() {
         })
       }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught))
+      report(caught instanceof Error ? caught.message : String(caught))
     } finally {
       unsubscribe()
       for (const resolve of waiters.current.values()) resolve('stopped')
@@ -200,7 +231,7 @@ export function BriefingCard() {
     try {
       await sendStopPlayback()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught))
+      report(caught instanceof Error ? caught.message : String(caught))
     }
   }
 
@@ -215,7 +246,7 @@ export function BriefingCard() {
     <Card title={t('title')} actions={
       <Button type="button" size="sm" disabled={busy !== null} onClick={() => void generate()}>{t('generate')}</Button>
     }>
-      {error && <ErrorNotice message={error} actionLabel={t('dismiss')} onAction={() => setError(null)} />}
+      {error && <div title={errorCode || undefined}><ErrorNotice message={error} actionLabel={t('dismiss')} onAction={() => report(null)} /></div>}
       {busy === 'generate' && <p className="sin90-muted">{t('generating')}</p>}
       {busy === 'play' && <p className="sin90-muted">{t('playing')}</p>}
       {reason && <p className="sin90-muted">{reason}</p>}
