@@ -3,6 +3,13 @@
 All notable changes to Agent24 are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.5]
+
+- Sin90「今天」页新增提醒：可以新建一次性或每天、每周、每月重复的提醒，取消或删除已有的提醒。随包 Sin90 升到 v0.9.0。（#2243、#2244）
+- 提醒到点时，后台服务在 macOS 上发一条系统通知、响三声提示音；AgentEar 已连接时再朗读一遍。桌面窗口关着也会提醒，只要后台服务在运行。设置环境变量 `A24_REMINDER_ALERT=off` 可整体关闭。（#2242）
+- 已知限制：每月 29–31 日的提醒在没有这一天的月份不触发；后台服务在到点前后重启时，同一条提醒可能响两次。
+- 今日简报卡片会定时重查 AgentEar 是否已连接，连上后播报按钮自动可用，不用再切换页面。（#2239）
+
 ## [0.7.4]
 
 - 聊天回答逐字显示，并显示首字时间。需要随包的 iDoris 支持流式。（#2219、#2220、#2221）
@@ -50,11 +57,6 @@ All notable changes to Agent24 are documented here. This project adheres to
 - 对话用过知识库等受限资料后，联网、运行命令等工具直接停用并说明原因，不再先弹批准、批准后又拒绝。
 
 ## [Unreleased]
-
-- **提醒到点时后台直接提醒（UI-76）**：Sin90 的提醒到点后，后台服务在 macOS 上发一条系统通知、响三声提示音；AgentEar 已连接时再朗读一遍。
-  桌面窗口关着也会提醒，只要后台服务在运行。设置环境变量 `A24_REMINDER_ALERT=off` 可整体关闭。
-
-- **Sin90「今天」页新增提醒卡片（UI-77、UI-78）**：可以新建一次性或每天、每周、每月重复的提醒，取消或删除已有的提醒。随包 Sin90 升到 v0.9.0。
 
 - **内核迁移 0031–0033（升级后不能回退）**：升级到带这三条 store 迁移的版本以后，之前的版本会拒绝打开这个库
   （`migration 31 was previously applied but is missing`），库本身不动。要回退，只能恢复升级前的备份，光换回旧二进制不行，
