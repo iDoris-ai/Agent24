@@ -54,6 +54,8 @@ All notable changes to Agent24 are documented here. This project adheres to
 - **提醒到点时后台直接提醒（UI-76）**：Sin90 的提醒到点后，后台服务在 macOS 上发一条系统通知、响三声提示音；AgentEar 已连接时再朗读一遍。
   桌面窗口关着也会提醒，只要后台服务在运行。设置环境变量 `A24_REMINDER_ALERT=off` 可整体关闭。
 
+- **Sin90「今天」页新增提醒卡片（UI-77、UI-78）**：可以新建一次性或每天、每周、每月重复的提醒，取消或删除已有的提醒。随包 Sin90 升到 v0.9.0。
+
 - **内核迁移 0031–0033（升级后不能回退）**：升级到带这三条 store 迁移的版本以后，之前的版本会拒绝打开这个库
   （`migration 31 was previously applied but is missing`），库本身不动。要回退，只能恢复升级前的备份，光换回旧二进制不行，
   所以升级前请先备份 `~/.agent24`。升级时还没结束的 run（多半是停在审批上的）不再恢复：升级后批准，它以
