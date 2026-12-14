@@ -40,7 +40,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 
 use crate::server::AppState;
-use agent24_attach::attach_registry::{CommandLookupError, CommandRefusal};
+use agent24_attach::attach_registry::{AttachRegistry, CommandLookupError, CommandRefusal};
 
 /// Shared by both the step ② fail-fast pre-check and `reserve_ready`'s
 /// review-M1 re-check — same status/code/message either way, since from the
@@ -61,6 +61,40 @@ fn not_declared_response(name: &str, command: &str) -> Response {
 /// more than this endpoint accepts, and §6.1's table gives this whole branch
 /// exactly one status, `400`.
 const MAX_COMMAND_BODY_BYTES: usize = 64 * 1024;
+
+/// Why [`send_host_command`] did not return the module's result.
+#[derive(Debug)]
+pub(crate) enum HostCommandError {
+    /// Refused before anything was sent (§6.1 steps ②/④).
+    Refused(CommandRefusal),
+    /// Sent, or attempted, and the call itself failed (§6.1 step ⑤).
+    Call(KernelCallFailed),
+}
+
+/// §6.1 steps ④ and ⑤, for any caller inside the daemon: reserve a slot on
+/// `name`'s live connection — atomically re-checking that `command` is still
+/// declared, that the module is attached, and the in-flight cap (review M1;
+/// see `reserve_ready`'s own doc for why that atomicity is what actually
+/// enforces step ② against a racing rotation) — then send
+/// `_a24/command/invoke {name, body}` with `body` verbatim (the kernel does
+/// not interpret its business shape) and wait up to [`COMMAND_TIMEOUT`].
+pub(crate) async fn send_host_command(
+    registry: &AttachRegistry,
+    name: &str,
+    command: &str,
+    body: Map<String, Value>,
+) -> Result<Map<String, Value>, HostCommandError> {
+    let slot = registry
+        .reserve_ready(name, command)
+        .map_err(HostCommandError::Refused)?;
+    let params = json!({ "name": command, "body": Value::Object(body) });
+    let outcome = slot
+        .calls()
+        .call(COMMAND_METHOD, params, COMMAND_TIMEOUT)
+        .await;
+    drop(slot);
+    outcome.map_err(HostCommandError::Call)
+}
 
 pub async fn post_command(
     State(state): State<AppState>,
@@ -106,46 +140,36 @@ pub async fn post_command(
             );
         }
     };
-    if !body.is_object() {
+    // Steps ④/⑤ live in `send_host_command`, shared with the daemon's own
+    // callers (UI-76's reminder alert).
+    let Value::Object(body) = body else {
         return error_response(
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "command body must be a JSON object",
         );
-    }
-
-    // Step ④ + the in-flight cap (review M1): reserved atomically with a
-    // FRESH declaration check and the readiness check by `reserve_ready`
-    // (one registry-lock acquisition) — see its own doc for why that
-    // atomicity is what actually enforces §6.1 step ② against a rotation
-    // racing this request, not the pre-check above.
-    let slot = match state.attach_registry.reserve_ready(&name, &command) {
-        Ok(slot) => slot,
-        Err(CommandRefusal::NotDeclared) => return not_declared_response(&name, &command),
-        Err(CommandRefusal::NotReady) => {
+    };
+    let outcome = match send_host_command(&state.attach_registry, &name, &command, body).await {
+        Ok(result) => Ok(result),
+        Err(HostCommandError::Refused(CommandRefusal::NotDeclared)) => {
+            return not_declared_response(&name, &command);
+        }
+        Err(HostCommandError::Refused(CommandRefusal::NotReady)) => {
             return error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "module_not_ready",
                 &format!("{name:?} is not currently attached"),
             );
         }
-        Err(CommandRefusal::Busy) => {
+        Err(HostCommandError::Refused(CommandRefusal::Busy)) => {
             return error_response(
                 StatusCode::TOO_MANY_REQUESTS,
                 "busy",
                 &format!("{name:?} already has the maximum number of commands in flight"),
             );
         }
+        Err(HostCommandError::Call(failed)) => Err(failed),
     };
-
-    // Step ⑤: `_a24/command/invoke {name, body}`, `body` verbatim (the
-    // kernel does not interpret its business shape — §6.1) — 5s.
-    let params = json!({ "name": command, "body": body });
-    let outcome = slot
-        .calls()
-        .call(COMMAND_METHOD, params, COMMAND_TIMEOUT)
-        .await;
-    drop(slot);
     match outcome {
         Ok(result) => (
             StatusCode::OK,

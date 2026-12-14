@@ -116,6 +116,7 @@ mod overrides;
 mod peer_runs;
 mod presence_desktop;
 mod presence_service;
+mod reminder_alert;
 mod request_timing;
 mod routes;
 mod runs;
