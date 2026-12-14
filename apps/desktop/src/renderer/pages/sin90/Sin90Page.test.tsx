@@ -20,6 +20,7 @@ let reviews: unknown[] = []
 let periodPlans: unknown | null = null
 let priorities: Record<string, unknown> = {}
 let completionDraft: unknown = {}
+let reminders: unknown[] | null = null
 let keyAvailable = true
 let failToday = false
 let failTasks = false
@@ -40,6 +41,7 @@ function task(id: string, title: string, status = 'in_progress', created_at?: st
 
 beforeEach(() => {
   priorities = {}; completionDraft = {}; keyAvailable = true
+  reminders = null
   setLocale('zh'); areas = []; directions = []; tasks = []; weeks = []; blocks = []; proposals = []; reviews = []; periodPlans = null; failToday = false; failTasks = false; holdBoard = null; getPaths.length = 0
   today = { must_do: [], deep_block: null, inbox: [], carry_over_candidates: [] }
   dataStatus = {
@@ -80,6 +82,7 @@ beforeEach(() => {
       if (req.path.endsWith('/templates')) return { ok: true, status: 200, data: templates }
       if (req.path.startsWith('/api/v1/sin90/briefings/today')) return { ok: false, status: 404, data: { error: 'no_briefing', date: '2026-12-04' } }
       if (req.path === '/api/v1/attached') return { ok: true, status: 200, data: { modules: [] } }
+      if (req.path === '/api/v1/sin90/reminders') return reminders ? { ok: true, status: 200, data: { reminders } } : { ok: false, status: 404, data: { error: { code: 'not_found', message: 'not found' } } }
       throw new Error(req.path)
     },
   } })
@@ -1044,5 +1047,28 @@ describe('Sin90 schedule the next focus block', () => {
       expect(screen.getByText(explanation)).toBeInTheDocument()
       expect(screen.getByRole('button', { name: go })).toBeInTheDocument()
     }
+  })
+})
+
+describe('Sin90 reminders on the today layer', () => {
+  it('puts the reminders card between the quick note row and the priority board', async () => {
+    reminders = [{ id: 'rem_1', title: '交电费', note: '', task_id: null, repeat: 'daily', at: '2026-12-01T08:30:00+07:00', tz: 'Asia/Bangkok', status: 'active' }]
+    render(<Sin90Page />)
+    const row = await screen.findByRole('listitem', { name: '交电费' })
+    const card = row.closest('section') as HTMLElement
+    expect(within(card).getByRole('heading', { name: '提醒' })).toBeInTheDocument()
+    const capture = screen.getByLabelText('随手记 · 先记下来，之后再整理')
+    const board = screen.getByRole('heading', { name: '优先级四象限' })
+    expect(capture.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(card.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await waitFor(() => expect(within(card).getByRole('button', { name: '新建提醒' })).toBeEnabled())
+  })
+
+  it('keeps the rest of the page working when this Sin90 has no reminders', async () => {
+    today = { must_do: [task('t1', '写周报')], deep_block: null, inbox: [], carry_over_candidates: [] }
+    render(<Sin90Page />)
+    expect(await screen.findByText('当前 Sin90 版本还不支持提醒，升级后可用')).toBeInTheDocument()
+    expect(screen.getAllByRole('listitem', { name: '写周报' }).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })

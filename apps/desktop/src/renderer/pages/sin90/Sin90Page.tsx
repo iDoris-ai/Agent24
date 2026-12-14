@@ -22,6 +22,7 @@ import { sin90ShouldRefresh } from './refresh'
 import { describeOp, sourceLabel } from './sentences'
 import { sin90Messages } from './Sin90.i18n'
 import { BriefingCard } from './BriefingCard'
+import { RemindersCard } from './RemindersCard'
 import './sin90.css'
 
 function formatBytes(bytes: number): string {
@@ -507,6 +508,7 @@ export function Sin90Page() {
           {focusOpen && (directions.length === 0 ? <div id="sin90-schedule-focus" className="sin90-add-block" onKeyDown={(event) => { if (event.key === 'Escape') setFocusOpen(false) }}><p className="sin90-muted">{t('scheduleFocusNeedsDirection')}</p><div className="sin90-actions"><Button type="button" size="sm" onClick={() => { setFocusOpen(false); setLayer('direction') }}>{t('goToDirections')}</Button></div></div> : addBlockForm(() => setFocusOpen(false)))}
         </Card>
       </div>
+      <RemindersCard enabled={enabled} onError={reportWriteError} />
       <PriorityBoard today={today} enabled={enabled} write={write} complete={completeTask} />
       <h2 className="sin90-section-title">{t('overview')}</h2>
       <div className="sin90-cols2">

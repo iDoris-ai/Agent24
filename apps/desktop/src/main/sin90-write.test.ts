@@ -327,3 +327,55 @@ it('starts a weekly review without changing plans and requests advisory summariz
     [{ method: 'POST', path: '/api/v1/sin90/ai/summarize', body: { review_id: 'r1' } }, HUMAN],
   ])
 })
+
+describe('reminder writes', () => {
+  const good = { op: 'createReminder', title: '找 F 哥', note: '收本月费用', repeat: 'monthly', at: '2026-12-15T10:00:00+07:00', tz: 'Asia/Bangkok' }
+
+  it('creates, cancels and deletes a reminder with the human key', async () => {
+    const { api, request } = caller(true)
+    await performSin90Write(good, api)
+    await performSin90Write({ op: 'createReminder', title: ' 交电费 ', note: '  ', repeat: 'none', at: '2026-12-20T08:30:00Z', tz: 'UTC' }, api)
+    await performSin90Write({ op: 'cancelReminder', id: 'rem_1' }, api)
+    await performSin90Write({ op: 'deleteReminder', id: 'rem_1' }, api)
+    expect(request.mock.calls).toEqual([
+      [{ method: 'POST', path: '/api/v1/sin90/reminders', body: { title: '找 F 哥', note: '收本月费用', repeat: 'monthly', at: '2026-12-15T10:00:00+07:00', tz: 'Asia/Bangkok' } }, HUMAN],
+      [{ method: 'POST', path: '/api/v1/sin90/reminders', body: { title: '交电费', repeat: 'none', at: '2026-12-20T08:30:00Z', tz: 'UTC' } }, HUMAN],
+      [{ method: 'PATCH', path: '/api/v1/sin90/reminders/rem_1', body: { status: 'cancelled' } }, HUMAN],
+      [{ method: 'DELETE', path: '/api/v1/sin90/reminders/rem_1' }, HUMAN],
+    ])
+  })
+
+  it('refuses unknown fields and bad values without sending', async () => {
+    const { api, request } = caller(true)
+    for (const body of [
+      { ...good, cron: '0 10 15 * *' },
+      { ...good, status: 'done' },
+      { ...good, task_id: 't1' },
+      { ...good, title: '' },
+      { ...good, title: 'x'.repeat(201) },
+      { ...good, note: 'x'.repeat(2001) },
+      { ...good, note: 7 },
+      { ...good, repeat: 'hourly' },
+      { ...good, at: '2026-12-15 10:00' },
+      { ...good, at: '2026-12-15T10:00:00' },
+      { ...good, at: '2026-13-45T10:00:00+07:00' },
+      { ...good, tz: '../etc/passwd' },
+      { ...good, tz: undefined },
+      { op: 'cancelReminder', id: '../tasks/t1' },
+      { op: 'cancelReminder', id: 'rem_1', status: 'done' },
+      { op: 'cancelReminder' },
+      { op: 'deleteReminder', id: 'a/b' },
+      { op: 'deleteReminder', id: 'rem_1', all: true },
+      { op: 'updateReminder', id: 'rem_1', title: 'x' },
+    ]) expect((await performSin90Write(body, api)).ok).toBe(false)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('does not send a reminder write when the human key is missing', async () => {
+    const { api, request } = caller(false)
+    for (const body of [good, { op: 'cancelReminder', id: 'rem_1' }, { op: 'deleteReminder', id: 'rem_1' }]) {
+      expect((await performSin90Write(body, api)).ok).toBe(false)
+    }
+    expect(request).not.toHaveBeenCalled()
+  })
+})

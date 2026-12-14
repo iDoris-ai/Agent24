@@ -29,6 +29,10 @@ export const sin90Messages = defineMessages({
     dataPanelClearTitle: 'Clear data', dataPanelClearAction: 'Clear to empty',
     dataPanelClearConfirm: 'Your current data will be backed up automatically before clearing, so you can restore it anytime. Clear all data and start fresh?',
     dataPanelConfirmBtn: 'Confirm', dataPanelCancelBtn: 'Cancel', dataPanelClose: 'Close',
+    'rem.title': 'Reminders', 'rem.new': 'New reminder', 'rem.empty': 'No reminders yet. When one is due, you get a notification and a sound, even with the window closed.', 'rem.unsupported': 'This version of Sin90 does not support reminders yet. They will be available after an upgrade.', 'rem.loadFailed': 'Reminders could not be loaded right now.',
+    'rem.field.title': 'What', 'rem.field.note': 'Note', 'rem.field.date': 'Date', 'rem.field.time': 'Time', 'rem.field.repeat': 'Repeat', 'rem.repeat.none': 'Does not repeat', 'rem.repeat.daily': 'Every day', 'rem.repeat.weekly': 'Every week', 'rem.repeat.monthly': 'Every month', 'rem.past': 'That time has already passed.',
+    'rem.when.once': '{date} {time}', 'rem.when.daily': 'Every day {time}', 'rem.when.weekly': 'Every {weekday} {time}', 'rem.when.monthly': 'Monthly on day {day}, {time}', 'rem.date': '{monthName} {day}', 'rem.dateYear': '{monthName} {day}, {year}', 'rem.next': 'Next: {weekday}, {date} {time}',
+    'rem.actions': 'More reminder actions', 'rem.cancel': 'Cancel reminder', 'rem.delete': 'Delete',
     fullBackup: 'Export full backup', backupSaved: 'Backup saved to {path}', allTasksScope: 'All statuses · Created {range}', allTasks: 'All tasks', allTasksTitle: 'All tasks · {count}', allTasksRange: '{from} – {to}', allTasksNoRange: '—', allTasksUnavailable: 'This module does not provide the full task list.', allTasksPage: 'Page {page} of {pages}', allTasksPrev: 'Previous', allTasksNext: 'Next'
   },
   zh: {
@@ -59,6 +63,10 @@ export const sin90Messages = defineMessages({
     dataPanelClearTitle: '清空数据', dataPanelClearAction: '清空成空白',
     dataPanelClearConfirm: '清空前会自动保存一份当前数据，随时能再恢复回来。确定要清空为全新空白吗？',
     dataPanelConfirmBtn: '确认', dataPanelCancelBtn: '取消', dataPanelClose: '关闭',
+    'rem.title': '提醒', 'rem.new': '新建提醒', 'rem.empty': '还没有提醒。到点时后台会弹通知并响铃，关掉窗口也会提醒。', 'rem.unsupported': '当前 Sin90 版本还不支持提醒，升级后可用', 'rem.loadFailed': '提醒暂时读不出来。',
+    'rem.field.title': '事项', 'rem.field.note': '备注', 'rem.field.date': '日期', 'rem.field.time': '时间', 'rem.field.repeat': '重复', 'rem.repeat.none': '不重复', 'rem.repeat.daily': '每天', 'rem.repeat.weekly': '每周', 'rem.repeat.monthly': '每月', 'rem.past': '时间已经过了',
+    'rem.when.once': '{date} {time}', 'rem.when.daily': '每天 {time}', 'rem.when.weekly': '每{weekday} {time}', 'rem.when.monthly': '每月 {day} 日 {time}', 'rem.date': '{month} 月 {day} 日', 'rem.dateYear': '{year} 年 {month} 月 {day} 日', 'rem.next': '下次：{date} {weekday} {time}',
+    'rem.actions': '更多提醒操作', 'rem.cancel': '取消提醒', 'rem.delete': '删除',
     fullBackup: '导出完整备份', backupSaved: '备份已保存到 {path}', allTasksScope: '全部状态 · 创建日期 {range}', allTasks: '全部任务', allTasksTitle: '全部任务 · {count}', allTasksRange: '{from} – {to}', allTasksNoRange: '—', allTasksUnavailable: '当前模块未提供全部任务。', allTasksPage: '第 {page} 页，共 {pages} 页', allTasksPrev: '上一页', allTasksNext: '下一页'
   },
   th: {
@@ -89,6 +97,10 @@ export const sin90Messages = defineMessages({
     dataPanelClearTitle: 'ล้างข้อมูล', dataPanelClearAction: 'ล้างเป็นค่าว่าง',
     dataPanelClearConfirm: 'ระบบจะสำรองข้อมูลปัจจุบันไว้โดยอัตโนมัติก่อนล้าง คุณสามารถกู้คืนได้ตลอดเวลา ต้องการล้างข้อมูลทั้งหมดเป็นค่าว่างใหม่หรือไม่?',
     dataPanelConfirmBtn: 'ยืนยัน', dataPanelCancelBtn: 'ยกเลิก', dataPanelClose: 'ปิด',
+    'rem.title': 'การเตือน', 'rem.new': 'สร้างการเตือน', 'rem.empty': 'ยังไม่มีการเตือน เมื่อถึงเวลา ระบบจะแจ้งเตือนพร้อมเสียง แม้จะปิดหน้าต่างไปแล้ว', 'rem.unsupported': 'Sin90 รุ่นนี้ยังไม่รองรับการเตือน อัปเกรดแล้วจึงจะใช้ได้', 'rem.loadFailed': 'ตอนนี้ยังอ่านรายการเตือนไม่ได้',
+    'rem.field.title': 'เรื่อง', 'rem.field.note': 'หมายเหตุ', 'rem.field.date': 'วันที่', 'rem.field.time': 'เวลา', 'rem.field.repeat': 'ทำซ้ำ', 'rem.repeat.none': 'ไม่ทำซ้ำ', 'rem.repeat.daily': 'ทุกวัน', 'rem.repeat.weekly': 'ทุกสัปดาห์', 'rem.repeat.monthly': 'ทุกเดือน', 'rem.past': 'เวลานี้ผ่านไปแล้ว',
+    'rem.when.once': '{date} {time}', 'rem.when.daily': 'ทุกวัน {time}', 'rem.when.weekly': 'ทุกวัน{weekday} {time}', 'rem.when.monthly': 'ทุกวันที่ {day} ของเดือน {time}', 'rem.date': '{day} {monthName}', 'rem.dateYear': '{day} {monthName} {year}', 'rem.next': 'ครั้งถัดไป: วัน{weekday}ที่ {date} {time}',
+    'rem.actions': 'การทำงานเพิ่มเติมของการเตือน', 'rem.cancel': 'ยกเลิกการเตือน', 'rem.delete': 'ลบ',
     fullBackup: 'ส่งออกข้อมูลสำรองทั้งหมด', backupSaved: 'บันทึกข้อมูลสำรองไว้ที่ {path}', allTasksScope: 'ทุกสถานะ · วันที่สร้าง {range}', allTasks: 'งานทั้งหมด', allTasksTitle: 'งานทั้งหมด · {count}', allTasksRange: '{from} – {to}', allTasksNoRange: '—', allTasksUnavailable: 'โมดูลนี้ยังไม่ให้รายการงานทั้งหมด', allTasksPage: 'หน้า {page} จาก {pages}', allTasksPrev: 'ก่อนหน้า', allTasksNext: 'ถัดไป'
   }
 })
