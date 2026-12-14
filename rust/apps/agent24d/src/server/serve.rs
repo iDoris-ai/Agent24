@@ -218,6 +218,13 @@ pub async fn serve(
         &shutdown,
     )
     .await;
+    // UI-76: after `publish_mount_and_attach`, which is where
+    // `state.attach_registry` becomes the real registry.
+    crate::reminder_alert::start(
+        &state.events,
+        Arc::clone(&state.attach_registry),
+        cancel.clone(),
+    );
     // COMM-2a: `/api/v1/comm/*` — merged into `module_routes` (not a literal
     // route inside `build_router_with_modules` itself) so this stays behind
     // kernel auth exactly like every other module route, and so the wiring

@@ -173,4 +173,15 @@ describe('今日简报', () => {
     await waitFor(() => expect(play).toBeDisabled())
     expect(screen.getByText('AgentEar 未附着或已停用，不能播报。')).toBeInTheDocument()
   })
+
+  it('enables playback once AgentEar attaches after the card is shown', async () => {
+    today = { ok: true, status: 200, data: SAMPLE }
+    modules = [attached('detached')]
+    mount()
+    const play = await screen.findByRole('button', { name: '播报' })
+    await screen.findByText('AgentEar 未附着或已停用，不能播报。')
+    modules = [attached('attached')]
+    await waitFor(() => expect(play).toBeEnabled(), { timeout: 8000 })
+    expect(screen.queryByText('AgentEar 未附着或已停用，不能播报。')).toBeNull()
+  }, 10000)
 })

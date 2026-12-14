@@ -82,6 +82,8 @@ function generateFailureKey(code: string, message: string): GenerateFailureKey {
   return 'fail.generic'
 }
 
+const EAR_RECHECK_MS = 5000
+
 export function BriefingCard() {
   const t = useT(briefingMessages)
   const [date] = useState(localDate)
@@ -127,15 +129,29 @@ export function BriefingCard() {
         if (!cancelled) setLoading(false)
       }
     })()
-    void getAgentEarAttachment()
-      .then((attached) => {
-        if (!cancelled) setEar(attached?.attach_status === 'attached' ? 'ready' : 'off')
-      })
-      .catch(() => {
-        if (!cancelled) setEar('off')
-      })
     return () => { cancelled = true }
   }, [date])
+
+  // AgentEar 可能在这张卡片出现之后才启动或重新配对，所以定时重查附着状态，
+  // 不能只在挂载时查一次。
+  useEffect(() => {
+    let cancelled = false
+    const check = (): void => {
+      void getAgentEarAttachment()
+        .then((attached) => {
+          if (!cancelled) setEar(attached?.attach_status === 'attached' ? 'ready' : 'off')
+        })
+        .catch(() => {
+          if (!cancelled) setEar('off')
+        })
+    }
+    check()
+    const timer = window.setInterval(check, EAR_RECHECK_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [])
 
   function noteSpeech(envelope: AgentEarEventEnvelope): void {
     const commandId = envelope.payload['command_id']

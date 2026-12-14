@@ -256,7 +256,7 @@ pub fn render_plist(
 /// Config the daemon reads from the environment. launchd gives a LaunchAgent
 /// NONE of the login shell's environment, so without capturing these the 24/7
 /// daemon silently behaves differently from a manually started one.
-pub const PASSTHROUGH_VARS: [&str; 21] = [
+pub const PASSTHROUGH_VARS: [&str; 22] = [
     // MAINT-03: the data root (`daemon.json`, `agent24.db`, `logs/`, the tool
     // workspace). Without it a LaunchAgent-started daemon keeps using
     // `~/.agent24` while the CLI that ran `service install` and the desktop app
@@ -275,6 +275,9 @@ pub const PASSTHROUGH_VARS: [&str; 21] = [
     "A24_EMBED_MODEL",
     "A24_GUARDIAN",
     "A24_GUARDIAN_ALWAYS_REVIEW",
+    // UI-76: `reminder_alert::start` reads this; `off` keeps the daemon from
+    // posting notifications and chimes when a Sin90 reminder is due.
+    "A24_REMINDER_ALERT",
     // D0-3: decision-model download consent (`GET /api/v1/decide/profile`).
     // Without it a launchd-started daemon always reports effective tier T0.
     "A24_DECIDE_DOWNLOAD_CONSENT",
