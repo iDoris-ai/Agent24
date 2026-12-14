@@ -85,6 +85,14 @@
 .sin90-capture .ui-field label { margin-bottom: 4px; color: var(--text); font-size: var(--fs-heading); font-weight: 600; line-height: 1.25; }
 .sin90-focus-card .ui-card-header { margin-bottom: 8px; }
 
+/* ── 提醒：钟 | 什么时候（下次） | 事项（备注） | 更多 ── */
+.sin90-reminder-row { align-items: flex-start; }
+.sin90-reminder-row > .icon-line { flex: none; margin-top: 3px; color: var(--muted); }
+.sin90-reminder-when { display: flex; flex: 0 0 220px; flex-direction: column; gap: 2px; min-width: 0; color: var(--text); font-size: var(--fs-body); line-height: 1.4; font-variant-numeric: tabular-nums; }
+.sin90-reminders .sin90-form-box { margin-top: 0; }
+.sin90-reminders .sin90-form-stack > .sin90-form-row { align-items: flex-start; }
+@media (max-width: 650px) { .sin90-reminder-row { flex-wrap: wrap; } .sin90-reminder-when { flex-basis: calc(100% - 70px); } }
+
 /* ── 优先级四象限 ── */
 .sin90-priority-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin: 8px 2px 0; }
 .sin90-priority-heading h2 { color: var(--text); font-size: var(--fs-strong); font-weight: 600; }

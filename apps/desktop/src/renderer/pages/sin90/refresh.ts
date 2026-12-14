@@ -6,3 +6,9 @@ export function sin90ShouldRefresh(kind: string): boolean {
   if (kind === 'data.imported' || kind === 'data.reset' || kind === 'data.restored') return true
   return kind.endsWith('.created') || kind.endsWith('.transitioned') || kind.endsWith('.updated')
 }
+
+/** The reminders card keeps its own list. `reminder.due` and `reminder.deleted` change it too. */
+export function remindersShouldRefresh(kind: string): boolean {
+  if (kind === 'connected' || kind.startsWith('reminder.')) return true
+  return kind === 'data.imported' || kind === 'data.reset' || kind === 'data.restored'
+}

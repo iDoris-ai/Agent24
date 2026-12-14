@@ -23,6 +23,12 @@ const PLAN_METRICS = new Set(['none', 'count', 'minutes'])
 const PLAN_STATUSES = new Set(['draft', 'active', 'done', 'missed', 'dropped'])
 const BACKUP_NAME = /^[A-Za-z0-9._-]+\.json$/
 const TEMPLATE_LANGS = new Set(['zh', 'en', 'th'])
+const REMINDER_REPEATS = new Set(['none', 'daily', 'weekly', 'monthly'])
+/** A moment with its offset, e.g. `2026-12-15T10:00:00+07:00`. */
+const REMINDER_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/
+/** IANA zone name, e.g. `Asia/Bangkok`. */
+const REMINDER_TZ = /^[A-Za-z0-9_+-]{1,32}(\/[A-Za-z0-9_+-]{1,32}){0,3}$/
+const CREATE_REMINDER_FIELDS = new Set(['op', 'title', 'note', 'repeat', 'at', 'tz'])
 
 export interface Sin90Caller {
   key: () => HumanKey
@@ -309,6 +315,30 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
         clean.push(item)
       }
       return caller.request(route('POST', '/api/v1/sin90/briefings/heard', { date, ids: clean }), human)
+    }
+    case 'createReminder': {
+      // Sin90 rejects fields it does not know, so this page may only send these.
+      if (Object.keys(req).some((field) => !CREATE_REMINDER_FIELDS.has(field))) return bad()
+      const title = text(req['title'], 200)
+      const { note, repeat, at, tz } = req
+      if (!title || typeof repeat !== 'string' || !REMINDER_REPEATS.has(repeat)) return bad()
+      if (typeof at !== 'string' || !REMINDER_AT.test(at) || Number.isNaN(Date.parse(at))) return bad()
+      if (typeof tz !== 'string' || !REMINDER_TZ.test(tz)) return bad()
+      if (note !== undefined && (typeof note !== 'string' || note.length > 2000)) return bad()
+      const trimmed = typeof note === 'string' ? note.trim() : ''
+      return caller.request(route('POST', '/api/v1/sin90/reminders', {
+        title, ...(trimmed ? { note: trimmed } : {}), repeat, at, tz,
+      }), human)
+    }
+    case 'cancelReminder': {
+      const reminder = id(req['id'])
+      if (!reminder || Object.keys(req).length !== 2) return bad()
+      return caller.request(route('PATCH', `/api/v1/sin90/reminders/${reminder}`, { status: 'cancelled' }), human)
+    }
+    case 'deleteReminder': {
+      const reminder = id(req['id'])
+      if (!reminder || Object.keys(req).length !== 2) return bad()
+      return caller.request(route('DELETE', `/api/v1/sin90/reminders/${reminder}`), human)
     }
     default:
       return bad()
