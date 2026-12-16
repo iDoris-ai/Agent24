@@ -137,6 +137,8 @@ describe('A1 findAllowedRoute', () => {
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/reminders')).toBe(false)
     expect(isAllowedProxyRoute('PATCH', '/api/v1/sin90/reminders/r1')).toBe(false)
     expect(isAllowedProxyRoute('DELETE', '/api/v1/sin90/reminders/r1')).toBe(false)
+    expect(isAllowedProxyRoute('GET', '/api/v1/briefings/progress')).toBe(true)
+    expect(isAllowedProxyRoute('POST', '/api/v1/briefings/progress')).toBe(false)
     expect(isAllowedProxyRoute('GET', '/api/v1/sin90/directions')).toBe(true)
     expect(isAllowedProxyRoute('GET', '/api/v1/sin90/tasks?direction_id=d1')).toBe(true)
     expect(isAllowedProxyRoute('GET', '/api/v1/sin90/areas')).toBe(true)

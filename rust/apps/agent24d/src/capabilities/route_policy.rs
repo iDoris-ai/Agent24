@@ -216,6 +216,8 @@ const POLICIES: &[RoutePolicy] = &[
     // A kernel route, so the module-delegation check for `/api/v1/sin90/*` does
     // not run here; Sin90 itself refuses the write without the human actor key.
     row("POST", "/api/v1/briefings/generate", Operation::BriefingGenerate, AssuranceLevel::Everyday),
+    // Same everyday operation as generate: the shell reads the in-memory stage.
+    row("GET", "/api/v1/briefings/progress", Operation::BriefingGenerate, AssuranceLevel::Everyday),
 ];
 
 pub fn policies() -> &'static [RoutePolicy] {

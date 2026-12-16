@@ -83,6 +83,67 @@ function generateFailureKey(code: string, message: string): GenerateFailureKey {
 }
 
 const EAR_RECHECK_MS = 5000
+const PROGRESS_POLL_MS = 1000
+
+const DOMAIN_KEYS = {
+  world: 'domain.world',
+  'ai-coding-agents': 'domain.ai-coding-agents',
+  'local-llm': 'domain.local-llm',
+  agent: 'domain.agent',
+  ethereum: 'domain.ethereum',
+} as const
+
+interface DomainCount {
+  domain: string
+  count: number
+}
+
+interface BriefingProgress {
+  date: string
+  stage: string
+  elapsed_ms: number
+  stage_elapsed_ms: number
+  total: number | null
+  by_domain: DomainCount[]
+  missing: string[]
+  error: string | null
+}
+
+type StepState = 'pending' | 'current' | 'done' | 'failed'
+
+function readProgress(data: unknown): BriefingProgress | null {
+  if (typeof data !== 'object' || data === null) return null
+  const progress = (data as { progress?: unknown }).progress
+  if (typeof progress !== 'object' || progress === null) return null
+  const row = progress as Record<string, unknown>
+  if (typeof row['stage'] !== 'string') return null
+  const byDomain = Array.isArray(row['by_domain'])
+    ? row['by_domain'].flatMap((item) => {
+      if (typeof item !== 'object' || item === null) return []
+      const entry = item as Record<string, unknown>
+      if (typeof entry['domain'] !== 'string' || typeof entry['count'] !== 'number') return []
+      return [{ domain: entry['domain'], count: entry['count'] }]
+    })
+    : []
+  const missing = Array.isArray(row['missing'])
+    ? row['missing'].filter((item): item is string => typeof item === 'string' && item !== '')
+    : []
+  return {
+    date: typeof row['date'] === 'string' ? row['date'] : '',
+    stage: row['stage'],
+    elapsed_ms: typeof row['elapsed_ms'] === 'number' ? row['elapsed_ms'] : 0,
+    stage_elapsed_ms: typeof row['stage_elapsed_ms'] === 'number' ? row['stage_elapsed_ms'] : 0,
+    total: typeof row['total'] === 'number' ? row['total'] : null,
+    by_domain: byDomain,
+    missing,
+    error: typeof row['error'] === 'string' && row['error'] !== '' ? row['error'] : null,
+  }
+}
+
+function domainLabel(lookup: (key: (typeof DOMAIN_KEYS)[keyof typeof DOMAIN_KEYS]) => string, domain: string): string {
+  const key = DOMAIN_KEYS[domain as keyof typeof DOMAIN_KEYS]
+  return key ? lookup(key) : domain
+}
 
 export function BriefingCard() {
   const t = useT(briefingMessages)
@@ -91,6 +152,9 @@ export function BriefingCard() {
   const [empty, setEmpty] = useState(false)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<'generate' | 'play' | null>(null)
+  const [progress, setProgress] = useState<BriefingProgress | null>(null)
+  const [holdSteps, setHoldSteps] = useState(false)
+  const [speechAt, setSpeechAt] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [errorCode, setErrorCode] = useState('')
   function report(text: string | null, code = ''): void {
@@ -131,6 +195,24 @@ export function BriefingCard() {
     })()
     return () => { cancelled = true }
   }, [date])
+
+  useEffect(() => {
+    if (busy !== 'generate') return
+    let cancelled = false
+    const tick = (): void => {
+      void window.agent24.backendProxy({ method: 'GET', path: '/api/v1/briefings/progress' })
+        .then((res) => {
+          if (!cancelled && res.ok) setProgress(readProgress(res.data))
+        })
+        .catch(() => { /* the generate result still reports the failure */ })
+    }
+    tick()
+    const timer = window.setInterval(tick, PROGRESS_POLL_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [busy])
 
   // AgentEar 可能在这张卡片出现之后才启动或重新配对，所以定时重查附着状态，
   // 不能只在挂载时查一次。
@@ -178,10 +260,13 @@ export function BriefingCard() {
 
   async function generate(): Promise<void> {
     setBusy('generate')
+    setHoldSteps(true)
+    setProgress(null)
     report(null)
     try {
       // Through the Sin90 write channel: main attaches the human key Sin90 asks for.
       const briefing = readBriefing(await sin90Write({ op: 'briefingGenerate', date }))
+      setHoldSteps(false)
       if (!briefing) {
         setEmpty(true)
         return
@@ -211,9 +296,16 @@ export function BriefingCard() {
       const envelope = raw as AgentEarEventEnvelope
       if (envelope?.type === 'speech' || envelope?.type === 'error') noteSpeech(envelope)
     })
+    let itemNo = 0
     try {
       for (const line of lines) {
         if (stopRef.current) break
+        if (line.id) {
+          itemNo += 1
+          setSpeechAt(t('play.item', { index: String(itemNo), total: String(view.items.length) }))
+        } else {
+          setSpeechAt(t('play.opening'))
+        }
         const commandId = await sendSpeak({ text: line.text, lang: 'zh-CN' })
         if (stopRef.current) break
         const state = await waitSpeech(commandId)
@@ -236,6 +328,7 @@ export function BriefingCard() {
       for (const resolve of waiters.current.values()) resolve('stopped')
       waiters.current.clear()
       playing.current = false
+      setSpeechAt(null)
       setBusy(null)
     }
   }
@@ -251,6 +344,45 @@ export function BriefingCard() {
     }
   }
 
+  function nameOf(domain: string): string {
+    return domainLabel((key) => t(key), domain)
+  }
+
+  function fetchedDetail(): string | null {
+    if (progress?.total == null) return null
+    const domains = progress.by_domain
+      .map((row) => `${nameOf(row.domain)} ${row.count}`)
+      .join(t('listSep'))
+    const head = domains
+      ? t('step.fetched', { total: String(progress.total), domains })
+      : t('step.fetchedPlain', { total: String(progress.total) })
+    if (progress.missing.length === 0) return head
+    const names = progress.missing.map((domain) => nameOf(domain)).join(t('listSep'))
+    return `${head} ${t('step.missing', { names })}`
+  }
+
+  function failedSteps(code: string): [StepState, StepState, StepState] {
+    if (code === 'feed_unavailable' || code.endsWith('.feed_unavailable')) return ['failed', 'pending', 'pending']
+    return ['done', 'failed', 'pending']
+  }
+
+  function stepStates(): [StepState, StepState, StepState] {
+    if (busy !== 'generate' && errorCode) return failedSteps(errorCode)
+    if (progress?.stage === 'done') return ['done', 'done', 'done']
+    if (progress?.stage === 'distilling') return ['done', 'current', 'pending']
+    if (progress?.stage === 'failed') return failedSteps(progress.error ?? errorCode)
+    return ['current', 'pending', 'pending']
+  }
+
+  const seconds = String(Math.max(0, Math.floor((progress?.stage_elapsed_ms ?? 0) / 1000)))
+  const states = stepStates()
+  const stepCopy: Array<{ label: string; detail: string | null }> = [
+    { label: t('step.fetch'), detail: states[0] === 'done' || states[0] === 'failed' ? fetchedDetail() : states[0] === 'current' ? t('step.wait', { seconds }) : null },
+    { label: t('step.distill'), detail: states[1] === 'current' ? t('step.distillWait', { seconds }) : null },
+    { label: t('step.save'), detail: null },
+  ]
+  const showSteps = busy === 'generate' || holdSteps
+
   const reason = view?.reason === 'no_new_items'
     ? t('reason.no_new_items')
     : view?.reason === 'nothing_matched'
@@ -262,14 +394,27 @@ export function BriefingCard() {
     <Card title={t('title')} actions={
       <Button type="button" size="sm" disabled={busy !== null} onClick={() => void generate()}>{t('generate')}</Button>
     }>
-      {error && <div title={errorCode || undefined}><ErrorNotice message={error} actionLabel={t('dismiss')} onAction={() => report(null)} /></div>}
-      {busy === 'generate' && <p className="sin90-muted">{t('generating')}</p>}
-      {busy === 'play' && <p className="sin90-muted">{t('playing')}</p>}
+      {error && <div title={errorCode || undefined}><ErrorNotice message={error} actionLabel={t('dismiss')} onAction={() => { report(null); setHoldSteps(false) }} /></div>}
+      {showSteps && (
+        <ol className="sin90-briefing-steps">
+          {stepCopy.map((step, index) => {
+            const state = states[index] ?? 'pending'
+            const mark = state === 'done' ? '✓ ' : state === 'failed' ? `${t('step.failed')} ` : state === 'current' ? '● ' : ''
+            return (
+              <li key={step.label} className={state === 'failed' ? 'sin90-briefing-step-failed' : undefined} aria-current={state === 'current' ? 'step' : undefined}>
+                <span>{mark}{step.label}</span>
+                {step.detail && <span className="sin90-briefing-step-detail">{step.detail}</span>}
+              </li>
+            )
+          })}
+        </ol>
+      )}
+      {busy === 'play' && speechAt && <p className="sin90-muted">{speechAt}</p>}
       {reason && <p className="sin90-muted">{reason}</p>}
-      {!loading && empty && !view && <EmptyState description={t('empty')} />}
+      {!loading && empty && !view && !showSteps && <EmptyState description={t('empty')} />}
       {view && view.opening.trim() !== '' && <p className="sin90-briefing-opening">{view.opening}</p>}
       {view && view.items.length > 0 && (
-        <ul className="sin90-list">
+        <ul className="sin90-list sin90-briefing-list">
           {view.items.map((item) => (
             <li key={item.id} className={item.heard ? 'sin90-briefing-heard' : undefined}>
               <p className="sin90-row-title">{item.sentence}</p>

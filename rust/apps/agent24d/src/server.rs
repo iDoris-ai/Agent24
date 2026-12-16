@@ -280,6 +280,7 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             "/api/v1/briefings/generate",
             post(crate::briefing::generate),
         )
+        .route("/api/v1/briefings/progress", get(crate::briefing::progress))
         .route("/api/v1/models", get(crate::routes::get_models))
         .route(
             "/api/v1/models/recommendation",

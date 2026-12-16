@@ -5,7 +5,7 @@
 //! A day with no items is still forwarded as an empty list; an issue the blog
 //! cannot serve yet (its window is still open) is `feed_unavailable`. Sin90's status and body are returned unchanged.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -65,6 +65,19 @@ struct Sin90Item {
 struct DailyBriefing {
     #[serde(default)]
     items: Vec<BriefingItem>,
+    /// Blog `missing[]`. Each entry is `{domain}` or, in older payloads, a bare name.
+    #[serde(default)]
+    missing: Vec<MissingEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum MissingEntry {
+    Domain {
+        #[serde(default)]
+        domain: Option<String>,
+    },
+    Name(String),
 }
 
 /// One entry from `get_daily_briefing`. Extra keys are ignored.
@@ -115,9 +128,147 @@ struct HookInner {
     last_actor_key: Mutex<Option<String>>,
     status: u16,
     response: Vec<u8>,
+    /// Set when the Sin90 call begins, so a test can read `distilling` first.
+    entered: AtomicBool,
+    /// Test-only pause inside the Sin90 call. Production hooks leave this empty.
+    hold: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 static HOOK: Mutex<Option<Arc<HookInner>>> = Mutex::new(None);
+
+/// Latest generate attempt in this process. Not written to disk.
+struct Progress {
+    date: String,
+    stage: String,
+    started_at_ms: u64,
+    stage_at_ms: u64,
+    total: Option<u32>,
+    by_domain: Vec<(String, u32)>,
+    missing: Vec<String>,
+    error: Option<String>,
+}
+
+static PROGRESS: Mutex<Option<Progress>> = Mutex::new(None);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn progress_lock() -> std::sync::MutexGuard<'static, Option<Progress>> {
+    PROGRESS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn begin_progress(date: &str) {
+    let now = now_ms();
+    *progress_lock() = Some(Progress {
+        date: date.to_owned(),
+        stage: "fetching".to_owned(),
+        started_at_ms: now,
+        stage_at_ms: now,
+        total: None,
+        by_domain: Vec::new(),
+        missing: Vec::new(),
+        error: None,
+    });
+}
+
+fn note_distilling(total: u32, by_domain: Vec<(String, u32)>, missing: Vec<String>) {
+    let mut slot = progress_lock();
+    let Some(progress) = slot.as_mut() else {
+        return;
+    };
+    progress.stage = "distilling".to_owned();
+    progress.stage_at_ms = now_ms();
+    progress.total = Some(total);
+    progress.by_domain = by_domain;
+    progress.missing = missing;
+    progress.error = None;
+}
+
+fn note_done() {
+    let mut slot = progress_lock();
+    let Some(progress) = slot.as_mut() else {
+        return;
+    };
+    progress.stage = "done".to_owned();
+    progress.stage_at_ms = now_ms();
+    progress.error = None;
+}
+
+fn note_failed(code: &str) {
+    let mut slot = progress_lock();
+    let Some(progress) = slot.as_mut() else {
+        return;
+    };
+    progress.stage = "failed".to_owned();
+    progress.stage_at_ms = now_ms();
+    progress.error = Some(code.to_owned());
+}
+
+fn note_http(status: u16, body: &[u8]) {
+    if (200..300).contains(&status) {
+        note_done();
+    } else {
+        note_failed(&upstream_error_code(body));
+    }
+}
+
+/// Sin90's `error.code`, or `upstream_error` when the body has none.
+fn upstream_error_code(body: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(|code| code.as_str())
+                .map(str::to_owned)
+        })
+        .filter(|code| !code.is_empty())
+        .unwrap_or_else(|| "upstream_error".to_owned())
+}
+
+fn progress_body() -> serde_json::Value {
+    let now = now_ms();
+    let slot = progress_lock();
+    let progress = slot.as_ref().map(|progress| {
+        json!({
+            "date": progress.date,
+            "stage": progress.stage,
+            "elapsed_ms": now.saturating_sub(progress.started_at_ms),
+            "stage_elapsed_ms": now.saturating_sub(progress.stage_at_ms),
+            "total": progress.total,
+            "by_domain": progress.by_domain.iter().map(|(domain, count)| json!({
+                "domain": domain,
+                "count": count,
+            })).collect::<Vec<_>>(),
+            "missing": progress.missing,
+            "error": progress.error,
+        })
+    });
+    json!({ "progress": progress })
+}
+
+pub async fn progress(State(_state): State<AppState>) -> Response {
+    let bytes =
+        serde_json::to_vec(&progress_body()).unwrap_or_else(|_| br#"{"progress":null}"#.to_vec());
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| {
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "could not build the progress response",
+            )
+        })
+}
 
 fn hook() -> Option<Arc<HookInner>> {
     HOOK.lock().unwrap_or_else(|p| p.into_inner()).clone()
@@ -141,20 +292,25 @@ pub async fn generate(State(state): State<AppState>, headers: HeaderMap, body: B
         Ok(date) => date,
         Err(response) => return *response,
     };
-    let items = match fetch_items(&date).await {
-        Ok(items) => items,
+    begin_progress(&date);
+    let fetched = match fetch_items(&date).await {
+        Ok(fetched) => fetched,
         Err(message) => {
+            note_failed("feed_unavailable");
             return error_response(StatusCode::BAD_GATEWAY, "feed_unavailable", &message);
         }
     };
+    let total = u32::try_from(fetched.items.len()).unwrap_or(u32::MAX);
+    note_distilling(total, domain_counts(&fetched.items), fetched.missing);
     let payload = json!({
         "date": date,
         "source": "mushroom",
-        "items": items,
+        "items": fetched.items,
     });
     let bytes = match serde_json::to_vec(&payload) {
         Ok(bytes) => bytes,
         Err(_) => {
+            note_failed("internal");
             return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal",
@@ -198,7 +354,47 @@ fn local_today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
-async fn fetch_items(date: &str) -> Result<Vec<Sin90Item>, String> {
+struct FetchedBriefing {
+    items: Vec<Sin90Item>,
+    missing: Vec<String>,
+}
+
+fn missing_domains(entries: Vec<MissingEntry>) -> Vec<String> {
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            let name = match entry {
+                MissingEntry::Domain { domain } => domain.unwrap_or_default(),
+                MissingEntry::Name(name) => name,
+            };
+            let name = name.trim().to_owned();
+            if name.is_empty() { None } else { Some(name) }
+        })
+        .collect()
+}
+
+fn domain_key(domain: &Option<String>) -> String {
+    match domain.as_deref().map(str::trim) {
+        Some(value) if !value.is_empty() => value.to_owned(),
+        _ => "other".to_owned(),
+    }
+}
+
+/// Counts by domain in the order the blog returned the forwarded items.
+fn domain_counts(items: &[Sin90Item]) -> Vec<(String, u32)> {
+    let mut counts = Vec::<(String, u32)>::new();
+    for item in items {
+        let key = domain_key(&item.domain);
+        if let Some((_, count)) = counts.iter_mut().find(|(name, _)| name == &key) {
+            *count = count.saturating_add(1);
+        } else {
+            counts.push((key, 1));
+        }
+    }
+    counts
+}
+
+async fn fetch_items(date: &str) -> Result<FetchedBriefing, String> {
     let client = reqwest::Client::builder()
         .timeout(FEED_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -242,7 +438,11 @@ async fn fetch_items(date: &str) -> Result<Vec<Sin90Item>, String> {
         .ok_or_else(|| "feed response had no text".to_owned())?;
     let briefing: DailyBriefing =
         serde_json::from_str(&text).map_err(|_| "feed text was not a daily briefing".to_owned())?;
-    Ok(select_items(briefing.items))
+    let missing = missing_domains(briefing.missing);
+    Ok(FetchedBriefing {
+        items: select_items(briefing.items),
+        missing,
+    })
 }
 
 fn select_items(items: Vec<BriefingItem>) -> Vec<Sin90Item> {
@@ -293,11 +493,22 @@ async fn call_sin90(state: &AppState, body: Vec<u8>, actor_key: Option<HeaderVal
         if let Ok(mut last) = hook.last_actor_key.lock() {
             *last = actor_key.and_then(|key| key.to_str().ok().map(str::to_owned));
         }
+        hook.entered.store(true, Ordering::SeqCst);
+        let hold = hook
+            .hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(release) = hold {
+            let _ = release.await;
+        }
+        note_http(hook.status, &hook.response);
         return Response::builder()
             .status(hook.status)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(hook.response.clone()))
             .unwrap_or_else(|_| {
+                note_failed("internal");
                 error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal",
@@ -310,10 +521,12 @@ async fn call_sin90(state: &AppState, body: Vec<u8>, actor_key: Option<HeaderVal
         .as_ref()
         .and_then(|supervisors| supervisors.running_slot(SIN90_MODULE))
     else {
+        note_failed("module_unavailable");
         return agent24_domain::http::module_unavailable(SIN90_MODULE);
     };
     let generation = current.get();
     if generation.state() != DrainState::Running {
+        note_failed("module_unavailable");
         return agent24_domain::http::module_unavailable(SIN90_MODULE);
     }
     let request = KernelRequest {
@@ -337,24 +550,34 @@ async fn call_sin90(state: &AppState, body: Vec<u8>, actor_key: Option<HeaderVal
         "briefing: sin90 generate returned"
     );
     match result {
-        Ok(response) => Response::builder()
-            .status(response.status)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(response.body))
-            .unwrap_or_else(|_| {
-                error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal",
-                    "could not build the briefing response",
-                )
-            }),
+        Ok(response) => {
+            note_http(response.status.as_u16(), &response.body);
+            Response::builder()
+                .status(response.status)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(response.body))
+                .unwrap_or_else(|_| {
+                    note_failed("internal");
+                    error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal",
+                        "could not build the briefing response",
+                    )
+                })
+        }
         // Sin90 may still finish and save after this; the next read of today's briefing shows it.
-        Err(KernelCallError::Timeout) => error_response(
-            StatusCode::GATEWAY_TIMEOUT,
-            "upstream_timeout",
-            "Sin90 did not finish the briefing in time",
-        ),
-        Err(_) => agent24_domain::http::module_unavailable(SIN90_MODULE),
+        Err(KernelCallError::Timeout) => {
+            note_failed("upstream_timeout");
+            error_response(
+                StatusCode::GATEWAY_TIMEOUT,
+                "upstream_timeout",
+                "Sin90 did not finish the briefing in time",
+            )
+        }
+        Err(_) => {
+            note_failed("module_unavailable");
+            agent24_domain::http::module_unavailable(SIN90_MODULE)
+        }
     }
 }
 
@@ -374,10 +597,20 @@ mod tests {
     impl Drop for Reset {
         fn drop(&mut self) {
             *HOOK.lock().unwrap() = None;
+            *PROGRESS.lock().unwrap() = None;
         }
     }
 
     fn install_hook(base: &str, status: u16, response: Vec<u8>) -> (Reset, Arc<HookInner>) {
+        install_hook_with(base, status, response, None)
+    }
+
+    fn install_hook_with(
+        base: &str,
+        status: u16,
+        response: Vec<u8>,
+        hold: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> (Reset, Arc<HookInner>) {
         let inner = Arc::new(HookInner {
             base: base.to_owned(),
             calls: AtomicUsize::new(0),
@@ -385,6 +618,8 @@ mod tests {
             last_actor_key: Mutex::new(None),
             status,
             response,
+            entered: AtomicBool::new(false),
+            hold: Mutex::new(hold),
         });
         *HOOK.lock().unwrap() = Some(Arc::clone(&inner));
         (Reset, inner)
@@ -546,6 +781,25 @@ mod tests {
         (status, value)
     }
 
+    async fn get_progress(state: &AppState) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method("GET")
+            .uri("/api/v1/briefings/progress")
+            .header("authorization", "Bearer testtoken")
+            .body(Body::empty())
+            .unwrap();
+        let response = crate::server::build_router_with_modules(state.clone(), Router::new())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, value)
+    }
+
     async fn serve_feed(status: StatusCode, body: String) -> (String, Arc<Mutex<String>>) {
         let seen = Arc::new(Mutex::new(String::new()));
         let record = Arc::clone(&seen);
@@ -582,6 +836,10 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert_eq!(body["error"]["code"], "feed_unavailable");
         assert_eq!(hook.calls.load(Ordering::SeqCst), 0);
+        let (_, progress) = get_progress(&state).await;
+        assert_eq!(progress["progress"]["stage"], "failed");
+        assert_eq!(progress["progress"]["error"], "feed_unavailable");
+        assert!(progress["progress"]["total"].is_null());
 
         let (_reset, hook) = install_hook("http://127.0.0.1:1", 200, br#"{"ok":true}"#.to_vec());
         let (status, body) = post(&state, r#"{"date":"2026-12-03"}"#).await;
@@ -820,5 +1078,112 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert_eq!(body["error"]["code"], "feed_unavailable");
         assert_eq!(hook.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn progress_is_null_until_generate_runs() {
+        let _gate = GATE.lock().await;
+        *PROGRESS.lock().unwrap() = None;
+        let state = crate::server::tests::state().await;
+        let (status, body) = get_progress(&state).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["progress"].is_null());
+    }
+
+    #[tokio::test]
+    async fn a_successful_generate_shows_distilling_counts_then_done() {
+        let _gate = GATE.lock().await;
+        let state = crate::server::tests::state().await;
+        let items = json!([
+            {
+                "id": "w1",
+                "domain": "world",
+                "title": "世界",
+                "detail": "详情",
+                "source_url": "https://example.com/w1",
+                "published_at": "2026-12-16T01:00:00Z",
+                "tags": ["news"],
+                "confidence": "verified"
+            },
+            {
+                "id": "blank",
+                "domain": "",
+                "title": "未分栏",
+                "detail": "详情",
+                "source_url": "https://example.com/blank",
+                "published_at": "2026-12-16T01:00:00Z",
+                "tags": [],
+                "confidence": "reported"
+            },
+            {
+                "id": "eth",
+                "domain": "ethereum",
+                "title": "以太坊",
+                "detail": "详情",
+                "source_url": "https://example.com/eth",
+                "published_at": "2026-12-16T01:00:00Z",
+                "tags": [],
+                "confidence": "reported"
+            },
+            {
+                "id": "w2",
+                "domain": "world",
+                "title": "世界二",
+                "detail": "详情",
+                "source_url": "https://example.com/w2",
+                "published_at": "2026-12-16T01:00:00Z",
+                "tags": [],
+                "confidence": "verified"
+            }
+        ]);
+        let text = serde_json::to_string(&json!({
+            "date": "2026-12-16",
+            "items": items,
+            "missing": [{ "domain": "markets" }, { "domain": " " }, { "domain": "world" }]
+        }))
+        .unwrap();
+        let feed = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "content": [{ "type": "text", "text": text }] }
+        })
+        .to_string();
+        let (base, _) = serve_feed(StatusCode::OK, feed).await;
+        let (release, hold) = tokio::sync::oneshot::channel::<()>();
+        let sin90 = br#"{"date":"2026-12-16","opening":"ok","items":[]}"#.to_vec();
+        let (_reset, hook) = install_hook_with(&base, 200, sin90, Some(hold));
+        let task_state = state.clone();
+        let job = tokio::spawn(async move { post(&task_state, r#"{"date":"2026-12-16"}"#).await });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !hook.entered.load(Ordering::SeqCst) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "sin90 was not called"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (status, progress) = get_progress(&state).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(progress["progress"]["stage"], "distilling");
+        assert_eq!(progress["progress"]["date"], "2026-12-16");
+        assert_eq!(progress["progress"]["total"], 4);
+        assert!(progress["progress"]["error"].is_null());
+        assert_eq!(
+            progress["progress"]["by_domain"],
+            json!([
+                { "domain": "world", "count": 2 },
+                { "domain": "other", "count": 1 },
+                { "domain": "ethereum", "count": 1 }
+            ])
+        );
+        assert_eq!(progress["progress"]["missing"], json!(["markets", "world"]));
+        release.send(()).unwrap();
+        let (status, body) = job.await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["opening"], "ok");
+        let (_, progress) = get_progress(&state).await;
+        assert_eq!(progress["progress"]["stage"], "done");
+        assert!(progress["progress"]["error"].is_null());
+        assert_eq!(progress["progress"]["total"], 4);
     }
 }

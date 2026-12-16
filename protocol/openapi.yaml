@@ -5775,6 +5775,33 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /briefings/progress:
+    get:
+      operationId: getBriefingProgress
+      tags: [briefings]
+      summary: Latest in-memory progress of briefing generation
+      description: |
+        Everyday read of the daemon's latest `POST /briefings/generate`
+        attempt. Nothing is stored on disk, and only the most recent attempt
+        in this process is kept. `progress` is null until the first attempt.
+        `stage` is `fetching`, `distilling`, `done`, or `failed`.
+        `elapsed_ms` is the time since that attempt started;
+        `stage_elapsed_ms` is the time since the current stage started.
+        `total` is how many items were forwarded to Sin90. `by_domain` counts
+        those items in the blog's order (`other` when an item has no domain).
+        `missing` is the blog's `missing[].domain` list. `error` is a stable
+        code (`feed_unavailable`, `upstream_timeout`, `module_unavailable`,
+        Sin90's `error.code`, or `upstream_error`), never the raw upstream text.
+      responses:
+        "200":
+          description: Current progress, or null when generate has not run
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BriefingProgressResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -8254,6 +8281,60 @@ components:
         details:
           type: object
           additionalProperties: true
+
+    BriefingProgressResponse:
+      type: object
+      additionalProperties: false
+      required: [progress]
+      properties:
+        progress:
+          description: Null until the first generate attempt in this process.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/BriefingProgress"
+    BriefingProgress:
+      type: object
+      additionalProperties: false
+      required: [date, stage, elapsed_ms, stage_elapsed_ms, total, by_domain, missing, error]
+      properties:
+        date:
+          type: string
+          description: Calendar date of the attempt (`YYYY-MM-DD`).
+        stage:
+          type: string
+          enum: [fetching, distilling, done, failed]
+        elapsed_ms:
+          type: integer
+          minimum: 0
+          description: Milliseconds since this attempt started.
+        stage_elapsed_ms:
+          type: integer
+          minimum: 0
+          description: Milliseconds since the current stage started.
+        total:
+          type: [integer, "null"]
+          minimum: 0
+          description: Items forwarded to Sin90. Null while still fetching.
+        by_domain:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [domain, count]
+            properties:
+              domain:
+                type: string
+              count:
+                type: integer
+                minimum: 0
+        missing:
+          type: array
+          items:
+            type: string
+          description: Domains the blog reported as missing.
+        error:
+          type: [string, "null"]
+          description: Stable error code when `stage` is `failed`. Never the raw upstream text.
 
     Error:
       type: object

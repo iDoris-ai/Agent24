@@ -2689,6 +2689,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/briefings/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Latest in-memory progress of briefing generation
+         * @description Everyday read of the daemon's latest `POST /briefings/generate`
+         *     attempt. Nothing is stored on disk, and only the most recent attempt
+         *     in this process is kept. `progress` is null until the first attempt.
+         *     `stage` is `fetching`, `distilling`, `done`, or `failed`.
+         *     `elapsed_ms` is the time since that attempt started;
+         *     `stage_elapsed_ms` is the time since the current stage started.
+         *     `total` is how many items were forwarded to Sin90. `by_domain` counts
+         *     those items in the blog's order (`other` when an item has no domain).
+         *     `missing` is the blog's `missing[].domain` list. `error` is a stable
+         *     code (`feed_unavailable`, `upstream_timeout`, `module_unavailable`,
+         *     Sin90's `error.code`, or `upstream_error`), never the raw upstream text.
+         */
+        get: operations["getBriefingProgress"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3995,6 +4025,30 @@ export interface components {
             details?: {
                 [key: string]: unknown;
             };
+        };
+        BriefingProgressResponse: {
+            /** @description Null until the first generate attempt in this process. */
+            progress: null | components["schemas"]["BriefingProgress"];
+        };
+        BriefingProgress: {
+            /** @description Calendar date of the attempt (`YYYY-MM-DD`). */
+            date: string;
+            /** @enum {string} */
+            stage: "fetching" | "distilling" | "done" | "failed";
+            /** @description Milliseconds since this attempt started. */
+            elapsed_ms: number;
+            /** @description Milliseconds since the current stage started. */
+            stage_elapsed_ms: number;
+            /** @description Items forwarded to Sin90. Null while still fetching. */
+            total: number | null;
+            by_domain: {
+                domain: string;
+                count: number;
+            }[];
+            /** @description Domains the blog reported as missing. */
+            missing: string[];
+            /** @description Stable error code when `stage` is `failed`. Never the raw upstream text. */
+            error: string | null;
         };
         Error: {
             error: components["schemas"]["ErrorBody"];
@@ -10832,6 +10886,27 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+        };
+    };
+    getBriefingProgress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current progress, or null when generate has not run */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BriefingProgressResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
         };
     };
 }
