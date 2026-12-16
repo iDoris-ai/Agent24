@@ -2677,8 +2677,10 @@ export interface paths {
          *     requires its human actor key for this write: the caller's
          *     `x-sin90-actor-key` header is passed on and not stored. An omitted
          *     `date` uses the daemon machine's local calendar date. A feed failure
-         *     is `502` `feed_unavailable` and does not call Sin90. When the blog has
-         *     no issue for that date, an empty item list is still forwarded.
+         *     is `502` `feed_unavailable` and does not call Sin90. A day with no
+         *     items is still forwarded as an empty list. An issue the blog cannot
+         *     serve yet (its window, cut at 08:00 Asia/Shanghai, is still open) is
+         *     also `502` `feed_unavailable`.
          */
         post: operations["generateBriefing"];
         delete?: never;

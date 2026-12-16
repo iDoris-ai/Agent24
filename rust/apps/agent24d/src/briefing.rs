@@ -2,8 +2,8 @@
 //! (`get_daily_briefing`; Sin90 cannot open a network connection) and forwards
 //! its items to `POST /api/v1/sin90/briefings/generate`. The blog already cuts
 //! the issue by date, so nothing is filtered by the local calendar again.
-//! When the blog has no issue for the date, an empty item list is still
-//! forwarded. Sin90's status and body are returned unchanged.
+//! A day with no items is still forwarded as an empty list; an issue the blog
+//! cannot serve yet (its window is still open) is `feed_unavailable`. Sin90's status and body are returned unchanged.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -229,9 +229,10 @@ async fn fetch_items(date: &str) -> Result<Vec<Sin90Item>, String> {
     let Some(result) = envelope.result else {
         return Err("feed response had no text".to_owned());
     };
-    // The blog reports a missing issue as a tool error. That day has no items.
+    // A tool error means the blog could not serve this issue (its window has
+    // not closed yet, or the date is invalid). That is not an empty day.
     if result.is_error {
-        return Ok(Vec::new());
+        return Err("the blog has no finished briefing for this date yet".to_owned());
     }
     let text = result
         .content
@@ -685,13 +686,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_issue_forwards_an_empty_list() {
+    async fn an_unfinished_issue_is_502_and_does_not_call_sin90() {
         let _gate = GATE.lock().await;
         let state = crate::server::tests::state().await;
         let body = json!({
             "jsonrpc": "2.0",
             "id": 1,
-            "result": { "isError": true, "content": [{ "type": "text", "text": "no issue for this date" }] }
+            "result": { "isError": true, "content": [{ "type": "text", "text": "briefing 2026-12-16 is not closed yet" }] }
+        })
+        .to_string();
+        let (base, _) = serve_feed(StatusCode::OK, body).await;
+        let (_reset, hook) = install_hook(&base, 200, br#"{"reason":"no_new_items"}"#.to_vec());
+        let (status, response) = post(&state, r#"{"date":"2026-12-16"}"#).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(response["error"]["code"], "feed_unavailable");
+        assert!(
+            !response["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("not closed yet")
+        );
+        assert_eq!(hook.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_day_without_items_forwards_an_empty_list() {
+        let _gate = GATE.lock().await;
+        let state = crate::server::tests::state().await;
+        let text = json!({
+            "date": "2026-12-16",
+            "general": [],
+            "items": [],
+            "missing": [{ "domain": "world", "reason": "HTTP 404" }]
+        })
+        .to_string();
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "content": [{ "type": "text", "text": text }] }
         })
         .to_string();
         let (base, _) = serve_feed(StatusCode::OK, body).await;
