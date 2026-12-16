@@ -3,7 +3,7 @@
 All notable changes to Agent24 are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.7.6]
 
 - 修复今日简报只有博客文章的问题：取稿改为博客的每日播报，包含世界要闻、AI 编程 Agent、本地大模型、Agent 开发和以太坊研究各领域的条目。
 
