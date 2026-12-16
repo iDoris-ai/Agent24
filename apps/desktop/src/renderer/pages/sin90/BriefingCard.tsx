@@ -145,6 +145,9 @@ function domainLabel(lookup: (key: (typeof DOMAIN_KEYS)[keyof typeof DOMAIN_KEYS
   return key ? lookup(key) : domain
 }
 
+/** 默认只展开前几条，和右边「今天先做这三件」对齐；其余点「展开」再看。 */
+const SHOWN = 3
+
 export function BriefingCard() {
   const t = useT(briefingMessages)
   const [date] = useState(localDate)
@@ -155,6 +158,8 @@ export function BriefingCard() {
   const [progress, setProgress] = useState<BriefingProgress | null>(null)
   const [holdSteps, setHoldSteps] = useState(false)
   const [speechAt, setSpeechAt] = useState<string | null>(null)
+  const [playingId, setPlayingId] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [errorCode, setErrorCode] = useState('')
   function report(text: string | null, code = ''): void {
@@ -303,6 +308,7 @@ export function BriefingCard() {
         if (line.id) {
           itemNo += 1
           setSpeechAt(t('play.item', { index: String(itemNo), total: String(view.items.length) }))
+          setPlayingId(line.id)
         } else {
           setSpeechAt(t('play.opening'))
         }
@@ -329,6 +335,7 @@ export function BriefingCard() {
       waiters.current.clear()
       playing.current = false
       setSpeechAt(null)
+      setPlayingId(null)
       setBusy(null)
     }
   }
@@ -389,10 +396,15 @@ export function BriefingCard() {
     : view?.reason === 'nothing_matched'
       ? t('reason.nothing_matched')
       : null
+  const [, , month, day] = /^(\d{4})-(\d{2})-(\d{2})$/.exec(view?.date ?? '') ?? []
+  const metaText = view && month && day ? t('meta', { month: String(Number(month)), day: String(Number(day)), count: String(view.items.length) }) : null
+  // 折叠时只露三条；播报念到后面时，这三条跟着往下走，保证正在念的那条看得见。
+  const playingIndex = view && playingId ? view.items.findIndex((item) => item.id === playingId) : -1
+  const windowStart = view && playingIndex >= SHOWN ? Math.min(playingIndex - 1, view.items.length - SHOWN) : 0
   const canPlay = ear === 'ready' && busy === null && view !== null && (view.opening.trim() !== '' || view.items.length > 0)
 
   return (
-    <Card title={t('title')} actions={
+    <Card className="sin90-today-card" title={<>{t('title')}{metaText && <span className="sin90-title-meta">{metaText}</span>}</>} actions={
       <Button type="button" size="sm" disabled={busy !== null} onClick={() => void generate()}>{t('generate')}</Button>
     }>
       {error && <div title={errorCode || undefined}><ErrorNotice message={error} actionLabel={t('dismiss')} onAction={() => { report(null); setHoldSteps(false) }} /></div>}
@@ -410,23 +422,27 @@ export function BriefingCard() {
           })}
         </ol>
       )}
-      {busy === 'play' && speechAt && <p className="sin90-muted">{speechAt}</p>}
       {reason && <p className="sin90-muted">{reason}</p>}
       {!loading && empty && !view && !showSteps && <EmptyState description={t('empty')} />}
-      {view && view.opening.trim() !== '' && <p className="sin90-briefing-opening">{view.opening}</p>}
       {view && view.items.length > 0 && (
         <ul className="sin90-list sin90-briefing-list">
-          {view.items.map((item) => (
-            <li key={item.id} className={item.heard ? 'sin90-briefing-heard' : undefined}>
+          {(expanded ? view.items : view.items.slice(windowStart, windowStart + SHOWN)).map((item) => (
+            <li key={item.id} className={item.id === playingId ? 'sin90-briefing-current' : item.heard ? 'sin90-briefing-heard' : undefined} aria-current={item.id === playingId ? 'true' : undefined}>
               <p className="sin90-row-title">{item.sentence}</p>
               <Button type="button" variant="ghost" size="sm" className="sin90-briefing-link" onClick={() => void window.agent24.openExternal(item.url)}>{item.title}</Button>
             </li>
           ))}
         </ul>
       )}
-      <div className="sin90-actions">
+      {view && view.items.length > SHOWN && (
+        <Button type="button" variant="ghost" size="sm" className="sin90-more" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+          {expanded ? t('less') : t('more', { count: String(view.items.length - SHOWN) })}
+        </Button>
+      )}
+      <div className="sin90-actions sin90-card-foot">
         <Button type="button" size="sm" variant="primary" disabled={!canPlay} onClick={() => void play()}>{t('play')}</Button>
         <Button type="button" size="sm" disabled={busy !== 'play'} onClick={() => void stop()}>{t('stop')}</Button>
+        {busy === 'play' && speechAt && <p className="sin90-muted" aria-live="polite">{speechAt}</p>}
         {ear === 'off' && <p className="sin90-muted">{t('earOff')}</p>}
       </div>
     </Card>

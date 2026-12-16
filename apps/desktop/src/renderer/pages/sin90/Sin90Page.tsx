@@ -69,6 +69,9 @@ function capturedTaskId(data: unknown): string | null {
   return typeof value === 'string' && TASK_ID.test(value) ? value : null
 }
 
+/** 今天页上方两栏各默认显示的条数：一天做三四件事已经很好。 */
+const MUST_DO_SHOWN = 3
+
 export function Sin90Page() {
   const t = useT(sin90Messages)
   const currentLocale = useLocale()
@@ -121,6 +124,7 @@ export function Sin90Page() {
   const [note, setNote] = useState('')
   const [minutes, setMinutes] = useState('90')
   const [focusOpen, setFocusOpen] = useState(false)
+  const [mustDoOpen, setMustDoOpen] = useState(false)
   const [canWrite, setCanWrite] = useState(false)
   const [busy, setBusy] = useState(false)
   const [proposalsOpen, setProposalsOpen] = useState(false)
@@ -493,16 +497,17 @@ export function Sin90Page() {
       </div>
     )}
 
-    {layer === 'today' && <div className="sin90-cols2">
+    {layer === 'today' && <div className="sin90-cols2 sin90-today-top">
       <BriefingCard />
       {today && (
-        <Card title={t('mustDo')}>
-          <ul className="sin90-list">{today.must_do.map((task) => <li key={task.id} aria-label={task.title} className="sin90-task-row">
+        <Card title={t('mustDo')} className="sin90-today-card">
+          <ul className="sin90-list">{(mustDoOpen ? today.must_do : today.must_do.slice(0, MUST_DO_SHOWN)).map((task) => <li key={task.id} aria-label={task.title} className="sin90-task-row">
             <button type="button" className="sin90-check" aria-label={taskLabel(t, task.status) === t('task.done') ? t('task.done') : t('action.done')} title={taskLabel(t, task.status) === t('task.done') ? t('task.done') : t('action.done')} disabled={!enabled || task.status === 'done'} onClick={() => completeTask(task)}>{task.status === 'done' && <Icon name="check" size={12} />}</button>
             <span className={task.status === 'done' ? 'sin90-task-title sin90-task-done' : 'sin90-task-title'}>{task.title}</span>
             <span className="sin90-task-direction" title={directions.find((item) => item.id === task.direction_id)?.title ?? t('uncategorized')}>{directions.find((item) => item.id === task.direction_id)?.title ?? t('uncategorized')}</span>
             <details className="sin90-menu"><summary aria-label={t('taskActions')} title={t('taskActions')}><Icon name="more" /></summary><div>{taskTransitions(task.status).filter((to) => to !== 'done').map((to) => <button key={to} type="button" disabled={!enabled} onClick={() => write({ op: 'transitionTask', id: task.id, to })}>{to === 'planned' ? t('taskSchedule') : to === 'in_progress' ? t('taskStart') : to === 'dropped' ? t('taskDrop') : t('action.done')}</button>)}</div></details>
           </li>)}</ul>
+          {today.must_do.length > MUST_DO_SHOWN && <Button type="button" variant="ghost" size="sm" className="sin90-more" aria-expanded={mustDoOpen} onClick={() => setMustDoOpen((open) => !open)}>{mustDoOpen ? t('mustDoLess') : t('mustDoMore', { count: String(today.must_do.length - MUST_DO_SHOWN) })}</Button>}
           {today.must_do.length === 0 && <p className="sin90-empty">{t('none')}</p>}
           {pending.some((p) => p.ops.some((op) => opKind(op) === 'assign_task_direction')) && <div className="sin90-classified">
             <h3 className="sin90-sub-title"><Icon name="spark" />{t('classified')}</h3>

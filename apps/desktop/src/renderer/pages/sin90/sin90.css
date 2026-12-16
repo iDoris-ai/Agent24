@@ -54,6 +54,13 @@
 .sin90-task-done { color: var(--muted); text-decoration: line-through; }
 .sin90-briefing-opening { margin: 0 0 8px; color: var(--text); font-size: var(--fs-body); line-height: 1.5; }
 .sin90-briefing-list { max-height: 420px; overflow-y: auto; }
+.sin90-briefing-current .sin90-row-title { color: var(--accent); }
+/* 今天页上方两栏：等高，按钮行贴底 */
+.sin90-today-top { align-items: stretch; }
+.sin90-today-card { display: flex; flex-direction: column; }
+.sin90-today-card > .sin90-card-foot { margin-top: auto; padding-top: 8px; }
+.sin90-title-meta { margin-left: 10px; color: var(--muted); font-size: var(--fs-small); font-weight: 400; }
+.sin90-more { align-self: flex-start; margin-top: 4px; color: var(--muted); }
 .sin90-briefing-steps { margin: 8px 0 0; padding-left: 1.25em; }
 .sin90-briefing-steps > li { margin: 4px 0; }
 .sin90-briefing-step-detail { display: block; color: var(--muted); font-size: var(--fs-small); }
