@@ -3,6 +3,10 @@
 All notable changes to Agent24 are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- 修复今日简报只有博客文章的问题：取稿改为博客的每日播报，包含世界要闻、AI 编程 Agent、本地大模型、Agent 开发和以太坊研究各领域的条目。
+
 ## [0.7.5]
 
 - Sin90「今天」页新增提醒：可以新建一次性或每天、每周、每月重复的提醒，取消或删除已有的提醒。随包 Sin90 升到 v0.9.0。（#2243、#2244）
