@@ -2667,18 +2667,18 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Fetch the day's mushroom posts and ask Sin90 for a briefing
+         * Fetch that date's mushroom daily briefing and ask Sin90 for a briefing
          * @description Everyday `briefing.generate`: no presence prompt. Called by the
          *     desktop only; there is no CLI entry, because the CLI does not hold the
-         *     human actor key Sin90 asks for. The daemon fetches the mushroom feed, keeps items that went
-         *     live on `date` in the daemon's local time zone (`publishedAt`; the bare
-         *     `pubDate` when absent), once per id and at most 50, and forwards them to
+         *     human actor key Sin90 asks for. The daemon calls the mushroom blog's
+         *     `get_daily_briefing` for `date` (the blog's issue, not a local-day
+         *     filter), keeps at most 50 items once per id, and forwards them to
          *     Sin90. Sin90's status code and body are returned unchanged. Sin90
          *     requires its human actor key for this write: the caller's
          *     `x-sin90-actor-key` header is passed on and not stored. An omitted
          *     `date` uses the daemon machine's local calendar date. A feed failure
-         *     is `502` `feed_unavailable` and does not call Sin90. An empty day is
-         *     still forwarded.
+         *     is `502` `feed_unavailable` and does not call Sin90. When the blog has
+         *     no issue for that date, an empty item list is still forwarded.
          */
         post: operations["generateBriefing"];
         delete?: never;
