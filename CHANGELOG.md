@@ -3,7 +3,7 @@
 All notable changes to Agent24 are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.7.6]
 
 - 修复今日简报只有博客文章的问题：取稿改为博客的每日播报，包含世界要闻、AI 编程 Agent、本地大模型、Agent 开发和以太坊研究各领域的条目。
 
@@ -60,7 +60,7 @@ All notable changes to Agent24 are documented here. This project adheres to
 - 本机知识库（精简版）的知识页能打开了。打不开时 App 先自查，能修的直接修好并重开页面；修不好会说明原因，可带着情况转到助理。
 - 对话用过知识库等受限资料后，联网、运行命令等工具直接停用并说明原因，不再先弹批准、批准后又拒绝。
 
-## [Unreleased]
+## [0.7.6]
 
 - **内核迁移 0031–0033（升级后不能回退）**：升级到带这三条 store 迁移的版本以后，之前的版本会拒绝打开这个库
   （`migration 31 was previously applied but is missing`），库本身不动。要回退，只能恢复升级前的备份，光换回旧二进制不行，
