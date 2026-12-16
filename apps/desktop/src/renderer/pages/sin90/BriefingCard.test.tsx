@@ -19,6 +19,8 @@ const SAMPLE = {
 
 let today: { ok: boolean; status: number; data: unknown }
 let generated: { ok: boolean; status: number; data: unknown }
+let progressBody: { progress: unknown } = { progress: null }
+let generateImpl: (() => Promise<{ ok: boolean; status: number; data: unknown }>) | null = null
 let modules: AttachedView[]
 let speaks: Array<{ command_id: string; text: string; lang: string }>
 let stops = 0
@@ -46,6 +48,7 @@ function mount(): void {
   onEvent = null
   heardIds.length = 0
   const backendProxy = vi.fn(async (req: { method: string; path: string; body?: { command_id?: string; payload?: { text?: string; lang?: string } } }) => {
+    if (req.path === '/api/v1/briefings/progress') return { ok: true, status: 200, data: progressBody }
     if (req.path.startsWith('/api/v1/sin90/briefings/today')) return today
     if (req.path === '/api/v1/attached') return { ok: true, status: 200, data: { modules } }
     if (req.path.endsWith('/commands/speak')) {
@@ -63,7 +66,7 @@ function mount(): void {
     return { ok: false, status: 404, data: { error: { message: req.path } } }
   })
   const sin90Write = vi.fn(async (body: { op?: string; ids?: string[] }) => {
-    if (body.op === 'briefingGenerate') return generated
+    if (body.op === 'briefingGenerate') return generateImpl ? generateImpl() : generated
     for (const id of body.ids ?? []) heardIds.push(id)
     const heard = new Set(heardIds)
     return {
@@ -90,6 +93,8 @@ beforeEach(() => {
   setLocale('zh')
   today = { ok: false, status: 404, data: { error: 'no_briefing', date: '2026-12-04' } }
   generated = { ok: true, status: 200, data: SAMPLE }
+  progressBody = { progress: null }
+  generateImpl = null
   modules = []
 })
 
@@ -124,6 +129,65 @@ describe('今日简报', () => {
     expect(document.body.textContent).not.toContain('zz_unknown_code')
   })
 
+  it('shows fetched counts and the model step while generating', async () => {
+    progressBody = {
+      progress: {
+        date: '2026-12-04',
+        stage: 'distilling',
+        elapsed_ms: 6000,
+        stage_elapsed_ms: 4000,
+        total: 17,
+        by_domain: [
+          { domain: 'world', count: 4 },
+          { domain: 'ai-coding-agents', count: 4 },
+          { domain: 'local-llm', count: 2 },
+          { domain: 'agent', count: 1 },
+          { domain: 'ethereum', count: 6 },
+        ],
+        missing: ['markets'],
+        error: null,
+      },
+    }
+    let release: (value: { ok: boolean; status: number; data: unknown }) => void = () => undefined
+    generateImpl = () => new Promise((resolve) => { release = resolve })
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: '生成' }))
+    const steps = await screen.findByRole('list')
+    expect(steps).toHaveClass('sin90-briefing-steps')
+    expect(steps).toHaveTextContent('✓ 向博客取今天这一期')
+    expect(steps).toHaveTextContent('取到 17 条：世界要闻 4、AI 编程 Agent 4、本地大模型 2、Agent 开发 1、以太坊研究 6')
+    expect(steps).toHaveTextContent('缺：markets')
+    expect(steps).toHaveTextContent('交给本地模型提炼成一句话一条')
+    expect(steps).toHaveTextContent('已等 4 秒。模型没在内存里时要先加载，可能要一两分钟。')
+    expect(screen.queryByText('今天两件事。')).not.toBeInTheDocument()
+    release({ ok: true, status: 200, data: SAMPLE })
+    expect(await screen.findByText('今天两件事。')).toBeInTheDocument()
+    expect(document.querySelector('.sin90-briefing-steps')).toBeNull()
+  })
+
+  it('keeps the steps and explains a model timeout until the notice is dismissed', async () => {
+    progressBody = {
+      progress: {
+        date: '2026-12-04', stage: 'failed', elapsed_ms: 120000, stage_elapsed_ms: 110000,
+        total: 17, by_domain: [{ domain: 'world', count: 17 }], missing: [], error: 'upstream_timeout',
+      },
+    }
+    let release: (value: { ok: boolean; status: number; data: unknown }) => void = () => undefined
+    generateImpl = () => new Promise((resolve) => { release = resolve })
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: '生成' }))
+    await screen.findByText(/取到 17 条/)
+    release({ ok: false, status: 504, data: { error: { code: 'upstream_timeout', message: 'Sin90 did not finish the briefing in time' } } })
+    expect(await screen.findByText('本地模型 2 分钟内没有完成。可能是模型还在加载，或本机有别的任务在占用显卡和内存。稍后再点一次。')).toBeInTheDocument()
+    const steps = document.querySelector('.sin90-briefing-steps')
+    expect(steps).not.toBeNull()
+    expect(steps?.textContent).toContain('失败')
+    expect(steps?.textContent).toContain('交给本地模型提炼成一句话一条')
+    expect(document.body.textContent).not.toContain('Sin90 did not finish')
+    fireEvent.click(screen.getByRole('button', { name: '关闭提示' }))
+    expect(document.querySelector('.sin90-briefing-steps')).toBeNull()
+  })
+
   it('lists the briefing after generate succeeds', async () => {
     mount()
     fireEvent.click(await screen.findByRole('button', { name: '生成' }))
@@ -139,9 +203,11 @@ describe('今日简报', () => {
     mount()
     fireEvent.click(await screen.findByRole('button', { name: '播报' }))
     await waitFor(() => expect(speaks.map((line) => line.text)).toEqual(['今天两件事。']))
+    expect(screen.getByText('正在交给 AgentEar 合成并播放：开场白')).toBeInTheDocument()
     expect(speaks[0]?.lang).toBe('zh-CN')
     emit(speaks[0]!.command_id, 'completed')
     await waitFor(() => expect(speaks.map((line) => line.text)).toEqual(['今天两件事。', '第一句。']))
+    expect(screen.getByText('正在交给 AgentEar 合成并播放：第 1 / 2 条')).toBeInTheDocument()
     expect(heardIds).toEqual([])
     emit(speaks[1]!.command_id, 'completed')
     await waitFor(() => expect(heardIds).toEqual(['a']))

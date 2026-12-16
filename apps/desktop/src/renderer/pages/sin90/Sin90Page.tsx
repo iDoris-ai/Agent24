@@ -493,7 +493,24 @@ export function Sin90Page() {
       </div>
     )}
 
-    {layer === 'today' && <BriefingCard />}
+    {layer === 'today' && <div className="sin90-cols2">
+      <BriefingCard />
+      {today && (
+        <Card title={t('mustDo')}>
+          <ul className="sin90-list">{today.must_do.map((task) => <li key={task.id} aria-label={task.title} className="sin90-task-row">
+            <button type="button" className="sin90-check" aria-label={taskLabel(t, task.status) === t('task.done') ? t('task.done') : t('action.done')} title={taskLabel(t, task.status) === t('task.done') ? t('task.done') : t('action.done')} disabled={!enabled || task.status === 'done'} onClick={() => completeTask(task)}>{task.status === 'done' && <Icon name="check" size={12} />}</button>
+            <span className={task.status === 'done' ? 'sin90-task-title sin90-task-done' : 'sin90-task-title'}>{task.title}</span>
+            <span className="sin90-task-direction" title={directions.find((item) => item.id === task.direction_id)?.title ?? t('uncategorized')}>{directions.find((item) => item.id === task.direction_id)?.title ?? t('uncategorized')}</span>
+            <details className="sin90-menu"><summary aria-label={t('taskActions')} title={t('taskActions')}><Icon name="more" /></summary><div>{taskTransitions(task.status).filter((to) => to !== 'done').map((to) => <button key={to} type="button" disabled={!enabled} onClick={() => write({ op: 'transitionTask', id: task.id, to })}>{to === 'planned' ? t('taskSchedule') : to === 'in_progress' ? t('taskStart') : to === 'dropped' ? t('taskDrop') : t('action.done')}</button>)}</div></details>
+          </li>)}</ul>
+          {today.must_do.length === 0 && <p className="sin90-empty">{t('none')}</p>}
+          {pending.some((p) => p.ops.some((op) => opKind(op) === 'assign_task_direction')) && <div className="sin90-classified">
+            <h3 className="sin90-sub-title"><Icon name="spark" />{t('classified')}</h3>
+            <div className="sin90-actions"><Button type="button" size="sm" disabled={!enabled} onClick={acceptAll}>{t('acceptAll')}</Button><Button type="button" size="sm" variant="ghost" onClick={() => { setLayer('today'); setProposalsOpen(true) }}>{t('reviewOneByOne')}</Button></div>
+          </div>}
+        </Card>
+      )}
+    </div>}
     {layer === 'today' && today && <div className="sin90-view">
       <div className="sin90-cols2">
         <section className="ui-card sin90-capture-card">
@@ -512,23 +529,8 @@ export function Sin90Page() {
       <PriorityBoard today={today} enabled={enabled} write={write} complete={completeTask} />
       <h2 className="sin90-section-title">{t('overview')}</h2>
       <div className="sin90-cols2">
-        <Card title={t('mustDo')}>
-          <ul className="sin90-list">{today.must_do.map((task) => <li key={task.id} aria-label={task.title} className="sin90-task-row">
-            <button type="button" className="sin90-check" aria-label={taskLabel(t, task.status) === t('task.done') ? t('task.done') : t('action.done')} title={taskLabel(t, task.status) === t('task.done') ? t('task.done') : t('action.done')} disabled={!enabled || task.status === 'done'} onClick={() => completeTask(task)}>{task.status === 'done' && <Icon name="check" size={12} />}</button>
-            <span className={task.status === 'done' ? 'sin90-task-title sin90-task-done' : 'sin90-task-title'}>{task.title}</span>
-            <span className="sin90-task-direction" title={directions.find((item) => item.id === task.direction_id)?.title ?? t('uncategorized')}>{directions.find((item) => item.id === task.direction_id)?.title ?? t('uncategorized')}</span>
-            <details className="sin90-menu"><summary aria-label={t('taskActions')} title={t('taskActions')}><Icon name="more" /></summary><div>{taskTransitions(task.status).filter((to) => to !== 'done').map((to) => <button key={to} type="button" disabled={!enabled} onClick={() => write({ op: 'transitionTask', id: task.id, to })}>{to === 'planned' ? t('taskSchedule') : to === 'in_progress' ? t('taskStart') : to === 'dropped' ? t('taskDrop') : t('action.done')}</button>)}</div></details>
-          </li>)}</ul>
-          {today.must_do.length === 0 && <p className="sin90-empty">{t('none')}</p>}
-          {pending.some((p) => p.ops.some((op) => opKind(op) === 'assign_task_direction')) && <div className="sin90-classified">
-            <h3 className="sin90-sub-title"><Icon name="spark" />{t('classified')}</h3>
-            <div className="sin90-actions"><Button type="button" size="sm" disabled={!enabled} onClick={acceptAll}>{t('acceptAll')}</Button><Button type="button" size="sm" variant="ghost" onClick={() => { setLayer('today'); setProposalsOpen(true) }}>{t('reviewOneByOne')}</Button></div>
-          </div>}
-        </Card>
-        <div className="sin90-stack">
-          <Card title={t('weekSummary')} actions={<Button type="button" size="sm" variant="ghost" onClick={() => setLayer('rhythm')}>{t('seeWeek')}</Button>}>{week ? <><p className="sin90-meta">{t('thisWeek', { week: week.iso_week })}</p><p>{attentionText ?? t('attentionUnavailable')}</p></> : <p className="sin90-muted">{t('noWeek')}</p>}</Card>
-          <Card title={t('directions')}><ul className="sin90-list">{directions.slice(0, 4).map((item) => <li key={item.id} className="sin90-row"><span className="sin90-row-main sin90-row-title">{item.title}</span><Badge>{windowLabel(item.target_window)}</Badge></li>)}</ul>{directions.length === 0 && <p className="sin90-empty">{t('noDirections')}</p>}</Card>
-        </div>
+        <Card title={t('weekSummary')} actions={<Button type="button" size="sm" variant="ghost" onClick={() => setLayer('rhythm')}>{t('seeWeek')}</Button>}>{week ? <><p className="sin90-meta">{t('thisWeek', { week: week.iso_week })}</p><p>{attentionText ?? t('attentionUnavailable')}</p></> : <p className="sin90-muted">{t('noWeek')}</p>}</Card>
+        <Card title={t('directions')}><ul className="sin90-list">{directions.slice(0, 4).map((item) => <li key={item.id} className="sin90-row"><span className="sin90-row-main sin90-row-title">{item.title}</span><Badge>{windowLabel(item.target_window)}</Badge></li>)}</ul>{directions.length === 0 && <p className="sin90-empty">{t('noDirections')}</p>}</Card>
       </div>
       <TaskInbox today={today} onExport={handleExport} enabled={enabled} savedPath={savedPath} />
     </div>}
