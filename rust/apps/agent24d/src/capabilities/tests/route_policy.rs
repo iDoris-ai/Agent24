@@ -354,6 +354,12 @@ fn section_3_rows_match_operation_and_level() {
         operation: "BriefingGenerate".into(),
         level: AssuranceLevel::Everyday,
     });
+    fixed.push(DesignRow {
+        method: "GET".into(),
+        path: "/briefings/progress".into(),
+        operation: "BriefingGenerate".into(),
+        level: AssuranceLevel::Everyday,
+    });
 
     // CONSENT-2 extends the frozen table: showing the card is an everyday
     // module read, writing consent is elevated module admin, and stopping

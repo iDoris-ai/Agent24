@@ -176,3 +176,6 @@ exemptions:
   - operationId: generateBriefing
     category: planned-tui-2
     fallback: "桌面今日简报卡片。生成需要 Sin90 的人类 actor key，只有桌面主进程持有，CLI 调用必然 403；定时简报（#2187 P2）定下 key 方案后再加 agent24 子命令"
+  - operationId: getBriefingProgress
+    category: planned-tui-2
+    fallback: "桌面今日简报卡片在生成过程中轮询。只读、不落盘，CLI 不提供入口"
