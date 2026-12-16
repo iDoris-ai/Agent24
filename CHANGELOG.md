@@ -3,6 +3,10 @@
 All notable changes to Agent24 are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.8]
+
+- Sin90「今天」页上方两栏等高：今日简报和今天必做默认各显示 3 条，多出的可展开收起；日期和条数放到简报标题后面；播报进度移到播报按钮旁，折叠时随播报滚动并高亮正在念的那条。（#2256）
+
 ## [0.7.7]
 
 - Sin90「今天」页最上面一行改为两栏：左边今日简报，右边今天必做；本周小结和方向并排。简报条目多时在卡片内滚动。（#2252）
