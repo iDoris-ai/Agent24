@@ -367,7 +367,8 @@ export function BriefingCard() {
   }
 
   function stepStates(): [StepState, StepState, StepState] {
-    if (busy !== 'generate' && errorCode) return failedSteps(errorCode)
+    // After a failed generate, the error decides; a stale progress stage must not.
+    if (busy !== 'generate' && (errorCode || error)) return failedSteps(errorCode)
     if (progress?.stage === 'done') return ['done', 'done', 'done']
     if (progress?.stage === 'distilling') return ['done', 'current', 'pending']
     if (progress?.stage === 'failed') return failedSteps(progress.error ?? errorCode)

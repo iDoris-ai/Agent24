@@ -67,17 +67,9 @@ struct DailyBriefing {
     items: Vec<BriefingItem>,
     /// Blog `missing[]`. Each entry is `{domain}` or, in older payloads, a bare name.
     #[serde(default)]
-    missing: Vec<MissingEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum MissingEntry {
-    Domain {
-        #[serde(default)]
-        domain: Option<String>,
-    },
-    Name(String),
+    /// Only shown in the progress; read leniently so a malformed list never
+    /// fails the briefing itself.
+    missing: Option<Vec<serde_json::Value>>,
 }
 
 /// One entry from `get_daily_briefing`. Extra keys are ignored.
@@ -359,17 +351,18 @@ struct FetchedBriefing {
     missing: Vec<String>,
 }
 
-fn missing_domains(entries: Vec<MissingEntry>) -> Vec<String> {
+fn missing_domains(entries: Option<Vec<serde_json::Value>>) -> Vec<String> {
     entries
-        .into_iter()
-        .filter_map(|entry| {
-            let name = match entry {
-                MissingEntry::Domain { domain } => domain.unwrap_or_default(),
-                MissingEntry::Name(name) => name,
-            };
-            let name = name.trim().to_owned();
-            if name.is_empty() { None } else { Some(name) }
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| match entry {
+            serde_json::Value::String(name) => Some(name.as_str()),
+            serde_json::Value::Object(map) => map.get("domain").and_then(|domain| domain.as_str()),
+            _ => None,
         })
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
         .collect()
 }
 
@@ -994,6 +987,46 @@ mod tests {
         assert_eq!(sent["date"], "2026-12-16");
         assert_eq!(sent["source"], "mushroom");
         assert_eq!(sent["items"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_missing_list_does_not_fail_the_briefing() {
+        let _gate = GATE.lock().await;
+        let state = crate::server::tests::state().await;
+        for missing in [json!(null), json!([{ "domain": 5 }, "local-llm", 7])] {
+            let text = json!({
+                "date": "2026-12-16",
+                "items": [{
+                    "id": "w1",
+                    "domain": "world",
+                    "title": "标题",
+                    "one_liner": "一句",
+                    "source_url": "https://example.com/w1"
+                }],
+                "missing": missing
+            })
+            .to_string();
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "content": [{ "type": "text", "text": text }] }
+            })
+            .to_string();
+            let (base, _) = serve_feed(StatusCode::OK, body).await;
+            let (_reset, hook) = install_hook(&base, 200, br#"{"items":[]}"#.to_vec());
+            let (status, _) = post(&state, r#"{"date":"2026-12-16"}"#).await;
+            assert_eq!(status, StatusCode::OK);
+            let sent: Value = serde_json::from_slice(&hook.last_body.lock().unwrap()).unwrap();
+            assert_eq!(sent["items"].as_array().unwrap().len(), 1);
+        }
+        assert_eq!(
+            missing_domains(Some(vec![
+                json!({ "domain": 5 }),
+                json!("local-llm"),
+                json!(7)
+            ])),
+            vec!["local-llm".to_owned()]
+        );
     }
 
     #[tokio::test]
