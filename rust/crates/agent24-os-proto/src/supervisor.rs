@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent24_domain::SpawnCommand;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::drain::{Current, Generation};
@@ -48,6 +48,7 @@ pub struct ModuleSpec {
     pub command: SpawnCommand,
     pub package_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub extra_read_dir: Option<PathBuf>,
     /// The digest of the manifest the kernel read; the handshake must report
     /// the same one.
     pub manifest_digest: String,
@@ -212,13 +213,31 @@ pub struct SupervisorHandle {
     /// `None` while running; `Some(drain)` once a stop was asked for, with how
     /// long a run that is serving may take to finish the requests it has.
     stop: watch::Sender<Option<Duration>>,
+    restart: mpsc::Sender<Restart>,
     status: watch::Receiver<Status>,
     task: Option<tokio::task::JoinHandle<()>>,
     /// What is known about the stop, written by the loop as it goes.
     record: crate::stop_record::StopRecordHandle,
 }
 
+struct Restart {
+    dir: PathBuf,
+    stopped: oneshot::Sender<()>,
+}
+
 impl SupervisorHandle {
+    /// Rebuild this module's sandbox. The receiver resolves when the old
+    /// process has stopped and its proxy slot is waiting for the new run.
+    #[must_use]
+    pub fn restart_with_read_dir(&self, dir: PathBuf) -> Option<oneshot::Receiver<()>> {
+        if self.status() != Status::Running {
+            return None;
+        }
+        let (stopped, rx) = oneshot::channel();
+        self.restart.try_send(Restart { dir, stopped }).ok()?;
+        Some(rx)
+    }
+
     /// Where the module is now.
     #[must_use]
     pub fn status(&self) -> Status {
@@ -461,6 +480,7 @@ pub fn supervise(
     let slot = Slot::claim(current).ok_or(SlotHeld)?;
     let record = slot.record.clone();
     let (stop_tx, stop_rx) = watch::channel(None);
+    let (restart, restart_rx) = mpsc::channel(1);
     let (status_tx, status_rx) = watch::channel(Status::Starting {
         attempt: 1,
         after: None,
@@ -483,9 +503,11 @@ pub fn supervise(
         package_check,
         shutdown,
         stop_rx,
+        restart_rx,
     ));
     Ok(SupervisorHandle {
         stop: stop_tx,
+        restart,
         status: status_rx,
         task: Some(task),
         record,
@@ -494,6 +516,7 @@ pub fn supervise(
 
 /// How one run ended.
 enum Run {
+    Restart(Restart),
     /// A stop was requested; the process has been stopped.
     StopRequested,
     /// Shutdown cancelled the run. Either no process was created, or one was
@@ -642,7 +665,7 @@ impl Drop for Exit {
 
 #[allow(clippy::too_many_arguments)]
 async fn run_loop(
-    spec: ModuleSpec,
+    mut spec: ModuleSpec,
     dir: Arc<CallbackDir>,
     exit: Exit,
     methods: MethodsFor,
@@ -651,6 +674,7 @@ async fn run_loop(
     package_check: PackageCheck,
     shutdown: CancellationToken,
     mut stop: watch::Receiver<Option<Duration>>,
+    mut restart: mpsc::Receiver<Restart>,
 ) {
     use crate::stop_record::ProcessAtStop;
     let (slot, status) = (&exit.slot, &exit.status);
@@ -689,7 +713,16 @@ async fn run_loop(
         }
         status.send_replace(Status::Starting { attempt, after });
         let (failure, ready_at, ended_at) = match run_once(
-            &spec, &dir, slot, &methods, &offer, &timings, &mut stop, &shutdown, status,
+            &spec,
+            &dir,
+            slot,
+            &methods,
+            &offer,
+            &timings,
+            &mut stop,
+            &shutdown,
+            status,
+            &mut restart,
         )
         .await
         {
@@ -708,6 +741,16 @@ async fn run_loop(
                 saw_stop(record, &stop, ProcessAtStop::Running);
                 record.supervisor(crate::stop_record::SupervisorEnd::Stopped);
                 return;
+            }
+            Ok(Run::Restart(request)) => {
+                // A user change is not a crash. Re-enter the first-start path
+                // for the full package and shutdown checks without backoff.
+                spec.extra_read_dir = Some(request.dir);
+                slot.install(Generation::starting());
+                attempt = 0;
+                after = None;
+                let _ = request.stopped.send(());
+                continue;
             }
             Ok(Run::StopRequested) => {
                 slot.stopped(status);
@@ -888,6 +931,7 @@ async fn run_once(
     stop: &mut watch::Receiver<Option<Duration>>,
     shutdown: &CancellationToken,
     status: &watch::Sender<Status>,
+    restart: &mut mpsc::Receiver<Restart>,
 ) -> Result<Run, Unconfirmed> {
     use crate::stop_record::ProcessAtStop;
     let record = &slot.record;
@@ -941,6 +985,7 @@ async fn run_once(
             command: &spec.command,
             package_dir: &spec.package_dir,
             data_dir: &spec.data_dir,
+            extra_read_dir: spec.extra_read_dir.as_deref(),
             callback_sock: callback.path(),
             trampoline: &spec.trampoline,
             listener,
@@ -1083,6 +1128,12 @@ async fn run_once(
     let outcome = tokio::select! {
         biased;
         () = stop_requested(stop) => None,
+        Some(request) = restart.recv() => {
+            if finish(process, timings, &spec.name, status, slot, stop, None).await? {
+                return Ok(Run::StopRequested);
+            }
+            return Ok(Run::Restart(request));
+        }
         ended = serve.as_mut() => Some(failure::serve(&ended)),
         exited = process.exited() => Some(failure::exit(&exited)),
     };
@@ -1479,6 +1530,7 @@ sys.exit(0)
             },
             package_dir: package.path().to_owned(),
             data_dir: data.path().to_owned(),
+            extra_read_dir: None,
             manifest_digest: "sha256:x".to_owned(),
             trampoline: crate::launch::test_trampoline(),
         };

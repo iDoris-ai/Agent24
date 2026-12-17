@@ -1066,6 +1066,7 @@ mod tests {
             command: &spawn_cmd,
             package_dir: dir,
             data_dir: dir,
+            extra_read_dir: None,
             callback_sock: &dir.join("cb.sock"),
             trampoline: &trampoline,
             listener: g.http_listener,

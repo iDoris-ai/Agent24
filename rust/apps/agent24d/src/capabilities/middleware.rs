@@ -50,13 +50,17 @@ pub(crate) async fn auth(
 /// same kind: only the desktop that launches the Lite receives it. The inbound writes are the same kind of host action: a shell
 /// token, even one that could elevate, must not change who is admitted.
 fn host_only_route(method: &Method, path: &str) -> bool {
-    (method == Method::POST
-        && (matches!(
-            path,
-            "/api/v1/comm/identity/export"
-                | "/api/v1/comm/identity/import"
-                | "/api/v1/idoris/lite-embedding"
-        ) || is_component_report(path)))
+    // Only the desktop host can disclose or change a module's local directory.
+    path.strip_prefix("/api/v1/modules/")
+        .and_then(|rest| rest.strip_suffix("/read-dir"))
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+        || (method == Method::POST
+            && (matches!(
+                path,
+                "/api/v1/comm/identity/export"
+                    | "/api/v1/comm/identity/import"
+                    | "/api/v1/idoris/lite-embedding"
+            ) || is_component_report(path)))
         || (method == Method::PUT
             && matches!(path, "/api/v1/inbound/allowlist" | "/api/v1/inbound/policy"))
 }

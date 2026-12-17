@@ -455,6 +455,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/modules/{name}/read-dir": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** Read a module's saved read-only directory (desktop host only) */
+        get: operations["getModuleReadDir"];
+        /**
+         * Replace a module's read-only directory and restart it (desktop host only)
+         * @description The absolute path must resolve to an existing directory outside the daemon state directory and cannot be the filesystem root. Wait for the module to become ready before using it.
+         */
+        put: operations["putModuleReadDir"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/os/{name}/kernel-consent": {
         parameters: {
             query?: never;
@@ -3022,6 +3045,9 @@ export interface components {
             detail?: {
                 [key: string]: unknown;
             };
+        };
+        ModuleReadDir: {
+            dir: string;
         };
         KernelConsent: {
             module: string;
@@ -6088,6 +6114,90 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TrustTeamError"];
                 };
+            };
+        };
+    };
+    getModuleReadDir: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Canonical directory or null if no grant has been saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        dir: string | null;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description Cannot read the saved directory */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    putModuleReadDir: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModuleReadDir"];
+            };
+        };
+        responses: {
+            /** @description Saved canonical directory */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleReadDir"];
+                };
+            };
+            /** @description Invalid or disallowed directory */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description Cannot save the directory */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The module cannot be restarted */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -462,6 +462,10 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             axum::routing::delete(crate::attached_routes::delete_attached)
                 .patch(crate::attached_routes::patch_attached),
         )
+        .route(
+            "/api/v1/modules/{name}/read-dir",
+            get(crate::module_read_dir::get).put(crate::module_read_dir::put),
+        )
         // Domain-OS registry (ME-2b). The daemon owns `os.json`; see `os_routes`.
         .route("/api/v1/os", get(crate::os_routes::list_os))
         .route(

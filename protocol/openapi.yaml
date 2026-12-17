@@ -953,6 +953,68 @@ paths:
               schema:
                 $ref: "#/components/schemas/TrustTeamError"
 
+  /modules/{name}/read-dir:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getModuleReadDir
+      tags: [system]
+      summary: Read a module's saved read-only directory (desktop host only)
+      responses:
+        "200":
+          description: Canonical directory or null if no grant has been saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dir]
+                properties:
+                  dir: { type: [string, "null"] }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          description: Cannot read the saved directory
+    put:
+      operationId: putModuleReadDir
+      tags: [system]
+      summary: Replace a module's read-only directory and restart it (desktop host only)
+      description: >-
+        The absolute path must resolve to an existing directory outside the
+        daemon state directory and cannot be the filesystem root. Wait for
+        the module to become ready before using it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModuleReadDir"
+      responses:
+        "200":
+          description: Saved canonical directory
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModuleReadDir"
+        "400":
+          description: Invalid or disallowed directory
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          description: Cannot save the directory
+        "503":
+          description: The module cannot be restarted
+
   /os/{name}/kernel-consent:
     get:
       operationId: getKernelConsent
@@ -6610,6 +6672,12 @@ components:
             consecutive_failures}}} and never includes relay URLs.
             detail.consecutive_failures remains the daemon restart counter, separate from
             detail.health.consecutive_failures.
+    ModuleReadDir:
+      type: object
+      required: [dir]
+      properties:
+        dir: { type: string }
+
     KernelConsent:
       type: object
       required: [module, class, fingerprint, version, team, origin, isolated, capabilities, consented]
