@@ -1,0 +1,159 @@
+// Sin90's own player. These routes do not use the human actor key.
+// Track index is 0-based; the page shows index + 1.
+
+export const PLAYER_PATH = '/api/v1/sin90/player'
+export const READ_DIR_PATH = '/api/v1/modules/sin90/read-dir'
+export const PLAYER_READY_MS = 15_000
+
+export type PlayerRun = 'stopped' | 'playing' | 'paused'
+export type PlayerMode = 'sequential' | 'shuffle' | 'repeat_one'
+export type PlayerError = 'dir_unreadable' | 'no_tracks' | 'audio_unavailable' | 'decode_failed' | 'setup_failed'
+
+export interface PlayerTrack {
+  index: number
+  total: number
+  name: string
+}
+
+export interface PlayerState {
+  state: PlayerRun
+  mode: PlayerMode
+  dir: string | null
+  track: PlayerTrack | null
+  error: PlayerError | null
+}
+
+export interface PlayerProxyResponse {
+  ok: boolean
+  data: unknown
+}
+
+export interface PlayerClient {
+  proxy: (req: { method: 'GET' | 'POST' | 'PUT'; path: string; body?: unknown }) => Promise<PlayerProxyResponse>
+  pickDirectory: () => Promise<string | null>
+  sleep?: (ms: number) => Promise<void>
+  now?: () => number
+}
+
+const MODES: readonly PlayerMode[] = ['sequential', 'shuffle', 'repeat_one']
+const ERRORS: readonly PlayerError[] = ['dir_unreadable', 'no_tracks', 'audio_unavailable', 'decode_failed']
+
+export function nextMode(mode: PlayerMode): PlayerMode {
+  const at = MODES.indexOf(mode)
+  return MODES[(at + 1) % MODES.length] ?? 'sequential'
+}
+
+export function trackLabel(track: PlayerTrack): string {
+  return `${track.index + 1}/${track.total} · ${track.name}`
+}
+
+function asMode(value: unknown): PlayerMode | null {
+  return MODES.includes(value as PlayerMode) ? value as PlayerMode : null
+}
+
+function asError(value: unknown): PlayerError | null {
+  return ERRORS.includes(value as PlayerError) ? value as PlayerError : null
+}
+
+function errorCode(data: unknown): string | null {
+  if (typeof data !== 'object' || data === null || !('error' in data)) return null
+  const error = (data as { error?: unknown }).error
+  if (typeof error === 'string') return error
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code
+    return typeof code === 'string' ? code : null
+  }
+  return null
+}
+
+export function parsePlayer(data: unknown): PlayerState | null {
+  if (typeof data !== 'object' || data === null) return null
+  const row = data as Record<string, unknown>
+  const state = row.state
+  const mode = asMode(row.mode)
+  if ((state !== 'stopped' && state !== 'playing' && state !== 'paused') || !mode) return null
+  if (row.dir !== null && typeof row.dir !== 'string') return null
+  let track: PlayerTrack | null = null
+  if (row.track !== null && row.track !== undefined) {
+    if (typeof row.track !== 'object') return null
+    const item = row.track as Record<string, unknown>
+    if (typeof item.index !== 'number' || typeof item.total !== 'number' || typeof item.name !== 'string') return null
+    track = { index: item.index, total: item.total, name: item.name }
+  }
+  const error = row.error === null || row.error === undefined ? null : asError(row.error)
+  if (row.error != null && !error) return null
+  return { state, mode, dir: row.dir ?? null, track, error }
+}
+
+function failed(code: PlayerError): PlayerState {
+  return { state: 'stopped', mode: 'sequential', dir: null, track: null, error: code }
+}
+
+async function send(client: PlayerClient, method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<PlayerState | null> {
+  let res: PlayerProxyResponse
+  try {
+    res = await client.proxy({ method, path, body })
+  } catch {
+    return null
+  }
+  const parsed = parsePlayer(res.data)
+  if (parsed) return parsed
+  const code = asError(errorCode(res.data))
+  return code ? failed(code) : null
+}
+
+export function readPlayer(client: PlayerClient): Promise<PlayerState | null> {
+  return send(client, 'GET', PLAYER_PATH)
+}
+
+async function waitReady(client: PlayerClient): Promise<PlayerState | null> {
+  const now = client.now ?? Date.now
+  const sleep = client.sleep ?? ((ms: number) => new Promise((resolve) => { setTimeout(resolve, ms) }))
+  const deadline = now() + PLAYER_READY_MS
+  for (;;) {
+    const ready = await readPlayer(client)
+    if (ready) return ready
+    const left = deadline - now()
+    if (left <= 0) return null
+    await sleep(Math.min(500, left))
+  }
+}
+
+/** Pick a folder, grant it, wait for the module, scan, then play. Cancel returns null. */
+export async function chooseDirectoryAndPlay(client: PlayerClient): Promise<PlayerState | null> {
+  const picked = await client.pickDirectory()
+  if (!picked) return null
+  let granted: PlayerProxyResponse
+  try {
+    granted = await client.proxy({ method: 'PUT', path: READ_DIR_PATH, body: { dir: picked } })
+  } catch {
+    return null
+  }
+  // 授权失败，或模块重启后一直没就绪：给一句「没能打开这个目录」，别让按钮像没反应。
+  if (!granted.ok) return failed('setup_failed')
+  const ready = await waitReady(client)
+  if (!ready) return failed('setup_failed')
+  // 模块刚重启，第一次扫描可能撞上旧进程退出，失败就再试一次。
+  const loaded = await send(client, 'POST', `${PLAYER_PATH}/library`, { dir: picked })
+    ?? (await waitReady(client), await send(client, 'POST', `${PLAYER_PATH}/library`, { dir: picked }))
+  if (!loaded) return failed('setup_failed')
+  if (loaded.error) return loaded
+  return send(client, 'POST', `${PLAYER_PATH}/play`)
+}
+
+/** First play with an empty dir opens the folder dialog. Later clicks pause or resume. */
+export async function togglePlay(client: PlayerClient): Promise<PlayerState | null> {
+  const current = await readPlayer(client)
+  if (!current) return null
+  if (!current.dir) return chooseDirectoryAndPlay(client)
+  const action = current.state === 'playing' ? 'pause' : 'play'
+  return send(client, 'POST', `${PLAYER_PATH}/${action}`)
+}
+
+export function skipTrack(client: PlayerClient): Promise<PlayerState | null> {
+  return send(client, 'POST', `${PLAYER_PATH}/next`)
+}
+
+export function cycleMode(client: PlayerClient, mode: PlayerMode): Promise<PlayerState | null> {
+  return send(client, 'POST', `${PLAYER_PATH}/mode`, { mode: nextMode(mode) })
+}

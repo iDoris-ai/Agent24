@@ -539,6 +539,18 @@ export function registerIpcHandlers(options: {
   handle(IpcChannels.Sin90Write, (_event, req: unknown) => desktopSin90Write(req))
   handle(IpcChannels.Sin90ExportToFile, () => desktopSin90ExportToFile())
   handle(IpcChannels.Sin90ImportFromFile, () => desktopSin90ImportFromFile())
+  handle(IpcChannels.PickDirectory, async (event): Promise<string | null> => {
+    const owner = BrowserWindow.fromWebContents(event.sender)
+    const options: Electron.OpenDialogOptions = { properties: ['openDirectory'] }
+    try {
+      const picked = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options)
+      if (picked.canceled) return null
+      const dir = picked.filePaths[0]
+      return typeof dir === 'string' && dir.length > 0 ? dir : null
+    } catch {
+      return null
+    }
+  })
   // The renderer reports its UI language so the tray and native dialogs follow it.
   handle(IpcChannels.AppSetLocale, (_event, locale: unknown): void => {
     if (isMainLocale(locale)) setMainLocale(locale)

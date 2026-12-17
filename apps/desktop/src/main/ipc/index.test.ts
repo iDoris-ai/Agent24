@@ -2154,3 +2154,16 @@ describe('group chat dedicated IPC', () => {
     expect(seen).toHaveLength(0)
   })
 })
+
+describe('pickDirectory', () => {
+  it('opens a directory dialog and returns the path, or null when cancelled', async () => {
+    showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: ['/Music'] })
+    expect(await call(IpcChannels.PickDirectory)).toBeNull()
+    showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [] })
+    expect(await call(IpcChannels.PickDirectory)).toBeNull()
+    showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ['/Music'] })
+    expect(await call(IpcChannels.PickDirectory)).toBe('/Music')
+    const opts = showOpenDialog.mock.calls.at(-1)?.find((arg) => arg && typeof arg === 'object' && 'properties' in (arg as object))
+    expect(opts).toMatchObject({ properties: ['openDirectory'] })
+  })
+})

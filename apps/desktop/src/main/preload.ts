@@ -156,6 +156,8 @@ const api = {
     ipcRenderer.invoke(IpcChannels.Sin90ExportToFile),
   sin90ImportFromFile: (): Promise<BackendProxyResponse> =>
     ipcRenderer.invoke(IpcChannels.Sin90ImportFromFile),
+  /** Native directory dialog. Null when the user cancels. */
+  pickDirectory: (): Promise<string | null> => ipcRenderer.invoke(IpcChannels.PickDirectory),
   /** Sin90 hints from the existing events socket, including `{kind:'connected'}` on open. */
   onSin90Event: (cb: (event: { kind: string; payload: unknown }) => void): (() => void) => {
     const listener = (_event: unknown, event: { kind: string; payload: unknown }): void => cb(event)
