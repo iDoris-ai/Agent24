@@ -464,7 +464,9 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         )
         .route(
             "/api/v1/modules/{name}/read-dir",
-            get(crate::module_read_dir::get).put(crate::module_read_dir::put),
+            get(crate::module_read_dir::get)
+                .put(crate::module_read_dir::put)
+                .delete(crate::module_read_dir::delete),
         )
         // Domain-OS registry (ME-2b). The daemon owns `os.json`; see `os_routes`.
         .route("/api/v1/os", get(crate::os_routes::list_os))

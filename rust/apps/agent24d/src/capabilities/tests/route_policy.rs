@@ -116,6 +116,12 @@ fn section_3_rows_match_operation_and_level() {
             AssuranceLevel::Elevated,
         ),
         (
+            "DELETE",
+            "/modules/{name}/read-dir",
+            "ModuleAdmin",
+            AssuranceLevel::Elevated,
+        ),
+        (
             "POST",
             "/os/{name}/adopt",
             "ModuleAdmin",

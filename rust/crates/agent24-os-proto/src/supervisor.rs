@@ -221,7 +221,7 @@ pub struct SupervisorHandle {
 }
 
 struct Restart {
-    dir: PathBuf,
+    dir: Option<PathBuf>,
     stopped: oneshot::Sender<()>,
 }
 
@@ -229,7 +229,7 @@ impl SupervisorHandle {
     /// Rebuild this module's sandbox. The receiver resolves when the old
     /// process has stopped and its proxy slot is waiting for the new run.
     #[must_use]
-    pub fn restart_with_read_dir(&self, dir: PathBuf) -> Option<oneshot::Receiver<()>> {
+    pub fn restart_with_read_dir(&self, dir: Option<PathBuf>) -> Option<oneshot::Receiver<()>> {
         if self.status() != Status::Running {
             return None;
         }
@@ -745,7 +745,7 @@ async fn run_loop(
             Ok(Run::Restart(request)) => {
                 // A user change is not a crash. Re-enter the first-start path
                 // for the full package and shutdown checks without backoff.
-                spec.extra_read_dir = Some(request.dir);
+                spec.extra_read_dir = request.dir;
                 slot.install(Generation::starting());
                 attempt = 0;
                 after = None;

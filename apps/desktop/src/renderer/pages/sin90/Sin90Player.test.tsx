@@ -8,7 +8,7 @@ import type { PlayerState } from './player'
 
 let player: PlayerState
 const calls: string[] = []
-const pickDirectory = vi.fn<() => Promise<string | null>>()
+const grant = vi.fn<() => Promise<{ dir: string | null } | null | { code: string }>>()
 
 function empty(): PlayerState {
   return { state: 'stopped', mode: 'sequential', dir: null, track: null, error: null }
@@ -18,19 +18,18 @@ beforeEach(() => {
   setLocale('zh')
   player = empty()
   calls.length = 0
-  pickDirectory.mockReset()
-  pickDirectory.mockImplementation(async () => {
-    calls.push('pick')
-    return '/Music'
+  grant.mockReset()
+  grant.mockImplementation(async () => {
+    calls.push('grant')
+    return { dir: '/Music' }
   })
   Object.defineProperty(window, 'agent24', {
     configurable: true,
     value: {
-      pickDirectory,
+      modulesGrantReadDir: grant,
       backendProxy: async (req: BackendProxyRequest) => {
         calls.push(`${req.method} ${req.path}${req.body !== undefined ? ` ${JSON.stringify(req.body)}` : ''}`)
         if (req.method === 'GET' && req.path === '/api/v1/sin90/player') return { ok: true, status: 200, data: player }
-        if (req.method === 'PUT' && req.path === '/api/v1/modules/sin90/read-dir') return { ok: true, status: 200, data: { dir: '/Music' } }
         if (req.method === 'POST' && req.path === '/api/v1/sin90/player/library') {
           player = { ...player, dir: '/Music', error: null }
           return { ok: true, status: 200, data: player }
@@ -70,8 +69,7 @@ describe('Sin90 player', () => {
     await waitFor(() => expect(calls.at(-1)).toBe('POST /api/v1/sin90/player/play'))
     expect(calls).toEqual([
       'GET /api/v1/sin90/player',
-      'pick',
-      'PUT /api/v1/modules/sin90/read-dir {"dir":"/Music"}',
+      'grant',
       'GET /api/v1/sin90/player',
       'POST /api/v1/sin90/player/library {"dir":"/Music"}',
       'POST /api/v1/sin90/player/play',
@@ -80,17 +78,17 @@ describe('Sin90 player', () => {
   })
 
   it('does nothing else when the folder dialog is cancelled', async () => {
-    pickDirectory.mockImplementation(async () => {
-      calls.push('pick')
+    grant.mockImplementation(async () => {
+      calls.push('grant')
       return null
     })
     render(<Sin90Player />)
     await screen.findByRole('button', { name: '播放' })
     calls.length = 0
     fireEvent.click(screen.getByRole('button', { name: '播放' }))
-    await waitFor(() => expect(pickDirectory).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(grant).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByRole('button', { name: '播放' })).toBeEnabled())
-    expect(calls).toEqual(['GET /api/v1/sin90/player', 'pick'])
+    expect(calls).toEqual(['GET /api/v1/sin90/player', 'grant'])
   })
 
   it('cycles the mode and shows index + 1', async () => {
@@ -123,7 +121,7 @@ describe('Sin90 player', () => {
     fireEvent.click(screen.getByRole('button', { name: '…' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: '换目录' }))
     await waitFor(() => expect(calls.at(-1)).toBe('POST /api/v1/sin90/player/play'))
-    expect(calls.slice(0, 2)).toEqual(['pick', 'PUT /api/v1/modules/sin90/read-dir {"dir":"/Music"}'])
+    expect(calls[0]).toBe('grant')
     expect(calls).toContain('POST /api/v1/sin90/player/library {"dir":"/Music"}')
   })
 

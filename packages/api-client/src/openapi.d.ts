@@ -467,12 +467,16 @@ export interface paths {
         /** Read a module's saved read-only directory (desktop host only) */
         get: operations["getModuleReadDir"];
         /**
-         * Replace a module's read-only directory and restart it (desktop host only)
+         * Replace a module's read-only directory and restart it if changed (desktop host only)
          * @description The absolute path must resolve to an existing directory outside the daemon state directory and cannot be the filesystem root. Wait for the module to become ready before using it.
          */
         put: operations["putModuleReadDir"];
         post?: never;
-        delete?: never;
+        /**
+         * Revoke a module's read-only directory (desktop host only)
+         * @description Removes the saved grant and restarts a running module without the extra directory. Succeeds without restarting if there is no grant.
+         */
+        delete: operations["deleteModuleReadDir"];
         options?: never;
         head?: never;
         patch?: never;
@@ -6186,6 +6190,47 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             /** @description Cannot save the directory */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The module cannot be restarted */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteModuleReadDir: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No directory is granted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        dir: null;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description Cannot remove the saved directory grant */
             500: {
                 headers: {
                     [name: string]: unknown;

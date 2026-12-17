@@ -984,7 +984,7 @@ paths:
     put:
       operationId: putModuleReadDir
       tags: [system]
-      summary: Replace a module's read-only directory and restart it (desktop host only)
+      summary: Replace a module's read-only directory and restart it if changed (desktop host only)
       description: >-
         The absolute path must resolve to an existing directory outside the
         daemon state directory and cannot be the filesystem root. Wait for
@@ -1012,6 +1012,33 @@ paths:
           $ref: "#/components/responses/NotFound"
         "500":
           description: Cannot save the directory
+        "503":
+          description: The module cannot be restarted
+    delete:
+      operationId: deleteModuleReadDir
+      tags: [system]
+      summary: Revoke a module's read-only directory (desktop host only)
+      description: >-
+        Removes the saved grant and restarts a running module without the
+        extra directory. Succeeds without restarting if there is no grant.
+      responses:
+        "200":
+          description: No directory is granted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dir]
+                properties:
+                  dir: { type: "null" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          description: Cannot remove the saved directory grant
         "503":
           description: The module cannot be restarted
 

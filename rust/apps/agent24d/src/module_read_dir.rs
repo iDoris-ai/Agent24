@@ -125,9 +125,47 @@ pub(crate) async fn put(
         return unavailable();
     }
     save_and_restart(&state.os_data_root, &name, ReadDir { dir }, |dir| {
-        supervisors.restart_with_read_dir(&name, dir)
+        supervisors.restart_with_read_dir(&name, Some(dir))
     })
     .await
+}
+
+pub(crate) async fn delete(
+    State(state): State<AppState>,
+    Module(name): Module<String>,
+) -> Response {
+    if !known(&state, &name) {
+        return unknown();
+    }
+    let _control = state.os_control.lock().await;
+    let file = grants_dir(&state.os_data_root).join(format!("{name}.json"));
+    let cleared = Json(serde_json::json!({"dir":null}));
+
+    // An inactive module will pick up the removal on its next launch.
+    let slot = state
+        .supervisors
+        .as_ref()
+        .and_then(|s| s.running_slot(&name));
+    if let Some(slot) = &slot
+        && slot.status() != Some(agent24_os_proto::supervisor::Status::Running)
+        && file.exists()
+    {
+        return unavailable();
+    }
+    if let Err(err) = fs::remove_file(file) {
+        if err.kind() == io::ErrorKind::NotFound {
+            return cleared.into_response();
+        }
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "write_failed",
+            "Cannot remove the module grant",
+        );
+    }
+    if let (Some(supervisors), Some(_)) = (&state.supervisors, slot) {
+        return after_restart(supervisors.restart_with_read_dir(&name, None), cleared).await;
+    }
+    cleared.into_response()
 }
 
 fn unavailable() -> Response {
@@ -144,6 +182,9 @@ async fn save_and_restart(
     grant: ReadDir,
     restart: impl FnOnce(PathBuf) -> Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> Response {
+    if matches!(load(root, name), Ok(Some(saved)) if saved == grant.dir) {
+        return Json(grant).into_response();
+    }
     if save(root, name, &grant).is_err() {
         return error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -151,11 +192,18 @@ async fn save_and_restart(
             "Cannot save the module grant",
         );
     }
-    let Some(stopped) = restart(grant.dir.clone()) else {
+    after_restart(restart(grant.dir.clone()), Json(grant)).await
+}
+
+async fn after_restart(
+    stopped: Option<tokio::sync::oneshot::Receiver<()>>,
+    success: impl IntoResponse,
+) -> Response {
+    let Some(stopped) = stopped else {
         return unavailable();
     };
     match tokio::time::timeout(std::time::Duration::from_secs(10), stopped).await {
-        Ok(Ok(())) => Json(grant).into_response(),
+        Ok(Ok(())) => success.into_response(),
         _ => unavailable(),
     }
 }
@@ -175,6 +223,7 @@ mod tests {
     async fn request(
         app: &Router,
         token: &str,
+        method: &str,
         body: Option<Value>,
         expected: StatusCode,
     ) -> Value {
@@ -182,7 +231,7 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .method(if body.is_some() { "PUT" } else { "GET" })
+                    .method(method)
                     .uri("/api/v1/modules/remote/read-dir")
                     .header("authorization", format!("Bearer {token}"))
                     .header("content-type", "application/json")
@@ -200,8 +249,8 @@ mod tests {
     #[tokio::test]
     async fn read_dir_requires_product_host() {
         let app = crate::server::build_router(crate::server::tests::state().await);
-        for body in [None, Some(json!({"dir": "/"}))] {
-            request(&app, "testtoken", body, StatusCode::FORBIDDEN).await;
+        for method in ["GET", "PUT", "DELETE"] {
+            request(&app, "testtoken", method, None, StatusCode::FORBIDDEN).await;
         }
     }
 
@@ -220,10 +269,10 @@ mod tests {
         std::fs::create_dir_all(root.join("os")).unwrap();
         let (state, token) = fixture(&root).await;
         let app = crate::server::build_router(state);
-        assert_eq!(
-            request(&app, &token, None, StatusCode::OK).await,
-            json!({"dir":null})
-        );
+        for method in ["GET", "DELETE"] {
+            let empty = request(&app, &token, method, None, StatusCode::OK).await;
+            assert_eq!(empty, json!({"dir":null}));
+        }
         let file = tmp.path().join("file");
         std::fs::write(&file, b"x").unwrap();
         let link = tmp.path().join("alias");
@@ -240,6 +289,7 @@ mod tests {
             request(
                 &app,
                 &token,
+                "PUT",
                 Some(json!({"dir":dir})),
                 StatusCode::BAD_REQUEST,
             )
@@ -265,7 +315,22 @@ mod tests {
         let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
         assert_eq!(super::for_launch(&os, "other"), None);
-        assert_eq!(request(&app, &token, None, StatusCode::OK).await, expected);
+        assert_eq!(
+            request(&app, &token, "GET", None, StatusCode::OK).await,
+            expected
+        );
+        let same = super::ReadDir {
+            dir: music.canonicalize().unwrap(),
+        };
+        let response =
+            super::save_and_restart(&os, "remote", same, |_| panic!("unexpected restart")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        request(&app, &token, "DELETE", None, StatusCode::OK).await;
+        assert_eq!(super::for_launch(&os, "remote"), None);
+        assert_eq!(
+            request(&app, &token, "GET", None, StatusCode::OK).await,
+            json!({"dir":null})
+        );
     }
 
     #[tokio::test]
@@ -279,29 +344,26 @@ mod tests {
         state.supervisors = Some(supervisors.clone());
         let slot = supervisors.running_slot("remote").unwrap();
         let app = crate::server::build_router(state);
-        for name in ["music", "other"] {
-            let dir = tmp.path().join(name);
-            std::fs::create_dir(&dir).unwrap();
+        let file = root.join("module-grants/remote.json");
+        for name in [Some("music"), Some("other"), None] {
             let old = slot.get();
-            let expected = json!({"dir":dir.canonicalize().unwrap()});
-            assert_eq!(
-                request(
-                    &app,
-                    &token,
-                    Some(json!({"dir":dir.join("../").join(name)})),
-                    StatusCode::OK
+            let (method, body, expected) = if let Some(name) = name {
+                let dir = tmp.path().join(name);
+                std::fs::create_dir(&dir).unwrap();
+                let input = json!({"dir":dir.join("../").join(name)});
+                (
+                    "PUT",
+                    Some(input),
+                    json!({"dir":dir.canonicalize().unwrap()}),
                 )
-                .await,
-                expected
-            );
-            assert_eq!(request(&app, &token, None, StatusCode::OK).await, expected);
-            assert_eq!(
-                serde_json::from_slice::<Value>(
-                    &std::fs::read(root.join("module-grants/remote.json")).unwrap()
-                )
-                .unwrap(),
-                expected
-            );
+            } else {
+                ("DELETE", None, json!({"dir":null}))
+            };
+            let result = request(&app, &token, method, body.clone(), StatusCode::OK).await;
+            assert_eq!(result, expected);
+            let saved = request(&app, &token, "GET", None, StatusCode::OK).await;
+            assert_eq!(saved, expected);
+            assert_eq!(file.exists(), name.is_some());
             let mut status = supervisors.statuses().remove("remote").unwrap();
             tokio::time::timeout(
                 Duration::from_secs(15),
@@ -313,6 +375,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+            let current = slot.get();
+            let repeated = request(&app, &token, method, body, StatusCode::OK).await;
+            assert_eq!(repeated, expected);
+            assert!(Arc::ptr_eq(&current, &slot.get()));
         }
         for module in supervisors.close().running {
             module.handle.stop().await.unwrap();

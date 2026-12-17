@@ -2,7 +2,6 @@
 // Track index is 0-based; the page shows index + 1.
 
 export const PLAYER_PATH = '/api/v1/sin90/player'
-export const READ_DIR_PATH = '/api/v1/modules/sin90/read-dir'
 export const PLAYER_READY_MS = 15_000
 
 export type PlayerRun = 'stopped' | 'playing' | 'paused'
@@ -30,7 +29,8 @@ export interface PlayerProxyResponse {
 
 export interface PlayerClient {
   proxy: (req: { method: 'GET' | 'POST' | 'PUT'; path: string; body?: unknown }) => Promise<PlayerProxyResponse>
-  pickDirectory: () => Promise<string | null>
+  /** 主进程弹原生选目录和确认框，并完成授权；取消为 null，失败为 { code }。 */
+  grantDirectory: () => Promise<{ dir: string | null } | null | { code: string }>
   sleep?: (ms: number) => Promise<void>
   now?: () => number
 }
@@ -119,18 +119,18 @@ async function waitReady(client: PlayerClient): Promise<PlayerState | null> {
   }
 }
 
-/** Pick a folder, grant it, wait for the module, scan, then play. Cancel returns null. */
+/** Pick and grant a folder in the main process, wait for the module, scan, then play. Cancel returns null. */
 export async function chooseDirectoryAndPlay(client: PlayerClient): Promise<PlayerState | null> {
-  const picked = await client.pickDirectory()
-  if (!picked) return null
-  let granted: PlayerProxyResponse
+  let granted: Awaited<ReturnType<PlayerClient['grantDirectory']>>
   try {
-    granted = await client.proxy({ method: 'PUT', path: READ_DIR_PATH, body: { dir: picked } })
+    granted = await client.grantDirectory()
   } catch {
-    return null
+    return failed('setup_failed')
   }
+  if (granted === null) return null
   // 授权失败，或模块重启后一直没就绪：给一句「没能打开这个目录」，别让按钮像没反应。
-  if (!granted.ok) return failed('setup_failed')
+  if (!('dir' in granted) || !granted.dir) return failed('setup_failed')
+  const picked = granted.dir
   const ready = await waitReady(client)
   if (!ready) return failed('setup_failed')
   // 模块刚重启，第一次扫描可能撞上旧进程退出，失败就再试一次。

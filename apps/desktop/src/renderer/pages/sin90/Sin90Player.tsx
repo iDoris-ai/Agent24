@@ -13,7 +13,7 @@ const POLL_MS = 3_000
 function client(): PlayerClient {
   return {
     proxy: (req) => window.agent24.backendProxy(req),
-    pickDirectory: () => window.agent24.pickDirectory?.() ?? Promise.resolve(null),
+    grantDirectory: () => window.agent24.modulesGrantReadDir('sin90'),
   }
 }
 

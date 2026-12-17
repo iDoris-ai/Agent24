@@ -42,6 +42,7 @@ import { isRegisteredOsPackage } from '../../shared/os-package-registry'
 import { IpcChannels } from '../../shared/ipc-types'
 import type {
   CommImportPickResult,
+  ModuleReadDirResult,
   DocumentsModuleStatus,
   OsPackageProgress,
   KnowledgeOnboardPreflight,
@@ -432,6 +433,49 @@ const cancelled = (): BackendProxyResponse =>
 const invalidRequest = (message: string): BackendProxyResponse =>
   ({ ok: false, status: 400, data: { error: { code: 'invalid_request', message } } })
 
+function sensitiveReadDir(dir: string): boolean {
+  const home = homedir()
+  if (dir === home || home.startsWith(dir + path.sep) || dir === path.join(home, 'Library')) return true
+  const parts = dir.toLowerCase().split(path.sep)
+  return ['.ssh', '.gnupg', '.aws', 'keychains'].some(name => parts.includes(name))
+    || ['.ssh', '.gnupg', '.aws', 'Library/Keychains'].some(name => fs.existsSync(path.join(dir, name)))
+}
+
+async function changeReadDir(event: IpcMainInvokeEvent, method: 'PUT' | 'DELETE', args: unknown[]): Promise<ModuleReadDirResult> {
+  if (args.length !== 1 || args[0] !== 'sin90') return { code: 'invalid_request' }
+  const route = '/api/v1/modules/sin90/read-dir'
+  const result = await exclusive(async () => {
+    if (method === 'DELETE') {
+      if (!await confirmNative(event, mt('readDir.revoke'), '')) return cancelled()
+      return proxyToBackend({ method, path: route })
+    }
+    const win = BrowserWindow.fromWebContents(event.sender)
+    const options: Electron.OpenDialogOptions = { title: mt('readDir.pick'), properties: ['openDirectory'] }
+    let picked: Electron.OpenDialogReturnValue
+    try {
+      picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    } catch {
+      return { ok: false, status: 500, data: { error: { code: 'dialog_failed' } } }
+    }
+    const selected = picked.filePaths[0]
+    if (picked.canceled || !selected) return cancelled()
+    let dir: string
+    try {
+      dir = await fs.promises.realpath(selected)
+      if (hasControlChars(dir) || !(await fs.promises.stat(dir)).isDirectory()) return invalidRequest('invalid directory')
+    } catch {
+      return invalidRequest('invalid directory')
+    }
+    const detail = sensitiveReadDir(dir) ? mt('readDir.warning') : ''
+    if (!await confirmNative(event, mt('readDir.grant', { dir }), detail)) return cancelled()
+    return proxyToBackend({ method, path: route, body: { dir } })
+  })
+  const data = result.data as { dir?: unknown; error?: { code?: unknown } } | null
+  if (result.ok && (typeof data?.dir === 'string' || data?.dir === null)) return { dir: data.dir }
+  const code = data?.error?.code
+  return code === 'cancelled' ? null : { code: typeof code === 'string' ? code : 'daemon_error' }
+}
+
 const moduleActionUnavailable = (): BackendProxyResponse =>
   ({ ok: false, status: 404, data: { error: { code: 'no_bundle', message: mt('err.docmodNoBundle') } } })
 /** A T1-2 action's result as the page reads any IPC answer; the code is passed through. */
@@ -539,18 +583,8 @@ export function registerIpcHandlers(options: {
   handle(IpcChannels.Sin90Write, (_event, req: unknown) => desktopSin90Write(req))
   handle(IpcChannels.Sin90ExportToFile, () => desktopSin90ExportToFile())
   handle(IpcChannels.Sin90ImportFromFile, () => desktopSin90ImportFromFile())
-  handle(IpcChannels.PickDirectory, async (event): Promise<string | null> => {
-    const owner = BrowserWindow.fromWebContents(event.sender)
-    const options: Electron.OpenDialogOptions = { properties: ['openDirectory'] }
-    try {
-      const picked = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options)
-      if (picked.canceled) return null
-      const dir = picked.filePaths[0]
-      return typeof dir === 'string' && dir.length > 0 ? dir : null
-    } catch {
-      return null
-    }
-  })
+  handle(IpcChannels.ModulesGrantReadDir, (event, ...args: unknown[]) => changeReadDir(event, 'PUT', args))
+  handle(IpcChannels.ModulesRevokeReadDir, (event, ...args: unknown[]) => changeReadDir(event, 'DELETE', args))
   // The renderer reports its UI language so the tray and native dialogs follow it.
   handle(IpcChannels.AppSetLocale, (_event, locale: unknown): void => {
     if (isMainLocale(locale)) setMainLocale(locale)
