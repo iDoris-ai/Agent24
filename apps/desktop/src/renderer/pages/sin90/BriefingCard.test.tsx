@@ -159,9 +159,9 @@ describe('今日简报', () => {
     expect(steps).toHaveTextContent('缺：markets')
     expect(steps).toHaveTextContent('交给本地模型提炼成一句话一条')
     expect(steps).toHaveTextContent('已等 4 秒。模型没在内存里时要先加载，可能要一两分钟。')
-    expect(screen.queryByText('第一句。')).not.toBeInTheDocument()
+    expect(screen.queryByText('原文甲')).not.toBeInTheDocument()
     release({ ok: true, status: 200, data: SAMPLE })
-    expect(await screen.findByText('第一句。')).toBeInTheDocument()
+    expect(await screen.findByText('原文甲')).toBeInTheDocument()
     expect(document.querySelector('.sin90-briefing-steps')).toBeNull()
   })
 
@@ -191,10 +191,10 @@ describe('今日简报', () => {
   it('lists the briefing after generate succeeds', async () => {
     mount()
     fireEvent.click(await screen.findByRole('button', { name: '生成' }))
-    expect(await screen.findByText('第一句。')).toBeInTheDocument()
-    expect(screen.getByText('第一句。')).toBeInTheDocument()
+    expect(await screen.findByText('原文甲')).toBeInTheDocument()
+    expect(screen.getByText('原文甲')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '原文甲' })).toBeInTheDocument()
-    expect(screen.getByText('第二句。')).toBeInTheDocument()
+    expect(screen.getByText('原文乙')).toBeInTheDocument()
   })
 
   it('puts the date and count beside the title and shows three items until expanded', async () => {
@@ -203,12 +203,12 @@ describe('今日简报', () => {
     mount()
     expect(await screen.findByText('12 月 4 日 · 5 条')).toBeInTheDocument()
     expect(screen.queryByText('今天两件事。')).not.toBeInTheDocument()
-    expect(screen.getByText('第三句。')).toBeInTheDocument()
-    expect(screen.queryByText('第四句。')).not.toBeInTheDocument()
+    expect(screen.getByText('原文三')).toBeInTheDocument()
+    expect(screen.queryByText('原文四')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '展开其余 2 条' }))
-    expect(screen.getByText('第五句。')).toBeInTheDocument()
+    expect(screen.getByText('原文五')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
-    expect(screen.queryByText('第四句。')).not.toBeInTheDocument()
+    expect(screen.queryByText('原文四')).not.toBeInTheDocument()
   })
 
   it('speaks the opening, then each sentence, and marks that sentence heard', async () => {
