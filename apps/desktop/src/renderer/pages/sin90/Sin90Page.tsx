@@ -23,6 +23,7 @@ import { describeOp, sourceLabel } from './sentences'
 import { sin90Messages } from './Sin90.i18n'
 import { BriefingCard } from './BriefingCard'
 import { RemindersCard } from './RemindersCard'
+import { Sin90Player } from './Sin90Player'
 import './sin90.css'
 
 function formatBytes(bytes: number): string {
@@ -391,6 +392,7 @@ export function Sin90Page() {
   return <main className="sin90-page">
     <PageHeader
       title={t('pageTitle')}
+      besideTitle={<Sin90Player />}
       actions={
         <>
           <SegmentedTabs label={t('layers')} tabs={tabs.map((value) => ({ value, label: layerName(value) }))} value={reviewMode ? '' : layer} onChange={(value) => { if (tabs.includes(value as Layer)) setLayer(value as Layer) }} />

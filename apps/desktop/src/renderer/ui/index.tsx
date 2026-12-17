@@ -61,8 +61,8 @@ export function Notice({ tone = 'info', icon, role, action, children, className 
     </div>
   )
 }
-export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
-  return <header className="ui-page-header"><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{actions && <div className="ui-page-header-actions">{actions}</div>}</header>
+export function PageHeader({ title, subtitle, actions, besideTitle }: { title: string; subtitle?: string; actions?: ReactNode; besideTitle?: ReactNode }) {
+  return <header className="ui-page-header"><div><div className="ui-page-header-titleline"><h1>{title}</h1>{besideTitle}</div>{subtitle && <p>{subtitle}</p>}</div>{actions && <div className="ui-page-header-actions">{actions}</div>}</header>
 }
 
 // 分区标签：当前项正文色加 2px 下划线。两三个视图之间切换用 SegmentedTabs。

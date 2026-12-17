@@ -149,8 +149,14 @@ export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   r('GET', '/api/v1/comm/daemon'),
   r('POST', '/api/v1/comm/daemon/start'), // [E]
   r('POST', '/api/v1/comm/daemon/stop'), // [E]
-  // Sin90 reads are Everyday. Writes stay on the main-process Sin90 IPC,
-  // which attaches the human key. Do not add POST/PATCH/PUT here.
+  // Sin90 life-system writes stay on the main-process Sin90 IPC, which attaches
+  // the human key. The player is Sin90's own HTTP API and does not use that key.
+  r('GET', '/api/v1/sin90/player'),
+  r('POST', '/api/v1/sin90/player/library'),
+  r('POST', '/api/v1/sin90/player/play'),
+  r('POST', '/api/v1/sin90/player/pause'),
+  r('POST', '/api/v1/sin90/player/next'),
+  r('POST', '/api/v1/sin90/player/mode'),
   r('GET', '/api/v1/sin90/tasks/{id}/priority'),
   r('GET', '/api/v1/sin90/tasks/{id}/completion-evidence'),
   r('GET', '/api/v1/sin90/review/weekly/draft'),

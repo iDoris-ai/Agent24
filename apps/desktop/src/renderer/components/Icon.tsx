@@ -51,6 +51,7 @@ const PATHS = {
   lock: 'M7 11h10a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
   play: 'M8 5.5v13l11-6.5z',
   pause: 'M8.5 5v14M15.5 5v14',
+  next: 'M6 5.5v13l9.5-6.5zM18 5v14',
   stop: 'M7 6h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z',
   pin: 'M9 4h6M10 4v5l-3 4h10l-3-4V4M12 13v7',
 } as const

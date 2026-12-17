@@ -83,6 +83,7 @@ beforeEach(() => {
       if (req.path.startsWith('/api/v1/sin90/briefings/today')) return { ok: false, status: 404, data: { error: 'no_briefing', date: '2026-12-04' } }
       if (req.path === '/api/v1/attached') return { ok: true, status: 200, data: { modules: [] } }
       if (req.path === '/api/v1/sin90/reminders') return reminders ? { ok: true, status: 200, data: { reminders } } : { ok: false, status: 404, data: { error: { code: 'not_found', message: 'not found' } } }
+      if (req.path === '/api/v1/sin90/player') return { ok: true, status: 200, data: { state: 'stopped', mode: 'sequential', dir: null, track: null, error: null } }
       throw new Error(req.path)
     },
   } })
