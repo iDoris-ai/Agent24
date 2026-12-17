@@ -48,6 +48,8 @@ const r = (method: HttpMethod, template: string, timeoutMs?: number): ProxyRoute
  *   DELETE /api/v1/attached/{name}           -> IpcChannels.AgentEarUnpair (agentear only)
  *   PATCH  /api/v1/os/{name}                 -> IpcChannels.OsModuleSetEnabled
  *   POST   /api/v1/os/{name}/stop
+ *   PUT    /api/v1/modules/{name}/read-dir  -> IpcChannels.ModulesGrantReadDir
+ *   DELETE /api/v1/modules/{name}/read-dir  -> IpcChannels.ModulesRevokeReadDir
  *   POST   /api/v1/comm/import               -> IpcChannels.CommHomeImport
  *   PUT    /api/v1/comm/relay                -> IpcChannels.CommRelaySet
  *   POST   /api/v1/comm/unlock               -> IpcChannels.CommUnlock
@@ -106,6 +108,7 @@ export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   r('GET', '/api/v1/approvals'),
   // domain OS / attached modules: read, plus module commands (speak, stop_playback)
   r('GET', '/api/v1/os'),
+  r('GET', '/api/v1/modules/{name}/read-dir'),
   r('GET', '/api/v1/os/{name}/kernel-consent'),
   // [E] The handler confirms in the native dialog before it writes. The
   // renderer only sends the checked set; it cannot store consent itself.
@@ -146,8 +149,14 @@ export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   r('GET', '/api/v1/comm/daemon'),
   r('POST', '/api/v1/comm/daemon/start'), // [E]
   r('POST', '/api/v1/comm/daemon/stop'), // [E]
-  // Sin90 reads are Everyday. Writes stay on the main-process Sin90 IPC,
-  // which attaches the human key. Do not add POST/PATCH/PUT here.
+  // Sin90 life-system writes stay on the main-process Sin90 IPC, which attaches
+  // the human key. The player is Sin90's own HTTP API and does not use that key.
+  r('GET', '/api/v1/sin90/player'),
+  r('POST', '/api/v1/sin90/player/library'),
+  r('POST', '/api/v1/sin90/player/play'),
+  r('POST', '/api/v1/sin90/player/pause'),
+  r('POST', '/api/v1/sin90/player/next'),
+  r('POST', '/api/v1/sin90/player/mode'),
   r('GET', '/api/v1/sin90/tasks/{id}/priority'),
   r('GET', '/api/v1/sin90/tasks/{id}/completion-evidence'),
   r('GET', '/api/v1/sin90/review/weekly/draft'),

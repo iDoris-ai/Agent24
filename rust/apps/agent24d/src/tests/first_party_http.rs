@@ -1998,6 +1998,9 @@ async fn skill_activation_oversized_body_is_invalid_request_on_both_paths() {
 async fn an_enrolled_shell_never_reaches_host_only_routes() {
     let (state, token) = setup().await;
     for (method, path) in [
+        ("GET", "/api/v1/modules/sin90/read-dir"),
+        ("PUT", "/api/v1/modules/sin90/read-dir"),
+        ("DELETE", "/api/v1/modules/sin90/read-dir"),
         ("PUT", "/api/v1/inbound/allowlist"),
         ("PUT", "/api/v1/inbound/policy"),
         ("PUT", "/api/v1/host/knowledge/bindings/b1"),

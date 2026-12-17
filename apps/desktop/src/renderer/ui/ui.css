@@ -149,6 +149,7 @@
 
 /* ── 页头：22/700 标题加 13 次文字说明 ── */
 .ui-page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.ui-page-header-titleline { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-width: 0; }
 .ui-page-header h1 { font-size: var(--fs-title); font-weight: 700; line-height: 1.25; letter-spacing: -0.02em; }
 .ui-page-header p { margin-top: 4px; color: var(--muted); font-size: var(--fs-body); }
 @media (max-width: 600px) { .ui-page-header { align-items: flex-start; flex-direction: column; } }

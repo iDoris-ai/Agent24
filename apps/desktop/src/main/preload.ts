@@ -13,6 +13,7 @@ import {
   type BackendRefusalResult,
   type BackendStartupResult,
   type CommImportPickResult,
+  type ModuleReadDirResult,
   type CliToolStatus,
   type CliInstallResult,
   type ResidentServiceResult,
@@ -156,6 +157,10 @@ const api = {
     ipcRenderer.invoke(IpcChannels.Sin90ExportToFile),
   sin90ImportFromFile: (): Promise<BackendProxyResponse> =>
     ipcRenderer.invoke(IpcChannels.Sin90ImportFromFile),
+  modulesGrantReadDir: (name: 'sin90'): Promise<ModuleReadDirResult> =>
+    ipcRenderer.invoke(IpcChannels.ModulesGrantReadDir, name),
+  modulesRevokeReadDir: (name: 'sin90'): Promise<ModuleReadDirResult> =>
+    ipcRenderer.invoke(IpcChannels.ModulesRevokeReadDir, name),
   /** Sin90 hints from the existing events socket, including `{kind:'connected'}` on open. */
   onSin90Event: (cb: (event: { kind: string; payload: unknown }) => void): (() => void) => {
     const listener = (_event: unknown, event: { kind: string; payload: unknown }): void => cb(event)

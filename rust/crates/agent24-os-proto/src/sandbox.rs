@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 pub struct SeatbeltInputs<'a> {
     pub package_dir: &'a Path,
     pub data_dir: &'a Path,
+    /// Canonical directory selected by the user. Never an executable prefix.
+    pub extra_read_dir: Option<&'a Path>,
     pub callback_sock: &'a Path,
     pub program: &'a Path,
     /// Other binaries this process execs by an absolute path baked into
@@ -105,6 +107,7 @@ pub fn seatbelt_profile(inputs: &SeatbeltInputs<'_>) -> Result<String, ProfileEr
         push_unique(&mut callbacks, raw);
     }
 
+    let extra = extra_read_filter(inputs.extra_read_dir, &data_dir)?;
     let mut profile = String::from(
         "(version 1)\n\
          (deny default)\n\
@@ -114,9 +117,11 @@ pub fn seatbelt_profile(inputs: &SeatbeltInputs<'_>) -> Result<String, ProfileEr
          (allow sysctl-read)\n\
          (allow mach-lookup)\n\
          (allow file-ioctl)\n\
-         (allow file-read-metadata\n    (subpath \"/\")\n)\n\
-         (allow file-read*\n    (literal \"/\")\n",
+         (allow file-read-metadata\n    (subpath \"/\")\n",
     );
+    profile.push_str(&extra);
+    profile.push_str(")\n(allow file-read*\n    (literal \"/\")\n");
+    profile.push_str(&extra);
     for path in &reads {
         profile.push_str("    (subpath ");
         profile.push_str(&quote(path)?);
@@ -170,6 +175,40 @@ pub fn seatbelt_profile(inputs: &SeatbeltInputs<'_>) -> Result<String, ProfileEr
     }
     profile.push_str(")\n");
     Ok(profile)
+}
+
+fn extra_read_filter(dir: Option<&Path>, data: &Path) -> Result<String, ProfileError> {
+    // A removable volume can be absent at launch. Do not follow a replacement
+    // symlink or prevent the rest of the module from starting.
+    let Some(dir) = dir.filter(|p| {
+        p.parent().is_some() && p.is_dir() && p.canonicalize().is_ok_and(|path| path == *p)
+    }) else {
+        return Ok(String::new());
+    };
+    let rule = format!("(subpath {})", quote(dir)?);
+    // Selecting an ancestor (e.g. the home) must not implicitly grant the
+    // daemon's state. The package and data retain their own independent rules.
+    if let Some(root) = data.parent() {
+        let state = module_state_dir(root);
+        if state.starts_with(dir) {
+            return Ok(format!(
+                "    (require-all {rule} (require-not (subpath {})))\n",
+                quote(state)?
+            ));
+        }
+    }
+    Ok(format!("    {rule}\n"))
+}
+
+/// Persistent modules use <state>/os/<name>. An ephemeral daemon instead
+/// mounts <name> directly under its private temporary root.
+#[must_use]
+pub fn module_state_dir(root: &Path) -> &Path {
+    if root.ends_with("os") {
+        root.parent().unwrap_or(root)
+    } else {
+        root
+    }
 }
 
 /// Refuse a data directory the module could have redirected (#1863 B2). The
@@ -448,12 +487,54 @@ mod tests {
         SeatbeltInputs {
             package_dir: package,
             data_dir: data,
+            extra_read_dir: None,
             callback_sock: callback,
             program,
             also_programs: &[],
             home_dir: home,
             office_pipe: false,
         }
+    }
+
+    #[test]
+    fn extra_read_dir_never_grants_writes_or_executable_mappings() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let music = root.join("Music");
+        std::fs::create_dir(&music).unwrap();
+        let callback = root.join("cb.sock");
+        let package = root.join("pkg");
+        let data = root.join("data");
+        let mut spec = inputs(&package, &data, &callback, Path::new("/bin/sh"), None);
+        let rule = format!("(subpath {})", quote(&music).unwrap());
+        assert!(!seatbelt_profile(&spec).unwrap().contains(&rule));
+        spec.extra_read_dir = Some(&music);
+        let profile = seatbelt_profile(&spec).unwrap();
+        let section = |op: &str| {
+            profile
+                .split_once(&format!("(allow {op}\n"))
+                .unwrap()
+                .1
+                .split_once("\n)")
+                .unwrap()
+                .0
+        };
+        assert!(section("file-read*").contains(&rule));
+        assert!(section("file-read-metadata").contains(&rule));
+        assert!(!section("file-write*").contains(&rule));
+        assert!(!section("file-map-executable").contains(&rule));
+    }
+
+    #[test]
+    fn extra_read_dir_excludes_daemon_state_when_selecting_its_parent() {
+        let t = tempfile::tempdir().unwrap();
+        let home = t.path().canonicalize().unwrap();
+        let state = home.join("state");
+        let rule = extra_read_filter(Some(&home), &state.join("os/remote")).unwrap();
+        assert!(rule.contains(&format!(
+            "(require-not (subpath {}))",
+            quote(&state).unwrap()
+        )));
     }
 
     /// D1: only a profile asked for it lets LibreOffice create its pipe, and

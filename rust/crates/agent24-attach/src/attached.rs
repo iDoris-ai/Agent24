@@ -125,6 +125,7 @@ pub const RESERVED_KERNEL_SEGMENTS: &[&str] = &[
     "module-approvals",
     // K1-6a.4: `/api/v1/module-consents` management endpoints.
     "module-consents",
+    "modules",
     "models",
     // ME-2b's own registry endpoint. A domain OS named `os` would collide with it
     // — and `domain`'s set-equality test

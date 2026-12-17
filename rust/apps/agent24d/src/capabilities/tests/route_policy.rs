@@ -104,6 +104,24 @@ fn section_3_rows_match_operation_and_level() {
     // everyday `IdorisRead`; every mutation stays elevated.
     for (method, path, operation, level) in [
         (
+            "GET",
+            "/modules/{name}/read-dir",
+            "ModuleRead",
+            AssuranceLevel::Everyday,
+        ),
+        (
+            "PUT",
+            "/modules/{name}/read-dir",
+            "ModuleAdmin",
+            AssuranceLevel::Elevated,
+        ),
+        (
+            "DELETE",
+            "/modules/{name}/read-dir",
+            "ModuleAdmin",
+            AssuranceLevel::Elevated,
+        ),
+        (
             "POST",
             "/os/{name}/adopt",
             "ModuleAdmin",
@@ -687,5 +705,63 @@ fn decide_separates_methods_modules_and_unknown_paths() {
     assert!(matches!(
         decide(&Method::HEAD, Some("/api/v1/models"), "/api/v1/models", &BTreeSet::new()),
         RouteDecision::Mapped(policy) if policy.operation == Operation::ModelsRead
+    ));
+}
+
+/// Sin90's player is not a kernel route. A mounted `/api/v1/sin90` namespace
+/// (or a module `MatchedPath` that is not in the policy table) is `ModuleRoute`
+/// at Everyday, which ProductHost may call without a delegation record.
+/// `PUT /api/v1/modules/{name}/read-dir` stays Elevated `ModuleAdmin`.
+#[test]
+fn sin90_player_routes_stay_everyday_module_routes() {
+    let namespaces = BTreeSet::from(["/api/v1/sin90".to_owned()]);
+    let player = [
+        ("GET", "/api/v1/sin90/player"),
+        ("POST", "/api/v1/sin90/player/library"),
+        ("POST", "/api/v1/sin90/player/play"),
+        ("POST", "/api/v1/sin90/player/pause"),
+        ("POST", "/api/v1/sin90/player/next"),
+        ("POST", "/api/v1/sin90/player/mode"),
+    ];
+    for (name, path) in player {
+        assert!(
+            policies().iter().all(|policy| policy.template != path),
+            "{path} must not be a kernel policy row"
+        );
+        assert!(
+            matches!(
+                decide(&method(name), None, path, &namespaces),
+                RouteDecision::Module {
+                    operation: Operation::ModuleRoute,
+                    level: AssuranceLevel::Everyday,
+                }
+            ),
+            "{name} {path}"
+        );
+        assert_eq!(
+            decide(&method(name), None, path, &BTreeSet::new()),
+            RouteDecision::UnknownPath
+        );
+        assert!(
+            matches!(
+                decide(&method(name), Some(path), path, &BTreeSet::new()),
+                RouteDecision::Module {
+                    operation: Operation::ModuleRoute,
+                    level: AssuranceLevel::Everyday,
+                }
+            ),
+            "unlisted matched path {path}"
+        );
+    }
+    assert!(matches!(
+        decide(
+            &Method::PUT,
+            Some("/api/v1/modules/{name}/read-dir"),
+            "/api/v1/modules/sin90/read-dir",
+            &namespaces
+        ),
+        RouteDecision::Mapped(policy)
+            if policy.operation == Operation::ModuleAdmin
+                && policy.level == AssuranceLevel::Elevated
     ));
 }

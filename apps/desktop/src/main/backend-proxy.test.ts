@@ -68,6 +68,14 @@ describe('A1 findAllowedRoute', () => {
     expect(isAllowedProxyRoute('GET', 'api/v1/models')).toBe(false)
     expect(isAllowedProxyRoute('GET', '//api/v1/models')).toBe(false)
   })
+  it('allows only GET for one module read directory', () => {
+    const route = '/api/v1/modules/sin90/read-dir'
+    expect(isAllowedProxyRoute('GET', route)).toBe(true)
+    expect(isAllowedProxyRoute('PUT', route)).toBe(false)
+    expect(isAllowedProxyRoute('DELETE', route)).toBe(false)
+    expect(isAllowedProxyRoute('POST', route)).toBe(false)
+    expect(isAllowedProxyRoute('PUT', '/api/v1/modules/a/b/read-dir')).toBe(false)
+  })
   it('proxies kernel consent and lets the handler confirm the write', () => {
     expect(isAllowedProxyRoute('GET', '/api/v1/os/widget/kernel-consent')).toBe(true)
     expect(isAllowedProxyRoute('POST', '/api/v1/os/widget/kernel-consent')).toBe(true)
@@ -158,10 +166,14 @@ describe('A1 findAllowedRoute', () => {
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/data/import')).toBe(false)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/data/reset')).toBe(false)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/data/restore-backup')).toBe(false)
-    expect(
-      ALLOWED_PROXY_ROUTES.filter((route) => route.template.startsWith('/api/v1/sin90'))
-        .every((route) => route.method === 'GET'),
-    ).toBe(true)
+    const sin90Writes = ALLOWED_PROXY_ROUTES.filter((route) => route.template.startsWith('/api/v1/sin90') && route.method !== 'GET')
+    expect(sin90Writes.map((route) => `${route.method} ${route.template}`).sort()).toEqual([
+      'POST /api/v1/sin90/player/library',
+      'POST /api/v1/sin90/player/mode',
+      'POST /api/v1/sin90/player/next',
+      'POST /api/v1/sin90/player/pause',
+      'POST /api/v1/sin90/player/play',
+    ])
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/packs/install')).toBe(false)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/proposals/p1/accept')).toBe(false)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/ai/classify')).toBe(false)
@@ -172,6 +184,18 @@ describe('A1 findAllowedRoute', () => {
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/tasks')).toBe(false)
     expect(isAllowedProxyRoute('PATCH', '/api/v1/sin90/tasks/t1')).toBe(false)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/capture')).toBe(false)
+  })
+  it('allows the six Sin90 player routes and nothing beside them', () => {
+    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/player')).toBe(true)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/library')).toBe(true)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/play')).toBe(true)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/pause')).toBe(true)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/next')).toBe(true)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/mode')).toBe(true)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player')).toBe(false)
+    expect(isAllowedProxyRoute('PUT', '/api/v1/sin90/player')).toBe(false)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/volume')).toBe(false)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/play/extra')).toBe(false)
   })
   it('gives chat a longer deadline than the default', () => {
     expect(findAllowedRoute('POST', '/api/v1/chat')?.timeoutMs).toBe(CHAT_TIMEOUT_MS)

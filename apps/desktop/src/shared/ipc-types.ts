@@ -80,6 +80,8 @@ export const IpcChannels = {
   ClipboardWriteText: 'clipboard:write-text',
   Sin90ExportToFile: 'sin90:export-to-file',
   Sin90ImportFromFile: 'sin90:import-from-file',
+  ModulesGrantReadDir: 'modules:grant-read-dir',
+  ModulesRevokeReadDir: 'modules:revoke-read-dir',
   // Pushed from the one /api/v1/events socket. `{kind:'connected'}` is a reconnect.
   Sin90Event: 'sin90:event',
   // OSI-1: download a registered domain OS (Sin90) and `agent24 os install` it.
@@ -526,6 +528,9 @@ export type CommImportPickResult =
   | { ok: true; ticket: string; fileName: string }
   | { ok: false; cancelled: true }
   | { ok: false; cancelled: false; message: string }
+
+/** null means cancelled. A successful revocation returns { dir: null }. */
+export type ModuleReadDirResult = { dir: string | null } | null | { code: string }
 
 export interface BackendProxyResponse {
   ok: boolean
