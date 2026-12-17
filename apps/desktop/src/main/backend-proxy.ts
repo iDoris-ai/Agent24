@@ -48,6 +48,8 @@ const r = (method: HttpMethod, template: string, timeoutMs?: number): ProxyRoute
  *   DELETE /api/v1/attached/{name}           -> IpcChannels.AgentEarUnpair (agentear only)
  *   PATCH  /api/v1/os/{name}                 -> IpcChannels.OsModuleSetEnabled
  *   POST   /api/v1/os/{name}/stop
+ *   PUT    /api/v1/modules/{name}/read-dir  -> IpcChannels.ModulesGrantReadDir
+ *   DELETE /api/v1/modules/{name}/read-dir  -> IpcChannels.ModulesRevokeReadDir
  *   POST   /api/v1/comm/import               -> IpcChannels.CommHomeImport
  *   PUT    /api/v1/comm/relay                -> IpcChannels.CommRelaySet
  *   POST   /api/v1/comm/unlock               -> IpcChannels.CommUnlock
@@ -107,7 +109,6 @@ export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   // domain OS / attached modules: read, plus module commands (speak, stop_playback)
   r('GET', '/api/v1/os'),
   r('GET', '/api/v1/modules/{name}/read-dir'),
-  r('PUT', '/api/v1/modules/{name}/read-dir'), // [E] Desktop directory selection
   r('GET', '/api/v1/os/{name}/kernel-consent'),
   // [E] The handler confirms in the native dialog before it writes. The
   // renderer only sends the checked set; it cannot store consent itself.

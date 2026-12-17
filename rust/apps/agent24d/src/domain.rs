@@ -1220,7 +1220,7 @@ impl Supervisors {
     pub(crate) fn restart_with_read_dir(
         &self,
         name: &str,
-        dir: std::path::PathBuf,
+        dir: Option<std::path::PathBuf>,
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
         self.lock()
             .running

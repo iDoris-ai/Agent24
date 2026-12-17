@@ -50,7 +50,7 @@ pub(crate) async fn auth(
 /// same kind: only the desktop that launches the Lite receives it. The inbound writes are the same kind of host action: a shell
 /// token, even one that could elevate, must not change who is admitted.
 fn host_only_route(method: &Method, path: &str) -> bool {
-    // Only the desktop host can disclose or change a module's local directory.
+    // Keep every read-dir method host-only, including DELETE (revocation).
     path.strip_prefix("/api/v1/modules/")
         .and_then(|rest| rest.strip_suffix("/read-dir"))
         .is_some_and(|name| !name.is_empty() && !name.contains('/'))
