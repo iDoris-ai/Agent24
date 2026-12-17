@@ -64,7 +64,7 @@ export function Sin90Player() {
       <Button type="button" size="sm" variant="ghost" disabled={busy} aria-label={playing ? t('player.pause') : t('player.play')} onClick={() => run(() => togglePlay(client()))}>
         <Icon name={playing ? 'pause' : 'play'} size={14} />
       </Button>
-      <Button type="button" size="sm" variant="ghost" disabled={busy} aria-label={t('player.next')} onClick={() => run(() => skipTrack(client()))}>⏭</Button>
+      <Button type="button" size="sm" variant="ghost" disabled={busy} aria-label={t('player.next')} onClick={() => run(() => skipTrack(client()))}><Icon name="next" size={14} /></Button>
       <Button type="button" size="sm" variant="ghost" disabled={busy} aria-label={modeName} title={modeName} onClick={() => run(() => cycleMode(client(), mode))}>{modeShort}</Button>
       <MenuButton label={t('player.more')} variant="ghost" size="sm" sections={[{ items: [{ label: t('player.changeDir'), disabled: busy, onSelect: () => run(() => chooseDirectoryAndPlay(client())) }] }]}>…</MenuButton>
       {playing && player?.track && <span className="sin90-player-track" title={player.track.name}>{trackLabel(player.track)}</span>}
