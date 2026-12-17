@@ -107,6 +107,7 @@ mod migration_guard;
 mod model_callback;
 mod module_approval_broker;
 mod module_approvals;
+mod module_read_dir;
 mod module_tool_runtime;
 mod os_config;
 mod os_memory;

@@ -141,6 +141,7 @@ const ENV_SEATBELT_PROFILE: &str = "A24_SEATBELT_PROFILE";
 fn prepare_seatbelt(
     package_dir: &Path,
     data_dir: &Path,
+    extra_read_dir: Option<&Path>,
     callback_sock: &Path,
     program: &Path,
     office_pipe: bool,
@@ -164,6 +165,7 @@ fn prepare_seatbelt(
     let profile = crate::sandbox::seatbelt_profile(&crate::sandbox::SeatbeltInputs {
         package_dir,
         data_dir: &data_dir,
+        extra_read_dir,
         callback_sock,
         program,
         also_programs: &also,
@@ -572,6 +574,7 @@ pub struct LaunchSpec<'a> {
     pub command: &'a SpawnCommand,
     pub package_dir: &'a Path,
     pub data_dir: &'a Path,
+    pub extra_read_dir: Option<&'a Path>,
     /// Where the kernel listens for this process's callback connection.
     pub callback_sock: &'a Path,
     /// What the module is started through (see [`Trampoline`]).
@@ -702,6 +705,7 @@ fn start(
     let (exec_program, seatbelt) = prepare_seatbelt(
         spec.package_dir,
         spec.data_dir,
+        spec.extra_read_dir,
         spec.callback_sock,
         program,
         // D1: only the documents module runs LibreOffice.
@@ -1122,6 +1126,7 @@ mod tests {
             command: &cmd("definitely-not-a-real-program-xyz", &[]),
             package_dir: t.path(),
             data_dir: &t.path().join("data"),
+            extra_read_dir: None,
             callback_sock: &t.path().join("cb.sock"),
             trampoline: &trampoline,
             listener: l,
@@ -1205,6 +1210,7 @@ mod tests {
             command,
             package_dir: t,
             data_dir: &t.join("data"),
+            extra_read_dir: None,
             callback_sock: &t.join("cb.sock"),
             trampoline: &trampoline,
             listener,
@@ -2016,6 +2022,7 @@ dump()
             command: &command,
             package_dir: t.path(),
             data_dir: &t.path().join("data"),
+            extra_read_dir: None,
             callback_sock: &cb_path,
             trampoline: &trampoline,
             listener: http_listener,
@@ -2161,6 +2168,7 @@ dump()
             command: &command,
             package_dir: t.path(),
             data_dir: &t.path().join("data"),
+            extra_read_dir: None,
             callback_sock: &cb_path,
             trampoline: &trampoline,
             listener: http_listener,

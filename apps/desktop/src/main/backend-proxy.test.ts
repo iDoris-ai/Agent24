@@ -68,6 +68,14 @@ describe('A1 findAllowedRoute', () => {
     expect(isAllowedProxyRoute('GET', 'api/v1/models')).toBe(false)
     expect(isAllowedProxyRoute('GET', '//api/v1/models')).toBe(false)
   })
+  it('allows only GET for one module read directory', () => {
+    const route = '/api/v1/modules/sin90/read-dir'
+    expect(isAllowedProxyRoute('GET', route)).toBe(true)
+    expect(isAllowedProxyRoute('PUT', route)).toBe(false)
+    expect(isAllowedProxyRoute('DELETE', route)).toBe(false)
+    expect(isAllowedProxyRoute('POST', route)).toBe(false)
+    expect(isAllowedProxyRoute('PUT', '/api/v1/modules/a/b/read-dir')).toBe(false)
+  })
   it('proxies kernel consent and lets the handler confirm the write', () => {
     expect(isAllowedProxyRoute('GET', '/api/v1/os/widget/kernel-consent')).toBe(true)
     expect(isAllowedProxyRoute('POST', '/api/v1/os/widget/kernel-consent')).toBe(true)

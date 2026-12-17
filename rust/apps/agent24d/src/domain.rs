@@ -1217,6 +1217,20 @@ impl Supervisors {
             .map(|s| Arc::clone(&s.current))
     }
 
+    pub(crate) fn restart_with_read_dir(
+        &self,
+        name: &str,
+        dir: Option<std::path::PathBuf>,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        self.lock()
+            .running
+            .as_ref()?
+            .iter()
+            .find(|s| s.name == name)?
+            .handle
+            .restart_with_read_dir(dir)
+    }
+
     /// Close the list and take everything in it — and the stops disables
     /// began. Later starts and disables are refused.
     pub fn close(&self) -> Closed {
@@ -2304,6 +2318,7 @@ async fn mount_package(
         command: command.clone(),
         package_dir: package.dir.clone(),
         data_dir,
+        extra_read_dir: crate::module_read_dir::for_launch(root, &name),
         manifest_digest: package.digest.clone(),
         trampoline: host.trampoline.clone(),
     };

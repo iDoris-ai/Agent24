@@ -104,6 +104,24 @@ fn section_3_rows_match_operation_and_level() {
     // everyday `IdorisRead`; every mutation stays elevated.
     for (method, path, operation, level) in [
         (
+            "GET",
+            "/modules/{name}/read-dir",
+            "ModuleRead",
+            AssuranceLevel::Everyday,
+        ),
+        (
+            "PUT",
+            "/modules/{name}/read-dir",
+            "ModuleAdmin",
+            AssuranceLevel::Elevated,
+        ),
+        (
+            "DELETE",
+            "/modules/{name}/read-dir",
+            "ModuleAdmin",
+            AssuranceLevel::Elevated,
+        ),
+        (
             "POST",
             "/os/{name}/adopt",
             "ModuleAdmin",

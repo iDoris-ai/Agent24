@@ -8,6 +8,15 @@
 #   planned-tui-3    计划在 TUI-3 补（Sin90 / documents 领域命令）
 # fallback: CLI 补齐前的兜底方式。raw-http = 对 daemon 直接发 HTTP（Bearer token，端口/token 见 daemon ready 行）。
 exemptions:
+  - operationId: getModuleReadDir
+    category: visual
+    fallback: "仅桌面端可查看用户选定的模块只读目录"
+  - operationId: putModuleReadDir
+    category: visual
+    fallback: "仅桌面端可通过系统目录选择器授予模块只读权限"
+  - operationId: deleteModuleReadDir
+    category: visual
+    fallback: "仅桌面端可撤销模块的目录只读权限"
   - operationId: revokeModuleConsents
     category: planned-tui-2
     fallback: "raw-http，TUI-2 增加对应 agent24 子命令"
