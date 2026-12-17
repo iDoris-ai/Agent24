@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>岗位卡 · Mint（线框草图）</title>
+<link rel="stylesheet" href="sketch.css">
+</head>
+<body>
+<div class="page">
+  <div class="banner">线框草图 · 合成数据 · 交互仅为页面内模拟</div>
+  <div class="nav">
+    <a class="here" href="role-card.html">岗位卡</a>
+    <a href="my-tasks.html">我的任务</a>
+    <a href="approval.html">审批</a>
+  </div>
+
+  <h1>岗位卡：Mint</h1>
+  <p class="note">Cloud · Agent24 客户端 · 员工和负责人看到的岗位模块。小字是对应的任务单字段路径。
+    岗位卡没有自己的数据源：<span class="missing">任务单服务：今天缺失</span>，下面的值取自样例任务单
+    <code id="srcTasks"></code>。</p>
+
+  <div class="card">
+    <h3>岗位</h3>
+    <div class="kv"><b>名称</b> <span id="roleName"></span> <span class="fp">样例无岗位名称字段</span></div>
+    <div class="kv"><b>岗位标识</b> <code id="roleId"></code> <span class="fp">role.id</span></div>
+    <div class="kv"><b>执行身份</b> <code id="roleExec"></code> <span class="fp">role.executor</span></div>
+    <h3>交付物</h3>
+    <div class="kv" id="deliv"></div>
+    <h3>完成条件</h3>
+    <div class="kv"><span id="doneCond"></span> <span class="fp block">样例无完成条件字段。判定见 state = approved 且 audit[] 有一条 approved（version、purpose、actor）</span></div>
+  </div>
+
+  <h2>委托模式</h2>
+  <div class="card">
+    <span class="fp block">delegation_mode</span>
+    <button type="button" id="modeAssistant" aria-pressed="true">assistant</button>
+    <button type="button" id="modeStaff" aria-pressed="false">staff</button>
+    <div id="modeDiff"></div>
+  </div>
+
+  <h2>组织、项目与品牌资料</h2>
+  <div class="card" id="orgCard"></div>
+
+  <h2>模型、处理地点与预算</h2>
+  <div class="card" id="modelCard"></div>
+
+  <h2>审批人</h2>
+  <div class="card" id="approverCard"></div>
+
+  <h2>停用规则</h2>
+  <div class="card" id="disableCard"></div>
+</div>
+
+<script src="data.js"></script>
+<script>
+(function () {
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function byFile(id) { return W1_TASKS.filter(function (t) { return t.task_id === id; })[0]; }
+  function fp(p) { return ' <span class="fp">' + esc(p) + "</span>"; }
+  function kv(label, value, path) { return '<div class="kv"><b>' + label + "</b> " + value + (path ? fp(path) : "") + "</div>"; }
+
+  // 两个成功样例分别代表两种委托模式；同属 org_SYN_A
+  var tA = byFile("tsk_SYN_20261214_0001"); // success.assistant.yaml
+  var tS = byFile("tsk_SYN_20261214_0002"); // success.staff.yaml
+  var L = W1_LABELS;
+  document.getElementById("srcTasks").textContent = tA.task_id + "（assistant）、" + tS.task_id + "（staff）";
+
+  document.getElementById("roleName").textContent = W1_ROLE.role_name;
+  document.getElementById("roleId").textContent = tA.role.id;
+  document.getElementById("roleExec").textContent = tA.role.executor;
+  var d = tA.deliverable;
+  document.getElementById("deliv").innerHTML =
+    "<div>" + esc(W1_ROLE.deliverable) + "</div>" +
+    kv("类型", "<code>" + esc(d.type) + "</code>", "deliverable.type") +
+    kv("语言", esc(d.langs.join(" + ")), "deliverable.langs") +
+    kv("文案候选", d.variants + " 组", "deliverable.variants") +
+    kv("图像", esc(L.image[d.image]) + "（<code>" + esc(d.image) + "</code>）", "deliverable.image") +
+    kv("用途", esc(L.purpose[d.purpose]) + "（<code>" + esc(d.purpose) + "</code>）", "deliverable.purpose");
+  document.getElementById("doneCond").textContent = W1_ROLE.done_condition;
+
+  function events(t) {
+    return t.audit.map(function (a) { return "<code>" + esc(a.event) + "</code>"; }).join(" → ");
+  }
+  var MODE = {
+    assistant: {
+      t: tA, key: "assistant_to",
+      who: "现有设计师推进。Mint 追问日期、出稿，每版交接一次（<code>handed_off</code>）。设计师接稿后送审，退回后由设计师组织修改。",
+      remind: "模块不自行催办。",
+      gap: '<span class="partial">Bot 到 Agent 的任务交接：今天只有设计</span>'
+    },
+    staff: {
+      t: tS, key: "staff_owner",
+      who: "岗位自己跟进：送审、催办（<code>reminded</code>）、处理退回并再次送审。<code>handoff.staff_owner</code> 必须等于 <code>role.executor</code>。",
+      remind: "待审时由岗位催办审批人。",
+      gap: '<span class="partial">定时跟进：今天仅部分，附着式模块拿不到定时和审批</span>'
+    }
+  };
+  function renderMode(mode) {
+    var m = MODE[mode];
+    document.getElementById("modeDiff").innerHTML =
+      kv("当前查看", "<b>" + mode + "</b> · " + esc(L.mode[mode])) +
+      kv("责任方", "<code>" + esc(m.t.handoff[m.key]) + "</code>", "handoff." + m.key) +
+      kv("谁推进", m.who) +
+      kv("催办", m.remind) +
+      kv("样例事件序列", events(m.t), "audit[].event（" + m.t.task_id + "）") +
+      kv("审批权", "两种模式相同，归 <code>" + esc(m.t.approver.publish) + "</code>", "approver.publish") +
+      '<div class="kv">' + m.gap + "</div>";
+    document.getElementById("modeAssistant").setAttribute("aria-pressed", String(mode === "assistant"));
+    document.getElementById("modeStaff").setAttribute("aria-pressed", String(mode === "staff"));
+  }
+  document.getElementById("modeAssistant").onclick = function () { renderMode("assistant"); };
+  document.getElementById("modeStaff").onclick = function () { renderMode("staff"); };
+  renderMode("assistant");
+
+  document.getElementById("orgCard").innerHTML =
+    kv("所属组织", esc(tA.organization.name) + "（<code>" + esc(tA.organization.id) + "</code>）", "organization.name / organization.id") +
+    '<div class="kv"><span class="missing">组织切换：今天缺失</span> <span class="note">Agent24 没有个人、组织、项目切换（W1-PLAN 第 2 节）。组织由服务端按绑定推导。</span></div>' +
+    kv("所属项目", "<code>" + esc(tA.project) + "</code>", "project") +
+    kv("品牌资料版本", "<code>" + esc(tA.knowledge_version.profile) + "</code>", "knowledge_version.profile") +
+    kv("复核到期日", esc(tA.knowledge_version.reviewed_until), "knowledge_version.reviewed_until") +
+    '<div class="kv"><span class="missing">带版本的企业资料：今天缺失</span> <span class="note">没有仓库提供，版本号只来自样例。</span></div>';
+
+  document.getElementById("modelCard").innerHTML =
+    kv("允许的模型", "<code>" + esc(tA.model_calls[0].model) + "</code>", "model_calls[].model（样例只有实际调用的模型，没有允许清单字段）") +
+    kv("处理地点", "仅本机（<code>" + esc(tA.processing_location.required) + "</code>），回执须为 <code>loopback</code>",
+      "processing_location.required / processing_location.attested") +
+    '<div class="kv"><span class="missing">远程或企业端点：今天缺失</span> <span class="note">界面不提供远程选项。</span></div>' +
+    kv("预算上限", tA.budget.cap.toFixed(2) + " " + esc(tA.budget.currency) + " / 每个任务", "budget.cap / budget.currency") +
+    kv("资金来源", "<code>" + esc(tA.budget.source) + "</code>", "budget.source") +
+    '<div class="note">每个任务的已花费见「我的任务」。<span class="fp">budget.spent</span></div>';
+
+  document.getElementById("approverCard").innerHTML =
+    kv("发布审批人", "<code>" + esc(tA.approver.publish) + "</code>", "approver.publish") +
+    kv("批准范围", "只对指定版本和指定用途有效，批准不触发发送或发布", "audit[event=approved].version / .purpose") +
+    '<div class="kv"><span class="missing">按版本审批：今天缺失</span> <span class="note">Agent24 三套审批都不记录审批人（W1-PLAN 第 2 节），要由任务服务自己记。</span></div>';
+
+  var srcs = Object.keys(L.revocation_source).map(function (k) {
+    return esc(L.revocation_source[k]) + "（<code>" + k + "</code>）";
+  }).join("、");
+  document.getElementById("disableCard").innerHTML =
+    "<div>" + esc(W1_ROLE.disable_rule) + '</div><span class="fp block">样例无停用规则字段。撤销结果见 state = revoked、revocation_source、audit[].follow_up_stopped、model_calls[].may_have_executed</span>' +
+    kv("撤销来源", srcs, "revocation_source 枚举") +
+    '<div class="kv"><span class="missing">组织身份、邀请、撤权：今天缺失</span></div>';
+})();
+</script>
+</body>
+</html>

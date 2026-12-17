@@ -1,0 +1,25 @@
+# LINE 海报需求样例。全部为合成数据，照片只放占位描述，不含真实图片。
+schema_version: estaff.request/0.1-draft
+request:
+  channel: line
+  binding_id: bnd_SYN_A
+  platform_event_id: whevt_SYN_01HXYZ
+  sender:
+    id: usr_SYN_shop_owner
+    role_in_binding: owner          # 该发送者在 bnd_SYN_A 绑定下的身份：店主
+  photo_placeholder: >-
+    att_SYN_01：一张周末活动现场照片的占位描述（合成）。
+    画面为教室内约十名儿童围坐做手工，暖色灯光。不含真实图片、人脸或可识别信息。
+  original_text:
+    zh: 做个周末招生海报
+    th: ช่วยทำโปสเตอร์รับสมัครเรียนวันหยุดสุดสัปดาห์หน่อย
+  missing_facts: [event_date]     # 活动日期缺失，需要追问
+  followups:
+    - question:
+        zh: 请问活动具体是哪一天？
+        th: รับสมัครวันไหนคะ
+      asked_by: svc_mint_SYN
+    - answer:
+        zh: 12 月 19 号周六下午两点到四点。
+        th: วันเสาร์ที่ 19 ธันวาคม ตอนบ่าย 2 โมงถึง 4 โมงค่ะ
+      answered_by: usr_SYN_shop_owner

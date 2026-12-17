@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>审批（线框草图）</title>
+<link rel="stylesheet" href="sketch.css">
+</head>
+<body>
+<div class="page">
+  <div class="banner">线框草图 · 合成数据 · 交互仅为页面内模拟</div>
+  <div class="nav">
+    <a href="role-card.html">岗位卡</a>
+    <a href="my-tasks.html">我的任务</a>
+    <a class="here" href="approval.html">审批</a>
+  </div>
+
+  <h1>待审批 · 市场负责人 Mali</h1>
+  <p class="note">Cloud · Agent24 客户端 · 负责人看到的待审版本。批准只对本版和本用途有效，不触发发送或发布。
+    <span class="missing">按版本审批：今天缺失</span> Agent24 的审批不记录审批人。
+    <span class="missing">任务单服务：今天缺失</span> 按钮只改本页显示，不写任何数据，刷新即恢复。</p>
+
+  <div class="card">
+    <label>待审任务 <select id="taskSel"></select></label>
+    <span class="fp">state = awaiting_approval 的样例</span>
+  </div>
+
+  <div class="card" id="reviewCard"></div>
+
+  <div class="card">
+    <button type="button" id="btnApprove" class="primary">批准本版用于该用途</button>
+    <button type="button" id="btnReturn">退回</button>
+    <button type="button" id="btnReset">重置模拟</button>
+    <div class="result-box" id="resultBox" hidden></div>
+  </div>
+</div>
+
+<script src="data.js"></script>
+<script>
+(function () {
+  var L = W1_LABELS;
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function fp(p) { return ' <span class="fp">' + esc(p) + "</span>"; }
+  function kv(label, value, path) { return '<div class="kv"><b>' + label + "</b> " + value + (path ? fp(path) : "") + "</div>"; }
+  function code(v) { return v === null ? "<i>null</i>" : "<code>" + esc(v) + "</code>"; }
+  function stTag(s) { return '<span class="tag st-' + s + '">' + esc(L.state[s]) + " · " + s + "</span>"; }
+  function table(cols, rows) {
+    var h = '<table class="rt"><thead><tr>' + cols.map(function (c) { return "<th>" + c[0] + "</th>"; }).join("") + "</tr></thead><tbody>";
+    rows.forEach(function (r) {
+      h += "<tr>" + r.map(function (cell, i) { return '<td data-label="' + esc(cols[i][1]) + '">' + cell + "</td>"; }).join("") + "</tr>";
+    });
+    return h + "</tbody></table>";
+  }
+
+  var source = W1_TASKS.filter(function (t) { return t.state === "awaiting_approval"; });
+  var pending; // 页面内副本，模拟修改不影响共用常量
+  function reset() { pending = source.map(function (t) { return JSON.parse(JSON.stringify(t)); }); }
+  reset();
+
+  var sel = document.getElementById("taskSel");
+  source.forEach(function (t, i) {
+    var o = document.createElement("option");
+    o.value = String(i);
+    o.textContent = t.task_id + " · v" + t.deliverable.version + " · " + t.delegation_mode;
+    sel.appendChild(o);
+  });
+  var box = document.getElementById("resultBox");
+  var btnA = document.getElementById("btnApprove");
+  var btnR = document.getElementById("btnReturn");
+
+  function cur() { return pending[Number(sel.value)]; }
+
+  function render() {
+    var t = cur(), d = t.deliverable, c = t.budget.currency;
+    var calls = t.model_calls.filter(function (m) { return m.version === d.version; });
+    var verCost = calls.reduce(function (s, m) { return s + (m.cost.amount || 0); }, 0);
+    var models = t.model_calls.map(function (m) { return m.model; }).filter(function (m, i, a) { return a.indexOf(m) === i; });
+    var submit = t.audit.filter(function (a) { return a.event === "submitted"; }).pop();
+    var h = "<h2>" + code(t.task_id) + " " + stTag(t.state) + ' <span class="tag mode">' + esc(t.delegation_mode) + "</span></h2>";
+    h += '<div class="grid2"><div>' +
+      kv("版本号", "<b>v" + d.version + "</b>", "deliverable.version") +
+      kv("返工次数", String(d.rework_count), "deliverable.rework_count") +
+      kv("用途", esc(L.purpose[d.purpose]) + "（" + code(d.purpose) + "）", "deliverable.purpose") +
+      kv("送审人", submit ? code(submit.actor) + "，" + esc(submit.at) : "无", "audit[event=submitted].actor") +
+      kv("审批人", code(t.approver.publish), "approver.publish") +
+      "</div><div>" +
+      kv("所用模型", models.map(code).join(" ") || "无", "model_calls[].model") +
+      kv("本版费用", (calls.length ? verCost.toFixed(2) + " " + esc(c) + "（" + calls.length + " 次调用）" : "本版尚无调用"), "model_calls[version=deliverable.version].cost.amount") +
+      kv("累计费用", t.budget.spent.toFixed(2) + " / 上限 " + t.budget.cap.toFixed(2) + " " + esc(c), "budget.spent / budget.cap") +
+      kv("品牌资料版本", code(t.knowledge_version.profile) + "，复核到期 " + esc(t.knowledge_version.reviewed_until), "knowledge_version.profile / reviewed_until") +
+      kv("引用", d.references.map(code).join(" ") || "无", "deliverable.references") +
+      kv("版面图", d.layout_ref ? code(d.layout_ref) : "无", "deliverable.layout_ref") +
+      "</div></div>";
+    h += "<h3>三组中泰文案" + fp("deliverable.copy[]（variants = " + d.variants + "）") + "</h3>";
+    h += d.copy
+      ? table([["#", "#"], ["中文" + fp("zh"), "中文 zh"], ["泰文" + fp("th"), "泰文 th"]],
+          d.copy.map(function (x, i) { return [String(i + 1), esc(x.zh), '<span class="th" lang="th">' + esc(x.th) + "</span>"]; }))
+      : '<p class="note">本版稿件已清空，等待重新起草。（退回使旧稿失去送审资格，见 STATE-MACHINE「推进和审批」）</p>';
+    h += kv("待核项", d.checks ? d.checks.map(esc).join("；") : "无", "deliverable.checks");
+    h += kv("发送或发布记录", "无", "任务单无此字段");
+    var last = t.audit[t.audit.length - 1];
+    h += kv("最近审计", code(last.event) + " → " + code(last.to) + "，v" + last.version + "，" + code(last.actor) + "。" + esc(last.note), "audit[-1]");
+    document.getElementById("reviewCard").innerHTML = h;
+    var open = t.state === "awaiting_approval";
+    btnA.disabled = !open;
+    btnR.disabled = !open;
+  }
+
+  btnA.onclick = function () {
+    var t = cur();
+    if (t.state !== "awaiting_approval") return;
+    t.state = "approved";
+    t.audit.push({ at: "（模拟）", event: "approved", actor: t.approver.publish, to: "approved",
+      version: t.deliverable.version, purpose: t.deliverable.purpose, note: "页面内模拟批准。" });
+    box.hidden = false;
+    box.innerHTML = "<b>已批准 v" + t.deliverable.version + "。</b>仅批准本版用于 " + esc(L.purpose[t.deliverable.purpose]) + "，尚未发送或发布。" +
+      '<span class="fp block">模拟：state = approved；audit[] 追加 approved（actor = approver.publish，version，purpose）</span>';
+    render();
+  };
+
+  btnR.onclick = function () {
+    var t = cur(), d = t.deliverable;
+    if (t.state !== "awaiting_approval") return;
+    var old = d.version;
+    d.version += 1;
+    d.rework_count += 1;
+    delete d.copy; delete d.checks; delete d.layout_ref;
+    d.image = "pending"; d.references = [];
+    t.state = "drafting";
+    t.audit.push({ at: "（模拟）", event: "returned", actor: t.approver.publish, to: "drafting", version: old, note: "页面内模拟退回。" });
+    box.hidden = false;
+    box.innerHTML = "<b>已退回 v" + old + "。</b>版本号加一为 v" + d.version + "，返工次数加一为 " + d.rework_count + "，状态回到起草（drafting）。" +
+      '<span class="fp block">模拟：state = drafting；deliverable.version、deliverable.rework_count 各加一；audit[] 追加 returned（version = ' + old + "）</span>";
+    render();
+  };
+
+  document.getElementById("btnReset").onclick = function () { reset(); box.hidden = true; render(); };
+  sel.onchange = function () { box.hidden = true; render(); };
+  render();
+})();
+</script>
+</body>
+</html>

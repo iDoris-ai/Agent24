@@ -1,0 +1,38 @@
+# 合成组织 A 的品牌资料（当前有效版本）。全部为虚构数据，仅用于 W1 走查。
+schema_version: cloud.brand/0.1-draft
+organization:
+  id: org_SYN_A
+  name:
+    zh: 向阳鸟少儿英语培训中心（合成）
+    th: โรงเรียนสอนภาษาอังกฤษนกน้อยแสงแดด (SYN)
+    en: SYN Sunshine Little Bird English Studio
+service_area: 泰国曼谷市及周边（合成）
+business_features:
+  - 少儿英语培训机构，主打 4-12 岁周末班
+  - 以家长口碑和 LINE 朋友圈招生为主
+  - 周末活动海报是最高频的物料需求
+products_and_pricing:
+  - 少儿英语周末班：2,500 泰铢 / 期（8 次课）
+  - 暑期强化营：4,800 泰铢 / 期（15 次课）
+  - 一对一口语体验课：350 泰铢 / 次
+  - 价格版本：price_list_SYN_A@2026-12
+audience: 曼谷华人及泰国家长，关注孩子英语启蒙与周末安排
+brand_tone: 活泼、鼓励、不说教；文案短，适合家长快速阅读
+logo_description: 一只卡通小鸟衔着一本打开的书，暖黄色为主
+colors:
+  primary: "#F5A623"
+  secondary: "#2E7CF6"
+forbidden_phrases:
+  - 保证提分
+  - 全泰第一
+  - 报名立减 50%（未经核准的促销说法）
+required_reading:
+  - 招生海报版式规范 v2（合成样例）
+  - 课程价格表 price_list_SYN_A@2026-12
+  - LINE 渠道发布规则（合成样例）
+approver:
+  id: usr_SYN_mali
+  name: Mali（市场负责人，合成）
+doc_version: brand_SYN_A@v3
+approved_date: 2026-12-01
+review_expires: 2027-01-31

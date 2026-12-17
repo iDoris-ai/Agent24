@@ -1,0 +1,79 @@
+schema_version: estaff.task/0.1
+task_id: tsk_SYN_20261214_0005
+idempotency_key: "line:bnd_SYN_A:whevt_SYN_05"
+organization: { id: org_SYN_A, name: "合成培训机构 SYN-A" }
+project: prj_SYN_weekend_enroll
+role: { id: mint_SYN.graphic-design-intern, executor: svc_mint_SYN }
+delegation_mode: assistant
+source:
+  channel: line
+  binding_id: bnd_SYN_A
+  platform_event_id: whevt_SYN_05
+  inputs: ["photo:att_SYN_01", "text:做个周末招生海报"]
+knowledge_version: { profile: brand_SYN_A@v3, reviewed_until: "2027-01-31" }
+deliverable:
+  type: poster_draft
+  version: 1
+  rework_count: 0
+  purpose: line_weekend_enrollment
+  langs: [zh, th]
+  variants: 3
+  image: draft
+  references: ["brand_SYN_A@v3", "photo:att_SYN_01"]
+  layout_ref: layout_SYN_05_v1
+  copy:
+    - zh: "周末英语体验课开放报名"
+      th: "เปิดรับสมัครคลาสทดลองภาษาอังกฤษสุดสัปดาห์"
+    - zh: "周六一起来练英语"
+      th: "วันเสาร์มาฝึกภาษาอังกฤษด้วยกัน"
+    - zh: "这个周末用英语讲故事"
+      th: "สุดสัปดาห์นี้มาเล่านิทานเป็นภาษาอังกฤษกัน"
+  checks: ["发布前确认剩余名额"]
+event_date: "2026-12-19"
+missing_facts: []
+processing_location: { required: local_only, attested: loopback }
+budget: { cap: 20.00, currency: THB, spent: 1.25, source: platform_trial }
+approver: { publish: usr_SYN_mali }
+handoff: { assistant_to: usr_SYN_designer }
+state: awaiting_approval
+model_calls:
+  - request_id: req_SYN_05_1
+    idoris_record_id: rec_SYN_05_1
+    attempt: 1
+    version: 1
+    model: mdl_SYN_bilingual
+    status: completed
+    served_by: loopback
+    usage: { tokens: 480, source: gateway_receipt }
+    cost: { amount: 1.25, source: gateway_receipt }
+audit:
+  - at: "2026-12-14T09:00:00+07:00"
+    event: received
+    actor: svc_task_SYN_A
+    to: awaiting_input
+    version: 1
+    note: 已核对商户、品牌版本和 LINE 规格。指派设计师推进。
+  - at: "2026-12-14T09:05:00+07:00"
+    event: requested_date
+    actor: svc_mint_SYN
+    to: awaiting_input
+    version: 1
+    note: 向店主追问活动日期。
+  - at: "2026-12-14T09:10:00+07:00"
+    event: date_provided
+    actor: bridge_SYN_line
+    to: drafting
+    version: 1
+    note: 店主补齐活动日期 2026-12-19。
+  - at: "2026-12-14T09:15:00+07:00"
+    event: handed_off
+    actor: svc_mint_SYN
+    to: drafting
+    version: 1
+    note: 已核准素材和排版工具。版面图、中泰文案和待核项交给设计师。
+  - at: "2026-12-14T09:20:00+07:00"
+    event: submitted
+    actor: usr_SYN_designer
+    to: awaiting_approval
+    version: 1
+    note: 设计师核对后提交给市场负责人。

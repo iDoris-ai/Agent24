@@ -1,0 +1,38 @@
+# 合成组织 B 的品牌资料（当前有效版本）。全部为虚构数据，仅用于 W1 走查。
+schema_version: cloud.brand/0.1-draft
+organization:
+  id: org_SYN_B
+  name:
+    zh: 清迈慢焙烘焙教室（合成）
+    th: โรงเรียนสอนอบขนม Slow Rise เชียงใหม่ (SYN)
+    en: SYN Slow Rise Baking Classroom
+service_area: 泰国清迈府古城周边（合成）
+business_features:
+  - 成人烘焙兴趣教室，主打手作面包与甜点课程
+  - 小班授课，每班 8-10 人
+  - 周末体验课是主要获客渠道
+products_and_pricing:
+  - 手作面包体验课：890 泰铢 / 次
+  - 甜点进阶班：2,400 泰铢 / 期（4 次课）
+  - 私人定制蛋糕课：3,500 泰铢 / 次
+  - 价格版本：price_list_SYN_B@2026-11
+audience: 清迈 25-45 岁成人，爱好烘焙与周末手作体验
+brand_tone: 温暖、缓慢、踏实；强调亲手做的成就感
+logo_description: 一只木质擀面杖与麦穗组成的圆形徽章，棕褐色为主
+colors:
+  primary: "#8C5A3C"
+  secondary: "#F3E5D8"
+forbidden_phrases:
+  - 零基础包会
+  - 一次学会开店
+  - 免费试吃（未经核准的促销说法）
+required_reading:
+  - 课程海报版式规范 v1（合成样例）
+  - 课程价格表 price_list_SYN_B@2026-11
+  - LINE 渠道发布规则（合成样例）
+approver:
+  id: usr_SYN_beau
+  name: Beau（课程负责人，合成）
+doc_version: brand_SYN_B@v1
+approved_date: 2026-11-20
+review_expires: 2027-02-28

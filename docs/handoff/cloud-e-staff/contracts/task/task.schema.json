@@ -1,0 +1,293 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "estaff.task/0.1",
+  "title": "Cloud 任务单 v0.1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "task_id", "idempotency_key", "organization", "project",
+    "role", "delegation_mode", "source", "knowledge_version", "deliverable",
+    "event_date", "missing_facts", "processing_location", "budget", "approver",
+    "handoff", "state", "model_calls", "audit"
+  ],
+  "properties": {
+    "schema_version": { "const": "estaff.task/0.1" },
+    "task_id": { "$ref": "#/$defs/id" },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^line:[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$"
+    },
+    "organization": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/text" }
+      }
+    },
+    "project": { "$ref": "#/$defs/id" },
+    "role": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "executor"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "executor": { "$ref": "#/$defs/service" }
+      }
+    },
+    "delegation_mode": { "enum": ["assistant", "staff"] },
+    "source": {
+      "type": "object", "additionalProperties": false,
+      "required": ["channel", "binding_id", "platform_event_id", "inputs"],
+      "properties": {
+        "channel": { "const": "line" },
+        "binding_id": { "$ref": "#/$defs/id" },
+        "platform_event_id": { "$ref": "#/$defs/id" },
+        "inputs": {
+          "type": "array", "minItems": 2, "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^(photo:[A-Za-z0-9_.-]+|text:.*\\S.*)$" },
+          "allOf": [
+            { "contains": { "pattern": "^photo:" } },
+            { "contains": { "pattern": "^text:" } }
+          ]
+        }
+      }
+    },
+    "knowledge_version": {
+      "type": "object", "additionalProperties": false,
+      "required": ["profile", "reviewed_until"],
+      "properties": {
+        "profile": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+@v[1-9][0-9]*$" },
+        "reviewed_until": { "type": "string", "format": "date" }
+      }
+    },
+    "deliverable": { "$ref": "#/$defs/deliverable" },
+    "event_date": { "type": ["string", "null"], "format": "date" },
+    "missing_facts": {
+      "type": "array", "uniqueItems": true, "items": { "const": "event_date" }
+    },
+    "processing_location": {
+      "type": "object", "additionalProperties": false,
+      "required": ["required", "attested"],
+      "properties": {
+        "required": { "const": "local_only" },
+        "attested": { "enum": [null, "loopback"] }
+      }
+    },
+    "budget": {
+      "type": "object", "additionalProperties": false,
+      "required": ["cap", "currency", "spent", "source"],
+      "properties": {
+        "cap": { "$ref": "#/$defs/money" },
+        "currency": { "const": "THB" },
+        "spent": { "$ref": "#/$defs/money" },
+        "source": { "enum": ["platform_trial", "organization"] }
+      }
+    },
+    "approver": {
+      "type": "object", "additionalProperties": false, "required": ["publish"],
+      "properties": { "publish": { "$ref": "#/$defs/user" } }
+    },
+    "handoff": {
+      "type": "object", "additionalProperties": false,
+      "minProperties": 1, "maxProperties": 1,
+      "properties": {
+        "assistant_to": { "$ref": "#/$defs/user" },
+        "staff_owner": { "$ref": "#/$defs/service" }
+      }
+    },
+    "state": { "$ref": "#/$defs/state" },
+    "reason_code": {
+      "enum": ["cross_organization", "knowledge_withdrawn", "knowledge_conflict",
+               "knowledge_expired", "budget_exceeded", "remote_unauthorized", "command_forbidden"]
+    },
+    "revocation_source": {
+      "enum": ["member_revoked", "role_revoked", "channel_unbound", "admin_cancelled"]
+    },
+    "model_calls": { "type": "array", "items": { "$ref": "#/$defs/call" } },
+    "audit": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/event" } }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "delegation_mode": { "const": "assistant" } } },
+      "then": { "properties": { "handoff": { "required": ["assistant_to"] } } },
+      "else": { "properties": { "handoff": { "required": ["staff_owner"] } } }
+    },
+    {
+      "if": { "properties": { "event_date": { "type": "null" } } },
+      "then": { "properties": { "missing_facts": { "const": ["event_date"] } } },
+      "else": { "properties": { "missing_facts": { "const": [] } } }
+    },
+    {
+      "if": { "properties": { "state": { "const": "awaiting_input" } } },
+      "then": { "properties": { "event_date": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["drafting", "awaiting_approval", "approved"] } } },
+      "then": { "properties": { "event_date": { "type": "string" } } }
+    },
+    {
+      "if": { "properties": { "processing_location": { "properties": { "required": { "const": "local_only" } } } } },
+      "then": { "properties": {
+        "model_calls": { "items": { "properties": { "served_by": { "const": "loopback" } } } }
+      } }
+    },
+    {
+      "if": { "properties": { "state": { "const": "rejected" } } },
+      "then": { "required": ["reason_code"] },
+      "else": { "properties": { "reason_code": false } }
+    },
+    {
+      "if": { "properties": { "state": { "const": "revoked" } } },
+      "then": {
+        "required": ["revocation_source"],
+        "properties": {
+          "model_calls": { "items": {
+            "if": { "properties": { "status": { "const": "in_flight" } } },
+            "then": { "required": ["may_have_executed"] }
+          } }
+        }
+      },
+      "else": { "properties": { "revocation_source": false } }
+    },
+    {
+      "if": { "properties": { "state": { "enum": ["awaiting_approval", "approved"] } } },
+      "then": { "properties": {
+        "deliverable": { "$ref": "#/$defs/ready" },
+        "model_calls": { "minItems": 1, "items": { "properties": { "status": { "const": "completed" } } } },
+        "processing_location": { "properties": { "attested": { "const": "loopback" } } }
+      } }
+    },
+    {
+      "if": { "properties": { "state": { "const": "approved" } } },
+      "then": { "properties": { "audit": {
+        "contains": {
+          "required": ["event", "version", "purpose", "actor"],
+          "properties": { "event": { "const": "approved" }, "to": { "const": "approved" } }
+        },
+        "maxContains": 1
+      } } }
+    }
+  ],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
+    "text": { "type": "string", "pattern": "\\S" },
+    "user": { "$ref": "#/$defs/id", "pattern": "^usr_.+" },
+    "service": { "$ref": "#/$defs/id", "pattern": "^svc_.+" },
+    "positive": { "type": "integer", "minimum": 1 },
+    "money": { "type": "number", "minimum": 0 },
+    "purpose": { "enum": ["line_weekend_enrollment", "in_store_weekend_enrollment"] },
+    "state": {
+      "enum": ["awaiting_input", "drafting", "awaiting_approval", "approved", "rejected", "revoked"]
+    },
+    "deliverable": {
+      "type": "object", "additionalProperties": false,
+      "required": ["type", "version", "rework_count", "purpose", "langs", "variants", "image", "references"],
+      "properties": {
+        "type": { "enum": ["poster_draft", "copy_only"] },
+        "version": { "$ref": "#/$defs/positive" },
+        "rework_count": { "type": "integer", "minimum": 0 },
+        "purpose": { "$ref": "#/$defs/purpose" },
+        "langs": { "const": ["zh", "th"] },
+        "variants": { "$ref": "#/$defs/positive" },
+        "image": { "enum": ["pending", "draft", "not_available"] },
+        "layout_ref": { "$ref": "#/$defs/id" },
+        "copy": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["zh", "th"],
+            "properties": { "zh": { "$ref": "#/$defs/text" }, "th": { "$ref": "#/$defs/text" } }
+          }
+        },
+        "checks": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/text" } },
+        "references": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "image": { "const": "not_available" } } },
+          "then": { "properties": { "type": { "const": "copy_only" } } },
+          "else": { "properties": { "type": { "const": "poster_draft" } } }
+        },
+        {
+          "if": { "properties": { "image": { "const": "draft" } } },
+          "then": { "required": ["layout_ref"] },
+          "else": { "properties": { "layout_ref": false } }
+        }
+      ]
+    },
+    "ready": {
+      "required": ["copy", "checks"],
+      "properties": {
+        "image": { "enum": ["draft", "not_available"] },
+        "references": { "minItems": 1 }
+      }
+    },
+    "call": {
+      "type": "object", "additionalProperties": false,
+      "required": ["request_id", "idoris_record_id", "attempt", "version", "model",
+                   "status", "served_by", "usage", "cost"],
+      "properties": {
+        "request_id": { "$ref": "#/$defs/id" },
+        "idoris_record_id": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+        "attempt": { "$ref": "#/$defs/positive" },
+        "version": { "$ref": "#/$defs/positive" },
+        "model": { "$ref": "#/$defs/id" },
+        "status": { "enum": ["completed", "in_flight"] },
+        "served_by": { "$ref": "#/$defs/id" },
+        "may_have_executed": { "type": "boolean" },
+        "usage": {
+          "type": "object", "additionalProperties": false, "required": ["tokens", "source"],
+          "properties": {
+            "tokens": { "type": ["integer", "null"], "minimum": 0 },
+            "source": { "enum": ["gateway_receipt", "pending"] }
+          }
+        },
+        "cost": {
+          "type": "object", "additionalProperties": false, "required": ["amount", "source"],
+          "properties": {
+            "amount": { "type": ["number", "null"], "minimum": 0 },
+            "source": { "enum": ["gateway_receipt", "pending"] }
+          }
+        }
+      },
+      "if": { "properties": { "status": { "const": "completed" } } },
+      "then": { "properties": {
+        "idoris_record_id": { "type": "string" },
+        "may_have_executed": false,
+        "usage": { "properties": { "tokens": { "type": "integer" }, "source": { "const": "gateway_receipt" } } },
+        "cost": { "properties": { "amount": { "type": "number" }, "source": { "const": "gateway_receipt" } } }
+      } },
+      "else": { "properties": {
+        "usage": { "const": { "tokens": null, "source": "pending" } },
+        "cost": { "const": { "amount": null, "source": "pending" } }
+      } }
+    },
+    "event": {
+      "type": "object", "additionalProperties": false,
+      "required": ["at", "event", "actor", "to", "version", "note"],
+      "properties": {
+        "at": { "type": "string", "format": "date-time" },
+        "event": {
+          "enum": ["received", "requested_date", "date_provided", "handed_off", "submitted",
+                   "reminded", "returned", "approved", "rejected", "revoked"]
+        },
+        "actor": { "$ref": "#/$defs/id" },
+        "to": { "$ref": "#/$defs/state" },
+        "version": { "$ref": "#/$defs/positive" },
+        "purpose": { "$ref": "#/$defs/purpose" },
+        "follow_up_stopped": { "const": true },
+        "note": { "$ref": "#/$defs/text" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "event": { "not": { "const": "approved" } } } },
+          "then": { "properties": { "purpose": false } }
+        },
+        {
+          "if": { "properties": { "event": { "const": "revoked" } } },
+          "then": { "required": ["follow_up_stopped"] },
+          "else": { "properties": { "follow_up_stopped": false } }
+        }
+      ]
+    }
+  }
+}
