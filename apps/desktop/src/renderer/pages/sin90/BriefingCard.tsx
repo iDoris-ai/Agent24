@@ -428,8 +428,7 @@ export function BriefingCard() {
         <ul className="sin90-list sin90-briefing-list">
           {(expanded ? view.items : view.items.slice(windowStart, windowStart + SHOWN)).map((item) => (
             <li key={item.id} className={item.id === playingId ? 'sin90-briefing-current' : item.heard ? 'sin90-briefing-heard' : undefined} aria-current={item.id === playingId ? 'true' : undefined}>
-              <p className="sin90-row-title">{item.sentence}</p>
-              <Button type="button" variant="ghost" size="sm" className="sin90-briefing-link" onClick={() => void window.agent24.openExternal(item.url)}>{item.title}</Button>
+              <button type="button" className="sin90-briefing-link" title={item.sentence} onClick={() => void window.agent24.openExternal(item.url)}>{item.title}</button>
             </li>
           ))}
         </ul>
