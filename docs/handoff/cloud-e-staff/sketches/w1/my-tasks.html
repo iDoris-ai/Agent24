@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的任务（线框草图）</title>
+<link rel="stylesheet" href="sketch.css">
+</head>
+<body>
+<div class="page">
+  <div class="banner">线框草图 · 合成数据 · 交互仅为页面内模拟</div>
+  <div class="nav">
+    <a href="role-card.html">岗位卡</a>
+    <a class="here" href="my-tasks.html">我的任务</a>
+    <a href="approval.html">审批</a>
+  </div>
+
+  <h1>我的任务</h1>
+  <p class="note">Cloud · Agent24 客户端 · 员工看到的任务列表和详情。列表是 8 个样例任务单。
+    <span class="missing">任务单服务：今天缺失</span> 没有任何仓库持有任务单，本页由内嵌样例渲染。
+    <span class="missing">组织切换：今天缺失</span> 列表里混有 org_SYN_B 的一条拒绝任务。</p>
+
+  <div class="card">
+    <label>状态 <select id="fState"><option value="">全部</option></select></label>
+    <label>委托模式 <select id="fMode"><option value="">全部</option><option value="assistant">assistant</option><option value="staff">staff</option></select></label>
+    <span class="fp">state · delegation_mode</span>
+    <div class="note" id="count"></div>
+  </div>
+
+  <div class="cols">
+    <div class="list">
+      <table class="rt" id="taskTable">
+        <thead><tr><th>任务 <span class="fp">task_id</span></th><th>状态 <span class="fp">state</span></th><th>模式 <span class="fp">delegation_mode</span></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="detail" id="detail"></div>
+  </div>
+</div>
+
+<script src="data.js"></script>
+<script>
+(function () {
+  var L = W1_LABELS;
+  var fState = document.getElementById("fState");
+  var fMode = document.getElementById("fMode");
+  var tbody = document.querySelector("#taskTable tbody");
+  var detail = document.getElementById("detail");
+  var selectedId = "tsk_SYN_20261214_0005"; // 默认选中 awaiting_approval.assistant
+
+  function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function fp(p) { return ' <span class="fp">' + esc(p) + "</span>"; }
+  function kv(label, value, path) { return '<div class="kv"><b>' + label + "</b> " + value + (path ? fp(path) : "") + "</div>"; }
+  function code(v) { return v === null ? "<i>null</i>" : "<code>" + esc(v) + "</code>"; }
+  function stTag(s) { return '<span class="tag st-' + s + '">' + esc(L.state[s]) + " · " + s + "</span>"; }
+  function money(v, cur) { return v === null ? "未知（pending）" : v.toFixed(2) + " " + cur; }
+  // 生成窄屏可堆叠的表格：cols = [[表头HTML, 窄屏标签], ...]
+  function table(cols, rows) {
+    var h = '<table class="rt"><thead><tr>' + cols.map(function (c) { return "<th>" + c[0] + "</th>"; }).join("") + "</tr></thead><tbody>";
+    rows.forEach(function (r) {
+      h += "<tr>" + r.map(function (cell, i) { return '<td data-label="' + esc(cols[i][1]) + '">' + cell + "</td>"; }).join("") + "</tr>";
+    });
+    return h + "</tbody></table>";
+  }
+
+  Object.keys(L.state).forEach(function (s) {
+    var n = W1_TASKS.filter(function (t) { return t.state === s; }).length;
+    var o = document.createElement("option");
+    o.value = s; o.textContent = L.state[s] + "（" + s + "）· " + n;
+    fState.appendChild(o);
+  });
+
+  function visible() {
+    return W1_TASKS.filter(function (t) {
+      return (!fState.value || t.state === fState.value) && (!fMode.value || t.delegation_mode === fMode.value);
+    });
+  }
+
+  function render() {
+    var list = visible();
+    if (!list.some(function (t) { return t.task_id === selectedId; })) selectedId = list.length ? list[0].task_id : null;
+    document.getElementById("count").textContent = "显示 " + list.length + " / " + W1_TASKS.length + " 条";
+    tbody.innerHTML = "";
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="3" data-label="">没有符合筛选的任务。</td></tr>';
+    }
+    list.forEach(function (t) {
+      var tr = document.createElement("tr");
+      tr.className = "clickable" + (t.task_id === selectedId ? " selected" : "");
+      tr.setAttribute("data-task", t.task_id);
+      tr.innerHTML = '<td data-label="任务">' + code(t.task_id) + '<br><span class="note">' + esc(t.organization.name) + "</span></td>" +
+        '<td data-label="状态">' + stTag(t.state) + "</td>" +
+        '<td data-label="模式"><span class="tag mode">' + esc(t.delegation_mode) + "</span></td>";
+      tr.onclick = function () { selectedId = t.task_id; render(); };
+      tbody.appendChild(tr);
+    });
+    renderDetail();
+  }
+
+  function renderDetail() {
+    var t = W1_TASKS.filter(function (x) { return x.task_id === selectedId; })[0];
+    if (!t) { detail.innerHTML = '<div class="card note">没有选中任务。</div>'; return; }
+    var d = t.deliverable, cur = t.budget.currency;
+    var h = "<h2>" + code(t.task_id) + " " + stTag(t.state) + ' <span class="tag mode">' + esc(t.delegation_mode) + "</span></h2>";
+
+    // 结束原因
+    if (t.state === "rejected") {
+      h += '<div class="card alert">' + kv("拒绝原因码", code(t.reason_code) + " " + esc(L.reason_code[t.reason_code]), "reason_code") +
+        kv("模型调用", t.model_calls.length ? t.model_calls.length + " 条" : "无（未发起调用）", "model_calls[]") + "</div>";
+    }
+    if (t.state === "revoked") {
+      var inflight = t.model_calls.filter(function (c) { return c.status === "in_flight"; });
+      var stopped = t.audit.some(function (a) { return a.event === "revoked" && a.follow_up_stopped === true; });
+      h += '<div class="card alert">' + kv("撤销来源", code(t.revocation_source) + " " + esc(L.revocation_source[t.revocation_source]), "revocation_source") +
+        kv("在途调用是否可能已执行", inflight.length
+          ? inflight.map(function (c) { return code(c.request_id) + "：" + (c.may_have_executed ? "<b>可能已执行</b>（true）" : "确认未执行（false）"); }).join("；")
+          : "无在途调用", "model_calls[status=in_flight].may_have_executed") +
+        kv("跟进已停止", stopped ? "是" : "否", "audit[event=revoked].follow_up_stopped") + "</div>";
+    }
+
+    h += '<div class="card"><h3>概况</h3>' +
+      kv("状态", stTag(t.state), "state") +
+      kv("缺失事实", t.missing_facts.length ? t.missing_facts.map(code).join(" ") : "无", "missing_facts") +
+      kv("活动日期", t.event_date === null ? "未补齐" : esc(t.event_date), "event_date") +
+      kv("组织", esc(t.organization.name) + "（" + code(t.organization.id) + "）", "organization") +
+      kv("项目", code(t.project), "project") +
+      kv("责任方", Object.keys(t.handoff).map(function (k) { return k + " = " + code(t.handoff[k]); }).join(""), "handoff") +
+      kv("审批人", code(t.approver.publish), "approver.publish") +
+      kv("品牌资料", code(t.knowledge_version.profile) + "，复核到期 " + esc(t.knowledge_version.reviewed_until), "knowledge_version") +
+      kv("处理地点", code(t.processing_location.required) + "，回执 " + code(t.processing_location.attested), "processing_location.required / attested") +
+      kv("来源", code(t.source.channel) + " · " + code(t.source.binding_id) + " · " + t.source.inputs.map(code).join(" "), "source") +
+      kv("幂等键", code(t.idempotency_key), "idempotency_key") +
+      "</div>";
+
+    h += '<div class="card"><h3>交付物</h3>' +
+      kv("类型 / 用途", code(d.type) + " / " + esc(L.purpose[d.purpose]), "deliverable.type / deliverable.purpose") +
+      kv("版本", "v" + d.version, "deliverable.version") +
+      kv("返工次数", String(d.rework_count), "deliverable.rework_count") +
+      kv("图像", esc(L.image[d.image]) + (d.layout_ref ? "，版面图 " + code(d.layout_ref) : ""), "deliverable.image / deliverable.layout_ref") +
+      kv("引用", d.references.length ? d.references.map(code).join(" ") : "无", "deliverable.references");
+    h += "<h3>中泰文案" + fp("deliverable.copy[]") + "</h3>";
+    h += d.copy
+      ? table([["#", "#"], ["中文 " + fp("zh"), "中文 zh"], ["泰文 " + fp("th"), "泰文 th"]],
+          d.copy.map(function (c, i) { return [String(i + 1), esc(c.zh), '<span class="th" lang="th">' + esc(c.th) + "</span>"]; }))
+      : '<p class="note">本版没有文案。</p>';
+    h += kv("待核项", d.checks ? d.checks.map(esc).join("；") : "无", "deliverable.checks") + "</div>";
+
+    h += '<div class="card"><h3>模型调用明细' + fp("model_calls[]") + "</h3>";
+    h += t.model_calls.length
+      ? table([["请求号" + fp("request_id"), "请求号 request_id"], ["记录号" + fp("idoris_record_id"), "记录号 idoris_record_id"],
+               ["处理地点" + fp("served_by"), "处理地点 served_by"], ["费用" + fp("cost"), "费用 cost"],
+               ["状态" + fp("status"), "状态 status"], ["其他", "版本 · 尝试 · 模型 · 用量"]],
+          t.model_calls.map(function (c) {
+            return [code(c.request_id), code(c.idoris_record_id), code(c.served_by),
+              money(c.cost.amount, cur) + "<br>" + fp(c.cost.source),
+              code(c.status) + (c.may_have_executed !== undefined ? "<br>可能已执行：" + (c.may_have_executed ? "是" : "否") + fp("may_have_executed") : ""),
+              "v" + c.version + " · 第 " + c.attempt + " 次 · " + code(c.model) + " · " + (c.usage.tokens === null ? "用量未知" : c.usage.tokens + " tokens")];
+          }))
+      : '<p class="note">没有模型调用。</p>';
+    var pct = Math.min(100, Math.round(t.budget.spent / t.budget.cap * 100));
+    h += "<h3>预算进度" + fp("budget.spent / budget.cap") + "</h3>" +
+      '<div class="bar"><span style="width:' + pct + '%"></span></div>' +
+      "<div>已花 " + t.budget.spent.toFixed(2) + " / 上限 " + t.budget.cap.toFixed(2) + " " + esc(cur) + "（" + pct + "%），来源 " + code(t.budget.source) + "</div></div>";
+
+    h += '<div class="card"><h3>审计时间线' + fp("audit[]") + "</h3>" +
+      table([["时间" + fp("at"), "时间 at"], ["事件" + fp("event"), "事件 event"], ["执行者" + fp("actor"), "执行者 actor"],
+             ["到达状态" + fp("to"), "到达状态 to"], ["版本" + fp("version"), "版本 version"], ["说明" + fp("note"), "说明 note"]],
+        t.audit.map(function (a) {
+          return [esc(a.at), code(a.event) + (a.purpose ? "<br>" + fp("purpose " + a.purpose) : "") + (a.follow_up_stopped ? "<br>" + fp("follow_up_stopped: true") : ""),
+            code(a.actor), code(a.to), "v" + a.version, esc(a.note)];
+        })) + "</div>";
+
+    detail.innerHTML = h;
+  }
+
+  fState.onchange = render;
+  fMode.onchange = render;
+  render();
+})();
+</script>
+</body>
+</html>

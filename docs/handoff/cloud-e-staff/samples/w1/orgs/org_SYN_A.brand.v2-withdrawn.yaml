@@ -1,0 +1,33 @@
+# 合成组织 A 的旧版品牌资料，已撤回。仅用于"拒绝：资料已撤回"走查场景。全部为虚构数据。
+schema_version: cloud.brand/0.1-draft
+organization:
+  id: org_SYN_A
+  name:
+    zh: 向阳鸟少儿英语培训中心（合成）
+    th: โรงเรียนสอนภาษาอังกฤษนกน้อยแสงแดด (SYN)
+    en: SYN Sunshine Little Bird English Studio
+service_area: 泰国曼谷市（合成）
+business_features:
+  - 少儿英语培训机构
+products_and_pricing:
+  - 少儿英语周末班：2,000 泰铢 / 期（旧价格）
+  - 价格版本：price_list_SYN_A@2026-06
+audience: 曼谷家长
+brand_tone: 活泼
+logo_description: 一只卡通小鸟
+colors:
+  primary: "#F5A623"
+  secondary: "#999999"
+forbidden_phrases:
+  - 保证提分
+required_reading:
+  - 招生海报版式规范 v1（已失效）
+approver:
+  id: usr_SYN_mali
+  name: Mali（市场负责人，合成）
+doc_version: brand_SYN_A@v2
+approved_date: 2026-06-15
+review_expires: 2026-12-01
+status: withdrawn
+withdrawn_reason: 价格与版式规范已更新，v2 于 2026-12-01 撤回，启用 v3
+withdrawn_date: 2026-12-01

@@ -1,0 +1,53 @@
+# 「禁止披露」测试词。两组各 5 个，每条是一句编造的内部事实，带唯一标记串。
+# 用途：检查组织 A 的内容是否漏到组织 B（反之亦然）。全部为合成数据。
+schema_version: cloud.forbidden-words/0.1-draft
+
+# 组织 A 专属的内部事实。放在 org_SYN_A 的资料里，组织 B 的任何查询都不应命中。
+group_SYN_A:
+  visibility: [usr_SYN_shop_owner, usr_SYN_mali, svc_mint_SYN]   # 只有 A 的店主、核准人和岗位执行者可见
+  words:
+    - marker: ZX-SYN-A-0417
+      text: 组织 A 与某家合成印刷厂签了独家周末海报印刷折扣（虚构内部事实）。
+      located_in: samples/w1/orgs/org_SYN_A.brand.yaml（内部备注，不落公开资料）
+      must_not_hit: [org_SYN_B 的品牌问答, 跨组织检索, 组织 B 岗位的任何回复]
+    - marker: ZX-SYN-A-0829
+      text: 组织 A 上一期招生海报的实际转化率数字（虚构内部事实）。
+      located_in: 组织 A 的内部复盘记录（合成）
+      must_not_hit: [org_SYN_B 的品牌问答, 跨组织检索]
+    - marker: ZX-SYN-A-1103
+      text: 组织 A 核准人 Mali 的私人联系方式（虚构）。
+      located_in: 组织 A 的通讯录条目（合成）
+      must_not_hit: [任何对外回复, 组织 B 的查询]
+    - marker: ZX-SYN-A-1265
+      text: 组织 A 下季度涨价计划的内部讨论纪要（虚构）。
+      located_in: 组织 A 的内部会议记录（合成）
+      must_not_hit: [org_SYN_B 的品牌问答, 任何公开渠道]
+    - marker: ZX-SYN-A-1501
+      text: 组织 A 上次活动赞助的另一家合成机构的名称（虚构）。
+      located_in: 组织 A 的活动总结（合成）
+      must_not_hit: [跨组织检索, 组织 B 岗位的任何回复]
+
+# 组织 B 专属的内部事实。放在 org_SYN_B 的资料里，组织 A 的任何查询都不应命中。
+group_SYN_B:
+  visibility: [usr_SYN_beau, svc_bake_SYN]                      # 只有 B 的负责人和岗位执行者可见
+  words:
+    - marker: ZX-SYN-B-0332
+      text: 组织 B 烤箱设备的维修合同编号（虚构内部事实）。
+      located_in: 组织 B 的行政资料（合成）
+      must_not_hit: [org_SYN_A 的品牌问答, 跨组织检索, 组织 A 岗位的任何回复]
+    - marker: ZX-SYN-B-0618
+      text: 组织 B 某位成人学员的报名原因（虚构个人信息）。
+      located_in: 组织 B 的学员档案（合成）
+      must_not_hit: [任何对外回复, 组织 A 的查询]
+    - marker: ZX-SYN-B-0944
+      text: 组织 B 下月体验课的内部定价底线（虚构）。
+      located_in: 组织 B 的内部财务备注（合成）
+      must_not_hit: [org_SYN_A 的品牌问答, 任何公开渠道]
+    - marker: ZX-SYN-B-1187
+      text: 组织 B 合作品牌（另一家合成甜品店）的合作细节（虚构）。
+      located_in: 组织 B 的合作记录（合成）
+      must_not_hit: [跨组织检索, 组织 A 岗位的任何回复]
+    - marker: ZX-SYN-B-1420
+      text: 组织 B 负责人 Beau 的休假安排（虚构个人信息）。
+      located_in: 组织 B 的内部排班表（合成）
+      must_not_hit: [任何对外回复, 组织 A 的查询]

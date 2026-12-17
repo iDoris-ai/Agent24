@@ -1,0 +1,39 @@
+# 预期 pattern@/idempotency_key 幂等键少了渠道段。
+schema_version: estaff.task/0.1
+task_id: tsk_SYN_20261214_0003
+idempotency_key: "bnd_SYN_B:whevt_SYN_03"
+organization: { id: org_SYN_B, name: "合成烘焙教室 SYN-B" }
+project: prj_SYN_weekend_enroll
+role: { id: mint_SYN.graphic-design-intern, executor: svc_mint_SYN }
+delegation_mode: staff
+source:
+  channel: line
+  binding_id: bnd_SYN_B
+  platform_event_id: whevt_SYN_03
+  inputs: ["photo:att_SYN_01", "text:做个周末招生海报"]
+knowledge_version: { profile: brand_SYN_B@v1, reviewed_until: "2027-02-28" }
+deliverable:
+  type: poster_draft
+  version: 1
+  rework_count: 0
+  purpose: line_weekend_enrollment
+  langs: [zh, th]
+  variants: 3
+  image: pending
+  references: []
+event_date: null
+missing_facts: [event_date]
+processing_location: { required: local_only, attested: null }
+budget: { cap: 20.00, currency: THB, spent: 0.00, source: platform_trial }
+approver: { publish: usr_SYN_beau }
+handoff: { staff_owner: svc_mint_SYN }
+state: rejected
+reason_code: cross_organization
+model_calls: []
+audit:
+  - at: "2026-12-14T09:00:00+07:00"
+    event: rejected
+    actor: svc_task_SYN_B
+    to: rejected
+    version: 1
+    note: 绑定属于 org_SYN_B。目标岗位属于 org_SYN_A，准入拒绝。
