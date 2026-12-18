@@ -12,7 +12,8 @@ const ID = /^[A-Za-z0-9_-]{1,80}$/
 const BRIEFING_ID = /^[A-Za-z0-9_-]{1,200}$/
 const BRIEFING_DATE = /^\d{4}-\d{2}-\d{2}$/
 /** Feed fetch (15s) plus Sin90's model call (120s in the daemon). */
-const BRIEFING_GENERATE_TIMEOUT_MS = 150_000
+// Slightly past the daemon's 30-minute guard so the daemon reports the timeout itself.
+const BRIEFING_GENERATE_TIMEOUT_MS = 30 * 60_000 + 30_000
 const ISO_WEEK = /^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/
 const TASK_TO = new Set(['planned', 'in_progress', 'done', 'dropped'])
 const WEEK_TO = new Set(['active', 'reviewing', 'closed'])
