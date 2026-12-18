@@ -147,10 +147,13 @@ function domainLabel(lookup: (key: (typeof DOMAIN_KEYS)[keyof typeof DOMAIN_KEYS
 
 /** 默认只展开前几条，和右边「今天先做这三件」对齐；其余点「展开」再看。 */
 const SHOWN = 3
+const DATE_RECHECK_MS = 60_000
 
 export function BriefingCard() {
   const t = useT(briefingMessages)
-  const [date] = useState(localDate)
+  // 窗口可能跨天一直开着：每分钟和点「生成」时都按当前时间重算「今天」，
+  // 不能只取挂载那一刻的日期，否则过了零点还在重生成昨天的。
+  const [date, setDate] = useState(localDate)
   const [view, setView] = useState<Briefing | null>(null)
   const [empty, setEmpty] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -200,6 +203,11 @@ export function BriefingCard() {
     })()
     return () => { cancelled = true }
   }, [date])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setDate(localDate()), DATE_RECHECK_MS)
+    return () => window.clearInterval(timer)
+  }, [])
 
   useEffect(() => {
     if (busy !== 'generate') return
@@ -268,9 +276,11 @@ export function BriefingCard() {
     setHoldSteps(true)
     setProgress(null)
     report(null)
+    const today = localDate()
+    setDate(today)
     try {
       // Through the Sin90 write channel: main attaches the human key Sin90 asks for.
-      const briefing = readBriefing(await sin90Write({ op: 'briefingGenerate', date }))
+      const briefing = readBriefing(await sin90Write({ op: 'briefingGenerate', date: today }))
       setHoldSteps(false)
       if (!briefing) {
         setEmpty(true)
