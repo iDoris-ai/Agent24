@@ -145,8 +145,8 @@ function domainLabel(lookup: (key: (typeof DOMAIN_KEYS)[keyof typeof DOMAIN_KEYS
   return key ? lookup(key) : domain
 }
 
-/** 默认只展开前几条，和右边「今天先做这三件」对齐；其余点「展开」再看。 */
-const SHOWN = 3
+/** 每条只占一行，默认显示 6 条；其余点「展开」再看。 */
+const SHOWN = 6
 const DATE_RECHECK_MS = 60_000
 
 export function BriefingCard() {
