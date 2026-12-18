@@ -26,6 +26,7 @@ let speaks: Array<{ command_id: string; text: string; lang: string }>
 let stops = 0
 let onEvent: ((raw: unknown) => void) | null = null
 const heardIds: string[] = []
+const writes: Array<{ op?: string; date?: string }> = []
 
 function attached(status: string): AttachedView {
   return {
@@ -65,7 +66,8 @@ function mount(): void {
     }
     return { ok: false, status: 404, data: { error: { message: req.path } } }
   })
-  const sin90Write = vi.fn(async (body: { op?: string; ids?: string[] }) => {
+  const sin90Write = vi.fn(async (body: { op?: string; date?: string; ids?: string[] }) => {
+    writes.push({ op: body.op, date: body.date })
     if (body.op === 'briefingGenerate') return generateImpl ? generateImpl() : generated
     for (const id of body.ids ?? []) heardIds.push(id)
     const heard = new Set(heardIds)
@@ -186,6 +188,18 @@ describe('今日简报', () => {
     expect(document.body.textContent).not.toContain('Sin90 did not finish')
     fireEvent.click(screen.getByRole('button', { name: '关闭提示' }))
     expect(document.querySelector('.sin90-briefing-steps')).toBeNull()
+  })
+
+  it('generates for the current day when the window stayed open past midnight', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 17, 23, 50))
+    writes.length = 0
+    mount()
+    expect(await screen.findByText('今天还没有简报')).toBeInTheDocument()
+    vi.setSystemTime(new Date(2026, 11, 18, 11, 25))
+    fireEvent.click(screen.getByRole('button', { name: '生成' }))
+    await waitFor(() => expect(writes.filter((w) => w.op === 'briefingGenerate').map((w) => w.date)).toEqual(['2026-12-18']))
+    vi.useRealTimers()
   })
 
   it('lists the briefing after generate succeeds', async () => {
