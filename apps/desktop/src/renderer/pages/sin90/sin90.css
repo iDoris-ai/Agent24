@@ -54,7 +54,6 @@
 .sin90-task-done { color: var(--muted); text-decoration: line-through; }
 .sin90-briefing-opening { margin: 0 0 8px; color: var(--text); font-size: var(--fs-body); line-height: 1.5; }
 .sin90-briefing-list { max-height: 420px; overflow-y: auto; }
-.sin90-briefing-current .sin90-row-title { color: var(--accent); }
 /* 今天页上方两栏：等高，按钮行贴底 */
 .sin90-today-top { align-items: stretch; }
 .sin90-today-card { display: flex; flex-direction: column; }
@@ -68,9 +67,11 @@
 .sin90-briefing-steps > li { margin: 4px 0; }
 .sin90-briefing-step-detail { display: block; color: var(--muted); font-size: var(--fs-small); }
 .sin90-briefing-step-failed { color: var(--danger); }
-.sin90-briefing-link { color: var(--muted); font-size: var(--fs-small); font-weight: 400; }
-.sin90-briefing-heard,
-.sin90-briefing-heard .sin90-row-title,
+/* 简报每条一行：只显示短标题，点开原文 */
+.sin90-briefing-list > li { padding: 6px 0; }
+.sin90-briefing-link { display: block; width: 100%; overflow: hidden; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: var(--fs-body); text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.sin90-briefing-link:hover { color: var(--accent); text-decoration: underline; }
+.sin90-briefing-current .sin90-briefing-link { color: var(--accent); font-weight: 600; }
 .sin90-briefing-heard .sin90-briefing-link { color: var(--muted); }
 
 /* 今天先做这三件：圆 | 标题 / 方向 | 更多 */

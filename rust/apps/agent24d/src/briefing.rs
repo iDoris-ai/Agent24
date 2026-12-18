@@ -33,9 +33,11 @@ const SIN90_PATH: &str = "/api/v1/sin90/briefings/generate";
 /// Sin90 writes need the human actor key. Only the desktop holds it, so the
 /// caller's header is passed on unchanged and never stored here.
 const ACTOR_KEY_HEADER: &str = "x-sin90-actor-key";
-/// Sin90 distills up to 50 posts with a local model in this one call, so it
-/// waits longer than a normal kernel round trip.
-const SIN90_DEADLINE: Duration = Duration::from_secs(120);
+/// Sin90 distills up to 50 posts with a local model in this one call. Right
+/// after a restart the model is still loading from disk, which alone can take
+/// minutes, so this only guards against a call that never returns — it is not
+/// a performance budget. (Was 120s: a cold start at 2m01s failed for no reason.)
+const SIN90_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Deserialize)]
 struct GenerateRequest {
