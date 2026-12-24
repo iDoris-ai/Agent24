@@ -1,0 +1,55 @@
+import { defineMessages } from '../../i18n'
+
+// 方舟 Ark 卡片的文案。资料包的名称与说明来自 shared/ark-types.ts 的
+// ArkPackView（主进程按清单组装），这里只放卡片自己的文字。
+
+export const arkCardMessages = defineMessages({
+  en: {
+    'title': '方舟 Ark',
+    'sub': 'A survival knowledge base that works with the network down: first aid, water, food, disaster prep. Content downloads from the official Kiwix site at runtime; nothing ships in the installer.',
+    'loading': 'Loading…',
+    'installDefault': 'Get the survival base pack (about {size})',
+    'downloading': 'Downloading {name} {index}/{count} · {received} / {total}',
+    'downloading.runtime': 'the reader',
+    'cancel': 'Cancel',
+    'open': 'Open Ark',
+    'retry': 'Retry',
+    'pack.default': 'Base pack',
+    'pack.installed': 'Downloaded',
+    'pack.download': 'Download',
+    'error.action': 'Action failed: {msg}',
+    'error.unknown': 'Unknown error',
+  },
+  zh: {
+    'title': '方舟 Ark',
+    'sub': '断网也能查的求生知识库：急救、净水、食物、防灾。资料从 Kiwix 官方在线下载，不占安装包。',
+    'loading': '加载中…',
+    'installDefault': '获取求生基础包（约 {size}）',
+    'downloading': '正在下载 {name} {index}/{count} · {received} / {total}',
+    'downloading.runtime': '阅读器',
+    'cancel': '取消',
+    'open': '打开方舟',
+    'retry': '重试',
+    'pack.default': '基础包',
+    'pack.installed': '已下载',
+    'pack.download': '下载',
+    'error.action': '操作失败：{msg}',
+    'error.unknown': '未知错误',
+  },
+  th: {
+    'title': '方舟 Ark',
+    'sub': 'คลังความรู้เอาชีวิตรอดที่ค้นหาได้แม้ไม่มีอินเทอร์เน็ต: ปฐมพยาบาล น้ำ อาหาร และการเตรียมรับภัยพิบัติ เนื้อหาดาวน์โหลดจากเว็บไซต์ Kiwix โดยตรง ไม่ได้รวมในตัวติดตั้ง',
+    'loading': 'กำลังโหลด…',
+    'installDefault': 'รับชุดความรู้เอาชีวิตรอดพื้นฐาน (ประมาณ {size})',
+    'downloading': 'กำลังดาวน์โหลด {name} {index}/{count} · {received} / {total}',
+    'downloading.runtime': 'ตัวอ่าน',
+    'cancel': 'ยกเลิก',
+    'open': 'เปิด Ark',
+    'retry': 'ลองอีกครั้ง',
+    'pack.default': 'ชุดพื้นฐาน',
+    'pack.installed': 'ดาวน์โหลดแล้ว',
+    'pack.download': 'ดาวน์โหลด',
+    'error.action': 'การดำเนินการไม่สำเร็จ: {msg}',
+    'error.unknown': 'ข้อผิดพลาดที่ไม่ทราบสาเหตุ',
+  },
+})

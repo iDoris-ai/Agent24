@@ -63,7 +63,9 @@ import {
   type ModuleActionResult,
   uninstallDocumentsModule,
 } from './documents-module'
-import { tryDataDir } from './data-dir'
+import { dataDir, joinLiteral, tryDataDir } from './data-dir'
+import { ArkComponent, classifyArkUrl, unavailableArkStatus } from './ark/ark-component'
+import { ARK_PACKS } from './ark/ark-manifest'
 import { AgentEarEventLog } from './agentear-log'
 import { ModelCallLog } from './model-call-log'
 import { IpcChannels } from '../shared/ipc-types'
@@ -411,6 +413,43 @@ let presencePoller: PresencePoller | null = null
 let presenceConnection: PresenceConnection | null = null
 let appUpdater: AppUpdater | null = null
 let openDesignComponent: OpenDesignComponentInstaller | null = null
+let ark: ArkComponent | null = null
+let arkWindow: BrowserWindow | null = null
+let arkServerOrigin = ''
+
+/** 方舟阅读器窗口。同一个窗口反复打开；只允许停在 kiwix-serve 的 origin 上。 */
+function openArkWindow(url: string): void {
+  let origin: string
+  try { origin = new URL(url).origin } catch { return }
+  arkServerOrigin = origin
+  const external = (target: string): void => {
+    if (classifyArkUrl(arkServerOrigin, target) !== 'external') return
+    void shell.openExternal(target).catch((err) => console.error('openExternal failed', err))
+  }
+  if (arkWindow && !arkWindow.isDestroyed()) {
+    arkWindow.focus()
+    void arkWindow.loadURL(url)
+    return
+  }
+  const win = new BrowserWindow({
+    width: 1100,
+    height: 800,
+    title: '方舟 Ark',
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  })
+  arkWindow = win
+  win.on('closed', () => { if (arkWindow === win) arkWindow = null })
+  win.webContents.setWindowOpenHandler(({ url: target }) => {
+    external(target)
+    return { action: 'deny' }
+  })
+  win.webContents.on('will-navigate', (event, target) => {
+    if (classifyArkUrl(arkServerOrigin, target) === 'in-app') return
+    event.preventDefault()
+    external(target)
+  })
+  void win.loadURL(url)
+}
 // KB-LITE-02 (3b): the local knowledge base's WeKnora Lite. 3c starts it and supplies the embedding.
 let weknoraLite: WeknoraLiteHost | null = null
 // Loop 9 3c: install-then-launch of that Lite, driven by the Knowledge settings.
@@ -784,6 +823,15 @@ app.whenReady().then(async () => {
   } catch (error) {
     console.error('[main] failed to construct the Open Design component installer', error)
     openDesignComponent = null
+  }
+  try {
+    ark = new ArkComponent({
+      root: joinLiteral(dataDir(), 'components', 'ark'),
+      openWindow: openArkWindow,
+    })
+  } catch (error) {
+    console.error('[main] failed to construct Ark', error)
+    ark = null
   }
   creativeServeWeb = new CreativeServeWeb({
     resourcesPath: process.resourcesPath,
@@ -1271,6 +1319,18 @@ app.whenReady().then(async () => {
       mainWin.webContents.send(IpcChannels.OpenDesignComponentProgress, status)
     }
   })
+  const arkMissing = () => unavailableArkStatus('Ark is unavailable')
+  ipcMain.handle(IpcChannels.ArkStatus, guard(() => ark?.status() ?? arkMissing()))
+  ipcMain.handle(IpcChannels.ArkInstallDefault, guard(() => ark?.installDefault() ?? arkMissing()))
+  ipcMain.handle(IpcChannels.ArkInstallPack, guard((_event, id: unknown) => {
+    if (typeof id !== 'string' || !ARK_PACKS.some((pack) => pack.id === id)) throw new Error('unknown ark pack')
+    return ark?.installPack(id) ?? arkMissing()
+  }))
+  ipcMain.handle(IpcChannels.ArkCancel, guard(() => ark?.cancel() ?? arkMissing()))
+  ipcMain.handle(IpcChannels.ArkOpen, guard(() => ark?.open() ?? arkMissing()))
+  ark?.onProgress((status) => {
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.ArkProgress, status)
+  })
   agentEarBridge.start()
 
   // A3-4 review M5: pull (snapshot on mount) + push (ongoing) for the voice
@@ -1444,6 +1504,7 @@ const shutdown = createCreativeShutdown({
   prepare: () => {
     isQuitting = true
     openDesignComponent?.abort('Agent24 is quitting')
+    ark?.shutdown()
     void presencePoller?.stop()
     void presenceConnection?.stop()
     try {

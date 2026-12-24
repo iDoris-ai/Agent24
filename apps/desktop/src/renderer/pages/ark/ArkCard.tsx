@@ -1,0 +1,160 @@
+// 方舟 Ark 卡片：可选的离线求生知识库。阅读器（kiwix-serve）和资料包（ZIM）
+// 都在运行时从 Kiwix 官方下载，见 shared/ark-types.ts；这里只负责把状态画出来，
+// 把按钮接到 preload 暴露的 ArkApi 上。样式复用 tools.css 的 tl-* 类。
+
+import { useEffect, useState, type ReactNode } from 'react'
+import type { ArkApi, ArkPackView, ArkProgress, ArkStatus } from '../../../shared/ark-types'
+import { useLocale, useT, type Locale } from '../../i18n'
+import { Badge, Button } from '../../ui'
+import { Icon } from '../../components/Icon'
+import { ToolLoading, ToolNotice, ToolProgress } from '../toolParts'
+import { arkCardMessages } from './ArkCard.i18n'
+
+// preload 的方舟接口由另一个 worker 同时写入；这里用局部类型访问，
+// 不依赖 window.agent24 的声明里已经有它。
+const ark = (): ArkApi => (window as unknown as { agent24: ArkApi }).agent24
+
+const GB = 1024 * 1024 * 1024
+const MB = 1024 * 1024
+
+/** 界面上的文件大小：1 GB 以上用 GB，否则用 MB，都保留一位小数。 */
+export function formatSize(bytes: number): string {
+  return bytes >= GB ? `${(bytes / GB).toFixed(1)} GB` : `${(bytes / MB).toFixed(1)} MB`
+}
+
+/** 资料包的三语文本按当前界面语言取，取不到回退英文。 */
+function pick(text: { en: string; zh: string; th: string }, locale: Locale): string {
+  return text[locale] ?? text.en
+}
+
+export function ArkCard() {
+  const t = useT(arkCardMessages)
+  const locale = useLocale()
+  const [status, setStatus] = useState<ArkStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  // IPC 层自己抛的错（接口返回的 error 状态走 status.error）。
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    ark().arkStatus()
+      .then((s) => { if (alive) setStatus(s) })
+      .catch(() => { /* 主进程不可用：保持加载态，不伪造状态 */ })
+    const unsubscribe = ark().onArkProgress((s) => setStatus(s))
+    return () => { alive = false; unsubscribe() }
+  }, [])
+
+  /** 调一个方舟接口，用它返回的状态刷新界面。 */
+  async function run(action: () => Promise<ArkStatus>): Promise<void> {
+    setBusy(true)
+    setActionError(null)
+    try {
+      setStatus(await action())
+    } catch (e) {
+      setActionError(t('error.action', { msg: e instanceof Error ? e.message : String(e) }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const downloading = status?.state === 'downloading'
+  const progress: ArkProgress | null = downloading ? status.progress : null
+
+  const progressName = (): string => {
+    if (!progress) return ''
+    if (progress.item === 'runtime') return t('downloading.runtime')
+    const pack = status?.packs.find((p) => p.id === progress.item)
+    return pack ? pick(pack.title, locale) : progress.item
+  }
+
+  // 「获取求生基础包」按钮上的大小：所有 default 资料包字节数之和，按 GB 一位小数。
+  const defaultBytes = status ? status.packs.filter((p) => p.default).reduce((sum, p) => sum + p.bytes, 0) : 0
+  const defaultSize = `${(defaultBytes / GB).toFixed(1)} GB`
+
+  let action: ReactNode = null
+  if (status?.state === 'absent') {
+    action = (
+      <Button type="button" variant="primary" disabled={busy} onClick={() => void run(() => ark().arkInstallDefault())}>
+        {t('installDefault', { size: defaultSize })}
+      </Button>
+    )
+  } else if (downloading) {
+    action = (
+      <Button type="button" disabled={busy} onClick={() => void run(() => ark().arkCancel())}>
+        {t('cancel')}
+      </Button>
+    )
+  } else if (status?.state === 'ready') {
+    action = (
+      <Button type="button" variant="primary" disabled={busy} onClick={() => void run(() => ark().arkOpen())}>
+        {t('open')}
+      </Button>
+    )
+  }
+
+  function renderPack(pack: ArkPackView) {
+    return (
+      <div key={pack.id} className="tl-row" title={pick(pack.summary, locale)}>
+        <span className="tl-row-icon"><Icon name="book" /></span>
+        <div className="tl-row-main">
+          <div className="tl-row-title">
+            <span>{pick(pack.title, locale)}</span>
+            <span className="tag">{formatSize(pack.bytes)}</span>
+            <span className="tag">{pack.lang}</span>
+            {pack.default && <Badge tone="neutral">{t('pack.default')}</Badge>}
+            {pack.installed && <Badge tone="success">{t('pack.installed')}</Badge>}
+          </div>
+        </div>
+        <div className="tl-row-side">
+          {!pack.installed && !pack.default && (
+            <Button type="button" size="sm" disabled={downloading || busy} onClick={() => void run(() => ark().arkInstallPack(pack.id))}>
+              {t('pack.download')}
+            </Button>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="tl-card">
+      <div className="tl-row tl-row--top">
+        <span className="tl-row-icon"><Icon name="book" /></span>
+        <div className="tl-row-main">
+          <div className="tl-row-title">{t('title')}</div>
+          <div className="tl-row-desc">{t('sub')}</div>
+          {status === null && <ToolLoading>{t('loading')}</ToolLoading>}
+          {progress && (
+            <>
+              <div className="tl-row-desc">
+                {t('downloading', {
+                  name: progressName(),
+                  index: progress.index,
+                  count: progress.count,
+                  received: formatSize(progress.receivedBytes),
+                  total: formatSize(progress.totalBytes),
+                })}
+              </div>
+              <ToolProgress ratio={progress.totalBytes > 0 ? progress.receivedBytes / progress.totalBytes : null} />
+            </>
+          )}
+          {status?.state === 'error' && (
+            <ToolNotice
+              tone="danger"
+              action={
+                <Button type="button" size="sm" disabled={busy} onClick={() => void run(() => ark().arkInstallDefault())}>
+                  {t('retry')}
+                </Button>
+              }
+            >
+              {status.error ?? t('error.unknown')}
+            </ToolNotice>
+          )}
+          {actionError && <ToolNotice tone="danger">{actionError}</ToolNotice>}
+        </div>
+        <div className="tl-row-side">{action}</div>
+      </div>
+      {status?.packs.map(renderPack)}
+    </div>
+  )
+}
