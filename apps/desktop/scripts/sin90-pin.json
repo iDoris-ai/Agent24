@@ -1,13 +1,13 @@
 {
-  "version": "0.10.0",
+  "version": "0.11.0",
   "assets": {
     "arm64": {
-      "name": "sin90-0.10.0-macos-arm64.tar.gz",
-      "sha256": "29ffaecf67b56a01aefc55ba29c6a2c04e2023d6fb230024000d018185d4fe80"
+      "name": "sin90-0.11.0-macos-arm64.tar.gz",
+      "sha256": "9e77a847a1113b584e5c2a4c7d598a0251220a8d47afbae1878d2a40a5aa283c"
     },
     "x64": {
-      "name": "sin90-0.10.0-macos-x64.tar.gz",
-      "sha256": "3f6a58cdd9632403b01b8c92692884b99c91af31300814b7ef6a4eb6bab04dd3"
+      "name": "sin90-0.11.0-macos-x64.tar.gz",
+      "sha256": "d42061746d6c2e3d6db146f59511b922590d01c3c5ec2cce3dd35b9259772415"
     }
   }
 }
