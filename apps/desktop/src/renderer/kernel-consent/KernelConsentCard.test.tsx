@@ -87,7 +87,7 @@ describe('KernelConsentCard', () => {
     render(<KernelConsentCard name="widget" />)
     await screen.findByRole('checkbox', { name: 'Send events under this module\'s name' })
     act(() => setLocale('zh'))
-    expect(screen.getByRole('checkbox', { name: '以这个模块的名字发出事件' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '以它自己的名字发出事件' })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: '让内核替它调用模型' })).toBeChecked()
     expect(screen.getByText('这个系统上看不到签名团队')).toBeInTheDocument()
     expect(screen.getByText('本机安装')).toBeInTheDocument()

@@ -179,7 +179,7 @@ describe('CapabilitiesPage', () => {
     expect(within(row('Documents')).queryByRole('textbox')).not.toBeInTheDocument()
 
     act(() => setLocale('zh'))
-    expect(within(row('文档')).getByText('内核能力：以这个模块的名字发出事件')).toBeInTheDocument()
+    expect(within(row('文档')).getByText('内核能力：以它自己的名字发出事件')).toBeInTheDocument()
     expect(within(row('Sin90')).getByText('内核能力：无')).toBeInTheDocument()
     act(() => setLocale('th'))
     expect(within(row('เอกสาร')).getByText('ความสามารถเคอร์เนล: ส่งเหตุการณ์ในชื่อของโมดูลนี้')).toBeInTheDocument()
@@ -221,7 +221,7 @@ describe('CapabilitiesPage', () => {
 
     act(() => setLocale('zh'))
     expect(within(row('文档')).getByText('已隔离')).toBeInTheDocument()
-    expect(within(row('Sin90')).getByText('未隔离 · 此类组件暂不隔离')).toBeInTheDocument()
+    expect(within(row('Sin90')).getByText('未隔离 · 这类能力暂不隔离')).toBeInTheDocument()
     expect(within(row('知识库')).getByText('未隔离 · 此平台暂不支持隔离')).toBeInTheDocument()
     act(() => setLocale('th'))
     expect(within(row('เอกสาร')).getByText('แยกส่วนแล้ว')).toBeInTheDocument()
@@ -351,9 +351,9 @@ describe('CapabilitiesPage — mount controls', () => {
       }),
     })
     fireEvent.click(await screen.findByRole('button', { name: '启用' }))
-    expect(await screen.findByRole('checkbox', { name: '以这个模块的名字发出事件' })).toBeChecked()
+    expect(await screen.findByRole('checkbox', { name: '以它自己的名字发出事件' })).toBeChecked()
     fireEvent.click(screen.getByRole('button', { name: '继续' }))
-    expect(await screen.findByText(/模块还在，只是没有内核能力/)).toBeInTheDocument()
+    expect(await screen.findByText(/它还在，只是没有内核能力/)).toBeInTheDocument()
     expect(within(row('Sin90')).getByText('已挂载')).toBeInTheDocument()
     expect(screen.queryByText('失败')).not.toBeInTheDocument()
     expect(osModuleSetEnabled).toHaveBeenCalledWith('sin90', true)
