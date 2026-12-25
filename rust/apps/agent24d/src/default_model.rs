@@ -157,6 +157,9 @@ pub(crate) async fn seed_from_idoris(
             return;
         }
         if std::time::Instant::now() + IDORIS_POLL_INTERVAL > deadline {
+            tracing::warn!(
+                "gave up checking the default chat model against iDoris after one minute"
+            );
             return;
         }
         tokio::time::sleep(IDORIS_POLL_INTERVAL).await;
@@ -205,7 +208,12 @@ async fn poll_idoris_default(
                 tracing::warn!(
                     "saved default chat model {saved} is no longer installed; iDoris did not take {model}: {code:?}"
                 );
-                return Poll::Settled;
+                // iDoris is usually still provisioning right after start.
+                return if code == agent24_idoris::idoris_host::Code::Busy {
+                    Poll::Retry
+                } else {
+                    Poll::Settled
+                };
             }
             match store_default(kv, &model).await {
                 Ok(()) => {
@@ -264,14 +272,11 @@ async fn read_recommendation(
 
 /// Installed model ids. `None` when neither the data API nor the CLI answered
 /// with the local-models document.
-async fn read_installed_ids(
-    host: &agent24_idoris::idoris_host::IdorisHost,
-) -> Option<Vec<String>> {
+async fn read_installed_ids(host: &agent24_idoris::idoris_host::IdorisHost) -> Option<Vec<String>> {
     let value = if let Some(value) = host.read_data_json("/v1/models/local").await {
         value
     } else {
-        host.read_model_cli(&["models", "local", "--json"])
-            .await?
+        host.read_model_cli(&["models", "local", "--json"]).await?
     };
     parse_installed_ids(&value)
 }
@@ -361,11 +366,7 @@ mod tests {
         let recommendation = recommendation(true, &[("Qwen3-8B-4bit", true)]);
         let empty: &[String] = &[];
         assert_eq!(
-            decide_default_model(
-                Some("Qwen3.6-27B-MLX-6bit"),
-                Some(empty),
-                &recommendation
-            ),
+            decide_default_model(Some("Qwen3.6-27B-MLX-6bit"), Some(empty), &recommendation),
             DefaultModelDecision::Keep,
         );
         assert_eq!(

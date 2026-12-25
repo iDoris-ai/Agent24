@@ -904,6 +904,82 @@ async fn explicit_replace_retires_old_key_only_after_success_and_saves_no_omlx_k
     x.assert_safe();
 }
 
+/// UI-108: the saved default model was deleted from oMLX and the committed
+/// connection bound deep to that same old daily model. replace_daily_model must
+/// move the deep binding along with the daily one; left pointing at the deleted
+/// model, the connect's model check returns Code::ModelNotFound and the default
+/// can never be changed again.
+#[tokio::test]
+async fn replace_daily_model_moves_a_deep_binding_that_followed_the_old_daily() {
+    let x = ConnectedFixture::new().await;
+    x.installed().await;
+    x.scenario(json!({"local_models": [
+        {"omlx_id": "old-model", "kind": "chat", "size_bytes": 42}
+    ]}));
+    let mut request = x.request();
+    request.daily_model = "old-model".into();
+    request.deep_model = Some("old-model".into());
+    request.consent = None;
+    let op = x.f.host.connect(request, Some("bind-old")).await.unwrap();
+    assert_eq!(x.f.complete(&op).await.result, Some(Outcome::Succeeded));
+    // The old daily model is deleted; only the new one remains in oMLX.
+    x.scenario(json!({"local_models": [
+        {"omlx_id": "new-model", "kind": "chat", "size_bytes": 42}
+    ]}));
+    x.f.host.replace_daily_model("new-model").await.unwrap();
+    let record = x.f.host.inner.lock().await.installation.clone().unwrap();
+    let connection = record.connection.unwrap();
+    assert_eq!(connection.daily_model, "new-model");
+    assert_eq!(connection.deep_model.as_deref(), Some("new-model"));
+    assert_eq!(x.f.host.daily_model().await.as_deref(), Some("new-model"));
+    let saved: Installation =
+        serde_json::from_slice(&fs::read(x.f.host.root.join("installation.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        saved.connection.unwrap().deep_model.as_deref(),
+        Some("new-model")
+    );
+    x.f.host.shutdown().await.unwrap();
+    x.f.assert_clean();
+    x.assert_safe();
+}
+
+/// Control for the test above: a deep binding that names another still-installed
+/// model never followed the daily model, so replacing the daily model must leave
+/// it untouched.
+#[tokio::test]
+async fn replace_daily_model_keeps_an_independent_deep_binding() {
+    let x = ConnectedFixture::new().await;
+    x.installed().await;
+    x.scenario(json!({"local_models": [
+        {"omlx_id": "old-model", "kind": "chat", "size_bytes": 42},
+        {"omlx_id": "Hand-Deep", "kind": "chat", "size_bytes": 42}
+    ]}));
+    let mut request = x.request();
+    request.daily_model = "old-model".into();
+    request.deep_model = Some("Hand-Deep".into());
+    request.consent = None;
+    let op =
+        x.f.host
+            .connect(request, Some("bind-old-independent-deep"))
+            .await
+            .unwrap();
+    assert_eq!(x.f.complete(&op).await.result, Some(Outcome::Succeeded));
+    // old-model is deleted; Hand-Deep and the replacement remain installed.
+    x.scenario(json!({"local_models": [
+        {"omlx_id": "Hand-Deep", "kind": "chat", "size_bytes": 42},
+        {"omlx_id": "new-model", "kind": "chat", "size_bytes": 42}
+    ]}));
+    x.f.host.replace_daily_model("new-model").await.unwrap();
+    let record = x.f.host.inner.lock().await.installation.clone().unwrap();
+    let connection = record.connection.unwrap();
+    assert_eq!(connection.daily_model, "new-model");
+    assert_eq!(connection.deep_model.as_deref(), Some("Hand-Deep"));
+    x.f.host.shutdown().await.unwrap();
+    x.f.assert_clean();
+    x.assert_safe();
+}
+
 #[tokio::test]
 async fn failed_replace_preserves_old_key_and_configuration_for_restart() {
     let x = ConnectedFixture::new().await;
