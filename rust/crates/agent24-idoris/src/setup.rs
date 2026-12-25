@@ -36,9 +36,9 @@ impl Role {
         }
     }
 }
-impl TryFrom<&str> for Role {
-    type Error = SetupError;
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+impl std::str::FromStr for Role {
+    type Err = SetupError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "daily" => Ok(Self::Daily),
             "deep" => Ok(Self::Deep),
