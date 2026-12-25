@@ -4,14 +4,8 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import ModulesManagerPage from './ModulesManager'
 import { setLocale } from '../i18n'
 import type { DomainOsList, DomainOsView } from './agent/api'
-import type { ArkStatus } from '../../shared/ark-types'
 
 const EMPTY_OS_LIST: DomainOsList = { modules: [] }
-
-// 方舟 Ark 卡片随页面一起挂载；这里给它一个「什么都没装」的状态。
-const ARK_ABSENT: ArkStatus = {
-  state: 'absent', runtimeInstalled: false, packs: [], progress: null, error: null, serverUrl: null,
-}
 
 type DocStatus = { bundled: boolean; installed: boolean; externalDaemon: boolean }
 type Res = { ok: boolean; status: number; data: unknown }
@@ -51,12 +45,6 @@ function mount(opts: {
     osModuleUninstall,
     osModuleInstallBundled,
     documents: { moduleStatus },
-    arkStatus: vi.fn(() => Promise.resolve(ARK_ABSENT)),
-    arkInstallDefault: vi.fn(() => Promise.resolve(ARK_ABSENT)),
-    arkInstallPack: vi.fn(() => Promise.resolve(ARK_ABSENT)),
-    arkCancel: vi.fn(() => Promise.resolve(ARK_ABSENT)),
-    arkOpen: vi.fn(() => Promise.resolve(ARK_ABSENT)),
-    onArkProgress: vi.fn(() => () => {}),
   } as never
   render(<ModulesManagerPage />)
   return { backendProxy, osModuleSetEnabled, osModuleUninstall, osModuleInstallBundled, moduleStatus }
@@ -75,13 +63,6 @@ describe('ModulesManagerPage — English default', () => {
     mount()
     expect(screen.getByText('Module management')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByText('No OS modules mounted')).toBeInTheDocument())
-  })
-
-  it('renders the optional-modules group with the Ark card below the OS modules', async () => {
-    mount()
-    expect(await screen.findByText('Optional modules')).toBeInTheDocument()
-    expect(screen.getByText('方舟 Ark')).toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: /Get the survival base pack/ })).toBeInTheDocument()
   })
 })
 
