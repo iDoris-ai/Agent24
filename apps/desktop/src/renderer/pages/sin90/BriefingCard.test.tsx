@@ -211,18 +211,18 @@ describe('今日简报', () => {
     expect(screen.getByText('原文乙')).toBeInTheDocument()
   })
 
-  it('puts the date and count beside the title and shows six items until expanded', async () => {
+  it('puts the date and count beside the title and shows five items until expanded', async () => {
     const items = ['一', '二', '三', '四', '五', '六', '七', '八'].map((n, i) => ({ id: `k${i}`, sentence: `第${n}句。`, title: `原文${n}`, url: `https://blog.mushroom.cv/blog/${i}/`, heard: false }))
     today = { ok: true, status: 200, data: { ...SAMPLE, items } }
     mount()
     expect(await screen.findByText('12 月 4 日 · 8 条')).toBeInTheDocument()
     expect(screen.queryByText('今天两件事。')).not.toBeInTheDocument()
-    expect(screen.getByText('原文六')).toBeInTheDocument()
-    expect(screen.queryByText('原文七')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 2 条' }))
+    expect(screen.getByText('原文五')).toBeInTheDocument()
+    expect(screen.queryByText('原文六')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 3 条' }))
     expect(screen.getByText('原文八')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
-    expect(screen.queryByText('原文七')).not.toBeInTheDocument()
+    expect(screen.queryByText('原文六')).not.toBeInTheDocument()
   })
 
   it('speaks the opening, then each sentence, and marks that sentence heard', async () => {

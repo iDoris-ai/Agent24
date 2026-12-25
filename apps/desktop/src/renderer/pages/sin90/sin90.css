@@ -53,7 +53,9 @@
 .sin90-task-title { min-width: 0; color: var(--text); font-size: var(--fs-body); font-weight: 600; overflow-wrap: anywhere; }
 .sin90-task-done { color: var(--muted); text-decoration: line-through; }
 .sin90-briefing-opening { margin: 0 0 8px; color: var(--text); font-size: var(--fs-body); line-height: 1.5; }
-.sin90-briefing-list { max-height: 420px; overflow-y: auto; }
+.sin90-briefing-list { display: grid; grid-auto-flow: column; align-content: start; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; max-height: 420px; overflow-y: auto; }
+.sin90-briefing-list > li + li { border-top: 0; }
+.sin90-today-card .sin90-briefing-list > li:nth-child(n) { padding: 6px 0; }
 /* 今天页上方两栏：等高，按钮行贴底 */
 .sin90-today-top { align-items: stretch; }
 .sin90-today-card { display: flex; flex-direction: column; }
