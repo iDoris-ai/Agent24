@@ -4,6 +4,7 @@
 
 - 状态：**已接受（r2，Fable 评审后修订）**（2026-11-01，jason 认可；r2 落实评审项 H1、H2、H3、M8、M9、M12，见各节）
 - r3（2026-11-04 生效：David 11-02 定，见 [#1159 评论](https://github.com/iDoris-ai/Agent24/issues/1159#issuecomment-6571394580)；jason 11-04 [确认](https://github.com/iDoris-ai/Agent24/issues/1159#issuecomment-6629438554)）：规则 1 补「能力内部的处理模型」一条；规则 2 补第一方预装能力；§2.2、§2.3、§3 与 §5 的 OCR 例子改为 Documents 的内部引擎
+- r4（2026-12-25，jason 拍板）：对内统一称**「模块」**（module）。「组件」（component）是它的旧称，两者是同一个东西。本文和既有 ADR 正文里的「组件」一律读作「模块」，不逐处改写；新文档、新界面文案统一写「模块」。接口路径 `/api/v1/components`、ADR-038 的标题、清单字段和代码标识符不改。见 §4。
 - 地位：总纲。之后所有关于扩展、组件、技能的 ADR，都要用本文的概念和名词。
 - 相关：[ADR-038 组件契约 v1](ADR-038-component-contract-v1.md)、[ADR-K1-01 模块工具契约](ADR-K1-01-module-tool-contract.md)、[可进化性评估](../architecture/EVOLVABILITY-ASSESSMENT-2026-11-01.md)
 
@@ -65,9 +66,9 @@ Agent24 先后出现过这些扩展名词：进程内 DomainModule、领域 OS�
 
 | 内部名词 | 含义 | 规范 |
 |---|---|---|
-| **组件**（component） | 能力的安装包。一个组件提供一项或多项能力，也可以附带技能。清单里提供的能力写在 `provides`，需要本体给的权限写在 `requires`；**不再有叫 `capabilities` 的字段** | ADR-038 D9 |
-| **模块**（module） | ADR-K1-01 / K1-03 和 `DomainOsManifest` 里的 module，就是组件；`module_id` = 组件 id。新文档统一写组件 | ADR-038 D9 |
-| **运行形态** | 组件怎么跑：进程内、子进程 CLI、常驻服务（HTTP）、附着（attach）、sidecar、MCP server、远端服务 | ADR-038 D4 |
+| **模块**（module） | 能力的安装包：凡是装上去的东西都是模块。一个模块提供一项或多项能力，也可以附带技能。清单里提供的能力写在 `provides`，需要本体给的权限写在 `requires`；**不再有叫 `capabilities` 的字段**。ADR-K1-01 / K1-03 和 `DomainOsManifest` 里的 module 就是它，`module_id` = 模块 id。**新文档统一写模块**（r4） | ADR-038 D9 |
+| **组件**（component） | 模块的旧称（r3 及之前、ADR-038 正文、`/api/v1/components`）。同一个东西，不是另一层概念 | ADR-038 D9 |
+| **运行形态**（接入方式） | 模块怎么跑、怎么接进本体，一共七种：进程内、子进程 CLI、常驻服务（HTTP）、附着（attach：进程由用户或模块自己启动，再向已在运行的本体登记，例如 AgentEar）、sidecar（由外壳托管的独立程序，例如 Open Design）、MCP server、远端服务 | ADR-038 D4 |
 | **工具**（tool） | 能力暴露给技能和 agent 的调用接口，有 schema 和风险等级，统一走审批。工具名是 `<组件 id>.<operation>` | ADR-K1-01 |
 | **资源** | 本体管理的工作区、文件、会话。完整系统的工作区也是这里的资源 | 现有 workspace 设计、ADR-004 |
 
@@ -85,7 +86,7 @@ Agent24 先后出现过这些扩展名词：进程内 DomainModule、领域 OS�
 | 旧名词 | 归为 |
 |---|---|
 | 进程内 DomainModule | 组件，运行形态是进程内 |
-| 模块 / `module_id`（ADR-K1-01、K1-03、manifest `name`） | 组件 / 组件 id |
+| 组件 / 组件 id（ADR-038、r3 及之前的文档） | 模块 / 模块 id（r4：同义，统一写模块） |
 | 领域 OS（Sin90 / Cos72） | 组件（领域包），里面的每一项各自归为能力或技能 |
 | 附着模块（AgentEar） | 组件，运行形态是 attach |
 | Sidecar（Open Design） | 组件，运行形态是 sidecar，提供完整系统能力 |

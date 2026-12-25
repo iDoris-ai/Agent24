@@ -22,7 +22,7 @@
 
 | 编号 | 标题 | 状态 | 位置 | 一句话决策 | 关联 |
 |---|---|---|---|---|---|
-| ADR-039 | [概念模型：本体、能力、技能](ADR-039-concept-model.md) | 已接受（原文：已接受（r2，Fable 评审后修订）） | adr/ | 一个本体加两个概念（能力、技能）；对外只说这些，其余名词归入对内实现；新东西按此归类 | 上位于 ADR-038/040–043；[可进化性评估](../architecture/EVOLVABILITY-ASSESSMENT-2026-11-01.md)；ADR-K1-01、ADR-K1-03、ADR-004（未标明体系） |
+| ADR-039 | [概念模型：本体、能力、技能](ADR-039-concept-model.md) | 已接受（原文：已接受（r2，Fable 评审后修订）） | adr/ | 一个本体加两个概念（能力、技能）；对外只说这些，其余名词归入对内实现；新东西按此归类；对内统一称「模块」，「组件」是旧称（r4，2026-12-25） | 上位于 ADR-038/040–043；[可进化性评估](../architecture/EVOLVABILITY-ASSESSMENT-2026-11-01.md)；ADR-K1-01、ADR-K1-03、ADR-004（未标明体系） |
 | ADR-037 | [产品形态与进程模型：agent24d 是本体，外壳都是客户端](../decision.md) | 已接受（决策 1–5；决策 6 待遥控设计） | 日志 | 守护进程常驻为本体，外壳只做客户端；手机遥控不直连，以此取代旧的直连方案 | ADR-020、ADR-022、ADR-027；[事实清单](../tracking/2026-10-26/SOURCE-ADR-037-facts.md)；ADR-023、ADR-026、ADR-029、ADR-031、ADR-032、ADR-035、ADR-036、ADR-OD-004、ADR-OD-005 |
 | ADR-026 | [Agent24 采用 Rust Core + Polyglot Worker 架构](../ADR-026-rust-core-polyglot.md) | 已接受（原文：采纳） | docs/ | 内核用 Rust，Python 只做 ML Worker；含 §6.5 的 11 条设计硬约束（第 2 条：审批请求-响应、fail-closed） | 取代 ADR-023、部分取代 ADR-024；收缩 ADR-016（docs/）；[分层总览](../ARCHITECTURE-LAYERS.md)；ADR-017、ADR-019、ADR-022 |
 | ADR-003 | [模块按「服务对象」分三层（Base/Community/Personal）](../decision.md) | 已接受（原文：采纳） | 日志 | 主分类按服务对象，用前缀区分基础、社区和个人模块 | ADR-002 |
