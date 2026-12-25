@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import {
   CapabilitiesContext,
   NavPrefsContext,
@@ -12,25 +12,25 @@ import CapabilitiesPage from './Capabilities'
 import { capabilitiesMessages } from './Capabilities.i18n'
 import { CAPABILITIES } from '../capabilities/registry'
 import { registerDynamicMessages } from '../capabilities/capabilities.i18n'
+import type { DomainOsList, DomainOsView } from './agent/api'
 
 // Shuffled on purpose: group order must follow CAPABILITY_GROUPS, and order
 // inside a group must follow the defs array, not a sort by name.
 const translateKeys = registerDynamicMessages('translate', 'Translate', 'Translate text')
 const DEFS: CapabilityDef[] = ['schedules', 'design', 'assistant', 'translate', 'knowledgeBase', 'sin90', 'documents'].map(id => {
-  if (id === 'translate') return { id, group: 'tools', ...translateKeys, builtin: false, page: 'translate' }
+  if (id === 'translate') return { id, group: 'domainOs', ...translateKeys, builtin: false, page: 'translate' }
   const def = CAPABILITIES.find(def => def.id === id)
   if (!def) throw new Error(`Missing capability ${id}`)
   return def
 })
 
 
-const GROUP_TITLES = ['Office', 'Knowledge', 'Creative', 'Domain OS', 'Tools', 'Services']
+const GROUP_TITLES = ['Office', 'Knowledge', 'Creative', 'Domain OS', 'Services']
 const GROUP_BLURBS = [
   'Built into Agent24',
   'Separate services: on this Mac or your team server',
   'Large, downloaded on demand',
   'Sin90 ships with Agent24',
-  'Small actions Assistant and Documents can use',
   'Background parts of Agent24',
 ]
 
@@ -72,16 +72,16 @@ function pinButton(name: string, label: string) {
 describe('CapabilitiesPage', () => {
   it('groups defs in CAPABILITY_GROUPS order, with a title and blurb, skipping empty groups', () => {
     renderPage({
-      defs: DEFS.filter((d) => d.group !== 'tools'),
+      defs: DEFS.filter((d) => d.group !== 'services'),
     })
     expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
-      ...GROUP_TITLES.filter((title) => title !== 'Tools'),
+      ...GROUP_TITLES.filter((title) => title !== 'Services'),
       'Skills',
     ])
     for (const blurb of GROUP_BLURBS.filter((text) => text !== GROUP_BLURBS[4])) {
       expect(screen.getByText(blurb)).toBeInTheDocument()
     }
-    expect(screen.queryByRole('heading', { level: 2, name: 'Tools' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 2, name: 'Services' })).not.toBeInTheDocument()
     expect(screen.queryByText(GROUP_BLURBS[4])).not.toBeInTheDocument()
     const office = screen.getByRole('region', { name: 'Office' })
     expect(within(office).getAllByRole('listitem').map((li) => li.getAttribute('aria-label'))).toEqual([
@@ -260,5 +260,194 @@ describe('CapabilitiesPage', () => {
     expect(screen.getByText('มากับ Agent24')).toBeInTheDocument()
     expect(within(row('เอกสาร')).getByText('นำเข้า อ่าน และทำงานกับเอกสารของคุณ')).toBeInTheDocument()
     act(() => setLocale('en'))
+  })
+})
+
+const EMPTY_OS_LIST: DomainOsList = { modules: [] }
+type DocStatus = { bundled: boolean; installed: boolean; externalDaemon: boolean }
+type Res = { ok: boolean; status: number; data: unknown }
+
+function mountOs(opts: {
+  osList?: DomainOsList
+  onOsPatch?: (name: string, enabled: boolean) => DomainOsList
+  docStatus?: () => DocStatus
+  uninstall?: () => Promise<Res>
+  install?: () => Promise<Res>
+  kernelConsent?: () => unknown
+} = {}) {
+  const backendProxy = vi.fn((req: { method: string; path: string; body?: unknown }) => {
+    if (req.method === 'GET' && req.path === '/api/v1/os') {
+      return Promise.resolve({ ok: true, status: 200, data: opts.osList ?? EMPTY_OS_LIST })
+    }
+    if (req.method === 'GET' && req.path.endsWith('/kernel-consent') && opts.kernelConsent) {
+      return Promise.resolve({ ok: true, status: 200, data: opts.kernelConsent() })
+    }
+    if (req.method === 'POST' && req.path.endsWith('/kernel-consent')) {
+      return Promise.resolve({ ok: false, status: 403, data: { error: { code: 'presence_denied', message: 'no' } } })
+    }
+    return Promise.resolve({ ok: true, status: 200, data: {} })
+  })
+  const osModuleSetEnabled = vi.fn((name: string, enabled: boolean) => {
+    const data = opts.onOsPatch ? opts.onOsPatch(name, enabled) : EMPTY_OS_LIST
+    return Promise.resolve({ ok: true, status: 200, data })
+  })
+  const ok = (): Promise<Res> => Promise.resolve({ ok: true, status: 200, data: { ok: true } })
+  const osModuleUninstall = vi.fn(opts.uninstall ?? ok)
+  const osModuleInstallBundled = vi.fn(opts.install ?? ok)
+  const moduleStatus = vi.fn(() => Promise.resolve(opts.docStatus?.() ?? { bundled: false, installed: false, externalDaemon: false }))
+  window.agent24 = {
+    backendProxy,
+    osModuleSetEnabled,
+    osModuleUninstall,
+    osModuleInstallBundled,
+    documents: { moduleStatus },
+  } as never
+  renderPage()
+  return { backendProxy, osModuleSetEnabled, osModuleUninstall, osModuleInstallBundled, moduleStatus }
+}
+
+const SIN90: DomainOsView = {
+  name: 'sin90', namespace: '/api/v1/sin90', version: '0.5.0', enabled: true,
+  state: 'mounted', granted: ['events', 'scheduler'], missing_models: [],
+  resources: 'ok', restart_required: false,
+}
+
+describe('CapabilitiesPage — mount controls', () => {
+  beforeEach(() => { vi.restoreAllMocks(); setLocale('zh') })
+
+  it('shows version and mount state on the Sin90 card, without the route or granted tags', async () => {
+    const { backendProxy } = mountOs({ osList: { modules: [SIN90] } })
+    await waitFor(() => expect(within(row('Sin90')).getByText('v0.5.0')).toBeInTheDocument())
+    expect(within(row('Sin90')).getByText('已挂载')).toBeInTheDocument()
+    expect(within(row('Sin90')).queryByText('/api/v1/sin90')).not.toBeInTheDocument()
+    expect(within(row('Sin90')).queryByText('events')).not.toBeInTheDocument()
+    expect(within(row('Sin90')).queryByText('scheduler')).not.toBeInTheDocument()
+    expect(backendProxy).toHaveBeenCalledWith({ method: 'GET', path: '/api/v1/os' })
+  })
+
+  it('shows missing models and a restart-required badge when reported', async () => {
+    mountOs({
+      osList: {
+        modules: [{ ...SIN90, resources: 'missing', missing_models: ['Qwen3-8B-4bit'], restart_required: true }],
+      },
+    })
+    await waitFor(() => expect(within(row('Sin90')).getByText(/缺少模型：Qwen3-8B-4bit/)).toBeInTheDocument())
+    expect(within(row('Sin90')).getByText('需重启')).toBeInTheDocument()
+  })
+
+  it('a registry_error from the daemon is surfaced', async () => {
+    mountOs({ osList: { modules: [], registry_error: 'os.json disables ["ghost"]' } })
+    await waitFor(() => expect(screen.getByText('os.json disables ["ghost"]')).toBeInTheDocument())
+  })
+
+  it('enabling Sin90 when it still needs consent shows the card, and a denial leaves it mounted', async () => {
+    const off: DomainOsView = { ...SIN90, enabled: false, state: 'disabled', granted: [] }
+    const { osModuleSetEnabled } = mountOs({
+      osList: { modules: [off] },
+      onOsPatch: () => ({ modules: [{ ...off, enabled: true, state: 'mounted' }] }),
+      kernelConsent: () => ({
+        module: 'sin90', class: 'missing', fingerprint: 'k=events;o=', version: '0.5.0',
+        team: null, origin: 'local', isolated: true, capabilities: ['events'], consented: null,
+      }),
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '启用' }))
+    expect(await screen.findByRole('checkbox', { name: '以这个模块的名字发出事件' })).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: '继续' }))
+    expect(await screen.findByText(/模块还在，只是没有内核能力/)).toBeInTheDocument()
+    expect(within(row('Sin90')).getByText('已挂载')).toBeInTheDocument()
+    expect(screen.queryByText('失败')).not.toBeInTheDocument()
+    expect(osModuleSetEnabled).toHaveBeenCalledWith('sin90', true)
+  })
+
+  it('clicking 停用 turns that card off and refreshes from the response', async () => {
+    const { osModuleSetEnabled } = mountOs({
+      osList: { modules: [SIN90] },
+      onOsPatch: (name, enabled) => ({ modules: [{ ...SIN90, name, enabled, state: enabled ? 'mounted' : 'disabled' }] }),
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '停用' }))
+    await waitFor(() => expect(within(row('Sin90')).getByText('已停用')).toBeInTheDocument())
+    expect(osModuleSetEnabled).toHaveBeenCalledWith('sin90', false)
+    expect(within(row('Sin90')).getByRole('button', { name: '启用' })).toBeInTheDocument()
+  })
+})
+
+describe('CapabilitiesPage — documents uninstall / install', () => {
+  beforeEach(() => { vi.restoreAllMocks(); setLocale('zh') })
+  const DOCS: DomainOsView = {
+    name: 'documents', namespace: '/api/v1/documents', version: '0.2.0', enabled: true,
+    state: 'mounted', granted: ['events', 'models'], missing_models: [], resources: 'ok', restart_required: false,
+  }
+
+  it('installed and listed: an Uninstall button on the documents card only', async () => {
+    const { osModuleUninstall, backendProxy } = mountOs({
+      osList: { modules: [SIN90, DOCS] },
+      docStatus: () => ({ bundled: true, installed: true, externalDaemon: false }),
+    })
+    const button = await within(row('文档')).findByRole('button', { name: '卸载' })
+    expect(screen.getAllByRole('button', { name: '卸载' })).toHaveLength(1)
+    expect(within(row('文档')).getByText('v0.2.0')).toBeInTheDocument()
+    expect(within(row('文档')).queryByText('events')).not.toBeInTheDocument()
+    fireEvent.click(button)
+    await waitFor(() => expect(osModuleUninstall).toHaveBeenCalledOnce())
+    await waitFor(() => expect(backendProxy.mock.calls.filter(([r]) => r.path === '/api/v1/os').length).toBe(2))
+  })
+
+  it('uninstalled but the daemon still lists it: says to restart, no buttons for it', async () => {
+    mountOs({ osList: { modules: [DOCS] }, docStatus: () => ({ bundled: true, installed: false, externalDaemon: true }) })
+    expect(await within(row('文档')).findByText('已卸载，重启 daemon 后生效')).toBeInTheDocument()
+    expect(within(row('文档')).getByText(/agent24 daemon stop && agent24 daemon start/)).toBeInTheDocument()
+    expect(within(row('文档')).queryByRole('button', { name: '卸载' })).toBeNull()
+    expect(within(row('文档')).queryByRole('button', { name: '安装' })).toBeNull()
+    expect(within(row('文档')).queryByRole('button', { name: '停用' })).toBeNull()
+  })
+
+  it('a failed install keeps the Install button, with the error beside it', async () => {
+    const fail = (): Promise<Res> => Promise.resolve({ ok: false, status: 500, data: { error: { code: 'signature_invalid', message: '失败：a sealed resource is missing or invalid' } } })
+    mountOs({ osList: { modules: [SIN90] }, docStatus: () => ({ bundled: true, installed: false, externalDaemon: false }), install: fail })
+    fireEvent.click(await within(row('文档')).findByRole('button', { name: '安装' }))
+    expect(await screen.findByText(/安装文档失败：.*sealed resource/)).toBeInTheDocument()
+    await waitFor(() => expect(within(row('文档')).getByRole('button', { name: '安装' })).toBeEnabled())
+    expect(screen.getByText('Sin90')).toBeInTheDocument()
+  })
+
+  it('not installed and the app carries it: an Install button on the documents card', async () => {
+    let status: DocStatus = { bundled: true, installed: false, externalDaemon: false }
+    const { osModuleInstallBundled } = mountOs({
+      osList: { modules: [SIN90] },
+      docStatus: () => status,
+      install: () => { status = { ...status, installed: true }; return Promise.resolve({ ok: true, status: 200, data: { ok: true } }) },
+    })
+    expect(await within(row('文档')).findByText('未安装。Agent24 自带，可在这里安装。')).toBeInTheDocument()
+    fireEvent.click(within(row('文档')).getByRole('button', { name: '安装' }))
+    await waitFor(() => expect(osModuleInstallBundled).toHaveBeenCalledOnce())
+    expect(await within(row('文档')).findByText('已安装，daemon 重启后挂载。')).toBeInTheDocument()
+    expect(within(row('文档')).queryByRole('button', { name: '安装' })).toBeNull()
+  })
+
+  it('installed but not listed, daemon started outside the app: the CLI restart command', async () => {
+    mountOs({ osList: { modules: [] }, docStatus: () => ({ bundled: true, installed: true, externalDaemon: true }) })
+    expect(await within(row('文档')).findByText(/agent24 daemon stop && agent24 daemon start/)).toBeInTheDocument()
+  })
+
+  it('no bundle and not installed: the documents card has no install control', async () => {
+    mountOs({ osList: { modules: [SIN90] }, docStatus: () => ({ bundled: false, installed: false, externalDaemon: false }) })
+    await screen.findByText('Sin90')
+    expect(within(row('文档')).queryByRole('button', { name: '安装' })).toBeNull()
+    expect(within(row('文档')).queryByText(/未安装/)).toBeNull()
+  })
+
+  it('a failure is shown with its message, after the list is read again', async () => {
+    const fail = (): Promise<Res> => Promise.resolve({ ok: false, status: 500, data: { error: { code: 'cli_failed', message: '失败：agent24 os uninstall documents (rc=2): store locked' } } })
+    mountOs({ osList: { modules: [DOCS] }, docStatus: () => ({ bundled: true, installed: true, externalDaemon: false }), uninstall: fail })
+    fireEvent.click(await within(row('文档')).findByRole('button', { name: '卸载' }))
+    expect(await screen.findByText(/卸载文档失败：.*store locked/)).toBeInTheDocument()
+  })
+
+  it('cancelled in the dialog: no error', async () => {
+    const cancel = (): Promise<Res> => Promise.resolve({ ok: false, status: 499, data: { error: { code: 'cancelled', message: 'cancelled' } } })
+    const { osModuleUninstall } = mountOs({ osList: { modules: [DOCS] }, docStatus: () => ({ bundled: true, installed: true, externalDaemon: false }), uninstall: cancel })
+    fireEvent.click(await within(row('文档')).findByRole('button', { name: '卸载' }))
+    await waitFor(() => expect(osModuleUninstall).toHaveBeenCalledOnce())
+    expect(screen.queryByText(/失败/)).toBeNull()
   })
 })

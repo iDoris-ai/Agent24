@@ -16,7 +16,6 @@ export const CAPABILITY_GROUPS = [
   'knowledge',
   'creative',
   'domainOs',
-  'tools',
   'services',
 ] as const
 export type CapabilityGroup = (typeof CAPABILITY_GROUPS)[number]

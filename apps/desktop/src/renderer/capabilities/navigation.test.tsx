@@ -70,7 +70,7 @@ describe('pinning in the sidebar (David 11-30)', () => {
     expect(saved()).toEqual({ pinned: ['voice', 'documents', 'design', 'create'], slotCount: 4, showOverview: true })
   })
   it('offers no more at the most the sidebar holds', () => {
-    show({ pinned: ['voice', 'documents', 'design', 'create', 'tools', 'schedules'], slotCount: 6, showOverview: true })
+    show({ pinned: ['voice', 'documents', 'design', 'create', 'sin90', 'schedules'], slotCount: 6, showOverview: true })
     fireEvent.click(screen.getByRole('button', { name: 'Pin a capability' }))
     expect(screen.getByText('Up to 6 can be pinned. Unpin one first.')).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: 'Communication' })).toBeDisabled()
