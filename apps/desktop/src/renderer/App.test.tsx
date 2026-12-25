@@ -516,7 +516,7 @@ describe('App navigation integration', () => {
   })
 
   it('opens Settings from both switcher actions and the full-slots link, and opens Capabilities from the switcher', async () => {
-    window.localStorage.setItem(SETTINGS_TAB_STORAGE_KEY, 'voice')
+    window.localStorage.setItem(SETTINGS_TAB_STORAGE_KEY, 'activity')
     await act(async () => { render(<App />) })
     for (const [target, tab] of [['settings/activity', 'Activity'], ['settings/general', 'General']]) {
       await switchTo(target)
@@ -540,21 +540,11 @@ describe('App navigation integration', () => {
     expect(document.getElementById('settings-pinned-slots')).toHaveAttribute('data-highlighted', 'true')
   })
 
-  it('opens the Voice capability from its Settings tab', async () => {
-    await act(async () => { render(<App />) })
-    fireEvent.click(nav().getByRole('button', { name: 'Settings' }))
-    fireEvent.click(screen.getByRole('tab', { name: 'Voice' }))
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open Voice' })) })
-    expect(screen.getByRole('heading', { level: 1, name: 'Voice (AgentEar)' })).toBeInTheDocument()
-    expect(screen.getByLabelText('Make it speak')).toBeInTheDocument()
-    expect(screen.queryByRole('tablist', { name: 'Settings sections' })).not.toBeInTheDocument()
-  })
-
   it('reapplies a switcher target after manually changing tabs on the same Settings page', async () => {
     await act(async () => { render(<App />) })
     for (const [target, tab] of [['settings/general', 'General'], ['settings/activity', 'Activity']]) {
       await switchTo(target)
-      fireEvent.click(screen.getByRole('tab', { name: 'Voice' }))
+      fireEvent.click(screen.getByRole('tab', { name: 'Models' }))
       await switchTo(target)
       expect(screen.getByRole('tab', { name: tab, selected: true })).toBeInTheDocument()
     }
