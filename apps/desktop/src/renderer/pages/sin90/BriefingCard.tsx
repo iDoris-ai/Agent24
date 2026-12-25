@@ -145,7 +145,7 @@ function domainLabel(lookup: (key: (typeof DOMAIN_KEYS)[keyof typeof DOMAIN_KEYS
   return key ? lookup(key) : domain
 }
 
-/** 每条只占一行，默认显示 6 条；其余点「展开」再看。 */
+/** 每条只占一行，默认显示 5 条（两列，左三右二）；其余点「展开」再看。 */
 const SHOWN = 5
 const DATE_RECHECK_MS = 60_000
 
@@ -435,7 +435,7 @@ export function BriefingCard() {
       {reason && <p className="sin90-muted">{reason}</p>}
       {!loading && empty && !view && !showSteps && <EmptyState description={t('empty')} />}
       {view && view.items.length > 0 && (
-        <ul className="sin90-list sin90-briefing-list" style={{ gridTemplateRows: `repeat(${Math.ceil((expanded ? view.items.length : Math.min(SHOWN, view.items.length)) / 2)}, auto)` }}>
+        <ul className="sin90-list sin90-briefing-list">
           {(expanded ? view.items : view.items.slice(windowStart, windowStart + SHOWN)).map((item) => (
             <li key={item.id} className={item.id === playingId ? 'sin90-briefing-current' : item.heard ? 'sin90-briefing-heard' : undefined} aria-current={item.id === playingId ? 'true' : undefined}>
               <button type="button" className="sin90-briefing-link" title={item.sentence} onClick={() => void window.agent24.openExternal(item.url)}>{item.title}</button>
