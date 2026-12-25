@@ -145,8 +145,8 @@ function domainLabel(lookup: (key: (typeof DOMAIN_KEYS)[keyof typeof DOMAIN_KEYS
   return key ? lookup(key) : domain
 }
 
-/** 每条只占一行，默认显示 6 条；其余点「展开」再看。 */
-const SHOWN = 6
+/** 每条只占一行，默认显示 5 条（两列，左三右二）；其余点「展开」再看。 */
+const SHOWN = 5
 const DATE_RECHECK_MS = 60_000
 
 export function BriefingCard() {
@@ -408,7 +408,7 @@ export function BriefingCard() {
       : null
   const [, , month, day] = /^(\d{4})-(\d{2})-(\d{2})$/.exec(view?.date ?? '') ?? []
   const metaText = view && month && day ? t('meta', { month: String(Number(month)), day: String(Number(day)), count: String(view.items.length) }) : null
-  // 折叠时只露三条；播报念到后面时，这三条跟着往下走，保证正在念的那条看得见。
+  // 折叠时只露五条（两列，左三右二）；播报念到后面时，这五条跟着往下走，保证正在念的那条看得见。
   const playingIndex = view && playingId ? view.items.findIndex((item) => item.id === playingId) : -1
   const windowStart = view && playingIndex >= SHOWN ? Math.min(playingIndex - 1, view.items.length - SHOWN) : 0
   const canPlay = ear === 'ready' && busy === null && view !== null && (view.opening.trim() !== '' || view.items.length > 0)

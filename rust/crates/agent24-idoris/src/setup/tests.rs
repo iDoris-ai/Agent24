@@ -174,7 +174,7 @@ async fn rejects_invalid_bindings_missing_budget_and_cancellation() {
             Err(SetupError::InvalidBindings)
         ));
     }
-    assert!(Role::try_from("admin").is_err());
+    assert!("admin".parse::<Role>().is_err());
     assert!(matches!(
         run_setup_managed(
             &f.installed,

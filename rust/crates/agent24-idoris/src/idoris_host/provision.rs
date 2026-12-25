@@ -1549,22 +1549,6 @@ pub fn is_chat_model_id(id: &str) -> bool {
     !NON_CHAT.iter().any(|part| name.contains(part))
 }
 
-#[cfg(test)]
-mod chat_model_filter_tests {
-    #[test]
-    fn embedding_and_speech_models_are_not_picked_for_daily_chat() {
-        for id in [
-            "bge-m3-mlx-fp16",
-            "Qwen3-Embedding-0.6B",
-            "whisper-large",
-            "Qwen2.5-VL-7B",
-        ] {
-            assert!(!super::is_chat_model_id(id), "{id}");
-        }
-        assert!(super::is_chat_model_id("Qwen3-8B-4bit"));
-    }
-}
-
 /// `<dir>/<org>/<model>/config.json` model folders, named by the leaf. Symlinks, dot
 /// names and anything but a plain id are skipped; each level is capped.
 fn nested_omlx_models(dir: &Path) -> Vec<String> {
@@ -1618,4 +1602,20 @@ fn parse_local_models(value: serde_json::Value) -> Result<Vec<LocalModel>, serde
         models: Vec<LocalModel>,
     }
     serde_json::from_value::<LocalModels>(value).map(|list| list.models)
+}
+
+#[cfg(test)]
+mod chat_model_filter_tests {
+    #[test]
+    fn embedding_and_speech_models_are_not_picked_for_daily_chat() {
+        for id in [
+            "bge-m3-mlx-fp16",
+            "Qwen3-Embedding-0.6B",
+            "whisper-large",
+            "Qwen2.5-VL-7B",
+        ] {
+            assert!(!super::is_chat_model_id(id), "{id}");
+        }
+        assert!(super::is_chat_model_id("Qwen3-8B-4bit"));
+    }
 }

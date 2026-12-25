@@ -173,6 +173,7 @@ describe('A1 findAllowedRoute', () => {
       'POST /api/v1/sin90/player/next',
       'POST /api/v1/sin90/player/pause',
       'POST /api/v1/sin90/player/play',
+      'POST /api/v1/sin90/player/play-track',
     ])
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/packs/install')).toBe(false)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/proposals/p1/accept')).toBe(false)
@@ -185,15 +186,19 @@ describe('A1 findAllowedRoute', () => {
     expect(isAllowedProxyRoute('PATCH', '/api/v1/sin90/tasks/t1')).toBe(false)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/capture')).toBe(false)
   })
-  it('allows the six Sin90 player routes and nothing beside them', () => {
+  it('allows the eight Sin90 player routes and nothing beside them', () => {
     expect(isAllowedProxyRoute('GET', '/api/v1/sin90/player')).toBe(true)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/library')).toBe(true)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/play')).toBe(true)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/pause')).toBe(true)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/next')).toBe(true)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/mode')).toBe(true)
+    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/player/tracks')).toBe(true)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/play-track')).toBe(true)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player')).toBe(false)
     expect(isAllowedProxyRoute('PUT', '/api/v1/sin90/player')).toBe(false)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/tracks')).toBe(false)
+    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/player/play-track')).toBe(false)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/volume')).toBe(false)
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/play/extra')).toBe(false)
   })

@@ -157,6 +157,8 @@ export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   r('POST', '/api/v1/sin90/player/pause'),
   r('POST', '/api/v1/sin90/player/next'),
   r('POST', '/api/v1/sin90/player/mode'),
+  r('GET', '/api/v1/sin90/player/tracks'),
+  r('POST', '/api/v1/sin90/player/play-track'),
   r('GET', '/api/v1/sin90/tasks/{id}/priority'),
   r('GET', '/api/v1/sin90/tasks/{id}/completion-evidence'),
   r('GET', '/api/v1/sin90/review/weekly/draft'),

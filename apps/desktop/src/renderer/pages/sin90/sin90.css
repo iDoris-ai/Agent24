@@ -53,13 +53,16 @@
 .sin90-task-title { min-width: 0; color: var(--text); font-size: var(--fs-body); font-weight: 600; overflow-wrap: anywhere; }
 .sin90-task-done { color: var(--muted); text-decoration: line-through; }
 .sin90-briefing-opening { margin: 0 0 8px; color: var(--text); font-size: var(--fs-body); line-height: 1.5; }
-.sin90-briefing-list { max-height: 420px; overflow-y: auto; }
+.sin90-briefing-list { column-count: 2; column-gap: 24px; max-height: 420px; overflow-y: auto; }
+.sin90-briefing-list > li { break-inside: avoid; }
+.sin90-briefing-list > li + li { border-top: 0; }
+.sin90-today-card .sin90-briefing-list > li:nth-child(n) { padding: 6px 0; }
 /* 今天页上方两栏：等高，按钮行贴底 */
 .sin90-today-top { align-items: stretch; }
 .sin90-today-card { display: flex; flex-direction: column; }
 .sin90-today-card > .sin90-card-foot { margin-top: auto; padding-top: 8px; }
 .sin90-title-meta { margin-left: 10px; color: var(--muted); font-size: var(--fs-small); font-weight: 400; }
-.sin90-player { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-weight: 400; }
+.sin90-player { position: relative; display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-weight: 400; }
 .sin90-player-track, .sin90-player-error { color: var(--muted); font-size: var(--fs-small); }
 .sin90-player-track { max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sin90-more { align-self: flex-start; margin-top: 4px; color: var(--muted); }
@@ -264,3 +267,21 @@
 .sin90-data-section .sin90-form-row > .ui-field { flex: 0 1 240px; }
 .sin90-check-row input { accent-color: var(--text); }
 .sin90-unevaluated-task .sin90-task-title { flex: 1 1 8em; }
+/* 播放器搜索歌曲：挂在播放器下方的小卡，一首一行，正在播的用强调色 */
+.sin90-player-search {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 50; width: 280px; max-width: 80vw; padding: 6px;
+  display: flex; flex-direction: column; gap: 4px;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-card); box-shadow: 0 12px 40px var(--shadow);
+}
+.sin90-player-search:focus { outline: none; }
+.sin90-player-search > input { width: 100%; box-sizing: border-box; }
+.sin90-player-search-list { display: flex; flex-direction: column; max-height: 280px; overflow-y: auto; }
+.sin90-player-search-item {
+  display: block; width: 100%; min-height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius);
+  background: none; color: var(--text); font: 400 var(--fs-body)/28px var(--font); text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+}
+.sin90-player-search-active { background: var(--surface2); }
+.sin90-player-search-current { color: var(--accent); font-weight: 600; }
+.sin90-player-search-line { margin: 0; padding: 4px 8px; color: var(--muted); font-size: var(--fs-small); }
+.sin90-player-search-error { color: var(--danger); }

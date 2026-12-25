@@ -140,6 +140,13 @@ export const IpcChannels = {
   OpenDesignComponentPause: 'open-design-component:pause',
   // Push channel only (main -> renderer), mirrors AgentEarEvent's pattern.
   OpenDesignComponentProgress: 'open-design-component:progress',
+  // 方舟：离线阅读器。进度只由主进程推给界面。
+  ArkStatus: 'ark:status',
+  ArkInstallDefault: 'ark:install-default',
+  ArkInstallPack: 'ark:install-pack',
+  ArkCancel: 'ark:cancel',
+  ArkOpen: 'ark:open',
+  ArkProgress: 'ark:progress',
   // A3-4: push channel only (main -> renderer via webContents.send). Not an
   // ipcMain.handle() target — see main/agentear-events.ts.
   AgentEarEvent: 'agentear:event',

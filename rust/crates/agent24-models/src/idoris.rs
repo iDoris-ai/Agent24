@@ -139,6 +139,11 @@ async fn read_gateway_json<T: serde::de::DeserializeOwned>(
 /// (`INVALID_CORRELATION_TRACE_ID`). Omit the header instead of sending one.
 const IDORIS_TRACE_ID_MAX_UTF16_UNITS: usize = 128;
 
+/// 一次性取回整段回答（非流式）的上限。模块回调（如 Sin90 生成简报）走这里：
+/// 27B 模型冷启动要先装回内存，加上生成常常超过 2 分钟（2026-12 实测首次总在 120 s 被切）。
+/// 和 agent24d 那一层的 30 分钟兜底一致；流式请求另有 Progress 预算，不受这里影响。
+const BUFFERED_REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 fn correlation_trace_id(raw: &str) -> Option<&str> {
     if raw.trim().is_empty()
         || raw.encode_utf16().count() > IDORIS_TRACE_ID_MAX_UTF16_UNITS
@@ -282,14 +287,14 @@ impl IdorisGateway {
         let client = base_client_builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(120))
+            .timeout(BUFFERED_REQUEST_TIMEOUT)
             .build()
             .map_err(|_| "cannot build iDoris client")?;
         Ok(Self {
             base,
             key,
             client,
-            request_timeout: Duration::from_secs(120),
+            request_timeout: BUFFERED_REQUEST_TIMEOUT,
             embedding_enabled: std::sync::atomic::AtomicBool::new(true),
         })
     }
@@ -629,7 +634,7 @@ impl IdorisGateway {
         if req.idoris_headroom_confirmed {
             call = call.header("X-iDoris-Headroom-Breach", "confirmed");
         }
-        // The client timeout is 120s for a whole answer. A stream is bounded
+        // The client timeout (BUFFERED_REQUEST_TIMEOUT) is for a whole answer. A stream is bounded
         // by Progress instead (first chunk 120s, stall 60s, deadline 600s),
         // so this request must outlive that deadline.
         if streaming {
@@ -882,6 +887,17 @@ mod tests {
     use super::*;
     use crate::router::Privacy;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn buffered_calls_outlive_a_cold_model_load() {
+        // 2026-12：简报首次生成要先把 27B 装回内存，总在 120 s 被切；整段回答的上限不能再是 2 分钟。
+        let gateway = IdorisGateway::from_credentials(
+            "http://127.0.0.1:9/",
+            Zeroizing::new("idk_test".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(gateway.request_timeout, Duration::from_secs(30 * 60));
+    }
 
     async fn hanging_gateway(
         busy: bool,

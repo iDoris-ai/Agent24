@@ -14,6 +14,7 @@ import { KernelConsentCard } from '../kernel-consent/KernelConsentCard'
 import { Badge, Button, PageHeader } from '../ui'
 import { Icon } from '../components/Icon'
 import { ToolGroup, ToolLoading, ToolNotice } from './toolParts'
+import { ArkCard } from './ark/ArkCard'
 
 // REV-01 (ADR-037 decision 1): the node-daemon-era npm module list / install /
 // marketplace sections are gone; this page now manages only the kernel-mounted
@@ -225,6 +226,11 @@ export default function ModulesManagerPage() {
             {asking && <KernelConsentCard name={asking} onDecided={() => setAsking(null)} />}
           </>
         )}
+      </ToolGroup>
+
+      {/* 方舟 Ark：可选的离线求生知识库，阅读器与资料运行时从 Kiwix 官方下载 */}
+      <ToolGroup title={t('optional.title')}>
+        <ArkCard />
       </ToolGroup>
     </div>
   )

@@ -1,6 +1,6 @@
 {
   "name": "agent24-monorepo",
-  "version": "0.7.10",
+  "version": "0.7.11",
   "private": true,
   "description": "Agent24 — 24/7 personal & community agent platform (Electron shell + daemon + protocol)",
   "license": "Apache-2.0",
@@ -32,7 +32,7 @@
   "pnpm": {
     "overrides": {
       "@xmldom/xmldom@>=0.9.0 <0.9.12": "0.9.12",
-      "axios@>=1.0.0 <1.20.0": "1.20.0",
+      "axios@>=1.0.0 <1.22.0": "1.22.0",
       "brace-expansion@>=1.0.0 <2.0.0": "1.1.21",
       "brace-expansion@>=2.0.0 <3.0.0": "2.1.7",
       "brace-expansion@>=4.0.0 <6.0.0": "5.0.12",
@@ -40,11 +40,15 @@
       "fast-uri@>=3.0.0 <3.1.9": "3.1.9",
       "follow-redirects@>=1.0.0 <1.16.2": "1.16.2",
       "glob@>=7.0.0 <14.0.6": "14.0.6",
+      "http-cache-semantics@>=4.0.0 <4.3.0": "4.3.0",
       "joi@>=18.0.0 <18.3.1": "18.3.1",
       "js-yaml@>=4.0.0 <4.3.2": "4.3.2",
       "minimatch@>=9.0.0 <11.0.10": "11.0.10",
       "nanoid@>=3.0.0 <3.3.18": "3.3.18",
+      "parse5@>=8.0.0 <8.1.1": "8.1.1",
       "postcss@>=8.0.0 <8.5.23": "8.5.23",
+      "semver@>=6.0.0 <6.3.2": "6.3.2",
+      "semver@>=7.0.0 <7.8.6": "7.8.6",
       "shell-quote@>=1.0.0 <1.11.0": "1.11.0",
       "source-map-js@>=1.0.0 <1.2.2": "1.2.2",
       "tar@>=7.0.0 <8.1.2": "8.1.2",
