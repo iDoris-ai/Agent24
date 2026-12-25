@@ -591,7 +591,7 @@ mod tests {
 
     // ── http_fetch must not honour HTTP_PROXY ─────────────────────────────
     //
-    // Same shape as agent24-worker's FU-74 test: a child process gets
+    // Same shape as the other crates' FU-74 proxy-env tests: a child process gets
     // HTTP_PROXY/ALL_PROXY pointed at a counting stub, and the stub's count
     // shows whether the request went through it. The positive control (a
     // bare default client) proves the env was live for the child. The port

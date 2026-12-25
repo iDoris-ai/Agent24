@@ -32,7 +32,7 @@
 │ ② 进程外领域 OS ✅（ME-3/ME-4/K1：Sin90 / Cos72 / Documents）          │
 │ ③ 附着模块 ✅（A3：AgentEar，CORE-2 登记）                             │
 │ ④ Sidecar 集成（Open Design）：现行 ✅ SidecarManager 托管 + ACP 桥；   │
-│    sidecar-host 已冻结（Q1=(b)，#1580/#1584），Windows 排期后再议      │
+│    sidecar-host 已于 2026-12-25 删除（未进产品路径）                   │
 │ （另：MCP server 的工具 ✅ → 包装成普通 Tool 走同一条审批流水线）       │
 └──────────────┬───────────────────────────────────────────────────────┘
 ┌──────────────▼──────── L5 组合根：agent24d ────────────────────────────┐
@@ -54,7 +54,7 @@
 │ policy（fail-closed 审批 + 可选 Guardian） memory（M-D）                │
 │ scheduler · mcp · comm（Hyphae，例外：自带 REST 面） · hw · decide 🟡    │
 │ components（通用组件机制）· idoris（建在 components 之上）             │
-│ knowledge · worker 🟡（ML Worker 契约，无消费者）· documents-client      │
+│ knowledge · documents-client；worker 已于 2026-12-25 删除（未进产品路径）│
 └──────────────┬───────────────────────────────────────────────────────┘
 ┌──────────────▼──────── L2 权威与持久化 ────────────────────────────────┐
 │ store：SQLite + 哈希链审计 + workspace 注册表/租约/分配/保留/恢复       │
@@ -68,7 +68,8 @@
 └──────────────┬───────────────────────────────────────────────────────┘
 ┌──────────────▼──────── L0 契约层 ──────────────────────────────────────┐
 │ agent24-protocol（v1 wire 类型）· agent24-domain（DomainModule /        │
-│ KernelCtx / Capability / 模块工具声明）· sidecar-host-protocol · protocol/│
+│ KernelCtx / Capability / 模块工具声明）· protocol/                        │
+│ （sidecar-host-protocol 已于 2026-12-25 删除，未进产品路径）              │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -88,7 +89,6 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 |---|---|---|---|
 | domain | L0 | protocol | — |
 | protocol | L0 | （无） | knowledge |
-| sidecar-host-protocol | L0 | （无） | — |
 | core | L1 | protocol | — |
 | skill | L1 | （无） | — |
 | os-cwd | L2 | （无） | — |
@@ -107,7 +107,6 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | policy | L3 | core, domain, models, protocol, store, tools | — |
 | scheduler | L3 | core, protocol, store | — |
 | tools | L3 | domain, protocol, store, workspace | — |
-| worker | L3 | protocol | — |
 | comm | L3（例外：自带 REST 面） | （无） | components |
 | documents-client | L3（客户端库） | （无） | — |
 | agent | L4 | core, domain, memory, models, protocol, scheduler, skill, store, tools, workspace | policy |
@@ -118,10 +117,9 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | os-sdk | L4½ | os-proto | — |
 | **agent24d** | L5 | agent, attach, comm, components, core, decide, domain, hw, idoris, knowledge, mcp, memory, models, os-packages, os-proc, os-proto, os-sqlite, policy, protocol, scheduler, skill, store, tools, workspace | os-sdk |
 | documents | L6 | os-sdk | domain, os-proto |
-| sidecar-host | L6 | sidecar-host-protocol | — |
 | cli | L7 | documents-client, hw, mcp, os-packages, os-proc, protocol, skill, store | — |
 
-共 34 个 crate（`cargo metadata` 的 workspace member 数）。
+共 31 个 crate（`cargo metadata` 的 workspace member 数）。
 <!-- END GENERATED: layer-deps -->
 
 读表时的几点说明（手写，依赖表变了要回来核对）：
@@ -130,9 +128,9 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 - `skill` 在 L1，正常依赖为空。清单解析、`render_skill_segment`、文本一致性检查放在这里；`agent24d` 已向下引用（导入与用户目录扫描），`agent24-cli` 导入前用它读清单里的评测路径。`agent` 仍等 SL-5 注入时再引用。
 - `idoris` 依赖 `components`，不是反过来：`ComponentLock` 和通用下载器在 `components`，iDoris 的 `IdorisLock` 是它之上的视图（ADR-038 C1，#1539；原先 11-01 版写成「`components` 借用 `idoris`」，已不成立，`fetch_verified` 在全仓已不存在）。
 - `agent24d` 是内核运行时的组合根，没有 crate 反向依赖它。`comm` 编译进 `agent24d`，且不依赖其它内部 crate。
-- `worker` 依赖 `protocol`，但没有任何 crate 依赖它。`decide` 只被 `agent24d` 的 `GET /api/v1/decide/profile` 消费。
+- `worker` 已于 2026-12-25 删除（未进产品路径）。`decide` 只被 `agent24d` 的 `GET /api/v1/decide/profile` 消费。
 - `agent24-cli` 直接链接 `store`（`decide export`/`delete` 直接读写 `agent24.db`，不经过 daemon，见 ADR-034），也直接链接 `os-packages`、`mcp`、`hw`。
-- `sidecar-host` 只依赖自己的协议 crate，没有任何 app 依赖它，Desktop 也不调用。
+- `sidecar-host` 与 `sidecar-host-protocol` 已于 2026-12-25 删除（未进产品路径）。
 - `os-proc`、`os-sqlite` 是操作系统原语，不是领域 OS；`os-` 前缀有两种意思（见 §2 L4½ 的说明和 Q7 的结论：不改名，文档里写清）。
 - `documents-client` 是 L6 组件 documents 的客户端库，只被 CLI 使用，暂放 L3。
 
@@ -149,7 +147,7 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | `protocol/module.schema.json` | 领域 OS manifest 契约，手写权威文件 | [SPEC-ME3-OUT-OF-PROCESS](specs/SPEC-ME3-OUT-OF-PROCESS.md) |
 | `rust/crates/agent24-protocol` | v1 wire 类型，经 fixture 测试与 `protocol/` 互锁；workspace 的 `kind` 等枚举在 wire 上是**开放字符串**（前向兼容） | 同上 |
 | `rust/crates/agent24-domain` | 内核↔领域 OS 契约：`DomainModule`、`KernelCtx`、`Capability`、`DomainOsManifest`、`ScopedMemory`，以及 K1 的模块工具声明（`tool` 模块，[ADR-K1-01](adr/ADR-K1-01-module-tool-contract.md)） | [decision.md ADR-029](decision.md) |
-| `rust/crates/agent24-sidecar-host-protocol` | 桌面 sidecar 宿主的私有协议（有界 NDJSON、Launch 解码、token 校验与脱敏） | [G8-BOUNDED-LAUNCH-DECODER](open-design-workspace/design/G8-BOUNDED-LAUNCH-DECODER.md) |
+| `rust/crates/agent24-sidecar-host-protocol` | 已于 2026-12-25 删除（未进产品路径） | — |
 
 > OpenAPI 改为由 Rust 生成（B4）仍是计划，不是现状。
 
@@ -190,7 +188,7 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | `agent24-scheduler` | cron / every / at 调度 | 先推进 `next_run_at` 再触发；跳过漏掉的 tick；连续失败自动禁用；ME-4 起可把触发投递给模块 |
 | `agent24-mcp` | 外部 MCP server 适配 | 外部工具包装成普通 `Tool`，与内建工具走同一条审批流水线 |
 | `agent24-comm`（**显式例外**） | Hyphae（Nostr）CLI 调用、keystore 串行化、密码存储、daemon 监管、NIP-49 备份恢复、群聊，**以及自带的 axum REST 路由** | 锁里的 sha256 加 macOS 签名或公证校验（D2a），拒绝原因 `signature_rejected` / `hash_mismatch`；密码只走 stdin（[COMM-HYPHAE](design/COMM-HYPHAE.md)）。**例外**：L3 里只有它自带对外 REST 面（`comm/src/router.rs`；axum 依赖见 `comm/Cargo.toml`），路由前缀 `/api/v1/comm` 却由 agent24d 的 `comm_routes.rs` 挂载；别的 L3 crate 都只给 trait / 类型，路由留在 L5。这是已知例外，不要照着新增；Q6 已拍板旧 nostr-bridge 以后并入 comm（R1 §3.3） |
-| `agent24-worker` 🟡 | Python ML Worker（embedding / whisper）的 Rust 侧 wire 契约 + HTTP 客户端 | workspace 内没有任何 crate 依赖它 |
+| `agent24-worker` | 已于 2026-12-25 删除（未进产品路径） | — |
 | `agent24-documents-client` | L6 组件 documents 的 HTTP 客户端库 | 无内部依赖，只被 `agent24-cli` 使用；归 L3 是本文的暂定放法（R1 §3.1） |
 | `agent24-idoris` ✅ | iDoris 托管：`idoris.lock.json`（schema 2，是 `ComponentLock` 之上的视图）、钥匙串、监督进程（supervisor）、oMLX 探测、运行期契约检查（`check_contract`） | 依赖 `agent24-components` 和 `agent24-hw`；下载、安装、验签用 components（`download.rs` / `install.rs` 只剩薄封装）；agent24d 的 `idoris_host` / `managed_idoris` 组合它并把网关接进 `ModelRouter` |
 | `agent24-components` ✅ | 通用组件机制（ADR-038 C1 / C3）：schema-2 `ComponentLock`、通用下载器（`download_locked_asset` / `download_pinned`）、不可变安装器、macOS 签名或公证校验（`SignatureVerifier`，Install / AtRest 两种模式）、组件状态机 `ComponentState` | **没有内部依赖**，被 `idoris` 和 agent24d 的 `hyphae_install.rs` 使用（C1，#1539）；Hyphae 的按需安装走它。`fetch_verified` 已不存在 |
@@ -264,7 +262,7 @@ agent24d 非测试代码 27,915 行（`163dd2d3` 上用 R1 的 `loc.py` 重算�
 
 | 方面 | 现行产品路径 ✅ | 目标形态（ADR-004/005）🟡 |
 |---|---|---|
-| 进程托管（Q1 = (b)，#1580、#1584） | **打包模式**：`CreativeServeWeb` 选启动方式和下载前置，进程交给 `SidecarManager`（TS）托管（C8，#1580；Open Design 当前 pin 0.26.1，#1544）：launcher 以 `detached` 拉起，POSIX 独立进程组；就绪、健康检查（`GET /api/ready`，连续 3 次失败报 `degraded`，不自动重启）、停止（TERM 只发 launcher，15 s 宽限后对整个进程组 SIGKILL）、崩溃后整组回收都由 manager 负责；崩溃后懒重启（下次打开或点重启）。**checkout 模式**仍由 `CreativeServeWeb` 直接拉起 `node … od.mjs`。**Windows 暂不支持**（launcher 返回 `unsupported platform`，Job Object 留给 sidecar-host）。端点不鉴权（`auth: 'none'`）。已知缺口：OD daemon 自己 detach 的 agent 子进程在强杀时可能残留；Electron 被 SIGKILL 时进程组会留下 | 在此基础上接 `agent24-sidecar-host`（Rust，Windows Job Object / 父进程死亡监视），并补自动有界重启（ADR-004 §6） |
+| 进程托管（Q1 = (b)，#1580、#1584） | **打包模式**：`CreativeServeWeb` 选启动方式和下载前置，进程交给 `SidecarManager`（TS）托管（C8，#1580；Open Design 当前 pin 0.26.1，#1544）：launcher 以 `detached` 拉起，POSIX 独立进程组；就绪、健康检查（`GET /api/ready`，连续 3 次失败报 `degraded`，不自动重启）、停止（TERM 只发 launcher，15 s 宽限后对整个进程组 SIGKILL）、崩溃后整组回收都由 manager 负责；崩溃后懒重启（下次打开或点重启）。**checkout 模式**仍由 `CreativeServeWeb` 直接拉起 `node … od.mjs`。**Windows 暂不支持**（launcher 返回 `unsupported platform`；Job Object 方案随 sidecar-host 已于 2026-12-25 删除（未进产品路径））。端点不鉴权（`auth: 'none'`）。已知缺口：OD daemon 自己 detach 的 agent 子进程在强杀时可能残留；Electron 被 SIGKILL 时进程组会留下 | `agent24-sidecar-host` 已于 2026-12-25 删除（未进产品路径）；自动有界重启（ADR-004 §6）仍未实施 |
 | 分发（2026-10-05 裁决） | **不再打进安装包**（曾把 AppImage 从 146MB 顶到 934MB、deb 从 101MB 顶到 622MB）；电子打包只带一个小 manifest，首次点开 Design 页时由 `open-design-component.ts` 按需下载、校验 sha256、解压、再启动 | 同左 |
 | 界面 | Creative 页是 `WebContentsView`，使用**全局持久**的 session 分区 `persist:agent24-creative`，带同源导航拦截和请求代际栅栏 | 按 app 实例 + workspace 派生的**非持久**分区，detach / 切换时清除 cookie、localStorage、cache、service worker（ADR-004） |
 | 运行时协议 | Open Design 每个会话拉起 `agent24 acp`，把 ACP 会话/提示映射成 REST/WS run，执行仍在 agent24d；桌面把包内 CLI 经 `AGENT24_BIN` 交给 OD（#1555） | 同左 |
@@ -277,7 +275,7 @@ agent24d 非测试代码 27,915 行（`163dd2d3` 上用 R1 的 `loc.py` 重算�
 
 ### L7 外壳
 
-- **apps/desktop（Electron）**：唯一的桌面 main 进程。`BackendManager` 托管 agent24d（Unix 默认 capability 模式）；`SidecarManager` 托管 Open Design 的 headless 进程（C8），`CreativeServeWeb` 负责选启动方式、下载前置和对外状态；组件页读 `/api/v1/components`，OD 状态由 main 上报（C3b）；`agent24-sidecar-host` 尚未接线（Q1 = (b) 后冻结）。
+- **apps/desktop（Electron）**：唯一的桌面 main 进程。`BackendManager` 托管 agent24d（Unix 默认 capability 模式）；`SidecarManager` 托管 Open Design 的 headless 进程（C8），`CreativeServeWeb` 负责选启动方式、下载前置和对外状态；组件页读 `/api/v1/components`，OD 状态由 main 上报（C3b）；`agent24-sidecar-host` 已于 2026-12-25 删除（未进产品路径）。
 - **agent24-cli**：v1 协议客户端（capability 模式下先 `enroll`，需要时 `elevate`）；`agent24 acp` 是 ACP-over-stdio 映射桥，不持有执行逻辑。
 - **packages/**：
   - `api-client`：由 OpenAPI 生成的 TS 客户端；
@@ -352,7 +350,7 @@ agent24d 非测试代码 27,915 行（`163dd2d3` 上用 R1 的 `loc.py` 重算�
 
 1. **边界**：照 [ADR-001](open-design-workspace/design/ADR-001-INTEGRATION-BOUNDARIES.md) 写一份。Agent24 是唯一 AI 控制面，第三方只是工作区，不拿工具权限。
 2. **源码**：fork + pin，本仓库只放契约、宿主、桥、pin、集成测试；Apache-2.0 记得保留 NOTICE。
-3. **进程**：用 `SidecarManager`（C8 起 Open Design 已走它）：每个工具只写自己的 launcher、health 和 tree controller（参考 `open-design-sidecar.ts`）。`agent24-sidecar-host`（Windows Job Object 与父进程死亡监视）已冻结（Q1=(b)，OD 由 SidecarManager 托管，#1580/#1584），Windows 排期后再议。
+3. **进程**：用 `SidecarManager`（C8 起 Open Design 已走它）：每个工具只写自己的 launcher、health 和 tree controller（参考 `open-design-sidecar.ts`）。`agent24-sidecar-host`（Windows Job Object 与父进程死亡监视）已于 2026-12-25 删除（未进产品路径）；OD 由 SidecarManager 托管（#1580/#1584）。
 4. **运行时协议**：能说 ACP 就复用 `agent24 acp`；否则写一个同样"只做映射、不持有权限"的桥。
 5. **权限**：一个 workspace + 一个限定在该 workspace 的短期令牌。前提是 capability 的路由级资源授权已实现、并已在产品路径启用（见 §5 第一行）。
 6. **验收与落地**：精确 SHA 的 E2E（M10 用的 harness 保存在 PR #654 的 `refs/pull/654/head`）；锁定 main、打 tag、合并预演、合并后再跑 gate（[M10 落地指南](design/OPEN-DESIGN-M10-MAIN-LANDING-GUIDE.md)，现作为 M10 的历史审计记录保留）。
@@ -374,14 +372,14 @@ agent24d 非测试代码 27,915 行（`163dd2d3` 上用 R1 的 `loc.py` 重算�
 - 🟡 workspace-bound run 仅 Unix；Windows 上只有 legacy 路径。
 - 📐 workspace 的产品构造、host lease、续期 / 释放、resolve 等对外路由未开放（`WorkspaceService` 的产品构造按代码注释仍关闭）。
 - 🟡 进程内 DomainModule 挂载缝已实现，但当前没有生产内置模块。
-- 🟡 `agent24-sidecar-host`（Rust，Windows Job Object / 父进程死亡监视）未接入 Desktop，没有任何 Rust 消费者，Q1 = (b) 后冻结。Open Design 已由 `SidecarManager`（TS）托管（C8，#1580、#1584）；Windows 暂不支持。
+- `agent24-sidecar-host`（Rust，Windows Job Object / 父进程死亡监视）已于 2026-12-25 删除（未进产品路径）。Open Design 由 `SidecarManager`（TS）托管（C8，#1580、#1584）；Windows 暂不支持。
 - 🟡 `agent24 acp` 不传 `workspace_id`，Open Design 的 run 不是 workspace-bound。
 - 🟡 **CORE-5 迁移协调器未接线**：`migration_coordinator::ENABLED = false`（`:20`），`main.rs:116` 的编译期断言保证没人悄悄打开；`run` 没有调用方。5f（停靠类型、router、启动接线）已合入 main，但都在 `ENABLED` 后面；剩 5g 外壳识别、5h 安装器回退、5i 授权 retry。
 - 🟡 **ADR-038 收尾**：C1–C8 已全部完成（Open Design 按 Q1 = (b) 由 `SidecarManager` 托管）。仍未做的是运行期契约检查（Agent24 侧没有向 Hyphae 做 `hyphae-cli` 契约握手，只有 iDoris 做 `check_contract`）；Hyphae 锁只有 darwin-arm64 和 linux-x64 两个平台。
 - 🟡 `agent24-decide`：只有契约、规则后端和 profile 路由；`DecisionLog` 无实现，agent loop 无调用点（D1）。
 - 🟡 `agent24-hw`：runtimes 未探测，能力梯 / 解析器未做。
 - 🟡 `agent24-knowledge` 的 Provider 未接线，agent24d 当前用自己的后端直连；Knowledge 工具只给绑定了 Knowledge 的 run。
-- 🟡 `agent24-worker` 只有 Rust 侧 wire / client / mock，且无消费者；Python worker 服务端（D4b）尚未实现。
+- `agent24-worker` 已于 2026-12-25 删除（未进产品路径）；Python worker 服务端（D4b）尚未实现。
 - 📐 推理回调流式（iDoris P3）。
 - 📐 任务画像生成（主路径默认 `TaskProfile`，仅来源策略等会置 `LocalOnly`）；出境脱敏（归 iDoris 出口网关）。
 - 📐 Web3（AAStar）身份与结算：Agent24 中没有接线。

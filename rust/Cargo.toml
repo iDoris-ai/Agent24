@@ -19,8 +19,6 @@ members = [
     "crates/agent24-os-packages",
     "crates/agent24-os-proto",
     "crates/agent24-os-sdk",
-    "crates/agent24-sidecar-host-protocol",
-    "apps/agent24-sidecar-host",
     "crates/agent24-mcp",
     "crates/agent24-memory",
     "crates/agent24-models",
@@ -31,16 +29,11 @@ members = [
     "crates/agent24-store",
     "crates/agent24-workspace",
     "crates/agent24-tools",
-    "crates/agent24-worker",
     "apps/agent24d",
     "apps/agent24-cli",
     "apps/agent24-documents",
 ]
 
-# S1-7: `agent24-worker` is experimental and has no product caller. It stays
-# in `members` so `--workspace`, `-p agent24-worker`, cargo-deny, and the
-# release license check still see it. A plain `cargo build` / `cargo test`
-# (no `--workspace`) skips it.
 default-members = [
     "crates/agent24-agent",
     "crates/agent24-attach",
@@ -60,8 +53,6 @@ default-members = [
     "crates/agent24-os-packages",
     "crates/agent24-os-proto",
     "crates/agent24-os-sdk",
-    "crates/agent24-sidecar-host-protocol",
-    "apps/agent24-sidecar-host",
     "crates/agent24-mcp",
     "crates/agent24-memory",
     "crates/agent24-models",

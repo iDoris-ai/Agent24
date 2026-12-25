@@ -29,7 +29,6 @@ END = "<!-- END GENERATED: layer-deps -->"
 LAYER = {
     "protocol": "L0",
     "domain": "L0",
-    "sidecar-host-protocol": "L0",
     "core": "L1",
     "skill": "L1",
     "store": "L2",
@@ -49,7 +48,6 @@ LAYER = {
     "components": "L3",
     "idoris": "L3",
     "knowledge": "L3",
-    "worker": "L3",
     "documents-client": "L3（客户端库）",
     "agent": "L4",
     "os-proto": "L4½",
@@ -59,7 +57,6 @@ LAYER = {
     "attach": "L4½",
     "agent24d": "L5",
     "documents": "L6",
-    "sidecar-host": "L6",
     "cli": "L7",
 }
 
