@@ -13,6 +13,7 @@ import { Button } from '../ui'
 import { embedRect, onModalChange } from '../ui/modal'
 import './frame.css'
 import { knowledgeViewMessages } from './Knowledge.i18n'
+import { KnowledgeSettings } from './settings/KnowledgeSettings'
 import { handOffToAssistant } from './chat/handoff'
 import { getHistoryState } from './chat/history'
 import { KnowledgeEntryPanel, usePendingEntry } from './chat/knowledge-entry'
@@ -34,8 +35,11 @@ function toneOf(key: string): 'loading' | 'setup' | 'error' {
 
 const CLOSED_CODES = new Set<string>(['crash_loop', 'session_rejected', 'revocation_mismatch', 'probe_failed', 'empty_scope', 'bridge_closed'])
 
-/** Not bound yet, or Off: the way out is the Knowledge binding in Settings (KB-C1). */
+/** Not bound yet, or Off: the way out is the connection settings on this page (KB-C1). */
 const SETTINGS_KEYS = new Set(['unavailable.knowledge_off', 'unavailable.not_configured', 'closed.bridge_closed_final'])
+
+/** Same shift as embedRect uses while a modal covers the native WebContentsView (ui/modal.ts). */
+const PARKED_X = 20_000
 
 /**
  * What main looks into before the user is asked anything. The other closings
@@ -64,13 +68,13 @@ function triedLine(report: KnowledgeRepairReport, t: T<ViewKey>): string {
 }
 
 /** The one place to go for a cause the App cannot fix, if there is one. */
-function nextFor(report: KnowledgeRepairReport): { target: string; label: ViewKey } | null {
+function nextFor(report: KnowledgeRepairReport): { kind: 'page'; target: string; label: ViewKey } | { kind: 'settings'; label: ViewKey } | null {
   switch (report.cause) {
-    case 'local_embedding': return { target: 'localModels', label: 'repair.openModels' }
+    case 'local_embedding': return { kind: 'page', target: 'localModels', label: 'repair.openModels' }
     case 'local_unavailable':
     case 'unauthorized':
-    case 'not_found': return { target: 'settings/connections', label: 'action.openSettings' }
-    case 'unreachable': return report.local ? null : { target: 'settings/connections', label: 'action.openSettings' }
+    case 'not_found': return { kind: 'settings', label: 'action.connectionSettings' }
+    case 'unreachable': return report.local ? null : { kind: 'settings', label: 'action.connectionSettings' }
     default: return null
   }
 }
@@ -79,7 +83,7 @@ function shownFor(result: KnowledgeViewResult | null, state: KnowledgeViewState 
   if (state) {
     if (state.state === 'loading') return { kind: 'message', key: 'loading', reloadable: false }
     if (state.state === 'degraded') return { kind: 'message', key: `degraded.${state.code}`, reloadable: state.code !== 'crashed' }
-    // U6.6: past the third bridge closing only Knowledge settings open the page again.
+    // U6.6: past the third bridge closing only the connection settings on this page open it again.
     if (state.state === 'closed' && state.final) return { kind: 'message', key: 'closed.bridge_closed_final', reloadable: false }
     if (state.state === 'closed') return { kind: 'message', key: `closed.${state.code}`, reloadable: true }
     if (state.state === 'unavailable') return { kind: 'message', key: `unavailable.${state.code}`, reloadable: false }
@@ -93,10 +97,18 @@ function shownFor(result: KnowledgeViewResult | null, state: KnowledgeViewState 
   return null
 }
 
-export default function KnowledgePage(): JSX.Element {
+export default function KnowledgePage({ connectionSettingsRequest = 0 }: { connectionSettingsRequest?: number } = {}): JSX.Element {
   const t = useT(knowledgeViewMessages)
   const { open } = useContext(CapabilitiesContext)
   const hostRef = useRef<HTMLDivElement>(null)
+  const settingsRef = useRef<HTMLElement>(null)
+  // True while the connection settings must sit where the native view would be drawn.
+  const coverRef = useRef(connectionSettingsRequest > 0)
+  const viewRect = (host: HTMLElement) => {
+    const rect = embedRect(host)
+    return coverRef.current ? { ...rect, x: rect.x + PARKED_X } : rect
+  }
+  const [settingsOpen, setSettingsOpen] = useState(() => connectionSettingsRequest > 0)
   const [result, setResult] = useState<KnowledgeViewResult | null>(null)
   const [state, setState] = useState<KnowledgeViewState | null>(null)
   const [citation, setCitation] = useState<KnowledgeViewCitation>(null)
@@ -127,14 +139,14 @@ export default function KnowledgePage(): JSX.Element {
     if (!host) return
     let cancelled = false
     const syncBounds = (): void => {
-      if (!cancelled) void window.agent24.knowledgeView.bounds(embedRect(host))
+      if (!cancelled) void window.agent24.knowledgeView.bounds(viewRect(host))
     }
     const observer = new ResizeObserver(syncBounds)
     observer.observe(host)
     const offModal = onModalChange(syncBounds)
     window.addEventListener('resize', syncBounds)
     sentTheme.current = currentTheme(host)
-    void window.agent24.knowledgeView.show(embedRect(host), sentTheme.current).then(
+    void window.agent24.knowledgeView.show(viewRect(host), sentTheme.current).then(
       (r) => { if (!cancelled) setResult(r) },
       () => { if (!cancelled) setResult({ ok: false, code: 'window_unavailable' }) },
     )
@@ -146,7 +158,7 @@ export default function KnowledgePage(): JSX.Element {
       const theme = currentTheme(host)
       if (cancelled || theme === sentTheme.current || viewState.current?.state !== 'ready') return
       sentTheme.current = theme
-      void window.agent24.knowledgeView.show(embedRect(host), theme).then(
+      void window.agent24.knowledgeView.show(viewRect(host), theme).then(
         (r) => { if (!cancelled) setResult(r) },
         () => { if (!cancelled) setResult({ ok: false, code: 'window_unavailable' }) },
       )
@@ -169,7 +181,7 @@ export default function KnowledgePage(): JSX.Element {
     if (!host) return
     setState(null)
     sentTheme.current = currentTheme(host)
-    void window.agent24.knowledgeView.reload(embedRect(host), sentTheme.current).then(setResult, () => setResult({ ok: false, code: 'window_unavailable' }))
+    void window.agent24.knowledgeView.reload(viewRect(host), sentTheme.current).then(setResult, () => setResult({ ok: false, code: 'window_unavailable' }))
   }
 
   const acceptConfirm = (id: string): void => {
@@ -197,9 +209,39 @@ export default function KnowledgePage(): JSX.Element {
     handOffToAssistant(t('repair.handOffText', { cause: causeLine(report, t), tried: triedLine(report, t) }))
     open('assistant', 'other')
   }
+  const embedReady = state?.state === 'ready'
+  // Not set up or broken: the settings are already on this page. While the embedded page is up, the header opens them.
+  const showSettings = settingsOpen || (shown !== null && toneOf(shown.key) !== 'loading')
+  coverRef.current = showSettings
+  useEffect(() => {
+    if (connectionSettingsRequest > 0) setSettingsOpen(true)
+  }, [connectionSettingsRequest])
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    void window.agent24.knowledgeView.bounds(viewRect(host))
+  }, [showSettings])
+  useEffect(() => {
+    if (!showSettings || connectionSettingsRequest === 0) return
+    settingsRef.current?.scrollIntoView?.({ block: 'nearest' })
+    settingsRef.current?.focus()
+  }, [showSettings, connectionSettingsRequest])
+  const focusSettings = (): void => {
+    const el = settingsRef.current
+    if (!el) return
+    el.scrollIntoView?.({ block: 'nearest' })
+    el.focus()
+  }
   return (
     <div className="knowledge-page">
-      <div ref={hostRef} className="knowledge-host">
+      {embedReady && (
+        <div className="knowledge-toolbar">
+          <Button type="button" variant={settingsOpen ? undefined : 'ghost'} onClick={() => setSettingsOpen((openNow) => !openNow)}>
+            {settingsOpen ? t('action.back') : t('action.connectionSettings')}
+          </Button>
+        </div>
+      )}
+      <div ref={hostRef} className={showSettings ? 'knowledge-host knowledge-host--settings' : 'knowledge-host'}>
         {shown && repairing && (
           <div className="knowledge-message frame-state" role="status">
             <span className="frame-spinner frame-spinner--large" aria-hidden="true" />
@@ -212,7 +254,8 @@ export default function KnowledgePage(): JSX.Element {
             <div className="frame-state-text">{causeLine(report, t)}</div>
             {report.tried.length > 0 && <div className="frame-state-text frame-state-note">{triedLine(report, t)}</div>}
             <div className="frame-state-actions">
-              {next && <Button type="button" variant="primary" onClick={() => open(next.target, 'other')}>{t(next.label)}</Button>}
+              {next?.kind === 'page' && <Button type="button" variant="primary" onClick={() => open(next.target, 'other')}>{t(next.label)}</Button>}
+              {next?.kind === 'settings' && <Button type="button" variant="primary" onClick={focusSettings}>{t(next.label)}</Button>}
               <Button type="button" variant={next ? undefined : 'primary'} onClick={retry}><Icon name="refresh" size={14} />{t('repair.again')}</Button>
               <Button type="button" onClick={handOff}><Icon name="chat" size={14} />{t('repair.handOff')}</Button>
             </div>
@@ -225,10 +268,12 @@ export default function KnowledgePage(): JSX.Element {
               : <span className={`frame-state-icon${toneOf(shown.key) === 'error' ? ' frame-state-icon--danger' : ''}`} aria-hidden="true"><Icon name={toneOf(shown.key) === 'error' ? 'warning' : 'book'} size={20} /></span>}
             <div className="frame-state-text">{t(shown.key as Parameters<typeof t>[0])}</div>
             {shown.reloadable && <Button type="button" variant="primary" onClick={reload}><Icon name="refresh" size={14} />{t('action.reload')}</Button>}
-            {SETTINGS_KEYS.has(shown.key) && (
-              <Button type="button" variant="primary" onClick={() => open('settings/connections', 'other')}>{t('action.openSettings')}</Button>
-            )}
           </div>
+        )}
+        {showSettings && (
+          <section ref={settingsRef} id="knowledge-connection-settings" className="knowledge-connection" tabIndex={-1} aria-label={t('action.connectionSettings')}>
+            <KnowledgeSettings />
+          </section>
         )}
       </div>
       {entry && <KnowledgeEntryPanel ask={entry} />}

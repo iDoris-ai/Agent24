@@ -8,7 +8,7 @@ import { useT } from '../i18n'
 import { settingsMessages } from '../pages/Settings.i18n'
 import { capabilitiesMessages } from './capabilities.i18n'
 
-export type Route = { kind: 'page'; page: string; initialTab?: 'general' | 'activity' | 'connections'; key?: number; focus?: 'slots' } | { kind: 'capability'; id: CapabilityId; origin: OpenOrigin }
+export type Route = { kind: 'page'; page: string; initialTab?: 'general' | 'activity'; key?: number; focus?: 'slots'; connectionSettings?: boolean } | { kind: 'capability'; id: CapabilityId; origin: OpenOrigin }
 const RouteContext = createContext<{ route: Route; navigate: (page: string) => void; go: (next: Route) => boolean }>({
   route: { kind: 'page', page: 'home' }, navigate: () => {}, go: () => false,
 })
@@ -61,6 +61,7 @@ export function CapabilitiesProvider({ children, rememberPage = false, daemonRea
   const [{ defs, moduleInventory }, setRegistry] = useState<Pick<CapabilitiesApi, 'defs' | 'moduleInventory'>>({ defs: CAPABILITIES })
   const [route, setRoute] = useState<Route>(() => lastRoute(rememberPage))
   const settingsVisit = useRef(0)
+  const knowledgeVisit = useRef(0)
   const t = useT(capabilitiesMessages)
   const [guards] = useState(() => new Set<LeaveGuard>())
   const current = useRef(route)
@@ -78,11 +79,13 @@ export function CapabilitiesProvider({ children, rememberPage = false, daemonRea
   }, [guards, t, rememberPage])
   const navigate = useCallback((page: string) => go({ kind: 'page', page }), [go])
   const open = useCallback((id: CapabilityId, origin: OpenOrigin, options?: OpenOptions) => {
-    if (id === 'settings/general' || id === 'settings/activity' || id === 'settings/connections') {
+    if (id === 'settings/connections') {
+      // Compat: the Knowledge binding used to be Settings → Connections (#1625). It now opens on the Knowledge page.
+      go({ kind: 'page', page: 'knowledgeBase', connectionSettings: true, key: ++knowledgeVisit.current })
+    } else if (id === 'settings/general' || id === 'settings/activity') {
       // Only an explicit { focus: 'slots' } lands on the pinned-slots row. Other entries stay at the top of the tab.
-      // settings/connections: the Knowledge binding, opened from the knowledge page (#1625).
       const focus = id === 'settings/general' ? options?.focus : undefined
-      go({ kind: 'page', page: 'settings', initialTab: id === 'settings/general' ? 'general' : id === 'settings/activity' ? 'activity' : 'connections', key: ++settingsVisit.current, ...(focus ? { focus } : {}) })
+      go({ kind: 'page', page: 'settings', initialTab: id === 'settings/general' ? 'general' : 'activity', key: ++settingsVisit.current, ...(focus ? { focus } : {}) })
     } else if (id === 'capabilities') {
       go({ kind: 'page', page: 'capabilities' })
     } else if (defs.some(d => d.id === id)) go({ kind: 'capability', id, origin })

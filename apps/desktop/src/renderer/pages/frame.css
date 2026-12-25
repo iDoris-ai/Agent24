@@ -3,6 +3,11 @@
    嵌入页（WeKnora、iDoris Design）本身由 main 的 WebContentsView 画在 host 上面，这里不碰。 */
 .creative-host, .knowledge-host { position: relative; flex: 1; min-height: 0; background: var(--bg); }
 .knowledge-page { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.knowledge-toolbar { display: flex; justify-content: flex-end; padding: 8px 12px 0; }
+.knowledge-host--settings { overflow: auto; }
+.knowledge-host--settings .frame-state { position: static; }
+.knowledge-connection { padding: 8px 16px 24px; text-align: initial; }
+.knowledge-connection:focus { outline: none; }
 
 /* 整块状态：居中一列，图标、一句话、一个动作 */
 .frame-state {

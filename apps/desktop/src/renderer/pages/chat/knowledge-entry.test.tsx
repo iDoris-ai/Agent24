@@ -275,7 +275,7 @@ describe('choosing a range and drafting', () => {
       [{ ok: false, reason: 'invalid_range' }, '选的消息范围不对，请重新选。'],
       [{ ok: false, reason: 'too_long' }, '选的消息太长，请少选几条。'],
       [{ ok: false, reason: 'too_many' }, '本地草稿已满 50 份，请先撤回一些。'],
-      [{ ok: false, reason: 'knowledge_off' }, 'Knowledge 未开启或未绑定知识库，请先在设置里开启。'],
+      [{ ok: false, reason: 'knowledge_off' }, 'Knowledge 未开启或未绑定知识库，请先在知识库页的连接设置里开启。'],
       [{ ok: false, reason: 'busy' }, '另一份草稿正在生成，请稍候。'],
       [{ ok: false, reason: 'not_saved' }, '草稿没能保存，请稍后再试。'],
       [{ ok: true } as unknown as KnowledgeEntryDraftCreated, '暂时无法检查这条对话，请稍后再试。'],

@@ -216,14 +216,93 @@ describe('KnowledgePage', () => {
     expect(show.mock.calls[1][1]).toBe('light')
   })
 
-  it('not connected: says so in plain words and offers Settings, not Reload', async () => {
+  it('not connected: says so in plain words and shows connection settings, not Reload', async () => {
     show.mockResolvedValue({ ok: false, code: 'knowledge_off' })
     const open = vi.fn()
+    const status = vi.fn().mockResolvedValue({ enabled: false, endpoint: 'https://kb.example/api/v1', knowledgeBaseIds: ['kb-a'], hasKey: true, active: false })
+    const configure = vi.fn().mockResolvedValue({ ok: true })
+    const current = window.agent24
+    Object.defineProperty(window, 'agent24', { configurable: true, value: { ...current, knowledge: { status, configure, setEnabled: vi.fn().mockResolvedValue({ ok: true }) } } })
     render(<CapabilitiesContext.Provider value={{ defs: [], open }}><KnowledgePage /></CapabilitiesContext.Provider>)
     expect(await screen.findByText(/Knowledge is not connected yet/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }))
-    expect(open).toHaveBeenCalledWith('settings/connections', 'other')
+    expect(screen.queryByRole('button', { name: 'Open Settings' })).toBeNull()
+    expect(open).not.toHaveBeenCalled()
+    const address = await screen.findByLabelText('WeKnora API address')
+    expect(address).toHaveValue('https://kb.example/api/v1')
+    fireEvent.change(screen.getByLabelText('Knowledge base IDs'), { target: { value: 'kb-a\nkb-b' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(configure).toHaveBeenCalledWith({ endpoint: 'https://kb.example/api/v1', knowledgeBaseIds: ['kb-a', 'kb-b'] }))
+    expect(await screen.findByText('Saved.')).toBeTruthy()
+    // The native view stays visible to main (no hide) but is parked off-window, so a saved binding can reopen.
+    expect(hide).not.toHaveBeenCalled()
+    expect(bounds.mock.calls.at(-1)?.[0].x).toBeGreaterThanOrEqual(20_000)
+  })
+
+  it('a ready page opens connection settings over a parked view, then restores the view', async () => {
+    const status = vi.fn().mockResolvedValue({ enabled: false, endpoint: 'https://kb.example/api/v1', knowledgeBaseIds: ['kb-a'], hasKey: true, active: false })
+    const current = window.agent24
+    Object.defineProperty(window, 'agent24', { configurable: true, value: { ...current, knowledge: { status, configure: vi.fn(), setEnabled: vi.fn() } } })
+    render(<KnowledgePage />)
+    await waitFor(() => expect(show).toHaveBeenCalled())
+    act(() => stateListener?.({ state: 'ready' }))
+    expect(screen.queryByLabelText('WeKnora API address')).toBeNull()
+    const shownAt = bounds.mock.calls.at(-1)?.[0].x ?? show.mock.calls.at(-1)?.[0].x ?? 0
+    fireEvent.click(screen.getByRole('button', { name: 'Connection settings' }))
+    expect(await screen.findByLabelText('WeKnora API address')).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Connection settings' })).toBeTruthy()
+    await waitFor(() => expect(bounds.mock.calls.at(-1)?.[0].x).toBe(shownAt + 20_000))
+    expect(hide).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.queryByLabelText('WeKnora API address')).toBeNull()
+    await waitFor(() => expect(bounds.mock.calls.at(-1)?.[0].x).toBe(shownAt))
+  })
+
+  it.each(['not_found', 'unreachable'] as const)('%s points at the connection settings on this page', async (cause) => {
+    const repair = vi.fn().mockResolvedValue({ cause, tried: [], local: false, reopen: false })
+    const current = window.agent24
+    Object.defineProperty(window, 'agent24', { configurable: true, value: { ...current, knowledge: { repair, status: vi.fn().mockResolvedValue(null) } } })
+    const open = vi.fn()
+    render(<CapabilitiesContext.Provider value={{ defs: [], open }}><KnowledgePage /></CapabilitiesContext.Provider>)
+    await waitFor(() => expect(show).toHaveBeenCalled())
+    act(() => stateListener?.({ state: 'closed', code: 'probe_failed' }))
+    const jump = await screen.findByRole('button', { name: 'Connection settings' })
+    expect(screen.getByRole('region', { name: 'Connection settings' })).toBeTruthy()
+    expect(screen.getByText(/connection settings on this page/)).toBeTruthy()
+    fireEvent.click(jump)
+    expect(open).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(document.getElementById('knowledge-connection-settings'))
+  })
+
+  it('past the third bridge closing, connection settings stay usable and Reload does not', async () => {
+    const setEnabled = vi.fn().mockResolvedValue({ ok: true })
+    const status = vi.fn().mockResolvedValue({ enabled: true, endpoint: 'https://kb.example/api/v1', knowledgeBaseIds: ['kb-a'], hasKey: true, active: true, source: 'remote' })
+    const current = window.agent24
+    Object.defineProperty(window, 'agent24', { configurable: true, value: { ...current, knowledge: { status, setEnabled, configure: vi.fn().mockResolvedValue({ ok: true }) } } })
+    render(<KnowledgePage />)
+    await waitFor(() => expect(show).toHaveBeenCalled())
+    act(() => stateListener?.({ state: 'closed', code: 'bridge_closed', final: true }))
+    expect(await screen.findByText(/connection settings on this page/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
+    await waitFor(() => expect(screen.getByLabelText('Let the assistant use Knowledge')).toBeEnabled())
+    const toggle = screen.getByLabelText('Let the assistant use Knowledge')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(setEnabled).toHaveBeenCalledWith(false))
+    status.mockResolvedValue({ enabled: false, endpoint: 'https://kb.example/api/v1', knowledgeBaseIds: ['kb-a'], hasKey: true, active: false, source: 'remote' })
+    expect(hide).not.toHaveBeenCalled()
+    expect(bounds.mock.calls.at(-1)?.[0].x).toBeGreaterThanOrEqual(20_000)
+  })
+
+  it('opens the connection settings when asked to, and parks the embedded view', async () => {
+    const status = vi.fn().mockResolvedValue({ enabled: false, endpoint: 'https://kb.example/api/v1', knowledgeBaseIds: ['kb-a'], hasKey: true, active: false })
+    const current = window.agent24
+    Object.defineProperty(window, 'agent24', { configurable: true, value: { ...current, knowledge: { status, configure: vi.fn(), setEnabled: vi.fn() } } })
+    render(<KnowledgePage connectionSettingsRequest={1} />)
+    await waitFor(() => expect(show).toHaveBeenCalled())
+    act(() => stateListener?.({ state: 'ready' }))
+    expect(await screen.findByLabelText('WeKnora API address')).toBeTruthy()
+    expect(show.mock.calls[0][0].x).toBeGreaterThanOrEqual(20_000)
+    expect(document.getElementById('knowledge-connection-settings')).toHaveFocus()
   })
 
   it('no Settings button once the page is up or merely reloadable', async () => {

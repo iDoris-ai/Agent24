@@ -258,12 +258,15 @@ describe('capability routing', () => {
     }
     window.agent24 = { backendProxy: vi.fn().mockResolvedValue({ ok: false }) } as unknown as Window['agent24']
     render(<CapabilitiesProvider><Actions /></CapabilitiesProvider>)
-    for (const [key, initialTab] of ['general', 'activity', 'connections'].entries()) {
+    for (const [key, initialTab] of ['general', 'activity'].entries()) {
       fireEvent.click(screen.getByRole('button', { name: `settings/${initialTab}` }))
       expect(screen.getByLabelText('Route')).toHaveTextContent(JSON.stringify({ kind: 'page', page: 'settings', initialTab, key: key + 1 }))
     }
+    fireEvent.click(screen.getByRole('button', { name: 'settings/connections' }))
+    expect(screen.getByLabelText('Route')).toHaveTextContent(JSON.stringify({ kind: 'page', page: 'knowledgeBase', connectionSettings: true, key: 1 }))
     fireEvent.click(screen.getByRole('button', { name: 'settings/unknown' }))
-    expect(screen.getByLabelText('Route')).toHaveTextContent('"initialTab":"connections"')
+    expect(screen.getByLabelText('Route')).toHaveTextContent('"page":"knowledgeBase"')
+    expect(screen.getByLabelText('Route')).toHaveTextContent('"connectionSettings":true')
     fireEvent.click(screen.getByRole('button', { name: 'capabilities' }))
     expect(screen.getByLabelText('Route')).toHaveTextContent(JSON.stringify({ kind: 'page', page: 'capabilities' }))
   })
