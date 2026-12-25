@@ -66,6 +66,8 @@
 .sin90-player-track, .sin90-player-error { color: var(--muted); font-size: var(--fs-small); }
 .sin90-player-track { max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sin90-more { align-self: flex-start; margin-top: 4px; color: var(--muted); }
+.sin90-today-card .sin90-briefing-list > li.sin90-briefing-more { padding: 2px 0; }
+.sin90-briefing-more .sin90-more { margin-top: 0; margin-left: -8px; }
 .sin90-briefing-steps { margin: 8px 0 0; padding-left: 1.25em; }
 .sin90-briefing-steps > li { margin: 4px 0; }
 .sin90-briefing-step-detail { display: block; color: var(--muted); font-size: var(--fs-small); }

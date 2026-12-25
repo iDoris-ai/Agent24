@@ -441,12 +441,15 @@ export function BriefingCard() {
               <button type="button" className="sin90-briefing-link" title={item.sentence} onClick={() => void window.agent24.openExternal(item.url)}>{item.title}</button>
             </li>
           ))}
+          {/* 「展开其余」占右栏最后一格：收起时左 3 条、右 2 条加这一格，两栏等高 */}
+          {view.items.length > SHOWN && (
+            <li className="sin90-briefing-more">
+              <Button type="button" variant="ghost" size="sm" className="sin90-more" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+                {expanded ? t('less') : t('more', { count: String(view.items.length - SHOWN) })}
+              </Button>
+            </li>
+          )}
         </ul>
-      )}
-      {view && view.items.length > SHOWN && (
-        <Button type="button" variant="ghost" size="sm" className="sin90-more" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
-          {expanded ? t('less') : t('more', { count: String(view.items.length - SHOWN) })}
-        </Button>
       )}
       <div className="sin90-actions sin90-card-foot">
         <Button type="button" size="sm" variant="primary" disabled={!canPlay} onClick={() => void play()}>{t('play')}</Button>
