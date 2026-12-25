@@ -413,7 +413,7 @@ mod tests {
     //
     // Same shape as `tests::cli_client_ignores_http_proxy` in `super::super`
     // (crate::main), agent24-models' `from_env_local_providers_ignore_http_proxy`,
-    // and agent24-worker's `http_ml_worker_ignores_http_proxy`. See the CLI
+    // and the FU-74 proxy-env tests in the other crates. See the CLI
     // client test's comment for why the target-port env var is safe to spell
     // SCREAMING_SNAKE_CASE here: `apps/agent24-cli` is outside what
     // `passthrough_list_matches_what_the_daemon_actually_reads` scans.

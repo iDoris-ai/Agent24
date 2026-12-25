@@ -9,7 +9,7 @@ export const isolationMessages = defineMessages({
   zh: {
     isolated: '已隔离',
     platform: '未隔离 · 此平台暂不支持隔离',
-    form: '未隔离 · 此类组件暂不隔离',
+    form: '未隔离 · 这类能力暂不隔离',
   },
   th: {
     isolated: 'แยกส่วนแล้ว',

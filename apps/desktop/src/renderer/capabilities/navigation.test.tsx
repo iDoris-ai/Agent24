@@ -70,7 +70,7 @@ describe('pinning in the sidebar (David 11-30)', () => {
     expect(saved()).toEqual({ pinned: ['voice', 'documents', 'design', 'create'], slotCount: 4, showOverview: true })
   })
   it('offers no more at the most the sidebar holds', () => {
-    show({ pinned: ['voice', 'documents', 'design', 'create', 'tools', 'schedules'], slotCount: 6, showOverview: true })
+    show({ pinned: ['voice', 'documents', 'design', 'create', 'sin90', 'schedules'], slotCount: 6, showOverview: true })
     fireEvent.click(screen.getByRole('button', { name: 'Pin a capability' }))
     expect(screen.getByText('Up to 6 can be pinned. Unpin one first.')).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: 'Communication' })).toBeDisabled()
@@ -258,12 +258,15 @@ describe('capability routing', () => {
     }
     window.agent24 = { backendProxy: vi.fn().mockResolvedValue({ ok: false }) } as unknown as Window['agent24']
     render(<CapabilitiesProvider><Actions /></CapabilitiesProvider>)
-    for (const [key, initialTab] of ['general', 'activity', 'connections'].entries()) {
+    for (const [key, initialTab] of ['general', 'activity'].entries()) {
       fireEvent.click(screen.getByRole('button', { name: `settings/${initialTab}` }))
       expect(screen.getByLabelText('Route')).toHaveTextContent(JSON.stringify({ kind: 'page', page: 'settings', initialTab, key: key + 1 }))
     }
+    fireEvent.click(screen.getByRole('button', { name: 'settings/connections' }))
+    expect(screen.getByLabelText('Route')).toHaveTextContent(JSON.stringify({ kind: 'page', page: 'knowledgeBase', connectionSettings: true, key: 1 }))
     fireEvent.click(screen.getByRole('button', { name: 'settings/unknown' }))
-    expect(screen.getByLabelText('Route')).toHaveTextContent('"initialTab":"connections"')
+    expect(screen.getByLabelText('Route')).toHaveTextContent('"page":"knowledgeBase"')
+    expect(screen.getByLabelText('Route')).toHaveTextContent('"connectionSettings":true')
     fireEvent.click(screen.getByRole('button', { name: 'capabilities' }))
     expect(screen.getByLabelText('Route')).toHaveTextContent(JSON.stringify({ kind: 'page', page: 'capabilities' }))
   })

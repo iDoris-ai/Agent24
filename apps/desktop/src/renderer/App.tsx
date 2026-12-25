@@ -17,7 +17,7 @@ import CreativePage from './pages/Creative'
 import KnowledgePage from './pages/Knowledge'
 import MemoryPage from './pages/Memory'
 import DocumentsPage from './pages/documents/Documents'
-import ModulesManagerPage from './pages/ModulesManager'
+import ArkPage from './pages/ark/ArkPage'
 import { Sidebar } from './capabilities/Sidebar'
 import { AppUpdateBadge } from './components/AppUpdate'
 import { Breadcrumb } from './capabilities/Breadcrumb'
@@ -409,7 +409,9 @@ function AppShell({ backendReady, startup }: {
         {backendReady && page === 'communication'    && <CommunicationPage />}
         {backendReady && page === 'voice'            && <VoicePanel />}
         {backendReady && page === 'creative'         && <CreativePage />}
-        {backendReady && page === 'knowledgeBase'    && <KnowledgePage />}
+        {backendReady && page === 'knowledgeBase' && (
+          <KnowledgePage connectionSettingsRequest={route.kind === 'page' && route.page === 'knowledgeBase' && route.connectionSettings ? (route.key ?? 1) : 0} />
+        )}
         {backendReady && page === 'models' && (
           <Suspense fallback={null}><ModelsPage /></Suspense>
         )}
@@ -420,8 +422,8 @@ function AppShell({ backendReady, startup }: {
           </Suspense>
         )}
         {backendReady && page === 'capabilities'     && <CapabilitiesPage statusFor={statusFor} grantsFor={statusFor.grantsFor} isolationFor={statusFor.isolationFor} consentFor={statusFor.consentFor} onRevoke={(id) => { void revokeKernelConsent(id) }} onOpenSettings={() => open('settings/general', 'capabilities', { focus: 'slots' })} />}
-        {backendReady && page === 'modules-manager'  && <ModulesManagerPage />}
-        {backendReady && selected && !['assistant', 'documents', 'schedules', 'communication', 'voice', 'creative', 'knowledgeBase', 'models', 'memory', 'modules-manager'].includes(selected.page)
+        {backendReady && page === 'ark'             && <ArkPage />}
+        {backendReady && selected && !['assistant', 'documents', 'schedules', 'communication', 'voice', 'creative', 'knowledgeBase', 'models', 'memory', 'ark'].includes(selected.page)
           && <CapabilityPage capability={selected} />}
       </div>
 

@@ -6,7 +6,7 @@ import SettingsPage, { SETTINGS_TABS, SETTINGS_TAB_STORAGE_KEY } from './Setting
 import { settingsMessages } from './Settings.i18n'
 import { setLocale } from '../i18n'
 import { CapabilitiesProvider, useCapabilityRoute } from '../capabilities/providers'
-import { CapabilitiesContext, NavPrefsContext, type CapabilityDef, type NavPrefs } from '../capabilities/types'
+import { CapabilitiesContext, NavPrefsContext, type NavPrefs } from '../capabilities/types'
 import { CAPABILITIES, withDynamicCapabilities } from '../capabilities/registry'
 
 function installAgent(extra: Record<string, unknown> = {}) {
@@ -98,7 +98,7 @@ const PINS: NavPrefs = { pinned: ['documents', 'design', 'create'], slotCount: 3
 
 describe('SettingsPage', () => {
   it.each(SETTINGS_TABS)('prioritizes initialTab %s over the remembered tab', async initialTab => {
-    window.localStorage.setItem(SETTINGS_TAB_STORAGE_KEY, initialTab === 'general' ? 'voice' : 'general')
+    window.localStorage.setItem(SETTINGS_TAB_STORAGE_KEY, initialTab === 'general' ? 'activity' : 'general')
     await act(async () => { render(<SettingsPage initialTab={initialTab} />) })
     const selected = screen.getByRole('tab', { selected: true })
     expect(selected).toHaveAttribute('id', `settings-tab-${initialTab}`)
@@ -106,14 +106,29 @@ describe('SettingsPage', () => {
   })
 
   it.each([undefined, 'unknown'])('ignores initialTab %s and keeps the remembered tab', async initialTab => {
-    window.localStorage.setItem(SETTINGS_TAB_STORAGE_KEY, 'voice')
+    window.localStorage.setItem(SETTINGS_TAB_STORAGE_KEY, 'activity')
     await act(async () => { render(<SettingsPage initialTab={initialTab} />) })
-    expect(screen.getByRole('tab', { name: 'Voice', selected: true })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Activity', selected: true })).toBeInTheDocument()
+  })
+
+  it('falls back to General when the stored tab is voice', async () => {
+    window.localStorage.setItem(SETTINGS_TAB_STORAGE_KEY, 'voice')
+    await act(async () => { render(<SettingsPage />) })
+    expect(screen.getByRole('tab', { name: 'General', selected: true })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Voice' })).not.toBeInTheDocument()
+  })
+
+  it('falls back to General when the stored tab is connections', async () => {
+    window.localStorage.setItem(SETTINGS_TAB_STORAGE_KEY, 'connections')
+    await act(async () => { render(<SettingsPage />) })
+    expect(screen.getByRole('tab', { name: 'General', selected: true })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Connections' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('WeKnora API address')).not.toBeInTheDocument()
   })
 
   it('responds to a new initialTab while Settings stays mounted', async () => {
     const page = render(<SettingsPage initialTab="general" />)
-    await openTab('Voice')
+    await openTab('Models')
     page.rerender(<SettingsPage initialTab="activity" />)
     expect(screen.getByRole('tab', { name: 'Activity', selected: true })).toBeInTheDocument()
     page.rerender(<SettingsPage initialTab="unknown" />)
@@ -178,14 +193,15 @@ describe('SettingsPage English default', () => {
 })
 
 describe('Settings tabs', () => {
-  it('lists the eight sections and moves with the arrow keys', async () => {
+  it('lists the five sections and moves with the arrow keys', async () => {
     await renderPage()
     const tablist = screen.getByRole('tablist', { name: 'Settings sections' })
-    for (const name of ['General', 'Models', 'Voice', 'Activity', 'Command line tool', 'Connections', 'Advanced', 'About']) {
+    for (const name of ['General', 'Models', 'Activity', 'Command line tool', 'About']) {
       expect(within(tablist).getByRole('tab', { name })).toBeInTheDocument()
     }
+    expect(within(tablist).queryByRole('tab', { name: 'Connections' })).not.toBeInTheDocument()
     expect(screen.getAllByRole('tab', { selected: true })).toHaveLength(1)
-    expect(screen.getByRole('tab', { name: 'Voice' })).toHaveAttribute('tabindex', '-1')
+    expect(screen.getByRole('tab', { name: 'Models' })).toHaveAttribute('tabindex', '-1')
 
     const general = screen.getByRole('tab', { name: 'General' })
     general.focus()
@@ -210,12 +226,11 @@ describe('Settings tabs', () => {
 
   it('remembers the last tab and ignores a stored value that is not a tab', async () => {
     await renderPage()
-    await openTab('Voice')
-    expect(window.localStorage.getItem(SETTINGS_TAB_STORAGE_KEY)).toBe('voice')
+    await openTab('Activity')
+    expect(window.localStorage.getItem(SETTINGS_TAB_STORAGE_KEY)).toBe('activity')
     cleanup()
     await renderPage()
-    expect(screen.getByRole('tab', { name: 'Voice' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('button', { name: 'Open Voice' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Activity' })).toHaveAttribute('aria-selected', 'true')
 
     cleanup()
     window.localStorage.setItem(SETTINGS_TAB_STORAGE_KEY, 'not-a-tab')
@@ -461,36 +476,7 @@ describe('Settings activity', () => {
   })
 })
 
-describe('Settings voice link and previous blocks', () => {
-  it('opens the canonical voice capability even when another capability uses the voice page', async () => {
-    const open = vi.fn()
-    const voice: CapabilityDef = { id: 'agent-ear', group: 'office', nameKey: 'n', descKey: 'd', builtin: false, page: 'voice' }
-    await act(async () => {
-      render(
-        <CapabilitiesContext.Provider value={{ defs: [voice], open }}>
-          <SettingsPage />
-        </CapabilitiesContext.Provider>,
-      )
-    })
-    await openTab('Voice')
-    fireEvent.click(screen.getByRole('button', { name: 'Open Voice' }))
-    expect(open).toHaveBeenCalledWith('voice', 'other')
-  })
-
-  it('falls back to the voice id when the catalog has no voice capability yet', async () => {
-    const open = vi.fn()
-    await act(async () => {
-      render(
-        <CapabilitiesContext.Provider value={{ defs: [], open }}>
-          <SettingsPage />
-        </CapabilitiesContext.Provider>,
-      )
-    })
-    await openTab('Voice')
-    fireEvent.click(screen.getByRole('button', { name: 'Open Voice' }))
-    expect(open).toHaveBeenCalledWith('voice', 'other')
-  })
-
+describe('Settings previous blocks', () => {
   it('keeps every previous settings block on its tab', async () => {
     await renderPage()
     expect(screen.getByRole('heading', { level: 1, name: 'General' })).toBeInTheDocument()
@@ -516,17 +502,8 @@ describe('Settings voice link and previous blocks', () => {
     expect(await screen.findByRole('button', { name: 'Install / Update `agent24` command' })).toBeEnabled()
     expect(screen.getByText('Command line tool is outdated (0.3.0) — Update')).toBeInTheDocument()
 
-    await openTab('Voice')
-    expect(screen.getByText('There are no Voice or AgentEar settings here. Open the Voice capability to use them.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Open Voice' })).toBeInTheDocument()
-
-    await openTab('Connections')
-    expect(screen.getByRole('heading', { name: 'Knowledge (WeKnora)' })).toBeInTheDocument()
-    expect(screen.getByLabelText('WeKnora API address')).toBeInTheDocument()
-
-    await openTab('Advanced')
-    expect(screen.getByRole('heading', { level: 3, name: 'Advanced' })).toBeInTheDocument()
-    expect(screen.getByText('No advanced settings in this build.')).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Connections' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('WeKnora API address')).not.toBeInTheDocument()
   })
 })
 

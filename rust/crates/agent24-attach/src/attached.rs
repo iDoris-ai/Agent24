@@ -169,6 +169,7 @@ pub const BUILTIN_COMPONENT_IDS: &[&str] = &[
     "knowledge",
     "open-design",
     "weknora-lite",
+    "ark",
 ];
 
 /// Parse and validate a submitted `domain-os.yml` as an ATTACHED manifest
@@ -1336,7 +1337,8 @@ mod tests {
                 "documents",
                 "knowledge",
                 "open-design",
-                "weknora-lite"
+                "weknora-lite",
+                "ark"
             ]
         );
         for name in BUILTIN_COMPONENT_IDS {

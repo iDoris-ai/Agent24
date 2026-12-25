@@ -642,6 +642,12 @@ impl IdorisHost {
         let Some(mut request) = connection else {
             return Ok(());
         };
+        // A deep binding that followed the old daily model follows the new
+        // one: left behind, a deleted old model fails the connect's model
+        // check and the default can never be changed again.
+        if request.deep_model.as_deref() == Some(request.daily_model.as_str()) {
+            request.deep_model = Some(model.to_owned());
+        }
         request.daily_model = model.to_owned();
         request.replace = true;
         request.consent = None;

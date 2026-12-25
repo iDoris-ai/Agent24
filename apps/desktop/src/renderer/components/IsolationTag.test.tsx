@@ -26,7 +26,7 @@ describe('IsolationTag', () => {
     rerender(<IsolationTag isolation={{ state: 'not_isolated', reason: 'platform_unsupported' }} />)
     expect(screen.getByText('未隔离 · 此平台暂不支持隔离')).toBeInTheDocument()
     rerender(<IsolationTag isolation={{ state: 'not_isolated', reason: 'form_not_covered' }} />)
-    expect(screen.getByText('未隔离 · 此类组件暂不隔离')).toBeInTheDocument()
+    expect(screen.getByText('未隔离 · 这类能力暂不隔离')).toBeInTheDocument()
 
     act(() => setLocale('th'))
     rerender(<IsolationTag isolation={{ state: 'isolated', mechanism: 'seatbelt' }} />)

@@ -1,42 +1,37 @@
-import { useContext, useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { CapabilitiesContext } from '../capabilities/types'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { LOCALES, isLocale, setLocale, useLocale, useT } from '../i18n'
 import { InColumn } from '../components/Columns'
 import { Icon, type IconName } from '../components/Icon'
-import { Button, PageHeader } from '../ui'
+import { PageHeader } from '../ui'
 import { settingsMessages } from './Settings.i18n'
 import { SettingRow, SettingsCard, SettingsGroup } from './settings/parts'
 import { ActivityTab } from './settings/ActivityTab'
 import { CliToolSettings } from './settings/CliToolSettings'
 import { ResidentServiceSettings } from './settings/ResidentServiceSettings'
-import { KnowledgeSettings } from './settings/KnowledgeSettings'
 import { ModelServiceSettings } from './settings/ModelServiceSettings'
 import { SidebarPrefs } from './settings/SidebarPrefs'
 import { AboutTab } from './settings/AboutTab'
 
 // Tab ownership of the blocks that used to be one scrolling page:
 // General — language. Models — AI model service. Command line tool — the
-// CLI installer. Voice and Advanced have no settings blocks of their own;
-// Voice links to that capability, Connections holds the Knowledge (WeKnora)
-// settings, and Advanced says it has none.
+// CLI installer. Knowledge connection settings live on the Knowledge page.
+// Voice lives on the Voice capability, not here. A stored tab of "voice",
+// "connections" or "advanced" fails isSettingsTab and readStoredTab opens General.
 
-export const SETTINGS_TABS = ['general', 'models', 'voice', 'activity', 'cli', 'connections', 'advanced', 'about'] as const
+export const SETTINGS_TABS = ['general', 'models', 'activity', 'cli', 'about'] as const
 export type SettingsTab = (typeof SETTINGS_TABS)[number]
 export const SETTINGS_TAB_STORAGE_KEY = 'agent24:settings-tab'
 
-const TAB_LABEL: Record<SettingsTab, 'tabs.general' | 'tabs.models' | 'tabs.voice' | 'tabs.activity' | 'tabs.cli' | 'tabs.connections' | 'tabs.advanced' | 'tabs.about'> = {
+const TAB_LABEL: Record<SettingsTab, 'tabs.general' | 'tabs.models' | 'tabs.activity' | 'tabs.cli' | 'tabs.about'> = {
   general: 'tabs.general',
   models: 'tabs.models',
-  voice: 'tabs.voice',
   activity: 'tabs.activity',
   cli: 'tabs.cli',
-  connections: 'tabs.connections',
-  advanced: 'tabs.advanced',
   about: 'tabs.about',
 }
 
 const TAB_ICON: Record<SettingsTab, IconName> = {
-  general: 'sliders', models: 'spark', voice: 'mic', activity: 'pulse', cli: 'term', connections: 'plug', advanced: 'box', about: 'info',
+  general: 'sliders', models: 'spark', activity: 'pulse', cli: 'term', about: 'info',
 }
 
 function isSettingsTab(v: string | null | undefined): v is SettingsTab {
@@ -116,11 +111,8 @@ export default function SettingsPage({ initialTab }: { initialTab?: string } = {
             <ModelServiceSettings />
           </div>
         )}
-        {tab === 'voice' && <VoiceTab />}
         {tab === 'activity' && <ActivityTab />}
         {tab === 'cli' && <CliToolSettings />}
-        {tab === 'connections' && <ConnectionsTab />}
-        {tab === 'advanced' && <AdvancedTab />}
         {tab === 'about' && <AboutTab />}
       </div>
     </div>
@@ -149,32 +141,3 @@ function GeneralTab() {
   )
 }
 
-function VoiceTab() {
-  const t = useT(settingsMessages)
-  const { open } = useContext(CapabilitiesContext)
-  return (
-    <SettingsGroup title={t('voice.title')}>
-      <SettingsCard>
-        <SettingRow hint={t('voice.none')}
-          control={<Button type="button" onClick={() => open('voice', 'other')}>{t('voice.open')}</Button>} />
-      </SettingsCard>
-    </SettingsGroup>
-  )
-}
-
-function ConnectionsTab() {
-  return <KnowledgeSettings />
-}
-
-function AdvancedTab() {
-  const t = useT(settingsMessages)
-  return (
-    <SettingsGroup title={t('advanced.title')}>
-      {/* Daemon port, Save and Reset were unwired and removed (AUDIT-2).
-          Do not put those dead controls back. */}
-      <SettingsCard>
-        <p className="set-empty">{t('advanced.empty')}</p>
-      </SettingsCard>
-    </SettingsGroup>
-  )
-}
