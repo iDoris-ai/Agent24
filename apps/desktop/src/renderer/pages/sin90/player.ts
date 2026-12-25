@@ -157,3 +157,47 @@ export function skipTrack(client: PlayerClient): Promise<PlayerState | null> {
 export function cycleMode(client: PlayerClient, mode: PlayerMode): Promise<PlayerState | null> {
   return send(client, 'POST', `${PLAYER_PATH}/mode`, { mode: nextMode(mode) })
 }
+
+export interface PlayerTrackItem {
+  index: number
+  name: string
+}
+
+/** null = could not read (proxy failed / bad shape); [] = no folder or no songs. */
+export async function listTracks(client: PlayerClient): Promise<PlayerTrackItem[] | null> {
+  let res: PlayerProxyResponse
+  try {
+    res = await client.proxy({ method: 'GET', path: `${PLAYER_PATH}/tracks` })
+  } catch {
+    return null
+  }
+  const data = res.data
+  if (typeof data !== 'object' || data === null) return null
+  const tracks = (data as { tracks?: unknown }).tracks
+  if (!Array.isArray(tracks)) return null
+  const out: PlayerTrackItem[] = []
+  for (const item of tracks) {
+    if (typeof item !== 'object' || item === null) return null
+    const row = item as Record<string, unknown>
+    if (typeof row.index !== 'number' || typeof row.name !== 'string') return null
+    out.push({ index: row.index, name: row.name })
+  }
+  return out
+}
+
+/** Play the track at `index`; same result convention as skipTrack. */
+export function playTrack(client: PlayerClient, index: number): Promise<PlayerState | null> {
+  return send(client, 'POST', `${PLAYER_PATH}/play-track`, { index })
+}
+
+/** Case-insensitive match on the name without its .mp3 extension; blank query returns all, input order kept, at most `limit`. */
+export function filterTracks(tracks: readonly PlayerTrackItem[], query: string, limit = 50): PlayerTrackItem[] {
+  const q = query.trim().toLowerCase()
+  const out: PlayerTrackItem[] = []
+  for (const track of tracks) {
+    if (out.length >= limit) break
+    const name = track.name.replace(/\.mp3$/i, '').toLowerCase()
+    if (q === '' || name.includes(q)) out.push(track)
+  }
+  return out
+}

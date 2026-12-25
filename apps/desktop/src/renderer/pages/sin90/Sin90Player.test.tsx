@@ -48,6 +48,14 @@ beforeEach(() => {
           return { ok: true, status: 200, data: player }
         }
         if (req.method === 'POST' && req.path === '/api/v1/sin90/player/next') return { ok: true, status: 200, data: player }
+        if (req.method === 'GET' && req.path === '/api/v1/sin90/player/tracks') {
+          return { ok: true, status: 200, data: { tracks: player.dir ? [{ index: 0, name: 'one.mp3' }, { index: 1, name: 'two.mp3' }] : [] } }
+        }
+        if (req.method === 'POST' && req.path === '/api/v1/sin90/player/play-track') {
+          const index = (req.body as { index: number }).index
+          player = { ...player, state: 'playing', track: { index, total: 2, name: index === 0 ? 'one.mp3' : 'two.mp3' }, error: null }
+          return { ok: true, status: 200, data: player }
+        }
         throw new Error(`${req.method} ${req.path}`)
       },
     },
@@ -123,6 +131,26 @@ describe('Sin90 player', () => {
     await waitFor(() => expect(calls.at(-1)).toBe('POST /api/v1/sin90/player/play'))
     expect(calls[0]).toBe('grant')
     expect(calls).toContain('POST /api/v1/sin90/player/library {"dir":"/Music"}')
+  })
+
+  it('offers search first, then change folder', async () => {
+    render(<Sin90Player />)
+    await screen.findByRole('button', { name: '播放' })
+    fireEvent.click(screen.getByRole('button', { name: '…' }))
+    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['搜索歌曲', '换目录'])
+  })
+
+  it('plays a searched song and closes the panel', async () => {
+    player = { state: 'playing', mode: 'sequential', dir: '/Music', track: { index: 0, total: 2, name: 'one.mp3' }, error: null }
+    render(<Sin90Player />)
+    await screen.findByText('1/2 · one.mp3')
+    fireEvent.click(screen.getByRole('button', { name: '…' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '搜索歌曲' }))
+    expect(await screen.findByRole('option', { name: 'one' })).toHaveAttribute('aria-current', 'true')
+    fireEvent.click(screen.getByRole('option', { name: 'two' }))
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    await waitFor(() => expect(calls).toContain('POST /api/v1/sin90/player/play-track {"index":1}'))
+    expect(await screen.findByText('2/2 · two.mp3')).toBeInTheDocument()
   })
 
   it('says what went wrong', async () => {

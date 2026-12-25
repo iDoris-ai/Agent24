@@ -3,8 +3,9 @@ import { Button, MenuButton } from '../../ui'
 import { Icon } from '../../components/Icon'
 import { useT } from '../../i18n'
 import { sin90Messages } from './Sin90.i18n'
+import { PlayerSearch } from './PlayerSearch'
 import {
-  cycleMode, readPlayer, skipTrack, togglePlay, trackLabel, chooseDirectoryAndPlay,
+  cycleMode, readPlayer, skipTrack, togglePlay, trackLabel, chooseDirectoryAndPlay, playTrack,
   type PlayerClient, type PlayerError, type PlayerMode, type PlayerState,
 } from './player'
 
@@ -21,6 +22,7 @@ export function Sin90Player() {
   const t = useT(sin90Messages)
   const [player, setPlayer] = useState<PlayerState | null>(null)
   const [busy, setBusy] = useState(false)
+  const [searching, setSearching] = useState(false)
   const alive = useRef(true)
   const busyRef = useRef(false)
 
@@ -66,7 +68,15 @@ export function Sin90Player() {
       </Button>
       <Button type="button" size="sm" variant="ghost" disabled={busy} aria-label={t('player.next')} onClick={() => run(() => skipTrack(client()))}><Icon name="next" size={14} /></Button>
       <Button type="button" size="sm" variant="ghost" disabled={busy} aria-label={modeName} title={modeName} onClick={() => run(() => cycleMode(client(), mode))}>{modeShort}</Button>
-      <MenuButton label={t('player.more')} variant="ghost" size="sm" sections={[{ items: [{ label: t('player.changeDir'), disabled: busy, onSelect: () => run(() => chooseDirectoryAndPlay(client())) }] }]}>…</MenuButton>
+      <MenuButton label={t('player.more')} variant="ghost" size="sm" sections={[{ items: [
+        { label: t('player.search'), onSelect: () => setSearching(true) },
+        { label: t('player.changeDir'), disabled: busy, onSelect: () => run(() => chooseDirectoryAndPlay(client())) },
+      ] }]}>…</MenuButton>
+      {searching && (
+        <PlayerSearch client={client()} hasFolder={Boolean(player?.dir)} currentIndex={player?.track?.index ?? null}
+          onClose={() => setSearching(false)}
+          onPick={(index) => { setSearching(false); run(() => playTrack(client(), index)) }} />
+      )}
       {playing && player?.track && <span className="sin90-player-track" title={player.track.name}>{trackLabel(player.track)}</span>}
       {error === 'dir_unreadable' && <span className="sin90-player-error">{t('player.error.dir_unreadable')}</span>}
       {error === 'no_tracks' && <span className="sin90-player-error">{t('player.error.no_tracks')}</span>}
