@@ -136,6 +136,15 @@ describe('downloadVerified', () => {
     expect(await exists(part)).toBe(false)
   })
 
+  it('never writes past the pinned size when a mirror sends too much', async () => {
+    const oversized = new Uint8Array(DATA.length + 64)
+    oversized.set(DATA)
+    const { fetchImpl } = fakeFetch(() => makeResponse(streamOf(oversized), 200))
+    await expectCode(downloadVerified({ url: URL_OK, dest, sha256: SHA, bytes: DATA.length, fetchImpl }), 'size_mismatch')
+    expect(await exists(part)).toBe(false)
+    expect(await exists(dest)).toBe(false)
+  })
+
   it('keeps .part when aborted mid-stream', async () => {
     const ac = new AbortController()
     let sent = false

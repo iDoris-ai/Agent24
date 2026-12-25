@@ -25,6 +25,8 @@ export type ArkState =
   | 'ready'
   /** 上次下载或打开失败，`error` 里有原因。 */
   | 'error'
+  /** 这个平台没有阅读器（目前只有 macOS 版）。 */
+  | 'unsupported'
 
 export interface ArkProgress {
   /** 正在下载的条目：'runtime' 或资料包 id。 */

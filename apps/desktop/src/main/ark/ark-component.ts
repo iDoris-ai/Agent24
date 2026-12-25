@@ -64,6 +64,11 @@ export function unavailableArkStatus(error: string): ArkStatus {
   }
 }
 
+/** 非 macOS：清单里只有 macOS 的 kiwix-serve，不显示下载入口。 */
+export function unsupportedArkStatus(): ArkStatus {
+  return { state: 'unsupported', runtimeInstalled: false, packs: [], progress: null, error: null, serverUrl: null }
+}
+
 /**
  * 阅读器窗口的导航判定。应用内只留本机阅读器自己的 origin；
  * 其它 http(s) 交给系统浏览器；其余协议丢掉。

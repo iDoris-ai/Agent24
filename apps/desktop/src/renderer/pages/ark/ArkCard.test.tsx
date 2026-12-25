@@ -86,6 +86,28 @@ describe('ArkCard', () => {
     await waitFor(() => expect(arkOpen).toHaveBeenCalledOnce())
   })
 
+  it('ready with a default pack still missing: offers to finish the base pack', async () => {
+    const { arkInstallDefault } = mount(status({
+      state: 'ready', runtimeInstalled: true,
+      packs: [pack({ id: 'water', default: true, installed: true }), pack({ id: 'medicine', default: true, installed: false })],
+    }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Finish the base pack' }))
+    await waitFor(() => expect(arkInstallDefault).toHaveBeenCalledOnce())
+    expect(screen.getByRole('button', { name: 'Open Ark' })).toBeTruthy()
+  })
+
+  it('ready with every default pack installed: no finish button', async () => {
+    mount(status({ state: 'ready', runtimeInstalled: true, packs: [pack({ id: 'water', default: true, installed: true })] }))
+    await screen.findByRole('button', { name: 'Open Ark' })
+    expect(screen.queryByRole('button', { name: 'Finish the base pack' })).toBeNull()
+  })
+
+  it('unsupported platform: says so and offers no download', async () => {
+    mount(status({ state: 'unsupported' }))
+    await screen.findByText('Ark currently runs on macOS only.')
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+  })
+
   it('ready: an error status returned by arkOpen is shown with a retry', async () => {
     const { arkOpen, arkInstallDefault } = mount(status({
       state: 'ready', runtimeInstalled: true,

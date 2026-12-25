@@ -85,10 +85,19 @@ export function ArkCard() {
       </Button>
     )
   } else if (status?.state === 'ready') {
+    // 基础包中途取消过：已装的能先打开，剩下的从这里接着下（.part 会续传）。
+    const missingDefault = status.packs.some((p) => p.default && !p.installed)
     action = (
-      <Button type="button" variant="primary" disabled={busy} onClick={() => void run(() => ark().arkOpen())}>
-        {t('open')}
-      </Button>
+      <>
+        {missingDefault && (
+          <Button type="button" disabled={busy} onClick={() => void run(() => ark().arkInstallDefault())}>
+            {t('resumeDefault')}
+          </Button>
+        )}
+        <Button type="button" variant="primary" disabled={busy} onClick={() => void run(() => ark().arkOpen())}>
+          {t('open')}
+        </Button>
+      </>
     )
   }
 
@@ -124,6 +133,7 @@ export function ArkCard() {
           <div className="tl-row-title">{t('title')}</div>
           <div className="tl-row-desc">{t('sub')}</div>
           {status === null && <ToolLoading>{t('loading')}</ToolLoading>}
+          {status?.state === 'unsupported' && <div className="tl-row-desc">{t('unsupported')}</div>}
           {progress && (
             <>
               <div className="tl-row-desc">

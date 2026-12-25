@@ -64,7 +64,7 @@ import {
   uninstallDocumentsModule,
 } from './documents-module'
 import { dataDir, joinLiteral, tryDataDir } from './data-dir'
-import { ArkComponent, classifyArkUrl, unavailableArkStatus } from './ark/ark-component'
+import { ArkComponent, classifyArkUrl, unavailableArkStatus, unsupportedArkStatus } from './ark/ark-component'
 import { ARK_PACKS } from './ark/ark-manifest'
 import { AgentEarEventLog } from './agentear-log'
 import { ModelCallLog } from './model-call-log'
@@ -416,6 +416,8 @@ let openDesignComponent: OpenDesignComponentInstaller | null = null
 let ark: ArkComponent | null = null
 let arkWindow: BrowserWindow | null = null
 let arkServerOrigin = ''
+const ARK_SESSION_PARTITION = 'ark-reader'
+let arkSessionHardened = false
 
 /** 方舟阅读器窗口。同一个窗口反复打开；只允许停在 kiwix-serve 的 origin 上。 */
 function openArkWindow(url: string): void {
@@ -428,14 +430,23 @@ function openArkWindow(url: string): void {
   }
   if (arkWindow && !arkWindow.isDestroyed()) {
     arkWindow.focus()
-    void arkWindow.loadURL(url)
+    arkWindow.loadURL(url).catch(() => { /* 阅读器自己改 hash 会让首个加载报 ERR_FAILED，页面照常 */ })
     return
+  }
+  // 独立分区：主窗口那条全局 CSP 只挂在 defaultSession 上，kiwix 查看器要的内联
+  // 脚本在这里不被挡；同时拒绝 ZIM 页面申请的一切权限和下载。
+  const arkSession = session.fromPartition(ARK_SESSION_PARTITION)
+  if (!arkSessionHardened) {
+    arkSessionHardened = true
+    arkSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+    arkSession.setPermissionCheckHandler(() => false)
+    arkSession.on('will-download', (event) => event.preventDefault())
   }
   const win = new BrowserWindow({
     width: 1100,
     height: 800,
     title: '方舟 Ark',
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, session: arkSession },
   })
   arkWindow = win
   win.on('closed', () => { if (arkWindow === win) arkWindow = null })
@@ -448,7 +459,7 @@ function openArkWindow(url: string): void {
     event.preventDefault()
     external(target)
   })
-  void win.loadURL(url)
+  win.loadURL(url).catch(() => { /* 同上：阅读器改 hash 导致的 ERR_FAILED */ })
 }
 // KB-LITE-02 (3b): the local knowledge base's WeKnora Lite. 3c starts it and supplies the embedding.
 let weknoraLite: WeknoraLiteHost | null = null
@@ -824,14 +835,16 @@ app.whenReady().then(async () => {
     console.error('[main] failed to construct the Open Design component installer', error)
     openDesignComponent = null
   }
-  try {
-    ark = new ArkComponent({
-      root: joinLiteral(dataDir(), 'components', 'ark'),
-      openWindow: openArkWindow,
-    })
-  } catch (error) {
-    console.error('[main] failed to construct Ark', error)
-    ark = null
+  if (process.platform === 'darwin') {
+    try {
+      ark = new ArkComponent({
+        root: joinLiteral(dataDir(), 'components', 'ark'),
+        openWindow: openArkWindow,
+      })
+    } catch (error) {
+      console.error('[main] failed to construct Ark', error)
+      ark = null
+    }
   }
   creativeServeWeb = new CreativeServeWeb({
     resourcesPath: process.resourcesPath,
@@ -1319,7 +1332,7 @@ app.whenReady().then(async () => {
       mainWin.webContents.send(IpcChannels.OpenDesignComponentProgress, status)
     }
   })
-  const arkMissing = () => unavailableArkStatus('Ark is unavailable')
+  const arkMissing = () => process.platform === 'darwin' ? unavailableArkStatus('Ark is unavailable') : unsupportedArkStatus()
   ipcMain.handle(IpcChannels.ArkStatus, guard(() => ark?.status() ?? arkMissing()))
   ipcMain.handle(IpcChannels.ArkInstallDefault, guard(() => ark?.installDefault() ?? arkMissing()))
   ipcMain.handle(IpcChannels.ArkInstallPack, guard((_event, id: unknown) => {

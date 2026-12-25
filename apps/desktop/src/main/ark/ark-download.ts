@@ -133,6 +133,11 @@ async function fetchToPart(opts: DownloadVerifiedOptions, part: string, startSiz
       if (done) break
       armIdle()
       if (value && value.byteLength > 0) {
+        // 不比清单多写：异常镜像发得比 bytes 多时就停，交给下面的大小 / sha256 校验删掉 .part。
+        if (received + value.byteLength > opts.bytes) {
+          void reader.cancel().catch(() => {})
+          break
+        }
         await fh.write(value)
         received += value.byteLength
         const now = Date.now()
