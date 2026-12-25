@@ -71,7 +71,7 @@
 | **agent24-cli / TUI** | `rust/apps/agent24-cli` | ✅ CLI · ✅ TUI 最小版 · 🔲 chat | Attached/Standalone；TUI（ratatui）runs/事件流/审批队列，headless 运维 |
 | **agent24-core** | `rust/crates/agent24-core` | ✅ | 稳定领域模型（Session/Run/Task/ToolCall/Approval/Event/Usage…），零框架依赖 |
 | **agent24-agent** | `rust/crates/agent24-agent` | ✅ | Agent Loop：上下文 → 调模型 → 解析 ToolCall → 权限 → 执行 → 续 |
-| **agent24-models** | `rust/crates/agent24-models` | ✅ 网关/路由 · 🔲 LoRA | Model Gateway + 三级路由（本地小模型 / 远程 API / 自训领域 LoRA）。**LoRA 训练侧未建**（`agent24-worker` 自己标着 later），三级路由的 LoRA 那一级今天没有 provider 填 |
+| **agent24-models** | `rust/crates/agent24-models` | ✅ 网关/路由 · 🔲 LoRA | Model Gateway + 三级路由（本地小模型 / 远程 API / 自训领域 LoRA）。**LoRA 训练侧未建**，三级路由的 LoRA 那一级今天没有 provider 填 |
 | **agent24-scheduler** | `rust/crates/agent24-scheduler` | ✅ | cron 式日常工作流调度器 |
 | **agent24-store / memory / policy** | `rust/crates/agent24-{store,memory,policy}` | ✅ | 持久化 / 分层记忆 / 权限审批 |
 | **agent24-os-proto / os-packages** | `rust/crates/agent24-os-{proto,packages}` | ✅ | 进程外领域 OS：握手/帧协议、挂载、回调通道、包安装（`agent24 os install/uninstall`）。Sin90 不再编译进内核（T11），是进程外包，仓库 `iDoris-ai/Sin90` |
@@ -81,7 +81,6 @@
 | **api-client**（生成物） | `packages/api-client` | ✅ | openapi + events schema → **生成的 TS 协议类型**（只有 type,没有 HTTP/WS client;CI 校验零漂移） |
 | **node-daemon**（参考实现） | `packages/node-daemon` | ✅ | v1 协议 mock/参考；TS CapabilityModule 承载 |
 | **desktop**（Electron 壳） | `apps/desktop` | ✅ | spawn agent24d + 端口/token/托盘/preload；React UI |
-| **agent24-worker → Python ML Worker** | `rust/crates/agent24-worker` | ✅ 契约/客户端 · 🔲 Python 侧 | Rust 侧 wire 契约 + HTTP 客户端（embed/transcribe/health）；Python 服务 `agent24-ml-worker`（Embedding/Whisper/图像/LoRA）规划 |
 
 ### 两套扩展机制：领域 OS vs 能力模块
 

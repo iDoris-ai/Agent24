@@ -5397,7 +5397,7 @@ mod tests {
     // ── FU-74: the daemon-facing `client()` must not honour HTTP_PROXY ─────
     //
     // Same shape as agent24-models' `from_env_local_providers_ignore_http_proxy`
-    // and agent24-worker's `http_ml_worker_ignores_http_proxy`: a child process
+    // and the FU-74 proxy-env tests in the other crates: a child process
     // gets HTTP_PROXY/ALL_PROXY pointed at a proxy stub and no NO_PROXY, then
     // makes one request; the proxy stub's connection count tells us whether the
     // client obeyed the proxy env. A positive control (plain

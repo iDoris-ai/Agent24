@@ -609,22 +609,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent24-worker"
-version = "0.7.11"
-dependencies = [
- "agent24-protocol",
- "async-trait",
- "base64 0.22.1",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.19",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
 name = "agent24-workspace"
 version = "0.1.0"
 dependencies = [

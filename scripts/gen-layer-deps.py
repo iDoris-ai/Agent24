@@ -49,7 +49,6 @@ LAYER = {
     "components": "L3",
     "idoris": "L3",
     "knowledge": "L3",
-    "worker": "L3",
     "documents-client": "L3（客户端库）",
     "agent": "L4",
     "os-proto": "L4½",
