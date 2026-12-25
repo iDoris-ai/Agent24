@@ -8,32 +8,30 @@ import { SettingRow, SettingsCard, SettingsGroup } from './settings/parts'
 import { ActivityTab } from './settings/ActivityTab'
 import { CliToolSettings } from './settings/CliToolSettings'
 import { ResidentServiceSettings } from './settings/ResidentServiceSettings'
-import { KnowledgeSettings } from './settings/KnowledgeSettings'
 import { ModelServiceSettings } from './settings/ModelServiceSettings'
 import { SidebarPrefs } from './settings/SidebarPrefs'
 import { AboutTab } from './settings/AboutTab'
 
 // Tab ownership of the blocks that used to be one scrolling page:
 // General — language. Models — AI model service. Command line tool — the
-// CLI installer. Connections holds the Knowledge (WeKnora) settings.
-// Voice lives on the Voice capability, not here. A stored tab of "voice" or
-// "advanced" fails isSettingsTab and readStoredTab opens General.
+// CLI installer. Knowledge connection settings live on the Knowledge page.
+// Voice lives on the Voice capability, not here. A stored tab of "voice",
+// "connections" or "advanced" fails isSettingsTab and readStoredTab opens General.
 
-export const SETTINGS_TABS = ['general', 'models', 'activity', 'cli', 'connections', 'about'] as const
+export const SETTINGS_TABS = ['general', 'models', 'activity', 'cli', 'about'] as const
 export type SettingsTab = (typeof SETTINGS_TABS)[number]
 export const SETTINGS_TAB_STORAGE_KEY = 'agent24:settings-tab'
 
-const TAB_LABEL: Record<SettingsTab, 'tabs.general' | 'tabs.models' | 'tabs.activity' | 'tabs.cli' | 'tabs.connections' | 'tabs.about'> = {
+const TAB_LABEL: Record<SettingsTab, 'tabs.general' | 'tabs.models' | 'tabs.activity' | 'tabs.cli' | 'tabs.about'> = {
   general: 'tabs.general',
   models: 'tabs.models',
   activity: 'tabs.activity',
   cli: 'tabs.cli',
-  connections: 'tabs.connections',
   about: 'tabs.about',
 }
 
 const TAB_ICON: Record<SettingsTab, IconName> = {
-  general: 'sliders', models: 'spark', activity: 'pulse', cli: 'term', connections: 'plug', about: 'info',
+  general: 'sliders', models: 'spark', activity: 'pulse', cli: 'term', about: 'info',
 }
 
 function isSettingsTab(v: string | null | undefined): v is SettingsTab {
@@ -115,7 +113,6 @@ export default function SettingsPage({ initialTab }: { initialTab?: string } = {
         )}
         {tab === 'activity' && <ActivityTab />}
         {tab === 'cli' && <CliToolSettings />}
-        {tab === 'connections' && <ConnectionsTab />}
         {tab === 'about' && <AboutTab />}
       </div>
     </div>
@@ -144,6 +141,3 @@ function GeneralTab() {
   )
 }
 
-function ConnectionsTab() {
-  return <KnowledgeSettings />
-}

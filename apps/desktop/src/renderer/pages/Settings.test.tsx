@@ -118,6 +118,14 @@ describe('SettingsPage', () => {
     expect(screen.queryByRole('tab', { name: 'Voice' })).not.toBeInTheDocument()
   })
 
+  it('falls back to General when the stored tab is connections', async () => {
+    window.localStorage.setItem(SETTINGS_TAB_STORAGE_KEY, 'connections')
+    await act(async () => { render(<SettingsPage />) })
+    expect(screen.getByRole('tab', { name: 'General', selected: true })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Connections' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('WeKnora API address')).not.toBeInTheDocument()
+  })
+
   it('responds to a new initialTab while Settings stays mounted', async () => {
     const page = render(<SettingsPage initialTab="general" />)
     await openTab('Models')
@@ -185,12 +193,13 @@ describe('SettingsPage English default', () => {
 })
 
 describe('Settings tabs', () => {
-  it('lists the six sections and moves with the arrow keys', async () => {
+  it('lists the five sections and moves with the arrow keys', async () => {
     await renderPage()
     const tablist = screen.getByRole('tablist', { name: 'Settings sections' })
-    for (const name of ['General', 'Models', 'Activity', 'Command line tool', 'Connections', 'About']) {
+    for (const name of ['General', 'Models', 'Activity', 'Command line tool', 'About']) {
       expect(within(tablist).getByRole('tab', { name })).toBeInTheDocument()
     }
+    expect(within(tablist).queryByRole('tab', { name: 'Connections' })).not.toBeInTheDocument()
     expect(screen.getAllByRole('tab', { selected: true })).toHaveLength(1)
     expect(screen.getByRole('tab', { name: 'Models' })).toHaveAttribute('tabindex', '-1')
 
@@ -493,9 +502,8 @@ describe('Settings previous blocks', () => {
     expect(await screen.findByRole('button', { name: 'Install / Update `agent24` command' })).toBeEnabled()
     expect(screen.getByText('Command line tool is outdated (0.3.0) — Update')).toBeInTheDocument()
 
-    await openTab('Connections')
-    expect(screen.getByRole('heading', { name: 'Knowledge (WeKnora)' })).toBeInTheDocument()
-    expect(screen.getByLabelText('WeKnora API address')).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'Connections' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('WeKnora API address')).not.toBeInTheDocument()
   })
 })
 

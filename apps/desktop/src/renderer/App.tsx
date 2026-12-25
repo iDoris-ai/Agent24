@@ -410,7 +410,9 @@ function AppShell({ backendReady, startup }: {
         {backendReady && page === 'communication'    && <CommunicationPage />}
         {backendReady && page === 'voice'            && <VoicePanel />}
         {backendReady && page === 'creative'         && <CreativePage />}
-        {backendReady && page === 'knowledgeBase'    && <KnowledgePage />}
+        {backendReady && page === 'knowledgeBase' && (
+          <KnowledgePage connectionSettingsRequest={route.kind === 'page' && route.page === 'knowledgeBase' && route.connectionSettings ? (route.key ?? 1) : 0} />
+        )}
         {backendReady && page === 'models' && (
           <Suspense fallback={null}><ModelsPage /></Suspense>
         )}
