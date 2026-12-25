@@ -217,8 +217,8 @@ export const decideApproval = async (
 }
 
 // ── FU-90: domain-OS modules (`GET`/`PATCH /api/v1/os`) ─────────────────────
-// These are kernel-mounted out-of-process modules (e.g. Sin90), managed by
-// ModulesManager.tsx.
+// These are kernel-mounted out-of-process domain OS entries (e.g. Sin90),
+// shown on the matching card in Capabilities.
 // Mirrors agent24-protocol's DomainOsView/DomainOsList (rust/crates/agent24-protocol/src/types.rs).
 
 /** One domain OS, as `GET /api/v1/os` sees it. */

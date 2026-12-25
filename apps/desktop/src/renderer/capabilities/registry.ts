@@ -17,7 +17,6 @@ export const CAPABILITIES: readonly CapabilityDef[] = [
   capability('create', 'creative'),
   capability('sin90', 'domainOs'),
   capability('cos72', 'domainOs'),
-  capability('tools', 'tools', 'modules-manager'),
   capability('memory', 'services'),
   capability('schedules', 'services'),
   capability('communication', 'services'),

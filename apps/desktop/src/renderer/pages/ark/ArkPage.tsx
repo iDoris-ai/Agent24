@@ -1,5 +1,5 @@
 // 方舟 Ark 专页：能力中心「知识」组的入口。卡片本体见 ArkCard，
-// 外观复用 ModulesManager 的 PageHeader / ToolGroup 与 tools.css 的 tl-* 类。
+// 外观复用 PageHeader / ToolGroup 与 tools.css 的 tl-* 类。
 
 import { useT } from '../../i18n'
 import { capabilitiesMessages } from '../../capabilities/capabilities.i18n'
