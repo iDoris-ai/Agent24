@@ -63,7 +63,9 @@ import {
   type ModuleActionResult,
   uninstallDocumentsModule,
 } from './documents-module'
-import { tryDataDir } from './data-dir'
+import { dataDir, joinLiteral, tryDataDir } from './data-dir'
+import { ArkComponent, classifyArkUrl, unavailableArkStatus, unsupportedArkStatus } from './ark/ark-component'
+import { ARK_PACKS } from './ark/ark-manifest'
 import { AgentEarEventLog } from './agentear-log'
 import { ModelCallLog } from './model-call-log'
 import { IpcChannels } from '../shared/ipc-types'
@@ -411,6 +413,54 @@ let presencePoller: PresencePoller | null = null
 let presenceConnection: PresenceConnection | null = null
 let appUpdater: AppUpdater | null = null
 let openDesignComponent: OpenDesignComponentInstaller | null = null
+let ark: ArkComponent | null = null
+let arkWindow: BrowserWindow | null = null
+let arkServerOrigin = ''
+const ARK_SESSION_PARTITION = 'ark-reader'
+let arkSessionHardened = false
+
+/** 方舟阅读器窗口。同一个窗口反复打开；只允许停在 kiwix-serve 的 origin 上。 */
+function openArkWindow(url: string): void {
+  let origin: string
+  try { origin = new URL(url).origin } catch { return }
+  arkServerOrigin = origin
+  const external = (target: string): void => {
+    if (classifyArkUrl(arkServerOrigin, target) !== 'external') return
+    void shell.openExternal(target).catch((err) => console.error('openExternal failed', err))
+  }
+  if (arkWindow && !arkWindow.isDestroyed()) {
+    arkWindow.focus()
+    arkWindow.loadURL(url).catch(() => { /* 阅读器自己改 hash 会让首个加载报 ERR_FAILED，页面照常 */ })
+    return
+  }
+  // 独立分区：主窗口那条全局 CSP 只挂在 defaultSession 上，kiwix 查看器要的内联
+  // 脚本在这里不被挡；同时拒绝 ZIM 页面申请的一切权限和下载。
+  const arkSession = session.fromPartition(ARK_SESSION_PARTITION)
+  if (!arkSessionHardened) {
+    arkSessionHardened = true
+    arkSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+    arkSession.setPermissionCheckHandler(() => false)
+    arkSession.on('will-download', (event) => event.preventDefault())
+  }
+  const win = new BrowserWindow({
+    width: 1100,
+    height: 800,
+    title: '方舟 Ark',
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, session: arkSession },
+  })
+  arkWindow = win
+  win.on('closed', () => { if (arkWindow === win) arkWindow = null })
+  win.webContents.setWindowOpenHandler(({ url: target }) => {
+    external(target)
+    return { action: 'deny' }
+  })
+  win.webContents.on('will-navigate', (event, target) => {
+    if (classifyArkUrl(arkServerOrigin, target) === 'in-app') return
+    event.preventDefault()
+    external(target)
+  })
+  win.loadURL(url).catch(() => { /* 同上：阅读器改 hash 导致的 ERR_FAILED */ })
+}
 // KB-LITE-02 (3b): the local knowledge base's WeKnora Lite. 3c starts it and supplies the embedding.
 let weknoraLite: WeknoraLiteHost | null = null
 // Loop 9 3c: install-then-launch of that Lite, driven by the Knowledge settings.
@@ -784,6 +834,17 @@ app.whenReady().then(async () => {
   } catch (error) {
     console.error('[main] failed to construct the Open Design component installer', error)
     openDesignComponent = null
+  }
+  if (process.platform === 'darwin') {
+    try {
+      ark = new ArkComponent({
+        root: joinLiteral(dataDir(), 'components', 'ark'),
+        openWindow: openArkWindow,
+      })
+    } catch (error) {
+      console.error('[main] failed to construct Ark', error)
+      ark = null
+    }
   }
   creativeServeWeb = new CreativeServeWeb({
     resourcesPath: process.resourcesPath,
@@ -1271,6 +1332,18 @@ app.whenReady().then(async () => {
       mainWin.webContents.send(IpcChannels.OpenDesignComponentProgress, status)
     }
   })
+  const arkMissing = () => process.platform === 'darwin' ? unavailableArkStatus('Ark is unavailable') : unsupportedArkStatus()
+  ipcMain.handle(IpcChannels.ArkStatus, guard(() => ark?.status() ?? arkMissing()))
+  ipcMain.handle(IpcChannels.ArkInstallDefault, guard(() => ark?.installDefault() ?? arkMissing()))
+  ipcMain.handle(IpcChannels.ArkInstallPack, guard((_event, id: unknown) => {
+    if (typeof id !== 'string' || !ARK_PACKS.some((pack) => pack.id === id)) throw new Error('unknown ark pack')
+    return ark?.installPack(id) ?? arkMissing()
+  }))
+  ipcMain.handle(IpcChannels.ArkCancel, guard(() => ark?.cancel() ?? arkMissing()))
+  ipcMain.handle(IpcChannels.ArkOpen, guard(() => ark?.open() ?? arkMissing()))
+  ark?.onProgress((status) => {
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.ArkProgress, status)
+  })
   agentEarBridge.start()
 
   // A3-4 review M5: pull (snapshot on mount) + push (ongoing) for the voice
@@ -1444,6 +1517,7 @@ const shutdown = createCreativeShutdown({
   prepare: () => {
     isQuitting = true
     openDesignComponent?.abort('Agent24 is quitting')
+    ark?.shutdown()
     void presencePoller?.stop()
     void presenceConnection?.stop()
     try {

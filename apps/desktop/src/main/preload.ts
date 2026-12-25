@@ -64,6 +64,7 @@ import {
   type AppUpdateState,
   type OpenDesignComponentStatusResult,
 } from '../shared/ipc-types'
+import type { ArkStatus } from '../shared/ark-types'
 
 const api = {
   getNavPrefs: (): Promise<NavPrefs> => ipcRenderer.invoke(IpcChannels.NavPrefsGet),
@@ -275,6 +276,16 @@ const api = {
     const listener = (_event: unknown, status: OpenDesignComponentStatusResult): void => cb(status)
     ipcRenderer.on(IpcChannels.OpenDesignComponentProgress, listener)
     return () => ipcRenderer.removeListener(IpcChannels.OpenDesignComponentProgress, listener)
+  },
+  arkStatus: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkStatus),
+  arkInstallDefault: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkInstallDefault),
+  arkInstallPack: (id: string): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkInstallPack, id),
+  arkCancel: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkCancel),
+  arkOpen: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkOpen),
+  onArkProgress: (cb: (status: ArkStatus) => void): (() => void) => {
+    const listener = (_event: unknown, status: ArkStatus): void => cb(status)
+    ipcRenderer.on(IpcChannels.ArkProgress, listener)
+    return () => ipcRenderer.removeListener(IpcChannels.ArkProgress, listener)
   },
   // A3-4: subscribe to agentear.event/1 envelopes pushed from main
   // (agentear-events.ts / agentear-log.ts). Returns an unsubscribe function
