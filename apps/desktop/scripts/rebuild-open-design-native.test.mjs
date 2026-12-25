@@ -137,7 +137,7 @@ test('dependency overrides no longer name packages this tree does not request', 
   assert.equal(overrides['ip-address@>=10.0.0 <10.7.4'], undefined)
   assert.equal(Object.hasOwn(overrides, 'electron-builder-squirrel-windows'), false)
   assert.equal(overrides['tar@>=7.0.0 <8.1.2'], '8.1.2')
-  assert.equal(overrides['axios@>=1.0.0 <1.20.0'], '1.20.0')
+  assert.equal(overrides['axios@>=1.0.0 <1.22.0'], '1.22.0')
 })
 
 test('V8 adapter does not fetch the patch or vendor the upstream sources', () => {
