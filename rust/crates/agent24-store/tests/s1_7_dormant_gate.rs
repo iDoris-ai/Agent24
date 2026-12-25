@@ -1,6 +1,6 @@
-//! S1-7 gate. These checks fail when a dormant chain is deleted, compiled
-//! back into the default build, or when `agent24-worker` returns to the
-//! default member set.
+//! S1-7 gate. These checks fail when a dormant chain is deleted or compiled
+//! back into the default build. `agent24-worker` was deleted on 2026-12-25
+//! (no product caller) and is no longer guarded here.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
@@ -73,53 +73,6 @@ fn feature_defaults(toml: &str) -> Vec<String> {
             }
         })
         .collect()
-}
-
-fn member_list(toml: &str, key: &str) -> Vec<String> {
-    let marker = format!("{key} = [");
-    let start = toml
-        .find(&marker)
-        .unwrap_or_else(|| panic!("{key} missing"));
-    let rest = &toml[start + marker.len()..];
-    let end = rest.find(']').unwrap_or_else(|| panic!("{key} unclosed"));
-    rest[..end]
-        .lines()
-        .filter_map(|line| {
-            let line = line
-                .split("//")
-                .next()
-                .unwrap_or(line)
-                .trim()
-                .trim_matches(',');
-            let line = line.trim().trim_matches('"');
-            if line.is_empty() {
-                None
-            } else {
-                Some(line.to_owned())
-            }
-        })
-        .collect()
-}
-
-#[test]
-fn worker_stays_a_member_but_not_a_default_member() {
-    let toml = read("Cargo.toml");
-    let members = member_list(&toml, "members");
-    let defaults = member_list(&toml, "default-members");
-    assert!(
-        members.iter().any(|m| m == "crates/agent24-worker"),
-        "worker must stay a workspace member so --workspace and -p still build it"
-    );
-    assert!(
-        !defaults.iter().any(|m| m.contains("agent24-worker")),
-        "worker must not be a default member"
-    );
-    assert!(defaults.len() + 1 == members.len());
-    let worker = read("crates/agent24-worker/Cargo.toml");
-    assert!(
-        worker.contains("experimental:"),
-        "worker package description must say experimental"
-    );
 }
 
 #[test]
