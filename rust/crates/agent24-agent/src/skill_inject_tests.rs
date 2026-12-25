@@ -222,7 +222,6 @@ async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
 
         let tags = store.list_run_source_tags(&run.id).await.unwrap();
         let [tag] = skill_tags(&tags)
-            .as_slice()
             .to_vec()
             .try_into()
             .unwrap_or_else(|_| {
@@ -354,7 +353,6 @@ async fn the_skill_label_commits_with_the_segment_before_the_user_input_label() 
     assert_eq!(run.status, RunStatus::Failed);
     let tags = store.list_run_source_tags(&run.id).await.unwrap();
     let [tag] = skill_tags(&tags)
-        .as_slice()
         .to_vec()
         .try_into()
         .unwrap_or_else(|_| {
@@ -935,7 +933,6 @@ async fn cold_restart(delete_label: bool) {
         assert!(!segment.contains("MOVED-SECOND-TEXT"));
         let tags = store.list_run_source_tags(&run.id).await.unwrap();
         let [tag] = skill_tags(&tags)
-            .as_slice()
             .to_vec()
             .try_into()
             .unwrap_or_else(|_| {
