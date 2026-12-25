@@ -2,8 +2,10 @@
 //!
 //! One status model for every component. The daemon reads the sources it owns (iDoris, the
 //! Hyphae daemon, attached modules, the Documents package, other domain OS modules, Knowledge,
-//! configured MCP servers); Open Design is the
-//! desktop's, so the desktop reports it and the daemon only remembers the report for a while.
+//! configured MCP servers). Open Design, WeKnora Lite and Ark are the
+//! desktop's: the daemon only remembers what the desktop reports, for a while. The desktop
+//! reports Open Design and Ark; it has no WeKnora Lite reporter yet, so that row reads
+//! `not_reported`.
 //! The old status routes stay as they are and are not called from here; for iDoris, Hyphae,
 //! attached modules and Documents this route reads the same objects (`IdorisHost`, the comm
 //! daemon supervisor, `AttachRegistry`, `os_reports` + `module_status`) at request time.
@@ -42,7 +44,7 @@ pub const REPORT_TTL: Duration = Duration::from_secs(90);
 /// Single definition is [`agent24_attach::attached::BUILTIN_COMPONENT_IDS`].
 pub(crate) use agent24_attach::attached::BUILTIN_COMPONENT_IDS;
 /// Components whose state the desktop owns. Anything else is the daemon's to say.
-const DESKTOP_OWNED: &[&str] = &["open-design", "weknora-lite"];
+const DESKTOP_OWNED: &[&str] = &["open-design", "weknora-lite", "ark"];
 
 #[derive(Serialize, Clone)]
 pub struct Provide {
@@ -1219,7 +1221,7 @@ async fn knowledge_item(
 }
 
 /// A sidecar the desktop owns and reports (Open Design; the local knowledge
-/// base's WeKnora Lite, KB-LITE-02).
+/// base's WeKnora Lite, KB-LITE-02; Ark).
 fn desktop_item(state: &AppState, id: &str, now: Instant) -> Item {
     let item = Item::new(id, Form::Sidecar, ComponentState::Absent);
     match state.component_reports.current(id, now) {
@@ -1244,6 +1246,7 @@ async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
     items.push(knowledge_item(&state.knowledge_host, now).await);
     items.push(desktop_item(state, "open-design", now));
     items.push(desktop_item(state, "weknora-lite", now));
+    items.push(desktop_item(state, "ark", now));
     items.extend(mcp_items(state));
     dedupe_component_ids(&mut items);
     overlay_kernel_consent(state, &mut items).await;
