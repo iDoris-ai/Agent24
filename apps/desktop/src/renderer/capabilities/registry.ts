@@ -12,6 +12,7 @@ export const CAPABILITIES: readonly CapabilityDef[] = [
   capability('voice', 'office'),
   capability('knowledgeBase', 'knowledge'),
   capability('mediaBase', 'knowledge'),
+  capability('ark', 'knowledge'),
   capability('design', 'creative', 'creative'),
   capability('create', 'creative'),
   capability('sin90', 'domainOs'),
