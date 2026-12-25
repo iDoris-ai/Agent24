@@ -168,7 +168,8 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
             "documents",
             "knowledge",
             "open-design",
-            "weknora-lite"
+            "weknora-lite",
+            "ark"
         ]
     );
     let idoris = find(&body, "idoris");
@@ -212,16 +213,57 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
         (lite["state"].as_str(), lite["form"].as_str()),
         (Some("absent"), Some("sidecar"))
     );
+    let ark = find(&body, "ark");
+    assert_eq!(
+        (
+            ark["state"].as_str(),
+            ark["form"].as_str(),
+            ark["reason"].as_str()
+        ),
+        (Some("absent"), Some("sidecar"), Some("not_reported"))
+    );
     assert_eq!(find(&body, "knowledge")["state"], "stopped");
     assert_eq!(find(&body, "documents")["state"], "absent");
     assert_eq!(find(&body, "documents")["isolation"], isolation_json(true));
-    for id in ["idoris", "hyphae", "knowledge", "open-design"] {
+    for id in ["idoris", "hyphae", "knowledge", "open-design", "ark"] {
         assert_eq!(find(&body, id)["isolation"], isolation_json(false), "{id}");
     }
     // Rows with no `requires` lock leave the declaration unknown, not empty.
-    for id in ["knowledge", "open-design", "idoris"] {
+    for id in ["knowledge", "open-design", "idoris", "ark"] {
         assert!(find(&body, id)["declared"].is_null(), "{id}");
     }
+}
+
+/// Ark is desktop-owned (same path as Open Design). Until main reports, the row
+/// is absent; a `ready` report is what the list shows.
+#[tokio::test]
+async fn ark_is_absent_until_the_desktop_reports_ready() {
+    let (app, host, ..) = app().await;
+    let (_, before) = call(&app, Method::GET, GET, Some(&host), "").await;
+    let ark = find(&before, "ark");
+    assert_eq!(
+        (
+            ark["state"].as_str(),
+            ark["form"].as_str(),
+            ark["reason"].as_str()
+        ),
+        (Some("absent"), Some("sidecar"), Some("not_reported"))
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            "/api/v1/components/ark/report",
+            Some(&host),
+            r#"{"state":"ready"}"#,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, after) = call(&app, Method::GET, GET, Some(&host), "").await;
+    assert_eq!(find(&after, "ark")["state"], "ready");
+    assert!(find(&after, "ark")["reason"].is_null());
 }
 
 /// The row copies `MountReport.granted`. The resolver would also grant
@@ -1842,6 +1884,7 @@ async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
             "knowledge",
             "open-design",
             "weknora-lite",
+            "ark",
             "mcp-bad-00000001",
             "mcp-files",
         ]
@@ -1913,6 +1956,7 @@ async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
         "hyphae",
         "knowledge",
         "open-design",
+        "ark",
         "mcp-files",
     ] {
         assert_eq!(find(&body, id)["isolation"], isolation_json(false), "{id}");
@@ -2035,15 +2079,16 @@ async fn component_ids_are_unique_across_builtin_attach_os_and_mcp() {
         "documents",
         "knowledge",
         "open-design",
+        "ark",
         "agentear",
         "mcp-files",
         taken.as_str(),
     ] {
         assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
     }
-    // 6 builtins + attach + 3 os rows (the two builtin-named packages are
-    // dropped) + 1 mcp row = 11. Nothing was swallowed by the dedupe.
-    assert_eq!(ids.len(), 11, "{ids:?}");
+    // 7 builtins + attach + 3 os rows (the two builtin-named packages are
+    // dropped) + 1 mcp row = 12. Nothing was swallowed by the dedupe.
+    assert_eq!(ids.len(), 12, "{ids:?}");
     assert_eq!(find(&body, "agentear")["form"], "attach");
 }
 

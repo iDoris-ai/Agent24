@@ -5010,6 +5010,7 @@ raise SystemExit(3)
             ("idoris", true),
             ("knowledge", true),
             ("open-design", true),
+            ("ark", true),
             ("hyphae", false),
         ] {
             let tmp = tempfile::tempdir().unwrap();
