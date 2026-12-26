@@ -1115,7 +1115,7 @@ app.whenReady().then(async () => {
       const result = await setResident(on, {
         installed: launchAgentPlistExists,
         install: () => residentInstall(bundledModulesReady),
-        stop: residentStop,
+        stop: () => residentStop(),
         record: recordConsent,
       })
       refreshTray()
@@ -1422,13 +1422,16 @@ function residentInstall(documentsReady: Promise<unknown>): Promise<InstallOutco
   () => backendManager.presenceTarget() !== null && presenceConnection?.ready === true, 15_000))
 }
 
-function residentStop(): Promise<StopOutcome> {
+/** `once`: 「完全退出」, the answer untouched, so the next launch installs the
+ * service again. Otherwise the Settings switch: kept as declined. */
+function residentStop(once = false): Promise<StopOutcome> {
   return residentOp('stop', () => stopService(serviceStopDeps({
     cli: resolveBundledRustBinary('agent24', app.isPackaged),
     pid: serviceDaemonOf(backendManager)?.pid ?? null,
     spawned: (pid) => backendManager.spawned(pid),
     hold: (work) => backendManager.whileServiceRestarts(work),
-    record: () => recordConsent('declined'),
+    record: () => { if (!once) recordConsent('declined') },
+    keepConsent: once,
     refused: (pid) => refusedThisApp(backendManager.statusDetail(), pid),
   })))
 }
@@ -1458,14 +1461,15 @@ async function autoInstallResidentService(documentsReady: Promise<unknown>): Pro
 }
 
 // M5 B4c: 「完全退出」: the service stopped (the presence box while enrolled),
-// its LaunchAgent removed and the answer kept as declined, then quit. A
+// its LaunchAgent removed for this once, then quit. The answer is not
+// touched, so the next launch installs the service again (jason 12-26). A
 // refused or timed-out box changes nothing and says so (PM r1 ①).
 let quittingService = false
 async function quitStoppingService(): Promise<void> {
   if (quittingService) return
   quittingService = true
   try {
-    const outcome = await residentStop()
+    const outcome = await residentStop(true)
     if (outcome.ok) {
       // Nothing spawned while the quit runs (Open Design's stop can take
       // seconds): the hold ended with the uninstall (Codex B4c1 C2).

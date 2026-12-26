@@ -40,10 +40,11 @@ describe('the consent file', () => {
     ['not JSON', '{'],
     ['JSON null', 'null'],
     ['an array', '[]'],
-    ['another version', JSON.stringify({ version: 2, answer: 'allow', at: '2026-11-10T08:00:00.000Z' })],
-    ['an unknown answer', JSON.stringify({ version: 1, answer: 'maybe', at: '2026-11-10T08:00:00.000Z' })],
-    ['no time', JSON.stringify({ version: 1, answer: 'allow' })],
-    ['a time that is not a string', JSON.stringify({ version: 1, answer: 'allow', at: 5 })],
+    // Version 1 wrote declined on 「完全退出」 too: such a file no longer keeps the service off.
+    ['a version 1 declined', JSON.stringify({ version: 1, answer: 'declined', at: '2026-12-04T02:35:51.846Z' })],
+    ['an unknown answer', JSON.stringify({ version: CONSENT_VERSION, answer: 'maybe', at: '2026-11-10T08:00:00.000Z' })],
+    ['no time', JSON.stringify({ version: CONSENT_VERSION, answer: 'allow' })],
+    ['a time that is not a string', JSON.stringify({ version: CONSENT_VERSION, answer: 'allow', at: 5 })],
   ])('%s is no answer: asked again', (_name, text) => {
     const file = consentPath(dataDir())
     fs.mkdirSync(path.dirname(file), { recursive: true })
