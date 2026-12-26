@@ -53,7 +53,7 @@ fn write_resident_consent_at(file: &Path, answer: &str, at: &str) -> Result<(), 
         }
         let mut f = opts.open(&temp)?;
         let bytes =
-            serde_json::to_vec(&serde_json::json!({"version": 1, "answer": answer, "at": at}))?;
+            serde_json::to_vec(&serde_json::json!({"version": 2, "answer": answer, "at": at}))?;
         f.write_all(&bytes)?;
         #[cfg(unix)]
         {
@@ -661,7 +661,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(
             value,
-            serde_json::json!({"version": 1, "answer": "declined", "at": "2026-11-19T13:16:06.609Z"})
+            serde_json::json!({"version": 2, "answer": "declined", "at": "2026-11-19T13:16:06.609Z"})
         );
         #[cfg(unix)]
         {
