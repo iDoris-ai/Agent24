@@ -107,12 +107,26 @@
 .sin90-focus-card .ui-card-header { margin-bottom: 8px; }
 
 /* ── 提醒：钟 | 什么时候（下次） | 事项（备注） | 更多 ── */
-.sin90-reminder-row { align-items: flex-start; }
-.sin90-reminder-row > .icon-line { flex: none; margin-top: 3px; color: var(--muted); }
-.sin90-reminder-when { display: flex; flex: 0 0 220px; flex-direction: column; gap: 2px; min-width: 0; color: var(--text); font-size: var(--fs-body); line-height: 1.4; font-variant-numeric: tabular-nums; }
-.sin90-reminders .sin90-form-box { margin-top: 0; }
+/* 提醒：一行长条，多条时隔几秒换下一条 */
+.ui-card.sin90-reminders { padding-top: 8px; padding-bottom: 8px; }
+.sin90-reminder-strip { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 30px; }
+.sin90-reminder-heading { display: flex; flex: none; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: var(--fs-small); font-weight: 600; }
+.sin90-reminder-line { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sin90-reminder-ticker { flex: 1; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.sin90-reminder-tick { display: flex; align-items: center; gap: 12px; min-width: 0; animation: sin90-reminder-in 320ms ease-out; }
+.sin90-reminder-tick > :where(span, strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sin90-reminder-when { flex: none; color: var(--text); font-size: var(--fs-body); font-variant-numeric: tabular-nums; }
+.sin90-reminder-tick > .sin90-row-title { flex: 0 1 auto; min-width: 3em; }
+.sin90-reminder-tick > .sin90-row-desc { flex: 0 10 auto; min-width: 0; }
+.sin90-reminder-count { flex: none; margin-left: auto; color: var(--muted); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
+.sin90-reminder-tick > .sin90-menu { flex: none; margin-left: auto; }
+.sin90-reminder-count + .sin90-menu { margin-left: 0; }
+.sin90-reminder-add { flex: none; }
+@keyframes sin90-reminder-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .sin90-reminder-tick { animation: none; } }
+@media (max-width: 650px) { .sin90-reminder-next { display: none; } }
+.sin90-reminders .sin90-form-box { margin: 8px 0 4px; }
 .sin90-reminders .sin90-form-stack > .sin90-form-row { align-items: flex-start; }
-@media (max-width: 650px) { .sin90-reminder-row { flex-wrap: wrap; } .sin90-reminder-when { flex-basis: calc(100% - 70px); } }
 
 /* ── 优先级四象限 ── */
 .sin90-priority-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin: 8px 2px 0; }

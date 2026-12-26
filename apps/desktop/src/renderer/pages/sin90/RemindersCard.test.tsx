@@ -28,7 +28,7 @@ let onEvent: ((event: { kind: string; payload: unknown }) => void) | null = null
 const sin90Write = vi.fn(async (_body: Record<string, unknown>): Promise<BackendProxyResponse> => ({ ok: true, status: 200, data: {} }))
 const onError = vi.fn()
 
-function mount(enabled = true): void {
+function mount(enabled = true, rotateMs = 4000): void {
   Object.defineProperty(window, 'agent24', {
     configurable: true,
     value: {
@@ -43,7 +43,7 @@ function mount(enabled = true): void {
       },
     },
   })
-  render(<RemindersCard enabled={enabled} onError={onError} now={now} />)
+  render(<RemindersCard enabled={enabled} onError={onError} now={now} rotateMs={rotateMs} />)
 }
 
 beforeEach(() => {
@@ -59,13 +59,48 @@ beforeEach(() => {
 afterEach(() => { cleanup(); setLocale('en') })
 
 describe('提醒卡片', () => {
+  it('shows one reminder at a time and moves to the next after a few seconds', async () => {
+    mount(true, 40)
+    await screen.findByRole('listitem', { name: '找 F 哥' })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByText('1/2')).toBeInTheDocument()
+    await screen.findByRole('listitem', { name: '交电费' })
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByText('2/2')).toBeInTheDocument()
+    await screen.findByRole('listitem', { name: '找 F 哥' })
+  })
+
+  it('stays on the same reminder while the pointer is on the strip, its menu is open, or the form is open', async () => {
+    mount(true, 30)
+    const row = await screen.findByRole('listitem', { name: '找 F 哥' })
+    const strip = row.closest('section') as HTMLElement
+    fireEvent.mouseEnter(strip)
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(screen.getByRole('listitem', { name: '找 F 哥' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '新建提醒' }))
+    fireEvent.mouseLeave(strip)
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(screen.getByRole('listitem', { name: '找 F 哥' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await screen.findByRole('listitem', { name: '交电费' })
+  })
+
+  it('shows no counter when there is only one reminder', async () => {
+    list = { ok: true, status: 200, data: { reminders: [TWO[0]] } }
+    mount(true, 30)
+    await screen.findByRole('listitem', { name: '找 F 哥' })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(screen.getByRole('listitem', { name: '找 F 哥' })).toBeInTheDocument()
+    expect(screen.queryByText('1/1')).toBeNull()
+  })
+
   it('lists each reminder with its time in plain words and the next time for a repeating one', async () => {
-    mount()
+    mount(true, 40)
     const monthly = await screen.findByRole('listitem', { name: '找 F 哥' })
     expect(within(monthly).getByText('每月 15 日 10:00')).toBeInTheDocument()
     expect(within(monthly).getByText('下次：12 月 15 日 周二 10:00')).toBeInTheDocument()
     expect(within(monthly).getByText('收本月费用；谈卖掉闲置 API')).toBeInTheDocument()
-    const once = screen.getByRole('listitem', { name: '交电费' })
+    const once = await screen.findByRole('listitem', { name: '交电费' })
     expect(within(once).getByText('12 月 20 日 15:30')).toBeInTheDocument()
     expect(within(once).queryByText(/下次/)).toBeNull()
     expect(screen.getByRole('button', { name: '新建提醒' })).toBeEnabled()
@@ -77,20 +112,20 @@ describe('提醒卡片', () => {
       reminder('w', '周会', 'weekly', '2026-12-02', '14:00'),
       reminder('y', '续签', 'none', '2027-01-05', '09:00'),
     ] } }
-    mount()
+    mount(true, 40)
     expect(await screen.findByText('每天 08:30')).toBeInTheDocument()
     expect(screen.getByText('下次：12 月 15 日 周二 08:30')).toBeInTheDocument()
-    expect(screen.getByText('每周三 14:00')).toBeInTheDocument()
+    expect(await screen.findByText('每周三 14:00')).toBeInTheDocument()
     expect(screen.getByText('下次：12 月 16 日 周三 14:00')).toBeInTheDocument()
-    expect(screen.getByText('2027 年 1 月 5 日 09:00')).toBeInTheDocument()
+    expect(await screen.findByText('2027 年 1 月 5 日 09:00')).toBeInTheDocument()
   })
 
   it('reads in English and Thai', async () => {
     setLocale('en')
-    mount()
+    mount(true, 40)
     expect(await screen.findByText('Monthly on day 15, 10:00')).toBeInTheDocument()
     expect(screen.getByText('Next: Tuesday, Dec 15 10:00')).toBeInTheDocument()
-    expect(screen.getByText('Dec 20 15:30')).toBeInTheDocument()
+    expect(await screen.findByText('Dec 20 15:30')).toBeInTheDocument()
     cleanup()
     setLocale('th')
     mount()
@@ -176,15 +211,35 @@ describe('提醒卡片', () => {
     expect(sin90Write.mock.calls[0]![0]).toMatchObject({ op: 'createReminder', repeat: 'daily' })
   })
 
-  it('cancels and deletes from the row menu', async () => {
-    mount()
+  it('cancels and deletes the reminder on show from its menu', async () => {
+    mount(true, 60)
     const row = await screen.findByRole('listitem', { name: '找 F 哥' })
+    const strip = row.closest('section') as HTMLElement
+    fireEvent.mouseEnter(strip)
     fireEvent.click(within(row).getByRole('button', { name: '取消提醒' }))
     await waitFor(() => expect(sin90Write).toHaveBeenCalledWith({ op: 'cancelReminder', id: 'rem_1' }))
-    await waitFor(() => expect(within(screen.getByRole('listitem', { name: '交电费' })).getByRole('button', { name: '删除' })).toBeEnabled())
-    fireEvent.click(within(screen.getByRole('listitem', { name: '交电费' })).getByRole('button', { name: '删除' }))
+    fireEvent.mouseLeave(strip)
+    const other = await screen.findByRole('listitem', { name: '交电费' })
+    fireEvent.mouseEnter(strip)
+    await waitFor(() => expect(within(other).getByRole('button', { name: '删除' })).toBeEnabled())
+    fireEvent.click(within(other).getByRole('button', { name: '删除' }))
     await waitFor(() => expect(sin90Write).toHaveBeenCalledWith({ op: 'deleteReminder', id: 'rem_2' }))
     expect(sin90Write).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps moving after the reminder whose menu was open is deleted', async () => {
+    sin90Write.mockImplementation(async () => {
+      list = { ok: true, status: 200, data: { reminders: [TWO[1], reminder('rem_3', '周会', 'weekly', '2026-12-02', '14:00')] } }
+      return { ok: true, status: 200, data: {} }
+    })
+    mount(true, 40)
+    const row = await screen.findByRole('listitem', { name: '找 F 哥' })
+    const menu = row.querySelector('details') as HTMLDetailsElement
+    menu.open = true
+    fireEvent(menu, new Event('toggle'))
+    fireEvent.click(within(row).getByRole('button', { name: '删除' }))
+    await screen.findByRole('listitem', { name: '交电费' })
+    await screen.findByRole('listitem', { name: '周会' })
   })
 
   it('hands a failed write to the page and keeps the form open', async () => {
@@ -207,7 +262,7 @@ describe('提醒卡片', () => {
   })
 
   it('reloads the list when a reminder comes due, and ignores unrelated events', async () => {
-    mount()
+    mount(true, 40)
     await screen.findByRole('listitem', { name: '交电费' })
     expect(gets).toBe(1)
     onEvent?.({ kind: 'task.transitioned', payload: {} })
