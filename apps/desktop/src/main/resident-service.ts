@@ -490,8 +490,11 @@ export class CrashLoopDetector {
 // ── Resident service auto-install and `agent24 service install` ────────────
 // The answer is kept in `<data_dir>/desktop/resident-consent.json`; declined
 // disables automatic installation, while a missing service is repaired.
+// Version 2 (jason 12-26): only the Settings switch (or `agent24 service
+// uninstall`) declines. Version 1 also wrote declined on 「完全退出」, so a
+// version 1 file is not read: the service comes back at the next launch.
 
-export const CONSENT_VERSION = 1
+export const CONSENT_VERSION = 2
 export const INSTALL_START_WAIT_MS = 30_000
 
 export type ConsentAnswer = 'allow' | 'declined'
@@ -702,7 +705,7 @@ export interface StopDeps {
   uninstall: () => Promise<void>
   /** Runs `work` with this app spawning nothing (`whileServiceRestarts`). */
   hold: <T>(work: () => Promise<T>) => Promise<T>
-  /** Keeps the answer as declined, so the first-launch box is not shown again. */
+  /** The Settings switch keeps the answer as declined; 「完全退出」 keeps nothing. */
   record: () => void
 }
 
@@ -746,7 +749,7 @@ const realStopSystem = (): StopSystem => ({
 /** The real steps for the enrolled service daemon `pid` (null when not
  * enrolled), with the bundled CLI. */
 export function serviceStopDeps(
-  o: { cli: string; pid: number | null; spawned: (pid: number) => boolean; hold: StopDeps['hold']; record: () => void; refused?: (pid: number) => boolean },
+  o: { cli: string; pid: number | null; spawned: (pid: number) => boolean; hold: StopDeps['hold']; record: () => void; refused?: (pid: number) => boolean; keepConsent?: boolean },
   sys: StopSystem = realStopSystem(),
 ): StopDeps {
   const pid = o.pid
@@ -757,7 +760,8 @@ export function serviceStopDeps(
       return other !== null && sys.alive(other) && !(o.refused?.(other) ?? false)
     },
     exited: () => until(() => pid === null || !sys.alive(pid), sys.exitWaitMs),
-    uninstall: () => sys.run(o.cli, ['service', 'uninstall'], process.env),
+    // 「完全退出」 stops this once: the CLI's uninstall must not write declined.
+    uninstall: () => sys.run(o.cli, ['service', 'uninstall'], o.keepConsent ? { ...process.env, AGENT24_SERVICE_KEEP_CONSENT: '1' } : process.env),
     hold: o.hold,
     record: o.record,
   }
@@ -778,8 +782,9 @@ export function enrolRefusal(detail: BackendStatusDetail | null): BackendRefusal
 
 // ── M5 B4c2: the Settings switch ──────────────────────────────────────────
 
-/** On: install (as the first-launch Allow), kept as allow. Off: stop (as
- * 「完全退出」 without the quit; it keeps declined). Already in that state:
+/** On: install (as the first-launch Allow), kept as allow. Off: stop and keep
+ * declined, so it stays off until switched on again (「完全退出」 stops the
+ * same way but keeps the answer: the next launch installs it again). Already in that state:
  * nothing to do. A failed record is ignored (the plist says what is true). */
 export async function setResident(on: boolean, deps: {
   installed: () => boolean

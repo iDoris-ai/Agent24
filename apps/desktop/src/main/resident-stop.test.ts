@@ -128,6 +128,23 @@ describe('serviceStopDeps (the real steps over a fake system)', () => {
     return { deps, runs, hold, record, shutdowns: () => shutdowns }
   }
 
+  // jason 12-26: 「完全退出」 stops this once; only the Settings switch declines.
+  it.each([[true, '1'], [false, undefined]])('keepConsent=%s: the uninstall runs with AGENT24_SERVICE_KEEP_CONSENT=%s', async (keepConsent, want) => {
+    const envs: (string | undefined)[] = []
+    const sys: StopSystem = {
+      run: async (_bin, args, env) => { if (args[1] === 'uninstall') envs.push(env.AGENT24_SERVICE_KEEP_CONSENT) },
+      record: () => null, alive: () => false, shutdown: async () => ({ status: 202 }), exitWaitMs: 0,
+    }
+    const before = process.env.AGENT24_SERVICE_KEEP_CONSENT
+    delete process.env.AGENT24_SERVICE_KEEP_CONSENT
+    try {
+      await serviceStopDeps({ cli: 'x', pid: null, spawned: () => false, hold: (w) => w(), record: () => {}, keepConsent }, sys).uninstall()
+    } finally {
+      if (before !== undefined) process.env.AGENT24_SERVICE_KEEP_CONSENT = before
+    }
+    expect(envs).toEqual([want])
+  })
+
   it('not enrolled: no shutdown to send', () => {
     expect(system(null).deps.shutdown).toBeNull()
   })
@@ -182,9 +199,14 @@ describe('serviceStopDeps (the real steps over a fake system)', () => {
   // residentStop; it must read the manager's own refusal for that pid.
   it('main.ts residentStop passes the manager\'s refusal for the pid on record', () => {
     const main = fs.readFileSync(path.join(__dirname, 'main.ts'), 'utf8')
-    const stop = main.slice(main.indexOf('function residentStop(): Promise<StopOutcome> {'))
+    const stop = main.slice(main.indexOf('function residentStop(once = false): Promise<StopOutcome> {'))
     const body = stop.slice(0, stop.indexOf('\n}\n'))
     expect(body).toContain('serviceStopDeps({')
+    // jason 12-26: 「完全退出」 (`once`) keeps the answer; only the Settings switch declines.
+    expect(body).toContain("record: () => { if (!once) recordConsent('declined') },")
+    expect(body).toContain('keepConsent: once,')
+    expect(main).toContain('const outcome = await residentStop(true)')
+    expect(main).toContain('stop: () => residentStop(),')
     expect(body).toContain('refused: (pid) => refusedThisApp(backendManager.statusDetail(), pid),')
   })
 
