@@ -152,7 +152,7 @@ describe('ModelServiceSettings default chat model', () => {
       expect(screen.getByRole('button', { name: 'Qwen3-8B-4bit' })).toHaveAttribute('aria-pressed', 'true')
     })
     fireEvent.click(screen.getByRole('button', { name: 'Qwen3-30B' }))
-    expect(await screen.findByText('Switching to Qwen3-30B. This takes about 20 seconds; please wait.')).toBeInTheDocument()
+    expect(await screen.findByText('Switching to Qwen3-30B. A large model can take a minute or two; please wait.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Qwen3-30B' }))
     fireEvent.click(screen.getByRole('button', { name: 'Qwen3-8B-4bit' }))
     expect(proxy.mock.calls.filter(([req]) => (req as { method: string }).method === 'PUT')).toHaveLength(1)
