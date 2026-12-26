@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, Card, Select, TextField } from '../../ui'
+import { Button, Select, TextField } from '../../ui'
 import { Icon } from '../../components/Icon'
 import { useLocale, useT, type Locale, type T } from '../../i18n'
 import { sin90Write } from './api'
@@ -45,12 +45,14 @@ function nextText(t: T<Key>, locale: Locale, reminder: Sin90Reminder, now: Date)
   return t('rem.next', { date: dayText(t, locale, next, now), weekday: t(WEEKDAYS[isoWeekday(next) - 1]), time: clock(next) })
 }
 
-/** 「今天」里的提醒。到点的通知和响铃由后台负责，这里只管列出、新建、取消和删除。 */
-export function RemindersCard({ enabled, onError, now = () => new Date() }: {
+/** 「今天」里的提醒，一行长条，多条时轮流显示。到点的通知和响铃由后台负责，这里只管列出、新建、取消和删除。 */
+export function RemindersCard({ enabled, onError, now = () => new Date(), rotateMs = 4000 }: {
   /** The page's own switch for writes (human key readable, no other write running). */
   enabled: boolean
   onError: (err: unknown) => void
   now?: () => Date
+  /** How long one reminder stays on the strip before the next one. */
+  rotateMs?: number
 }) {
   const t = useT(sin90Messages)
   const locale = useLocale()
@@ -125,11 +127,52 @@ export function RemindersCard({ enabled, onError, now = () => new Date() }: {
     }, () => setDraft(null))
   }
 
+  // 长条一次只显示一条，隔几秒换下一条；鼠标停在上面、菜单或表单开着时不换，免得点到别的条目。
+  const [index, setIndex] = useState(0)
+  const [held, setHeld] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const paused = held || menuOpen || draft !== null
+  useEffect(() => {
+    if (paused || rows.length < 2) return
+    const timer = setInterval(() => setIndex((i) => i + 1), rotateMs)
+    return () => clearInterval(timer)
+  }, [paused, rows.length, rotateMs])
+
   const current = now()
+  const position = rows.length > 0 ? index % rows.length : 0
+  const reminder = state !== 'unsupported' ? rows[position] : undefined
+  const next = reminder ? nextText(t, locale, reminder, current) : null
+  // 换了一条（轮到下一条，或这一条被取消、删除）时，上一条的菜单已经不在了。
+  const shownId = reminder?.id
+  useEffect(() => { setMenuOpen(false) }, [shownId])
   return (
-    <Card title={t('rem.title')} className="sin90-reminders" actions={
-      <Button type="button" size="sm" disabled={!canWrite} aria-expanded={draft !== null} onClick={toggleForm}><Icon name="plus" />{t('rem.new')}</Button>
-    }>
+    <section className="ui-card sin90-reminders" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}>
+      <div className="sin90-reminder-strip">
+        <h2 className="sin90-reminder-heading"><Icon name="clock" />{t('rem.title')}</h2>
+        {state === 'unsupported' && <p className="sin90-muted sin90-reminder-line">{t('rem.unsupported')}</p>}
+        {state === 'failed' && <p className="sin90-muted sin90-reminder-line">{t('rem.loadFailed')}</p>}
+        {state === 'ready' && rows.length === 0 && <p className="sin90-muted sin90-reminder-line">{t('rem.empty')}</p>}
+        {state === 'loading' && <span className="sin90-reminder-line" />}
+        {reminder && (
+          <ul className="sin90-reminder-ticker">
+            <li key={reminder.id} aria-label={reminder.title} className="sin90-reminder-tick">
+              <span className="sin90-reminder-when">{whenText(t, locale, reminder, current)}</span>
+              <strong className="sin90-row-title">{reminder.title}</strong>
+              {reminder.note && <small className="sin90-row-desc">{reminder.note}</small>}
+              {next && <small className="sin90-row-desc sin90-reminder-next">{next}</small>}
+              {rows.length > 1 && <small className="sin90-reminder-count">{position + 1}/{rows.length}</small>}
+              <details className="sin90-menu" onToggle={(event) => setMenuOpen(event.currentTarget.open)}>
+                <summary aria-label={t('rem.actions')} title={t('rem.actions')}><Icon name="more" /></summary>
+                <div>
+                  <button type="button" disabled={!canWrite} onClick={() => write({ op: 'cancelReminder', id: reminder.id })}>{t('rem.cancel')}</button>
+                  <button type="button" disabled={!canWrite} onClick={() => write({ op: 'deleteReminder', id: reminder.id })}>{t('rem.delete')}</button>
+                </div>
+              </details>
+            </li>
+          </ul>
+        )}
+        <Button type="button" size="sm" variant="ghost" className="sin90-reminder-add" disabled={!canWrite} aria-expanded={draft !== null} aria-label={t('rem.new')} title={t('rem.new')} onClick={toggleForm}><Icon name="plus" /></Button>
+      </div>
       {draft && (
         <form className="sin90-form-box sin90-form-stack" onSubmit={(event) => { event.preventDefault(); save() }}>
           <TextField id="sin90-reminder-title" label={t('rem.field.title')} value={draft.title} maxLength={200} required autoFocus onChange={(event) => edit({ title: event.target.value })} />
@@ -147,36 +190,6 @@ export function RemindersCard({ enabled, onError, now = () => new Date() }: {
           </div>
         </form>
       )}
-      {state === 'unsupported' && <p className="sin90-muted">{t('rem.unsupported')}</p>}
-      {state === 'failed' && <p className="sin90-muted">{t('rem.loadFailed')}</p>}
-      {state === 'ready' && rows.length === 0 && <p className="sin90-muted">{t('rem.empty')}</p>}
-      {rows.length > 0 && state !== 'unsupported' && (
-        <ul className="sin90-list">
-          {rows.map((reminder) => {
-            const next = nextText(t, locale, reminder, current)
-            return (
-              <li key={reminder.id} aria-label={reminder.title} className="sin90-row sin90-reminder-row">
-                <Icon name="clock" />
-                <span className="sin90-reminder-when">
-                  <span>{whenText(t, locale, reminder, current)}</span>
-                  {next && <small className="sin90-row-desc">{next}</small>}
-                </span>
-                <span className="sin90-row-main">
-                  <strong className="sin90-row-title">{reminder.title}</strong>
-                  {reminder.note && <small className="sin90-row-desc">{reminder.note}</small>}
-                </span>
-                <details className="sin90-menu">
-                  <summary aria-label={t('rem.actions')} title={t('rem.actions')}><Icon name="more" /></summary>
-                  <div>
-                    <button type="button" disabled={!canWrite} onClick={() => write({ op: 'cancelReminder', id: reminder.id })}>{t('rem.cancel')}</button>
-                    <button type="button" disabled={!canWrite} onClick={() => write({ op: 'deleteReminder', id: reminder.id })}>{t('rem.delete')}</button>
-                  </div>
-                </details>
-              </li>
-            )
-          })}
-        </ul>
-      )}
-    </Card>
+    </section>
   )
 }

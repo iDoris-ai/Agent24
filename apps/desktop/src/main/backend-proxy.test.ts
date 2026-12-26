@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   ALLOWED_PROXY_ROUTES,
   CHAT_TIMEOUT_MS,
+  MODEL_SWITCH_TIMEOUT_MS,
   PROXY_MAX_BODY_BYTES,
   PROXY_TIMEOUT_MS,
   findAllowedRoute,
@@ -205,6 +206,8 @@ describe('A1 findAllowedRoute', () => {
   it('gives chat a longer deadline than the default', () => {
     expect(findAllowedRoute('POST', '/api/v1/chat')?.timeoutMs).toBe(CHAT_TIMEOUT_MS)
     expect(CHAT_TIMEOUT_MS).toBeGreaterThan(PROXY_TIMEOUT_MS)
+    expect(findAllowedRoute('PUT', '/api/v1/models/default')?.timeoutMs).toBe(MODEL_SWITCH_TIMEOUT_MS)
+    expect(MODEL_SWITCH_TIMEOUT_MS).toBeGreaterThan(300_000)
     expect(findAllowedRoute('GET', '/api/v1/runs')?.timeoutMs).toBeUndefined()
   })
 })
