@@ -7,17 +7,17 @@ fn embedded_release_and_asset_are_pinned() {
     let lock = IdorisLock::embedded();
     assert!(std::ptr::eq(lock, IdorisLock::embedded()));
     assert_eq!(lock.schema, 2);
-    assert_eq!(lock.tag, "v0.7.0");
-    assert_eq!(lock.commit, "dcd29767db31435a211c7014cbe8d427b490640c");
+    assert_eq!(lock.tag, "v0.7.1");
+    assert_eq!(lock.commit, "58df251fc293443d31d52a6bce4997d175cee833");
     assert_eq!(lock.team_id, "HYAP444FN9");
     assert_eq!((lock.contract_major, lock.min_contract_minor), (1, 1));
     assert_eq!(lock.tested_contract_version, "1.4.0");
     assert_eq!(lock.assets.len(), 1);
     let asset = lock.asset_for("aarch64-apple-darwin").unwrap();
-    assert_eq!(asset.name, "idoris-v0.7.0-aarch64-apple-darwin.tar.gz");
+    assert_eq!(asset.name, "idoris-v0.7.1-aarch64-apple-darwin.tar.gz");
     assert_eq!(
         asset.sha256,
-        "c67e1dc51c6206c29599e68fe536e4acb4bebd846f6913008be494c1a48acda8"
+        "a4a7cdea222c0acb096e366b6e80c777a3f38cfd73b8e3ddb784cd305bd05bb9"
     );
     assert_eq!(
         asset.files,
@@ -35,7 +35,7 @@ fn embedded_release_and_asset_are_pinned() {
     );
     assert_eq!(
         lock.asset_url(asset),
-        "https://github.com/iDoris-ai/iDoris/releases/download/v0.7.0/idoris-v0.7.0-aarch64-apple-darwin.tar.gz"
+        "https://github.com/iDoris-ai/iDoris/releases/download/v0.7.1/idoris-v0.7.1-aarch64-apple-darwin.tar.gz"
     );
     assert!(lock.asset_for("x86_64-unknown-linux-gnu").is_none());
     assert_eq!(lock.capabilities.len(), 6);
@@ -48,8 +48,8 @@ fn embedded_release_and_asset_are_pinned() {
         (
             "L6",
             vec![
-                "v0.7.0",
-                "https://github.com/iDoris-ai/iDoris/releases/tag/v0.7.0",
+                "v0.7.1",
+                "https://github.com/iDoris-ai/iDoris/releases/tag/v0.7.1",
             ],
         ),
     ]) {
@@ -163,7 +163,7 @@ fn asset_triples_reject_path_and_url_syntax() {
     ] {
         let mut value: serde_json::Value = serde_json::from_str(EMBEDDED).unwrap();
         let mut asset = value["assets"]["darwin-arm64"].take();
-        asset["name"] = json!(format!("idoris-v0.7.0-{triple}.tar.gz"));
+        asset["name"] = json!(format!("idoris-v0.7.1-{triple}.tar.gz"));
         value["assets"] = json!({triple: asset});
         assert!(
             IdorisLock::parse(&value.to_string()).is_err(),
