@@ -87,6 +87,9 @@ export function ModelServiceSettings(): JSX.Element {
   const [active, setActive] = useState('')
   const [daemonOffline, setDaemonOffline] = useState(true)
   const [saveError, setSaveError] = useState(false)
+  // The daemon rebinds iDoris and waits for the model: about 20 s, and it
+  // answers 409 to a second change meanwhile. One at a time, and say so.
+  const [saving, setSaving] = useState<string | null>(null)
   const [idorisState, setIdorisState] = useState<IdorisStatus['state'] | null>(null)
   const [idorisUnavailable, setIdorisUnavailable] = useState(false)
 
@@ -130,13 +133,14 @@ export function ModelServiceSettings(): JSX.Element {
   }
 
   async function selectDefault(model: string) {
-    if (daemonOffline) return
+    if (daemonOffline || saving !== null || model === active) return
     const proxy = window.agent24.backendProxy
     if (typeof proxy !== 'function') {
       setDaemonOffline(true)
       return
     }
     setSaveError(false)
+    setSaving(model)
     try {
       const res = await proxy({ method: 'PUT', path: '/api/v1/models/default', body: { model } })
       if (!res.ok) {
@@ -147,6 +151,8 @@ export function ModelServiceSettings(): JSX.Element {
       window.dispatchEvent(new Event(CHAT_DEFAULT_MODEL_EVENT))
     } catch {
       setSaveError(true)
+    } finally {
+      setSaving(null)
     }
   }
 
@@ -171,13 +177,14 @@ export function ModelServiceSettings(): JSX.Element {
         </SettingsCard>
         {daemonOffline && <SettingsNotice tone="warning">{t('models.daemonOffline')}</SettingsNotice>}
         {saveError && <SettingsNotice tone="danger">{t('models.saveError')}</SettingsNotice>}
+        {saving !== null && <SettingsNotice tone="warning"><span role="status">{t('models.saving', { model: saving })}</span></SettingsNotice>}
         <h4 className="set-subtitle">{t('models.heading')}</h4>
         <SettingsCard>
           {listedModels.length === 0 && <p className="set-empty">{t('models.empty')}</p>}
           {listedModels.map((model) => {
             const isActive = active === model
             const recommended = recommendation?.modelId === model ? recommendation : null
-            const selectable = !daemonOffline && recommended?.installed !== false
+            const selectable = !daemonOffline && saving === null && recommended?.installed !== false
             return (
               <div key={model} className="set-row set-model"
                 onClick={() => { if (selectable) void selectDefault(model) }}

@@ -138,6 +138,32 @@ describe('ModelServiceSettings default chat model', () => {
     expect(screen.getByRole('button', { name: 'Qwen3-8B-4bit' })).toHaveAttribute('aria-pressed', 'true')
   })
 
+  // 0.7.12: a change takes about 20 s and the daemon answers 409 to a second
+  // one meanwhile, which showed as "could not save" while the first went through.
+  it('says it is switching and sends nothing more until the change is done', async () => {
+    let finish: (v: { ok: boolean; status: number; data: unknown }) => void = () => {}
+    proxy.mockImplementation((req: { method: string; path?: string }) => {
+      if (req.method === 'GET' && req.path === '/api/v1/models') return Promise.resolve({ ok: true, status: 200, data: daemonModels })
+      if (req.method === 'GET') return Promise.resolve({ ok: false, status: 404, data: null })
+      return new Promise((resolve) => { finish = resolve })
+    })
+    render(<ModelServiceSettings />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Qwen3-8B-4bit' })).toHaveAttribute('aria-pressed', 'true')
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Qwen3-30B' }))
+    expect(await screen.findByText('Switching to Qwen3-30B. This takes about 20 seconds; please wait.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Qwen3-30B' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Qwen3-8B-4bit' }))
+    expect(proxy.mock.calls.filter(([req]) => (req as { method: string }).method === 'PUT')).toHaveLength(1)
+    finish({ ok: true, status: 200, data: {} })
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Qwen3-30B' })).toHaveAttribute('aria-pressed', 'true')
+    })
+    expect(screen.queryByText(/Switching to/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Could not save the default chat model.')).not.toBeInTheDocument()
+  })
+
   it('does not offer a model list while the daemon is offline', async () => {
     proxy.mockResolvedValue({ ok: false, status: 503, data: null })
     render(<ModelServiceSettings />)
