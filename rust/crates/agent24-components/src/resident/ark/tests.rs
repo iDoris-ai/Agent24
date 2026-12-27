@@ -27,7 +27,9 @@ fn component(base: &Path, ark: Ark) -> Arc<ResidentComponent> {
             root: base.into(),
             platform: "darwin-arm64".into(),
             verifier: Arc::new(Unsigned),
-            ready_timeout: Duration::from_secs(5),
+            // 替身是 `python3 -m http.server`；GitHub 的 mac 机器上几条测试同时起它时
+            // 5 秒不够（#2346 的 Rust macOS 任务两次都在 u6 超时）。
+            ready_timeout: Duration::from_secs(60),
             child_program: "/usr/bin/false".into(),
             child_args: vec![],
         },
