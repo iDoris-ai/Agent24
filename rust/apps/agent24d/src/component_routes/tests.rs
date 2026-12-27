@@ -220,7 +220,11 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
             ark["form"].as_str(),
             ark["reason"].as_str()
         ),
-        (Some("absent"), Some("sidecar"), Some("not_reported"))
+        (
+            Some("absent"),
+            Some("resident"),
+            Some("platform_unsupported")
+        )
     );
     assert_eq!(find(&body, "knowledge")["state"], "stopped");
     assert_eq!(find(&body, "documents")["state"], "absent");
@@ -234,21 +238,10 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
     }
 }
 
-/// Ark is desktop-owned (same path as Open Design). Until main reports, the row
-/// is absent; a `ready` report is what the list shows.
 #[tokio::test]
-async fn ark_is_absent_until_the_desktop_reports_ready() {
+async fn ark_rejects_desktop_reports_and_keeps_kernel_state() {
     let (app, host, ..) = app().await;
     let (_, before) = call(&app, Method::GET, GET, Some(&host), "").await;
-    let ark = find(&before, "ark");
-    assert_eq!(
-        (
-            ark["state"].as_str(),
-            ark["form"].as_str(),
-            ark["reason"].as_str()
-        ),
-        (Some("absent"), Some("sidecar"), Some("not_reported"))
-    );
     assert_eq!(
         call(
             &app,
@@ -259,11 +252,28 @@ async fn ark_is_absent_until_the_desktop_reports_ready() {
         )
         .await
         .0,
-        StatusCode::NO_CONTENT
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &app,
+            Method::POST,
+            "/api/v1/components/ark/report",
+            Some(&host),
+            "{}",
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let report = serde_json::from_value(json!({"state":"ready"})).unwrap();
+    assert_eq!(
+        ComponentReports::default().report("ark", report, Instant::now()),
+        Err(ReportError::UnknownComponent)
     );
     let (_, after) = call(&app, Method::GET, GET, Some(&host), "").await;
-    assert_eq!(find(&after, "ark")["state"], "ready");
-    assert!(find(&after, "ark")["reason"].is_null());
+    assert_eq!(find(&after, "ark"), find(&before, "ark"));
+    assert_eq!(find(&after, "ark")["form"], "resident");
 }
 
 /// The row copies `MountReport.granted`. The resolver would also grant
