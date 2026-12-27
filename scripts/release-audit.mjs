@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync, appendFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -26,13 +26,48 @@ export function npmResult(result) {
   })) }
 }
 
-export function rustResult(result) {
+const exactVersion = /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/
+
+function validDate(value) {
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
+
+function validateExceptions(entries) {
+  if (!Array.isArray(entries)) throw new Error('例外清单必须是数组')
+  for (const [index, entry] of entries.entries()) {
+    const { id, package: name, version, reason, registeredOn, expiresOn } = entry ?? {}
+    if (typeof id !== 'string' || !/^RUSTSEC-\d{4}-\d{4}$/.test(id) ||
+        typeof name !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/.test(name) ||
+        typeof version !== 'string' || !exactVersion.test(version) ||
+        typeof reason !== 'string' || !reason.trim() ||
+        !validDate(registeredOn) || !validDate(expiresOn) || registeredOn > expiresOn) {
+      throw new Error(`第 ${index + 1} 条 RustSec 例外字段缺失或格式错误`)
+    }
+  }
+}
+
+function matches(entry, v) {
+  return entry.id === v.id && entry.package === v.package && entry.version === v.version
+}
+
+export function rustResult(result, entries = [], today = new Date().toISOString().slice(0, 10)) {
+  validateExceptions(entries)
   const data = JSON.parse(result.stdout)
   if (!Array.isArray(data.vulnerabilities) || !data.warnings || typeof data.warnings !== 'object') throw new Error('RustSec audit returned an incomplete report')
   const compact = v => ({ package: v.package.name, version: v.package.version, id: v.advisory.id, patched: v.versions?.patched ?? [] })
   const warnings = Object.entries(data.warnings).flatMap(([kind, records]) => records.map(v => ({ kind, ...compact(v) })))
   const patchableUnsound = warnings.some(w => w.kind === 'unsound' && w.patched.length > 0)
-  return { passed: result.status === 0 && data.vulnerabilities.length === 0 && !patchableUnsound, vulnerabilities: data.vulnerabilities.map(compact), warnings }
+  const vulnerabilities = data.vulnerabilities.map(compact)
+  const exceptions = entries.map(entry => {
+    const found = vulnerabilities.some(v => matches(entry, v))
+    const status = !found ? 'unused' : entry.expiresOn < today ? 'expired' : 'applied'
+    return { ...entry, status }
+  })
+  const covered = vulnerabilities.every(v => exceptions.some(e => e.status === 'applied' && matches(e, v)))
+  // cargo-deny exits with 1 for reported vulnerabilities, even when all are covered.
+  const completed = result.status === 0 || (result.status === 1 && vulnerabilities.length > 0)
+  return { passed: completed && covered && !patchableUnsound, vulnerabilities, warnings, exceptions }
 }
 
 export function passed(report) {
@@ -48,12 +83,23 @@ function audit(out) {
     capture(name, () => npmResult(run('pnpm', ['audit', '--json', '--registry=https://registry.npmjs.org', ...scope])))
   }
   capture('rust', () => {
+    const entries = JSON.parse(readFileSync(new URL('./release-audit-exceptions.json', import.meta.url), 'utf8'))
     const cwd = path.join(repo, 'rust')
     if (run('cargo', ['deny', 'fetch', 'db'], cwd).status !== 0) throw new Error('RustSec database refresh failed')
     const result = run('cargo', ['deny', '--format', 'json', '--locked', 'check', '-W', 'unmaintained', 'advisories', '--audit-compatible-output'], cwd)
-    return rustResult(result)
+    return rustResult(result, entries, report.checkedAt.slice(0, 10))
   })
   report.passed = passed(report)
+  const markdown = formatReport(report)
+  mkdirSync(out, { recursive: true })
+  writeFileSync(path.join(out, 'release-audit.json'), JSON.stringify(report, null, 2) + '\n')
+  writeFileSync(path.join(out, 'release-audit.md'), markdown)
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown)
+  process.stdout.write(markdown)
+  if (!report.passed) process.exitCode = 1
+}
+
+export function formatReport(report) {
   const lines = ['# Agent24 dependency audit', '', report.checkedAt + ' · ' + report.commit, '', report.passed ? '**PASS**' : '**FAIL**', '']
   for (const [name, label] of [['nodeAll', 'Node including build dependencies'], ['nodeRuntime', 'Node runtime']]) {
     if (report[name]) lines.push('- ' + label + ' — ' + levels.map(k => k + ' ' + report[name].counts[k]).join(', '))
@@ -67,13 +113,14 @@ function audit(out) {
     lines.push('- ' + [item.package, item.version, item.kind ?? item.severity, fixed ? 'patched ' + fixed : '', '[' + id + '](' + url + ')'].filter(Boolean).join(' · '))
   }
   for (const error of report.errors) lines.push('- Audit error — ' + error)
-  const markdown = lines.join('\n') + '\n'
-  mkdirSync(out, { recursive: true })
-  writeFileSync(path.join(out, 'release-audit.json'), JSON.stringify(report, null, 2) + '\n')
-  writeFileSync(path.join(out, 'release-audit.md'), markdown)
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown)
-  process.stdout.write(markdown)
-  if (!report.passed) process.exitCode = 1
+  if (report.rust?.exceptions.length) {
+    lines.push('', '## 已登记的例外', '')
+    const labels = { applied: '已生效', expired: '已过期', unused: '可删除' }
+    for (const e of report.rust.exceptions) {
+      lines.push(`- ${labels[e.status]} · ${e.id} · ${e.package} ${e.version} · 到期日 ${e.expiresOn} · ${e.reason}`)
+    }
+  }
+  return lines.join('\n') + '\n'
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

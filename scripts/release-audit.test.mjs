@@ -1,13 +1,83 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { npmResult, rustResult, passed } from './release-audit.mjs'
+import { npmResult, rustResult, passed, formatReport } from './release-audit.mjs'
 
 const result = (body, status = 0) => ({ stdout: JSON.stringify(body), status })
 const counts = { info: 0, low: 0, moderate: 0, high: 0, critical: 0 }
 const clean = npmResult(result({ metadata: { vulnerabilities: counts }, advisories: {} }))
 const rust = rustResult(result({ vulnerabilities: [], warnings: {} }))
 const baseline = { nodeAll: clean, nodeRuntime: clean, rust, errors: [] }
+
+const exception = {
+  id: 'RUSTSEC-2026-0724', package: 'zbus', version: '4.4.0',
+  reason: '只影响 Linux，等待上游升级。', registeredOn: '2026-12-27', expiresOn: '2027-02-28',
+}
+const finding = {
+  advisory: { id: exception.id }, package: { name: exception.package, version: exception.version },
+  versions: { patched: ['>=6.9.0'] },
+}
+const check = (vulnerabilities, status = 1, today = '2027-01-01', warnings = {}) =>
+  rustResult(result({ vulnerabilities, warnings }, status), [exception], today)
+function summary(rust) {
+  const report = { ...baseline, rust }
+  return formatReport({ ...report, passed: passed(report) })
+}
+
+test('精确命中的例外在到期日当天仍有效，JSON 和报告列出登记信息', () => {
+  const report = check([finding], 1, exception.expiresOn)
+  assert.equal(passed({ ...baseline, rust: report }), true)
+  assert.deepEqual(report.exceptions, [{ ...exception, status: 'applied' }])
+  const markdown = summary(report)
+  assert.match(markdown, /\*\*PASS\*\*/)
+  const section = markdown.split('## 已登记的例外')[1]
+  for (const field of ['id', 'reason', 'expiresOn']) assert.ok(section.includes(exception[field]))
+})
+test('到期日次日恢复阻断', () => {
+  const report = check([finding], 1, '2027-03-01')
+  assert.equal(report.passed, false)
+  assert.match(summary(report), /\*\*FAIL\*\*/)
+  assert.match(summary(report), /已过期/)
+})
+for (const [field, other] of Object.entries({
+  id: { ...finding, advisory: { id: 'RUSTSEC-2026-0725' } },
+  package: { ...finding, package: { ...finding.package, name: 'zbus-other' } },
+  version: { ...finding, package: { ...finding.package, version: '4.4.1' } },
+})) {
+  test(`同批漏洞中 ${field} 不同的条目仍阻断`, () => {
+    assert.equal(check([finding, other]).passed, false)
+  })
+}
+test('多余例外提示可删除且不阻断', () => {
+  const report = check([], 0)
+  assert.equal(report.passed, true)
+  assert.match(summary(report), /可删除.*RUSTSEC-2026-0724/)
+})
+test('例外不能掩盖工具执行失败、可修复的 unsound 或 npm 高危漏洞', () => {
+  assert.equal(check([finding], 2).passed, false)
+  assert.equal(check([], 1).passed, false)
+  assert.equal(check([finding], 1, '2027-01-01', { unsound: [finding] }).passed, false)
+  for (const level of ['high', 'critical']) {
+    const nodeRuntime = npmResult(result({ metadata: { vulnerabilities: { ...counts, [level]: 1 } } }, 1))
+    assert.equal(passed({ ...baseline, nodeRuntime, rust: check([finding]) }), false)
+  }
+})
+test('例外清单必须是数组，每条登记必须完整且格式正确', () => {
+  const validate = entries => rustResult(result({ vulnerabilities: [], warnings: {} }), entries)
+  for (const invalid of [{}, null, [null]]) assert.throws(() => validate(invalid), /例外/)
+  for (const field of Object.keys(exception)) {
+    const entry = { ...exception }
+    delete entry[field]
+    assert.throws(() => validate([entry]), /例外/, field)
+    assert.throws(() => validate([{ ...exception, [field]: [exception[field]] }]), /例外/, field)
+  }
+  for (const [field, value] of [
+    ['id', 'RUSTSEC-2026-*'], ['package', 'zbus*'], ['version', '4.4.*'], ['version', '>=4.4.0'],
+    ['version', '04.4.0'], ['version', '4.4.0-..'],
+    ['reason', '  '], ['reason', 1], ['registeredOn', '2026-12-32'], ['expiresOn', '2027-02-29'],
+    ['expiresOn', '2027-2-8'], ['expiresOn', '2026-12-01'],
+  ]) assert.throws(() => validate([exception, { ...exception, [field]: value }]), /例外/, field + '=' + value)
+})
 
 test('build-only high advisories block release even with a clean runtime', () => {
   const all = npmResult(result({ metadata: { vulnerabilities: { ...counts, high: 18 } } }, 1))
