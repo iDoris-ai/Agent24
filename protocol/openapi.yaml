@@ -1836,6 +1836,25 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /runs/{id}/trajectory:
+    get:
+      operationId: getRunTrajectory
+      x-milestone: R-04
+      tags: [runs]
+      summary: Export one run's trajectory
+      description: Includes unredacted messages, tool inputs and approval details.
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: Run trajectory
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunTrajectory"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /runs/{id}/cancel:
     post:
       operationId: cancelRun
@@ -7258,6 +7277,54 @@ components:
             to, told from its stored tool calls and results, never from the
             answer's text, so a client can say 「这次没有改动文档」 or name what
             was made whatever the answer claims.
+
+    RunTrajectory:
+      type: object
+      required: [format, version, run, messages, tool_calls, approvals, skill_pin]
+      properties:
+        format: { type: string, const: agent24.trajectory }
+        version: { type: integer, const: 1 }
+        run:
+          $ref: "#/components/schemas/Run"
+        messages:
+          type: array
+          description: Persisted messages in append order.
+          items:
+            type: object
+            required: [run_id, seq, role, content, tool_calls, tool_call_id, created_at]
+            properties:
+              run_id: { type: string }
+              seq: { type: integer, minimum: 0 }
+              role: { type: string }
+              content: { type: [string, "null"] }
+              tool_calls:
+                type: array
+                items: { type: object, additionalProperties: true }
+              tool_call_id: { type: [string, "null"] }
+              created_at: { type: string, format: date-time }
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolCall"
+        approvals:
+          type: array
+          items:
+            $ref: "#/components/schemas/Approval"
+        skill_pin:
+          type: [object, "null"]
+          description: Pinned revision and its contents, or null if the run used no skill.
+          required: [run_id, skill_id, body_revision_id, content_digest, origin, providers_json, content]
+          properties:
+            run_id: { type: string }
+            skill_id: { type: string }
+            body_revision_id: { type: string }
+            content_digest: { type: string }
+            origin: { type: string, enum: [user, imported] }
+            providers_json: { type: string }
+            content:
+              type: array
+              description: Raw bytes of the pinned skill body.
+              items: { type: integer, minimum: 0, maximum: 255 }
 
     RunDocuments:
       type: object
