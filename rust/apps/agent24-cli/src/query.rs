@@ -26,6 +26,14 @@ pub enum SessionAction {
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
+    #[command(about = "查看会话及指定运行的最严格来源分级")]
+    SourceFloor {
+        id: String,
+        #[arg(long = "run-id", help = "可重复指定运行 ID")]
+        runs: Vec<String>,
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
     /// 改标题
     Rename { id: String, title: String },
     /// 归档；`--undo` 取消归档
@@ -78,6 +86,8 @@ pub enum MemoryAction {
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
+    #[command(about = "遗忘一条个人记忆断言，保留原始对话")]
+    Forget { id: String },
     /// 读取个人记忆暂停开关
     Settings {
         #[arg(long, help = JSON_HELP)]
@@ -181,8 +191,51 @@ pub enum ToolsAction {
     },
 }
 
+#[derive(Debug, clap::Subcommand)]
+pub enum InboundAction {
+    #[command(about = "查看入站允许名单")]
+    Allowlist,
+    #[command(about = "查看入站接受模式")]
+    Policy,
+    #[command(about = "查看入站事件摘要，使用 --json 获取下一页游标")]
+    Events {
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        before_at: Option<String>,
+        #[arg(long)]
+        before_id: Option<String>,
+    },
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum MigrationAction {
+    #[command(about = "查看迁移失败详情")]
+    Diagnostics,
+    #[command(about = "查看快照元数据和恢复进度")]
+    Snapshots,
+    #[command(about = "查看迁移时的磁盘空间检查结果")]
+    Space,
+}
+
+#[derive(clap::Subcommand)]
+pub enum BriefingAction {
+    #[command(about = "查看最近一次简报生成进度")]
+    Progress {
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
+}
+
 #[derive(Debug)]
 enum Read {
+    Inbound(InboundAction),
+    Migration(MigrationAction),
+    BriefingProgress,
+    SourceFloor {
+        id: String,
+        runs: Vec<String>,
+    },
     PeerRuns,
     Sessions,
     Session {
@@ -260,6 +313,9 @@ pub async fn session(action: SessionAction) -> Result<(), String> {
             limit,
             json,
         } => run(Read::SessionMessages { id, before, limit }, json).await,
+        SessionAction::SourceFloor { id, runs, json } => {
+            run(Read::SourceFloor { id, runs }, json).await
+        }
         SessionAction::Rename { id, title } => {
             patch_session(&id, serde_json::json!({ "title": title })).await
         }
@@ -325,6 +381,14 @@ pub async fn memory(action: MemoryAction) -> Result<(), String> {
     let (read, json) = match action {
         MemoryAction::List { q, limit, json } => (Read::Memory { q, limit }, json),
         MemoryAction::Settings { json } => (Read::MemorySettings, json),
+        MemoryAction::Forget { id } => {
+            let id = crate::runs::segment(&id)?;
+            let ep = resident(false).await?;
+            let req = super::client().delete(format!("{}/api/v1/memory/assertions/{id}", ep.base));
+            crate::runs::send(super::bearer(&ep, req)).await?;
+            println!("已遗忘记忆断言 {id}");
+            return Ok(());
+        }
     };
     run(read, json).await
 }
@@ -422,8 +486,60 @@ pub async fn decide_profile(json: bool) -> Result<(), String> {
     run(Read::DecideProfile, json).await
 }
 
+pub async fn inbound(action: InboundAction, json: bool) -> Result<(), String> {
+    run(Read::Inbound(action), json).await
+}
+
+pub async fn migration(action: MigrationAction, json: bool) -> Result<(), String> {
+    run(Read::Migration(action), json).await
+}
+
+pub async fn briefing_progress(json: bool) -> Result<(), String> {
+    run(Read::BriefingProgress, json).await
+}
+
+async fn resident(diagnostics: bool) -> Result<crate::Endpoint, String> {
+    if let Some(ep) = super::attach_only_with_enrollment(true).await? {
+        return Ok(ep);
+    }
+    let unavailable = "daemon not running; start it with `agent24 daemon start`";
+    if !diagnostics {
+        return Err(unavailable.into());
+    }
+    // Only migration diagnostics can use a docked daemon's 503 health response.
+    let state = super::state_file::read_live().ok_or(unavailable)?;
+    let base = format!("http://127.0.0.1:{}", state.port);
+    let res = super::client()
+        .get(format!("{base}/api/v1/health"))
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = res.status();
+    let health: Value = res.json().await.map_err(|e| e.to_string())?;
+    if status != reqwest::StatusCode::SERVICE_UNAVAILABLE
+        || health["status"] != "migration_failed"
+        || health["startup_state"] != "docked"
+    {
+        return Err("daemon 未进入迁移停靠状态".into());
+    }
+    let version = serde_json::from_value(health["protocol_version"].clone()).ok();
+    match super::attach_probed(&state, base, version, true).await {
+        super::DiscoveredAttach::Ready(ep) => Ok(ep),
+        super::DiscoveredAttach::Incompatible(err) => Err(err),
+        super::DiscoveredAttach::EnrollFailed(err) => Err(err.message),
+        super::DiscoveredAttach::Unreachable => Err(unavailable.into()),
+    }
+}
+
 async fn run(read: Read, json: bool) -> Result<(), String> {
-    let ep = super::connect().await?;
+    let ep = match read {
+        Read::Migration(_) => resident(true).await?,
+        Read::Inbound(_) | Read::SourceFloor { .. } | Read::BriefingProgress => {
+            resident(false).await?
+        }
+        _ => super::connect().await?,
+    };
     let result = execute(&ep, &read, json).await;
     super::finish(ep).await;
     println!("{}", result?);
@@ -463,6 +579,72 @@ fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
         reject_blank(id)?;
     }
     Ok(match read {
+        Read::Inbound(InboundAction::Allowlist) => (
+            reqwest::Method::GET,
+            "/api/v1/inbound/allowlist".into(),
+            View::rows("entries", &["source", "actor", "added_at"]),
+        ),
+        Read::Inbound(InboundAction::Policy) => (
+            reqwest::Method::GET,
+            "/api/v1/inbound/policy".into(),
+            View::one(&["accept_mode", "policy_version"]),
+        ),
+        Read::Inbound(InboundAction::Events {
+            limit,
+            before_at,
+            before_id,
+        }) => (
+            reqwest::Method::GET,
+            with_query(
+                "/api/v1/inbound/events",
+                &[
+                    ("limit", limit.map(|n| n.to_string()).as_deref()),
+                    ("before_at", before_at.as_deref()),
+                    ("before_id", before_id.as_deref()),
+                ],
+            ),
+            View::rows(
+                "events",
+                &["at", "id", "source", "disposition", "text_preview"],
+            ),
+        ),
+        Read::Migration(MigrationAction::Diagnostics) => (
+            reqwest::Method::GET,
+            "/api/v1/diagnostics/migration".into(),
+            View::one(&[
+                "attempt_id",
+                "failed_version",
+                "database",
+                "phase",
+                "code",
+                "rollback",
+                "error_summary",
+            ]),
+        ),
+        Read::Migration(MigrationAction::Snapshots) => (
+            reqwest::Method::GET,
+            "/api/v1/diagnostics/migration/snapshots".into(),
+            View::one(&["snapshot_id", "restore", "files"]),
+        ),
+        Read::Migration(MigrationAction::Space) => (
+            reqwest::Method::GET,
+            "/api/v1/diagnostics/migration/space".into(),
+            View::one(&["available_bytes", "budget_bytes", "failures"]),
+        ),
+        Read::BriefingProgress => (
+            reqwest::Method::GET,
+            "/api/v1/briefings/progress".into(),
+            View::one(&["progress"]),
+        ),
+        Read::SourceFloor { id, runs } => {
+            let id = crate::runs::segment(id)?;
+            let pairs: Vec<_> = runs.iter().map(|r| ("run_id", Some(r.as_str()))).collect();
+            (
+                reqwest::Method::GET,
+                with_query(&format!("/api/v1/sessions/{id}/source-floor"), &pairs),
+                View::one(&["classification"]),
+            )
+        }
         Read::PeerRuns => (
             reqwest::Method::GET,
             "/api/v1/peer/runs".to_owned(),
@@ -1018,6 +1200,14 @@ mod tests {
             .position(|l| l.trim_start().starts_with("required:"));
         let mut required = Vec::new();
         if let Some(at) = at {
+            required.extend(
+                block[at + 1..]
+                    .iter()
+                    .map_while(|l| l.strip_prefix("        - ").map(str::to_owned)),
+            );
+            if !required.is_empty() {
+                return (required, props);
+            }
             let mut text = String::new();
             for l in &block[at..] {
                 text.push_str(l);
@@ -1064,7 +1254,7 @@ mod tests {
     /// Exhaustive on purpose (no wildcard): adding a `Read` variant is a
     /// compile error here until its contract is declared. Returns a stable
     /// variant id (0..VARIANTS) used by the completeness check below.
-    const VARIANTS: usize = 20;
+    const VARIANTS: usize = 28;
     fn variant_id(read: &Read) -> usize {
         match read {
             Read::Sessions => 0,
@@ -1087,6 +1277,14 @@ mod tests {
             Read::PeerRuns => 17,
             Read::Approval { .. } => 18,
             Read::SessionMessages { .. } => 19,
+            Read::Inbound(InboundAction::Allowlist) => 20,
+            Read::Inbound(InboundAction::Policy) => 21,
+            Read::Inbound(InboundAction::Events { .. }) => 22,
+            Read::Migration(MigrationAction::Diagnostics) => 23,
+            Read::Migration(MigrationAction::Snapshots) => 24,
+            Read::Migration(MigrationAction::Space) => 25,
+            Read::BriefingProgress => 26,
+            Read::SourceFloor { .. } => 27,
         }
     }
 
@@ -1169,6 +1367,53 @@ mod tests {
                 Wrap::Inline("listToolOverrides"),
             ),
             (Read::DecideProfile, "DecideProfile", Wrap::None),
+            (
+                Read::Inbound(InboundAction::Allowlist),
+                "InboundAllowEntry",
+                Wrap::Named("InboundAllowlist", "getInboundAllowlist"),
+            ),
+            (
+                Read::Inbound(InboundAction::Policy),
+                "InboundPolicy",
+                Wrap::None,
+            ),
+            (
+                Read::Inbound(InboundAction::Events {
+                    limit: None,
+                    before_at: None,
+                    before_id: None,
+                }),
+                "InboundEventSummary",
+                Wrap::Named("InboundEventPage", "listInboundEvents"),
+            ),
+            (
+                Read::Migration(MigrationAction::Diagnostics),
+                "MigrationDiagnostics",
+                Wrap::None,
+            ),
+            (
+                Read::Migration(MigrationAction::Snapshots),
+                "SnapshotDiagnostics",
+                Wrap::None,
+            ),
+            (
+                Read::Migration(MigrationAction::Space),
+                "SpaceDiagnostics",
+                Wrap::None,
+            ),
+            (
+                Read::BriefingProgress,
+                "BriefingProgressResponse",
+                Wrap::None,
+            ),
+            (
+                Read::SourceFloor {
+                    id: id(),
+                    runs: vec![],
+                },
+                "SessionSourceFloor",
+                Wrap::None,
+            ),
         ]
     }
 
@@ -1252,7 +1497,11 @@ mod tests {
         // Usage.cost_usd has a default; ToolInfo.risk_class is omitted by a
         // pre-H1 daemon (current daemons always send it: ToolInfo has no
         // skip_serializing).
-        let optional = [("Usage", "cost_usd"), ("ToolInfo", "risk_class")];
+        let optional = [
+            ("Usage", "cost_usd"),
+            ("ToolInfo", "risk_class"),
+            ("InboundEventSummary", "text_preview"),
+        ];
         for (read, schema, wrap) in contract_table() {
             let (_, _, view) = request(&read).unwrap();
             let (required, props) = schema_fields(schema);

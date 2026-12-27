@@ -559,9 +559,9 @@ paths:
       tags: [chat]
       summary: Pass-through chat (compat path; superseded by runs long-term)
       description: |
-        Stateless from the client's perspective, but the server creates a
-        **transient Run** (session_id = null) per call and emits the normal
-        `run.started` / `model.delta` / `run.completed` events for it.
+        The client supplies the conversation history. With a session_id, the
+        server records the latest turn as a run unless persist is false.
+        Calls without a session_id are transient.
       requestBody:
         required: true
         content:
@@ -1423,7 +1423,8 @@ paths:
           required: true
           schema:
             type: string
-            enum: [sin90, documents, email, forms]
+            maxLength: 64
+            pattern: "^[a-z0-9][a-z0-9_-]*$"
       requestBody:
         required: false
         content:
@@ -1477,7 +1478,8 @@ paths:
           required: true
           schema:
             type: string
-            enum: [sin90, documents, email, forms]
+            maxLength: 64
+            pattern: "^[a-z0-9][a-z0-9_-]*$"
       requestBody:
         required: false
         content:
@@ -2065,6 +2067,59 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Run"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /runs/{id}/outcome:
+    get:
+      operationId: getRunOutcome
+      x-milestone: R-05
+      tags: [runs]
+      summary: 读取运行结果标签
+      description: 需要 run.read。运行尚未标记时，除 run_id 外的字段均为空。
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: 当前结果标签
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunOutcome"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: putRunOutcome
+      x-milestone: R-05
+      tags: [runs]
+      summary: 写入运行结果标签
+      description: 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [verdict]
+              properties:
+                verdict: { type: string, enum: [adopted, modified, returned] }
+                note: { type: [string, "null"], maxLength: 1024 }
+      responses:
+        "200":
+          description: 本次写入的结果标签
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunOutcome"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -7319,6 +7374,12 @@ components:
             uses, keyed by this id; the memory owner is always the daemon's
             own configured personal-memory owner, never taken from the
             request.
+        persist:
+          type: boolean
+          description: >-
+            Defaults to true. With a session_id, store the latest user message
+            and assistant reply as one run, including failed turns (empty reply).
+            False skips conversation storage without changing personal memory.
         stream:
           type: boolean
           description: >-
@@ -7552,9 +7613,22 @@ components:
             answer's text, so a client can say 「这次没有改动文档」 or name what
             was made whatever the answer claims.
 
+    RunOutcome:
+      type: object
+      required: [run_id, verdict, verdict_source, note, updated_at]
+      properties:
+        run_id: { type: string }
+        verdict: { type: [string, "null"], enum: [adopted, modified, returned, null] }
+        verdict_source:
+          type: [string, "null"]
+          enum: [human, implicit, null]
+          description: human 表示通过 API 显式写入，不证明真人在场。implicit 表示隐式信号。
+        note: { type: [string, "null"] }
+        updated_at: { type: [string, "null"], format: date-time }
+
     RunTrajectory:
       type: object
-      required: [format, version, run, messages, tool_calls, approvals, skill_pin, omitted]
+      required: [format, version, run, messages, tool_calls, approvals, skill_pin, outcome, omitted]
       properties:
         format: { type: string, const: agent24.trajectory }
         version: { type: integer, const: 1 }
@@ -7562,7 +7636,12 @@ components:
           type: array
           description: Fields withheld for lack of permission. Includes skill_text only when at least one message was redacted.
           uniqueItems: true
-          items: { type: string, enum: [skill_pin, skill_text, approvals] }
+          items: { type: string, enum: [skill_pin, skill_text, approvals, outcome] }
+        outcome:
+          description: 缺少 run.read 时为 null，并在 omitted 中列出 outcome。
+          anyOf:
+            - $ref: "#/components/schemas/RunOutcome"
+            - type: "null"
         run:
           $ref: "#/components/schemas/Run"
         messages:

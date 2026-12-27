@@ -163,7 +163,26 @@ enum Command {
         #[command(subcommand)]
         action: query::RunAction,
     },
-    /// 个人记忆：列出断言或读取暂停开关（只读）
+    #[command(about = "查看入站名单、策略和事件")]
+    Inbound {
+        #[command(subcommand)]
+        action: query::InboundAction,
+        #[arg(long, global = true, help = "原样输出 JSON 响应")]
+        json: bool,
+    },
+    #[command(about = "查看停靠态 daemon 的迁移诊断")]
+    Migration {
+        #[command(subcommand)]
+        action: query::MigrationAction,
+        #[arg(long, global = true, help = "原样输出 JSON 响应")]
+        json: bool,
+    },
+    #[command(about = "查看今日简报生成进度")]
+    Briefing {
+        #[command(subcommand)]
+        action: query::BriefingAction,
+    },
+    #[command(about = "列出或遗忘个人记忆断言、读取暂停开关")]
     Memory {
         #[command(subcommand)]
         action: query::MemoryAction,
@@ -1061,7 +1080,6 @@ async fn attach_discovered(state: &DaemonState) -> DiscoveredAttach {
 /// (`host authority unavailable`): best-effort callers such as the uninstall
 /// hot-stop must not pop an approval prompt or enrol just to probe.
 async fn attach_discovered_with(state: &DaemonState, enroll_if_possible: bool) -> DiscoveredAttach {
-    let client_version = agent24_protocol::PROTOCOL_VERSION;
     // Probe first. A leftover daemon.json with no protocol_version, or a
     // record that names another version, must not refuse a port that is
     // down or a live daemon that actually speaks this protocol. The record
@@ -1078,6 +1096,16 @@ async fn attach_discovered_with(state: &DaemonState, enroll_if_possible: bool) -
             return DiscoveredAttach::Unreachable;
         }
     };
+    attach_probed(state, base, daemon_protocol, enroll_if_possible).await
+}
+
+async fn attach_probed(
+    state: &DaemonState,
+    base: String,
+    daemon_protocol: Option<u32>,
+    enroll_if_possible: bool,
+) -> DiscoveredAttach {
+    let client_version = agent24_protocol::PROTOCOL_VERSION;
     if agent24_protocol::protocol_compatibility(daemon_protocol, client_version).is_err() {
         return DiscoveredAttach::Incompatible(incompatible_daemon_error(
             daemon_protocol,
@@ -1617,6 +1645,7 @@ fn chat_request(
         }],
         model,
         session_id: session,
+        persist: true,
         stream,
     }
 }
@@ -4334,6 +4363,11 @@ async fn main() -> std::process::ExitCode {
         Command::PackageIntegrity { action } => package_integrity::run(action),
         Command::Session { action } => query::session(action).await,
         Command::Run { action } => query::run_cmd(action).await,
+        Command::Inbound { action, json } => query::inbound(action, json).await,
+        Command::Migration { action, json } => query::migration(action, json).await,
+        Command::Briefing {
+            action: query::BriefingAction::Progress { json },
+        } => query::briefing_progress(json).await,
         Command::Memory { action } => query::memory(action).await,
         Command::Schedule { action } => query::schedule(action).await,
         Command::Usage { json } => query::usage(json).await,

@@ -170,7 +170,12 @@ fn kernel_consent_of(state: &AppState, name: &str) -> crate::kernel_consent::Ker
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let team = teams.get(name).and_then(|team| team.as_deref());
-    crate::kernel_consent::classify(name, team, cfg!(target_os = "macos"))
+    crate::kernel_consent::classify(
+        &state.late_board.catalog(),
+        name,
+        team,
+        cfg!(target_os = "macos"),
+    )
 }
 
 /// The declaration the consent card and `GET /components` both fingerprint.
@@ -191,8 +196,12 @@ pub(crate) fn os_kernel_declaration(state: &AppState, name: &str) -> Option<OsKe
         .read()
         .unwrap_or_else(PoisonError::into_inner);
     let team = teams.get(name).cloned().flatten();
-    let exempt = crate::kernel_consent::classify(name, team.as_deref(), cfg!(target_os = "macos"))
-        == crate::kernel_consent::KernelConsentClass::Exempt;
+    let exempt = crate::kernel_consent::classify(
+        &state.late_board.catalog(),
+        name,
+        team.as_deref(),
+        cfg!(target_os = "macos"),
+    ) == crate::kernel_consent::KernelConsentClass::Exempt;
     if name == "documents" {
         let catalog = documents_catalog::DocumentsCatalog::embedded().ok();
         let report = reports

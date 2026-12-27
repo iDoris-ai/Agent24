@@ -88,7 +88,17 @@ async fn trajectory(
         omitted.push("approvals");
         Vec::new()
     };
+    let outcome = if allows(Operation::RunRead) {
+        Some(crate::runs::outcome_label(
+            id,
+            store.get_run_outcome(id).await?.as_ref(),
+        ))
+    } else {
+        omitted.push("outcome");
+        None
+    };
     Ok(Some(json!({
+        "outcome": outcome,
         "format": "agent24.trajectory", "version": 1, "run": run, "omitted": omitted,
         "messages": messages, "tool_calls": tool_calls, "approvals": approvals, "skill_pin": skill_pin,
     })))

@@ -1,5 +1,5 @@
 //! When a module event should reach the user, the daemon raises a system
-//! notification, rings, and (if AgentEar is attached) speaks it — so it still
+//! notification, rings, and (if a speech provider is attached) speaks it — so it still
 //! arrives with the desktop window closed.
 //!
 //! Which kinds notify is the module manifest's `notifies` list. This task
@@ -42,7 +42,7 @@ const LEGACY_KIND: &str = "reminder.due";
 const DEDUP_CAPACITY: usize = 256;
 
 const NOTIFICATION_TITLE: &str = "Agent24 提醒";
-const AGENTEAR_MODULE: &str = "agentear";
+const SPEECH_OUT: &str = "speech-out";
 const SPEAK_COMMAND: &str = "speak";
 const AGENTEAR_COMMAND_SCHEMA: &str = "agentear.command/1";
 
@@ -189,7 +189,7 @@ pub(crate) struct Notification {
     pub body: String,
 }
 
-/// What AgentEar is asked to say.
+/// What the speech provider is asked to say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Speech {
     pub text: String,
@@ -378,7 +378,7 @@ pub(crate) fn start(
     tokio::spawn(run(events.subscribe(), actions, cancel, Arc::clone(table)));
 }
 
-/// The real thing: `osascript`, `afplay`, and AgentEar's `speak`.
+/// The real thing: `osascript`, `afplay`, and an attached module's `speak`.
 struct SystemActions {
     attach_registry: Arc<AttachRegistry>,
 }
@@ -393,21 +393,31 @@ impl AlertActions for SystemActions {
     }
 
     async fn speak(&self, speech: Speech) -> Result<(), String> {
+        // Registration is the trust boundary: a registered, authenticated module
+        // declaring speech-out and speak may receive plaintext reminders.
+        // The kernel's offer lists callbacks the module can call on the kernel.
+        let provider = self
+            .attach_registry
+            .ready_command_provider(SPEECH_OUT, SPEAK_COMMAND);
+        // TODO: Remove this fallback before R-26 once the oldest supported AgentEar
+        // manifest declares both speech-out and the speak host command.
+        let module = provider.as_deref().unwrap_or("agentear");
+        if provider.is_some() {
+            tracing::info!(provider = %module, "speech provider selected");
+        }
         let body = speak_command_body(&speech, &format!("cmd_{}", uuid::Uuid::new_v4().simple()));
-        match send_host_command(&self.attach_registry, AGENTEAR_MODULE, SPEAK_COMMAND, body).await {
+        match send_host_command(&self.attach_registry, module, SPEAK_COMMAND, body).await {
             Ok(_accepted) => Ok(()),
-            // AgentEar is not registered, or not attached right now: there is
-            // simply nobody to speak. Not a failure.
             Err(HostCommandError::Refused(
                 CommandRefusal::NotDeclared | CommandRefusal::NotReady,
             )) => {
-                tracing::debug!("AgentEar is not attached; reminder not spoken");
+                tracing::debug!(%module, "speech skipped: module not attached or speak unavailable");
                 Ok(())
             }
-            Err(HostCommandError::Refused(CommandRefusal::Busy)) => {
-                Err("AgentEar already has the maximum number of commands in flight".to_owned())
-            }
-            Err(HostCommandError::Call(e)) => Err(format!("AgentEar speak failed: {e:?}")),
+            Err(HostCommandError::Refused(CommandRefusal::Busy)) => Err(format!(
+                "{module} already has the maximum number of commands in flight"
+            )),
+            Err(HostCommandError::Call(e)) => Err(format!("{module} speak failed: {e:?}")),
         }
     }
 }
@@ -1001,12 +1011,155 @@ mod tests {
             .unwrap();
     }
 
+    fn attach_speaker(
+        registry: &AttachRegistry,
+        name: &str,
+        provides: &str,
+    ) -> tokio::sync::oneshot::Receiver<Value> {
+        use agent24_os_proto::initialize::{Accepted, AttachedAccepted, InitializeResult, Offer};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let manifest = agent24_domain::DomainOsManifest::from_yaml(&format!(
+            "name: {name}\nversion: \"1\"\nroute_namespace: /api/v1/{name}\n\
+             event_module: {name}\ndata_dir: ~/.agent24/os/{name}/\n\
+             impl_kind: attached_process\nhost_commands: [speak]\nprovides: [{provides}]\n"
+        ))
+        .unwrap();
+        registry.on_change(&agent24_attach::attached::Change::Registered {
+            name,
+            rotated: false,
+            manifest: &manifest,
+            manifest_digest: "sha256:deadbeef",
+            token_sha256_hex: &"ab".repeat(32),
+            token_id: "tok_1",
+            disabled: false,
+        });
+        let (_, generation, methods) = registry
+            .commit(&AttachedAccepted {
+                module: name.to_owned(),
+                token_id: "tok_1".to_owned(),
+                accepted: Accepted {
+                    id: "1".to_owned(),
+                    result: InitializeResult {
+                        protocol_version: 1,
+                        offer: Offer::none(),
+                    },
+                },
+            })
+            .unwrap();
+        let (kernel, module) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(kernel);
+        let (calls, serve) = agent24_os_proto::attach_mux::serve_attached(
+            BufReader::new(reader),
+            writer,
+            methods,
+            Default::default(),
+            std::future::pending(),
+        );
+        tokio::spawn(serve);
+        registry
+            .attach_kernel_calls(name, &generation, calls, b"ok\n".to_vec())
+            .unwrap();
+        let (sent, received) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut module = BufReader::new(module);
+            let mut line = String::new();
+            module.read_line(&mut line).await.unwrap();
+            line.clear();
+            if module.read_line(&mut line).await.unwrap() > 0 {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": {}});
+                sent.send(request).unwrap();
+                module
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        received
+    }
+
+    #[derive(Clone, Default)]
+    struct SpeechLog(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SpeechLog {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SpeechLog {
+        fn capture(&self) -> tracing::subscriber::DefaultGuard {
+            let log = self.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || log.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::DEBUG)
+                .finish();
+            tracing::subscriber::set_default(subscriber)
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
     #[tokio::test]
-    async fn speaking_with_agentear_absent_is_a_silent_skip() {
+    async fn speaking_logs_the_selected_provider_without_reminder_text() {
         let state = crate::server::tests::state().await;
         let actions = SystemActions {
             attach_registry: Arc::clone(&state.attach_registry),
         };
+        let mut speaker = attach_speaker(&state.attach_registry, "voice", "{id: speech-out}");
+        let log = SpeechLog::default();
+        let _guard = log.capture();
+        actions.speak(speech_for(&due("喝水", None))).await.unwrap();
+        speaker.try_recv().expect("voice must receive the command");
+        let output = log.text();
+        assert!(output.contains("provider=voice"));
+        assert!(!output.contains("喝水"));
+    }
+
+    #[tokio::test]
+    async fn speak_goes_to_whichever_attached_module_provides_speech_out() {
+        let state = crate::server::tests::state().await;
+        let actions = SystemActions {
+            attach_registry: Arc::clone(&state.attach_registry),
+        };
+        let mut legacy = attach_speaker(&state.attach_registry, "agentear", "");
+        let mut speaker = attach_speaker(&state.attach_registry, "voice", "{id: speech-out}");
+        actions.speak(speech_for(&due("喝水", None))).await.unwrap();
+        let request = speaker.try_recv().expect("voice must receive the command");
+        assert_eq!(request["params"]["name"], "speak");
+        assert_eq!(request["params"]["body"]["schema"], "agentear.command/1");
+        assert_eq!(request["params"]["body"]["payload"]["text"], "提醒：喝水");
+        assert!(legacy.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn speaking_falls_back_to_legacy_agentear_without_speech_out() {
+        let state = crate::server::tests::state().await;
+        let actions = SystemActions {
+            attach_registry: Arc::clone(&state.attach_registry),
+        };
+        let mut legacy = attach_speaker(&state.attach_registry, "agentear", "");
+        actions.speak(speech_for(&due("喝水", None))).await.unwrap();
+        assert_eq!(legacy.try_recv().unwrap()["params"]["name"], "speak");
+    }
+
+    #[tokio::test]
+    async fn speaking_with_agentear_absent_logs_a_debug_skip() {
+        let state = crate::server::tests::state().await;
+        let actions = SystemActions {
+            attach_registry: Arc::clone(&state.attach_registry),
+        };
+        let log = SpeechLog::default();
+        let _guard = log.capture();
         let outcome = actions
             .speak(Speech {
                 text: "提醒：喝水".to_owned(),
@@ -1014,5 +1167,6 @@ mod tests {
             })
             .await;
         assert_eq!(outcome, Ok(()));
+        assert!(log.text().contains("speech skipped"));
     }
 }

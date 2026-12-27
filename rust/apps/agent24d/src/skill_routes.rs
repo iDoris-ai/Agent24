@@ -1124,21 +1124,6 @@ fn unchanged_response(skill_id: &str, pointer: agent24_store::SkillPointer) -> A
     }
 }
 
-/// Audit actor: audience and token id of the caller, never a secret.
-fn actor_of(auth: Option<&crate::capabilities::Authorization>) -> String {
-    use crate::capabilities::Audience;
-    let Some(auth) = auth else {
-        return "daemon".to_owned();
-    };
-    let audience = match auth.claims.audience {
-        Audience::ProductHost => "product_host",
-        Audience::FirstPartyShell => "first_party_shell",
-        Audience::CreativeRuntime => "creative_runtime",
-        Audience::ComponentRuntime => "component_runtime",
-    };
-    format!("{audience}:{}", auth.claims.capability_id)
-}
-
 async fn activate_skill(
     store: &Store,
     skill_id: &str,
@@ -1262,7 +1247,9 @@ pub async fn post_skill_activate(
         Ok(bytes) => bytes,
         Err(fail) => return fail_response(&fail),
     };
-    let actor = actor_of(auth.as_ref().map(|ext| &ext.0));
+    let actor = auth
+        .as_ref()
+        .map_or_else(|| "daemon".to_owned(), |ext| ext.audit_actor());
     match activate_skill(&state.store, &id, &bytes, &actor).await {
         Ok(response) => Json(response).into_response(),
         Err(fail) => fail_response(&fail),

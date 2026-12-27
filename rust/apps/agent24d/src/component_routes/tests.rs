@@ -276,6 +276,7 @@ async fn components_show_the_mount_grant_not_the_resolver() {
     use crate::capabilities::requires::{self, Consent, GrantForm};
 
     let (mut state, host, _) = server_tests::capability_state().await;
+    state.late_board = bundled_board(&["sin90"]);
     let first_party = state
         .first_party
         .as_ref()
@@ -340,12 +341,45 @@ async fn components_show_the_mount_grant_not_the_resolver() {
     assert!(row.get("kernel_consent").is_none());
 }
 
+fn bundled_board(names: &[&str]) -> Arc<crate::late_adopt::LateBoard> {
+    let catalog = crate::late_adopt::BundledCatalog::from_names(names.iter().copied());
+    Arc::new(crate::late_adopt::LateBoard::new(Arc::new(catalog)))
+}
+
+#[tokio::test]
+async fn kernel_consent_origin_and_exemption_follow_the_installer_catalog() {
+    let (mut state, host, _) = server_tests::capability_state().await;
+    state.late_board = bundled_board(&["widget"]);
+    let builtin = agent24_os_proc::DEVELOPER_ID_TEAM_ID.to_owned();
+    state.os_signing_teams = Arc::new(RwLock::new(HashMap::from([
+        ("widget".into(), Some(builtin.clone())),
+        ("documents".into(), Some(builtin)),
+    ])));
+    state.os_reports = Arc::new(vec![os_report(
+        "widget",
+        MountOutcome::Mounted,
+        d9("widget", false, "widget-tasks", &["events"]),
+    )]);
+    let app = build_router(state);
+    for (name, origin, class) in [
+        ("widget", "bundled", "exempt"),
+        ("documents", "local", "missing"),
+    ] {
+        let path = format!("/api/v1/os/{name}/kernel-consent");
+        let (status, card) = call(&app, Method::GET, &path, Some(&host), "").await;
+        assert_eq!(status, StatusCode::OK, "{card}");
+        assert_eq!(card["origin"], origin, "{name}");
+        assert_eq!(card["class"], class, "{name}");
+    }
+}
+
 /// Bundled name plus the built-in team is `exempt`. The same name with
 /// another team, and any other package, is `missing`. The redacted view
 /// does not carry the field. Grants are still the mount list.
 #[tokio::test]
 async fn kernel_consent_classifies_bundled_packages_without_changing_grants() {
     let (mut state, host, _) = server_tests::capability_state().await;
+    state.late_board = bundled_board(&["documents", "sin90"]);
     let first_party = state
         .first_party
         .as_ref()
@@ -620,6 +654,7 @@ async fn a_denied_or_empty_or_mismatched_consent_writes_nothing() {
 #[tokio::test]
 async fn an_exempt_module_does_not_open_a_dialog() {
     let (mut state, host, _) = server_tests::capability_state().await;
+    state.late_board = bundled_board(&["documents"]);
     let calls = Arc::new(AtomicUsize::new(0));
     state.presence_provider = Some(Arc::new(ScriptedPresence {
         outcome: PresenceOutcome::Allowed,
@@ -647,6 +682,7 @@ async fn an_exempt_module_does_not_open_a_dialog() {
 #[tokio::test]
 async fn revoke_of_an_exempt_module_is_conflict_and_a_missing_module_is_not_found() {
     let (mut state, host, _) = server_tests::capability_state().await;
+    state.late_board = bundled_board(&["documents"]);
     let store = state.store.clone();
     state.os_signing_teams = Arc::new(RwLock::new(HashMap::from([(
         "documents".into(),
@@ -1008,6 +1044,7 @@ impl crate::capabilities::presence::PresenceProvider for ScriptedPresence {
 #[cfg(target_os = "macos")]
 async fn a_bundled_name_signed_by_another_team_is_not_exempt() {
     let (mut state, host, _) = server_tests::capability_state().await;
+    state.late_board = bundled_board(&["sin90"]);
     state.os_signing_teams = std::sync::Arc::new(std::sync::RwLock::new(
         std::collections::HashMap::from([("sin90".into(), Some("OTHERTEAM1".into()))]),
     ));
@@ -1026,6 +1063,7 @@ async fn a_bundled_name_signed_by_another_team_is_not_exempt() {
 #[cfg(not(target_os = "macos"))]
 async fn a_bundled_name_is_exempt_by_name_where_there_is_no_team() {
     let (mut state, host, _) = server_tests::capability_state().await;
+    state.late_board = bundled_board(&["sin90"]);
     state.os_signing_teams = std::sync::Arc::new(std::sync::RwLock::new(
         std::collections::HashMap::from([("sin90".into(), Some("OTHERTEAM1".into()))]),
     ));
