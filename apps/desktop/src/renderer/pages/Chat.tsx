@@ -1410,7 +1410,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
             </div>
           </div>
         )}
-        <TaskCards conversation={sessionId} answered={answeredRuns} />
+        <TaskCards conversation={sessionId} answered={answeredRuns} readOnly={archived} onModify={() => textareaRef.current?.focus()} />
         <div ref={bottomRef} />
       </div>
 

@@ -8,7 +8,7 @@ import { createChatHistoryStore } from '../../../main/chat-history'
 import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, type ChatHistoryRecord } from '../../../shared/chat-history'
 import type { RunEvent } from '../../../shared/ipc-types'
 import { HandOver, TaskCards, approvalArgs, approvalDetail, approvalText, elapsed, patchOriginals, resetHandOversForTests } from './TaskCard'
-import { TASKS_NOT_STOPPED, clearConversations, deleteConversation, refreshHistory, resetHistoryStore, registerChatPage, saveConversation, setActiveConversation, setChatBusy } from './history'
+import { TASKS_NOT_STOPPED, clearConversations, deleteConversation, openConversation, refreshHistory, resetHistoryStore, registerChatPage, saveConversation, setActiveConversation, setChatBusy } from './history'
 import { resetRunStatusesForTests } from './run-status'
 import { setLocale, translate } from '../../i18n'
 import { chatMessages } from '../Chat.i18n'
@@ -87,6 +87,131 @@ const show = async (conversation = 'chat_a') => {
   await refreshHistory()
   return render(<TaskCards conversation={conversation} />)
 }
+
+describe('run outcomes', () => {
+  const path = '/api/v1/runs/run_1/outcome'
+  let verdict: string | null
+  let note: string | null
+  beforeEach(() => {
+    verdict = null
+    note = null
+    const base = proxy.getMockImplementation() as (req: { method: string; path: string }) => Promise<unknown>
+    proxy.mockImplementation(async req => {
+      if (req.path !== path) return base(req)
+      if (req.method === 'PUT') verdict = req.body.verdict
+      return { ok: true, status: 200, data: { run_id: 'run_1', verdict, note } }
+    })
+    runs.run_1 = { status: 'completed', started_at: at, ended_at: at }
+  })
+
+  it('shows_verdict_buttons_on_a_finished_schedule_run', async () => {
+    const { id } = store.create({ title: '周报', title_source: 'schedule', initiator: 'schedule' })
+    store.appendRun(id, 'run_1', 'schedule')
+    await show(id)
+    for (const name of ['采纳', '修改', '退回']) {
+      expect(await screen.findByRole('button', { name, pressed: false })).toBeEnabled()
+    }
+    expect(proxy).toHaveBeenCalledWith({ method: 'GET', path })
+    expect(proxy).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'PUT' }))
+  })
+
+  it('sends_the_verdict_to_the_daemon', async () => {
+    store.save(record('chat_a', '周报'))
+    store.promoteRun('chat_a', 'run_1')
+    const first = await show()
+    for (const [name, value] of [['采纳', 'adopted'], ['退回', 'returned']]) {
+      fireEvent.click(await screen.findByRole('button', { name }))
+      expect(proxy).toHaveBeenCalledWith({ method: 'PUT', path, body: { verdict: value } })
+      expect(await screen.findByRole('button', { name, pressed: true })).toBeEnabled()
+    }
+    first.unmount()
+    verdict = 'adopted'
+    await show()
+    expect(await screen.findByRole('button', { name: '采纳', pressed: true })).toBeEnabled()
+  })
+
+  it('focuses the composer only after modified is saved and preserves the note', async () => {
+    store.save(record('chat_a', '周报'))
+    store.promoteRun('chat_a', 'run_1')
+    note = '再精简一点'
+    await refreshHistory()
+    render(<ChatPage />)
+    act(() => openConversation('chat_a'))
+    const modify = await screen.findByRole('button', { name: '修改' })
+    const input = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(input, { target: { value: '保留草稿' } })
+    modify.focus()
+    proxy.mockResolvedValueOnce({ ok: false, status: 403, data: null })
+    fireEvent.click(modify)
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(input).not.toHaveFocus()
+    expect(modify).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(modify)
+    expect(proxy).toHaveBeenCalledWith({ method: 'PUT', path, body: { verdict: 'modified', note } })
+    await waitFor(() => expect(input).toHaveFocus())
+    expect(input).toHaveValue('保留草稿')
+  })
+
+  it.each(['failed', 'cancelled'])('offers verdicts when a task ends as %s', async status => {
+    store.save(record('chat_a', '周报'))
+    store.promoteRun('chat_a', 'run_1')
+    runs.run_1 = { status, started_at: at, ended_at: at }
+    await show()
+    expect(await screen.findByRole('button', { name: '采纳' })).toBeEnabled()
+  })
+
+  it('offers no verdict when the outcome read is denied', async () => {
+    store.save(record('chat_a', '周报'))
+    store.promoteRun('chat_a', 'run_1')
+    const base = proxy.getMockImplementation() as (req: { method: string; path: string }) => Promise<unknown>
+    proxy.mockImplementation(req => req.path === path
+      ? Promise.resolve({ ok: false, status: 403, data: { error: { code: 'forbidden' } } })
+      : base(req))
+    await show()
+    await waitFor(() => expect(proxy).toHaveBeenCalledWith({ method: 'GET', path }))
+    expect(screen.queryByRole('button', { name: '采纳' })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('disables verdicts while saving', async () => {
+    store.save(record('chat_a', '周报'))
+    store.promoteRun('chat_a', 'run_1')
+    await show()
+    const accept = await screen.findByRole('button', { name: '采纳' })
+    proxy.mockImplementationOnce(() => new Promise(() => {}))
+    fireEvent.click(accept)
+    expect(screen.getByRole('button', { name: '退回' })).toBeDisabled()
+  })
+
+  it('keeps archived outcomes read-only', async () => {
+    store.save(record('chat_a', '周报'))
+    store.promoteRun('chat_a', 'run_1')
+    store.organize('chat_a', { archived: true })
+    await refreshHistory()
+    render(<ChatPage />)
+    act(() => openConversation('chat_a'))
+    expect(await screen.findByRole('button', { name: '修改' })).toBeDisabled()
+  })
+
+  it.each([['queued', '排队中'], ['running', '运行中'], ['awaiting_approval', '等你确认'], ['missing', '找不到']])('skips outcomes while %s', async (status, label) => {
+    store.save(record('chat_a', '周报'))
+    store.promoteRun('chat_a', 'run_1')
+    runs.run_1 = { status, started_at: at }
+    await show()
+    await waitFor(() => expect(card(label)).toBeInTheDocument())
+    expect(proxy).not.toHaveBeenCalledWith({ method: 'GET', path })
+    expect(screen.queryByRole('button', { name: '采纳' })).toBeNull()
+  })
+
+  it('skips outcomes for an immediate answer', async () => {
+    store.save(record('chat_a', '周报'))
+    bridge.list.mockResolvedValue([{ ...store.list()[0], tasks: [{ kind: 'answer', run_id: 'run_1', started_at: at }] }])
+    await show()
+    await waitFor(() => expect(card('已完成')).toBeInTheDocument())
+    expect(proxy).not.toHaveBeenCalledWith({ method: 'GET', path })
+    expect(screen.queryByRole('button', { name: '采纳' })).toBeNull()
+  })
+})
 
 describe('task cards (M4 A4)', () => {
   it('shows no card for a conversation without tasks; answers get none', async () => {
