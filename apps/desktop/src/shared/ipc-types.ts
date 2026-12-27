@@ -5,6 +5,7 @@ export const IpcChannels = {
   NavPrefsGet: 'nav-prefs:get',
   NavPrefsSet: 'nav-prefs:set',
   // UI-02: the main chat's history on this machine (main/chat-history.ts).
+  ChatHistoryKernel: 'chat-history:kernel',
   ChatHistoryList: 'chat-history:list',
   ChatHistoryGet: 'chat-history:get',
   ChatHistoryReconcile: 'chat-history:reconcile',

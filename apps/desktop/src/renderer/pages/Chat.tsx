@@ -47,7 +47,7 @@ import {
 import { choiceText, deletePrompt, deleteTargetOf, type DeleteCandidate } from './chat/delete-target'
 import { extractFields, extractText, fieldNamesFromModel, type ExtractCardData } from './documents/doc-extract'
 import {
-  forgetPromotion, getHistoryState, loadConversation, markConversationSeen, promoteRun, registerChatPage, restoreConversation, saveConversation,
+  forgetPromotion, getHistoryState, loadConversation, markConversationSeen, promoteRun, refreshHistory, registerChatPage, restoreConversation, saveConversation, titleConversation,
   setActiveConversation, setChatBusy, subscribeHistory,
 } from './chat/history'
 import { SkillPicker } from './chat/SkillPicker'
@@ -329,10 +329,22 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
     cancel?.()
   }, [])
 
-  // Every change to a conversation with a prompt in it is saved, memory
-  // paused or not (David 11-08).
+  // Only a launch that stayed on v3 can send a transcript to main.
   useEffect(() => {
-    if (!messages.some(m => m.role === 'user')) return
+    const first = messages.find(m => m.role === 'user')
+    if (!first) return
+    if (typeof window.agent24.chatHistory?.kernel === 'function' && history.kernel === null) return
+    if (history.kernel) {
+      setActiveConversation(sessionId)
+      if (!loading && messages.some(m => m.role === 'user' && m.delivery.kind === 'sent') && lastSaved.current !== sessionId + ':' + messages.length) {
+        lastSaved.current = sessionId + ':' + messages.length
+        void refreshHistory().then(() => {
+          const row = getHistoryState().items.find(item => item.id === sessionId)
+          if (row && !row.title) void titleConversation(sessionId, promptTitle(first.content), 'prompt')
+        })
+      }
+      return
+    }
     const now = new Date().toISOString()
     for (let i = 0; i < messages.length; i++) stamps.current[i] ??= now
     const record = toRecord(sessionId, messages, stamps.current)
@@ -345,7 +357,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
       // Failed: write it again on the next change.
       if (!ok && lastSaved.current === body) lastSaved.current = ''
     })
-  }, [messages, sessionId])
+  }, [messages, sessionId, history.kernel, loading])
 
   useEffect(() => {
     // Only the message list scrolls: scrollIntoView would also scroll every
@@ -888,7 +900,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
     }
     const restored = fromRecord(record)
     stamps.current = record.messages.map(m => m.at)
-    lastSaved.current = JSON.stringify(toRecord(record.id, restored, stamps.current))
+    lastSaved.current = history.kernel ? record.id + ':' + restored.length : JSON.stringify(toRecord(record.id, restored, stamps.current))
     setMessages(restored)
     setInput(drafts.current.get(record.id) ?? '')
     drafts.current.delete(record.id)
@@ -901,7 +913,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
     setActiveConversation(record.id)
     // M6 C1: opened, so nothing of it is unseen any more.
     void markConversationSeen(record.id)
-    void window.agent24.chatHistory?.reconcile?.(record).catch(() => {
+    if (!history.kernel) void window.agent24.chatHistory?.reconcile?.(record).catch(() => {
       console.debug('[chat-history] reconciliation skipped', record.id)
     })
   }
@@ -937,6 +949,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
   // transcript is written at `index` before the search is asked. A retry keeps
   // earlier unsent turns. The saved text is what the user typed.
   const persistTypedQuestion = async (index: number, question: string): Promise<boolean> => {
+    if (typeof window.agent24.chatHistory?.kernel === 'function' && history.kernel !== false) return true
     const turn: Message = { role: 'user', content: question, delivery: { kind: 'sending' } }
     const transcript = index === messages.length
       ? [...messages, turn]
@@ -1161,11 +1174,19 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
     const prompt = request.messages[request.messages.length - 1]?.content ?? ''
     const sentAt = performance.now()
     const conversation = sessionId
+    const owner = () => history.kernel ? runSession.current ?? conversation : conversation
     let runId: string | null = null
     try {
       const proxy = window.agent24.backendProxy
       const ask = async () => {
-        runSession.current ??= await createChatSession(proxy)
+        if (runSession.current === null) {
+          runSession.current = await createChatSession(proxy)
+          if (history.kernel && runSession.current) {
+            setConversationSkill(runSession.current, skillForConversation(conversation))
+            setSessionId(runSession.current)
+            await refreshHistory()
+          }
+        }
         return runSession.current === null
           ? { kind: 'failed' as const, code: 'session_unavailable', message: 'session_unavailable' }
           : await askWithKnowledge(prompt, runSession.current, {
@@ -1175,7 +1196,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
             // conversation from then on.
             onAwaitingApproval: waiting => {
               setAwaitingApproval(waiting)
-              if (runId && promotionDue({ status: waiting ? 'awaiting_approval' : 'running', replyEnded: false })) void promoteRun(conversation, runId)
+              if (runId && promotionDue({ status: waiting ? 'awaiting_approval' : 'running', replyEnded: false })) void promoteRun(owner(), runId)
             },
           }, request.idoris_headroom_confirmed === true, skillForConversation(conversation), first, request.thinking === 'deep' ? 'deep' : request.thinking === 'direct' ? 'direct' : null)
       }
@@ -1217,8 +1238,8 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
         // conversation's task; its card shows how it does.
         // One that could not be recorded has no card: it is stopped, as
         // before A4, rather than left running unseen (Codex A4 C1).
-        if (!promotionDue({ status: turn.status, replyEnded: true }) || !(await promoteRun(conversation, turn.runId))) {
-          forgetPromotion(conversation, turn.runId)
+        if (!promotionDue({ status: turn.status, replyEnded: true }) || !(await promoteRun(owner(), turn.runId))) {
+          forgetPromotion(owner(), turn.runId)
           await proxy({ method: 'POST', path: `/api/v1/runs/${encodeURIComponent(turn.runId)}/cancel` }).catch(() => {})
           setDelivery(index, { kind: 'notSent' })
           setMessages(prev => [...prev, { role: 'assistant', content: t('fail.timeout'), detail: 'run_timeout', warning: true }])

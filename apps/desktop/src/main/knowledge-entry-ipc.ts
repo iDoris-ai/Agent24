@@ -5,11 +5,6 @@
 // asks the user in a native dialog whose text main builds. The renderer gets
 // back only whether the conversation was admitted and why not.
 //
-// Trust: the history file is written by the renderer (ChatHistorySave), text
-// and run ids alike. The classification vouches for where an honest page's
-// replies came from; it cannot stop a compromised renderer that writes
-// arbitrary text into a conversation, which no check of run ids could either.
-//
 // KB-SOP-01b-2: after an admission main hands the renderer a one-use ticket
 // for the very record it judged (`judge` returns it), never a later read: the
 // conversation may have moved on since. The renderer chooses a range of that
@@ -75,7 +70,7 @@ const STRINGS: Record<MainLocale, Strings> = { en, zh, th }
 
 export interface KnowledgeEntryDeps {
   /** Main's own copy of a conversation; null when there is none. May throw on a malformed id. */
-  conversation: (id: string) => ChatHistoryRecord | null
+  conversation: (id: string) => ChatHistoryRecord | null | Promise<ChatHistoryRecord | null>
   reader: AdmissionReader
   /** A native yes/no for this sender's window; true only when the user chose yes. */
   confirm: (event: IpcMainInvokeEvent, ask: { message: string; detail: string; confirm: string; cancel: string }) => Promise<boolean>
@@ -92,10 +87,10 @@ export function shortTitle(title: string, untitled: string): string {
 
 export function knowledgeEntryAdmitter(deps: KnowledgeEntryDeps) {
   let asking = false
-  const load = (id: unknown): ChatHistoryRecord | null => {
+  const load = async (id: unknown): Promise<ChatHistoryRecord | null> => {
     if (typeof id !== 'string') return null
     try {
-      return deps.conversation(id)
+      return await deps.conversation(id)
     } catch {
       return null
     }
@@ -109,7 +104,7 @@ export function knowledgeEntryAdmitter(deps: KnowledgeEntryDeps) {
     const answer = (value: KnowledgeEntryAdmission, record: ChatHistoryRecord | null = null) => ({ answer: value, record })
     // The list offers the action only while bound; this holds it to that.
     if (!deps.bound()) return answer({ ok: false, reason: 'knowledge_off' })
-    const record = load(id)
+    const record = await load(id)
     if (!record) return answer({ ok: false, reason: 'not_found' })
     // Refused before anything is asked: the user is told why, not asked to confirm.
     const first = await classify(record, deps.reader)
@@ -136,7 +131,7 @@ export function knowledgeEntryAdmitter(deps: KnowledgeEntryDeps) {
     // so the record judged here is the one drafted; the user reads that draft
     // before anything is submitted (KB-SOP-01b).
     if (!deps.bound()) return answer({ ok: false, reason: 'knowledge_off' })
-    const now = load(id)
+    const now = await load(id)
     if (!now) return answer({ ok: false, reason: 'not_found' })
     return answer(await admit(now, deps.reader, confirmed), now)
   }

@@ -71,6 +71,7 @@ const api = {
   setNavPrefs: (prefs: NavPrefs): Promise<void> => ipcRenderer.invoke(IpcChannels.NavPrefsSet, prefs),
   /** UI-02: the main chat's history, kept on this machine. */
   chatHistory: {
+    kernel: (): Promise<boolean> => ipcRenderer.invoke(IpcChannels.ChatHistoryKernel),
     list: (): Promise<ChatHistorySummary[]> => ipcRenderer.invoke(IpcChannels.ChatHistoryList),
     get: (id: string): Promise<ChatHistoryRecord | null> => ipcRenderer.invoke(IpcChannels.ChatHistoryGet, id),
     reconcile: (record: ChatHistoryRecord): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryReconcile, record),
@@ -79,7 +80,7 @@ const api = {
     save: (record: ChatHistoryRecord): Promise<ChatHistorySummary> => ipcRenderer.invoke(IpcChannels.ChatHistorySave, record),
     delete: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryDelete, id),
     clear: (): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryClear),
-    setTitle: (id: string, title: string, source: 'user' | 'model'): Promise<ChatHistorySummary | null> =>
+    setTitle: (id: string, title: string, source: 'user' | 'model' | 'prompt'): Promise<ChatHistorySummary | null> =>
       ipcRenderer.invoke(IpcChannels.ChatHistorySetTitle, id, title, source),
     organize: (id: string, patch: ChatHistoryOrganize): Promise<ChatHistorySummary | null> =>
       ipcRenderer.invoke(IpcChannels.ChatHistoryOrganize, id, patch),

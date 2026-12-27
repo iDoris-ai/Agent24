@@ -771,3 +771,23 @@ describe('opening a conversation marks it seen (M6 C1)', () => {
     expect(listed('chat_sch_1')).toBeUndefined()
   })
 })
+
+it('shows a disconnected history and retries without treating it as an empty list', async () => {
+  saved.set('chat_old', stored('chat_old', '已恢复对话', '2026-11-07T10:00:00Z'))
+  chatHistory.list.mockRejectedValueOnce(new Error('offline'))
+  render(<ChatHistoryList showChat={showChat} />)
+  expect(await screen.findByText('后台服务未连接')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  expect(await screen.findByText('已恢复对话')).toBeInTheDocument()
+  expect(screen.queryByText('后台服务未连接')).toBeNull()
+})
+
+it('refreshes from the kernel after a reply without sending a transcript to save', async () => {
+  Object.defineProperty(window.agent24, 'chatHistory', { value: { ...chatHistory, kernel: async () => true } })
+  renderBoth()
+  await waitFor(() => expect(getHistoryState().kernel).toBe(true))
+  send('内核对话')
+  await screen.findByText('ack')
+  await waitFor(() => expect(chatHistory.list).toHaveBeenCalledTimes(2))
+  expect(chatHistory.save).not.toHaveBeenCalled()
+})

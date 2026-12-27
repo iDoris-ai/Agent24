@@ -47,7 +47,7 @@ export interface ScheduleConversationsDeps {
   /** The chat history store's calls this module uses (A2, A5). */
   history: {
     get(id: unknown): unknown
-    create(input: { title: string; title_source: ChatHistoryTitleSource; initiator: ChatHistoryInitiator }): ChatHistorySummary
+    create(input: { title: string; title_source: ChatHistoryTitleSource; initiator: ChatHistoryInitiator }): ChatHistorySummary | Promise<ChatHistorySummary>
     appendRun(id: unknown, runId: unknown, kind: unknown): ChatHistorySummary | null
   }
   /** The schedule's name, or null when the daemon could not tell. */
@@ -180,7 +180,7 @@ export function createScheduleConversations(deps: ScheduleConversationsDeps): Sc
    *  replaces because it filled up, kept as the schedule's. */
   const startConversation = async (scheduleId: string, full: string | null): Promise<string> => {
     const name = (await deps.scheduleName(scheduleId).catch(() => null))?.trim().slice(0, MAX_NAME) || scheduleId
-    const conversation = deps.history.create({ title: deps.title(name), title_source: 'schedule', initiator: 'schedule' }).id
+    const conversation = (await deps.history.create({ title: deps.title(name), title_source: 'schedule', initiator: 'schedule' })).id
     const state = read()
     // Last in the file: the one kept longest when it is full.
     delete state.bindings[scheduleId]

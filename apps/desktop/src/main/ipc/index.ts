@@ -9,6 +9,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell, typ
 import { themeSourceOf } from '../window-glass'
 import { createNavPrefsStore } from '../nav-prefs'
 import { createChatHistoryStore, parseChatHistoryRecord } from '../chat-history'
+import type { createDesktopHistory } from '../chat-history-sessions'
 import { reconcileChatHistory } from '../chat-history-reconcile'
 import { withDocumentsDelegation } from '../documents-delegation'
 import { daemonCliEndpoint, daemonConnection, daemonElevation, getBackendEndpoint, getDaemonStartupFailure } from '../backend-manager'
@@ -497,6 +498,7 @@ function isKnowledgeOnboardRun(input: unknown): input is { localOnly: boolean } 
 }
 
 export function registerIpcHandlers(options: {
+  history?: ReturnType<typeof createDesktopHistory>
   /** A3: every handler below is registered through this (sender validation). */
   guard: IpcGuard
   /** The Knowledge settings, once main has built them. */
@@ -594,22 +596,25 @@ export function registerIpcHandlers(options: {
   const navPrefs = () => createNavPrefsStore(app.getPath('userData'))
   handle(IpcChannels.NavPrefsGet, () => navPrefs().get())
   handle(IpcChannels.NavPrefsSet, (_event, value: unknown) => navPrefs().set(value))
-  const chatHistory = () => createChatHistoryStore(app.getPath('userData'))
-  handle(IpcChannels.ChatHistoryList, () => chatHistory().list())
-  handle(IpcChannels.ChatHistoryGet, (_event, id: unknown) => chatHistory().get(id))
+  const chatHistory = () => options.history?.local() ?? createChatHistoryStore(app.getPath('userData'))
+  const conversations = () => options.history ?? chatHistory()
+  handle(IpcChannels.ChatHistoryKernel, () => options.history?.kernel() ?? false)
+  handle(IpcChannels.ChatHistoryList, () => conversations().list())
+  handle(IpcChannels.ChatHistoryGet, (_event, id: unknown) => conversations().get(id))
   let chatMismatches = 0
   handle(IpcChannels.ChatHistoryReconcile, async (_event, record: unknown) => {
+    if (await options.history?.kernel()) return
     const count = await reconcileChatHistory(parseChatHistoryRecord(record))
     chatMismatches += count
   })
   handle(IpcChannels.ChatHistoryMismatchCount, () => chatMismatches)
-  handle(IpcChannels.ChatHistorySearch, (_event, query: unknown) => chatHistory().search(query))
+  handle(IpcChannels.ChatHistorySearch, (_event, query: unknown) => conversations().search(query))
   handle(IpcChannels.ChatHistorySave, (_event, record: unknown) => chatHistory().save(record))
   handle(IpcChannels.ChatHistoryDelete, (_event, id: unknown) => chatHistory().delete(id))
   handle(IpcChannels.ChatHistoryClear, () => chatHistory().clear())
   handle(IpcChannels.ChatHistorySetTitle, (_event, id: unknown, title: unknown, source: unknown) =>
-    chatHistory().setTitle(id, title, source))
-  handle(IpcChannels.ChatHistoryOrganize, (_event, id: unknown, patch: unknown) => chatHistory().organize(id, patch))
+    conversations().setTitle(id, title, source))
+  handle(IpcChannels.ChatHistoryOrganize, (_event, id: unknown, patch: unknown) => conversations().organize(id, patch))
   handle(IpcChannels.ChatHistoryPromoteRun, (_event, id: unknown, runId: unknown) => chatHistory().promoteRun(id, runId))
   handle(IpcChannels.ChatHistoryMarkSeen, (_event, id: unknown) => chatHistory().markSeen(id))
   handle(IpcChannels.ScheduleConversation, (_event, scheduleId: unknown) =>
@@ -691,13 +696,7 @@ export function registerIpcHandlers(options: {
     const started = performance.now()
     const result = await searchPublicWeb(parsed, {
       executable: installedAgentReach(homedir()),
-      history: (sessionId) => {
-        try {
-          return chatHistory().get(sessionId)
-        } catch {
-          return null
-        }
-      },
+      history: (sessionId) => conversations().get(sessionId),
       reader: daemonFloorReader(),
       execFile: defaultPublicWebExec(),
     })

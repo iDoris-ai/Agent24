@@ -9,6 +9,8 @@ import {
 import { renameTitle } from './title'
 
 export interface HistoryState {
+  kernel: boolean | null
+  disconnected: boolean
   items: ChatHistorySummary[]
   /** The conversation the chat page shows, once it has been saved. Only the
    *  chat page sets it. */
@@ -25,7 +27,7 @@ export interface HistoryState {
 }
 
 const NO_GROUPS: ChatGroupsState = { groups: [], assistant_collapsed: false, archive_collapsed: true }
-const initial: HistoryState = { items: [], activeId: null, busy: false, groups: NO_GROUPS, archiving: [] }
+const initial: HistoryState = { kernel: null, disconnected: false, items: [], activeId: null, busy: false, groups: NO_GROUPS, archiving: [] }
 let state: HistoryState = initial
 const listeners = new Set<() => void>()
 let opener: ((id: string) => void) | null = null
@@ -64,10 +66,20 @@ function listenToMain(): void {
  *  entries saved since it started are kept, ones removed since are dropped. */
 export async function refreshHistory(): Promise<void> {
   const mark = seq
-  const list = await api()?.list().catch(() => null)
-  if (!list) return
+  const history = api()
+  if (!history) return
+  let list: ChatHistorySummary[]
+  try {
+    const kernel = history.kernel ? await history.kernel() : false
+    if (kernel !== state.kernel) set({ kernel })
+    list = await history.list()
+  } catch {
+    set({ disconnected: true })
+    return
+  }
   const newer = state.items.filter(item => (publishedAt.get(item.id) ?? 0) > mark)
   set({
+    disconnected: false,
     items: byNewest([...newer, ...list.filter(item => !newer.some(n => n.id === item.id) && !removedSince(item.id, mark))]),
   })
 }
@@ -154,8 +166,8 @@ export function renameConversation(id: string, input: string): Promise<boolean> 
 
 /** UI-04 T2: gives a saved conversation the title the model wrote. Main
  *  refuses it over a rename, however late it arrives. */
-export function titleConversation(id: string, title: string): Promise<boolean> {
-  return retitle(id, title, 'model')
+export function titleConversation(id: string, title: string, source: 'prompt' | 'model' = 'model'): Promise<boolean> {
+  return retitle(id, title, source)
 }
 
 /** UI-06: moves a saved conversation into a group, or out of any (null). */
@@ -305,7 +317,7 @@ export function setCollapsed(target: 'assistant' | 'archive' | string, collapsed
 /** Whether conversations are kept at all (there is a history bridge). */
 export const historyAvailable = (): boolean => api() !== undefined
 
-async function retitle(id: string, title: string, source: 'user' | 'model'): Promise<boolean> {
+async function retitle(id: string, title: string, source: 'user' | 'model' | 'prompt'): Promise<boolean> {
   const history = api()
   if (!title || !history) return false
   const mine = ++seq
@@ -326,7 +338,10 @@ export async function loadConversation(id: string): Promise<ChatHistoryRecord | 
   const pending = unsaved.get(id)
   if (pending) return pending.record
   const mark = seq
-  const record = (await api()?.get(id).catch(() => null)) ?? null
+  const record = await api()?.get(id).catch(() => {
+    set({ disconnected: true })
+    return null
+  })
   return record && !removedSince(id, mark) ? record : null
 }
 

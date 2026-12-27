@@ -1,16 +1,15 @@
-// UI-02: the main chat's history, kept by the desktop app on this machine.
-// M4 A2: version 2 adds the runs each conversation started and what in it
-// waits on the user (docs/ui/ASSISTANT-A.md). There is no version 1 data to
-// keep: a version 1 file is not read and not migrated.
-// M6 C1: version 3 adds who started each conversation and what of it the
-// user has not seen yet (docs/ui/ASSISTANT-C.md). A version 2 file is not
-// read and not migrated either.
-//
-// A stopgap until the main chat runs through daemon sessions: the file says
-// what it is (`format`, `version`) and stamps every message with a time, and a
-// reply with the run that answered it when the page knew one, so a later
-// version can import these conversations into sessions or drop them on
-// purpose rather than guess.
+// Version 3 is the legacy import format and the in-memory transcript.
+// Version 4 stores only desktop display state.
+export const CHAT_DISPLAY_VERSION = 4
+
+export interface ChatDisplayState {
+  format: typeof CHAT_HISTORY_FORMAT
+  version: typeof CHAT_DISPLAY_VERSION
+  group_id: string | null
+  unread: { initiator: ChatHistoryInitiator; tasks: ChatHistoryRun[]; unseen: string[] }
+  pending: ChatHistoryPending[]
+  title_source: ChatHistoryTitleSource
+}
 
 export const CHAT_HISTORY_FORMAT = 'agent24.desktop.chat-history'
 export const CHAT_HISTORY_VERSION = 3
@@ -18,7 +17,7 @@ export const CHAT_HISTORY_VERSION = 3
 /** The chat's `session_id` (the daemon's memory key for the conversation)
  *  doubles as the record id. Only these characters, so an id is always a
  *  plain file name. */
-export const CHAT_HISTORY_ID = /^chat_[a-z0-9_]{1,80}$/
+export const CHAT_HISTORY_ID = /^(?:chat_[a-z0-9_]{1,80}|sess_[0-7][0-9A-HJKMNP-TV-Z]{25})$/
 
 export interface ChatHistoryLatency {
   modelName: string | null
