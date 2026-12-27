@@ -234,6 +234,7 @@ impl Daemon {
                 workspace_id: None,
                 created_at: now.clone(),
                 updated_at: now.clone(),
+                archived_at: None,
             })
             .await
             .unwrap();

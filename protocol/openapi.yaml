@@ -1698,6 +1698,34 @@ paths:
                 $ref: "#/components/schemas/Session"
         "404":
           $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: patchSession
+      x-milestone: R-29
+      tags: [sessions]
+      summary: Rename or archive a session
+      description: |
+        Sets the title, the archive flag, or both. `archived: true` records
+        `archived_at` the first time and leaves that timestamp on a later
+        archive. `archived: false` clears it. The session stays in the list.
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionPatch"
+      responses:
+        "200":
+          description: Updated session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /sessions/{id}/messages:
     get:
@@ -7155,7 +7183,7 @@ components:
 
     Session:
       type: object
-      required: [id, title, channel, workspace_id, created_at, updated_at]
+      required: [id, title, channel, workspace_id, created_at, updated_at, archived_at]
       properties:
         id:
           type: string
@@ -7175,6 +7203,10 @@ components:
         updated_at:
           type: string
           format: date-time
+        archived_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the session was archived; null while it is active.
 
     SessionMessage:
       type: object
@@ -7201,6 +7233,16 @@ components:
           type: [string, "null"]
           pattern: "^ws_[0-7][0-9ABCDEFGHJKMNPQRSTVWXYZ]{25}$"
           description: Omit/null for a legacy-compatible unbound session.
+
+    SessionPatch:
+      type: object
+      description: At least one of title or archived.
+      properties:
+        title:
+          type: string
+        archived:
+          type: boolean
+          description: true archives; false clears archived_at.
 
     RunStatus:
       type: string

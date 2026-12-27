@@ -549,7 +549,10 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             "/api/v1/sessions",
             post(crate::runs::create_session).get(crate::runs::list_sessions),
         )
-        .route("/api/v1/sessions/{id}", get(crate::runs::get_session))
+        .route(
+            "/api/v1/sessions/{id}",
+            get(crate::runs::get_session).patch(crate::runs::patch_session),
+        )
         .route(
             "/api/v1/sessions/{id}/messages",
             get(crate::runs::get_session_messages),

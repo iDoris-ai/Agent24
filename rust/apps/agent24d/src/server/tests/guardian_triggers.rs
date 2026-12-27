@@ -774,6 +774,7 @@
                 created_at: "2026-10-02T00:00:00Z".into(),
                 updated_at: "2026-10-02T00:00:00Z".into(),
                 workspace_id: None,
+                archived_at: None,
             })
             .await
             .unwrap();
