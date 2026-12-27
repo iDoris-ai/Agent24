@@ -286,6 +286,23 @@ fn real_capabilities_attach_deny_has_no_registration() {
     assert!(list["modules"].as_array().unwrap().is_empty());
 }
 
+#[test]
+fn real_capabilities_run_export_enrolls_without_elevation() {
+    let host = Host::start("deny");
+    sqlite(
+        host.home(),
+        r#"INSERT INTO runs (id, status, input, usage, created_at)
+        VALUES ('run_export', 'completed', '{"prompt":"hello","mode":"normal"}',
+        '{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"cost_usd":0}',
+        '2026-12-01T00:00:00Z');"#,
+    );
+    let out = host.cli(&["run", "export", "run_export"]);
+    assert!(out.status.success(), "{:?}", cli_text(&out));
+    let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(body["run"]["id"], "run_export");
+    assert_eq!(body["omitted"], json!([]));
+}
+
 /// I-1: `idoris status` enrols with the real daemon and reads the everyday
 /// status route with the first-party token, without an approval.
 #[test]

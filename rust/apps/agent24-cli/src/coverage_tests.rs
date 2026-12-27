@@ -412,6 +412,136 @@ mod tests {
         )
         .await;
     }
+    #[tokio::test]
+    async fn module_revoke() {
+        tool_case(
+            &["revoke", "m1"],
+            "DELETE /api/v1/module-consents/modules/m1 HTTP/1.1",
+            None,
+            "200 OK",
+        )
+        .await;
+    }
+    #[tokio::test]
+    async fn module_revoke_tool() {
+        tool_case(
+            &["revoke-tool", "m1", "t1"],
+            "DELETE /api/v1/module-consents/modules/m1/tools/t1 HTTP/1.1",
+            None,
+            "200 OK",
+        )
+        .await;
+    }
+    #[tokio::test]
+    async fn module_grant() {
+        tool_case(
+            &[
+                "grant",
+                "m1",
+                "t1",
+                "--fingerprint",
+                "fp",
+                "--module-version",
+                "1",
+                "--artifact",
+                "art",
+                "--expires-at",
+                "2026-11-01T00:00:00Z",
+                "--resource",
+                "file:f1",
+            ],
+            "POST /api/v1/module-consents/modules/m1/tools HTTP/1.1",
+            Some(json!({
+                "tools":[{
+                    "tool":"t1",
+                    "fingerprint":"fp",
+                    "module_version":"1",
+                    "artifact":"art"
+                }],
+                "resources":["file:f1"],
+                "expires_at":"2026-11-01T00:00:00Z"
+            })),
+            "200 OK",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn module_approval_decide() {
+        let mut argv = vec![
+            "agent24", "approval", "module", "decide", "a/b", "approved", "--json",
+        ];
+        let Command::Approval {
+            action:
+                query::ApprovalAction::Module {
+                    action:
+                        query::ModuleApprovalAction::Decide {
+                            id,
+                            decision,
+                            json: true,
+                        },
+                },
+        } = Cli::try_parse_from(&argv).unwrap().command
+        else {
+            panic!()
+        };
+        let (ep, hit) = stub("200 OK", r#"{"id":"a/b","decision":"approved"}"#);
+        let out = query::decide_module_approval(&ep, &id, decision, true)
+            .await
+            .unwrap();
+        assert_eq!(out, r#"{"id":"a/b","decision":"approved"}"#);
+        let raw = hit.join().unwrap();
+        assert_eq!(
+            raw.lines().next().unwrap(),
+            "POST /api/v1/module-approvals/a%2Fb HTTP/1.1"
+        );
+        assert!(
+            raw.to_ascii_lowercase()
+                .contains("authorization: bearer test-host")
+        );
+        let text = raw.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap(),
+            json!({"decision":"approved"})
+        );
+        argv[5] = "denied";
+        assert!(Cli::try_parse_from(&argv).is_ok());
+        argv[5] = "pending";
+        assert!(Cli::try_parse_from(&argv).is_err());
+    }
+
+    #[tokio::test]
+    async fn attached_enable_patches_enabled() {
+        let (ep, hit) = stub("200 OK", r#"{"modules":[]}"#);
+        let out = execute_attached_update(&ep, "agentear", true, true)
+            .await
+            .unwrap();
+        assert_eq!(out, r#"{"modules":[]}"#);
+        let raw = hit.join().unwrap();
+        assert_eq!(
+            raw.lines().next().unwrap(),
+            "PATCH /api/v1/attached/agentear HTTP/1.1"
+        );
+        assert!(
+            raw.to_ascii_lowercase()
+                .contains("authorization: bearer test-host")
+        );
+        let text = raw.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap(),
+            json!({"enabled":true})
+        );
+    }
+
+    #[test]
+    fn os_command_is_unavailable_without_daemon_elevation_support() {
+        let result = Cli::try_parse_from(["agent24", "os", "command", "agentear", "speak"]);
+        assert_eq!(
+            result.err().map(|e| e.kind()),
+            Some(clap::error::ErrorKind::InvalidSubcommand)
+        );
+    }
+
     #[test]
     fn module_decide_requires_card_binding_and_a_known_decision() {
         assert!(
@@ -444,5 +574,138 @@ mod tests {
         assert!(Cli::try_parse_from(&args).is_err());
         args[5] = "denied";
         assert!(Cli::try_parse_from(&args).is_ok());
+    }
+
+    /// Answers each connection in turn with the next response; returns the raw requests.
+    fn stub_sequence(
+        responses: Vec<(&str, &str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let responses: Vec<(String, String)> = responses
+            .into_iter()
+            .map(|(status, body)| (status.to_owned(), body.to_owned()))
+            .collect();
+        let hits = std::thread::spawn(move || {
+            responses
+                .into_iter()
+                .map(|(status, body)| {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut bytes = Vec::new();
+                    while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let mut buf = [0; 4096];
+                        let n = socket.read(&mut buf).unwrap();
+                        assert_ne!(n, 0);
+                        bytes.extend_from_slice(&buf[..n]);
+                    }
+                    write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    String::from_utf8(bytes).unwrap()
+                })
+                .collect()
+        });
+        (base, hits)
+    }
+
+    /// R-43 review 1: in service mode the daemon answers `presence_required`; the
+    /// component commands must ask for approval and retry with the grant.
+    #[tokio::test]
+    async fn component_lifecycle_elevates_on_presence_required() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let Command::Components { action } =
+            Cli::try_parse_from(["agent24", "components", "start", "demo"])
+                .unwrap()
+                .command
+        else {
+            panic!()
+        };
+        let (method, path, json) = component_request(&action).unwrap();
+        assert_eq!(path, "/api/v1/components/demo/start");
+        assert!(!json);
+        let (base, hits) = stub_sequence(vec![
+            (
+                "403 Forbidden",
+                r#"{"error":{"code":"presence_required","message":"confirm in the app"}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"id":"demo","version":"v1.2.3","state":"ready","port":4321}"#,
+            ),
+        ]);
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let daemon = tokio::spawn(async move {
+            let (read, mut write) = server.into_split();
+            let mut request = String::new();
+            BufReader::new(read).read_line(&mut request).await.unwrap();
+            for frame in [
+                json!({"v":1,"op":"elevation_pending","challenge_id":"c1"}),
+                json!({"v":1,"op":"elevated","challenge_id":"c1","grant":"test-grant"}),
+            ] {
+                write
+                    .write_all(format!("{frame}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            serde_json::from_str::<Value>(&request).unwrap()
+        });
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: Some(Box::new(enroll::Session::for_test(client))),
+        };
+        let body = execute_component(&ep, method, &path).await.unwrap();
+        assert_eq!(body["state"], "ready");
+        let elevate = daemon.await.unwrap();
+        assert_eq!(elevate["op"], "elevate");
+        assert_eq!(elevate["method"], "POST");
+        assert_eq!(elevate["path"], "/api/v1/components/demo/start");
+        let requests = hits.join().unwrap();
+        assert!(
+            !requests[0]
+                .to_ascii_lowercase()
+                .contains("x-agent24-elevation")
+        );
+        assert!(
+            requests[1]
+                .to_ascii_lowercase()
+                .contains("x-agent24-elevation: test-grant")
+        );
+    }
+
+    /// R-43 review 2: no resident daemon means an error, never a private daemon whose
+    /// exit would orphan the component it started.
+    #[test]
+    fn component_lifecycle_needs_a_resident_daemon() {
+        let error = resident_daemon(None).err().unwrap();
+        assert!(error.contains("daemon not running"), "{error}");
+        for (action, route) in [
+            ("install", "/api/v1/components/ark/install"),
+            ("start", "/api/v1/components/ark/start"),
+            ("stop", "/api/v1/components/ark/stop"),
+        ] {
+            let Command::Components { action } =
+                Cli::try_parse_from(["agent24", "components", action, "ark", "--json"])
+                    .unwrap()
+                    .command
+            else {
+                panic!()
+            };
+            let (method, path, json) = component_request(&action).unwrap();
+            assert_eq!(
+                (method, path.as_str(), json),
+                (reqwest::Method::POST, route, true)
+            );
+        }
+        let Command::Components { action } = Cli::try_parse_from(["agent24", "components", "list"])
+            .unwrap()
+            .command
+        else {
+            panic!()
+        };
+        assert!(component_request(&action).is_none());
     }
 }

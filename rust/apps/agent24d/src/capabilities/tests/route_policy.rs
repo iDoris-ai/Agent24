@@ -257,6 +257,16 @@ fn section_3_rows_match_operation_and_level() {
         level: AssuranceLevel::Elevated,
     });
 
+    // R-43 extends the table: the generic lifecycle of a component with a resident lock.
+    for action in ["install", "start", "stop"] {
+        fixed.push(DesignRow {
+            method: "POST".into(),
+            path: format!("/components/{{id}}/{action}"),
+            operation: "ComponentInstall".into(),
+            level: AssuranceLevel::Elevated,
+        });
+    }
+
     // ADR-038 C3 (the table is frozen; this extends it): component status and the desktop's
     // report. Read is everyday for any audience but Creative; report is host-only at the route.
     for (method, path, operation) in [
@@ -265,6 +275,7 @@ fn section_3_rows_match_operation_and_level() {
         ("POST", "/components/{id}/report", "ComponentsReport"),
         // Loop 9 3c: host-only at the route, like the report.
         ("POST", "/idoris/lite-embedding", "IdorisLiteEmbedding"),
+        ("GET", "/runs/{id}/trajectory", "RunTrajectoryRead"),
     ] {
         fixed.push(DesignRow {
             method: method.into(),

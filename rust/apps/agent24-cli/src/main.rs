@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use agent24_protocol::state_file::{self, DaemonState};
 use agent24_protocol::{
-    AttachedAddRequest, AttachedAddResponse, AttachedList, ChatMessage, ChatRequest, ChatResponse,
+    AttachedAddRequest, AttachedAddResponse, AttachedList, AttachedUpdate, ChatMessage,
+    ChatRequest, ChatResponse,
 };
 use clap::{Parser, Subcommand};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -474,6 +475,18 @@ enum OsAttachAction {
     /// `revoke`; this project's task brief spelled it `remove`. Both work.
     #[command(alias = "revoke")]
     Remove {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable an attached module
+    Enable {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disable an attached module
+    Disable {
         name: String,
         #[arg(long)]
         json: bool,
@@ -1542,6 +1555,40 @@ async fn send_elevating(
         .map_err(SendError::Http)
 }
 
+async fn send_elevating_json(
+    ep: &Endpoint,
+    method: reqwest::Method,
+    path: &str,
+    body: serde_json::Value,
+    raw: bool,
+) -> Result<String, String> {
+    let reply = send_elevating(
+        ep,
+        method,
+        path,
+        Some(body.to_string().into_bytes()),
+        Duration::from_secs(15),
+        true,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    let text = match reply.body {
+        ReplyBody::Legacy(res) => res.text().await.map_err(|e| e.to_string())?,
+        ReplyBody::Buffered(bytes) => String::from_utf8(bytes).map_err(|e| e.to_string())?,
+    };
+    if !status.is_success() {
+        return Err(format!("daemon returned {status}: {text}"));
+    }
+    let body: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("daemon returned {status} but the body is not JSON: {e}"))?;
+    if raw {
+        Ok(text)
+    } else {
+        serde_json::to_string_pretty(&body).map_err(|e| e.to_string())
+    }
+}
+
 async fn read_reply(
     sent: Result<reqwest::Response, reqwest::Error>,
 ) -> Result<Reply, reqwest::Error> {
@@ -1747,6 +1794,27 @@ enum ComponentsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Download, verify and unpack a component the daemon manages by lock
+    Install {
+        id: String,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start an installed component and wait until it is ready
+    Start {
+        id: String,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop a running component
+    Stop {
+        id: String,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn component_lines(body: &serde_json::Value) -> Vec<String> {
@@ -1773,8 +1841,95 @@ fn component_lines(body: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The route of a lifecycle action and whether `--json` was given. `None` for `list`.
+fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, String, bool)> {
+    Some(match action {
+        ComponentsAction::Install { id, json } => (
+            reqwest::Method::POST,
+            format!("/api/v1/components/{id}/install"),
+            *json,
+        ),
+        ComponentsAction::Start { id, json } => (
+            reqwest::Method::POST,
+            format!("/api/v1/components/{id}/start"),
+            *json,
+        ),
+        ComponentsAction::Stop { id, json } => (
+            reqwest::Method::POST,
+            format!("/api/v1/components/{id}/stop"),
+            *json,
+        ),
+        ComponentsAction::List { .. } => return None,
+    })
+}
+
+/// A component started here must outlive this command, so only a resident daemon will
+/// do: a private one would be killed, and the component orphaned, when the command ends.
+fn resident_daemon(attached: Option<Endpoint>) -> Result<Endpoint, String> {
+    attached.ok_or_else(|| {
+        "daemon not running; components are run by the resident daemon. Start it with \
+         `agent24 daemon start`"
+            .to_owned()
+    })
+}
+
+/// One lifecycle call. Elevated: in service mode the daemon answers
+/// `presence_required` and the call is retried once with the grant.
+async fn execute_component(
+    ep: &Endpoint,
+    method: reqwest::Method,
+    path: &str,
+) -> Result<serde_json::Value, String> {
+    // An install downloads; a start waits for the component to answer ready.
+    let reply = send_elevating(ep, method, path, None, Duration::from_secs(360), false)
+        .await
+        .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    let body = reply.json_value().await;
+    if status.is_success() {
+        Ok(body)
+    } else {
+        Err(format!(
+            "daemon returned {status}: {}",
+            body["error"]["message"].as_str().unwrap_or("no message")
+        ))
+    }
+}
+
+/// `install`, `start` and `stop`: one line `id state version [port]`, or the JSON body.
+async fn component_lifecycle(
+    method: reqwest::Method,
+    path: String,
+    json: bool,
+) -> Result<(), String> {
+    let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
+    let out = execute_component(&ep, method, &path).await.map(|body| {
+        if json {
+            println!("{body}");
+        } else {
+            let port = body["port"]
+                .as_u64()
+                .map(|p| format!(" port={p}"))
+                .unwrap_or_default();
+            println!(
+                "{} {} {}{port}",
+                body["id"].as_str().unwrap_or("?"),
+                body["state"].as_str().unwrap_or("?"),
+                body["version"].as_str().unwrap_or("-"),
+            );
+        }
+    });
+    finish(ep).await;
+    out
+}
+
 async fn cmd_components(action: ComponentsAction) -> Result<(), String> {
-    let ComponentsAction::List { json } = action;
+    if let Some((method, path, json)) = component_request(&action) {
+        return component_lifecycle(method, path, json).await;
+    }
+    let ComponentsAction::List { json } = action else {
+        return Err("not a components action".to_owned());
+    };
     let ep = connect().await?;
     let result = bearer(&ep, client().get(format!("{}/api/v1/components", ep.base)))
         .timeout(Duration::from_secs(10))
@@ -2194,6 +2349,7 @@ fn kernel_phrase(capability: &str) -> &'static str {
         "scheduler" => "登记和查看定时任务",
         "memory" => "使用只属于它自己的那一份记忆",
         "approval" => "发起审批、查询审批结果",
+        "net" => "替它访问清单里声明的网站",
         _ => "一项没有对应说明的内核能力",
     }
 }
@@ -3398,6 +3554,8 @@ async fn cmd_os_attach(action: OsAttachAction) -> Result<(), String> {
         } => cmd_attach_add(&manifest, allow_remote, json).await,
         OsAttachAction::List { json } => cmd_attach_list(json).await,
         OsAttachAction::Remove { name, json } => cmd_attach_remove(&name, json).await,
+        OsAttachAction::Enable { name, json } => cmd_attach_set_enabled(&name, true, json).await,
+        OsAttachAction::Disable { name, json } => cmd_attach_set_enabled(&name, false, json).await,
     }
 }
 
@@ -3646,6 +3804,69 @@ async fn cmd_attach_remove(name: &str, json: bool) -> Result<(), String> {
     };
     finish(ep).await;
     out
+}
+
+async fn cmd_attach_set_enabled(name: &str, enabled: bool, json: bool) -> Result<(), String> {
+    let ep = match connect_detailed().await {
+        Ok(ep) => ep,
+        Err(e) => {
+            if json {
+                println!("{}", error_envelope(&e.code, &e.message));
+            }
+            return Err(e.message);
+        }
+    };
+    let out = match execute_attached_update(&ep, name, enabled, json).await {
+        Ok(text) => {
+            println!("{text}");
+            Ok(())
+        }
+        Err(message) => {
+            if json {
+                println!("{}", error_envelope("daemon_error", &message));
+            }
+            Err(message)
+        }
+    };
+    finish(ep).await;
+    out
+}
+
+async fn execute_attached_update(
+    ep: &Endpoint,
+    name: &str,
+    enabled: bool,
+    json: bool,
+) -> Result<String, String> {
+    let body = serde_json::to_vec(&AttachedUpdate { enabled }).map_err(|e| e.to_string())?;
+    let sent = send_elevating(
+        ep,
+        reqwest::Method::PATCH,
+        &format!("/api/v1/attached/{name}"),
+        Some(body),
+        Duration::from_secs(10),
+        true,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    if !sent.status.is_success() {
+        let status = sent.status;
+        let body = sent.json_value().await;
+        return Err(if body["error"]["message"].as_str().is_some() {
+            daemon_error_line(&body)
+        } else {
+            format!("daemon returned {status}")
+        });
+    }
+    let list: AttachedList = sent.json().await?;
+    if json {
+        serde_json::to_string(&list).map_err(|e| e.to_string())
+    } else {
+        Ok(format!(
+            "{} {name}",
+            if enabled { "enabled" } else { "disabled" }
+        ))
+    }
 }
 
 /// What to tell a user who cannot reach the daemon.

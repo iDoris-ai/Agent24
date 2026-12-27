@@ -73,6 +73,7 @@ pub enum Operation {
     /// Today's briefing: the daemon fetches the feed and asks Sin90 to distill it.
     /// Everyday, so a service-mode shell calls it without a presence prompt.
     BriefingGenerate,
+    RunTrajectoryRead,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,6 +139,7 @@ impl Operation {
             Self::SessionTranscript => "session.transcript",
             Self::RunCreate => "run.create",
             Self::RunRead => "run.read",
+            Self::RunTrajectoryRead => "run.trajectory.read",
             Self::RunCancel => "run.cancel",
             Self::EventsRead => "events.read",
             Self::ApprovalStatusRead => "approval.status",
@@ -216,6 +218,7 @@ impl Operation {
             "session.transcript" | "session/transcript" => Self::SessionTranscript,
             "run.create" | "run/new" => Self::RunCreate,
             "run.read" | "run/get" => Self::RunRead,
+            "run.trajectory.read" => Self::RunTrajectoryRead,
             "run.cancel" | "run/cancel" => Self::RunCancel,
             "events.read" | "events/subscribe" => Self::EventsRead,
             "approval.status" | "approval/read" => Self::ApprovalStatusRead,

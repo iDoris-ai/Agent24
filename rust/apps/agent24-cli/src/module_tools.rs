@@ -29,6 +29,36 @@ pub enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// Revoke every tool authorization for a module
+    Revoke {
+        module: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke one module tool authorization
+    RevokeTool {
+        module: String,
+        tool: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Grant one tool of a module (A1 batch route, one tool per invocation)
+    Grant {
+        module: String,
+        tool: String,
+        #[arg(long)]
+        fingerprint: String,
+        #[arg(long)]
+        module_version: String,
+        #[arg(long)]
+        artifact: String,
+        #[arg(long)]
+        expires_at: String,
+        #[arg(long = "resource")]
+        resources: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Clone, clap::ValueEnum, serde::Serialize)]
@@ -85,6 +115,54 @@ pub async fn execute(ep: &super::Endpoint, action: Action) -> Result<String, Str
                 })),
             json,
         ),
+        Action::Revoke { module, json } => (
+            super::client().delete(format!(
+                "{}/api/v1/module-consents/modules/{}",
+                ep.base,
+                super::qs_encode(&module)
+            )),
+            json,
+        ),
+        Action::RevokeTool { module, tool, json } => (
+            super::client().delete(format!(
+                "{}/api/v1/module-consents/modules/{}/tools/{}",
+                ep.base,
+                super::qs_encode(&module),
+                super::qs_encode(&tool)
+            )),
+            json,
+        ),
+        Action::Grant {
+            module,
+            tool,
+            fingerprint,
+            module_version,
+            artifact,
+            expires_at,
+            resources,
+            json,
+        } => {
+            return super::send_elevating_json(
+                ep,
+                reqwest::Method::POST,
+                &format!(
+                    "/api/v1/module-consents/modules/{}/tools",
+                    super::qs_encode(&module)
+                ),
+                json!({
+                    "tools": [{
+                        "tool": tool,
+                        "fingerprint": fingerprint,
+                        "module_version": module_version,
+                        "artifact": artifact,
+                    }],
+                    "resources": resources,
+                    "expires_at": expires_at,
+                }),
+                json,
+            )
+            .await;
+        }
     };
     let response = super::bearer(ep, request)
         .timeout(std::time::Duration::from_secs(15))

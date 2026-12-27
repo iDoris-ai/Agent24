@@ -226,3 +226,21 @@ fn health_failures_before_degraded_is_optional_and_typed() {
     value["health_failures_before_degraded"] = json!(-1);
     assert!(parse(&value).is_err());
 }
+
+#[test]
+fn run_section_is_optional_and_checked() {
+    assert!(parse(&base()).unwrap().run.is_none());
+    let mut value = base();
+    value["run"] =
+        json!({ "form": "resident", "args": ["--port", "{port}"], "ready_http_path": "/" });
+    let run = parse(&value).unwrap().run.unwrap();
+    assert_eq!(run.form, RunForm::Resident);
+    assert_eq!(run.args, ["--port", "{port}"]);
+    value["run"]["ready_http_path"] = json!("health");
+    assert!(matches!(
+        parse(&value),
+        Err(LockError::Invalid("run.ready_http_path"))
+    ));
+    value["run"] = json!({ "form": "sidecar", "ready_http_path": "/" });
+    assert!(matches!(parse(&value), Err(LockError::Json(_))));
+}

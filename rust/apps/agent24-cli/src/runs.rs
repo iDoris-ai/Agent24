@@ -1,8 +1,4 @@
-//! `agent24 run …` (alias `runs`), list/show/cancel: the run operations the desktop app has
-//! (`apps/desktop/src/renderer/pages/agent/api.ts`: list, get, cancel), as REST
-//! calls to the same daemon routes, so a CLI use case exercises what the
-//! desktop does. Like `agent24 os`, it only uses a resident daemon: an
-//! ephemeral one has an in-memory store, so a list would be empty.
+//! `agent24 run …` (alias `runs`) uses a resident daemon so it can read persisted runs.
 
 use std::time::Duration;
 
@@ -10,7 +6,7 @@ use agent24_protocol::state_file;
 use agent24_protocol::{Run, RunStatus};
 use clap::Subcommand;
 
-use super::{Endpoint, attach_only, bearer, client, daemon_error_line, finish};
+use super::{Endpoint, attach_only_with_enrollment, bearer, client, daemon_error_line, finish};
 
 #[derive(Subcommand)]
 pub enum RunsAction {
@@ -25,6 +21,8 @@ pub enum RunsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Export a run as JSON, listing any sections withheld by permissions in `omitted`
+    Export { id: String },
     /// Cancel a queued, running or waiting run
     Cancel { id: String },
 }
@@ -98,11 +96,14 @@ fn cancel_line(run: &Run) -> String {
 }
 
 pub(super) async fn resident() -> Result<Endpoint, String> {
-    if let Some(ep) = attach_only().await? {
+    resident_with_enrollment(false).await
+}
+
+async fn resident_with_enrollment(enroll: bool) -> Result<Endpoint, String> {
+    if let Some(ep) = attach_only_with_enrollment(enroll).await? {
         return Ok(ep);
     }
-    // `attach_only` also says no to a daemon that is running but keeps host
-    // authority off daemon.json; telling that user to start one would mislead.
+    // A capabilities daemon without an available enrollment endpoint may still be running.
     match state_file::read_live() {
         Some(state) if state.auth_mode.is_capabilities() => {
             Err(super::HOST_AUTHORITY_UNAVAILABLE.to_owned())
@@ -124,20 +125,24 @@ pub(super) fn segment(id: &str) -> Result<&str, String> {
 
 /// Sends `req`; the body as JSON on success, the daemon's own message otherwise.
 pub(super) async fn send(req: reqwest::RequestBuilder) -> Result<serde_json::Value, String> {
+    let res = send_response(req).await?;
+    if res.status() == reqwest::StatusCode::NO_CONTENT {
+        return Ok(serde_json::Value::Null);
+    }
+    res.json()
+        .await
+        .map_err(|e| format!("unreadable answer from the daemon: {e}"))
+}
+
+async fn send_response(req: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
     let res = req
         .timeout(Duration::from_secs(10))
         .send()
         .await
         .map_err(|e| e.to_string())?;
     let status = res.status();
-    if status == reqwest::StatusCode::NO_CONTENT {
-        return Ok(serde_json::Value::Null);
-    }
     if status.is_success() {
-        return res
-            .json()
-            .await
-            .map_err(|e| format!("unreadable answer from the daemon: {e}"));
+        return Ok(res);
     }
     let body: serde_json::Value = res.json().await.unwrap_or_default();
     if body["error"]["code"] == "not_found" {
@@ -161,10 +166,12 @@ pub(super) fn pretty(value: &serde_json::Value) -> String {
 }
 
 pub(crate) async fn cmd_runs(action: RunsAction) -> Result<(), String> {
-    let ep = resident().await?;
+    let export = matches!(action, RunsAction::Export { .. });
+    let ep = resident_with_enrollment(export).await?;
+    let suffix = if export { "" } else { "\n" };
     let out = runs(&ep, action).await;
     finish(ep).await;
-    println!("{}", out?);
+    print!("{}{suffix}", out?);
     Ok(())
 }
 
@@ -192,6 +199,14 @@ async fn runs(ep: &Endpoint, action: RunsAction) -> Result<String, String> {
             } else {
                 run_detail(&run).join("\n")
             }
+        }
+        RunsAction::Export { id } => {
+            let req = client().get(format!("{base}/api/v1/runs/{}/trajectory", segment(&id)?));
+            send_response(bearer(ep, req))
+                .await?
+                .text()
+                .await
+                .map_err(|e| e.to_string())?
         }
         RunsAction::Cancel { id } => {
             let url = format!("{base}/api/v1/runs/{}/cancel", segment(&id)?);
