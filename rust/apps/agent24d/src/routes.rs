@@ -604,6 +604,7 @@ pub async fn post_chat(State(state): State<AppState>, req: Request<Body>) -> Res
 
 #[derive(Clone)]
 pub(crate) struct ChatContext {
+    store: agent24_store::Store,
     runs: Arc<agent24_agent::RunManager>,
     router: Arc<agent24_models::router::ModelRouter>,
     events: crate::events::EventsHub,
@@ -614,12 +615,50 @@ pub(crate) struct ChatContext {
 impl From<&AppState> for ChatContext {
     fn from(state: &AppState) -> Self {
         Self {
+            store: state.store.clone(),
             runs: state.runs.clone(),
             router: state.router.clone(),
             events: state.events.clone(),
             usage: state.usage.clone(),
             timings: state.timings.clone(),
         }
+    }
+}
+
+impl ChatContext {
+    async fn record_turn(
+        &self,
+        chat: &ChatRequest,
+        run_id: &str,
+        started_at: &str,
+        prompt: Option<&str>,
+        outcome: Result<(&str, &Usage), &ErrorBody>,
+    ) -> Result<(), ChatSettled> {
+        let (true, Some(sid), Some(prompt)) = (chat.persist, chat.session_id.as_deref(), prompt)
+        else {
+            return Ok(());
+        };
+        self.store
+            .record_chat_turn(sid, run_id, prompt, chat.model.clone(), started_at, outcome)
+            .await
+            .map_err(|err| {
+                tracing::error!(%run_id, %err, "could not store chat turn");
+                let error = ErrorBody {
+                    code: "internal".into(),
+                    message: "could not store chat turn".into(),
+                    hint: None,
+                    details: None,
+                };
+                self.events
+                    .broadcast(EventBody::RunFailed(RunFailedPayload {
+                        run_id: run_id.to_owned(),
+                        error: error.clone(),
+                    }));
+                ChatSettled::Failed {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    envelope: ErrorEnvelope { error },
+                }
+            })
     }
 }
 
@@ -632,19 +671,14 @@ pub(crate) async fn chat_response(
     request_id: &str,
 ) -> Response {
     let started = std::time::Instant::now();
-    // M1-T12: the latest user turn is what SessionMemory recall/retain both
-    // key on (same as a run's `run.input.prompt`) — found before the run_id
-    // exists so a session-less request pays none of this.
+    let started_at = agent24_core::util::now_iso8601();
+    // Memory and the stored run use the original prompt, before normalization.
     let latest_user_message = chat
         .messages
         .iter()
         .rev()
         .find(|m| m.role == "user")
         .map(|m| m.content.clone());
-    // Run_id generated up-front (not after the memory prelude below) so the
-    // SAME id tags `memory.recalled`/`memory.write_skipped` as tags
-    // `run.started` — a transient run, session_id null unless the caller
-    // opted into memory (SPEC-002 §2).
     let base_messages: Vec<agent24_models::Msg> = chat
         .messages
         .iter()
@@ -698,11 +732,23 @@ pub(crate) async fn chat_response(
                         idoris_record_id: None,
                         first_token_ms: None,
                     });
-                    return error_response(
+                    let error = ErrorBody {
+                        code: "source_policy_unavailable".into(),
+                        message: "failed to persist session source policy".into(),
+                        hint: None,
+                        details: None,
+                    };
+                    if let Err(failure) = state
+                        .record_turn(&chat, &run_id, &started_at, Some(prompt), Err(&error))
+                        .await
+                    {
+                        return chat_http(failure);
+                    }
+                    return (
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        "source_policy_unavailable",
-                        "failed to persist session source policy",
-                    );
+                        Json(ErrorEnvelope { error }),
+                    )
+                        .into_response();
                 }
             };
             explicit_remember_state = remember_state;
@@ -756,6 +802,7 @@ pub(crate) async fn chat_response(
         run_id,
         request_id: request_id.to_owned(),
         started,
+        started_at,
         prep_ms,
         call_start,
         latest_user_message,
@@ -786,6 +833,7 @@ struct ChatTurn {
     run_id: String,
     request_id: String,
     started: std::time::Instant,
+    started_at: String,
     prep_ms: u64,
     call_start: std::time::Instant,
     latest_user_message: Option<String>,
@@ -834,6 +882,7 @@ async fn settle_turn(
         run_id,
         request_id,
         started,
+        started_at,
         prep_ms,
         call_start,
         latest_user_message,
@@ -841,6 +890,7 @@ async fn settle_turn(
         memory_source_ref,
         request: _,
     } = turn;
+    let prompt = latest_user_message.as_deref();
     match outcome {
         Ok(served) => {
             let gateway_record_id = served.idoris.map(|evidence| evidence.record_id);
@@ -873,6 +923,12 @@ async fn settle_turn(
                     ..Default::default()
                 });
             let text = res.message.content.clone().unwrap_or_default();
+            if let Err(failure) = state
+                .record_turn(&chat, &run_id, &started_at, prompt, Ok((&text, &res.usage)))
+                .await
+            {
+                return failure;
+            }
             // One whole-answer delta on the bus, for a stream and for JSON.
             state
                 .events
@@ -1034,6 +1090,12 @@ async fn settle_turn(
                 hint: None,
                 details,
             };
+            if let Err(failure) = state
+                .record_turn(&chat, &run_id, &started_at, prompt, Err(&error))
+                .await
+            {
+                return failure;
+            }
             state
                 .events
                 .broadcast(EventBody::RunFailed(RunFailedPayload {
@@ -1336,6 +1398,118 @@ mod tests {
 
     fn router(state: AppState) -> axum::Router {
         crate::server::build_router_with_modules(state, axum::Router::new())
+    }
+
+    mod chat_storage {
+        use super::*;
+        use serde_json::{Value, json};
+
+        async fn request(state: &AppState, req: Request<Body>, status: StatusCode) -> String {
+            let res = router(state.clone()).oneshot(req).await.unwrap();
+            assert_eq!(res.status(), status);
+            let bytes = axum::body::to_bytes(res.into_body(), 65536).await.unwrap();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        }
+
+        fn turn(text: &str) -> Value {
+            json!({"session_id":"chat_x","messages":[{"role":"user","content":text}]})
+        }
+
+        async fn chat(state: &AppState, body: Value, status: StatusCode) -> String {
+            let req = Request::post("/api/v1/chat")
+                .header("authorization", "Bearer testtoken")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            request(state, req, status).await
+        }
+
+        async fn get(state: &AppState, path: &str) -> Value {
+            let req = Request::get(path)
+                .header("authorization", "Bearer testtoken")
+                .body(Body::empty())
+                .unwrap();
+            serde_json::from_str(&request(state, req, StatusCode::OK).await).unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_chat_turn_with_a_session_is_stored_as_a_run_with_two_messages() {
+            let state = state_with_stub().await;
+            chat(&state, turn("你好"), StatusCode::OK).await;
+            let session = state.store.get_session("chat_x").await.unwrap().unwrap();
+            assert_eq!(session.channel, "desktop");
+            let runs = state.store.list_runs(None).await.unwrap();
+            assert_eq!(runs.len(), 1);
+            let run = &runs[0];
+            assert_eq!(run.session_id.as_deref(), Some("chat_x"));
+            assert_eq!(run.status, agent24_protocol::RunStatus::Completed);
+            assert_eq!(run.input.prompt, "你好");
+            assert_eq!(run.output.as_ref().unwrap().text, "ok");
+            assert_eq!(run.usage.total_tokens, 5);
+            assert!(run.started_at.is_some() && run.ended_at >= run.started_at);
+            let export = get(&state, &format!("/api/v1/runs/{}/trajectory", run.id)).await;
+            assert_eq!(export["messages"].as_array().unwrap().len(), 2);
+            assert_eq!(export["messages"][0]["content"], "你好");
+            assert_eq!(export["messages"][1]["content"], "ok");
+        }
+
+        #[tokio::test]
+        async fn session_messages_include_json_and_streamed_chat_without_replayed_history() {
+            let state = state_with_stub().await;
+            chat(&state, turn("one"), StatusCode::OK).await;
+            let next = json!({"session_id":"chat_x","stream":true,"messages":[
+                {"role":"user","content":"one"},{"role":"assistant","content":"ok"},
+                {"role":"user","content":"two"}]});
+            let frames = chat(&state, next, StatusCode::OK).await;
+            assert!(frames.contains("event: done"));
+            let body = get(&state, "/api/v1/sessions/chat_x/messages").await;
+            let rows = body["messages"].as_array().unwrap();
+            let turns: Vec<_> = rows.iter().map(|m| (&m["role"], &m["content"])).collect();
+            let expected = json!([
+                ["user", "one"],
+                ["assistant", "ok"],
+                ["user", "two"],
+                ["assistant", "ok"]
+            ]);
+            assert_eq!(json!(turns), expected);
+            assert_ne!(rows[0]["run_id"], rows[2]["run_id"]);
+        }
+
+        #[tokio::test]
+        async fn a_titling_call_without_session_is_not_stored() {
+            let state = state_with_stub().await;
+            let body = json!({"messages":[{"role":"user","content":"title"}]});
+            chat(&state, body, StatusCode::OK).await;
+            assert!(state.store.list_sessions().await.unwrap().is_empty());
+            assert!(state.store.list_runs(None).await.unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn persist_false_skips_chat_storage() {
+            let state = state_with_stub().await;
+            let mut body = turn("hi");
+            body["persist"] = json!(false);
+            chat(&state, body, StatusCode::OK).await;
+            assert!(state.store.list_sessions().await.unwrap().is_empty());
+            assert!(state.store.list_runs(None).await.unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_failed_chat_has_an_error_and_two_messages() {
+            let state = state_with_failing_provider().await;
+            chat(&state, turn("hi"), StatusCode::SERVICE_UNAVAILABLE).await;
+            let runs = state.store.list_runs(None).await.unwrap();
+            assert_eq!(runs.len(), 1);
+            let run = &runs[0];
+            assert_eq!(run.status, agent24_protocol::RunStatus::Failed);
+            assert_eq!(run.error.as_ref().unwrap().code, "provider_unavailable");
+            assert!(run.output.is_none() && run.ended_at.is_some());
+            let rows = state.store.list_run_messages(&run.id).await.unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].content.as_deref(), Some("hi"));
+            assert_eq!(rows[1].role, "assistant");
+            assert_eq!(rows[1].content.as_deref(), Some(""));
+        }
     }
 
     #[tokio::test]

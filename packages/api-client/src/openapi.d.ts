@@ -223,9 +223,9 @@ export interface paths {
         put?: never;
         /**
          * Pass-through chat (compat path; superseded by runs long-term)
-         * @description Stateless from the client's perspective, but the server creates a
-         *     **transient Run** (session_id = null) per call and emits the normal
-         *     `run.started` / `model.delta` / `run.completed` events for it.
+         * @description The client supplies the conversation history. With a session_id, the
+         *     server records the latest turn as a run unless persist is false.
+         *     Calls without a session_id are transient.
          */
         post: operations["postChat"];
         delete?: never;
@@ -3394,6 +3394,8 @@ export interface components {
             model?: string | null;
             /** @description M1-T12: opt-in session id for D1 personal memory. Omitted/null keeps this endpoint stateless (no recall, no write) — the exact prior behaviour. When set, the daemon reuses the same SessionMemory recall/retain machinery the agent loop (/runs) uses, keyed by this id; the memory owner is always the daemon's own configured personal-memory owner, never taken from the request. */
             session_id?: string | null;
+            /** @description Defaults to true. With a session_id, store the latest user message and assistant reply as one run, including failed turns (empty reply). False skips conversation storage without changing personal memory. */
+            persist?: boolean;
             /** @description Omitted means false. When true, the 200 response is `text/event-stream` instead of one JSON body. Omitted or false keeps the JSON response. */
             stream?: boolean;
         };

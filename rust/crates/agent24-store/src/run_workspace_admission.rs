@@ -305,6 +305,15 @@ mod tests {
     async fn sess(store:&Store,id:&str,w:Option<WorkspaceId>){store.insert_session(&Session{id:id.into(),title:id.into(),channel:"desktop".into(),workspace_id:w,created_at:TS.into(),updated_at:TS.into(),archived_at:None}).await.unwrap();}
     async fn counts(store:&Store)->(i64,i64){sqlx::query_as("SELECT (SELECT count(*) FROM runs),(SELECT count(*) FROM workspace_leases WHERE kind='run' AND released_at IS NULL)").fetch_one(store.pool()).await.unwrap()}
 
+    #[tokio::test]
+    async fn chat_cannot_append_to_a_workspace_bound_session() {
+        let store = Store::open_memory().await.unwrap();
+        sess(&store, "chat_x", Some(seed(&store).await)).await;
+        let result = store.record_chat_turn("chat_x", "r", "hi", None, TS, Ok(("ok", &Usage::default()))).await;
+        assert!(matches!(result, Err(crate::StoreError::Conflict(_))));
+        assert_eq!(counts(&store).await, (0, 0));
+    }
+
     #[tokio::test] async fn atomic_success_and_public_bypass(){let st=Store::open_memory().await.unwrap();let w=seed(&st).await;sess(&st,"s",Some(w.clone())).await;let r=run("r",Some("s"),Some(w));assert!(st.insert_run(&r).await.is_err());assert!(matches!(st.insert_run_with_workspace_admission(&r,Some(lid("wl_01J5M4Q2Y7N8P9R0S1T2V3W4X6")),&WorkspaceInstant::parse(TS).unwrap()).await.unwrap(),RunAdmission::Admitted{lease_id:Some(_)}));assert_eq!(counts(&st).await,(1,1));}
 
     #[tokio::test] async fn binding_legacy_and_clock(){let st=Store::open_memory().await.unwrap();let w=seed(&st).await;sess(&st,"b",Some(w.clone())).await;sess(&st,"u",None).await;let now=WorkspaceInstant::parse(TS).unwrap();for r in [run("a",None,Some(w.clone())),run("b",Some("u"),Some(w.clone())),run("c",Some("b"),None)]{assert_eq!(st.insert_run_with_workspace_admission(&r,Some(lid("wl_01J5M4Q2Y7N8P9R0S1T2V3W4X7")),&now).await.unwrap(),RunAdmission::Denied(RunAdmissionDenial::BindingConflict));}let mut terminal=run("terminal",Some("b"),Some(w.clone()));terminal.status=RunStatus::Completed;assert!(matches!(st.insert_run_with_workspace_admission(&terminal,Some(lid("wl_01J5M4Q2Y7N8P9R0S1T2V3W4X7")),&now).await,Err(WorkspaceStoreError::InvalidValue{field:"run"})));let mut old=run("old",Some("b"),Some(w));old.created_at="2026-09-18T23:59:59.000Z".into();assert_eq!(st.insert_run_with_workspace_admission(&old,Some(lid("wl_01J5M4Q2Y7N8P9R0S1T2V3W4X7")),&WorkspaceInstant::parse(&old.created_at).unwrap()).await.unwrap(),RunAdmission::Denied(RunAdmissionDenial::WorkspaceUnavailable));let l=run("legacy",None,None);assert!(matches!(st.insert_run_with_workspace_admission(&l,None,&now).await.unwrap(),RunAdmission::Admitted{lease_id:None}));}
