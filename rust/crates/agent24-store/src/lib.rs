@@ -80,6 +80,7 @@ mod module_consents;
 mod module_model_usage;
 mod module_schedules;
 mod repo;
+mod run_outcome;
 mod run_workspace_admission;
 mod run_workspace_authority;
 mod run_workspace_orphan;
@@ -175,6 +176,7 @@ pub use module_consents::{
 pub use module_model_usage::{ModelUsageDelta, ModelUsageRow, ServedBy, saturating_add_capped};
 pub use module_schedules::*;
 pub use repo::*;
+pub use run_outcome::{RunOutcome, RunVerdict, VerdictSource};
 pub use run_workspace_admission::{RunAdmission, RunAdmissionDenial};
 pub use run_workspace_authority::RunWorkspaceAuthoritySnapshot;
 pub use run_workspace_orphan::WorkspaceOrphanSweep;

@@ -61,7 +61,7 @@ pub struct RegisteredCapability {
     pub name_zh: &'static str,
 }
 
-/// The six ids in `REGISTRY.md`. `mcp-<server>` is admitted separately.
+/// Chinese display names for capabilities listed in `REGISTRY.md`.
 pub const REGISTERED_CAPABILITIES: &[RegisteredCapability] = &[
     RegisteredCapability {
         id: "model-gateway",
@@ -124,7 +124,7 @@ pub fn is_mcp_capability_id(id: &str) -> bool {
 }
 
 fn is_admitted_capability(id: &str) -> bool {
-    registered_capability(id).is_some() || is_mcp_capability_id(id)
+    is_capability_id_shape(id)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
