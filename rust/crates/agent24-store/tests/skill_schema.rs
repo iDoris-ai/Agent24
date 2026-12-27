@@ -126,6 +126,66 @@ async fn upgrading_from_0035_leaves_old_rows_unchanged() {
 }
 
 #[tokio::test]
+async fn module_origin_upgrade_preserves_active_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("skills.db");
+    test_hooks::prepare_db_stopped_before(&path, 42)
+        .await
+        .unwrap();
+    let raw = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO skill_revision VALUES
+            ('b','notes','imported','1.0.0','body','d1',x'61','t'),
+            ('e','notes','imported','1.0.0','evals','d2',x'62','t');
+         INSERT INTO skill_pointer VALUES ('notes','b','e',3);",
+    )
+    .execute(&raw)
+    .await
+    .unwrap();
+    raw.close().await;
+
+    let store = Store::open(&path).await.unwrap();
+    let pointer = store.get_skill_pointer("notes").await.unwrap().unwrap();
+    assert_eq!(pointer.generation, 3);
+    assert_eq!(pointer.origin.as_str(), "imported");
+    assert!(
+        sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(pool(&store))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn offline_uninstall_clears_only_the_missing_package_pointer() {
+    let store = memory().await;
+    sqlx::raw_sql(
+        "INSERT INTO skill_revision
+            (revision_id, skill_id, origin, semver, kind, content_digest, content, created_at, package_name)
+         VALUES ('b','notes','module','1.0.0','body','d1',x'61','t','fieldnotes'),
+                ('e','notes','module','1.0.0','evals','d2',x'62','t','fieldnotes');
+         INSERT INTO skill_pointer VALUES ('notes','b','e',1);",
+    )
+    .execute(pool(&store))
+    .await
+    .unwrap();
+    store
+        .deactivate_skills_of_missing_packages(&["fieldnotes"])
+        .await
+        .unwrap();
+    assert!(store.get_skill_pointer("notes").await.unwrap().is_some());
+    store
+        .deactivate_skills_of_missing_packages(&[])
+        .await
+        .unwrap();
+    assert!(store.get_skill_pointer("notes").await.unwrap().is_none());
+    assert_eq!(store.list_skill_revisions().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn checks_reject_illegal_skill_values() {
     let store = memory().await;
     reject(
