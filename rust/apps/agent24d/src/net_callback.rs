@@ -1,10 +1,10 @@
 //! `_a24/net/fetch`: one HTTPS request made by the kernel for a sandboxed
 //! module. Default deny: the module must hold the `net` capability, and the
 //! URL's origin must be one of the manifest's `requires_apis`. Same floor as
-//! the briefing feed client: 15 s timeout, no redirects followed, a response
+//! the briefing feed client: 15 s timeout including DNS, no redirects, a response
 //! body cap. No streaming, no cache. Every call that reaches the handler with
 //! an audit store is audited (origin and path only, never the query or body).
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -86,6 +86,7 @@ pub(crate) struct NetAccess {
     origins: Arc<Vec<String>>,
     audit: agent24_store::Store,
     /// Tests only: lets a plain-http loopback server stand in for a site.
+    #[cfg(test)]
     allow_loopback_http: bool,
 }
 
@@ -110,6 +111,7 @@ pub(crate) fn net_access(
         module: module.to_owned(),
         origins: Arc::new(origins),
         audit: audit?.clone(),
+        #[cfg(test)]
         allow_loopback_http: false,
     })
 }
@@ -117,6 +119,9 @@ pub(crate) fn net_access(
 impl NetAccess {
     /// Why this URL may not be fetched, or `None` when it may.
     fn refusal(&self, url: &Url) -> Option<&'static str> {
+        #[cfg(not(test))]
+        let loopback_test = false;
+        #[cfg(test)]
         let loopback_test = self.allow_loopback_http
             && url.scheme() == "http"
             && url.host_str() == Some("127.0.0.1");
@@ -154,19 +159,29 @@ fn private_ip(ip: IpAddr) -> bool {
             v4.is_private()
                 || v4.is_loopback()
                 || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
+                || v4.is_documentation()
+                || matches!(
+                    v4.octets(),
+                    [0, ..]
+                        | [100, 64..=127, ..] // shared
+                        | [192, 0, 0, _] // IETF special
+                        | [192, 88, 99, _] // deprecated 6to4 relay
+                        | [198, 18..=19, ..] // benchmarking
+                        | [224..=255, ..] // multicast, reserved and broadcast
+                )
         }
         IpAddr::V6(v6) => {
-            let seg = v6.segments()[0];
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || (seg & 0xfe00) == 0xfc00
-                || (seg & 0xffc0) == 0xfe80
-                || v6
-                    .to_ipv4_mapped()
-                    .is_some_and(|v4| private_ip(IpAddr::V4(v4)))
+            // Only native global unicast (2000::/3). This also excludes
+            // mapped/compatible IPv4, NAT64, local and multicast addresses.
+            let [first, second, ..] = v6.segments();
+            !(0x2000..=0x3fff).contains(&first)
+                || matches!(
+                    (first, second),
+                    (0x2001, 0..=0x1ff) // protocol assignments, including Teredo
+                        | (0x2001, 0xdb8) // documentation
+                        | (0x2002, _) // 6to4
+                        | (0x3fff, 0..=0x0fff) // documentation
+                )
         }
     }
 }
@@ -179,6 +194,18 @@ fn unavailable(message: &str, cause: &str, retryable: bool) -> RpcError {
     RpcError::application(ErrorKind::Unavailable, message)
         .with_data("cause", Value::String(cause.to_owned()))
         .with_data("retryable", Value::Bool(retryable))
+}
+
+fn unreachable_site() -> RpcError {
+    unavailable(
+        "the request did not reach the site",
+        "request_rejected",
+        true,
+    )
+}
+
+fn timed_out() -> RpcError {
+    RpcError::application(ErrorKind::Timeout, "the site did not answer in time")
 }
 
 pub(crate) struct NetFetchHandler {
@@ -205,12 +232,42 @@ async fn audit(store: &agent24_store::Store, module: &str, url: Option<&Url>, ou
     }
 }
 
-async fn send(req: Request) -> Result<Value, RpcError> {
-    let client = reqwest::Client::builder()
-        .timeout(NET_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
+async fn client_for(
+    url: &Url,
+    lookup: impl AsyncFnOnce(&str, u16) -> std::io::Result<Vec<SocketAddr>>,
+) -> Result<reqwest::Client, RpcError> {
+    // A proxy could resolve the target again, bypassing the pinned addresses.
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none());
+    // Literal IPs have already passed NetAccess::refusal.
+    if let Some(host) = url.domain() {
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| forbidden("missing port"))?;
+        let addrs = lookup(host, port)
+            .await
+            .ok()
+            .filter(|addrs| !addrs.is_empty())
+            .ok_or_else(unreachable_site)?;
+        if addrs.iter().any(|addr| private_ip(addr.ip())) {
+            return Err(forbidden("private and loopback addresses are refused"));
+        }
+        // Pin all checked answers for this request, keeping the URL host for TLS.
+        builder = builder.resolve_to_addrs(host, &addrs);
+    }
+    builder
         .build()
-        .map_err(|_| RpcError::internal("net client unavailable"))?;
+        .map_err(|_| RpcError::internal("net client unavailable"))
+}
+
+async fn send(req: Request) -> Result<Value, RpcError> {
+    let client = client_for(&req.url, async |host, port| {
+        tokio::net::lookup_host((host, port))
+            .await
+            .map(Iterator::collect)
+    })
+    .await?;
     let mut builder = if req.post {
         client.post(req.url)
     } else {
@@ -222,13 +279,9 @@ async fn send(req: Request) -> Result<Value, RpcError> {
     }
     let mut response = builder.send().await.map_err(|e| {
         if e.is_timeout() {
-            RpcError::application(ErrorKind::Timeout, "the site did not answer in time")
+            timed_out()
         } else {
-            unavailable(
-                "the request did not reach the site",
-                "request_rejected",
-                true,
-            )
+            unreachable_site()
         }
     })?;
     let status = response.status().as_u16();
@@ -252,12 +305,7 @@ async fn send(req: Request) -> Result<Value, RpcError> {
                 body.extend_from_slice(&chunk);
             }
             Ok(None) => break,
-            Err(e) if e.is_timeout() => {
-                return Err(RpcError::application(
-                    ErrorKind::Timeout,
-                    "the site did not answer in time",
-                ));
-            }
+            Err(e) if e.is_timeout() => return Err(timed_out()),
             Err(_) => {
                 return Err(unavailable(
                     "the response was cut off",
@@ -327,7 +375,9 @@ impl Handler for NetFetchHandler {
                 .admit_callback_bound(None)
                 .map_err(crate::events_emit::refused_error)?;
             let url = req.url.clone();
-            let result = send(req).await;
+            let result = tokio::time::timeout(NET_TIMEOUT, send(req))
+                .await
+                .unwrap_or_else(|_| Err(timed_out()));
             let outcome = match &result {
                 Ok(v) => json!({"status": v["status"]}),
                 Err(e) => json!({"error": e.message}),
@@ -457,6 +507,64 @@ mod tests {
         .unwrap();
         for url in listed {
             assert!(access.refusal(&Url::parse(url).unwrap()).is_some(), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn dns_rejects_loopback_even_among_public_answers() {
+        let url = Url::parse("https://api.example/").unwrap();
+        for answers in [vec!["127.0.0.1:443"], vec!["8.8.8.8:443", "127.0.0.1:443"]] {
+            let err = client_for(&url, async |host, port| {
+                assert_eq!((host, port), ("api.example", 443));
+                Ok(answers.iter().map(|addr| addr.parse().unwrap()).collect())
+            })
+            .await
+            .expect_err("loopback in DNS must prevent client creation");
+            assert_eq!(kind(&err), Some("forbidden"));
+        }
+    }
+
+    #[tokio::test]
+    async fn dns_accepts_public_answers() {
+        let url = Url::parse("https://api.example:8443/").unwrap();
+        let mut resolved = false;
+        client_for(&url, async |host, port| {
+            assert_eq!((host, port), ("api.example", 8443));
+            resolved = true;
+            Ok(vec![
+                "8.8.8.8:8443".parse().unwrap(),
+                "[2606:4700:4700::1111]:8443".parse().unwrap(),
+            ])
+        })
+        .await
+        .unwrap();
+        assert!(resolved);
+    }
+
+    #[test]
+    fn special_use_addresses_are_refused() {
+        for ip in [
+            "0.1.2.3",
+            "100.64.0.1",
+            "169.254.169.254",
+            "192.0.0.1",
+            "192.0.2.1",
+            "192.88.99.1",
+            "198.19.0.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "::127.0.0.1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::7f00:1",
+            "2002:7f00:1::",
+            "2001::1",
+            "2001:db8::1",
+            "3fff::1",
+            "fc00::1",
+            "fe80::1",
+            "ff02::1",
+        ] {
+            assert!(private_ip(ip.parse().unwrap()), "{ip}");
         }
     }
 
