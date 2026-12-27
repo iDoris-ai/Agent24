@@ -2134,7 +2134,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{value}");
         assert_eq!(value["error"]["code"], "skill_body_too_large");
-        let unknown = "---\nname: weekly-report\ndescription: 周报\nrequires: [not-a-capability]\n---\nhello\n";
+        let unknown = "---\nname: weekly-report\ndescription: 周报\nrequires: [Not_A_Capability]\n---\nhello\n";
         let (status, value) = call(
             &state,
             "POST",
