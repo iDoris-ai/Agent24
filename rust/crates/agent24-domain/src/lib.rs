@@ -528,6 +528,9 @@ struct RawManifest {
     /// keeps the previous behaviour. Present means the package must verify.
     #[serde(default, deserialize_with = "present_integrity")]
     integrity: Option<RawIntegrity>,
+    /// Optional boot order among bundled packages. Missing sorts as 0, then by name.
+    #[serde(default)]
+    warmup_priority: Option<i32>,
 }
 
 /// Wire shape of `domain-os.yml`'s `integrity` section. Security checks live
@@ -583,6 +586,7 @@ pub struct DomainOsManifest {
     /// The kernel protocol the manifest requires; 0 when it names none.
     min_daemon_protocol: u64,
     integrity: Option<PackageIntegrity>,
+    warmup_priority: Option<i32>,
 }
 
 /// Optional `integrity` section of `domain-os.yml` (S1-9).
@@ -1127,6 +1131,7 @@ impl DomainOsManifest {
                 files: integrity.files,
                 executables: integrity.executables,
             }),
+            warmup_priority: raw.warmup_priority,
         })
     }
 
@@ -1136,6 +1141,11 @@ impl DomainOsManifest {
 
     pub fn version(&self) -> &str {
         &self.version
+    }
+
+    /// Boot order among bundled packages. Missing is sorted as 0, then by name.
+    pub fn warmup_priority(&self) -> Option<i32> {
+        self.warmup_priority
     }
 
     /// Derived, never stored: `/api/v1/<name>`.
@@ -1783,6 +1793,18 @@ impl_kind: in_process_crate
         assert!(!SIN90_YAML.contains("manifest_version"));
         let m = DomainOsManifest::from_yaml(SIN90_YAML).unwrap();
         assert_eq!(m.name(), "sin90");
+        assert_eq!(m.warmup_priority(), None);
+    }
+
+    #[test]
+    fn warmup_priority_is_optional_and_an_integer_when_present() {
+        let m = DomainOsManifest::from_yaml(SIN90_YAML).unwrap();
+        assert_eq!(m.warmup_priority(), None);
+        let with = format!("{SIN90_YAML}warmup_priority: 1\n");
+        let m = DomainOsManifest::from_yaml(&with).unwrap();
+        assert_eq!(m.warmup_priority(), Some(1));
+        let bad = format!("{SIN90_YAML}warmup_priority: first\n");
+        assert!(DomainOsManifest::from_yaml(&bad).is_err());
     }
 
     #[test]

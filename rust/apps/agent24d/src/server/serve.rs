@@ -184,6 +184,11 @@ pub async fn serve(
         &module_tool_supervisors,
         &module_tool_activation,
     );
+    if let Ok(host) = &host
+        && let Some(activation) = &host.activation
+    {
+        activation.set_warmup(state.late_board.catalog().warmup_order());
+    }
     // Built before the shutdown task so that task owns stopping them from the start.
     let resident_components = Arc::new(crate::component_lifecycle::registry(&state_dir));
     state.resident_components = Arc::clone(&resident_components);

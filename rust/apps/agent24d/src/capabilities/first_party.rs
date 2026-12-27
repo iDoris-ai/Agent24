@@ -58,6 +58,7 @@ pub struct FirstPartyAuthority {
     grants: Mutex<HashMap<[u8; 32], Grant>>,
     request_summaries: Mutex<HashMap<String, RequestSummary>>,
     module_surfaces: Mutex<Arc<Vec<super::delegation::ModuleSurface>>>,
+    bundled: Arc<crate::late_adopt::BundledCatalog>,
     /// Docked daemon (CORE-5 Q3): tokens carry only `HealthRead` and
     /// `DiagnosticRead`, whatever else the route policy lists.
     docked: bool,
@@ -72,6 +73,13 @@ impl FirstPartyAuthority {
         }
     }
     pub fn new(store: CapabilityStore) -> Self {
+        Self::with_bundled(store, Arc::default())
+    }
+
+    pub(crate) fn with_bundled(
+        store: CapabilityStore,
+        bundled: Arc<crate::late_adopt::BundledCatalog>,
+    ) -> Self {
         Self {
             docked: false,
             store,
@@ -80,8 +88,10 @@ impl FirstPartyAuthority {
             grants: Mutex::new(HashMap::new()),
             request_summaries: Mutex::new(HashMap::new()),
             module_surfaces: Mutex::new(Arc::new(Vec::new())),
+            bundled,
         }
     }
+
     /// Derive display context from the rejected HTTP request itself. The
     /// frozen UDS frame carries only a hash, never the body or a trusted name.
     pub fn remember_attached_request(
@@ -393,7 +403,7 @@ impl FirstPartyAuthority {
                 .path
                 .strip_prefix("/api/v1/os/")?
                 .strip_suffix("/adopt")?;
-            if !crate::late_adopt::BUNDLED_NAMES.contains(&name)
+            if !self.bundled.contains(name)
                 || (target.body_sha256 != body_digest(b"")
                     && target.body_sha256 != body_digest(b"{}"))
             {
@@ -402,11 +412,11 @@ impl FirstPartyAuthority {
             return Some(format!("activate the verified bundled {name} package"));
         }
         if target.template == "/api/v1/os/{name}/bundled-install" {
-            let name = crate::bundled_install::name_from_install_path(&target.path)?;
+            let name = crate::bundled_install::name_from_install_path(&target.path, &self.bundled)?;
             if target.body_sha256 != body_digest(b"") && target.body_sha256 != body_digest(b"{}") {
                 return None;
             }
-            return crate::bundled_install::elevation_summary(name);
+            return crate::bundled_install::elevation_summary(name, &self.bundled);
         }
         if target.body_sha256 != body_digest(b"") {
             return None;
@@ -1998,7 +2008,10 @@ mod tests {
 
     #[test]
     fn first_party_shell_can_elevate_a_named_bundled_adoption() {
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
+        let authority = FirstPartyAuthority::with_bundled(
+            CapabilityStore::new("g"),
+            Arc::new(crate::late_adopt::BundledCatalog::from_names(["documents"])),
+        );
         for (path, body, allowed) in [
             ("/api/v1/os/documents/adopt", b"{}".as_slice(), true),
             (
@@ -2017,7 +2030,10 @@ mod tests {
 
     #[test]
     fn bundled_install_is_elevatable_only_for_an_empty_allowlisted_body() {
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
+        let authority = FirstPartyAuthority::with_bundled(
+            CapabilityStore::new("g"),
+            Arc::new(crate::late_adopt::BundledCatalog::from_names(["sin90"])),
+        );
         for body in [b"".as_slice(), b"{}".as_slice()] {
             let target =
                 resolve_target(&idoris("POST", "/api/v1/os/sin90/bundled-install", body)).unwrap();

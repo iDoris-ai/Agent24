@@ -16,35 +16,47 @@ fn namespace(path: &str) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn module<'a>(registered: &'a BTreeSet<String>, path: &str, template: &'a str) -> &'a str {
+#[derive(Clone)]
+pub(crate) struct TimingState {
+    pub namespaces: Arc<BTreeSet<String>>,
+    pub bundled: Arc<crate::late_adopt::BundledCatalog>,
+}
+
+fn module(
+    registered: &BTreeSet<String>,
+    bundled: &crate::late_adopt::BundledCatalog,
+    path: &str,
+    template: &str,
+) -> String {
     // Nested fallbacks can omit MatchedPath. Only take a name from the trusted
-    // registry or bundled allowlist, never from a caller's unknown path.
-    if let Some(name) = crate::late_adopt::bundled_name_of_path(path) {
-        return name;
+    // registry or bundled catalog, never from a caller's unknown path.
+    if let Some(name) = crate::late_adopt::bundled_name_of_path(path, bundled) {
+        return name.to_owned();
     }
     if let Some(name) = namespace(path) {
         let prefix = &path[.."/api/v1/".len() + name.len()];
         if let Some(known) = registered.get(prefix) {
-            return namespace(known).unwrap_or("other");
+            return namespace(known).unwrap_or("other").to_owned();
         }
     }
     if template.starts_with("/api/v1/host/knowledge/") {
-        return "knowledge";
+        return "knowledge".to_owned();
     }
     namespace(template)
         .filter(|name| !name.starts_with('{'))
         .unwrap_or("other")
+        .to_owned()
 }
 
 pub(crate) async fn record(
-    State(registered): State<Arc<BTreeSet<String>>>,
+    State(timing): State<TimingState>,
     mut req: Request,
     next: Next,
 ) -> Response {
     let started = Instant::now();
     let matched = req.extensions().get::<MatchedPath>().cloned();
     let route = matched.as_ref().map_or("unmatched", MatchedPath::as_str);
-    let module = module(&registered, req.uri().path(), route);
+    let module = module(&timing.namespaces, &timing.bundled, req.uri().path(), route);
     let method = match *req.method() {
         Method::GET => "GET",
         Method::POST => "POST",
@@ -130,17 +142,31 @@ mod tests {
     #[test]
     fn timing_uses_registered_names_and_templates_without_path_parameters() {
         let known = BTreeSet::from(["/api/v1/invoices".to_owned()]);
+        let bundled = crate::late_adopt::BundledCatalog::from_names(["sin90"]);
         assert_eq!(
-            module(&known, "/api/v1/invoices/private-item", "unmatched"),
+            module(
+                &known,
+                &bundled,
+                "/api/v1/invoices/private-item",
+                "unmatched"
+            ),
             "invoices"
         );
         assert_eq!(
-            module(&known, "/api/v1/sin90/private-item", "unmatched"),
+            module(&known, &bundled, "/api/v1/sin90/private-item", "unmatched"),
             "sin90"
         );
-        assert_eq!(module(&known, "/api/v1/private-item", "unmatched"), "other");
         assert_eq!(
-            module(&known, "/api/v1/runs/private-id", "/api/v1/runs/{id}"),
+            module(&known, &bundled, "/api/v1/private-item", "unmatched"),
+            "other"
+        );
+        assert_eq!(
+            module(
+                &known,
+                &bundled,
+                "/api/v1/runs/private-id",
+                "/api/v1/runs/{id}"
+            ),
             "runs"
         );
         assert_eq!(safe_meta("model\nprivate"), None);
