@@ -11,6 +11,9 @@
 //!   rule among them.
 //! - A hit made of placeholders alone is dropped, so redacted text scans clean.
 //!
+//! Rules marked `post_scan_only` add review hits to [`Engine::post_scan`]
+//! without changing automatic replacements or the fixed-point check.
+//!
 //! Offsets are byte offsets into the UTF-8 text. The `regex` crate matches in
 //! linear time, so a rule cannot blow up on a hostile input.
 
@@ -86,6 +89,7 @@ struct Rule {
     /// the very start of the text, where there is no such character.
     at_start: Option<Regex>,
     validator: Option<validators::Validator>,
+    post_scan_only: bool,
 }
 
 /// A rule table: the base pack, plus any packs added to it. The only way to
@@ -137,6 +141,12 @@ impl Engine {
     pub fn scan(&self, text: &str) -> Result<Vec<Hit>, RedactError> {
         check_length(text)?;
         Ok(self.hits(&self.find(text)))
+    }
+
+    /// Includes wider matches for review that are left intact by `redact`.
+    pub fn post_scan(&self, text: &str) -> Result<Vec<Hit>, RedactError> {
+        check_length(text)?;
+        Ok(self.hits(&merge(self.find_raw(text, true))))
     }
 
     /// The hits are spans of `text`: replacing each with its category's
@@ -202,11 +212,11 @@ impl Engine {
     }
 
     fn find(&self, text: &str) -> Vec<Span> {
-        merge(self.find_raw(text))
+        merge(self.find_raw(text, false))
     }
 
     /// Every rule's hits, not yet joined.
-    fn find_raw(&self, text: &str) -> Vec<Span> {
+    fn find_raw(&self, text: &str, post_scan: bool) -> Vec<Span> {
         let marks: Vec<(usize, usize)> = self
             .marks
             .iter()
@@ -216,6 +226,9 @@ impl Engine {
         let mut memo = validators::Memo::default();
         let mut raw = Vec::new();
         for (rank, rule) in self.rules.iter().enumerate() {
+            if rule.post_scan_only && !post_scan {
+                continue;
+            }
             // Reports the hit of one match; returns the earliest start of the next hit.
             let mut take = |caps: &regex::Captures| {
                 let Some(hit) = caps.name("hit") else {

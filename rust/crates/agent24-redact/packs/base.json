@@ -69,12 +69,12 @@
     {
       "id": "github-token",
       "category": "credential",
-      "pattern": "gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+      "pattern": "gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
     },
     {
       "id": "aws-access-key",
       "category": "credential",
-      "pattern": "AKIA[0-9A-Z]{16}"
+      "pattern": "(?:AKIA|ASIA)[0-9A-Z]{16}"
     },
     {
       "id": "slack-token",
@@ -85,6 +85,18 @@
       "id": "bearer",
       "category": "credential",
       "pattern": "(?i:bearer)(?P<resume>)[{{sp}}]{1,4}[^{{sp}}]{16,}"
+    },
+    {
+      "id": "short-bearer",
+      "category": "credential",
+      "pattern": "(?i:bearer)(?P<resume>)[ \\t]{1,4}[A-Za-z0-9._~+/-]{1,15}=*",
+      "not_before": "A-Za-z0-9_-"
+    },
+    {
+      "id": "cookie-header",
+      "category": "credential",
+      "pattern": "(?i:(?:set-)?cookie)[ \\t]*:[ \\t]*(?P<hit>[^{{sp}}=;]+=[^\\r\\n]*)",
+      "not_before": "A-Za-z0-9_-"
     },
     {
       "id": "assigned-value",
@@ -133,11 +145,23 @@
       "validator": "cn_id"
     },
     {
+      "id": "review-id",
+      "category": "id_card",
+      "pattern": "[0-9]{19,}|(?P<hit>[0-9]{17}[0-9Xx])",
+      "post_scan_only": true
+    },
+    {
       "id": "bank-card",
       "category": "bank_card",
       "pattern": "[0-9]{3,19}(?:{{join}}[0-9]{3,19}){0,5}",
       "not_before": "0-9",
       "validator": "luhn"
+    },
+    {
+      "id": "review-long-digits",
+      "category": "bank_card",
+      "pattern": "[0-9]{15,}",
+      "post_scan_only": true
     },
     {
       "id": "path-unix",
@@ -166,6 +190,12 @@
       "id": "path-unc",
       "category": "path",
       "pattern": "\\x5c\\x5c[^\\x5c{{stop}}]{1,200}\\x5c[^\\x5c{{stop}}][^{{stop}}]*"
+    },
+    {
+      "id": "review-home",
+      "category": "path",
+      "pattern": "(?i:/(?:users|home)/|\\x5cusers\\x5c)[^{{stop}}]*",
+      "post_scan_only": true
     },
     {
       "id": "private-ipv4",
