@@ -275,8 +275,8 @@ pub const PASSTHROUGH_VARS: [&str; 22] = [
     "A24_EMBED_MODEL",
     "A24_GUARDIAN",
     "A24_GUARDIAN_ALWAYS_REVIEW",
-    // UI-76: `reminder_alert::start` reads this; `off` keeps the daemon from
-    // posting notifications and chimes when a Sin90 reminder is due.
+    // `module_notify::start` reads `A24_REMINDER_ALERT`; `off` keeps the daemon
+    // from posting notifications and chimes for a manifest-declared event.
     "A24_REMINDER_ALERT",
     // D0-3: decision-model download consent (`GET /api/v1/decide/profile`).
     // Without it a launchd-started daemon always reports effective tier T0.

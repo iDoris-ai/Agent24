@@ -2512,6 +2512,7 @@ mod tests {
             workspace_id: None,
             created_at: "2026-11-11T00:00:00Z".to_owned(),
             updated_at: "2026-11-11T00:00:00Z".to_owned(),
+            archived_at: None,
         }
     }
 

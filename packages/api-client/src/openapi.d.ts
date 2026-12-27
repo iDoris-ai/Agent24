@@ -746,6 +746,34 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        /**
+         * Rename or archive a session
+         * @description Sets the title, the archive flag, or both. `archived: true` records
+         *     `archived_at` the first time and leaves that timestamp on a later
+         *     archive. `archived: false` clears it. The session stays in the list.
+         */
+        patch: operations["patchSession"];
+        trace?: never;
+    };
+    "/sessions/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a session's messages in chronological order
+         * @description Runs are ordered by creation time and ID, messages by sequence within each run.
+         *     System messages, tool arguments and tool output are excluded.
+         *     Without a limit, returns all messages before the cursor or the whole session.
+         */
+        get: operations["getSessionMessages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -3296,6 +3324,25 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+            /**
+             * Format: date-time
+             * @description When the session was archived; null while it is active.
+             */
+            archived_at: string | null;
+        };
+        SessionMessage: {
+            /** @description Opaque message ID for pagination */
+            id: string;
+            run_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @enum {string} */
+            role: "user" | "assistant" | "tool";
+            /** @description Always null for tools */
+            content: string | null;
+            tool_name: string | null;
+            /** @description Tool execution status */
+            status: string | null;
         };
         SessionCreate: {
             /** @default  */
@@ -3304,6 +3351,12 @@ export interface components {
             channel: string;
             /** @description Omit/null for a legacy-compatible unbound session. */
             workspace_id?: string | null;
+        };
+        /** @description At least one of title or archived. */
+        SessionPatch: {
+            title?: string;
+            /** @description true archives; false clears archived_at. */
+            archived?: boolean;
         };
         /**
          * @description State machine (only legal transitions):
@@ -3666,6 +3719,8 @@ export interface components {
             /** @description Null = each firing creates a transient run */
             session_id?: string | null;
             model_override?: string | null;
+            /** @description Each firing resolves the skill's required capabilities and pins its active revision to the run. An inactive skill or a missing capability fails that firing. Omit or set to null for no skill. */
+            skill_id?: string | null;
         };
         /** @description Open set — M-F adds channel/webhook/email targets */
         DeliveryTarget: {
@@ -7008,6 +7063,65 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    patchSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionPatch"];
+            };
+        };
+        responses: {
+            /** @description Updated session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getSessionMessages: {
+        parameters: {
+            query?: {
+                /** @description Exclusive message ID. Use the first ID on a page to load older messages. */
+                before?: string;
+                /** @description Return at most this many of the most recent matching messages, oldest first. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session messages */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        messages: components["schemas"]["SessionMessage"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
         };
     };

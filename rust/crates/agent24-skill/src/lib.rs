@@ -21,8 +21,8 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use serde::Serialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::{Deserialize, Serialize};
 use serde_json::Map;
 use sha2::{Digest, Sha256};
 
@@ -48,54 +48,12 @@ const SEGMENT_START_ESCAPED: &str = "<<<agent24-skill\\>>>";
 const KNOWN_FRONTMATTER: &[&str] = &[
     "description",
     "evals",
+    "metadata",
     "mode",
     "name",
     "requires",
     "version",
 ];
-
-/// Capability row copied from `docs/capabilities/REGISTRY.md`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RegisteredCapability {
-    pub id: &'static str,
-    pub name_zh: &'static str,
-}
-
-/// The six ids in `REGISTRY.md`. `mcp-<server>` is admitted separately.
-pub const REGISTERED_CAPABILITIES: &[RegisteredCapability] = &[
-    RegisteredCapability {
-        id: "model-gateway",
-        name_zh: "本地模型网关",
-    },
-    RegisteredCapability {
-        id: "nostr-dm",
-        name_zh: "Nostr 私信",
-    },
-    RegisteredCapability {
-        id: "nostr-friend",
-        name_zh: "Nostr 好友",
-    },
-    RegisteredCapability {
-        id: "nostr-group",
-        name_zh: "Nostr 群组",
-    },
-    RegisteredCapability {
-        id: "nostr-identity",
-        name_zh: "Nostr 身份",
-    },
-    RegisteredCapability {
-        id: "nostr-relay",
-        name_zh: "Nostr 中继",
-    },
-    RegisteredCapability {
-        id: "documents",
-        name_zh: "文档",
-    },
-];
-
-pub fn registered_capability(id: &str) -> Option<&'static RegisteredCapability> {
-    REGISTERED_CAPABILITIES.iter().find(|row| row.id == id)
-}
 
 /// `[a-z0-9][a-z0-9-]{1,31}` from `REGISTRY.md`.
 pub fn is_capability_id_shape(id: &str) -> bool {
@@ -124,7 +82,7 @@ pub fn is_mcp_capability_id(id: &str) -> bool {
 }
 
 fn is_admitted_capability(id: &str) -> bool {
-    registered_capability(id).is_some() || is_mcp_capability_id(id)
+    is_capability_id_shape(id)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -226,6 +184,26 @@ fn presence(value: Option<&str>) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DoneWhen {
+    ToolSucceeded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillDelivery {
+    pub capability: String,
+    pub tool: String,
+    pub done_when: DoneWhen,
+}
+
+fn serialize_delivery<S: serde::Serializer>(
+    delivery: &Option<SkillDelivery>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serde_json::json!({ "agent24": { "delivery": delivery } }).serialize(serializer)
+}
+
 /// Parsed `SKILL.md`. Unknown frontmatter keys are listed in `ineffective` and dropped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SkillManifest {
@@ -237,6 +215,12 @@ pub struct SkillManifest {
     /// Eval path. An empty string is an empty eval list (`evals: []`), not a path.
     pub evals: String,
     pub mode: SkillMode,
+    #[serde(
+        rename = "metadata",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_delivery"
+    )]
+    pub delivery: Option<SkillDelivery>,
     /// Frontmatter keys that were dropped, sorted. Includes `allowed-tools` when present.
     pub ineffective: Vec<String>,
     /// Bytes after the closing frontmatter fence.
@@ -250,7 +234,7 @@ impl SkillManifest {
         requires.sort_unstable();
         requires.dedup();
         let requires = requires.join("\n");
-        digest_parts(&[
+        let mut parts = vec![
             "skill",
             self.name.as_str(),
             slots.kind,
@@ -261,7 +245,18 @@ impl SkillManifest {
             self.evals.as_str(),
             self.mode.as_str(),
             self.body.as_str(),
-        ])
+        ];
+        if let Some(delivery) = &self.delivery {
+            let done_when = match delivery.done_when {
+                DoneWhen::ToolSucceeded => "tool_succeeded",
+            };
+            parts.extend([
+                delivery.capability.as_str(),
+                delivery.tool.as_str(),
+                done_when,
+            ]);
+        }
+        digest_parts(&parts)
     }
 }
 
@@ -427,6 +422,12 @@ fn parse_markdown(markdown: &str, imported: bool) -> Result<SkillManifest, Skill
     let description = parse_description(lookup(&pairs, "description"), &mut ineffective)?;
     let requires = parse_requires(lookup(&pairs, "requires"))?;
     let evals = parse_evals(lookup(&pairs, "evals"))?;
+    let delivery = value
+        .get("metadata")
+        .and_then(|metadata| metadata.get("agent24"))
+        .and_then(|agent24| agent24.get("delivery"))
+        .map(parse_delivery)
+        .transpose()?;
     ineffective.sort_unstable();
     Ok(SkillManifest {
         name,
@@ -435,9 +436,24 @@ fn parse_markdown(markdown: &str, imported: bool) -> Result<SkillManifest, Skill
         requires,
         evals,
         mode,
+        delivery,
         ineffective,
         body: body.to_string(),
     })
+}
+
+fn parse_delivery(value: &serde_yaml::Value) -> Result<SkillDelivery, SkillError> {
+    let delivery = SkillDelivery::deserialize(value)
+        .map_err(|err| SkillError::manifest(format!("metadata.agent24.delivery: {err}")))?;
+    if !is_capability_id_shape(&delivery.capability) {
+        return Err(SkillError::manifest(
+            "delivery.capability is not a capability id",
+        ));
+    }
+    if delivery.tool.trim().is_empty() {
+        return Err(SkillError::manifest("delivery.tool is empty"));
+    }
+    Ok(delivery)
 }
 
 fn refuse_bom(text: &str, eval: bool) -> Result<(), SkillError> {

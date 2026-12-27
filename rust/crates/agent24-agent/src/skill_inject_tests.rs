@@ -448,6 +448,7 @@ async fn a_workspace_bound_session_with_a_skill_id_is_refused_at_admission() {
             workspace_id: Some(agent24_protocol::WorkspaceId::parse(WORKSPACE_ID).unwrap()),
             created_at: "2026-09-19T00:00:00.000Z".into(),
             updated_at: "2026-09-19T00:00:00.000Z".into(),
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -523,10 +524,68 @@ async fn a_pin_whose_digest_does_not_match_its_revision_is_refused() {
     assert_eq!(count(&store, "run_source_tags").await, 0);
 }
 
-/// Inbound runs and scheduled self-wake runs cannot carry a skill. Nothing is
-/// written, even though the same id is admitted for an ordinary start.
 #[tokio::test]
-async fn inbound_and_scheduled_runs_with_a_skill_id_start_nothing() {
+async fn a_scheduled_run_carries_and_pins_its_skill() {
+    let (manager, _sink, store) = manager_with(recording()).await;
+    activate(
+        &store,
+        "weekly-report",
+        StoredOrigin::User,
+        &["documents"],
+        SKILL_BODY,
+    )
+    .await;
+    let run = manager
+        .start_run_with_schedule(
+            with_skill("weekly-report"),
+            Some("sched_1".to_owned()),
+            Some(&Providers(vec![("documents", vec!["documents"])])),
+        )
+        .await
+        .unwrap();
+    let run = wait_terminal(&store, &run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(run.schedule_id.as_deref(), Some("sched_1"));
+    let pinned = store.get_run_skill_pin(&run.id).await.unwrap().unwrap();
+    assert_eq!(pinned.pin.skill_id, "weekly-report");
+    assert_eq!(pinned.pin.body_revision_id, "rev_weekly-report_1.0.0_b");
+    assert_eq!(
+        pinned.pin.providers_json,
+        r#"{"documents":"documents@1.0"}"#
+    );
+}
+
+#[tokio::test]
+async fn a_scheduled_run_with_a_missing_capability_fails_with_the_reason() {
+    let (manager, _sink, store) = manager_with(recording()).await;
+    activate(
+        &store,
+        "weekly-report",
+        StoredOrigin::User,
+        &["documents"],
+        SKILL_BODY,
+    )
+    .await;
+    let err = manager
+        .start_run_with_schedule(
+            with_skill("weekly-report"),
+            Some("sched_1".to_owned()),
+            Some(&Providers(vec![])),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            AgentError::Skill(SkillAdmissionError::CapabilityMissing { capability, .. }) if capability == "documents"
+        ),
+        "{err:?}"
+    );
+    nothing_started(&store).await;
+}
+
+#[tokio::test]
+async fn inbound_runs_with_a_skill_id_start_nothing() {
     let provider = recording();
     let (manager, _sink, store) = manager_with(provider.clone()).await;
     activate(&store, "weekly-report", StoredOrigin::User, &[], SKILL_BODY).await;
@@ -544,18 +603,9 @@ async fn inbound_and_scheduled_runs_with_a_skill_id_start_nothing() {
     assert!(
         matches!(
             &err,
-            AgentError::Skill(SkillAdmissionError::NotAdmitted { .. })
-        ),
-        "{err:?}"
-    );
-    let err = manager
-        .start_run_with_schedule(with_skill("weekly-report"), Some("sched_1".to_owned()))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            AgentError::Skill(SkillAdmissionError::NotAdmitted { .. })
+            AgentError::Skill(SkillAdmissionError::NotAdmitted {
+                reason: "inbound runs cannot carry skill_id"
+            })
         ),
         "{err:?}"
     );

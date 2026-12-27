@@ -70,6 +70,8 @@ use shutdown::stop_supervisors;
 use startup::{mints_product_host, validate_auth_startup};
 use state::workspace_recovery_instant_at;
 
+type ScheduleComponents = Arc<std::sync::OnceLock<std::sync::Weak<AppState>>>;
+
 /// Adapts the run manager and the module deliverer to the scheduler's
 /// `RunTrigger` (design `docs/design/ME4-S1-scheduler-callback.md` §3.3) — a
 /// fired schedule becomes either a background run tagged with the schedule
@@ -78,8 +80,7 @@ use state::workspace_recovery_instant_at;
 ///
 /// Named `KernelTrigger` (not `RunManagerTrigger`, its ME4-1.2.2b2/b3 working
 /// name) because it now speaks for BOTH arms of the kernel's own trigger
-/// interface, not just `RunManager`: the `AgentRun` arm is the original
-/// `RunManagerTrigger` body, byte-identical, wrapped to classify into
+/// interface, not just `RunManager`: the `AgentRun` arm classifies into
 /// `FireOutcome` (`Ok(run_id)` -> `AgentRun`, `Err(e)` -> `Failed`). The
 /// `Module` arm delegates to `ModuleDeliverer` (`scheduler_deliver.rs`), which
 /// is `Deferred(MountPending)` for every fire until `server::serve` calls
@@ -90,6 +91,7 @@ use state::workspace_recovery_instant_at;
 /// module row — the tick itself never does (design §3.2).
 struct KernelTrigger {
     runs: Arc<agent24_agent::RunManager>,
+    components: ScheduleComponents,
     deliverer: Arc<crate::scheduler_deliver::ModuleDeliverer>,
 }
 
@@ -105,6 +107,7 @@ impl agent24_scheduler::RunTrigger for KernelTrigger {
                     prompt,
                     session_id,
                     model_override,
+                    skill_id,
                 } = action;
                 let create = agent24_protocol::RunCreate {
                     thinking: None,
@@ -120,14 +123,33 @@ impl agent24_scheduler::RunTrigger for KernelTrigger {
                     // Normal.
                     mode: agent24_protocol::RunMode::Normal,
                     knowledge_binding_id: None,
-                    skill_id: None,
+                    skill_id: skill_id.clone(),
                 };
+                let state = self.components.get().and_then(std::sync::Weak::upgrade);
+                let providers = state
+                    .as_deref()
+                    .map(crate::component_routes::ComponentProviders::new);
                 match self
                     .runs
-                    .start_run_with_schedule(create, Some(invocation.schedule_id.clone()))
+                    .start_run_with_schedule(
+                        create,
+                        Some(invocation.schedule_id.clone()),
+                        providers
+                            .as_ref()
+                            .map(|p| p as &dyn agent24_agent::SkillProviderSource),
+                    )
                     .await
                 {
                     Ok(run) => agent24_scheduler::FireOutcome::AgentRun { run_id: run.id },
+                    Err(agent24_agent::AgentError::Skill(err)) => {
+                        agent24_scheduler::FireOutcome::Failed {
+                            reason: format!(
+                                "{}: {}",
+                                err.code(),
+                                crate::runs::skill_error_details(&err).1
+                            ),
+                        }
+                    }
                     Err(err) => agent24_scheduler::FireOutcome::Failed {
                         reason: err.to_string(),
                     },
@@ -527,7 +549,14 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             "/api/v1/sessions",
             post(crate::runs::create_session).get(crate::runs::list_sessions),
         )
-        .route("/api/v1/sessions/{id}", get(crate::runs::get_session))
+        .route(
+            "/api/v1/sessions/{id}",
+            get(crate::runs::get_session).patch(crate::runs::patch_session),
+        )
+        .route(
+            "/api/v1/sessions/{id}/messages",
+            get(crate::runs::get_session_messages),
+        )
         // KB-SOP-01a (#1669): read only; see source_floor.rs.
         .route(
             "/api/v1/sessions/{id}/source-floor",

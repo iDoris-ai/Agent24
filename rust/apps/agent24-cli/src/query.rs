@@ -26,6 +26,25 @@ pub enum SessionAction {
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
+    /// 改标题
+    Rename { id: String, title: String },
+    /// 归档；`--undo` 取消归档
+    Archive {
+        id: String,
+        /// 取消归档
+        #[arg(long)]
+        undo: bool,
+    },
+    #[command(about = "按时间顺序读取会话消息")]
+    Messages {
+        id: String,
+        #[arg(long, help = "只读取指定消息 ID 之前的消息")]
+        before: Option<String>,
+        #[arg(long, help = "最多返回最近的指定条数")]
+        limit: Option<u32>,
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -155,6 +174,11 @@ enum Read {
     Session {
         id: String,
     },
+    SessionMessages {
+        id: String,
+        before: Option<String>,
+        limit: Option<u32>,
+    },
     Run {
         id: String,
     },
@@ -213,11 +237,66 @@ impl View {
 }
 
 pub async fn session(action: SessionAction) -> Result<(), String> {
-    let (read, json) = match action {
-        SessionAction::List { json } => (Read::Sessions, json),
-        SessionAction::Get { id, json } => (Read::Session { id }, json),
-    };
-    run(read, json).await
+    match action {
+        SessionAction::List { json } => run(Read::Sessions, json).await,
+        SessionAction::Get { id, json } => run(Read::Session { id }, json).await,
+        SessionAction::Messages {
+            id,
+            before,
+            limit,
+            json,
+        } => run(Read::SessionMessages { id, before, limit }, json).await,
+        SessionAction::Rename { id, title } => {
+            patch_session(&id, serde_json::json!({ "title": title })).await
+        }
+        SessionAction::Archive { id, undo } => {
+            patch_session(&id, serde_json::json!({ "archived": !undo })).await
+        }
+    }
+}
+
+async fn patch_session(id: &str, body: Value) -> Result<(), String> {
+    reject_blank(id)?;
+    let ep = super::connect().await?;
+    let result = async {
+        let response = super::bearer(
+            &ep,
+            super::client()
+                .patch(format!(
+                    "{}/api/v1/sessions/{}",
+                    ep.base,
+                    super::qs_encode(id)
+                ))
+                .json(&body),
+        )
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+        let status = response.status();
+        let text = response.text().await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(format!("daemon returned {status}: {text}"));
+        }
+        let parsed: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("daemon returned {status} but the body is not JSON: {e}"))?;
+        render(
+            &parsed,
+            View::one(&[
+                "id",
+                "title",
+                "channel",
+                "workspace_id",
+                "created_at",
+                "updated_at",
+                "archived_at",
+            ]),
+        )
+    }
+    .await;
+    super::finish(ep).await;
+    println!("{}", result?);
+    Ok(())
 }
 
 pub async fn run_cmd(action: RunAction) -> Result<(), String> {
@@ -334,6 +413,7 @@ fn with_query(path: &str, pairs: &[(&str, Option<&str>)]) -> String {
 
 fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
     if let Read::Session { id }
+    | Read::SessionMessages { id, .. }
     | Read::Run { id }
     | Read::Schedule { id }
     | Read::Approval { id }
@@ -362,8 +442,23 @@ fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
                 "workspace_id",
                 "created_at",
                 "updated_at",
+                "archived_at",
             ]),
         ),
+        Read::SessionMessages { id, before, limit } => {
+            let limit = limit.map(|n| n.to_string());
+            (
+                reqwest::Method::GET,
+                with_query(
+                    &format!("/api/v1/sessions/{}/messages", super::qs_encode(id)),
+                    &[("before", before.as_deref()), ("limit", limit.as_deref())],
+                ),
+                View::rows(
+                    "messages",
+                    &["id", "role", "content", "tool_name", "status"],
+                ),
+            )
+        }
         Read::Run { id } => (
             reqwest::Method::GET,
             format!("/api/v1/runs/{}", super::qs_encode(id)),
@@ -687,6 +782,23 @@ mod tests {
         };
     }
 
+    #[test]
+    fn session_messages_parses() {
+        crate::Cli::try_parse_from(["agent24", "session", "messages", "s1"]).unwrap();
+    }
+
+    case!(
+        session_messages_gets_older_messages,
+        Read::SessionMessages {
+            id: "s1".into(),
+            before: Some("r:2".into()),
+            limit: Some(1)
+        },
+        "GET /api/v1/sessions/s1/messages?before=r%3A2&limit=1 HTTP/1.1",
+        r#"{"messages":[{"id":"r:1","run_id":"r","created_at":"2026-12-01T00:00:00Z","role":"tool","content":null,"tool_name":"lookup","status":"completed"}]}"#,
+        "lookup  completed"
+    );
+
     case!(
         session_list_gets_sessions,
         Read::Sessions,
@@ -911,7 +1023,7 @@ mod tests {
     /// Exhaustive on purpose (no wildcard): adding a `Read` variant is a
     /// compile error here until its contract is declared. Returns a stable
     /// variant id (0..VARIANTS) used by the completeness check below.
-    const VARIANTS: usize = 19;
+    const VARIANTS: usize = 20;
     fn variant_id(read: &Read) -> usize {
         match read {
             Read::Sessions => 0,
@@ -933,6 +1045,7 @@ mod tests {
             Read::DecideProfile => 16,
             Read::PeerRuns => 17,
             Read::Approval { .. } => 18,
+            Read::SessionMessages { .. } => 19,
         }
     }
 
@@ -953,6 +1066,15 @@ mod tests {
         vec![
             (Read::Sessions, "Session", Wrap::Inline("listSessions")),
             (Read::Session { id: id() }, "Session", Wrap::None),
+            (
+                Read::SessionMessages {
+                    id: id(),
+                    before: None,
+                    limit: None,
+                },
+                "SessionMessage",
+                Wrap::Inline("getSessionMessages"),
+            ),
             (Read::Run { id: id() }, "Run", Wrap::None),
             (Read::PeerRuns, "PeerRun", Wrap::Inline("listPeerRuns")),
             (Read::Usage, "Usage", Wrap::None),

@@ -205,6 +205,7 @@ async fn public_session_and_run_repositories_roundtrip_workspace_identity_and_le
         workspace_id: Some(workspace_id.clone()),
         created_at: TS.into(),
         updated_at: TS.into(),
+        archived_at: None,
     };
     let legacy_session = Session {
         id: "sess_legacy".into(),
@@ -213,6 +214,7 @@ async fn public_session_and_run_repositories_roundtrip_workspace_identity_and_le
         workspace_id: None,
         created_at: TS.into(),
         updated_at: TS.into(),
+        archived_at: None,
     };
     store.insert_session(&bound_session).await.unwrap();
     store.insert_session(&legacy_session).await.unwrap();
@@ -317,6 +319,7 @@ async fn public_session_and_run_repositories_roundtrip_workspace_identity_and_le
         workspace_id: Some(missing),
         created_at: TS.into(),
         updated_at: TS.into(),
+        archived_at: None,
     };
     assert!(store.insert_session(&missing_session).await.is_err());
 }

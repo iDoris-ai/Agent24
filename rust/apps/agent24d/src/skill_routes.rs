@@ -2155,7 +2155,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{value}");
         assert_eq!(value["error"]["code"], "skill_body_too_large");
-        let unknown = "---\nname: weekly-report\ndescription: 周报\nrequires: [not-a-capability]\n---\nhello\n";
+        let unknown = "---\nname: weekly-report\ndescription: 周报\nrequires: [Not_A_Capability]\n---\nhello\n";
         let (status, value) = call(
             &state,
             "POST",
@@ -2574,6 +2574,51 @@ mod tests {
             "{report:?}"
         );
         assert!(state.store.list_skill_revisions().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reinstall_persists_delivery_only_changes() {
+        let store = Store::open_memory().await.unwrap();
+        for (version, delivery) in [
+            ("1.0.0", None),
+            ("1.1.0", Some(("nostr-dm", "send"))),
+            ("1.2.0", Some(("mail", "send"))),
+            ("1.3.0", Some(("mail", "send_report"))),
+            ("1.4.0", None),
+        ] {
+            let metadata = delivery.map_or_else(String::new, |(capability, tool)| {
+                format!(
+                    "metadata:\n  agent24:\n    delivery:\n      capability: {capability}\n      tool: {tool}\n      done_when: tool_succeeded\n"
+                )
+            });
+            let loaded = LoadedSkill {
+                dir_name: "weekly-report".to_owned(),
+                markdown: format!(
+                    "---\nname: weekly-report\nversion: {version}\ndescription: 周报\nrequires: []\nevals: []\n{metadata}---\nhello\n"
+                ),
+                ingested: BTreeMap::new(),
+                skipped: Vec::new(),
+            };
+            let installed = install_loaded(&store, &loaded)
+                .await
+                .map_err(|err| err.code_message())
+                .unwrap();
+            let revision = store
+                .get_skill_revision(&installed.response.body_revision_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let markdown = std::str::from_utf8(&revision.content).unwrap();
+            let stored = agent24_skill::parse_skill_markdown(markdown).unwrap();
+            assert_eq!(
+                stored
+                    .delivery
+                    .as_ref()
+                    .map(|d| (d.capability.as_str(), d.tool.as_str())),
+                delivery,
+                "{version}"
+            );
+        }
     }
 
     #[tokio::test]
