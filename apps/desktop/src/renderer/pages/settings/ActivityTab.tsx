@@ -12,17 +12,19 @@ function showCount(n: number | null): string {
   return n === null ? PLACEHOLDER : String(n)
 }
 
-/** Runs, plus four figures from the same `listRuns` feed. A figure that
- *  cannot be computed renders an em dash. */
 export function ActivityTab() {
   const t = useT(settingsMessages)
   const [stats, setStats] = useState<ActivityNumbers | null>(null)
+  const [mismatches, setMismatches] = useState<number | null>(null)
   const seq = useRef(0)
 
   useEffect(() => {
     let alive = true
     const load = () => {
       const ticket = ++seq.current
+      void window.agent24.chatHistory?.mismatchCount?.().then(count => {
+        if (alive && ticket === seq.current) setMismatches(count)
+      }).catch(() => {})
       listRuns()
         .then((runs) => {
           if (alive && ticket === seq.current) setStats(summarizeActivity(runs))
@@ -37,12 +39,13 @@ export function ActivityTab() {
   }, [])
 
   const view = stats ?? summarizeActivity(null)
-  const cards: { label: 'activity.running' | 'activity.waiting' | 'activity.failedToday' | 'activity.tokensToday'; value: number | null }[] = [
+  const cards = [
     { label: 'activity.running', value: view.running },
     { label: 'activity.waiting', value: view.waiting },
     { label: 'activity.failedToday', value: view.failedToday },
     { label: 'activity.tokensToday', value: view.tokensToday },
-  ]
+    { label: 'activity.chatMismatches', value: mismatches },
+  ] as const
 
   return (
     <div>

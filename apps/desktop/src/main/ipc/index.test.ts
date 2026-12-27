@@ -123,6 +123,7 @@ vi.mock('../backend-manager', () => ({
 }))
 
 import { IpcChannels } from '../../shared/ipc-types'
+import { uploadChatHistory } from '../chat-history-upload'
 import { createIpcGuard } from './guard'
 import { reachesHostInterface, reachesPresenceChannel, registerIpcHandlers, resetLastCommExportForTests } from './index'
 
@@ -132,6 +133,7 @@ const mainWindow = { isDestroyed: () => false, webContents: { mainFrame } }
 const trustedEvent = { senderFrame: mainFrame, sender: { isDestroyed: () => false, send: vi.fn() } }
 
 let daemon: http.Server
+let sessionReply: { status: number; data: unknown } | null = null
 const settingsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'a24-omlx-settings-'))
 let seen: { method?: string; url?: string; auth?: string; body: string }[] = []
 // A-3: what GET /api/v1/attached lists, and an optional forced failure for
@@ -154,7 +156,11 @@ beforeAll(async () => {
     req.on('end', () => {
       if (!(req.method === 'GET' && req.url === '/api/v1/comm/identity') && !(req.method === 'GET' && req.url?.startsWith('/api/v1/approvals/')) && !(req.method === 'GET' && req.url === '/api/v1/os') && !(req.method === 'GET' && req.url === '/api/v1/attached') && !(req.method === 'GET' && req.url === '/api/v1/comm/relay')) seen.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: Buffer.concat(chunks).toString() })
       res.setHeader('Content-Type', 'application/json')
-      if (presenceGate && req.method === 'POST' && (req.url === '/api/v1/schedules' || req.url?.startsWith('/api/v1/approvals/'))) {
+      if (req.method === 'GET' && req.url === '/api/v1/sessions/chat_check/messages') {
+        if (!sessionReply) return res.destroy()
+        res.statusCode = sessionReply.status
+        res.end(JSON.stringify(sessionReply.data))
+      } else if (presenceGate && req.method === 'POST' && (req.url === '/api/v1/schedules' || req.url?.startsWith('/api/v1/approvals/'))) {
         const grant = req.headers['x-agent24-elevation']
         elevationHeaders.push(typeof grant === 'string' ? grant : undefined)
         if (grant !== 'grant-1') {
@@ -1936,6 +1942,77 @@ describe('A4 oMLX IPC hardening', () => {
 
 // The node-daemon-era `modules:*` IPC (A5 on main) was deleted outright by
 // REV-01 on ab/core: its tests went with the handlers.
+
+describe('R-31a chat history reconciliation', () => {
+  const at = '2026-11-08T00:00:00.000Z'
+  const record = {
+    format: 'agent24.desktop.chat-history', version: 3, id: 'chat_check', title: 'private title',
+    title_source: 'prompt', group_id: null, archived_at: null, runs: [], pending: [], initiator: 'user', unseen: [],
+    created_at: at, updated_at: at,
+    messages: [
+      { role: 'user', content: 'private question', at, delivered: true },
+      { role: 'assistant', content: 'private reply', at, run_id: null, latency: null },
+    ],
+  }
+  const count = () => call(IpcChannels.ChatHistoryMismatchCount)
+  const check = () => call(IpcChannels.ChatHistoryReconcile, record)
+
+  it('reads the imported directory once on request and ignores message metadata', async () => {
+    await call(IpcChannels.ChatHistorySave, record)
+    const result = await uploadChatHistory(settingsDir, async ({ id, messages }) => {
+      sessionReply = { status: 200, data: { messages: messages.map(({ role, content }) => ({ role, content, run_id: 'run_import' })) } }
+      return { ok: true, data: { id, status: 'imported' } }
+    })
+    expect(result.imported).toBe(1)
+    const local = await call(IpcChannels.ChatHistoryGet, record.id)
+    expect(seen).toHaveLength(0)
+    await call(IpcChannels.ChatHistoryReconcile, local)
+    expect(await count()).toBe(0)
+    expect(seen).toMatchObject([{ method: 'GET', url: '/api/v1/sessions/chat_check/messages', body: '' }])
+    expect(await call(IpcChannels.ChatHistoryGet, record.id)).toEqual(record)
+    await call(IpcChannels.ChatHistoryDelete, record.id)
+  })
+
+  it('counts each position once across opens and logs only ID, position and category', async () => {
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const initial = await count()
+      sessionReply = { status: 200, data: { messages: [{ role: 'user', content: 'private question ' }] } }
+      await check()
+      expect(await count()).toBe(initial + 2)
+      sessionReply = { status: 200, data: { messages: [
+        { role: 'assistant', content: 'private question' }, { role: 'user', content: 'another' }, { role: 'tool', content: null },
+      ] } }
+      await check()
+      expect(await count()).toBe(initial + 5)
+      expect(log.mock.calls).toEqual(['content', 'local_only', 'role', 'role', 'kernel_only'].map((category, i) =>
+        ['[chat-history]', { id: record.id, position: [1, 2, 1, 2, 3][i], category }]))
+    } finally { log.mockRestore() }
+  })
+
+  it('skips failed and malformed replies with one private debug entry each', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    try {
+      const initial = await count()
+      const replies = [
+        null,
+        { status: 503, data: { messages: [], error: 'private' } },
+        { status: 200, data: { messages: [{ role: 'user', content: 'private' }, {}] } },
+      ]
+      for (const reply of replies) {
+        sessionReply = reply
+        await check()
+      }
+      expect(await count()).toBe(initial)
+      expect(debug.mock.calls).toEqual(replies.map(() => ['[chat-history] reconciliation skipped', record.id]))
+    } finally { debug.mockRestore() }
+  })
+
+  it('rejects an invalid record ID before any request', async () => {
+    await expect(call(IpcChannels.ChatHistoryReconcile, { ...record, id: '../other' })).rejects.toThrow('Invalid chat history record')
+    expect(seen).toHaveLength(0)
+  })
+})
 
 describe('UI-02 chat history IPC', () => {
   it('saves, lists, reads, deletes and clears through the guarded handlers', async () => {
