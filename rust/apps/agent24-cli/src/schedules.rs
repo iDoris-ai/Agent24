@@ -30,6 +30,8 @@ pub enum SchedulesAction {
     RunNow { id: String },
     /// Suspend a module-owned schedule
     Suspend { id: String },
+    #[command(about = "恢复已暂停的模块定时任务")]
+    Resume { id: String },
 }
 
 #[derive(Args)]
@@ -317,6 +319,16 @@ async fn schedules(ep: &Endpoint, action: SchedulesAction) -> Result<String, Str
                 ep,
                 Method::POST,
                 &format!("/api/v1/schedules/{id}/suspend"),
+                None,
+            )
+            .await?
+        }
+        SchedulesAction::Resume { id } => {
+            let id = segment(&id)?;
+            write_schedule(
+                ep,
+                Method::POST,
+                &format!("/api/v1/schedules/{id}/resume"),
                 None,
             )
             .await?
