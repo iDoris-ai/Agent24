@@ -60,6 +60,8 @@ impl BundledCatalog {
     pub fn scan(resources: &Path, policy: &Policy) -> Self {
         let mut entries = BTreeMap::new();
         let Ok(dir) = std::fs::read_dir(resources) else {
+            skip_candidate(resources, "directory missing or unreadable");
+            warn_if_empty(resources, &entries);
             return Self { entries };
         };
         // User-trusted publishers are not first-party installer packages.
@@ -76,35 +78,57 @@ impl BundledCatalog {
             if file_type.is_symlink() || !file_type.is_dir() {
                 continue;
             }
-            let Ok(yaml) = std::fs::read_to_string(path.join("domain-os.yml")) else {
+            let yaml_path = path.join("domain-os.yml");
+            let Ok(yaml) = std::fs::read_to_string(&yaml_path) else {
                 continue;
             };
-            let Ok(manifest) = DomainOsManifest::from_yaml(&yaml) else {
+            let manifest = match DomainOsManifest::from_yaml(&yaml) {
+                Ok(manifest) => manifest,
+                Err(err) => {
+                    skip_candidate(&yaml_path, &err.to_string());
+                    continue;
+                }
+            };
+            // `documents-module` / `sin90-module` (stage-*-module.sh). A directory
+            // without the suffix is already the package name.
+            let Some(expected) = expected_package_name(&path) else {
+                skip_candidate(&path, "directory name is not a package name");
                 continue;
             };
+            if manifest.name() != expected {
+                tracing::warn!(
+                    path = %path.display(),
+                    manifest = manifest.name(),
+                    expected,
+                    reason = "manifest name does not match the directory",
+                    "bundled catalog skipped candidate"
+                );
+                continue;
+            }
             // Off macOS the signature policy accepts every path, so a missing
             // program is not a first-party binary.
             let Some(command) = manifest.spawn().map(|spawn| spawn.command.as_str()) else {
                 continue;
             };
-            if !path.join(command).is_file() {
+            let program = path.join(command);
+            if !program.is_file() {
+                skip_candidate(&program, "program missing");
                 continue;
             }
-            if first_party
-                .verify(
-                    &path,
-                    command,
-                    agent24_components::sign::VerifyMode::AtRest,
-                    &cancel,
-                )
-                .is_err()
-            {
+            if let Err(err) = first_party.verify(
+                &path,
+                command,
+                agent24_components::sign::VerifyMode::AtRest,
+                &cancel,
+            ) {
+                skip_candidate(&path, &err.to_string());
                 continue;
             }
             entries
                 .entry(manifest.name().to_owned())
                 .or_insert_with(|| manifest.warmup_priority());
         }
+        warn_if_empty(resources, &entries);
         Self { entries }
     }
 
@@ -118,13 +142,17 @@ impl BundledCatalog {
         self.entries.keys().cloned().collect()
     }
 
-    /// Lower `warmup_priority` first; missing is 0; ties are by name.
+    /// Lower rank first. A missing `warmup_priority` is 0, on purpose: Sin90's
+    /// manifest is in another repository and omits the field, and documents
+    /// sets 1 so it warms after that default. Equal ranks break ties by name.
     #[must_use]
     pub fn warmup_order(&self) -> Vec<String> {
+        /// Missing `warmup_priority`. Do not treat omission as "last".
+        const DEFAULT_WARMUP_PRIORITY: i32 = 0;
         let mut rows: Vec<(&str, i32)> = self
             .entries
             .iter()
-            .map(|(name, priority)| (name.as_str(), priority.unwrap_or(0)))
+            .map(|(name, priority)| (name.as_str(), priority.unwrap_or(DEFAULT_WARMUP_PRIORITY)))
             .collect();
         rows.sort_by(|left, right| left.1.cmp(&right.1).then(left.0.cmp(right.0)));
         rows.into_iter().map(|(name, _)| name.to_owned()).collect()
@@ -136,6 +164,33 @@ impl BundledCatalog {
         Self {
             entries: names.into_iter().map(|name| (name.into(), None)).collect(),
         }
+    }
+}
+
+fn skip_candidate(path: &Path, reason: &str) {
+    tracing::warn!(path = %path.display(), reason, "bundled catalog skipped candidate");
+}
+
+fn warn_if_empty(resources: &Path, entries: &BTreeMap<String, Option<i32>>) {
+    if entries.is_empty() {
+        tracing::warn!(
+            path = %resources.display(),
+            reason = "no verified package",
+            "bundled catalog is empty"
+        );
+    }
+}
+
+/// Package name implied by an installer resource directory.
+///
+/// `stage-documents-module.sh` and `stage-sin90-module.sh` copy the package to
+/// `documents-module` and `sin90-module`. The manifest `name` is `documents`
+/// and `sin90`. A directory that does not end in `-module` is the package name.
+fn expected_package_name(dir: &Path) -> Option<&str> {
+    let name = dir.file_name()?.to_str()?;
+    match name.strip_suffix("-module") {
+        Some(package) if !package.is_empty() => Some(package),
+        _ => Some(name),
     }
 }
 
@@ -1036,6 +1091,51 @@ mod tests {
         assert!(catalog.contains("documents"));
         assert!(!catalog.contains("unsigned"));
         assert_eq!(catalog.warmup_order(), ["sin90", "documents"]);
+    }
+
+    /// The documents manifest on disk sets `warmup_priority: 1`. Sin90's
+    /// manifest is not in this repo and omits the field, so the kernel default
+    /// 0 must put it first.
+    #[test]
+    fn real_documents_manifest_warms_after_an_omitted_sin90_priority() {
+        const DOCUMENTS_YAML: &str = include_str!("../../agent24-documents/domain-os.yml");
+        const SIN90_YAML: &str = "\
+name: sin90
+version: \"0.2.1\"
+route_namespace: /api/v1/sin90
+event_module: sin90
+data_dir: ~/.agent24/os/sin90/
+kernel_capabilities: []
+impl_kind: out_of_process_provider
+spawn:
+  command: bin/sin90
+";
+        let documents = DomainOsManifest::from_yaml(DOCUMENTS_YAML).unwrap();
+        let sin90 = DomainOsManifest::from_yaml(SIN90_YAML).unwrap();
+        assert!(sin90.warmup_priority().is_none());
+        assert_eq!(documents.name(), "documents");
+        assert_eq!(documents.warmup_priority(), Some(1));
+        let catalog = BundledCatalog {
+            entries: BTreeMap::from([
+                (sin90.name().to_owned(), sin90.warmup_priority()),
+                (documents.name().to_owned(), documents.warmup_priority()),
+            ]),
+        };
+        assert_eq!(catalog.warmup_order(), ["sin90", "documents"]);
+    }
+
+    #[test]
+    fn catalog_skips_a_manifest_name_that_disagrees_with_the_module_directory() {
+        let root = tempfile::tempdir().unwrap();
+        seal_named(&root.path().join("sin90-module"), "other");
+        seal_named(&root.path().join("documents-module"), "documents");
+        let catalog = BundledCatalog::scan(
+            root.path(),
+            &agent24_os_packages::test_support::signature_policy(),
+        );
+        assert!(catalog.contains("documents"), "{:?}", catalog.names());
+        assert!(!catalog.contains("other"));
+        assert!(!catalog.contains("sin90"));
     }
 
     /// macOS Resources layout: `documents-module` is staged with no integrity
