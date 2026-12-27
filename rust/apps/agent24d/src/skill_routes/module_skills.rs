@@ -11,11 +11,16 @@ use super::tests::call;
 use super::*;
 use crate::domain::tests::mount_skill_packages;
 
-fn write_skill(package: &std::path::Path, name: &str, body: &str) {
+pub(crate) fn write_skill(package: &std::path::Path, name: &str, body: &str) {
+    write_version(package, name, "0.1.0", body);
+}
+
+fn write_version(package: &std::path::Path, name: &str, version: &str, body: &str) {
     let dir = package.join("skills").join(name);
     std::fs::create_dir_all(dir.join("evals")).unwrap();
-    let markdown =
-        format!("---\nname: {name}\ndescription: note\nevals: evals/check.jsonl\n---\n{body}\n");
+    let markdown = format!(
+        "---\nname: {name}\nversion: {version}\ndescription: note\nevals: evals/check.jsonl\n---\n{body}\n"
+    );
     std::fs::write(dir.join("SKILL.md"), markdown).unwrap();
     std::fs::write(
         dir.join("evals/check.jsonl"),
@@ -45,6 +50,24 @@ async fn listed(state: &AppState, id: &str) -> Value {
 }
 
 async fn activate(state: &AppState, id: &str) {
+    let (status, value) = try_activate(state, id).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["result"], "activated");
+}
+
+async fn assert_run_refused(state: &AppState) {
+    let (status, value) = call(
+        state,
+        "POST",
+        "/api/v1/runs",
+        Some(r#"{"prompt":"hi","skill_id":"pkg-note"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(value["error"]["code"], "skill_not_active");
+}
+
+async fn try_activate(state: &AppState, id: &str) -> (StatusCode, Value) {
     let rows = state.store.list_skill_revisions().await.unwrap();
     let revision = |kind| {
         &rows
@@ -70,8 +93,7 @@ async fn activate(state: &AppState, id: &str) {
         .await
         .unwrap();
     let value: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(status, StatusCode::OK, "{value}");
-    assert_eq!(value["result"], "activated");
+    (status, value)
 }
 
 #[tokio::test]
@@ -86,6 +108,7 @@ async fn a_mounted_package_contributes_its_skills_inactive() {
     assert_eq!(row["origin"], "module");
     assert_eq!(row["semver"], "0.1.0");
     assert_eq!(row["active"], false);
+    assert_run_refused(&state).await;
     assert!(
         state
             .store
@@ -95,6 +118,83 @@ async fn a_mounted_package_contributes_its_skills_inactive() {
             .is_empty()
     );
     assert!(!dir.join("skills/pkg-note/RAN").exists());
+}
+
+#[tokio::test]
+async fn package_upgrade_and_rescan_keep_the_activated_pair() {
+    let state = crate::server::tests::state().await;
+    let dir = tempfile::tempdir().unwrap();
+    write_skill(dir.path(), "pkg-note", "first");
+    scan_package_skills(&state.store, "fieldnotes", dir.path()).await;
+    activate(&state, "pkg-note").await;
+    let original = state
+        .store
+        .get_skill_pointer("pkg-note")
+        .await
+        .unwrap()
+        .unwrap();
+    write_version(dir.path(), "pkg-note", "0.2.0", "second");
+    for _ in 0..2 {
+        scan_package_skills(&state.store, "fieldnotes", dir.path()).await;
+        assert_eq!(state.store.list_skill_revisions().await.unwrap().len(), 4);
+        let current = state.store.get_skill_pointer("pkg-note").await.unwrap();
+        assert_eq!(current.as_ref(), Some(&original));
+    }
+}
+
+#[tokio::test]
+async fn module_skill_needs_explicit_activation_and_eval_acceptance() {
+    let state = crate::server::tests::state().await;
+    let dir = tempfile::tempdir().unwrap();
+    write_skill(dir.path(), "pkg-note", "first");
+    std::fs::write(
+        dir.path().join("skills/pkg-note/evals/check.jsonl"),
+        r#"{"input":"i","expect":"missing phrase","judge":"contains"}"#,
+    )
+    .unwrap();
+    scan_package_skills(&state.store, "fieldnotes", dir.path()).await;
+    assert_eq!(listed(&state, "pkg-note").await["active"], false);
+    let (status, value) = try_activate(&state, "pkg-note").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(value["error"]["code"], "skill_eval_failed");
+    assert_eq!(value["error"]["details"]["cases"][0]["passed"], false);
+    assert_run_refused(&state).await;
+    assert!(
+        state
+            .store
+            .get_skill_pointer("pkg-note")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        state
+            .store
+            .list_skill_activations("pkg-note")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn offline_reinstall_drops_skills_missing_from_the_same_package() {
+    let mut state = crate::server::tests::state().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("packages/fieldnotes");
+    write_skill(&dir, "old-note", "old");
+    scan_package_skills(&state.store, "fieldnotes", &dir).await;
+    activate(&state, "old-note").await;
+    std::fs::rename(&dir, tmp.path().join("uninstalled")).unwrap();
+    write_skill(&dir, "new-note", "new");
+    mount_skill_packages(&mut state, tmp.path(), &["fieldnotes"]).await;
+    state
+        .store
+        .deactivate_skills_of_missing_packages(&["fieldnotes"])
+        .await
+        .unwrap();
+    assert_eq!(listed(&state, "old-note").await["active"], false);
+    assert_eq!(listed(&state, "new-note").await["active"], false);
 }
 
 #[tokio::test]

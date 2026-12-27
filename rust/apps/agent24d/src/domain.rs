@@ -3170,6 +3170,35 @@ while f.readline():
         .collect()
     }
 
+    #[tokio::test]
+    async fn failed_package_mount_skips_skill_scan() {
+        let state = crate::server::tests::state().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let packages = tmp.path().join("packages");
+        crate::skill_routes::module_skills::write_skill(
+            &packages.join("remote"),
+            "pkg-note",
+            "hello",
+        );
+        write_package(&packages, "remote");
+        let (_, reports, _) = mount_all_with_refusals(
+            &discovered(&packages),
+            &tmp.path().join("os"),
+            &state.events,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Err("no process host"),
+            &state.module_approval_broker,
+            &[],
+            test_callback_deps().await,
+            Some(&state.store),
+        )
+        .await;
+        assert!(matches!(reports[0].outcome, MountOutcome::Degraded(_)));
+        assert!(state.store.list_skill_revisions().await.unwrap().is_empty());
+    }
+
     pub(crate) async fn mount_skill_packages(
         state: &mut crate::server::AppState,
         root: &Path,

@@ -13,8 +13,7 @@ CREATE TABLE skill_revision (
     content_digest TEXT NOT NULL CHECK (content_digest <> ''),
     content        BLOB NOT NULL,
     created_at     TEXT NOT NULL CHECK (created_at <> ''),
-    package_name   TEXT CHECK (package_name IS NULL OR (origin = 'module' AND package_name <> '')),
-    UNIQUE (skill_id, origin, semver, kind)
+    package_name   TEXT CHECK (package_name IS NULL OR (origin = 'module' AND package_name <> ''))
 );
 
 INSERT INTO skill_revision (
@@ -24,5 +23,8 @@ SELECT revision_id, skill_id, origin, semver, kind, content_digest, content, cre
 FROM saved_skill_revisions;
 DROP TABLE saved_skill_revisions;
 
+-- NULL package names must still deduplicate user and imported revisions.
+CREATE UNIQUE INDEX idx_skill_revision_version
+    ON skill_revision (skill_id, origin, semver, kind, coalesce(package_name, ''));
 CREATE UNIQUE INDEX idx_skill_revision_content
-    ON skill_revision (skill_id, origin, kind, content_digest);
+    ON skill_revision (skill_id, origin, kind, content_digest, coalesce(package_name, ''));

@@ -1272,6 +1272,52 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_adopt_scans_skills_only_after_successful_activation() {
+        for live in [false, true] {
+            let tmp = tempfile::Builder::new()
+                .prefix("a24")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let (app, _, supervisors) = running_daemon(
+                tmp.path(),
+                vec![],
+                agent24_os_proto::supervisor::Timings {
+                    startup: std::time::Duration::from_secs(if live { 10 } else { 1 }),
+                    stop_grace: std::time::Duration::from_secs(1),
+                    ..Default::default()
+                },
+            )
+            .await;
+            let packages = tmp.path().join("packages");
+            let dir = packages.join("sin90");
+            crate::skill_routes::module_skills::write_skill(&dir, "pkg-note", "hello");
+            if live {
+                write_serving_package(&packages, "sin90");
+            } else {
+                seal_named(&dir, "sin90");
+            }
+            let token = Some("testtoken");
+            let (status, body) = call(&app, "POST", "/api/v1/os/sin90/adopt", token, "{}").await;
+            let (list_status, list) = call(&app, "GET", "/api/v1/skills", token, "").await;
+            stop_running(&supervisors).await;
+            if live {
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert_eq!(body["activation"], "live");
+            } else {
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+                assert_eq!(body["error"]["code"], "activation_failed");
+            }
+            assert_eq!(list_status, StatusCode::OK, "{list}");
+            let scanned = list["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["skill_id"] == "pkg-note" && row["origin"] == "module");
+            assert_eq!(scanned, live, "{list}");
+        }
+    }
+
     /// The process starts, then the client is gone. Releasing the handshake
     /// still publishes the namespace: registration is not tied to the request.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

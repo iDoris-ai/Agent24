@@ -1130,6 +1130,23 @@ async fn a_tool_approved_after_the_skill_label_vanished_is_not_executed() {
     assert_eq!(done.error.unwrap().code, "source_policy_unavailable");
 }
 
+#[tokio::test]
+async fn module_skill_rejects_an_ordinary_label() {
+    let (manager, _sink, store) = manager_with(recording()).await;
+    activate(&store, "weekly-report", StoredOrigin::Module, &[], SKILL_BODY).await;
+    let run = manager.start_run(with_skill("weekly-report")).await.unwrap();
+    let run = wait_terminal(&store, &run.id).await;
+    assert!(!skill_inject::label_missing(&store, &run.id).await);
+    sqlx::query(
+        "UPDATE run_source_tags SET tag_json = json_set(tag_json, '$.classification', 'ordinary') WHERE source_id LIKE 'skill_text:%'",
+    )
+    .execute(agent24_store::test_hooks::pool(&store))
+    .await
+    .unwrap();
+    assert!(skill_inject::label_missing(&store, &run.id).await);
+    assert!(!process_egress_allowed_in(&manager, &run).await);
+}
+
 /// An imported skill's label changed to Ordinary, or one carrying another
 /// digest, is a missing label: outbound is refused, not allowed.
 #[tokio::test]

@@ -291,6 +291,10 @@ pub async fn scan_root(store: &Store, skills_root: &Path) -> ScanReport {
 
 pub(crate) async fn scan_package_skills(store: &Store, name: &str, dir: &Path) {
     let report = scan_root_as(store, &dir.join("skills"), Some(name)).await;
+    let current: Vec<_> = report.skills.iter().map(|s| s.skill_id.as_str()).collect();
+    if let Err(err) = store.retain_package_skills(name, &current).await {
+        tracing::warn!(package = name, error = %err, "could not deactivate removed skills");
+    }
     if !report.errors.is_empty() {
         tracing::warn!(
             package = name,
@@ -1868,7 +1872,7 @@ fn failed(path: impl Into<String>, code: &str, message: &str) -> Prepared {
 #[cfg(test)]
 mod activate_tests;
 #[cfg(test)]
-mod module_skills;
+pub(crate) mod module_skills;
 
 #[cfg(test)]
 mod tests {
@@ -2599,7 +2603,7 @@ mod tests {
                 ingested: BTreeMap::new(),
                 skipped: Vec::new(),
             };
-            let installed = install_loaded(&store, &loaded)
+            let installed = install_loaded(&store, &loaded, SkillOrigin::User, None)
                 .await
                 .map_err(|err| err.code_message())
                 .unwrap();

@@ -259,6 +259,7 @@ pub struct SkillActivationRecord {
 
 struct StoredRevision {
     origin: SkillOrigin,
+    package_name: Option<String>,
     content_digest: String,
 }
 
@@ -395,6 +396,11 @@ impl Store {
         &self,
         rev: &NewSkillRevision,
     ) -> Result<SkillRevisionInsert> {
+        if rev.origin == SkillOrigin::Module {
+            return Err(StoreError::Conflict(
+                "module revisions require a package".to_owned(),
+            ));
+        }
         require_revision_input(rev)?;
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let inserted = insert_revision_tx(&mut tx, rev).await?;
@@ -432,7 +438,7 @@ impl Store {
         self.install_skill_pair_from(body, evals, None).await
     }
 
-    /// Install both revisions with their package name in the same transaction.
+    /// Install both revisions together. Version and digest matches are local to the package.
     ///
     /// # Errors
     /// As for [`Self::install_skill_pair`], or an inconsistent package origin.
@@ -630,11 +636,21 @@ impl Store {
     /// # Errors
     /// Storage failure.
     pub async fn deactivate_package_skills(&self, package: &str) -> Result<()> {
+        self.retain_package_skills(package, &[]).await
+    }
+
+    /// Keep the approved revisions of skills still shipped by this package.
+    ///
+    /// # Errors
+    /// Storage or serialization failure.
+    pub async fn retain_package_skills(&self, package: &str, skills: &[&str]) -> Result<()> {
         sqlx::query(
             "DELETE FROM skill_pointer WHERE body_revision_id IN (\
-                SELECT revision_id FROM skill_revision WHERE package_name = ?)",
+                SELECT revision_id FROM skill_revision WHERE package_name = ? \
+                AND skill_id NOT IN (SELECT value FROM json_each(?)))",
         )
         .bind(package)
+        .bind(serde_json::to_string(skills)?)
         .execute(self.pool())
         .await?;
         Ok(())
@@ -753,12 +769,13 @@ async fn adopt_or_insert(
     }
     let by_semver = sqlx::query(
         "SELECT revision_id, content_digest FROM skill_revision \
-         WHERE skill_id = ? AND origin = ? AND semver = ? AND kind = ?",
+         WHERE skill_id = ? AND origin = ? AND semver = ? AND kind = ? AND package_name IS ?",
     )
     .bind(&rev.skill_id)
     .bind(rev.origin.as_str())
     .bind(&rev.semver)
     .bind(rev.kind.as_str())
+    .bind(package)
     .fetch_optional(&mut **tx)
     .await?;
     if let Some(row) = by_semver {
@@ -776,12 +793,13 @@ async fn adopt_or_insert(
     }
     let by_digest = sqlx::query(
         "SELECT revision_id FROM skill_revision \
-         WHERE skill_id = ? AND origin = ? AND kind = ? AND content_digest = ?",
+         WHERE skill_id = ? AND origin = ? AND kind = ? AND content_digest = ? AND package_name IS ?",
     )
     .bind(&rev.skill_id)
     .bind(rev.origin.as_str())
     .bind(rev.kind.as_str())
     .bind(&rev.content_digest)
+    .bind(package)
     .fetch_optional(&mut **tx)
     .await?;
     if let Some(row) = by_digest {
@@ -922,7 +940,7 @@ async fn require_stored_revision(
     kind: SkillRevisionKind,
 ) -> Result<StoredRevision> {
     let row = sqlx::query(
-        "SELECT skill_id, origin, kind, content_digest FROM skill_revision \
+        "SELECT skill_id, origin, kind, content_digest, package_name FROM skill_revision \
          WHERE revision_id = ?",
     )
     .bind(revision_id)
@@ -942,6 +960,7 @@ async fn require_stored_revision(
     }
     Ok(StoredRevision {
         origin: SkillOrigin::parse(&row.get::<String, _>("origin"))?,
+        package_name: row.get("package_name"),
         content_digest: row.get("content_digest"),
     })
 }
@@ -1174,7 +1193,7 @@ async fn move_pointer(
         SkillRevisionKind::Evals,
     )
     .await?;
-    if body.origin != evals.origin {
+    if body.origin != evals.origin || body.package_name != evals.package_name {
         return Err(StoreError::SkillOriginMismatch);
     }
     if let Some(pointer) = pointer.as_ref() {
@@ -3392,6 +3411,76 @@ mod tests {
             content: content.to_vec(),
             created_at: "2026-11-12T00:00:00Z".to_owned(),
         }
+    }
+
+    fn module_pair(package: &str, version: &str) -> (NewSkillRevision, NewSkillRevision) {
+        let row = |kind: SkillRevisionKind| {
+            let key = kind.as_str();
+            revision(
+                &format!("{package}-{key}"),
+                "notes",
+                SkillOrigin::Module,
+                version,
+                kind,
+                "",
+                key.as_bytes(),
+            )
+        };
+        (row(SkillRevisionKind::Body), row(SkillRevisionKind::Evals))
+    }
+
+    #[tokio::test]
+    async fn module_origin_requires_a_package_and_only_module_accepts_one() {
+        let store = Store::open_memory().await.unwrap();
+        let (mut body, mut evals) = module_pair("a", "1.0.0");
+        for (origin, package) in [(SkillOrigin::Module, None), (SkillOrigin::User, Some("a"))] {
+            body.origin = origin;
+            evals.origin = origin;
+            let err = store
+                .install_skill_pair_from(&body, &evals, package)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, StoreError::Conflict(ref msg) if msg == "skill package origin mismatch"),
+                "{err:?}"
+            );
+        }
+        assert_eq!(revision_count(&store).await, 0);
+    }
+
+    #[tokio::test]
+    async fn identical_module_revisions_are_scoped_to_the_package() {
+        let store = Store::open_memory().await.unwrap();
+        for (package, version) in [("a", "1.0.0"), ("b", "1.0.0"), ("c", "2.0.0")] {
+            let (body, evals) = module_pair(package, version);
+            let pair = store
+                .install_skill_pair_from(&body, &evals, Some(package))
+                .await
+                .unwrap();
+            assert!(
+                matches!(pair.0, SkillRevisionInsert::Inserted { .. }),
+                "{package}: {pair:?}"
+            );
+            assert!(
+                matches!(pair.1, SkillRevisionInsert::Inserted { .. }),
+                "{package}: {pair:?}"
+            );
+        }
+        let mixed = activation("act", "notes", 0, "b-body", "a-evals", "res", "t");
+        assert!(matches!(
+            store.activate_skill(&mixed).await,
+            Err(StoreError::SkillOriginMismatch)
+        ));
+        store
+            .activate_skill(&activation(
+                "act", "notes", 0, "b-body", "b-evals", "res", "t",
+            ))
+            .await
+            .unwrap();
+        store.deactivate_package_skills("a").await.unwrap();
+        assert!(store.get_skill_pointer("notes").await.unwrap().is_some());
+        store.deactivate_package_skills("b").await.unwrap();
+        assert!(store.get_skill_pointer("notes").await.unwrap().is_none());
     }
 
     #[tokio::test]
