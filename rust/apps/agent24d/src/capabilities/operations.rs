@@ -74,6 +74,7 @@ pub enum Operation {
     /// Everyday, so a service-mode shell calls it without a presence prompt.
     BriefingGenerate,
     RunTrajectoryRead,
+    RunOutcomeWrite,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -139,6 +140,7 @@ impl Operation {
             Self::SessionTranscript => "session.transcript",
             Self::RunCreate => "run.create",
             Self::RunRead => "run.read",
+            Self::RunOutcomeWrite => "run.outcome.write",
             Self::RunTrajectoryRead => "run.trajectory.read",
             Self::RunCancel => "run.cancel",
             Self::EventsRead => "events.read",
@@ -218,6 +220,7 @@ impl Operation {
             "session.transcript" | "session/transcript" => Self::SessionTranscript,
             "run.create" | "run/new" => Self::RunCreate,
             "run.read" | "run/get" => Self::RunRead,
+            "run.outcome.write" => Self::RunOutcomeWrite,
             "run.trajectory.read" => Self::RunTrajectoryRead,
             "run.cancel" | "run/cancel" => Self::RunCancel,
             "events.read" | "events/subscribe" => Self::EventsRead,

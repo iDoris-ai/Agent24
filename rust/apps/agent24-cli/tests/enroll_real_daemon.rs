@@ -296,10 +296,17 @@ fn real_capabilities_run_export_enrolls_without_elevation() {
         '{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"cost_usd":0}',
         '2026-12-01T00:00:00Z');"#,
     );
+    let set = host.cli(&["run", "outcome", "run_export", "--set", "adopted"]);
+    assert!(set.status.success(), "{:?}", cli_text(&set));
+    let get = host.cli(&["run", "outcome", "run_export"]);
+    assert!(get.status.success(), "{:?}", cli_text(&get));
+    let label: Value = serde_json::from_slice(&get.stdout).unwrap();
+    assert_eq!(label["verdict"], "adopted");
     let out = host.cli(&["run", "export", "run_export"]);
     assert!(out.status.success(), "{:?}", cli_text(&out));
     let body: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(body["run"]["id"], "run_export");
+    assert_eq!(body["outcome"], label);
     assert_eq!(body["omitted"], json!([]));
 }
 
