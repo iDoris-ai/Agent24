@@ -8,6 +8,8 @@ description = "Agent24 redaction engine: rules are data, a base rule pack is bui
 
 [dependencies]
 regex = "1"
+# Already in the tree under `regex`: used to refuse a rule whose hit can be empty.
+regex-syntax = "0.8"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = "2"

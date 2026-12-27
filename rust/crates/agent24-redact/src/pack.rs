@@ -1,9 +1,10 @@
 //! Rule packs: the JSON format, the built-in base pack, and loading more.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use regex::{Regex, RegexBuilder};
+use regex_syntax::hir::{Hir, HirKind};
 use serde::Deserialize;
 
 use crate::{Engine, RedactError, Rule, check_length, placeholder, validators};
@@ -19,6 +20,9 @@ const MAX_PATTERN_BYTES_PER_PACK: usize = 64 * 1024;
 /// `path-unix` needs just under 5 MiB: it counts 2046 characters of a URL.
 const REGEX_SIZE_LIMIT: usize = 6 * 1024 * 1024;
 const REGEX_DFA_SIZE_LIMIT: usize = 2 * 1024 * 1024;
+/// A label is a few Han characters, so a placeholder cannot be made to read
+/// as an address, a number or any other text a rule redacts.
+const MAX_LABEL_CHARS: usize = 8;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,16 +128,17 @@ impl Engine {
             ));
         }
         let mut next = self.clone();
+        let han = Regex::new(r"^\p{Han}+$").map_err(|err| invalid(&pack, err))?;
         for (category, label) in file.categories {
             let known = next.labels.get(&category);
-            if label.is_empty()
-                || label.contains(['〔', '〕'])
+            if !han.is_match(&label)
+                || label.chars().count() > MAX_LABEL_CHARS
                 || known.is_some_and(|l| *l != label)
             {
-                return Err(invalid(
-                    &pack,
-                    format!("category {category}: bad or changed label"),
-                ));
+                let reason = format!(
+                    "category {category}: its label must be 1 to {MAX_LABEL_CHARS} Han characters and cannot change"
+                );
+                return Err(invalid(&pack, reason));
             }
             next.labels.insert(category, label);
         }
@@ -155,12 +160,18 @@ impl Engine {
         if next.packs.is_empty() {
             next.defs = defs;
         }
-        let marks: Vec<String> = next
-            .labels
-            .values()
-            .map(|l| regex::escape(&placeholder(l)))
+        // Only a label that some rule writes is a placeholder: a category no
+        // rule uses cannot make text pass as redacted already.
+        let marks: BTreeSet<String> = next
+            .rules
+            .iter()
+            .map(|rule| regex::escape(&rule.mark))
             .collect();
-        next.marks = Some(Regex::new(&marks.join("|")).map_err(|err| invalid(&pack, err))?);
+        let marks = marks.into_iter().collect::<Vec<_>>().join("|");
+        next.marks = Some(Regex::new(&marks).map_err(|err| invalid(&pack, err))?);
+        if !next.find("").is_empty() {
+            return Err(invalid(&pack, "a rule hits the empty text"));
+        }
         next.packs.push((pack.clone(), file.version));
         // A case holds when each target is in the input and every place it
         // stands is inside one hit of a rule of this pack: a target that some
@@ -239,6 +250,10 @@ fn compile(
             ));
         }
         *budget -= pattern.len();
+        let hir = regex_syntax::parse(&pattern).map_err(|err| format!("rule {id}: {err}"))?;
+        if can_hit_nothing(&hir) {
+            return Err(format!("rule {id}: its hit can be empty"));
+        }
         RegexBuilder::new(&pattern)
             .size_limit(REGEX_SIZE_LIMIT)
             .dfa_size_limit(REGEX_DFA_SIZE_LIMIT)
@@ -260,4 +275,17 @@ fn compile(
         at_start,
         validator,
     })
+}
+
+/// Whether the group named `hit` can match the empty string.
+fn can_hit_nothing(hir: &Hir) -> bool {
+    match hir.kind() {
+        HirKind::Capture(group) if group.name.as_deref() == Some("hit") => {
+            group.sub.properties().minimum_len() == Some(0)
+        }
+        HirKind::Capture(group) => can_hit_nothing(&group.sub),
+        HirKind::Repetition(repeat) => can_hit_nothing(&repeat.sub),
+        HirKind::Concat(parts) | HirKind::Alternation(parts) => parts.iter().any(can_hit_nothing),
+        _ => false,
+    }
 }

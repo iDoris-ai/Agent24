@@ -27,9 +27,11 @@ pub use pack::LoadReport;
 /// The longest input taken, in UTF-16 code units (the desktop's unit and limit).
 pub const MAX_REDACT_INPUT: usize = 512 * 1024;
 
-/// `redact` scans its own output again until it is clean, at most this often:
-/// a placeholder changes the character before the text that follows it.
-const MAX_PASSES: usize = 4;
+/// `redact` scans its own output again until it is clean: a placeholder
+/// changes the character before the text that follows it, so each of N hits
+/// glued together shows only once the one before it is gone. After this many
+/// rounds with hits still found, `redact` fails rather than return the text.
+const MAX_PASSES: usize = 32;
 const MARK_OPEN: &str = "〔已脱敏·";
 const MARK_CLOSE: &str = "〕";
 /// Quotes and closing punctuation that a redacted value may keep around its placeholder.
@@ -41,6 +43,8 @@ const NEUTRAL: &[char] = &[
 pub enum RedactError {
     #[error("input is {len} UTF-16 units long, over the limit of {MAX_REDACT_INPUT}")]
     TooLong { len: usize },
+    #[error("still not clean after {MAX_PASSES} rounds of redaction; nothing is returned")]
+    NotConverged,
     #[error("rule pack {pack}: {reason}")]
     InvalidPack { pack: String, reason: String },
     #[error(
@@ -136,15 +140,19 @@ impl Engine {
     }
 
     /// The hits are spans of `text`: replacing each with its category's
-    /// placeholder gives the returned text.
+    /// placeholder gives the returned text, in which a scan finds nothing.
+    /// When that cannot be reached, this is an error and no text is returned.
     pub fn redact(&self, text: &str) -> Result<(String, Vec<Hit>), RedactError> {
         check_length(text)?;
         let mut spans: Vec<Span> = Vec::new();
         let mut out = text.to_owned();
-        for _ in 0..MAX_PASSES {
+        for pass in 0.. {
             let found = self.find(&out);
             if found.is_empty() {
-                break;
+                return Ok((out, self.hits(&spans)));
+            }
+            if pass == MAX_PASSES {
+                return Err(RedactError::NotConverged);
             }
             // What a later pass finds is in the redacted text: map it back.
             // `marks` is where each span's placeholder lies in `out`.
@@ -168,7 +176,7 @@ impl Engine {
             spans = merge(spans.into_iter().chain(mapped).collect());
             out = self.replace(text, &spans);
         }
-        Ok((out, self.hits(&spans)))
+        Err(RedactError::NotConverged)
     }
 
     fn hits(&self, spans: &[Span]) -> Vec<Hit> {
@@ -232,10 +240,7 @@ impl Engine {
             // search for hits from `floor` on starts one character back: that
             // character is read as it stands in the text, hit or not.
             let back = |floor: usize| match rule.at_start {
-                Some(_) => text[..floor]
-                    .char_indices()
-                    .next_back()
-                    .map_or(0, |(i, _)| i),
+                Some(_) => prev_char(text, floor),
                 None => floor,
             };
             let mut at = 0;
@@ -284,8 +289,18 @@ fn check_length(text: &str) -> Result<(), RedactError> {
     }
 }
 
+/// The offset after the character at `at`; past the end when there is none.
 fn next_char(text: &str, at: usize) -> usize {
-    at + text[at..].chars().next().map_or(1, char::len_utf8)
+    let c = text.get(at..).and_then(|rest| rest.chars().next());
+    at + c.map_or(1, char::len_utf8)
+}
+
+/// The offset of the character before `at`; `at` itself when it is past the end.
+fn prev_char(text: &str, at: usize) -> usize {
+    let Some(head) = text.get(..at) else {
+        return at;
+    };
+    head.char_indices().next_back().map_or(0, |(i, _)| i)
 }
 
 /// Joins overlapping spans; the joined span keeps the earliest rule's rank.
@@ -322,4 +337,25 @@ fn only_marks(text: &str, marks: &[(usize, usize)], start: usize, end: usize) ->
         }
     }
     any
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_char, prev_char};
+
+    /// A rule pack is checked when it loads, but the scan loop must not rely
+    /// on that: an offset past the end steps on, it does not index the text.
+    #[test]
+    fn stepping_past_the_end_of_the_text_does_not_panic() {
+        assert_eq!(
+            (next_char("", 0), next_char("a好", 1), next_char("a好", 4)),
+            (1, 4, 5)
+        );
+        assert_eq!((next_char("a", 2), next_char("", 7)), (3, 8));
+        assert_eq!(
+            (prev_char("", 0), prev_char("a好", 4), prev_char("a好", 1)),
+            (0, 1, 0)
+        );
+        assert_eq!((prev_char("a", 2), prev_char("", 1)), (2, 1));
+    }
 }

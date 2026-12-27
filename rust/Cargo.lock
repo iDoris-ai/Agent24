@@ -518,6 +518,7 @@ name = "agent24-redact"
 version = "0.7.14"
 dependencies = [
  "regex",
+ "regex-syntax",
  "serde",
  "serde_json",
  "tempfile",

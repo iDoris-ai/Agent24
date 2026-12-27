@@ -569,3 +569,188 @@ fn a_pack_over_its_size_budgets_is_rejected() {
         "acme-hr"
     );
 }
+
+/// Hits glued together show one per round: each needs the one before it gone.
+/// `redact` goes on until a scan of its output is clean.
+#[test]
+fn glued_hits_are_redacted_until_the_text_scans_clean() {
+    let mut cases: Vec<(String, &str)> = Vec::new();
+    for count in 5..=8 {
+        cases.push(("localhost:80".repeat(count), "localhost:80"));
+        cases.push(("13800138000".repeat(count), ""));
+        cases.push(("13800138000x".repeat(count), "13800138000"));
+        cases.push(("+8613800138000".repeat(count), "13800138000"));
+    }
+    cases.push(("110101199003078873".repeat(5), ""));
+    cases.push(("11010519491231002X".repeat(5), "11010519491231002X"));
+    cases.push(("4111111111111111".repeat(5), ""));
+    cases.push(("4111111111111111x".repeat(5), "4111111111111111"));
+    for (text, secret) in cases {
+        let (out, _) = redact(&text).unwrap();
+        assert_eq!(scan(&out).unwrap(), vec![], "{text:?} -> {out:?}");
+        // An empty secret marks one unbroken run of digits, which no rule reads as a number.
+        assert!(
+            secret.is_empty() || !out.contains(secret),
+            "{text:?} -> {out:?}"
+        );
+    }
+}
+
+/// The exit filter fails closed: with hits still found when the rounds run
+/// out, there is an error and no text.
+#[test]
+fn text_that_does_not_come_clean_is_an_error_not_a_result() {
+    assert!(redact(&"localhost:80".repeat(32)).is_ok());
+    assert_eq!(
+        redact(&"localhost:80".repeat(40)).unwrap_err(),
+        RedactError::NotConverged
+    );
+    // Scanning it still reports what is there.
+    assert!(!scan(&"localhost:80".repeat(40)).unwrap().is_empty());
+}
+
+fn invalid_reason(engine: &mut Engine, pack: &serde_json::Value) -> String {
+    match engine.add_pack(&pack.to_string()) {
+        Err(RedactError::InvalidPack { reason, .. }) => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_rule_whose_hit_can_be_empty_is_rejected_and_cannot_panic_a_scan() {
+    let mut engine = Engine::base().unwrap();
+    let mut pack = employee_pack();
+    pack["cases"] = serde_json::json!([]);
+    for pattern in [
+        "(?P<hit>[0-9]*)",
+        "[0-9]*",
+        "x(?P<hit>[0-9]?)",
+        "(?P<hit>a|)b",
+        "EMP(?P<hit>)",
+    ] {
+        pack["rules"] = serde_json::json!([{ "id": "r", "category": "employee_id", "pattern": pattern, "not_before": "a", "validator": "luhn" }]);
+        assert!(
+            invalid_reason(&mut engine, &pack).contains("hit can be empty"),
+            "{pattern}"
+        );
+    }
+    assert_eq!(engine.packs().len(), 1);
+
+    // A validator that turns down a hit at the very end of the text, with and
+    // without `not_before`: the scan must step past the end, not index past it.
+    pack["rules"] = serde_json::json!([
+        { "id": "r1", "category": "employee_id", "pattern": "[0-9]+", "not_before": "a", "validator": "luhn" },
+        { "id": "r2", "category": "employee_id", "pattern": "[0-9好]", "validator": "cn_id" },
+        { "id": "r3", "category": "employee_id", "pattern": "好+", "not_before": "0-9", "validator": "luhn" }
+    ]);
+    engine.add_pack(&pack.to_string()).unwrap();
+    for text in [
+        "",
+        "1",
+        "abc 12",
+        "好",
+        "12好",
+        "好好",
+        "a1",
+        "x 4111111111111111",
+    ] {
+        engine.scan(text).unwrap();
+        engine.redact(text).unwrap();
+    }
+}
+
+/// A label only counts as a placeholder once a rule uses it, and it is a few
+/// Han characters, so a pack cannot make real text pass as redacted already.
+#[test]
+fn adding_a_pack_never_takes_a_hit_away() {
+    let mut engine = Engine::base().unwrap();
+    let disguised = "〔已脱敏·ada@example.com〕";
+    assert_eq!(engine.scan(disguised).unwrap().len(), 1);
+    let label_only = |label: &str| serde_json::json!({ "pack_id": format!("label-{label}"), "version": 1, "categories": { "c": label }, "rules": [] });
+    for label in [
+        "ada@example.com",
+        "",
+        "abc",
+        "13800138000",
+        "工 号",
+        "工〕号",
+        "〔工号",
+        "一二三四五六七八九",
+    ] {
+        assert!(
+            invalid_reason(&mut engine, &label_only(label)).contains("Han characters"),
+            "{label:?}"
+        );
+    }
+    assert_eq!(engine.scan(disguised).unwrap().len(), 1);
+
+    // A category that no rule uses is not a placeholder.
+    let unused = "password=〔已脱敏·邮件〕";
+    assert_eq!(engine.scan(unused).unwrap().len(), 1);
+    engine.add_pack(&label_only("邮件").to_string()).unwrap();
+    assert_eq!(engine.scan(unused).unwrap().len(), 1);
+    engine.add_pack(&employee_pack().to_string()).unwrap();
+    assert_eq!(engine.packs().len(), 3);
+
+    // Over the whole shared corpus: every hit of the base pack is still covered.
+    let base = Engine::base().unwrap();
+    let extra = [
+        disguised.to_owned(),
+        unused.to_owned(),
+        "ask EMP-004211 or ada@example.com".to_owned(),
+    ];
+    for input in corpus().into_iter().map(|case| case.input).chain(extra) {
+        let after = engine.scan(&input).unwrap();
+        for hit in base.scan(&input).unwrap() {
+            assert!(
+                after
+                    .iter()
+                    .any(|a| a.start <= hit.start && a.end >= hit.end),
+                "{input:?}: {hit:?} not in {after:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pack_id_already_loaded_is_rejected() {
+    let mut engine = Engine::base().unwrap();
+    engine.add_pack(&employee_pack().to_string()).unwrap();
+    // The same id again, with rules and categories that clash with nothing.
+    let mut again = employee_pack();
+    again["categories"] = serde_json::json!({ "badge": "门禁" });
+    again["rules"] = serde_json::json!([{ "id": "acme-badge", "category": "badge", "pattern": "BADGE-[0-9]{4}" }]);
+    again["cases"] = serde_json::json!([]);
+    assert!(invalid_reason(&mut engine, &again).contains("pack_id"));
+    again["pack_id"] = "base".into();
+    assert!(invalid_reason(&mut engine, &again).contains("pack_id"));
+    again["pack_id"] = "".into();
+    assert!(invalid_reason(&mut engine, &again).contains("pack_id"));
+    assert_eq!(engine.packs().len(), 2);
+    assert_eq!(engine.redact("BADGE-1234").unwrap().0, "BADGE-1234");
+}
+
+#[test]
+fn a_label_holding_a_placeholder_bracket_is_rejected() {
+    let mut engine = Engine::base().unwrap();
+    for label in ["工〕号", "〔工号", "工号〕"] {
+        let mut pack = employee_pack();
+        pack["categories"]["employee_id"] = label.into();
+        assert!(
+            invalid_reason(&mut engine, &pack).contains("label"),
+            "{label}"
+        );
+    }
+    assert_eq!(engine.packs().len(), 1);
+}
+
+#[test]
+fn a_pattern_fragment_that_is_not_defined_is_rejected() {
+    let mut engine = Engine::base().unwrap();
+    let mut pack = employee_pack();
+    pack["rules"][0]["pattern"] = "EMP-{{digits}}".into();
+    assert!(invalid_reason(&mut engine, &pack).contains("{{name}} in its pattern is not defined"));
+    // Defined, it loads; the base pack's fragments can be used too.
+    pack["defs"] = serde_json::json!({ "digits": "[0-9]{6}[{{sp}}]?" });
+    engine.add_pack(&pack.to_string()).unwrap();
+}
