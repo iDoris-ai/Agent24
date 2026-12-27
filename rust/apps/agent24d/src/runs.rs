@@ -37,7 +37,12 @@ fn map_agent_error(err: AgentError) -> Response {
 }
 
 fn map_skill_error(err: &SkillAdmissionError) -> Response {
-    let (status, message) = match err {
+    let (status, message) = skill_error_details(err);
+    error_response(status, err.code(), &message)
+}
+
+pub(crate) fn skill_error_details(err: &SkillAdmissionError) -> (StatusCode, String) {
+    match err {
         SkillAdmissionError::NotAdmitted { reason } => {
             (StatusCode::BAD_REQUEST, (*reason).to_owned())
         }
@@ -72,14 +77,12 @@ fn map_skill_error(err: &SkillAdmissionError) -> Response {
         ),
         SkillAdmissionError::Corrupt { detail } => {
             tracing::error!("skill admission: {detail}");
-            return error_response(
+            (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "internal",
-                "skill state is unreadable",
-            );
+                "skill state is unreadable".to_owned(),
+            )
         }
-    };
-    error_response(status, err.code(), &message)
+    }
 }
 
 fn map_workspace_admission_denial(denial: RunAdmissionDenial) -> Response {
@@ -637,9 +640,13 @@ mod skill_run_tests {
     use crate::server::build_router_with_modules;
 
     async fn post_run(state: &crate::server::AppState, body: Value) -> (StatusCode, Value) {
+        post(state, "/api/v1/runs", body).await
+    }
+
+    async fn post(state: &crate::server::AppState, uri: &str, body: Value) -> (StatusCode, Value) {
         let request = Request::builder()
             .method("POST")
-            .uri("/api/v1/runs")
+            .uri(uri)
             .header("authorization", "Bearer testtoken")
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
@@ -720,6 +727,78 @@ mod skill_run_tests {
             "{value}"
         );
         assert!(state.store.list_runs(None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn scheduled_skill_resolves_live_providers_and_counts_failed_ticks() {
+        use crate::domain::{MountOutcome, MountReport, ResourceStatus};
+        use chrono::{Duration, Utc};
+
+        let mut state = crate::server::tests::state().await;
+        state.os_reports = std::sync::Arc::new(vec![MountReport {
+            name: "documents".into(),
+            namespace: "/api/v1/documents".into(),
+            version: "1.2.3".into(),
+            enabled_at_start: Some(true),
+            outcome: MountOutcome::Mounted,
+            granted: Vec::new(),
+            resources: ResourceStatus::NotChecked,
+            d9: None,
+        }]);
+        let state = state.bind_schedule_components();
+        let body = json!({
+            "name": "daily",
+            "spec": {"type": "every", "secs": 60},
+            "action": {"type": "agent_run", "prompt": "hi", "skill_id": "demo"}
+        });
+        let (status, created) = post(&state, "/api/v1/schedules", body).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["action"]["skill_id"], "demo");
+        let id = created["id"].as_str().unwrap();
+        let run_now = format!("/api/v1/schedules/{id}/run_now");
+        let (status, inactive) = post(&state, &run_now, json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{inactive}");
+        assert!(
+            inactive["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("skill_not_active")
+        );
+
+        activate(&state, "documents").await;
+        let (status, started) = post(&state, &run_now, json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+        let run_id = started["run_id"].as_str().unwrap();
+        let pin = state
+            .store
+            .get_run_skill_pin(run_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .pin;
+        assert_eq!(pin.skill_id, "demo");
+        assert_eq!(pin.body_revision_id, "rb");
+        assert_eq!(pin.providers_json, r#"{"documents":"documents@1.2.3"}"#);
+
+        state.set_os_outcome("documents", MountOutcome::Disabled);
+        let now = Utc::now();
+        let err = state.scheduler.run_now(id, now).await.unwrap_err();
+        assert!(
+            err.to_string().contains("skill_capability_missing"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("documents"), "{err}");
+        for minute in 1..=5 {
+            state
+                .scheduler
+                .tick(now + Duration::minutes(minute))
+                .await
+                .unwrap();
+            let schedule = state.scheduler.get(id).await.unwrap();
+            assert_eq!(i64::from(schedule.consecutive_failures), minute);
+            assert_eq!(schedule.enabled, minute < 5);
+        }
+        assert_eq!(state.store.list_runs(None).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -3666,6 +3666,8 @@ export interface components {
             /** @description Null = each firing creates a transient run */
             session_id?: string | null;
             model_override?: string | null;
+            /** @description Each firing resolves the skill's required capabilities and pins its active revision to the run. An inactive skill or a missing capability fails that firing. Omit or set to null for no skill. */
+            skill_id?: string | null;
         };
         /** @description Open set — M-F adds channel/webhook/email targets */
         DeliveryTarget: {
