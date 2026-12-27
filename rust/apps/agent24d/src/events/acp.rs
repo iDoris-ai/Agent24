@@ -1,0 +1,220 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::capabilities::first_party::test_peer;
+use crate::enroll_api::{BridgeRole, EnrollAuthority, EnrolledPeer, IssuedToken};
+use agent24_models::router::{ModelRouter, Tier};
+use agent24_models::{CompletionRequest, CompletionResponse, ModelError, ModelProvider, Msg};
+use agent24_protocol::Model as ModelInfo;
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
+use tokio_tungstenite::tungstenite::{Message as Frame, client::IntoClientRequest};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_util::sync::CancellationToken;
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+#[derive(Default)]
+struct Model {
+    entered: Notify,
+    resume: Notify,
+}
+
+#[async_trait::async_trait]
+impl ModelProvider for Model {
+    fn name(&self) -> &str {
+        "acp-test"
+    }
+
+    async fn complete(
+        &self,
+        request: &CompletionRequest,
+        _: &CancellationToken,
+    ) -> Result<CompletionResponse, ModelError> {
+        if request.messages.last().and_then(|m| m.content.as_deref()) == Some("wait") {
+            self.entered.notify_one();
+            self.resume.notified().await;
+        }
+        Ok(CompletionResponse {
+            message: Msg::assistant(Some("pong".into()), vec![]),
+            usage: Default::default(),
+            model_id: None,
+        })
+    }
+
+    async fn models(&self, _: &CancellationToken) -> Result<Vec<ModelInfo>, ModelError> {
+        Ok(vec![])
+    }
+}
+
+struct Fixture {
+    state: AppState,
+    addr: std::net::SocketAddr,
+    peer: EnrolledPeer,
+    bridge: IssuedToken,
+    shell: IssuedToken,
+    model: Arc<Model>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let model = Arc::new(Model::default());
+        let router = ModelRouter::with_defaults(vec![(model.clone(), Tier::Local)]);
+        let mut state = crate::server::tests::state_with_router(Arc::new(router)).await;
+        state.enable_capability_auth(CapabilityStore::new("g"));
+        let authority = state.first_party.as_ref().unwrap();
+        let mut peer = test_peer("g");
+        let shell = authority.issue(&peer).unwrap();
+        peer.bridge = Some(BridgeRole::Acp);
+        peer.conn_id = "bridge".into();
+        let bridge = authority.issue(&peer).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = crate::server::build_router(state.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            state,
+            addr,
+            peer,
+            bridge,
+            shell,
+            model,
+        }
+    }
+
+    async fn subscribe(&self, token: &IssuedToken, query: &str) -> Socket {
+        let mut req = format!("ws://{}/api/v1/events{query}", self.addr)
+            .into_client_request()
+            .unwrap();
+        req.headers_mut().insert(
+            "Authorization",
+            format!("Bearer {}", token.secret.as_str()).parse().unwrap(),
+        );
+        connect_async(req).await.unwrap().0
+    }
+
+    async fn post(&self, token: &IssuedToken, path: &str, body: Value) -> String {
+        let response = reqwest::Client::new()
+            .post(format!("http://{}/api/v1/{path}", self.addr))
+            .bearer_auth(token.secret.as_str())
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let reply: Value = response.error_for_status().unwrap().json().await.unwrap();
+        reply["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn run(&self, token: &IssuedToken, prompt: &str) -> String {
+        let id = self
+            .post(token, "sessions", json!({"channel":"creative"}))
+            .await;
+        let body = json!({"session_id":id, "prompt":prompt});
+        self.post(token, "runs", body).await
+    }
+
+    async fn held_run(&self) -> String {
+        let id = self.run(&self.bridge, "wait").await;
+        tokio::time::timeout(Duration::from_secs(5), self.model.entered.notified())
+            .await
+            .unwrap();
+        id
+    }
+
+    async fn observe_run(&self, token: &IssuedToken) {
+        let mut ws = self.subscribe(&self.shell, "").await;
+        let id = self.run(token, "ping").await;
+        assert!(matches!(next(&mut ws).await.body, EventBody::RunStarted(d) if d.run_id == id));
+        assert!(matches!(next(&mut ws).await.body, EventBody::ModelDelta(d) if d.run_id == id));
+        assert!(matches!(next(&mut ws).await.body, EventBody::RunCompleted(d) if d.run_id == id));
+    }
+
+    fn global(&self, id: &str) {
+        self.state
+            .events
+            .broadcast(EventBody::Module(agent24_protocol::ModuleEventPayload {
+                module: "test".into(),
+                kind: "test.update".into(),
+                payload: json!({"run_id":id}).as_object().unwrap().clone(),
+            }));
+    }
+
+    async fn finish(&self, ws: &mut Socket, id: &str) {
+        self.model.resume.notify_one();
+        let delta = next(ws).await;
+        assert_eq!(delta.seq, 0);
+        assert!(
+            matches!(&delta.body, EventBody::ModelDelta(d) if d.run_id == id && d.text == "pong"),
+            "{delta:?}"
+        );
+        let done = next(ws).await;
+        assert_eq!(done.seq, 1);
+        assert!(
+            matches!(&done.body, EventBody::RunCompleted(d) if d.run_id == id && d.output.text == "pong"),
+            "{done:?}"
+        );
+    }
+}
+
+async fn next(ws: &mut Socket) -> Event {
+    let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(frame.to_text().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn an_acp_bridge_receives_events_only_for_runs_it_created() {
+    let f = Fixture::new().await;
+    let mut ws = f.subscribe(&f.bridge, "").await;
+    let own = f.held_run().await;
+    f.observe_run(&f.shell).await;
+    f.finish(&mut ws, &own).await;
+}
+
+#[tokio::test]
+async fn an_acp_bridge_does_not_receive_global_events() {
+    let f = Fixture::new().await;
+    let own = f.held_run().await;
+    let mut ws = f.subscribe(&f.bridge, "").await;
+    f.global(&own);
+    f.finish(&mut ws, &own).await;
+}
+
+#[tokio::test]
+async fn a_bridge_cannot_widen_its_event_filter() {
+    let f = Fixture::new().await;
+    let mut other = f.peer.clone();
+    other.conn_id = "other".into();
+    let other = f.state.first_party.as_ref().unwrap().issue(&other).unwrap();
+    let mut ws = f.subscribe(&f.bridge, "?run_id=*&all=true").await;
+    ws.send(Frame::Text(json!({"all":true}).to_string()))
+        .await
+        .unwrap();
+    f.observe_run(&other).await;
+    let own = f.held_run().await;
+    f.finish(&mut ws, &own).await;
+}
+
+#[tokio::test]
+async fn a_shell_still_receives_all_events() {
+    let f = Fixture::new().await;
+    let mut ws = f.subscribe(&f.shell, "").await;
+    f.global("none");
+    assert!(matches!(next(&mut ws).await.body, EventBody::Module(_)));
+    f.observe_run(&f.bridge).await;
+}
+
+#[tokio::test]
+async fn a_bridge_keeps_its_runs_after_renewal() {
+    let f = Fixture::new().await;
+    let own = f.held_run().await;
+    let authority = f.state.first_party.as_ref().unwrap();
+    let renewed = authority.renew(&f.peer, &f.bridge.token_id).unwrap();
+    let mut ws = f.subscribe(&renewed, "").await;
+    f.finish(&mut ws, &own).await;
+}

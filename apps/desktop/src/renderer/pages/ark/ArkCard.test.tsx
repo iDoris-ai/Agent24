@@ -77,6 +77,16 @@ describe('ArkCard', () => {
     await waitFor(() => expect(arkCancel).toHaveBeenCalledOnce())
   })
 
+  it('shows indeterminate progress when the kernel installs the reader', async () => {
+    mount(status({
+      state: 'downloading',
+      progress: { item: 'runtime', receivedBytes: 0, totalBytes: 0, index: 1, count: 6 },
+    }))
+    expect(await screen.findByText('Installing the reader…')).toBeInTheDocument()
+    expect(document.querySelector('progress')).not.toHaveAttribute('value')
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+  })
+
   it('ready: the primary button calls arkOpen', async () => {
     const { arkOpen } = mount(status({
       state: 'ready', runtimeInstalled: true,

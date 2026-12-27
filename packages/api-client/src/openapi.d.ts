@@ -284,7 +284,7 @@ export interface paths {
         /**
          * The desktop reports the state of a component it owns (ADR-038 D5)
          * @description ProductHost audience only; legacy mode, first-party and Creative tokens get 403. Accepted
-         *     only for components whose state the desktop owns (today `open-design`, `weknora-lite`, and `ark`); any other id is
+         *     only for components whose state the desktop owns (today `open-design` and `weknora-lite`); any other id is
          *     404. The first report, or the first after the previous one expired, is taken as the
          *     baseline. Otherwise whatever legal state is reported is stored and refreshes the report
          *     (the daemon only aggregates); one that does not follow the last live report by a D5 edge
@@ -313,10 +313,10 @@ export interface paths {
          * Download, verify and unpack a component by its lock (R-43)
          * @description Fetches the lock's asset for this platform (a verified copy already in the
          *     component's cache is reused without a download), checks its SHA-256, unpacks it
-         *     and checks the signature. Waits until done. Allowed from `absent`, `installed`,
+         *     and checks the signature for signed releases. Ark reuses a matching desktop installation. Waits until done. Allowed from `absent`, `installed`,
          *     `failed` and `incompatible`.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
          *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
@@ -342,7 +342,7 @@ export interface paths {
          *     port the daemon picks and waits until the lock's `ready_http_path` answers 2xx.
          *     Allowed from `installed`, `stopped` and `failed`. The result carries `port`.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
          *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
@@ -370,7 +370,7 @@ export interface paths {
          *     `component_stop_failed` and state `failed`. Allowed from `ready` and `degraded`.
          *     The daemon stops every running component the same way when it shuts down.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
          *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
@@ -846,7 +846,19 @@ export interface paths {
         get: operations["getSession"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * 永久删除未绑定工作区的主对话会话
+         * @description 在同一事务中删除会话、主对话运行和消息，保留原审计并追加 session.delete。
+         *     事务提交后清理该会话的记忆（包括对话正文和摘要），成功返回 204。
+         *     若清理失败，返回 500（session_memory_purge_failed），此时会话行已删除。
+         *     可用同一 ID 重试 DELETE。即使会话不存在，也会先幂等清理记忆，
+         *     清理成功后返回 404，失败仍返回 500。
+         *     已解除绑定的日程保留其历史运行。session_source_floor 和工具结果来源元数据
+         *     按会话 ID 保留，不含正文，复用 ID 时只会收紧来源限制。
+         *     此操作有意采用 Everyday 认证级别，与修改会话和遗忘记忆一致。
+         *     需要 session.delete、session.read、run.read 和 schedule.read 权限。
+         */
+        delete: operations["deleteSession"];
         options?: never;
         head?: never;
         /**
@@ -7513,6 +7525,46 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+        };
+    };
+    deleteSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 会话已删除，会话记忆已清理 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 非主对话、已绑定工作区、日程固定使用或仍有排队、执行中、等待审批的运行 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 存储错误，或会话行已不存在但记忆清理失败（session_memory_purge_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     patchSession: {

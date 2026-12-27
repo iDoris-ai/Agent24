@@ -1,20 +1,3 @@
-// 方舟 Ark 的下载清单：固定版本、固定 sha256。
-//
-// 全部来自 Kiwix 官方 download.kiwix.org（会 302 到各地镜像，所以不限制跳转后的
-// 域名，只认 https 和这里的 sha256）。资料 sha256 取自官方同名 .sha256 文件；
-// 阅读器官方只给 md5，sha256 是 2026-12-24 下载后核过 md5 再算的。
-//
-// 换版本：改 url / bytes / sha256 三项，旧文件会因为 sha256 不符被当作未安装。
-
-export interface ArkRuntimeEntry {
-  arch: 'arm64' | 'x64'
-  url: string
-  bytes: number
-  sha256: string
-  /** 压缩包里 kiwix-serve 的相对路径。 */
-  serveBinary: string
-}
-
 export interface ArkPackEntry {
   id: string
   url: string
@@ -29,23 +12,6 @@ export interface ArkPackEntry {
 }
 
 const KIWIX = 'https://download.kiwix.org'
-
-export const ARK_RUNTIMES: readonly ArkRuntimeEntry[] = [
-  {
-    arch: 'arm64',
-    url: `${KIWIX}/release/kiwix-tools/kiwix-tools_macos-arm64-4.0.0.tar.gz`,
-    bytes: 9_962_585,
-    sha256: '05517a349f61a4166e8311ed2c7dff067e9055d6c91016c8e10918e4be1f4af9',
-    serveBinary: 'kiwix-tools_macos-arm64-4.0.0/kiwix-serve',
-  },
-  {
-    arch: 'x64',
-    url: `${KIWIX}/release/kiwix-tools/kiwix-tools_macos-x86_64-4.0.0.tar.gz`,
-    bytes: 10_650_561,
-    sha256: 'ee5cc55bbfc19e53de363f7522d766327e2ffe7ce1c51a5dfa780dd7268c0fa4',
-    serveBinary: 'kiwix-tools_macos-x86_64-4.0.0/kiwix-serve',
-  },
-]
 
 export const ARK_PACKS: readonly ArkPackEntry[] = [
   // ── 求生基础包（default）约 1.2 GB ──

@@ -15,6 +15,10 @@ All notable changes to Agent24 are documented here. This project adheres to
 - 命令行补了二十多个管理命令，包括 `agent24 run export`（导出一次运行的完整过程）、`agent24 run outcome`、`agent24 approval list --dormant`、`agent24 session import`、`agent24 models set-default`。（#2304、#2310、#2324、#2331）
 - 通过 ACP、MCP 接进来的外部 agent 权限收窄：只能创建运行和查看结果摘要，读不到完整运行过程，也不能代你确认需要在场的操作。（#2332）
 - 随包模块不再靠写死的名单识别，改为启动时扫描安装包。（#2317、#2325）
+- 方舟（离线资料库）的阅读器改由后台服务安装、启动和停止，不开桌面也能用命令行管理；资料包下载仍在桌面里。（#2333、#2338）
+- 从对话提炼知识条目时的脱敏规则移进后台服务，并和桌面原有规则逐条对过账。（#2305、#2336）
+
+已知问题（仅 Linux）：依赖的 zbus 4.4.0 有一条公告 RUSTSEC-2026-0724，同一台机器上的本地进程可以让钥匙串访问中断，不会泄露数据。0.7.14 带着同一个版本。上游稳定版跟进后升级。macOS 不受影响。（#2341）
 
 ## [0.7.14]
 

@@ -280,6 +280,7 @@ impl Handler for AssistantChatHandler {
                         create,
                         Some(binding),
                         Some(system),
+                        None,
                     )
                     .await
                     .map_err(|_| internal())?;

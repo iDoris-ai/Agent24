@@ -804,7 +804,12 @@ async fn purge_session_waits_for_the_session_lock_then_deletes() {
     let guard = lock.lock().await;
     let purge = tokio::spawn({
         let memory = Arc::clone(&memory);
-        async move { memory.purge_session("s", "9999-01-01T00:00:00Z").await }
+        async move {
+            let mode = agent24_memory::session_log::SessionPurgeMode::InboundExpiry {
+                not_after: "9999-01-01T00:00:00Z",
+            };
+            memory.purge_session("s", mode).await
+        }
     });
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     assert!(!purge.is_finished(), "the purge ran without the lock");

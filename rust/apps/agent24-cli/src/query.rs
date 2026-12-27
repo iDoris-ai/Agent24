@@ -36,6 +36,8 @@ pub enum SessionAction {
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
+    #[command(about = "永久删除主对话会话及其消息和运行记录")]
+    Delete { id: String },
     /// 改标题
     Rename { id: String, title: String },
     /// 归档；`--undo` 取消归档
@@ -353,6 +355,14 @@ pub async fn session(action: SessionAction) -> Result<(), String> {
         SessionAction::SourceFloor { id, runs, json } => {
             run(Read::SourceFloor { id, runs }, json).await
         }
+        SessionAction::Delete { id } => {
+            let ep = super::connect().await?;
+            let result = delete_session(&ep, &id).await;
+            super::finish(ep).await;
+            result?;
+            println!("已删除会话 {id}");
+            Ok(())
+        }
         SessionAction::Rename { id, title } => {
             patch_session(&id, serde_json::json!({ "title": title })).await
         }
@@ -360,6 +370,17 @@ pub async fn session(action: SessionAction) -> Result<(), String> {
             patch_session(&id, serde_json::json!({ "archived": !undo })).await
         }
     }
+}
+
+async fn delete_session(ep: &crate::Endpoint, id: &str) -> Result<(), String> {
+    reject_blank(id)?;
+    let request = super::client().delete(format!(
+        "{}/api/v1/sessions/{}",
+        ep.base,
+        super::qs_encode(id)
+    ));
+    super::runs::send(super::bearer(ep, request)).await?;
+    Ok(())
 }
 
 async fn patch_session(id: &str, body: Value) -> Result<(), String> {
@@ -1081,6 +1102,34 @@ mod tests {
                 assert_roundtrip($read, $line, $body, $needle).await;
             }
         };
+    }
+
+    #[tokio::test]
+    async fn session_delete_sends_one_encoded_id_and_reports_conflicts() {
+        let (port, hit) = stub("204 No Content", "");
+        delete_session(&endpoint(port), "a/b").await.unwrap();
+        assert!(
+            hit.lock()
+                .unwrap()
+                .starts_with("DELETE /api/v1/sessions/a%2Fb HTTP/1.1")
+        );
+        let (port, _) = stub(
+            "409 Conflict",
+            r#"{"error":{"code":"conflict","message":"session has an active run"}}"#,
+        );
+        let err = delete_session(&endpoint(port), "chat_x").await.unwrap_err();
+        assert!(err.contains("active run"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn session_delete_rejects_blank_id() {
+        let result = delete_session(&endpoint(0), " ").await;
+        assert_eq!(result.unwrap_err(), "id must not be blank");
+    }
+
+    #[test]
+    fn session_delete_parses() {
+        crate::Cli::try_parse_from(["agent24", "session", "delete", "chat_x"]).unwrap();
     }
 
     #[test]

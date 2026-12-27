@@ -273,6 +273,7 @@ fn section_3_rows_match_operation_and_level() {
         ("GET", "/components", "ComponentsRead"),
         ("POST", "/sessions/import", "SessionCreate"),
         ("GET", "/sessions/{id}/messages", "SessionRead"),
+        ("DELETE", "/sessions/{id}", "SessionDelete"),
         ("POST", "/components/{id}/report", "ComponentsReport"),
         // Loop 9 3c: host-only at the route, like the report.
         ("POST", "/idoris/lite-embedding", "IdorisLiteEmbedding"),
