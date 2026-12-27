@@ -251,6 +251,14 @@ pub(crate) async fn transition_run_tx(
     Ok(result.rows_affected() == 1)
 }
 
+pub struct ChatTurn<'a> {
+    pub run_id: String,
+    pub prompt: &'a str,
+    pub reply: &'a str,
+    pub started_at: &'a str,
+    pub ended_at: &'a str,
+}
+
 impl Store {
     // ── sessions ─────────────────────────────────────────────────────────────
 
@@ -391,8 +399,79 @@ impl Store {
                 "workspace-bound sessions require atomic admission".to_owned(),
             ));
         }
+        let turn = ChatTurn {
+            run_id: run_id.to_owned(),
+            prompt,
+            reply: outcome.map(|(text, _)| text).unwrap_or_default(),
+            started_at,
+            ended_at: &ended_at,
+        };
+        Self::insert_chat_turn_tx(
+            &mut tx,
+            session_id,
+            &turn,
+            model,
+            outcome.map(|(_, usage)| usage),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn import_chat_session(
+        &self,
+        session: &Session,
+        turns: &[ChatTurn<'_>],
+    ) -> Result<bool> {
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let saved = sqlx::query(
+            "INSERT INTO sessions (id, title, channel, created_at, updated_at, archived_at)
+             VALUES (?, ?, 'desktop', ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+        )
+        .bind(&session.id)
+        .bind(&session.title)
+        .bind(&session.created_at)
+        .bind(&session.updated_at)
+        .bind(&session.archived_at)
+        .execute(&mut *tx)
+        .await?;
+        if saved.rows_affected() == 0 {
+            return Ok(false);
+        }
+        let usage = Usage::default();
+        for turn in turns {
+            let existing = sqlx::query("SELECT session_id, workspace_id FROM runs WHERE id = ?")
+                .bind(&turn.run_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            if let Some(row) = existing {
+                if row.get::<Option<String>, _>("session_id").is_some()
+                    || row.get::<Option<String>, _>("workspace_id").is_some()
+                {
+                    return Err(StoreError::Conflict("run already bound".to_owned()));
+                }
+                sqlx::query("UPDATE runs SET session_id = ? WHERE id = ?")
+                    .bind(&session.id)
+                    .bind(&turn.run_id)
+                    .execute(&mut *tx)
+                    .await?;
+            } else {
+                Self::insert_chat_turn_tx(&mut tx, &session.id, turn, None, Ok(&usage)).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn insert_chat_turn_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        session_id: &str,
+        turn: &ChatTurn<'_>,
+        model: Option<String>,
+        outcome: std::result::Result<&Usage, &ErrorBody>,
+    ) -> Result<()> {
         let run = Run {
-            id: run_id.to_owned(),
+            id: turn.run_id.clone(),
             session_id: Some(session_id.to_owned()),
             workspace_id: None,
             status: if outcome.is_ok() {
@@ -401,36 +480,35 @@ impl Store {
                 RunStatus::Failed
             },
             input: agent24_protocol::RunInput {
-                prompt: prompt.to_owned(),
+                prompt: turn.prompt.to_owned(),
                 model_override: model,
                 mode: Default::default(),
                 workspace_id: None,
                 knowledge_binding_id: None,
             },
-            output: outcome.ok().map(|(text, _)| RunOutput {
-                text: text.to_owned(),
+            output: outcome.ok().map(|_| RunOutput {
+                text: turn.reply.to_owned(),
             }),
             error: outcome.err().cloned(),
-            usage: outcome.map(|(_, usage)| usage.clone()).unwrap_or_default(),
+            usage: outcome.cloned().unwrap_or_default(),
             schedule_id: None,
-            created_at: started_at.to_owned(),
-            started_at: Some(started_at.to_owned()),
-            ended_at: Some(ended_at.clone()),
+            created_at: turn.started_at.to_owned(),
+            started_at: Some(turn.started_at.to_owned()),
+            ended_at: Some(turn.ended_at.to_owned()),
         };
-        insert_run_tx(&mut tx, &run).await?;
+        insert_run_tx(tx, &run).await?;
         sqlx::query(
             "INSERT INTO run_messages (run_id, seq, role, content, created_at)
              VALUES (?, 0, 'user', ?, ?), (?, 1, 'assistant', ?, ?)",
         )
-        .bind(run_id)
-        .bind(prompt)
-        .bind(started_at)
-        .bind(run_id)
-        .bind(outcome.map(|(text, _)| text).unwrap_or_default())
-        .bind(ended_at)
-        .execute(&mut *tx)
+        .bind(&turn.run_id)
+        .bind(turn.prompt)
+        .bind(turn.started_at)
+        .bind(&turn.run_id)
+        .bind(turn.reply)
+        .bind(turn.ended_at)
+        .execute(&mut **tx)
         .await?;
-        tx.commit().await?;
         Ok(())
     }
 
