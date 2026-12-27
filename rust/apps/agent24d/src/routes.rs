@@ -633,7 +633,7 @@ impl ChatContext {
         started_at: &str,
         prompt: Option<&str>,
         outcome: Result<(&str, &Usage), &ErrorBody>,
-    ) -> Result<(), ChatSettled> {
+    ) -> Result<(), Box<ChatSettled>> {
         let (true, Some(sid), Some(prompt)) = (chat.persist, chat.session_id.as_deref(), prompt)
         else {
             return Ok(());
@@ -654,10 +654,10 @@ impl ChatContext {
                         run_id: run_id.to_owned(),
                         error: error.clone(),
                     }));
-                ChatSettled::Failed {
+                Box::new(ChatSettled::Failed {
                     status: StatusCode::INTERNAL_SERVER_ERROR,
                     envelope: ErrorEnvelope { error },
-                }
+                })
             })
     }
 }
@@ -742,7 +742,7 @@ pub(crate) async fn chat_response(
                         .record_turn(&chat, &run_id, &started_at, Some(prompt), Err(&error))
                         .await
                     {
-                        return chat_http(failure);
+                        return chat_http(*failure);
                     }
                     return (
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -927,7 +927,7 @@ async fn settle_turn(
                 .record_turn(&chat, &run_id, &started_at, prompt, Ok((&text, &res.usage)))
                 .await
             {
-                return failure;
+                return *failure;
             }
             // One whole-answer delta on the bus, for a stream and for JSON.
             state
@@ -1094,7 +1094,7 @@ async fn settle_turn(
                 .record_turn(&chat, &run_id, &started_at, prompt, Err(&error))
                 .await
             {
-                return failure;
+                return *failure;
             }
             state
                 .events
@@ -1430,6 +1430,32 @@ mod tests {
                 .body(Body::empty())
                 .unwrap();
             serde_json::from_str(&request(state, req, StatusCode::OK).await).unwrap()
+        }
+
+        #[tokio::test]
+        async fn record_turn_returns_a_small_internal_error_when_storage_fails() {
+            let state = state_with_stub().await;
+            let context = ChatContext::from(&state);
+            state.store.close().await.unwrap();
+            let chat = serde_json::from_value(turn("hi")).unwrap();
+            let failure = context
+                .record_turn(
+                    &chat,
+                    "r",
+                    "2026-09-19T00:00:00Z",
+                    Some("hi"),
+                    Ok(("ok", &Usage::default())),
+                )
+                .await
+                .unwrap_err();
+            let bytes = std::mem::size_of_val(&failure);
+            assert!(bytes < 128, "record_turn error occupies {bytes} bytes");
+            let settled: &ChatSettled = &failure;
+            let ChatSettled::Failed { status, envelope } = settled else {
+                panic!("expected a failed turn");
+            };
+            assert_eq!(*status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(envelope.error.code, "internal");
         }
 
         #[tokio::test]
