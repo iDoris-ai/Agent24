@@ -914,7 +914,10 @@ app.whenReady().then(async () => {
           type: failed ? 'warning' : 'info',
           message: mt('chatHistory.importResult', { imported, existing, failed }),
         })
-      }).catch(() => dialog.showMessageBox({ type: 'warning', message: mt('chatHistory.importError') }))
+      }).catch(() => {
+        historyUploadStarted = false
+        return dialog.showMessageBox({ type: 'warning', message: mt('chatHistory.importError') })
+      })
     }
     startupTiming.mark('backend-ready')
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.BackendReady)

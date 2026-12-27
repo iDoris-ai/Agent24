@@ -435,6 +435,65 @@ impl Store {
 
     // ── runs ─────────────────────────────────────────────────────────────────
 
+    pub async fn append_desktop_message(
+        &self,
+        id: &str,
+        position: i64,
+        role: &str,
+        content: &str,
+        at: &str,
+    ) -> Result<()> {
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let saved = sqlx::query(
+            "UPDATE sessions SET updated_at = max(updated_at, ?) WHERE id = ?
+             AND workspace_id IS NULL AND channel IN ('desktop','cli')",
+        )
+        .bind(at)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        if saved.rows_affected() == 0 {
+            return Err(StoreError::Conflict("not an unbound chat".into()));
+        }
+        sqlx::query(
+            "INSERT INTO desktop_messages(session_id, position, role, content, created_at)
+                     VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(position)
+        .bind(role)
+        .bind(content)
+        .bind(at)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn desktop_messages(
+        &self,
+        id: &str,
+    ) -> Result<Vec<(i64, i64, String, String, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT id,position,role,content,created_at FROM desktop_messages
+                            WHERE session_id = ? ORDER BY id",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?)
+    }
+
+    pub async fn session_chat_runs(&self, id: &str) -> Result<std::collections::HashSet<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT id FROM runs WHERE session_id = ? AND session_chat = 1")
+                .bind(id)
+                .fetch_all(self.pool())
+                .await?
+                .into_iter()
+                .collect(),
+        )
+    }
+
     pub async fn record_chat_turn(
         &self,
         (session_id, channel): (&str, &str),
@@ -478,6 +537,10 @@ impl Store {
             outcome.map(|(_, usage)| usage),
         )
         .await?;
+        sqlx::query("UPDATE runs SET session_chat = 1 WHERE id = ?")
+            .bind(run_id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }

@@ -11,6 +11,7 @@ export const IpcChannels = {
   ChatHistoryReconcile: 'chat-history:reconcile',
   ChatHistoryMismatchCount: 'chat-history:mismatch-count',
   ChatHistorySearch: 'chat-history:search',
+  ChatHistoryAppend: 'chat-history:append',
   ChatHistorySave: 'chat-history:save',
   ChatHistoryDelete: 'chat-history:delete',
   ChatHistoryClear: 'chat-history:clear',

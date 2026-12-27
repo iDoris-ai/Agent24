@@ -791,3 +791,74 @@ it('refreshes from the kernel after a reply without sending a transcript to save
   await waitFor(() => expect(chatHistory.list).toHaveBeenCalledTimes(2))
   expect(chatHistory.save).not.toHaveBeenCalled()
 })
+
+async function kernelPage() {
+  const append = vi.fn(async (r: ChatHistoryRecord) => {
+    put({ ...r, messages: [...(saved.get(r.id)?.messages ?? []), ...r.messages] })
+  })
+  Object.assign(window.agent24, { chatHistory: { ...chatHistory, kernel: async () => true, append } })
+  renderBoth()
+  await waitFor(() => expect(getHistoryState().kernel).toBe(true))
+  return append
+}
+
+it.each([['请上网查一下 Electron 最新稳定版'], ['今天的天气如何？', '上网查一下']])('persists %s before a kernel search', async (...questions) => {
+  const search = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+    const written = saved.get(sessionId)?.messages.filter(m => m.role === 'user').map(m => m.content)
+    return { ok: false, reason: 'refused', written }
+  })
+  Object.assign(window.agent24, { publicWebSearch: search })
+  await kernelPage()
+  for (const q of questions) {
+    send(q)
+    if (q === '今天的天气如何？') await screen.findByText(/要我.*上网|可以.*上网/)
+  }
+  await waitFor(() => expect(search).toHaveBeenCalledTimes(1))
+  expect((await search.mock.results[0].value).written).toEqual(questions)
+  await waitFor(() => expect([...saved.values()][0].messages).toHaveLength(2 * questions.length))
+})
+
+it('stops before public search when the typed question write fails', async () => {
+  const search = vi.fn().mockResolvedValue({ ok: false, reason: 'refused' })
+  Object.assign(window.agent24, { publicWebSearch: search })
+  const append = await kernelPage()
+  append.mockRejectedValue(new Error('offline'))
+  send('请上网查一下 Electron 最新稳定版')
+  await waitFor(() => expect(append).toHaveBeenCalled())
+  expect(search).not.toHaveBeenCalled()
+})
+
+it('records a local upload turn even without a model response', async () => {
+  const append = await kernelPage()
+  send('上传文档到知识库')
+  await waitFor(() => expect(append).toHaveBeenCalled())
+  expect([...saved.values()][0].messages).toMatchObject([{ role: 'user', content: '上传文档到知识库' }, { role: 'assistant' }])
+})
+
+it('shows the kernel delete action and explains a conflict', async () => {
+  saved.set('chat_a', stored('chat_a', '对话', '2026-12-27T00:00:00Z'))
+  chatHistory.delete.mockRejectedValueOnce(new Error('session_conflict'))
+  await kernelPage()
+  await findHistoryList()
+  deleteFromMenu('对话')
+  expect(await screen.findByText(/工作区/)).toBeInTheDocument()
+})
+
+
+it('uses the ordinary chat id for knowledge even after changing the scope', async () => {
+  await kernelPage()
+  send('你好')
+  await screen.findByText('ack')
+  const id = proxy.mock.calls[0][0].body.session_id
+  let scope = 'one'
+  Object.assign(window.agent24, { knowledge: { status: async () => ({ active: true, knowledgeBaseIds: [scope] }) } })
+  proxy.mockImplementation(async ({ path }: { path: string }) => path === '/api/v1/runs'
+    ? { ok: true, data: { id: 'run_' + scope } }
+    : { ok: true, data: { status: 'completed', output: { text: 'answer-' + scope } } })
+  for (scope of ['one', 'two']) {
+    send('解释这个概念')
+    await screen.findByText('answer-' + scope, {}, { timeout: 3000 })
+  }
+  expect(proxy.mock.calls.filter(([r]) => r.path === '/api/v1/runs').map(([r]) => r.body.session_id)).toEqual([id, id])
+  expect(proxy.mock.calls.some(([r]) => r.path === '/api/v1/sessions')).toBe(false)
+})

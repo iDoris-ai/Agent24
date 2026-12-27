@@ -31,7 +31,7 @@ export interface ChatColumnProps {
 export function ChatColumn({ conversation, model, document, facts, documents }: ChatColumnProps) {
   const t = useT(chatMessages)
   const when = new Intl.DateTimeFormat(useLocale(), { dateStyle: 'short', timeStyle: 'short' })
-  const { items, groups, busy, archiving, kernel } = useSyncExternalStore(subscribeHistory, getHistoryState)
+  const { items, groups, busy, archiving } = useSyncExternalStore(subscribeHistory, getHistoryState)
   const item = items.find(i => i.id === conversation)
   const tasks = item?.tasks ?? []
   const views = useRunViews(tasks.map(task => task.run_id))
@@ -58,6 +58,7 @@ export function ChatColumn({ conversation, model, document, facts, documents }: 
       onConfirm: () => {
         deleteConversation(id).catch((err: unknown) => {
           if (err instanceof Error && err.message === TASKS_NOT_STOPPED) setTold(t('history.tasksNotStopped'))
+          else setTold(t(String(err).includes('session_conflict') ? 'history.deleteConflict' : 'history.deleteFailed'))
         })
       },
     })
@@ -120,8 +121,8 @@ export function ChatColumn({ conversation, model, document, facts, documents }: 
           )}
           <button type="button" className="column-action" disabled={busy || archived} onClick={() => void archiveConversation(item.id)}>
             <Icon name="box" />{t('history.menu.archive')}</button>
-          {!kernel && <button type="button" className="column-action danger" disabled={busy} onClick={remove}>
-            <Icon name="trash" />{t('history.menu.delete')}</button>}
+          <button type="button" className="column-action danger" disabled={busy} onClick={remove}>
+            <Icon name="trash" />{t('history.menu.delete')}</button>
         </ColumnSection>
       )}
       {asking && <ConfirmDialog ask={asking} onDone={() => setAsking(null)} />}

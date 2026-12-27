@@ -66,7 +66,7 @@ export function onChatHistoryChange(listener: ChangeListener | null): void {
  *  strong: the user's rename over main's own name (a schedule's, M4 A5, or
  *  the assistant's conversation, A6) over the model's title over the first
  *  prompt. */
-const TITLE_RANK: Record<ChatHistoryTitleSource, number> = { prompt: 0, model: 1, schedule: 2, assistant: 2, user: 3 }
+export const TITLE_RANK: Record<ChatHistoryTitleSource, number> = { prompt: 0, model: 1, schedule: 2, assistant: 2, user: 3 }
 const isTitleSource = (v: unknown): v is ChatHistoryTitleSource =>
   typeof v === 'string' && (CHAT_HISTORY_TITLE_SOURCES as readonly string[]).includes(v)
 const isInitiator = (v: unknown): v is ChatHistoryInitiator =>
@@ -273,10 +273,18 @@ export function newConversation(input: Pick<ChatHistoryRecord, 'title' | 'title_
   }
 }
 
-function displayState(record: ChatHistoryRecord): ChatDisplayState {
+function displayState(record: ChatHistoryRecord, prior?: ChatDisplayState, migrating = false): ChatDisplayState {
+  const details = prior?.details ?? {}
+  record.messages.forEach((m, i) => {
+    if (m.role === 'assistant' && (m.latency || m.web_sources || (migrating && m.run_id))) {
+      details[i] = { ...details[i], latency: m.latency ?? undefined, web_sources: m.web_sources }
+      if (migrating && m.run_id) details[i].legacy_run_id = m.run_id
+    }
+    if (m.role === 'user' && !m.delivered) details[i] = { delivered: false }
+  })
   const { group_id, pending, title_source, initiator, unseen } = record
   const tasks = record.runs.filter(r => r.kind !== 'answer')
-  return { format: CHAT_HISTORY_FORMAT, version: CHAT_DISPLAY_VERSION, group_id, pending, title_source,
+  return { format: CHAT_HISTORY_FORMAT, version: CHAT_DISPLAY_VERSION, group_id, pending, title_source, details,
     unread: { initiator, tasks, unseen } }
 }
 
@@ -308,6 +316,12 @@ export function createChatHistoryStore(dir: string, sessions?: Map<string, Sessi
   const names = (): string[] => {
     try { return fs.readdirSync(root) }
     catch { return [] }
+  }
+  const readDisplay = (id: string): ChatDisplayState | undefined => {
+    try {
+      const state = JSON.parse(fs.readFileSync(fileOf(id), 'utf8'))
+      if (state.format === CHAT_HISTORY_FORMAT && state.version === CHAT_DISPLAY_VERSION) return state
+    } catch { /* No display state yet. */ }
   }
   /** A conversation's file, or null when it is missing, damaged or not
    *  this version. For a change (`forChange`), a file that is there but cannot
@@ -357,8 +371,8 @@ export function createChatHistoryStore(dir: string, sessions?: Map<string, Sessi
       if (!renamed) fs.rmSync(temp, { force: true })
     }
   }
-  const write = (record: ChatHistoryRecord): void => {
-    const body = JSON.stringify(sessions ? displayState(record) : record)
+  const write = (record: ChatHistoryRecord, migrating = false): void => {
+    const body = JSON.stringify(sessions ? displayState(record, readDisplay(record.id), migrating) : record)
     if (Buffer.byteLength(body) > MAX_RECORD_BYTES) throw new Error('Chat history record too large')
     replace(fileOf(record.id), tempOf(record.id), body)
   }
@@ -447,9 +461,18 @@ export function createChatHistoryStore(dir: string, sessions?: Map<string, Sessi
   }
   const appendRun = (id: unknown, runId: unknown, kind: unknown): ChatHistorySummary | null => recordRun(id, runId, kind, false)
   return {
-    keepDisplay(record: ChatHistoryRecord): void {
+    decorate(id: string, messages: ChatHistoryMessage[]) {
+      const details = readDisplay(id)?.details
+      return messages.map((m, i) => {
+        const d = details?.[i]
+        if (!d) return m
+        return m.role === 'user' ? { ...m, delivered: d.delivered ?? m.delivered }
+          : parseMessage({ ...m, run_id: m.run_id ?? d.legacy_run_id ?? null, latency: d.latency ?? null, web_sources: d.web_sources })
+      })
+    },
+    keepDisplay(record: ChatHistoryRecord, migrating = false): void {
       if (!sessions) throw new Error('Expected display store')
-      write(record)
+      write(record, migrating)
     },
     /** Newest first. */
     list(): ChatHistorySummary[] {
@@ -665,7 +688,11 @@ export function createChatHistoryStore(dir: string, sessions?: Map<string, Sessi
       if (sessions) throw new Error('Kernel owns chat history')
       const own = checkId(id)
       fs.rmSync(fileOf(own), { force: true })
-      for (const name of names()) if (tempOwner(name) === own) fs.rmSync(path.join(root, name), { force: true })
+      for (const name of names()) {
+        const prefix = own + '.json.'
+        const imported = name.startsWith(prefix) && /^(?:[0-9]+\.)?imported$/.test(name.slice(prefix.length))
+        if (imported || tempOwner(name) === own) fs.rmSync(path.join(root, name), { force: true })
+      }
     },
     /** Removes every conversation this store wrote, including temporary files
      *  of interrupted saves; leaves anything else alone. */

@@ -9,6 +9,12 @@ export interface ChatDisplayState {
   unread: { initiator: ChatHistoryInitiator; tasks: ChatHistoryRun[]; unseen: string[] }
   pending: ChatHistoryPending[]
   title_source: ChatHistoryTitleSource
+  details?: Record<number, {
+    latency?: ChatHistoryLatency
+    web_sources?: Extract<ChatHistoryMessage, { role: 'assistant' }>['web_sources']
+    delivered?: boolean
+    legacy_run_id?: string
+  }>
 }
 
 export const CHAT_HISTORY_FORMAT = 'agent24.desktop.chat-history'

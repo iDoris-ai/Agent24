@@ -6,6 +6,8 @@ declare global {
   interface Window { agent24: Agent24API }
 }
 import ChatPage from './pages/Chat'
+import type { ChatHistoryRecord } from '../shared/chat-history'
+import { loadConversation, registerChatPage } from './pages/chat/history'
 import { DraftProvider } from './pages/chat/DraftInbox'
 import { ProactiveBanner } from './pages/chat/ProactiveBanner'
 import { useSeeingOpenConversation } from './pages/chat/proactive'
@@ -126,6 +128,11 @@ function AppShell({ backendReady, startup }: {
   useEffect(() => {
     if (!prefs.showOverview && route.kind === 'page' && route.page === 'home') open('assistant', 'other')
   }, [prefs.showOverview, route, open])
+  const [offline, setOffline] = useState<ChatHistoryRecord | null>(null)
+  useEffect(() => {
+    if (backendReady) return
+    return registerChatPage(id => { void loadConversation(id).then(setOffline) }, () => setOffline(null))
+  }, [backendReady])
   const [backendOk, setBackendOk] = useState<boolean | null>(null)
   const [startupFailure, setStartupFailure] = useState<DaemonStartupFailure | null>(null)
   const [reasonOpen, setReasonOpen] = useState(false)
@@ -370,7 +377,12 @@ function AppShell({ backendReady, startup }: {
 
         {selected && route.kind === 'capability' && <Breadcrumb capability={selected} origin={route.origin} onBack={() => navigate('capabilities')} />}
 
-        {!backendReady && startup && <StartupPending pageTitle={pageTitle} {...startup} />}
+        {!backendReady && startup && (page === 'assistant' && offline
+          ? <div className="chat-messages">{offline.messages.map((message, i) =>
+              <div key={i} className={`message ${message.role}`}>
+                <div className="message-bubble">{message.content}</div>
+              </div>)}</div>
+          : <StartupPending pageTitle={pageTitle} {...startup} />)}
 
         {/* Review M3: the chat suffix no longer takes a default-model prop —
             it shows ONLY the server's own reported model_id (chat-latency.ts),

@@ -5,6 +5,7 @@
 // asks the user in a native dialog whose text main builds. The renderer gets
 // back only whether the conversation was admitted and why not.
 //
+// Imported and desktop-only messages still originate in the renderer.
 // KB-SOP-01b-2: after an admission main hands the renderer a one-use ticket
 // for the very record it judged (`judge` returns it), never a later read: the
 // conversation may have moved on since. The renderer chooses a range of that

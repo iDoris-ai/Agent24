@@ -86,7 +86,7 @@ type Opener = { currentTarget: HTMLElement; clientX?: number; clientY?: number }
 export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   const t = useT(chatMessages)
   const entryItem = useEntryMenu()
-  const { items, activeId, busy, groups: groupState, archiving, kernel, disconnected } = useSyncExternalStore(subscribeHistory, getHistoryState)
+  const { items, activeId, busy, groups: groupState, archiving, disconnected } = useSyncExternalStore(subscribeHistory, getHistoryState)
   const groups = groupState.groups
   useEffect(() => {
     const refresh = () => { void refreshHistory().then(refreshGroups) }
@@ -262,6 +262,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   // One that could not stop a task stays, and the user is told (Codex A6 C1).
   const notStopped = (err: unknown) => {
     if (err instanceof Error && err.message === TASKS_NOT_STOPPED) setTold(t('history.tasksNotStopped'))
+    else setTold(t(String(err).includes('session_conflict') ? 'history.deleteConflict' : 'history.deleteFailed'))
   }
 
   const [menu, setMenu] = useState<Menu | null>(null)
@@ -290,7 +291,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     // Archived: brought back, or deleted. Its group is kept for its return.
     { kind: 'item', key: 'restore', label: t('history.menu.restore'), onSelect: () => restoreConversation(row.item.id) },
     ...entryItem(row.item.id),
-    ...kernel ? [] : [{ kind: 'item', key: 'delete', label: t('history.menu.delete'), danger: true, focuses: true, onSelect: () => remove(row) } as const],
+    { kind: 'item', key: 'delete', label: t('history.menu.delete'), danger: true, focuses: true, onSelect: () => remove(row) },
   ] : [
     { kind: 'item', key: 'rename', label: t('history.menu.rename'), focuses: true, onSelect: () => startEdit(row.item.id, row.item.title) },
     { kind: 'heading', key: 'move-to', label: t('history.menu.moveTo') },
@@ -308,7 +309,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     // shows.
     { kind: 'item', key: 'archive', label: t('history.menu.archive'), disabled: busy && row.item.id === activeId,
       onSelect: () => archiveConversation(row.item.id) },
-    ...kernel ? [] : [{ kind: 'item', key: 'delete', label: t('history.menu.delete'), danger: true, focuses: true, disabled: busy && row.item.id === activeId, onSelect: () => remove(row) } as const],
+    { kind: 'item', key: 'delete', label: t('history.menu.delete'), danger: true, focuses: true, disabled: busy && row.item.id === activeId, onSelect: () => remove(row) },
   ]
   const groupMenu = (id: string): MenuEntry[] => [
     { kind: 'item', key: 'rename', label: t('history.group.rename'), focuses: true, onSelect: () => setNaming({ group: id, moving: null }) },
@@ -440,13 +441,13 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
         {!folded && <>
           <button type="button" className="chat-history-clear chat-history-new-group" aria-label={t('history.group.new')} title={t('history.group.new')}
             onClick={() => setNaming({ group: null, moving: null })}><Icon name="folderPlus" size={14} /></button>
-          {!kernel && <button type="button" className="chat-history-clear" aria-label={t('history.clear')} title={t('history.clear')} disabled={busy} onClick={() => {
+          <button type="button" className="chat-history-clear" aria-label={t('history.clear')} title={t('history.clear')} disabled={busy} onClick={() => {
             const count = going(items.flatMap(item => item.tasks))
             setAsking({
               title: t('dialog.clearTitle'), message: count > 0 ? t('history.clearConfirmTasks', { count: String(count) }) : t('history.clearConfirm'),
               confirmLabel: t('dialog.delete'), onConfirm: () => { void clearConversations().catch(notStopped) },
             })
-          }}><Icon name="trash" size={14} /></button>}
+          }}><Icon name="trash" size={14} /></button>
         </>}
       </div>
       {!folded && hasWork && <div className="chat-history-tools">

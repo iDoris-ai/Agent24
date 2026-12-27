@@ -245,3 +245,18 @@ describe('StartupGate', () => {
     expect(startup.mock.calls.length).toBe(calls)
   })
 })
+
+it('opens a local v3 transcript while the daemon is offline without contacting it', async () => {
+  startup.mockResolvedValue(closed({ startupFailure: { code: 'start_failed', error: 'offline' } }))
+  const row = { id: 'chat_local', title: 'Offline conversation', tasks: [], pending: [], unseen: [],
+    group_id: null, archived_at: null, updated_at: '2026-11-07T10:00:00Z' }
+  Object.assign(window.agent24, { chatHistory: {
+    kernel: async () => false,
+    list: async () => [row],
+    get: async () => ({ ...row, messages: [{ role: 'user', content: 'Saved question' }, { role: 'assistant', content: 'Saved answer' }] }),
+  } })
+  render(<StartupGate />)
+  fireEvent.click(await screen.findByRole('button', { name: row.title }))
+  expect(await screen.findByText('Saved answer')).toBeInTheDocument()
+  expect(proxy).not.toHaveBeenCalled()
+})

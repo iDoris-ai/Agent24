@@ -17,6 +17,13 @@ const JSON_HELP: &str = "原样输出 JSON 响应";
 pub enum SessionAction {
     #[command(about = "导入一份桌面版 v3 对话记录")]
     Import { file: std::path::PathBuf },
+    #[command(about = "向会话追加一条不调用模型的消息")]
+    Append {
+        id: String,
+        #[arg(value_parser = ["user", "assistant"])]
+        role: String,
+        content: String,
+    },
     /// 列出会话
     List {
         #[arg(long, help = JSON_HELP)]
@@ -354,6 +361,22 @@ pub async fn session(action: SessionAction) -> Result<(), String> {
         } => run(Read::SessionMessages { id, before, limit }, json).await,
         SessionAction::SourceFloor { id, runs, json } => {
             run(Read::SourceFloor { id, runs }, json).await
+        }
+        SessionAction::Append { id, role, content } => {
+            reject_blank(&id)?;
+            let ep = super::connect().await?;
+            let request = super::client()
+                .post(format!(
+                    "{}/api/v1/sessions/{}/messages",
+                    ep.base,
+                    super::qs_encode(&id)
+                ))
+                .json(&json!({"role":role, "content":content}));
+            let result = super::runs::send(super::bearer(&ep, request)).await;
+            super::finish(ep).await;
+            result?;
+            println!("已追加会话消息 {id}");
+            Ok(())
         }
         SessionAction::Delete { id } => {
             let ep = super::connect().await?;
@@ -1125,6 +1148,12 @@ mod tests {
     async fn session_delete_rejects_blank_id() {
         let result = delete_session(&endpoint(0), " ").await;
         assert_eq!(result.unwrap_err(), "id must not be blank");
+    }
+
+    #[test]
+    fn session_append_parses() {
+        crate::Cli::try_parse_from(["agent24", "session", "append", "chat_x", "user", "你好"])
+            .unwrap();
     }
 
     #[test]

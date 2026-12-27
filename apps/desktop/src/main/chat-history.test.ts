@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { searchPublicWeb } from './public-web-search'
+import { PUBLIC_WEB_OFFER } from '../shared/public-web-answer'
 import { createDesktopHistory } from './chat-history-sessions'
 import { uploadChatHistory } from './chat-history-upload'
 import { createChatHistoryStore, onChatHistoryChange, parseChatHistoryRecord } from './chat-history'
@@ -1035,6 +1037,7 @@ describe('R-31b', () => {
     const records = new Map<string, ChatHistoryRecord>()
     const uploads: string[] = []
     const fail = new Set<string>()
+    const dropWrites = new Set<string>()
     const request = vi.fn(async ({ path, method, body }: { path: string; method: string; body?: unknown }): Promise<{ ok: boolean; data: unknown; status?: number }> => {
       if (path === '/api/v1/sessions/import') {
         const r = body as ChatHistoryRecord
@@ -1049,17 +1052,217 @@ describe('R-31b', () => {
       if (path === '/api/v1/sessions') return { ok: true, data: { sessions: [...records.values()].map(session) } }
       const row = records.get(path.split('/')[4])
       if (!row) return { ok: false, data: null, status: 404 }
+      if (method === 'DELETE') {
+        if (fail.has(row.id)) return { ok: false, data: null, status: 409 }
+        records.delete(row.id)
+        return { ok: true, data: null, status: 204 }
+      }
+      if (method === 'POST' && path.endsWith('/messages')) {
+        if (fail.has(row.id)) return { ok: false, data: null }
+        const m = body as ChatHistoryRecord['messages'][number] & { position?: number }
+        if (!dropWrites.has(row.id)) row.messages.splice(m.position ?? row.messages.length, 0, m)
+        return { ok: true, data: null, status: 204 }
+      }
       if (path.endsWith('/messages')) return { ok: true, data: { messages: row.messages.map(m =>
-        ({ role: m.role, created_at: m.at, content: m.content, run_id: 'run_1' })) } }
+        ({ role: m.role, created_at: m.at, content: m.content, run_id: m.role === 'assistant' ? m.run_id ?? null : null })) } }
       if (method === 'PATCH') {
         const patch = body as { title?: string; archived?: boolean }
         if (patch.title) row.title = patch.title
-        if (patch.archived) row.archived_at = row.updated_at
+        if (patch.archived !== undefined) row.archived_at = patch.archived ? row.updated_at : null
       }
       return { ok: true, data: session(row) }
     })
-    return { records, uploads, fail, request, launch: () => createDesktopHistory(dir, request) }
+    return { records, uploads, fail, dropWrites, request, launch: () => createDesktopHistory(dir, request) }
   }
+
+  it.each([true, false])('checks kernel words and restores the web reply with sources (offer %s)', async offer => {
+    const backend = daemon()
+    const history = backend.launch()
+    await history.start()
+    const chat = record('chat_web', '2026-12-27T00:00:00Z', '天气')
+    const user = (content: string) => ({ role: 'user' as const, content, at: chat.updated_at, delivered: true })
+    const reply = (content: string) => ({ role: 'assistant' as const, content, at: chat.updated_at, run_id: null, latency: null })
+    if (offer) await history.append({ ...chat, messages: [user('今天的天气如何？'), reply(PUBLIC_WEB_OFFER.zh)] })
+    const question = offer ? '上网查一下' : '请上网查一下 Electron 最新稳定版'
+    const query = offer ? '今天的天气如何' : 'Electron 最新稳定版'
+    await history.append({ ...chat, messages: [user(question)] })
+    const execFile = vi.fn(async () => ({ stdout: '{"ok":true,"items":[{"title":"公告","url":"https://example.org/news","text":"晴"}]}', stderr: '' }))
+    const search = (query: string) => searchPublicWeb({ query, sessionId: chat.id, runIds: [] },
+      { executable: 'mock', history: history.get, reader: { read: async () => 'missing' }, execFile })
+    expect(await search('未经输入的词')).toEqual({ ok: false, reason: 'refused' })
+    expect(execFile).not.toHaveBeenCalled()
+    expect(await search(query)).toMatchObject({ ok: true })
+    const source = { title: '公告', url: 'https://example.org/news', published_at: null }
+    await history.append({ ...chat, messages: [{ ...reply('公开答复'), web_sources: [source] }] })
+    const next = backend.launch()
+    await next.start()
+    expect((await next.get(chat.id))?.messages.slice(-2)).toMatchObject([user(question), { ...reply('公开答复'), web_sources: [source] }])
+  })
+
+  it('repairs a chat-created session with a blank title, a middle gap and archive state', async () => {
+    const old = seed('chat_a')
+    const backend = daemon()
+    const later = old.messages.map(m => ({ ...m, content: m.content + '2' }))
+    backend.records.set(old.id, { ...old, title: '', messages: [...old.messages, ...later] })
+    const legacy = createChatHistoryStore(dir)
+    const transcript = [...old.messages, ...old.messages.map(m => ({ ...m, content: '联网' })), ...later]
+    legacy.save({ ...old, messages: transcript })
+    legacy.setTitle(old.id, '手动改名', 'user')
+    legacy.organize(old.id, { archived: true })
+    const history = backend.launch()
+    await history.start()
+    expect(await history.kernel()).toBe(true)
+    expect(backend.records.get(old.id)).toMatchObject({ title: '手动改名', archived_at: old.updated_at })
+    const again = backend.launch()
+    await again.start()
+    expect(await again.setTitle(old.id, '覆盖', 'prompt')).toMatchObject({ title: '手动改名', title_source: 'user' })
+    expect((await again.get(old.id))?.messages.map(m => m.content)).toEqual(transcript.map(m => m.content))
+  })
+
+  it('keeps the source check for an old knowledge run copied into a gap', async () => {
+    const old = seed('chat_a')
+    const backend = daemon()
+    backend.records.set(old.id, { ...old, title: '' })
+    const query = 'Electron 最新稳定版'
+    const prompt = { ...old.messages[0], content: '请上网查一下 ' + query }
+    const reply = { ...old.messages[1], run_id: 'run_restricted' }
+    createChatHistoryStore(dir).save({ ...old, messages: [...old.messages, prompt, reply] })
+    const history = backend.launch()
+    await history.start()
+    expect(await history.kernel()).toBe(true)
+    const execFile = vi.fn()
+    const result = await searchPublicWeb({ query, sessionId: old.id, runIds: [] }, {
+      executable: 'mock', history: history.get,
+      reader: { read: async (_, ids) => ids.includes('run_restricted') ? 'restricted' : 'ordinary' }, execFile,
+    })
+    expect(result).toEqual({ ok: false, reason: 'refused' })
+    expect(execFile).not.toHaveBeenCalled()
+  })
+
+  it('refuses to search assistant-only words even with an ordinary session floor', async () => {
+    const backend = daemon()
+    const history = backend.launch()
+    await history.start()
+    const chat = record('chat_web', '2026-12-27T00:00:00Z')
+    await history.append({ ...chat, messages: chat.messages.slice(0, 2) })
+    const execFile = vi.fn()
+    const result = await searchPublicWeb({ query: 'hi', sessionId: chat.id, runIds: [] }, {
+      executable: 'mock', history: history.get, reader: { read: async () => 'ordinary' }, execFile,
+    })
+    expect(result).toEqual({ ok: false, reason: 'no-query' })
+    expect(execFile).not.toHaveBeenCalled()
+  })
+
+  it('rejects appends before the kernel switch', async () => {
+    const backend = daemon()
+    await expect(backend.launch().append(record('chat_a', '2026-12-27T00:00:00Z'))).rejects.toThrow('Kernel unavailable')
+    expect(backend.request).not.toHaveBeenCalled()
+  })
+
+  it('rejects a mismatched import id', async () => {
+    const backend = daemon()
+    const history = backend.launch()
+    await history.start()
+    const chat = { ...record('chat_a', '2026-12-27T00:00:00Z'), messages: [] }
+    backend.request.mockResolvedValueOnce({ ok: true, data: { id: 'chat_b', status: 'imported' } })
+    await expect(history.append(chat)).rejects.toThrow('Could not open chat session')
+  })
+
+  it('rejects an existing session outside the chat list', async () => {
+    const backend = daemon()
+    const history = backend.launch()
+    await history.start()
+    const chat = { ...record('chat_a', '2026-12-27T00:00:00Z'), messages: [] }
+    backend.request.mockResolvedValueOnce({ ok: true, data: { id: chat.id, status: 'already_exists' } })
+    await expect(history.append(chat)).rejects.toThrow('Unknown chat session')
+  })
+
+  it('drops a new session when the first append cannot write its display', async () => {
+    const backend = daemon()
+    const history = backend.launch()
+    await history.start()
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('display failed') })
+    await expect(history.append(record('chat_a', '2026-12-27T00:00:00Z'))).rejects.toThrow()
+    expect(backend.records.size).toBe(0)
+  })
+
+  it('drops a newly created background session when its display write fails', async () => {
+    const backend = daemon()
+    const history = backend.launch()
+    await history.start()
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('display failed') })
+    await expect(history.routing.create({ title: '日报', title_source: 'schedule', initiator: 'schedule' })).rejects.toThrow()
+    expect(backend.records.size).toBe(0)
+  })
+
+  it('keeps the complete v3 set when the daemon contains an extra turn', async () => {
+    const old = seed('chat_a')
+    const backend = daemon()
+    backend.records.set(old.id, { ...old, messages: [...old.messages, ...old.messages] })
+    const history = backend.launch()
+    await history.start()
+    expect(await history.kernel()).toBe(false)
+    expect(await history.get(old.id)).toMatchObject({ messages: old.messages })
+  })
+
+  it('reads v3 before daemon readiness and retries rejected startup', async () => {
+    const old = seed('chat_a')
+    const backend = daemon()
+    const history = backend.launch()
+    expect(await history.list()).toHaveLength(1)
+    expect(await history.get(old.id)).toMatchObject({ messages: old.messages })
+    expect(await history.search('你好')).toHaveLength(1)
+    fs.writeFileSync(path.join(root(), 'chat_a.json.imported'), '')
+    backend.records.set(old.id, old)
+    backend.request.mockRejectedValueOnce(new Error('offline'))
+    await expect(history.start()).rejects.toThrow()
+    await history.start()
+    expect(await history.kernel()).toBe(true)
+  })
+
+  it('restores both originals when the second display write fails', async () => {
+    seed('chat_a')
+    seed('chat_b', '2026-11-08T02:00:00.000Z')
+    const history = daemon().launch()
+    const rename = fs.renameSync
+    let writes = 0
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('.json') && ++writes === 2) throw new Error('write failed')
+      rename(from, to)
+    })
+    await history.start().catch(() => {})
+    expect(await history.kernel()).toBe(false)
+    expect(await history.list()).toHaveLength(2)
+  })
+
+  it('hides old untitled standalone run sessions', async () => {
+    const backend = daemon()
+    const row = record('sess_01KQ00X1K609V3PDBC6D8W67CC', '2026-12-27T00:00:00Z', '')
+    backend.records.set(row.id, { ...row, messages: [] })
+    const history = backend.launch()
+    await history.start()
+    expect(await history.list()).toEqual([])
+    const id = 'sess_01KQ00X1K609V3PDBC6D8W67CD'
+    backend.records.set(id, { ...row, id, messages: row.messages.slice(0, 1) })
+    expect(await history.list()).toMatchObject([{ id }])
+  })
+
+  it('clears each session but keeps local copies on conflict until successful deletion', async () => {
+    seed('chat_a')
+    seed('chat_b')
+    const backend = daemon()
+    const history = backend.launch()
+    await history.start()
+    fs.writeFileSync(path.join(root(), 'chat_a.json.123.imported'), 'old')
+    backend.fail.add('chat_a')
+    await expect(history.clear()).rejects.toThrow('session_conflict')
+    expect([...backend.records.keys()]).toEqual(['chat_a'])
+    expect(fs.readdirSync(root()).sort()).toEqual(['chat_a.json', 'chat_a.json.123.imported', 'chat_a.json.imported'])
+    backend.fail.clear()
+    await history.delete('chat_a')
+    expect(fs.readdirSync(root())).toEqual([])
+    expect(await history.list()).toEqual([])
+  })
 
   it('U-1 keeps v3 intact, reads kernel history after a restart without the local directory', async () => {
     const old = seed('chat_a')
@@ -1132,6 +1335,7 @@ describe('R-31b', () => {
     const old = seed('chat_a')
     const backend = daemon()
     backend.records.set(old.id, { ...old, messages: [] })
+    backend.dropWrites.add(old.id)
     const history = backend.launch()
     await history.start()
     expect(await history.kernel()).toBe(false)

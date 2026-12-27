@@ -443,6 +443,7 @@ export async function deleteConversation(id: string): Promise<void> {
     // A reply sent while the tasks were stopped: kept, as above.
     if (state.busy && state.activeId === id) return
   }
+  if (state.kernel) await api()?.delete(id)
   deletedAt.set(id, ++seq)
   promoteAfterSave.delete(id)
   unsaved.delete(id)
@@ -452,7 +453,7 @@ export async function deleteConversation(id: string): Promise<void> {
     starter?.()
     set({ activeId: null })
   }
-  await api()?.delete(id).catch(() => {})
+  if (!state.kernel) await api()?.delete(id).catch(() => {})
   await refreshHistory()
 }
 
@@ -467,12 +468,22 @@ export async function clearConversations(): Promise<void> {
     if (!(await stopTasks(tasks.map(task => task.run_id)))) throw new Error(TASKS_NOT_STOPPED)
     if (state.busy) return
   }
+  if (state.kernel) {
+    try { await api()?.clear() } catch (error) {
+      await refreshHistory()
+      if (state.activeId && !state.items.some(row => row.id === state.activeId)) {
+        starter?.()
+        set({ activeId: null })
+      }
+      throw error
+    }
+  }
   clearedAt = ++seq
   promoteAfterSave.clear()
   unsaved.clear()
   starter?.()
   set({ activeId: null })
-  await api()?.clear().catch(() => {})
+  if (!state.kernel) await api()?.clear().catch(() => {})
   await refreshHistory()
 }
 

@@ -610,8 +610,12 @@ export function registerIpcHandlers(options: {
   handle(IpcChannels.ChatHistoryMismatchCount, () => chatMismatches)
   handle(IpcChannels.ChatHistorySearch, (_event, query: unknown) => conversations().search(query))
   handle(IpcChannels.ChatHistorySave, (_event, record: unknown) => chatHistory().save(record))
-  handle(IpcChannels.ChatHistoryDelete, (_event, id: unknown) => chatHistory().delete(id))
-  handle(IpcChannels.ChatHistoryClear, () => chatHistory().clear())
+  handle(IpcChannels.ChatHistoryAppend, (_event, record: unknown) => {
+    if (!options.history) throw new Error('Kernel unavailable')
+    return options.history.append(record)
+  })
+  handle(IpcChannels.ChatHistoryDelete, (_event, id: unknown) => conversations().delete(id))
+  handle(IpcChannels.ChatHistoryClear, () => conversations().clear())
   handle(IpcChannels.ChatHistorySetTitle, (_event, id: unknown, title: unknown, source: unknown) =>
     conversations().setTitle(id, title, source))
   handle(IpcChannels.ChatHistoryOrganize, (_event, id: unknown, patch: unknown) => conversations().organize(id, patch))

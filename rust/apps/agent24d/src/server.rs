@@ -577,7 +577,7 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         )
         .route(
             "/api/v1/sessions/{id}/messages",
-            get(crate::runs::get_session_messages),
+            get(crate::runs::get_session_messages).post(crate::runs::append_session_message),
         )
         // KB-SOP-01a (#1669): read only; see source_floor.rs.
         .route(

@@ -880,12 +880,18 @@ export interface paths {
         /**
          * Read a session's messages in chronological order
          * @description Runs are ordered by creation time and ID, messages by sequence within each run.
+         *     Desktop messages have no run and retain their position between visible messages.
          *     System messages, tool arguments and tool output are excluded.
          *     Without a limit, returns all messages before the cursor or the whole session.
          */
         get: operations["getSessionMessages"];
         put?: never;
-        post?: never;
+        /**
+         * Append a desktop message without invoking a model
+         * @description Requires session.append and session.read. Only unbound desktop and CLI
+         *     conversations accept these messages. No run or source tag is created.
+         */
+        post: operations["appendSessionMessage"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3507,7 +3513,9 @@ export interface components {
         SessionMessage: {
             /** @description Opaque message ID for pagination */
             id: string;
-            run_id: string;
+            /** @description The chat endpoint recorded sources on the session floor */
+            session_chat?: boolean;
+            run_id: string | null;
             /** Format: date-time */
             created_at: string;
             /** @enum {string} */
@@ -7624,6 +7632,47 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    appendSessionMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    role: "user" | "assistant";
+                    content: string;
+                    /** Format: date-time */
+                    at?: string;
+                    /** @description Zero-based visible message position for migration. Defaults to the end. */
+                    position?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Message saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            /** @description Not an unbound chat */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     getSessionSourceFloor: {
