@@ -717,6 +717,7 @@ async fn schedule_changes_name_the_schedule_and_never_its_prompt() {
                     prompt: PROMPT_MARK.into(),
                     session_id: None,
                     model_override: None,
+                    skill_id: None,
                 },
                 delivery: vec![],
             },

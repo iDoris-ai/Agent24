@@ -112,6 +112,7 @@ async fn desktop_chat_plain_runs_and_scheduler_do_not_add_non_internal_inbound_r
                     prompt: "scheduled".into(),
                     session_id: None,
                     model_override: None,
+                    skill_id: None,
                 },
                 delivery: vec![],
             },

@@ -949,6 +949,8 @@ pub enum ScheduleAction {
         session_id: Option<String>,
         #[serde(default)]
         model_override: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skill_id: Option<String>,
     },
 }
 
@@ -1084,6 +1086,7 @@ mod schedule_view_tests {
                 prompt: "digest".to_owned(),
                 session_id: None,
                 model_override: None,
+                skill_id: None,
             }),
             delivery: vec![],
             last_run_at: None,

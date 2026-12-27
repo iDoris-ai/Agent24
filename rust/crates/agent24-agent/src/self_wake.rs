@@ -252,6 +252,7 @@ impl Tool for SelfWakeTool {
                 // conversation (its prior context is reloaded on run).
                 session_id: ctx.session_id().map(str::to_owned),
                 model_override: None,
+                skill_id: None,
             }),
             delivery: vec![],
             last_run_at: None,

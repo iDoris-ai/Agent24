@@ -453,6 +453,7 @@
     fn kernel_trigger_for_tests(runs: Arc<agent24_agent::RunManager>) -> KernelTrigger {
         KernelTrigger {
             runs,
+            components: Default::default(),
             // Unset `ModuleDeliverer` — every module fire this trigger sees
             // in these tests is `Deferred(MountPending)` (design §4.6), same
             // as before ME4-1.3.1 wired a real deliverer behind it.
@@ -530,6 +531,7 @@
                     prompt: "x".to_owned(),
                     session_id: Some("sess_nonexistent".to_owned()),
                     model_override: None,
+                    skill_id: None,
                 },
             ),
         };
@@ -562,6 +564,7 @@
                     prompt: "x".to_owned(),
                     session_id: None,
                     model_override: None,
+                    skill_id: None,
                 },
             ),
         };
@@ -611,6 +614,7 @@
                         prompt: "ping".into(),
                         session_id: None,
                         model_override: None,
+                        skill_id: None,
                     },
                     delivery: vec![],
                 },
@@ -667,6 +671,7 @@
                         prompt: "ping".into(),
                         session_id: None,
                         model_override: None,
+                        skill_id: None,
                     },
                     delivery: vec![],
                 },
