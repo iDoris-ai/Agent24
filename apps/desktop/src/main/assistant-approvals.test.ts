@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION } from '../shared/chat-history'
 import { createChatHistoryStore, onChatHistoryChange } from './chat-history'
 import { ASSISTANT_APPROVALS_FORMAT, ASSISTANT_APPROVALS_VERSION, createAssistantApprovals, type RunOwner } from './assistant-approvals'
 
@@ -287,4 +288,32 @@ describe('what of the assistant\'s conversation is unseen (M6 C1)', () => {
     expect(next!.id).not.toBe(id)
     expect(next).toMatchObject({ initiator: 'assistant', unseen: ['run_next'] })
   })
+})
+
+it('marks a seen scheduled run unseen on a draft reminder, without replaying it on catch-up', async () => {
+  const chat = history.create({ title: '周报', title_source: 'schedule', initiator: 'schedule' })
+  history.appendRun(chat.id, 'run_sch', 'schedule')
+  const m = approvals()
+  await m.route('run_sch')
+  history.markSeen(chat.id)
+  await m.route('run_sch', true)
+  expect(history.get(chat.id)?.unseen).toEqual(['run_sch'])
+  history.markSeen(chat.id)
+  await m.catchUp(pending('run_sch'))
+  expect(history.get(chat.id)?.unseen).toEqual([])
+})
+
+it('keeps a user conversation seen and does not duplicate unread reminders', async () => {
+  const m = approvals()
+  const at = new Date().toISOString()
+  const user = history.save({
+    format: CHAT_HISTORY_FORMAT, version: CHAT_HISTORY_VERSION, id: 'chat_user', title: '我的对话', title_source: 'prompt',
+    initiator: 'user', created_at: at, updated_at: at, group_id: null, archived_at: null, messages: [], runs: [], pending: [], unseen: [],
+  })
+  history.promoteRun(user.id, 'run_desk')
+  await m.route('run_desk', true)
+  expect(history.get(user.id)?.unseen).toEqual([])
+  await m.route('run_cli', true)
+  await m.route('run_cli', true)
+  expect(history.list().find(c => c.initiator === 'assistant')?.unseen).toEqual(['run_cli'])
 })

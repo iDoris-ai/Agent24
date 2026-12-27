@@ -184,6 +184,11 @@ export const runScheduleNow = async (id: string): Promise<string> => {
   return data.run_id ?? data.fire_id ?? ''
 }
 
+export const listDormantDrafts = async (): Promise<Approval[]> => {
+  const list = await get<Approval[]>('/api/v1/approvals?dormant=true', 'approvals')
+  return list.filter(a => a.kind === 'scheduled_draft' && a.status === 'pending')
+}
+
 export const listPendingApprovals = (): Promise<Approval[]> =>
   get<Approval[]>('/api/v1/approvals?status=pending', 'approvals')
 

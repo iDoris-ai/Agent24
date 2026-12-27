@@ -120,7 +120,7 @@ export function parseModelCallFrame(raw: string): ModelCallEnvelope | null {
  *  First-party kernel events like `model.call`: `{type, payload}` with the
  *  run's id at `payload.run_id`. Only the type and the id go on: the rest
  *  (output, prompts) is not the list's. */
-export function parseRunFrame(raw: string): RunEvent | null {
+export function parseRunFrame(raw: string): (RunEvent & { draft?: true }) | null {
   let msg: unknown
   try {
     msg = JSON.parse(raw)
@@ -130,6 +130,9 @@ export function parseRunFrame(raw: string): RunEvent | null {
   if (!isPlainObject(msg) || !(RUN_EVENT_TYPES as readonly unknown[]).includes(msg['type'])) return null
   const payload = msg['payload']
   if (!isPlainObject(payload) || typeof payload['run_id'] !== 'string' || payload['run_id'] === '') return null
+  if (msg['type'] === 'approval.required' && payload['kind'] === 'scheduled_draft') {
+    return { type: 'approval.required', run_id: payload['run_id'], draft: true }
+  }
   return { type: msg['type'] as RunEvent['type'], run_id: payload['run_id'] }
 }
 
@@ -172,7 +175,7 @@ export class AgentEarEventBridge {
     // D5: the Documenting OS); optional for the same reason.
     private readonly onModuleEvent?: (event: ModuleEvent) => void,
     // M4 A3: every run's and approval's change, for the history list.
-    private readonly onRunEvent?: (event: RunEvent) => void,
+    private readonly onRunEvent?: (event: RunEvent & { draft?: true }) => void,
     // M4 A5: a schedule's run starting, for its conversation.
     private readonly onScheduledRun?: (run: { schedule_id: string; run_id: string }) => void,
     // M4 A5: each connection made, the first and every one after a cut: the

@@ -507,6 +507,12 @@ export function createChatHistoryStore(dir: string) {
         return { ...record, pending }
       })
     },
+    markDraftUnseen(runId: string): void {
+      const owner = this.list().find(item => item.initiator !== 'user' && item.tasks.some(task => task.run_id === runId))
+      if (owner && !owner.unseen.includes(runId)) {
+        change(owner.id, record => ({ ...record, unseen: [...record.unseen, runId] }))
+      }
+    },
     /** M6 C1: the user opened the conversation (or has it open): nothing of
      *  it is unseen any more. Its runs stay, so a catch-up that routes one
      *  of them again does not make it unseen again. Nothing is written (and

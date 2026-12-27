@@ -282,11 +282,11 @@ const agentEarBridge = new AgentEarEventBridge(
     if (sin && mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.Sin90Event, sin)
   },
   // M4 A3: runs' changes, for the history list's filters.
-  (event) => {
+  ({ draft, ...event }) => {
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.RunEvent, event)
     // M4 A6: an approval of a run no conversation has, to the assistant's.
     if (event.type === 'approval.required') {
-      assistantApprovals().route(event.run_id)
+      assistantApprovals().route(event.run_id, draft)
         .catch((err) => console.error('[main] approval run not routed', event.run_id, err))
     }
   },

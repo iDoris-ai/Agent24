@@ -218,7 +218,7 @@ enum Command {
         #[command(subcommand)]
         action: module_tools::Action,
     },
-    /// 模块审批（只读）
+    #[command(about = "查询和处理运行审批、草稿与模块审批")]
     Approval {
         #[command(subcommand)]
         action: query::ApprovalAction,

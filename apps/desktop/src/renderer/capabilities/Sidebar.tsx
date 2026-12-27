@@ -5,6 +5,7 @@ import { useT } from '../i18n'
 import { appMessages } from '../App.i18n'
 import { capabilitiesMessages } from './capabilities.i18n'
 import { CapabilitiesContext, NavPrefsContext, SLOT_MAX } from './types'
+import { useDraftCount } from '../pages/chat/DraftInbox'
 import { ChatHistoryList } from '../pages/chat/ChatHistoryList'
 import { HistoryMenu, type MenuEntry } from '../pages/chat/HistoryMenu'
 import { showAssistantPanel } from '../pages/chat/history'
@@ -34,6 +35,7 @@ export function Sidebar({ activeId, navigate, showConversations = true }: { acti
   ]
   const item = (id: string, label: string, onClick: () => void, badge = 0) => <button
     key={id} className={`nav-item${activeId === id ? ' active' : ''}`}
+    aria-label={badge > 0 ? `${label} ${badge}` : undefined}
     aria-current={activeId === id ? 'page' : undefined} onClick={onClick}
   ><Icon name={NAV_ICON[id] ?? 'box'} /><span className="nav-label">{label}</span>{badge > 0 && <span className="nav-badge">{badge}</span>}</button>
   return <nav className="sidebar-nav" aria-label={c('navigation')}>
@@ -74,7 +76,7 @@ function SidebarConversations({ item, label }: {
 }): JSX.Element {
   const { open } = useContext(CapabilitiesContext)
   // M6 C2 (T-1): the conversations under the list's "Needs you".
-  const needsYou = useMineCount()
+  const needsYou = useMineCount() + useDraftCount()
   return <>
     {item('assistant', label, () => { showAssistantPanel(); open('assistant', 'sidebar') }, needsYou)}
     <ChatHistoryList showChat={() => open('assistant', 'sidebar')} />

@@ -7860,6 +7860,8 @@ export interface operations {
     listApprovals: {
         parameters: {
             query?: {
+                /** @description When true, restrict results to pending scheduled drafts after their second reminder. Combined with status by intersection. */
+                dormant?: boolean;
                 status?: components["schemas"]["ApprovalStatus"];
             };
             header?: never;

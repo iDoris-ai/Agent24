@@ -310,6 +310,13 @@ describe('parseModuleFrame: any module\'s event', () => {
 describe('parseRunFrame', () => {
   const frame = (type: string, payload: unknown) => JSON.stringify({ v: 1, seq: 7, ts: '2026-11-09T00:00:00Z', type, payload })
 
+  it('identifies draft reminders without forwarding their contents', () => {
+    expect(parseRunFrame(frame('approval.required', { run_id: 'r', kind: 'scheduled_draft', payload: { body: 'text' } })))
+      .toEqual({ type: 'approval.required', run_id: 'r', draft: true })
+    expect(parseRunFrame(frame('approval.required', { run_id: 'r', kind: 'exec' })))
+      .toEqual({ type: 'approval.required', run_id: 'r' })
+  })
+
   it.each(['run.started', 'run.completed', 'run.failed', 'run.cancelled', 'approval.required', 'approval.resolved'])('passes on %s with only its type and run', type => {
     expect(parseRunFrame(frame(type, { run_id: 'run_1', output: { text: 'secret' }, prompt: 'p' }))).toEqual({ type, run_id: 'run_1' })
   })
