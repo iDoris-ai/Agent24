@@ -11,7 +11,7 @@ use crate::{AgentError, SkillAdmissionError, workspace_now, zero_usage};
 
 impl RunManager {
     pub async fn start_run(self: &Arc<Self>, create: RunCreate) -> Result<Run, AgentError> {
-        self.start_run_with_schedule(create, None).await
+        self.start_run_with_schedule(create, None, None).await
     }
 
     /// As [`start_run`], but tags the run with the schedule that fired it
@@ -20,9 +20,10 @@ impl RunManager {
         self: &Arc<Self>,
         create: RunCreate,
         schedule_id: Option<String>,
+        providers: Option<&dyn SkillProviderSource>,
     ) -> Result<Run, AgentError> {
         self.ready_run(
-            self.start_run_inner(create, schedule_id, |_| {}, None, None, None)
+            self.start_run_inner(create, schedule_id, |_| {}, None, providers, None)
                 .await?,
         )
     }
@@ -121,8 +122,6 @@ impl RunManager {
             Some(skill_id) => {
                 let reason = if inbound.is_some() {
                     Some("inbound runs cannot carry skill_id")
-                } else if schedule_id.is_some() {
-                    Some("scheduled runs cannot carry skill_id")
                 } else if create.workspace_id.is_some() {
                     Some("workspace-bound runs cannot carry skill_id in v1")
                 } else if let Some(session_id) = create.session_id.as_deref()

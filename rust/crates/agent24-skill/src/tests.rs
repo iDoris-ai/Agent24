@@ -18,6 +18,44 @@ fn code_of(markdown: &str) -> &'static str {
     parse_skill_markdown(markdown).unwrap_err().code()
 }
 
+const DELIVERY: &str = "metadata:
+  agent24:
+    delivery:
+      capability: nostr-dm
+      tool: hyphae.dm_send
+      done_when: tool_succeeded
+";
+
+#[test]
+fn delivery_metadata_round_trips() {
+    let manifest = parsed(DELIVERY, "hello");
+    assert!(manifest.ineffective.is_empty());
+    let serialized = serde_json::to_value(&manifest).unwrap();
+    let expected: serde_json::Value = serde_yaml::from_str(DELIVERY).unwrap();
+    assert_eq!(serialized["metadata"], expected["metadata"]);
+    let extra = format!("metadata: {}\n", serialized["metadata"]);
+    assert_eq!(parsed(&extra, "hello"), manifest);
+}
+
+#[test]
+fn a_skill_without_delivery_still_parses() {
+    let manifest = parsed("", "hello");
+    assert!(manifest.delivery.is_none());
+    assert!(
+        serde_json::to_value(&manifest)
+            .unwrap()
+            .get("metadata")
+            .is_none()
+    );
+    assert_eq!(manifest.body, "hello");
+}
+
+#[test]
+fn unknown_done_when_is_rejected() {
+    let extra = DELIVERY.replace("tool_succeeded", "tool_started");
+    assert_eq!(code_of(&skill(&extra, "hello")), "skill_manifest_invalid");
+}
+
 #[test]
 fn sha256_of_abc_is_the_standard_vector() {
     assert_eq!(
@@ -206,12 +244,13 @@ fn requires_admits_registry_ids_and_mcp_ids() {
     assert_eq!(ids.len(), 7);
     assert!(is_mcp_capability_id("mcp-files"));
     assert!(is_mcp_capability_id(&format!("mcp-{}", "a".repeat(28))));
+    assert!(!is_mcp_capability_id("mcp-"));
+    assert!(!is_mcp_capability_id("mcp-a-"));
     for bad in [
         "Documents",
         "nostr_dm",
-        "not-a-cap",
-        "mcp-",
-        "mcp-a-",
+        "a",
+        "-ab",
         &format!("mcp-{}", "a".repeat(29)),
     ] {
         assert!(!is_admitted_capability(bad), "{bad}");
@@ -223,6 +262,17 @@ fn requires_admits_registry_ids_and_mcp_ids() {
     assert!(parse_skill_markdown(&empty).unwrap().requires.is_empty());
     let dup = skill("", "x").replace("requires: [documents]", "requires: [documents, documents]");
     assert_eq!(code_of(&dup), "skill_manifest_invalid");
+}
+
+#[test]
+fn a_shape_valid_unregistered_capability_parses() {
+    for id in ["not-a-cap", "mcp-", "mcp-a-"] {
+        assert!(is_capability_id_shape(id));
+        assert!(registered_capability(id).is_none());
+        let markdown =
+            skill("", "x").replace("requires: [documents]", &format!("requires: [{id}]"));
+        assert_eq!(parse_skill_markdown(&markdown).unwrap().requires, [id]);
+    }
 }
 
 #[test]

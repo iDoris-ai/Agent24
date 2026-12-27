@@ -24,11 +24,11 @@ pub(crate) fn capability_id_ok(id: &str) -> bool {
 /// table to the markdown.
 pub(crate) const REGISTERED_PROVIDERS: &[(&str, &str)] = &[
     ("model-gateway", "idoris"),
-    ("nostr-dm", "hyphae"),
-    ("nostr-friend", "hyphae"),
-    ("nostr-group", "hyphae"),
-    ("nostr-identity", "hyphae"),
-    ("nostr-relay", "hyphae"),
+    ("nostr-dm", agent24_comm::HYPHAE_COMPONENT_ID),
+    ("nostr-friend", agent24_comm::HYPHAE_COMPONENT_ID),
+    ("nostr-group", agent24_comm::HYPHAE_COMPONENT_ID),
+    ("nostr-identity", agent24_comm::HYPHAE_COMPONENT_ID),
+    ("nostr-relay", agent24_comm::HYPHAE_COMPONENT_ID),
     ("documents", "documents"),
 ];
 

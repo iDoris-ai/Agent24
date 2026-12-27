@@ -261,6 +261,7 @@ fn section_3_rows_match_operation_and_level() {
     // report. Read is everyday for any audience but Creative; report is host-only at the route.
     for (method, path, operation) in [
         ("GET", "/components", "ComponentsRead"),
+        ("GET", "/sessions/{id}/messages", "SessionRead"),
         ("POST", "/components/{id}/report", "ComponentsReport"),
         // Loop 9 3c: host-only at the route, like the report.
         ("POST", "/idoris/lite-embedding", "IdorisLiteEmbedding"),

@@ -544,7 +544,7 @@ fn parse_unix(field: &str, stamp: &str) -> Result<i64, IngestError> {
 
 fn parse_source(raw: &str) -> Option<Source> {
     Some(match raw {
-        "hyphae" => Source::Hyphae,
+        agent24_comm::HYPHAE_COMPONENT_ID => Source::Hyphae,
         "wechat" => Source::Wechat,
         "remote" => Source::Remote,
         "scheduler" => Source::Scheduler,
