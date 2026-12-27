@@ -1958,6 +1958,42 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteSession
+      x-milestone: R-31b
+      tags: [sessions]
+      summary: 永久删除未绑定工作区的主对话会话
+      description: |
+        在同一事务中删除会话、主对话运行和消息，保留原审计并追加 session.delete。
+        事务提交后清理该会话的记忆（包括对话正文和摘要），成功返回 204。
+        若清理失败，返回 500（session_memory_purge_failed），此时会话行已删除。
+        可用同一 ID 重试 DELETE。即使会话不存在，也会先幂等清理记忆，
+        清理成功后返回 404，失败仍返回 500。
+        已解除绑定的日程保留其历史运行。session_source_floor 和工具结果来源元数据
+        按会话 ID 保留，不含正文，复用 ID 时只会收紧来源限制。
+        此操作有意采用 Everyday 认证级别，与修改会话和遗忘记忆一致。
+        需要 session.delete、session.read、run.read 和 schedule.read 权限。
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "204":
+          description: 会话已删除，会话记忆已清理
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 非主对话、已绑定工作区、日程固定使用或仍有排队、执行中、等待审批的运行
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: 存储错误，或会话行已不存在但记忆清理失败（session_memory_purge_failed）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /sessions/{id}/messages:
     get:

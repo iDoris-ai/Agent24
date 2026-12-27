@@ -571,7 +571,9 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         )
         .route(
             "/api/v1/sessions/{id}",
-            get(crate::runs::get_session).patch(crate::runs::patch_session),
+            get(crate::runs::get_session)
+                .patch(crate::runs::patch_session)
+                .delete(crate::runs::delete_session),
         )
         .route(
             "/api/v1/sessions/{id}/messages",

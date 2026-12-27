@@ -104,7 +104,25 @@
         guardian: Option<StdArc<agent24_policy::guardian::Guardian>>,
         router: Arc<ModelRouter>,
     ) -> AppState {
-        AppState::new(AppDeps {
+        AppState::new(test_deps(guardian, router).await)
+    }
+
+    pub(crate) async fn state_with_session_memory() -> AppState {
+        let mut deps = test_deps(None, Arc::new(ModelRouter::with_defaults(vec![]))).await;
+        let kv = agent24_memory::KvStore::open_memory().await.unwrap();
+        deps.memory = Some(
+            session_memory(kv, &deps.router, deps.shutdown.token())
+                .await
+                .unwrap(),
+        );
+        AppState::new(deps)
+    }
+
+    async fn test_deps(
+        guardian: Option<StdArc<agent24_policy::guardian::Guardian>>,
+        router: Arc<ModelRouter>,
+    ) -> AppDeps {
+        AppDeps {
             token: "testtoken".to_owned(),
             router,
             tools: agent24_tools::ToolRegistry::new(),
@@ -122,7 +140,7 @@
             // reaches for this unless a test explicitly populates
             // `package_dirs`, so nothing here actually gets read by default.
             packages_root: Arc::new(tempfile::tempdir().expect("tempdir").path().to_path_buf()),
-        })
+        }
     }
 
     /// A guardian whose assessor always returns the given verdict — lets us test
