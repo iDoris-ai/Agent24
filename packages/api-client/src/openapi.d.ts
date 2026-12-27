@@ -300,6 +300,87 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/components/{id}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download, verify and unpack a component by its lock (R-43)
+         * @description Fetches the lock's asset for this platform (a verified copy already in the
+         *     component's cache is reused without a download), checks its SHA-256, unpacks it
+         *     and checks the signature. Waits until done. Allowed from `absent`, `installed`,
+         *     `failed` and `incompatible`.
+         *     Only for a component the daemon manages by lock: the lock has a `run` section of
+         *     form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     `component.install`.
+         */
+        post: operations["installComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/{id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an installed component and wait until it is ready (R-43)
+         * @description Re-checks the installed files against the lock, starts the process on a loopback
+         *     port the daemon picks and waits until the lock's `ready_http_path` answers 2xx.
+         *     Allowed from `installed`, `stopped` and `failed`. The result carries `port`.
+         *     Only for a component the daemon manages by lock: the lock has a `run` section of
+         *     form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     `component.install`.
+         */
+        post: operations["startComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/{id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a running component (R-43)
+         * @description SIGTERM to the component's process group, then SIGKILL to the group once its
+         *     leader has exited or the lock's `stop_grace_ms` (5 s when absent) has passed.
+         *     `stopped` is reported only after the whole group is gone; otherwise 500
+         *     `component_stop_failed` and state `failed`. Allowed from `ready` and `degraded`.
+         *     The daemon stops every running component the same way when it shuts down.
+         *     Only for a component the daemon manages by lock: the lock has a `run` section of
+         *     form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     `component.install`.
+         */
+        post: operations["stopComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/decide/profile": {
         parameters: {
             query?: never;
@@ -3132,6 +3213,16 @@ export interface components {
         ComponentList: {
             components: (components["schemas"]["ComponentView"] | components["schemas"]["ComponentRedactedView"])[];
         };
+        ComponentLifecycleResult: {
+            id: string;
+            /** @description The lock's release tag */
+            version: string;
+            state: components["schemas"]["ComponentState"];
+            /** @description Why the component is `failed` */
+            reason?: string;
+            /** @description Loopback port while the component is running */
+            port?: number;
+        };
         ComponentReport: {
             state: components["schemas"]["ComponentState"];
             /** @description Kept from the previous report when omitted */
@@ -5943,6 +6034,171 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    installComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The component's state after the call */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentLifecycleResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description component_invalid_state (the call is not possible from the component's current state) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description component_install_failed (the archive, the unpacked files or the signature do not match the lock) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description component_download_failed (network, storage, or no asset for this platform) */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description shutting_down (the daemon is stopping; nothing is installed or started any more) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    startComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The component's state after the call */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentLifecycleResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description component_invalid_state (the call is not possible from the component's current state) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description component_start_failed (verification failed, the process exited, or it was not ready in time); the state is `failed` */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description component_download_failed (the cached archive was missing and could not be fetched again) */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description shutting_down (the daemon is stopping; nothing is installed or started any more) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    stopComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The component's state after the call */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentLifecycleResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description component_invalid_state (the call is not possible from the component's current state) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description component_stop_failed (the process group was still there after SIGKILL) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     getDecideProfile: {

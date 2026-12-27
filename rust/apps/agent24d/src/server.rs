@@ -273,6 +273,18 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             "/api/v1/components/{id}/report",
             post(crate::component_routes::report),
         )
+        .route(
+            "/api/v1/components/{id}/install",
+            post(crate::component_lifecycle::install),
+        )
+        .route(
+            "/api/v1/components/{id}/start",
+            post(crate::component_lifecycle::start),
+        )
+        .route(
+            "/api/v1/components/{id}/stop",
+            post(crate::component_lifecycle::stop),
+        )
         .route("/api/v1/idoris/status", get(crate::idoris_routes::status))
         .route("/api/v1/idoris/engines", get(crate::idoris_routes::engines))
         .route(

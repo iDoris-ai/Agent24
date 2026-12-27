@@ -67,6 +67,21 @@ pub struct Session {
     conn: tokio::sync::Mutex<Conn>,
 }
 
+#[cfg(test)]
+impl Session {
+    /// A session over one end of a socket pair; the test plays the daemon on the other.
+    pub(crate) fn for_test(stream: tokio::net::UnixStream) -> Self {
+        let (read, write) = stream.into_split();
+        Self {
+            token: Zeroizing::new("test-token".to_owned()),
+            conn: tokio::sync::Mutex::new(Conn {
+                reader: BufReader::new(read),
+                writer: write,
+            }),
+        }
+    }
+}
+
 /// Lowercase hex sha256 of the exact request body bytes (empty body hashes
 /// the empty string).
 pub fn body_sha256(body: &[u8]) -> String {

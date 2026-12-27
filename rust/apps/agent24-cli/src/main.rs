@@ -1747,6 +1747,27 @@ enum ComponentsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Download, verify and unpack a component the daemon manages by lock
+    Install {
+        id: String,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start an installed component and wait until it is ready
+    Start {
+        id: String,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop a running component
+    Stop {
+        id: String,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn component_lines(body: &serde_json::Value) -> Vec<String> {
@@ -1773,8 +1794,95 @@ fn component_lines(body: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The route of a lifecycle action and whether `--json` was given. `None` for `list`.
+fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, String, bool)> {
+    Some(match action {
+        ComponentsAction::Install { id, json } => (
+            reqwest::Method::POST,
+            format!("/api/v1/components/{id}/install"),
+            *json,
+        ),
+        ComponentsAction::Start { id, json } => (
+            reqwest::Method::POST,
+            format!("/api/v1/components/{id}/start"),
+            *json,
+        ),
+        ComponentsAction::Stop { id, json } => (
+            reqwest::Method::POST,
+            format!("/api/v1/components/{id}/stop"),
+            *json,
+        ),
+        ComponentsAction::List { .. } => return None,
+    })
+}
+
+/// A component started here must outlive this command, so only a resident daemon will
+/// do: a private one would be killed, and the component orphaned, when the command ends.
+fn resident_daemon(attached: Option<Endpoint>) -> Result<Endpoint, String> {
+    attached.ok_or_else(|| {
+        "daemon not running; components are run by the resident daemon. Start it with \
+         `agent24 daemon start`"
+            .to_owned()
+    })
+}
+
+/// One lifecycle call. Elevated: in service mode the daemon answers
+/// `presence_required` and the call is retried once with the grant.
+async fn execute_component(
+    ep: &Endpoint,
+    method: reqwest::Method,
+    path: &str,
+) -> Result<serde_json::Value, String> {
+    // An install downloads; a start waits for the component to answer ready.
+    let reply = send_elevating(ep, method, path, None, Duration::from_secs(360), false)
+        .await
+        .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    let body = reply.json_value().await;
+    if status.is_success() {
+        Ok(body)
+    } else {
+        Err(format!(
+            "daemon returned {status}: {}",
+            body["error"]["message"].as_str().unwrap_or("no message")
+        ))
+    }
+}
+
+/// `install`, `start` and `stop`: one line `id state version [port]`, or the JSON body.
+async fn component_lifecycle(
+    method: reqwest::Method,
+    path: String,
+    json: bool,
+) -> Result<(), String> {
+    let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
+    let out = execute_component(&ep, method, &path).await.map(|body| {
+        if json {
+            println!("{body}");
+        } else {
+            let port = body["port"]
+                .as_u64()
+                .map(|p| format!(" port={p}"))
+                .unwrap_or_default();
+            println!(
+                "{} {} {}{port}",
+                body["id"].as_str().unwrap_or("?"),
+                body["state"].as_str().unwrap_or("?"),
+                body["version"].as_str().unwrap_or("-"),
+            );
+        }
+    });
+    finish(ep).await;
+    out
+}
+
 async fn cmd_components(action: ComponentsAction) -> Result<(), String> {
-    let ComponentsAction::List { json } = action;
+    if let Some((method, path, json)) = component_request(&action) {
+        return component_lifecycle(method, path, json).await;
+    }
+    let ComponentsAction::List { json } = action else {
+        return Err("not a components action".to_owned());
+    };
     let ep = connect().await?;
     let result = bearer(&ep, client().get(format!("{}/api/v1/components", ep.base)))
         .timeout(Duration::from_secs(10))

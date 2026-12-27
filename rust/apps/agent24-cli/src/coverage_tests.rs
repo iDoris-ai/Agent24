@@ -445,4 +445,137 @@ mod tests {
         args[5] = "denied";
         assert!(Cli::try_parse_from(&args).is_ok());
     }
+
+    /// Answers each connection in turn with the next response; returns the raw requests.
+    fn stub_sequence(
+        responses: Vec<(&str, &str)>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let responses: Vec<(String, String)> = responses
+            .into_iter()
+            .map(|(status, body)| (status.to_owned(), body.to_owned()))
+            .collect();
+        let hits = std::thread::spawn(move || {
+            responses
+                .into_iter()
+                .map(|(status, body)| {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut bytes = Vec::new();
+                    while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let mut buf = [0; 4096];
+                        let n = socket.read(&mut buf).unwrap();
+                        assert_ne!(n, 0);
+                        bytes.extend_from_slice(&buf[..n]);
+                    }
+                    write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    String::from_utf8(bytes).unwrap()
+                })
+                .collect()
+        });
+        (base, hits)
+    }
+
+    /// R-43 review 1: in service mode the daemon answers `presence_required`; the
+    /// component commands must ask for approval and retry with the grant.
+    #[tokio::test]
+    async fn component_lifecycle_elevates_on_presence_required() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let Command::Components { action } =
+            Cli::try_parse_from(["agent24", "components", "start", "demo"])
+                .unwrap()
+                .command
+        else {
+            panic!()
+        };
+        let (method, path, json) = component_request(&action).unwrap();
+        assert_eq!(path, "/api/v1/components/demo/start");
+        assert!(!json);
+        let (base, hits) = stub_sequence(vec![
+            (
+                "403 Forbidden",
+                r#"{"error":{"code":"presence_required","message":"confirm in the app"}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"id":"demo","version":"v1.2.3","state":"ready","port":4321}"#,
+            ),
+        ]);
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let daemon = tokio::spawn(async move {
+            let (read, mut write) = server.into_split();
+            let mut request = String::new();
+            BufReader::new(read).read_line(&mut request).await.unwrap();
+            for frame in [
+                json!({"v":1,"op":"elevation_pending","challenge_id":"c1"}),
+                json!({"v":1,"op":"elevated","challenge_id":"c1","grant":"test-grant"}),
+            ] {
+                write
+                    .write_all(format!("{frame}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            serde_json::from_str::<Value>(&request).unwrap()
+        });
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: Some(Box::new(enroll::Session::for_test(client))),
+        };
+        let body = execute_component(&ep, method, &path).await.unwrap();
+        assert_eq!(body["state"], "ready");
+        let elevate = daemon.await.unwrap();
+        assert_eq!(elevate["op"], "elevate");
+        assert_eq!(elevate["method"], "POST");
+        assert_eq!(elevate["path"], "/api/v1/components/demo/start");
+        let requests = hits.join().unwrap();
+        assert!(
+            !requests[0]
+                .to_ascii_lowercase()
+                .contains("x-agent24-elevation")
+        );
+        assert!(
+            requests[1]
+                .to_ascii_lowercase()
+                .contains("x-agent24-elevation: test-grant")
+        );
+    }
+
+    /// R-43 review 2: no resident daemon means an error, never a private daemon whose
+    /// exit would orphan the component it started.
+    #[test]
+    fn component_lifecycle_needs_a_resident_daemon() {
+        let error = resident_daemon(None).err().unwrap();
+        assert!(error.contains("daemon not running"), "{error}");
+        for (action, route) in [
+            ("install", "/api/v1/components/ark/install"),
+            ("start", "/api/v1/components/ark/start"),
+            ("stop", "/api/v1/components/ark/stop"),
+        ] {
+            let Command::Components { action } =
+                Cli::try_parse_from(["agent24", "components", action, "ark", "--json"])
+                    .unwrap()
+                    .command
+            else {
+                panic!()
+            };
+            let (method, path, json) = component_request(&action).unwrap();
+            assert_eq!(
+                (method, path.as_str(), json),
+                (reqwest::Method::POST, route, true)
+            );
+        }
+        let Command::Components { action } = Cli::try_parse_from(["agent24", "components", "list"])
+            .unwrap()
+            .command
+        else {
+            panic!()
+        };
+        assert!(component_request(&action).is_none());
+    }
 }
