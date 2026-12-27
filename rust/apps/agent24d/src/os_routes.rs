@@ -1366,6 +1366,14 @@ pub async fn stop_now_os(State(state): State<AppState>, Path(name): Path<String>
         // (and must not) claim "it was running and I stopped it"; that
         // distinction belongs to `agent24 os list`, not to this ack.
         HotStop::Stopping | HotStop::Already | HotStop::NotRunning => {
+            if let Err(err) = state.store.deactivate_package_skills(&name).await {
+                tracing::error!(module = name, error = %err, "could not deactivate package skills");
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal",
+                    "无法停用领域包附带的技能",
+                );
+            }
             Json(serde_json::json!({ "name": name, "stopped": true })).into_response()
         }
     }

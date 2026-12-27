@@ -2,6 +2,9 @@
 # namespace /api/v1/documents, data dir ~/.agent24/os/documents/, events with module `documents`.
 name: documents
 version: "0.2.0"
+# Omitted `warmup_priority` sorts as 0. Sin90's manifest lives in another
+# repository and omits the field, so 1 warms documents after that default.
+warmup_priority: 1
 route_namespace: /api/v1/documents
 event_module: documents
 data_dir: ~/.agent24/os/documents/

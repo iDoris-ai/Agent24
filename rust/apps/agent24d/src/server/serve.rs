@@ -184,6 +184,11 @@ pub async fn serve(
         &module_tool_supervisors,
         &module_tool_activation,
     );
+    if let Ok(host) = &host
+        && let Some(activation) = &host.activation
+    {
+        activation.set_warmup(state.late_board.catalog().warmup_order());
+    }
     // Built before the shutdown task so that task owns stopping them from the start.
     let resident_components = Arc::new(crate::component_lifecycle::registry(&state_dir));
     state.resident_components = Arc::clone(&resident_components);
@@ -209,6 +214,13 @@ pub async fn serve(
         &model_deps,
     )
     .await;
+    // Reconcile offline uninstalls before runs can use an old pointer.
+    let installed: Vec<_> = package_dirs.keys().map(String::as_str).collect();
+    state
+        .store
+        .deactivate_skills_of_missing_packages(&installed)
+        .await
+        .map_err(std::io::Error::other)?;
     serve_steps::publish_mount_and_attach(
         &mut state,
         &partitions,
