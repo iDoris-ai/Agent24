@@ -41,6 +41,11 @@ pub trait SkillProviderSource: Send + Sync {
     fn registered_provider(&self, _capability: &str) -> Option<String> {
         None
     }
+    /// Chinese display name from the compiled-in catalog. `None` means the
+    /// message shows the capability id (the lock had no name).
+    fn capability_name(&self, _capability: &str) -> Option<&'static str> {
+        None
+    }
 }
 
 /// Why a run with a `skill_id` was refused. Nothing was written.
@@ -129,7 +134,7 @@ pub(crate) async fn admit(
         match found.as_slice() {
             [] => {
                 return Err(SkillAdmissionError::CapabilityMissing {
-                    name_zh: agent24_skill::registered_capability(&capability).map(|c| c.name_zh),
+                    name_zh: providers.and_then(|source| source.capability_name(&capability)),
                     registered_provider: providers
                         .and_then(|source| source.registered_provider(&capability)),
                     capability,

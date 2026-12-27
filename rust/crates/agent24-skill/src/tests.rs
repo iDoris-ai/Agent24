@@ -1,7 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::PathBuf;
-
 use super::*;
 
 fn skill(extra: &str, body: &str) -> String {
@@ -230,7 +228,6 @@ fn requires_admits_registry_ids_and_mcp_ids() {
 fn a_shape_valid_unregistered_capability_parses() {
     for id in ["not-a-cap", "mcp-", "mcp-a-"] {
         assert!(is_capability_id_shape(id));
-        assert!(registered_capability(id).is_none());
         let markdown =
             skill("", "x").replace("requires: [documents]", &format!("requires: [{id}]"));
         assert_eq!(parse_skill_markdown(&markdown).unwrap().requires, [id]);
@@ -253,40 +250,6 @@ fn requires_order_does_not_change_the_digest() {
     assert_eq!(ba.requires, ["documents", "model-gateway"]);
     assert_ne!(ab.requires, ba.requires);
     assert_eq!(ab.content_digest(), ba.content_digest());
-}
-
-#[test]
-fn registered_ids_match_registry_md() {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs/capabilities/REGISTRY.md");
-    let text = std::fs::read_to_string(&path).unwrap();
-    let mut rows = Vec::new();
-    let mut in_table = false;
-    for line in text.lines() {
-        if line.starts_with("| 能力 id") {
-            in_table = true;
-            continue;
-        }
-        if !in_table {
-            continue;
-        }
-        if !line.starts_with('|') {
-            break;
-        }
-        let mut cols = line.split('|').map(str::trim);
-        let _leading = cols.next();
-        let id = cols.next().unwrap().trim_matches('`');
-        if id.starts_with('-') {
-            continue;
-        }
-        let name_zh = cols.next().unwrap().to_string();
-        rows.push((id.to_string(), name_zh));
-    }
-    let expected: Vec<_> = REGISTERED_CAPABILITIES
-        .iter()
-        .map(|row| (row.id.to_string(), row.name_zh.to_string()))
-        .collect();
-    assert_eq!(rows, expected);
 }
 
 #[test]

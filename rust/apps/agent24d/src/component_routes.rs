@@ -1339,10 +1339,11 @@ impl agent24_agent::SkillProviderSource for ComponentProviders<'_> {
     }
 
     fn registered_provider(&self, capability: &str) -> Option<String> {
-        crate::component_manifest::REGISTERED_PROVIDERS
-            .iter()
-            .find(|(cap, _)| *cap == capability)
-            .map(|(_, provider)| (*provider).to_owned())
+        crate::component_manifest::registered_provider_name(capability).map(str::to_owned)
+    }
+
+    fn capability_name(&self, capability: &str) -> Option<&'static str> {
+        crate::component_manifest::capability_name_zh(capability)
     }
 }
 

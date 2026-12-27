@@ -54,49 +54,6 @@ const KNOWN_FRONTMATTER: &[&str] = &[
     "version",
 ];
 
-/// Capability row copied from `docs/capabilities/REGISTRY.md`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RegisteredCapability {
-    pub id: &'static str,
-    pub name_zh: &'static str,
-}
-
-/// Chinese display names for capabilities listed in `REGISTRY.md`.
-pub const REGISTERED_CAPABILITIES: &[RegisteredCapability] = &[
-    RegisteredCapability {
-        id: "model-gateway",
-        name_zh: "本地模型网关",
-    },
-    RegisteredCapability {
-        id: "nostr-dm",
-        name_zh: "Nostr 私信",
-    },
-    RegisteredCapability {
-        id: "nostr-friend",
-        name_zh: "Nostr 好友",
-    },
-    RegisteredCapability {
-        id: "nostr-group",
-        name_zh: "Nostr 群组",
-    },
-    RegisteredCapability {
-        id: "nostr-identity",
-        name_zh: "Nostr 身份",
-    },
-    RegisteredCapability {
-        id: "nostr-relay",
-        name_zh: "Nostr 中继",
-    },
-    RegisteredCapability {
-        id: "documents",
-        name_zh: "文档",
-    },
-];
-
-pub fn registered_capability(id: &str) -> Option<&'static RegisteredCapability> {
-    REGISTERED_CAPABILITIES.iter().find(|row| row.id == id)
-}
-
 /// `[a-z0-9][a-z0-9-]{1,31}` from `REGISTRY.md`.
 pub fn is_capability_id_shape(id: &str) -> bool {
     let bytes = id.as_bytes();
