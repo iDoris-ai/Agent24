@@ -62,8 +62,32 @@ test('例外不能掩盖工具执行失败、可修复的 unsound 或 npm 高危
     assert.equal(passed({ ...baseline, nodeRuntime, rust: check([finding]) }), false)
   }
 })
+test('已覆盖的漏洞不能掩盖无补丁的 unsound 导致的退出码 1', () => {
+  const unpatched = { ...finding, versions: { patched: [] } }
+  assert.equal(check([finding], 1, '2027-01-01', { unsound: [unpatched] }).passed, false)
+  assert.equal(check([finding], 1, '2027-01-01', { unmaintained: [unpatched] }).passed, true)
+})
+
+const validate = entries => rustResult(result({ vulnerabilities: [], warnings: {} }), entries, exception.registeredOn)
+test('登记日可以是今天，不能是明天', () => {
+  assert.equal(validate([exception]).passed, true)
+  assert.throws(() => validate([{ ...exception, registeredOn: '2026-12-28' }]), /例外/)
+})
+test('到期日距登记日最多 90 天', () => {
+  assert.equal(validate([{ ...exception, expiresOn: '2027-03-27' }]).passed, true)
+  assert.throws(() => validate([{ ...exception, expiresOn: '2027-03-28' }]), /例外/)
+})
+test('同一公告、包名、版本不能重复登记，即使旧条目已过期', () => {
+  const expired = { ...exception, registeredOn: '2026-12-01', expiresOn: '2026-12-26' }
+  assert.equal(validate([expired, { ...exception, version: '4.4.1' }]).passed, true)
+  assert.throws(() => validate([expired, exception]), /例外/)
+})
+for (const reason of ['x\n\n**PASS**\n\n# fake', 'x\ry', 'x\u0000y', 'x\u007fy', 'x\u0085y']) {
+  test(`例外原因拒绝换行或控制字符 U+${reason.charCodeAt(1).toString(16).padStart(4, '0')}`, () => {
+    assert.throws(() => validate([{ ...exception, reason }]), /例外/)
+  })
+}
 test('例外清单必须是数组，每条登记必须完整且格式正确', () => {
-  const validate = entries => rustResult(result({ vulnerabilities: [], warnings: {} }), entries)
   for (const invalid of [{}, null, [null]]) assert.throws(() => validate(invalid), /例外/)
   for (const field of Object.keys(exception)) {
     const entry = { ...exception }
@@ -76,7 +100,7 @@ test('例外清单必须是数组，每条登记必须完整且格式正确', ()
     ['version', '04.4.0'], ['version', '4.4.0-..'],
     ['reason', '  '], ['reason', 1], ['registeredOn', '2026-12-32'], ['expiresOn', '2027-02-29'],
     ['expiresOn', '2027-2-8'], ['expiresOn', '2026-12-01'],
-  ]) assert.throws(() => validate([exception, { ...exception, [field]: value }]), /例外/, field + '=' + value)
+  ]) assert.throws(() => validate([{ ...exception, [field]: value }]), /例外/, field + '=' + value)
 })
 
 test('build-only high advisories block release even with a clean runtime', () => {

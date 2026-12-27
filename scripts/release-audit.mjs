@@ -33,17 +33,25 @@ function validDate(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
-function validateExceptions(entries) {
+function validateExceptions(entries, today) {
   if (!Array.isArray(entries)) throw new Error('例外清单必须是数组')
+  const seen = new Set()
   for (const [index, entry] of entries.entries()) {
     const { id, package: name, version, reason, registeredOn, expiresOn } = entry ?? {}
     if (typeof id !== 'string' || !/^RUSTSEC-\d{4}-\d{4}$/.test(id) ||
         typeof name !== 'string' || !/^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/.test(name) ||
         typeof version !== 'string' || !exactVersion.test(version) ||
-        typeof reason !== 'string' || !reason.trim() ||
+        typeof reason !== 'string' || !reason.trim() || /\p{Cc}/u.test(reason) ||
         !validDate(registeredOn) || !validDate(expiresOn) || registeredOn > expiresOn) {
       throw new Error(`第 ${index + 1} 条 RustSec 例外字段缺失或格式错误`)
     }
+    if (registeredOn > today) throw new Error(`第 ${index + 1} 条 RustSec 例外登记日晚于审计日`)
+    if (Date.parse(expiresOn) - Date.parse(registeredOn) > 90 * 24 * 60 * 60 * 1000) {
+      throw new Error(`第 ${index + 1} 条 RustSec 例外有效期超过 90 天`)
+    }
+    const key = `${id}:${name}:${version}`
+    if (seen.has(key)) throw new Error(`第 ${index + 1} 条 RustSec 例外重复登记`)
+    seen.add(key)
   }
 }
 
@@ -52,7 +60,7 @@ function matches(entry, v) {
 }
 
 export function rustResult(result, entries = [], today = new Date().toISOString().slice(0, 10)) {
-  validateExceptions(entries)
+  validateExceptions(entries, today)
   const data = JSON.parse(result.stdout)
   if (!Array.isArray(data.vulnerabilities) || !data.warnings || typeof data.warnings !== 'object') throw new Error('RustSec audit returned an incomplete report')
   const compact = v => ({ package: v.package.name, version: v.package.version, id: v.advisory.id, patched: v.versions?.patched ?? [] })
@@ -65,8 +73,9 @@ export function rustResult(result, entries = [], today = new Date().toISOString(
     return { ...entry, status }
   })
   const covered = vulnerabilities.every(v => exceptions.some(e => e.status === 'applied' && matches(e, v)))
-  // cargo-deny exits with 1 for reported vulnerabilities, even when all are covered.
-  const completed = result.status === 0 || (result.status === 1 && vulnerabilities.length > 0)
+  // unsound can also cause exit 1, even without a patch. Exceptions only cover vulnerabilities.
+  const completed = result.status === 0 ||
+    (result.status === 1 && vulnerabilities.length > 0 && !warnings.some(w => w.kind === 'unsound'))
   return { passed: completed && covered && !patchableUnsound, vulnerabilities, warnings, exceptions }
 }
 
