@@ -284,7 +284,7 @@ export interface paths {
         /**
          * The desktop reports the state of a component it owns (ADR-038 D5)
          * @description ProductHost audience only; legacy mode, first-party and Creative tokens get 403. Accepted
-         *     only for components whose state the desktop owns (today `open-design`, `weknora-lite`, and `ark`); any other id is
+         *     only for components whose state the desktop owns (today `open-design` and `weknora-lite`); any other id is
          *     404. The first report, or the first after the previous one expired, is taken as the
          *     baseline. Otherwise whatever legal state is reported is stored and refreshes the report
          *     (the daemon only aggregates); one that does not follow the last live report by a D5 edge
@@ -313,10 +313,10 @@ export interface paths {
          * Download, verify and unpack a component by its lock (R-43)
          * @description Fetches the lock's asset for this platform (a verified copy already in the
          *     component's cache is reused without a download), checks its SHA-256, unpacks it
-         *     and checks the signature. Waits until done. Allowed from `absent`, `installed`,
+         *     and checks the signature for signed releases. Ark reuses a matching desktop installation. Waits until done. Allowed from `absent`, `installed`,
          *     `failed` and `incompatible`.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
          *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
@@ -342,7 +342,7 @@ export interface paths {
          *     port the daemon picks and waits until the lock's `ready_http_path` answers 2xx.
          *     Allowed from `installed`, `stopped` and `failed`. The result carries `port`.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
          *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
@@ -370,7 +370,7 @@ export interface paths {
          *     `component_stop_failed` and state `failed`. Allowed from `ready` and `degraded`.
          *     The daemon stops every running component the same way when it shuts down.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
          *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */

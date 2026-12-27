@@ -66,7 +66,6 @@ import {
 import { dataDir, joinLiteral, tryDataDir } from './data-dir'
 import { ArkComponent, classifyArkUrl, unavailableArkStatus, unsupportedArkStatus } from './ark/ark-component'
 import { ARK_PACKS } from './ark/ark-manifest'
-import { ArkStatusReporter, arkRuntimeVersion, mapArkReport, postArkReport } from './ark/ark-report'
 import { AgentEarEventLog } from './agentear-log'
 import { ModelCallLog } from './model-call-log'
 import { IpcChannels } from '../shared/ipc-types'
@@ -468,7 +467,6 @@ let weknoraLite: WeknoraLiteHost | null = null
 // Loop 9 3c: install-then-launch of that Lite, driven by the Knowledge settings.
 let knowledgeLite: LiteKnowledge | null = null
 let openDesignReporter: OpenDesignStatusReporter | null = null
-let arkReporter: ArkStatusReporter | null = null
 let stopDaemonReady: (() => void) | null = null
 let creativeView: WebContentsView | null = null
 let creativeOrigin: string | null = null
@@ -842,6 +840,7 @@ app.whenReady().then(async () => {
     try {
       ark = new ArkComponent({
         root: joinLiteral(dataDir(), 'components', 'ark'),
+        connection: daemonConnection,
         openWindow: openArkWindow,
       })
     } catch (error) {
@@ -897,20 +896,6 @@ app.whenReady().then(async () => {
   })
   creativeServeWeb.onStatus(() => openDesignReporter?.notify())
   openDesignReporter.start()
-  // Ark is desktop-owned too. Same report path: snapshot now, again on each
-  // status change, and again when a new daemon is ready.
-  const arkComponent = ark
-  if (arkComponent) {
-    const runtimeVersion = arkRuntimeVersion(process.arch)
-    arkReporter = new ArkStatusReporter({
-      snapshot: () => mapArkReport(arkComponent.status(), runtimeVersion),
-      connection: daemonConnection,
-      authMode: daemonAuthMode,
-      send: postArkReport,
-    })
-    arkComponent.onProgress(() => arkReporter?.notify())
-    arkReporter.start()
-  }
   // Ready lands after start(), and a restarted daemon has not seen the last
   // payload. reportNow skips dedupe and ends a 403/404 suspension.
   let historyUploadStarted = false
@@ -931,7 +916,6 @@ app.whenReady().then(async () => {
     startupTiming.mark('backend-ready')
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.BackendReady)
     openDesignReporter?.reportNow()
-    arkReporter?.reportNow()
   })
   // Dev-only: show the real app icon in the dock immediately, without
   // waiting for an electron-builder packaged build (which is where mac.icon
@@ -1579,7 +1563,6 @@ const shutdown = createCreativeShutdown({
     stopDaemonReady?.()
     stopDaemonReady = null
     openDesignReporter?.stop()
-    arkReporter?.stop()
     agentEarBridge.stop()
     agentEarLog.stop()
     backendManager.stop()

@@ -2,10 +2,8 @@
 //!
 //! One status model for every component. The daemon reads the sources it owns (iDoris, the
 //! Hyphae daemon, attached modules, the Documents package, other domain OS modules, Knowledge,
-//! configured MCP servers). Open Design, WeKnora Lite and Ark are the
-//! desktop's: the daemon only remembers what the desktop reports, for a while. The desktop
-//! reports Open Design and Ark; it has no WeKnora Lite reporter yet, so that row reads
-//! `not_reported`.
+//! configured MCP servers and Ark). Only Open Design and WeKnora Lite accept desktop
+//! reports. WeKnora Lite has no reporter yet, so that row reads `not_reported`.
 //! The old status routes stay as they are and are not called from here; for iDoris, Hyphae,
 //! attached modules and Documents this route reads the same objects (`IdorisHost`, the comm
 //! daemon supervisor, `AttachRegistry`, `os_reports` + `module_status`) at request time.
@@ -44,7 +42,7 @@ pub const REPORT_TTL: Duration = Duration::from_secs(90);
 /// Single definition is [`agent24_attach::attached::BUILTIN_COMPONENT_IDS`].
 pub(crate) use agent24_attach::attached::BUILTIN_COMPONENT_IDS;
 /// Components whose state the desktop owns. Anything else is the daemon's to say.
-const DESKTOP_OWNED: &[&str] = &["open-design", "weknora-lite", "ark"];
+const DESKTOP_OWNED: &[&str] = &["open-design", "weknora-lite"];
 
 #[derive(Serialize, Clone)]
 pub struct Provide {
@@ -1239,7 +1237,7 @@ async fn knowledge_item(
 }
 
 /// A sidecar the desktop owns and reports (Open Design; the local knowledge
-/// base's WeKnora Lite, KB-LITE-02; Ark).
+/// base's WeKnora Lite, KB-LITE-02).
 fn desktop_item(state: &AppState, id: &str, now: Instant) -> Item {
     let item = Item::new(id, Form::Sidecar, ComponentState::Absent);
     match state.component_reports.current(id, now) {
@@ -1283,22 +1281,13 @@ async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
     items.push(knowledge_item(&state.knowledge_host, now).await);
     items.push(desktop_item(state, "open-design", now));
     items.push(desktop_item(state, "weknora-lite", now));
-    let mut residents = resident_items(state);
-    // Until the desktop switches to the lifecycle API, keep its live report
-    // when the kernel has no running reader of its own.
-    let desktop = desktop_item(state, "ark", now);
-    if let Some(ark) = residents.iter_mut().find(|item| item.id == "ark") {
-        if matches!(
-            ark.state,
-            ComponentState::Absent | ComponentState::Installed
-        ) && desktop.reason.as_deref() != Some("not_reported")
-        {
-            *ark = desktop;
-        }
-    } else {
-        items.push(desktop);
+    items.extend(resident_items(state));
+    if state.resident_components.get("ark").is_none() {
+        items.push(
+            Item::new("ark", Form::Resident, ComponentState::Absent)
+                .with(|i| i.reason = Some("platform_unsupported".into())),
+        );
     }
-    items.extend(residents);
     items.extend(mcp_items(state));
     dedupe_component_ids(&mut items);
     overlay_kernel_consent(state, &mut items).await;

@@ -1,31 +1,21 @@
-import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
-import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import zlib from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ArkStatus } from '../../shared/ark-types'
-import { ArkComponent, classifyArkUrl, type ArkChild } from './ark-component'
+import { proxyRequest } from '../backend-proxy'
+import { ArkComponent, classifyArkUrl } from './ark-component'
 import { ArkDownloadError, type DownloadVerifiedOptions } from './ark-download'
-import { ARK_PACKS, ARK_RUNTIMES } from './ark-manifest'
+import { ARK_PACKS } from './ark-manifest'
+
+vi.mock('../backend-proxy', () => ({ proxyRequest: vi.fn() }))
 
 const roots: string[] = []
-const servers: http.Server[] = []
 
-afterEach(async () => {
-  await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))))
+afterEach(() => {
+  vi.resetAllMocks()
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
 })
-
-function makeTar(dir: string, folder: string): string {
-  const stage = path.join(dir, 'stage', folder)
-  fs.mkdirSync(stage, { recursive: true })
-  fs.writeFileSync(path.join(stage, 'kiwix-serve'), '#!/bin/sh\necho kiwix\n', { mode: 0o644 })
-  const tarPath = path.join(dir, `${folder}.tar.gz`)
-  execFileSync('tar', ['-czf', tarPath, '-C', path.join(dir, 'stage'), folder])
-  return tarPath
-}
 
 function writeSized(file: string, bytes: number): void {
   fs.mkdirSync(path.dirname(file), { recursive: true })
@@ -33,74 +23,38 @@ function writeSized(file: string, bytes: number): void {
   try { fs.ftruncateSync(fd, bytes) } finally { fs.closeSync(fd) }
 }
 
-/** ustar member with an arbitrary name, so the listing check can see `..` and absolute paths. */
-function unsafeTarGz(name: string): Buffer {
-  const header = Buffer.alloc(512, 0)
-  header.write(name)
-  header.write('0000644\0', 100)
-  header.write('0000000\0', 108)
-  header.write('0000000\0', 116)
-  header.write('00000000000\0', 124)
-  header.write('00000000000\0', 136)
-  header[156] = 0x30
-  header.write('ustar', 257)
-  header.write('00', 263)
-  for (let i = 148; i < 156; i++) header[i] = 0x20
-  let sum = 0
-  for (let i = 0; i < 512; i++) sum += header[i]
-  header.write(sum.toString(8).padStart(6, '0'), 148)
-  header[154] = 0
-  header[155] = 0x20
-  return zlib.gzipSync(Buffer.concat([header, Buffer.alloc(1024)]))
-}
+const water = ARK_PACKS.find((p) => p.id === 'water')!
+const endpoint = { port: 1234, authHeaders: {} }
+const ok = (data: unknown) => ({ ok: true, status: 200, data })
 
-class FakeChild implements ArkChild {
-  killed = false
-  private exits: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = []
-  private errors: Array<(err: Error) => void> = []
-  constructor(private server: http.Server | null) {}
-  kill(): boolean {
-    if (this.killed) return true
-    this.killed = true
-    this.server?.close()
-    for (const cb of this.exits) cb(null, 'SIGTERM')
-    return true
-  }
-  on(event: 'exit' | 'error', listener: ((code: number | null, signal: NodeJS.Signals | null) => void) | ((err: Error) => void)): void {
-    if (event === 'exit') this.exits.push(listener as (code: number | null, signal: NodeJS.Signals | null) => void)
-    else this.errors.push(listener as (err: Error) => void)
-  }
-}
-
-interface HarnessOpts {
-  arch?: 'arm64' | 'x64'
-  /** When false, the spawned process never listens. */
-  serve?: boolean
-  readyTimeoutMs?: number
-  /** First download throws; later ones write the file. */
-  failOnce?: boolean
-  /** Downloads wait until the returned release, or until abort. */
-  hold?: boolean
-  /** Runtime tarball bytes. Default is a real tiny archive. Pass a buffer to test rejection. */
-  runtimeTar?: Buffer
-}
-
-function harness(opts: HarnessOpts = {}) {
+function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-b-'))
   roots.push(root)
-  const arch = opts.arch ?? 'arm64'
-  const folder = arch === 'arm64' ? 'kiwix-tools_macos-arm64-4.0.0' : 'kiwix-tools_macos-x86_64-4.0.0'
-  const tarPath = makeTar(root, folder)
-  const runtimeTar = opts.runtimeTar ?? fs.readFileSync(tarPath)
   const calls: DownloadVerifiedOptions[] = []
-  const spawned: Array<{ command: string; args: readonly string[]; child: FakeChild }> = []
+  const posts: string[] = []
   const openWindow = vi.fn()
-  let fail = opts.failOnce === true
-
+  let fail = opts.failOnce
+  let state = opts.state ?? 'absent'
+  let port = 52810
+  vi.mocked(proxyRequest).mockImplementation(async (connection, req) => {
+    expect(connection).toBe(endpoint)
+    if (req.method === 'GET') {
+      expect(req.path).toBe('/api/v1/components')
+      return ok({ components: [{ id: 'ark', form: 'resident', state, detail: { port } }] })
+    }
+    expect(req.method).toBe('POST')
+    posts.push(req.path)
+    switch (req.path) {
+      case '/api/v1/components/ark/install': state = 'installed'; break
+      case '/api/v1/components/ark/start': state = 'ready'; port++; break
+      case '/api/v1/components/ark/stop': state = 'stopped'; break
+      default: throw new Error(req.path)
+    }
+    return ok({ id: 'ark', state, port })
+  })
   const comp = new ArkComponent({
     root,
-    arch,
-    readyTimeoutMs: opts.readyTimeoutMs,
+    connection: () => endpoint,
     openWindow,
     download: async (req) => {
       calls.push(req)
@@ -120,54 +74,42 @@ function harness(opts: HarnessOpts = {}) {
       }
       if (req.signal?.aborted) throw new ArkDownloadError('aborted', 'download aborted')
       fs.mkdirSync(path.dirname(req.dest), { recursive: true })
-      if (req.url.includes('/kiwix-tools/')) fs.writeFileSync(req.dest, runtimeTar)
-      else writeSized(req.dest, req.bytes)
+      writeSized(req.dest, req.bytes)
       req.onProgress?.(req.bytes, req.bytes)
     },
-    spawn: (command, args) => {
-      const portArg = args.find((arg) => arg.startsWith('--port='))
-      const port = Number(portArg?.slice('--port='.length))
-      let server: http.Server | null = null
-      if (opts.serve !== false) {
-        server = http.createServer((_req, res) => { res.writeHead(200); res.end('ok') })
-        servers.push(server)
-        server.listen(port, '127.0.0.1')
-      }
-      const child = new FakeChild(server)
-      spawned.push({ command, args, child })
-      return child
-    },
   })
-
-  return {
-    root,
-    comp,
-    calls,
-    spawned,
-    openWindow,
-  }
+  return { root, comp, calls, posts, openWindow }
 }
 
 async function settled(comp: ArkComponent): Promise<ArkStatus> {
   for (let i = 0; i < 100; i++) {
-    const status = comp.status()
+    const status = await comp.status()
     if (status.state !== 'downloading') return status
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
-  throw new Error(`still downloading: ${JSON.stringify(comp.status().progress)}`)
+  throw new Error(`still downloading: ${JSON.stringify((await comp.status()).progress)}`)
 }
 
-const arm = ARK_RUNTIMES.find((entry) => entry.arch === 'arm64')!
-
 describe('ArkComponent', () => {
+  it('U-6 opens a desktop library adopted by the kernel without reinstalling or downloading', async () => {
+    const { root, comp, calls, posts, openWindow } = harness({ state: 'installed' })
+    writeSized(path.join(root, 'library', water.file), water.bytes)
+    expect(await comp.status()).toMatchObject({ state: 'ready', runtimeInstalled: true })
+    expect((await comp.installPack('water')).state).toBe('ready')
+    await comp.open()
+    expect(openWindow).toHaveBeenCalledWith('http://127.0.0.1:52811/')
+    expect(calls).toHaveLength(0)
+    expect(posts).toEqual(['/api/v1/components/ark/start'])
+  })
+
   it('starts absent, then installDefault installs the runtime and only the default packs', async () => {
-    const { root, comp, calls } = harness()
-    expect(comp.status()).toMatchObject({ state: 'absent', runtimeInstalled: false, progress: null, error: null, serverUrl: null })
-    expect(comp.status().packs.every((pack) => !pack.installed)).toBe(true)
+    const { root, comp, calls, posts } = harness()
+    expect(await comp.status()).toMatchObject({ state: 'absent', runtimeInstalled: false, progress: null, error: null, serverUrl: null })
+    expect((await comp.status()).packs.every((pack) => !pack.installed)).toBe(true)
 
     const seen: ArkStatus[] = []
     comp.onProgress((status) => seen.push(status))
-    const started = comp.installDefault()
+    const started = await comp.installDefault()
     expect(started.state).toBe('downloading')
     expect(started.error).toBeNull()
     expect(started.progress).toMatchObject({ item: 'runtime', index: 1, count: 6 })
@@ -179,65 +121,72 @@ describe('ArkComponent', () => {
     expect(done.error).toBeNull()
     const defaults = ARK_PACKS.filter((pack) => pack.default).map((pack) => pack.id)
     expect(done.packs.filter((pack) => pack.installed).map((pack) => pack.id)).toEqual(defaults)
-    expect(calls.map((call) => call.url)).toEqual([
-      arm.url,
-      ...ARK_PACKS.filter((pack) => pack.default).map((pack) => pack.url),
-    ])
-    expect(calls[0]).toMatchObject({ sha256: arm.sha256, bytes: arm.bytes })
+    expect(calls.map((call) => call.url)).toEqual(ARK_PACKS.filter((pack) => pack.default).map((pack) => pack.url))
+    expect(posts).toEqual(['/api/v1/components/ark/install'])
+    expect(fs.existsSync(path.join(root, 'runtime'))).toBe(false)
     expect(seen.some((status) => status.progress?.item === 'water' && status.progress.index === 5 && status.progress.count === 6)).toBe(true)
 
-    const marker = JSON.parse(fs.readFileSync(path.join(root, 'runtime', '.installed.json'), 'utf8')) as { sha256: string }
-    expect(marker.sha256).toBe(arm.sha256)
-    const binary = path.join(root, 'runtime', arm.serveBinary)
-    expect(fs.statSync(binary).isFile()).toBe(true)
-    expect(fs.statSync(binary).mode & 0o777).toBe(0o755)
     for (const pack of ARK_PACKS.filter((item) => item.default)) {
       expect(fs.statSync(path.join(root, 'library', pack.file)).size).toBe(pack.bytes)
     }
 
     const before = calls.length
-    expect(comp.installDefault().state).toBe('ready')
+    expect((await comp.installDefault()).state).toBe('ready')
     expect(calls.length).toBe(before)
   })
 
   it('installPack fetches the runtime once, then only that pack', async () => {
-    const { root, comp, calls } = harness({ arch: 'x64' })
-    const x64 = ARK_RUNTIMES.find((entry) => entry.arch === 'x64')!
-    const started = comp.installPack('water')
+    const { comp, calls, posts } = harness()
+    const started = await comp.installPack('water')
     expect(started.progress).toMatchObject({ item: 'runtime', count: 2 })
     const done = await settled(comp)
     expect(done.state).toBe('ready')
-    expect(done.packs.find((pack) => pack.id === 'water')?.installed).toBe(true)
-    expect(done.packs.filter((pack) => pack.installed)).toHaveLength(1)
-    expect(calls.map((call) => call.url)).toEqual([x64.url, ARK_PACKS.find((pack) => pack.id === 'water')!.url])
-    const marker = JSON.parse(fs.readFileSync(path.join(root, 'runtime', '.installed.json'), 'utf8')) as { sha256: string }
-    expect(marker.sha256).toBe(x64.sha256)
+    expect(done.packs.filter((pack) => pack.installed).map((pack) => pack.id)).toEqual(['water'])
+    expect(posts).toEqual(['/api/v1/components/ark/install'])
+    expect(calls.map((call) => call.url)).toEqual([water.url])
   })
 
   it('skips a default pack whose file is already the pinned size', async () => {
     const { root, comp, calls } = harness()
-    const water = ARK_PACKS.find((pack) => pack.id === 'water')!
     writeSized(path.join(root, 'library', water.file), water.bytes)
-    comp.installDefault()
+    await comp.installDefault()
     const done = await settled(comp)
     expect(done.packs.find((pack) => pack.id === 'water')?.installed).toBe(true)
     expect(calls.map((call) => call.url)).not.toContain(water.url)
-    expect(calls).toHaveLength(5)
+    expect(calls).toHaveLength(4)
+  })
+
+  it('does not adopt a partial ZIM', async () => {
+    const { root, comp, calls } = harness({ state: 'installed' })
+    writeSized(path.join(root, 'library', water.file), 1)
+    expect((await comp.status()).state).toBe('absent')
+    await comp.installPack('water')
+    await settled(comp)
+    expect(calls.map((call) => call.url)).toEqual([water.url])
+  })
+
+  it('shutdown during runtime installation skips queued packs', async () => {
+    const { comp, calls } = harness()
+    await comp.installDefault()
+    comp.shutdown()
+    await settled(comp)
+    expect(calls).toHaveLength(0)
   })
 
   it('a second install while busy does not start another download', async () => {
     const { comp, calls } = harness({ hold: true })
-    expect(comp.installDefault().state).toBe('downloading')
+    expect((await comp.installDefault()).state).toBe('downloading')
     await vi.waitFor(() => expect(calls.length).toBe(1))
-    expect(comp.installPack('water').state).toBe('downloading')
-    expect(comp.installDefault().state).toBe('downloading')
+    expect((await comp.installPack('water')).state).toBe('downloading')
+    expect((await comp.installDefault()).state).toBe('downloading')
     expect(calls).toHaveLength(1)
     await comp.cancel()
   })
 
   it('cancel stops the task without an error and keeps the partial', async () => {
-    const { root, comp } = harness({ hold: true })
-    comp.installDefault()
+    const { root, comp, calls } = harness({ hold: true, state: 'installed' })
+    await comp.installDefault()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
     const cancelled = await comp.cancel()
     expect(cancelled.state).toBe('absent')
     expect(cancelled.error).toBeNull()
@@ -248,125 +197,99 @@ describe('ArkComponent', () => {
 
   it('a failed download is an error, and the next task clears it', async () => {
     const { comp } = harness({ failOnce: true })
-    comp.installDefault()
+    await comp.installDefault()
     const failed = await settled(comp)
     expect(failed.state).toBe('error')
     expect(failed.error).toBe('HTTP 500')
-    expect(failed.runtimeInstalled).toBe(false)
-    comp.installDefault()
+    expect(failed.runtimeInstalled).toBe(true)
+    await comp.installDefault()
     const done = await settled(comp)
     expect(done.state).toBe('ready')
     expect(done.error).toBeNull()
   })
 
-  it('rejects an unknown pack id without downloading', () => {
+  it('rejects an unknown pack id without downloading', async () => {
     const { comp, calls } = harness()
-    const status = comp.installPack('nope')
-    expect(status.state).toBe('error')
-    expect(status.error).toBe('unknown ark pack: nope')
+    expect(await comp.installPack('nope')).toMatchObject({ state: 'error', error: 'unknown ark pack: nope' })
+    expect(proxyRequest).not.toHaveBeenCalled()
     expect(calls).toHaveLength(0)
   })
 
-  it('rejects a runtime archive whose member is absolute', async () => {
-    const { root, comp } = harness({ runtimeTar: unsafeTarGz('/etc/passwd') })
-    comp.installPack('water')
-    const status = await settled(comp)
-    expect(status.state).toBe('error')
-    expect(status.error).toMatch(/unsafe path/)
-    expect(fs.existsSync(path.join(root, 'runtime'))).toBe(false)
+  it('does not download packs after a refused install', async () => {
+    const { comp, calls } = harness()
+    vi.mocked(proxyRequest).mockResolvedValueOnce(ok({ components: [{ id: 'ark', form: 'resident', state: 'absent' }] }))
+      .mockResolvedValueOnce({ ok: false, status: 403, data: { error: { message: 'refused' } } })
+    await comp.installDefault()
+    expect(await settled(comp)).toMatchObject({ state: 'error', error: 'refused' })
+    expect(calls).toHaveLength(0)
   })
 
-  it('treats a mismatched runtime marker as not installed', async () => {
-    const { root, comp } = harness()
-    comp.installPack('water')
-    expect((await settled(comp)).runtimeInstalled).toBe(true)
-    fs.writeFileSync(path.join(root, 'runtime', '.installed.json'), JSON.stringify({ sha256: 'nope' }))
-    const status = comp.status()
-    expect(status.runtimeInstalled).toBe(false)
-    expect(status.state).toBe('absent')
+  it('does not contact a daemon when disconnected', async () => {
+    const comp = new ArkComponent({ root: '.', connection: () => null, openWindow: vi.fn() })
+    expect((await comp.installDefault()).state).toBe('error')
+    expect(proxyRequest).not.toHaveBeenCalled()
   })
 
-  it('open without a pack does not spawn the reader', async () => {
-    const { comp, spawned } = harness()
-    const status = await comp.open()
-    expect(status.state).toBe('error')
-    expect(status.error).toBe('Ark is not ready')
-    expect(spawned).toHaveLength(0)
+  it.each([
+    { components: [] },
+    { components: [{ id: 'ark', form: 'sidecar', state: 'installed' }] },
+    { components: [{ id: 'other', form: 'resident', state: 'installed' }] },
+  ])('rejects a list without an Ark resident %#', async (list) => {
+    const { comp, posts } = harness()
+    vi.mocked(proxyRequest).mockResolvedValueOnce(ok(list))
+    expect(await comp.installDefault()).toMatchObject({ state: 'error', error: 'Ark is unavailable' })
+    expect(posts).toHaveLength(0)
   })
 
-  it('open starts the reader and restarts it only when the installed pack set changes', async () => {
-    const { root, comp, spawned, openWindow } = harness()
-    comp.installPack('water')
-    await settled(comp)
-    const water = ARK_PACKS.find((pack) => pack.id === 'water')!
-    const medicine = ARK_PACKS.find((pack) => pack.id === 'medicine')!
-
-    const first = await comp.open()
-    expect(first.state).toBe('ready')
-    expect(first.serverUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/)
-    expect(openWindow).toHaveBeenCalledWith(first.serverUrl)
-    expect(spawned).toHaveLength(1)
-    expect(spawned[0]!.command).toBe(path.join(root, 'runtime', arm.serveBinary))
-    expect(spawned[0]!.args).toEqual([
-      '--address=127.0.0.1',
-      `--port=${new URL(first.serverUrl!).port}`,
-      path.join(root, 'library', water.file),
-    ])
-
-    await comp.open()
-    expect(spawned).toHaveLength(1)
-    expect(openWindow).toHaveBeenCalledTimes(2)
-    expect(spawned[0]!.child.killed).toBe(false)
-
-    comp.installPack('medicine')
-    await settled(comp)
-    const second = await comp.open()
-    expect(spawned).toHaveLength(2)
-    expect(spawned[0]!.child.killed).toBe(true)
-    expect(spawned[1]!.child.killed).toBe(false)
-    expect(spawned[1]!.args.slice(2)).toEqual([
-      path.join(root, 'library', medicine.file),
-      path.join(root, 'library', water.file),
-    ])
-    expect(second.serverUrl).not.toBe(first.serverUrl)
-    expect(openWindow).toHaveBeenLastCalledWith(second.serverUrl)
-  })
-
-  it('kills the reader when it never responds', async () => {
-    const { comp, spawned } = harness({ serve: false, readyTimeoutMs: 400 })
-    comp.installPack('water')
-    await settled(comp)
-    const status = await comp.open()
-    expect(status.state).toBe('error')
-    expect(status.serverUrl).toBeNull()
-    expect(status.error).toMatch(/did not respond/)
-    expect(spawned[0]!.child.killed).toBe(true)
-  })
-
-  it('retry after a failed open clears the error when nothing is left to download', async () => {
-    const { comp } = harness({ serve: false, readyTimeoutMs: 300 })
-    comp.installDefault()
-    await settled(comp)
+  it.each([0, 65536, 1.5, '80@example.org', undefined])('rejects an invalid reader port %s', async (port) => {
+    const { root, comp, openWindow } = harness()
+    writeSized(path.join(root, 'library', water.file), water.bytes)
+    vi.mocked(proxyRequest).mockResolvedValueOnce(ok({
+      components: [{ id: 'ark', form: 'resident', state: 'ready', detail: { port } }],
+    }))
     expect((await comp.open()).state).toBe('error')
-    expect(comp.installDefault().state).toBe('ready')
+    expect(openWindow).not.toHaveBeenCalled()
   })
 
-  it('shutdown aborts a download and kills the reader it spawned', async () => {
-    const { comp } = harness({ hold: true })
-    comp.installDefault()
-    comp.shutdown()
-    const stopped = await settled(comp)
-    expect(stopped.state).not.toBe('error')
-    expect(stopped.state).not.toBe('downloading')
+  it.each([['other', 'ready'], ['ark', 'starting']])('rejects a start reply for %s in state %s', async (id, state) => {
+    const { root, comp, openWindow } = harness()
+    writeSized(path.join(root, 'library', water.file), water.bytes)
+    vi.mocked(proxyRequest).mockResolvedValueOnce(ok({ components: [{ id: 'ark', form: 'resident', state: 'stopped' }] }))
+      .mockResolvedValueOnce(ok({ id, state, port: 52811 }))
+    expect((await comp.open()).state).toBe('error')
+    expect(openWindow).not.toHaveBeenCalled()
+  })
 
-    const again = harness()
-    again.comp.installPack('water')
-    await settled(again.comp)
-    await again.comp.open()
-    again.comp.shutdown()
-    expect(again.spawned[0]!.child.killed).toBe(true)
-    expect(again.comp.status().serverUrl).toBeNull()
-    expect(again.comp.status().state).toBe('ready')
+  it.each(['absent', 'installed'])('does not start with the runtime or library missing (%s)', async (state) => {
+    const { root, comp, posts, openWindow } = harness({ state })
+    if (state === 'absent') writeSized(path.join(root, 'library', water.file), water.bytes)
+    expect(await comp.open()).toMatchObject({ state: 'error', error: 'Ark is not ready' })
+    expect(posts).toHaveLength(0)
+    expect(openWindow).not.toHaveBeenCalled()
+  })
+
+  it('reuses the running reader, restarting through the kernel only after adding a pack', async () => {
+    const { root, comp, posts, openWindow } = harness({ state: 'ready' })
+    writeSized(path.join(root, 'library', water.file), water.bytes)
+    await comp.open()
+    expect(openWindow).toHaveBeenCalledWith('http://127.0.0.1:52810/')
+    expect(posts).toHaveLength(0)
+    await comp.installPack('medicine')
+    await settled(comp)
+    await comp.open()
+    await comp.open()
+    comp.shutdown()
+    expect(posts).toEqual(['/api/v1/components/ark/stop', '/api/v1/components/ark/start'])
+    expect(openWindow).toHaveBeenLastCalledWith('http://127.0.0.1:52811/')
+    expect(openWindow).toHaveBeenCalledTimes(3)
+  })
+
+  it('shutdown aborts a pending pack download', async () => {
+    const { comp, calls } = harness({ hold: true, state: 'installed' })
+    await comp.installDefault()
+    comp.shutdown()
+    expect((await settled(comp)).state).toBe('absent')
+    expect(calls[0].signal?.aborted).toBe(true)
   })
 })
 
