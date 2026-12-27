@@ -522,6 +522,7 @@ async fn core_bootstrap_installs_connects_and_starts_without_consent() {
         "{:?}",
         status.roles
     );
+    x.f.host.shutdown().await.unwrap();
 }
 #[tokio::test]
 async fn a_second_bootstrap_after_stop_starts_again_instead_of_replaying() {
@@ -552,6 +553,7 @@ async fn a_second_bootstrap_after_stop_starts_again_instead_of_replaying() {
             .unwrap();
         assert_eq!(x.f.host.status().await.state, State::Running);
     }
+    x.f.host.shutdown().await.unwrap();
 }
 #[tokio::test]
 async fn candidates_expose_identity_models_and_source_but_never_credentials() {
@@ -696,6 +698,7 @@ async fn core_connect_needs_no_consent_and_still_checks_selected_models() {
         x.f.complete(&operation).await.error_code,
         Some(Code::ModelNotFound)
     );
+    x.f.host.shutdown().await.unwrap();
 }
 #[tokio::test]
 async fn each_connect_failure_preserves_receipt_and_revokes_new_keys() {
@@ -801,6 +804,7 @@ async fn status_drops_the_setup_rejection_once_a_connect_succeeds() {
     let op = x.f.host.connect(x.request(), Some("retry")).await.unwrap();
     assert_eq!(x.f.complete(&op).await.result, Some(Outcome::Succeeded));
     assert_eq!(x.f.host.status().await.last_setup_code, None);
+    x.f.host.shutdown().await.unwrap();
 }
 /// A shared engine with no room is told apart from every other failed verification.
 #[tokio::test]
@@ -2076,6 +2080,7 @@ async fn a_receipt_from_the_removed_source_opens_as_not_configured_and_reconnect
     let saved: Installation =
         serde_json::from_slice(&fs::read(host.root.join("installation.json")).unwrap()).unwrap();
     assert_eq!(saved.connection.unwrap().source, "omlx");
+    host.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -2098,6 +2103,7 @@ async fn bootstrap_uses_installed_recommendation_instead_of_first_candidate() {
         .unwrap();
     let record = x.f.host.inner.lock().await.installation.clone().unwrap();
     assert_eq!(record.connection.unwrap().daily_model, "real-model");
+    x.f.host.shutdown().await.unwrap();
 }
 
 #[test]

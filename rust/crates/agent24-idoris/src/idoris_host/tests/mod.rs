@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use super::*;
 use crate::install::{InstallError, SignatureVerifier, VerifyMode};
+use crate::test_launcher::Launchers;
 use agent24_models::router::ModelRouter;
 
 fn router_gateway(
@@ -137,6 +139,7 @@ impl Runtime for FixtureRuntime {
     }
 }
 struct Fixture {
+    _launchers: Launchers,
     _dir: tempfile::TempDir,
     host: Arc<IdorisHost>,
     record: Installation,
@@ -238,6 +241,7 @@ impl Fixture {
         )
         .unwrap();
         Self {
+            _launchers: Launchers(host.root.join("data/state")),
             _dir: dir,
             host,
             record,
@@ -288,6 +292,34 @@ impl Fixture {
                 assert!(!body.contains(secret), "{name}");
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn fixture_reaps_running_launcher_on_return_and_unwind() {
+    use nix::sys::wait::{WaitPidFlag, waitpid};
+    use nix::unistd::Pid;
+
+    for unwind in [false, true] {
+        let f = Fixture::new().await;
+        f.install().await;
+        let op = f.host.submit(Action::Start, None).await.unwrap();
+        assert_eq!(f.complete(&op).await.result, Some(Outcome::Succeeded));
+        let report: serde_json::Value = serde_json::from_slice(
+            &fs::read(f.host.root.join("data/state/attempts.jsonl")).unwrap(),
+        )
+        .unwrap();
+        let pid = Pid::from_raw(report["pid"].as_i64().unwrap() as i32);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _fixture = f;
+            assert!(!unwind, "simulated test failure");
+        }));
+        assert_eq!(result.is_err(), unwind);
+        assert_eq!(
+            waitpid(pid, Some(WaitPidFlag::WNOHANG)),
+            Err(nix::errno::Errno::ECHILD),
+            "launcher {pid} still running or unreaped"
+        );
     }
 }
 

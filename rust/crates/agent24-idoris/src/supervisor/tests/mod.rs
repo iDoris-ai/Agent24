@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::IdorisLock;
+use crate::test_launcher::Launchers;
 
 const FIXTURE_FILES: [&str; 3] = [
     "idoris",
@@ -56,6 +57,7 @@ use std::{
 };
 
 struct Fixture {
+    _launchers: Launchers,
     _root: tempfile::TempDir,
     root: PathBuf,
 }
@@ -98,7 +100,11 @@ impl Fixture {
         )
         .unwrap();
         fs::write(root.join("components/scenario.json"), scenario.to_string()).unwrap();
-        Self { _root: temp, root }
+        Self {
+            _launchers: Launchers(root.join("state")),
+            _root: temp,
+            root,
+        }
     }
     fn scenario(&self, scenario: serde_json::Value) {
         fs::write(

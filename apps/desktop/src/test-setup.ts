@@ -1,4 +1,24 @@
 import '@testing-library/jest-dom/vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterAll } from 'vitest'
+
+// Main-process tests resolve the default data directory even with a fake child.
+if (typeof window === 'undefined') {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'a24-vitest-'))
+  const saved = { HOME: process.env.HOME, LOCALAPPDATA: process.env.LOCALAPPDATA, AGENT24_DATA_DIR: process.env.AGENT24_DATA_DIR }
+  process.env.HOME = home
+  process.env.LOCALAPPDATA = home
+  delete process.env.AGENT24_DATA_DIR
+  afterAll(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    fs.rmSync(home, { recursive: true, force: true })
+  })
+}
 
 // jsdom doesn't implement scrollIntoView
 if (typeof window !== 'undefined') {
