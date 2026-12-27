@@ -36,7 +36,10 @@ mod restart_policy;
 pub mod router;
 pub mod runner;
 
-pub use binary::{BinaryError, HYPHAE_LOCK_JSON, Sha256Digest, VerifiedBinary, current_platform};
+pub use binary::{
+    BinaryError, HYPHAE_COMPONENT_ID, HYPHAE_LOCK_JSON, Sha256Digest, VerifiedBinary,
+    current_platform,
+};
 pub use daemon::{
     CatchUpStatus, Ctx as DaemonCtx, DaemonShutdownOutcome, DaemonStartError, DaemonStatus,
     HyphaeDaemonSupervisor, OrphanOutcome, READY_AFTER_DEFAULT, RelayProbeStatus, ShutdownLeader,
