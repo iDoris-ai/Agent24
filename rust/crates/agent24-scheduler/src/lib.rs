@@ -1265,6 +1265,7 @@ mod tests {
                 prompt: "do it".to_owned(),
                 session_id: None,
                 model_override: None,
+                skill_id: None,
             },
             delivery: vec![],
         }
@@ -1879,6 +1880,7 @@ mod tests {
                 prompt: "once".to_owned(),
                 session_id: None,
                 model_override: None,
+                skill_id: None,
             },
             delivery: vec![],
         };
@@ -2404,6 +2406,7 @@ mod tests {
                 prompt: "x".to_owned(),
                 session_id: None,
                 model_override: None,
+                skill_id: None,
             }),
             delivery: vec![],
             last_run_at: None,
@@ -2435,6 +2438,7 @@ mod tests {
                 prompt: "x".to_owned(),
                 session_id: None,
                 model_override: None,
+                skill_id: None,
             }),
             delivery: vec![],
             last_run_at: None,

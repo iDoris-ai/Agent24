@@ -4,7 +4,9 @@
 //! byte for byte into agent24-comm) is the single source of truth: release location,
 //! asset names, digests, signing policy, contract and provides. agent24-comm only embeds
 //! it; it is parsed here with the one strict parser from agent24-components.
-use agent24_comm::{BinaryError, HYPHAE_LOCK_JSON, Sha256Digest, VerifiedBinary};
+use agent24_comm::{
+    BinaryError, HYPHAE_COMPONENT_ID, HYPHAE_LOCK_JSON, Sha256Digest, VerifiedBinary,
+};
 use agent24_components::{
     ComponentLock, DownloadError, DownloadOptions, LockError, SignatureVerifier,
     SigningRequirement, VerifyMode, download_locked_asset, install::InstallError as SignError,
@@ -15,7 +17,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 /// The only file every Hyphae asset contains: the release asset IS the bare binary.
-const EXECUTABLE: &str = "hyphae";
+const EXECUTABLE: &str = HYPHAE_COMPONENT_ID;
 
 /// The D2a verifier (`Codesign` in production, a fake in tests), shared by install and start.
 pub type Verifier = Arc<dyn SignatureVerifier + Send + Sync>;
@@ -52,7 +54,7 @@ impl HyphaeLock {
     /// Hyphae ships bare binaries, not archives: every asset must be exactly the one
     /// `hyphae` executable, so `executables` (D2a) is that file and nothing is skipped.
     pub fn new(lock: ComponentLock) -> Result<Self, HyphaeLockError> {
-        if lock.id != "hyphae" {
+        if lock.id != HYPHAE_COMPONENT_ID {
             return Err(HyphaeLockError::Shape("id"));
         }
         for asset in lock.assets.values() {

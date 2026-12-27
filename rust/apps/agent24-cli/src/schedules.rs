@@ -12,6 +12,7 @@ use super::{Endpoint, bearer, client, finish};
 #[derive(Subcommand)]
 pub enum SchedulesAction {
     /// Create a schedule that starts an agent run
+    #[command(visible_alias = "add")]
     Create(New),
     /// Change a schedule; only what is given changes
     Update {
@@ -38,6 +39,9 @@ pub struct New {
     session: Option<String>,
     #[arg(long)]
     model: Option<String>,
+    /// Resolve the active skill revision at each firing
+    #[arg(long)]
+    skill: Option<String>,
     /// Create it turned off
     #[arg(long)]
     disabled: bool,
@@ -102,6 +106,7 @@ impl New {
             prompt: self.prompt,
             session_id: self.session,
             model_override: self.model,
+            skill_id: self.skill,
         };
         let (name, enabled, delivery) = (self.name, !self.disabled, Vec::new());
         Ok(ScheduleCreate {
@@ -136,6 +141,7 @@ impl Change {
                 prompt,
                 session_id,
                 model_override,
+                skill_id,
             }) = current
             else {
                 return Err("a module's schedule has no prompt to change".into());
@@ -144,6 +150,7 @@ impl Change {
                 prompt: self.prompt.unwrap_or(prompt),
                 session_id: self.session.or(session_id),
                 model_override: self.model.or(model_override),
+                skill_id,
             })
         } else {
             None
@@ -288,7 +295,25 @@ mod tests {
             prompt: prompt.to_owned(),
             session_id: session.map(str::to_owned),
             model_override: model.map(str::to_owned),
+            skill_id: None,
         }
+    }
+
+    #[test]
+    fn schedule_add_keeps_the_skill_when_the_prompt_changes() {
+        let Command::Schedule {
+            action: Cmd::Ops(SchedulesAction::Create(new)),
+        } = parse(&[
+            "schedule", "add", "--name", "n", "--prompt", "p", "--every", "60", "--skill", "demo",
+        ])
+        .unwrap()
+        else {
+            panic!("not a schedule create");
+        };
+        let body = new.body().unwrap();
+        assert_eq!(serde_json::json!(body.action)["skill_id"], "demo");
+        let patch = update(&["--prompt", "new"], Some(schedule(body.action, body.spec))).unwrap();
+        assert_eq!(serde_json::json!(patch.action)["skill_id"], "demo");
     }
 
     #[test]

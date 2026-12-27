@@ -379,6 +379,7 @@ async fn run_scheduled(
                 skill_id: None,
             },
             Some(schedule_id.to_owned()),
+            None,
         )
         .await
         .unwrap();

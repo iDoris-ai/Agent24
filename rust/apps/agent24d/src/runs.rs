@@ -3,10 +3,13 @@
 use agent24_agent::{AgentError, SkillAdmissionError};
 use agent24_core::util::{now_iso8601, ulid};
 use agent24_protocol::{Run, RunCreate, RunStatus, Session, SessionCreate};
-use agent24_store::{RunAdmissionDenial, StoreError, WorkspaceStoreError};
+use agent24_store::{
+    MessageOrigin, MessageOriginLookup, RunAdmissionDenial, SourceKind, StoreError,
+    WorkspaceStoreError,
+};
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State, rejection::QueryRejection};
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -37,7 +40,12 @@ fn map_agent_error(err: AgentError) -> Response {
 }
 
 fn map_skill_error(err: &SkillAdmissionError) -> Response {
-    let (status, message) = match err {
+    let (status, message) = skill_error_details(err);
+    error_response(status, err.code(), &message)
+}
+
+pub(crate) fn skill_error_details(err: &SkillAdmissionError) -> (StatusCode, String) {
+    match err {
         SkillAdmissionError::NotAdmitted { reason } => {
             (StatusCode::BAD_REQUEST, (*reason).to_owned())
         }
@@ -72,14 +80,12 @@ fn map_skill_error(err: &SkillAdmissionError) -> Response {
         ),
         SkillAdmissionError::Corrupt { detail } => {
             tracing::error!("skill admission: {detail}");
-            return error_response(
+            (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "internal",
-                "skill state is unreadable",
-            );
+                "skill state is unreadable".to_owned(),
+            )
         }
-    };
-    error_response(status, err.code(), &message)
+    }
 }
 
 fn map_workspace_admission_denial(denial: RunAdmissionDenial) -> Response {
@@ -219,6 +225,125 @@ pub async fn get_session(State(state): State<AppState>, Path(id): Path<String>) 
         Ok(None) => error_response(StatusCode::NOT_FOUND, "not_found", &format!("session {id}")),
         Err(err) => map_store_error(err),
     }
+}
+
+#[derive(serde::Deserialize)]
+pub struct MessageQuery {
+    before: Option<String>,
+    limit: Option<std::num::NonZeroUsize>,
+}
+
+pub async fn get_session_messages(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    query: Result<Query<MessageQuery>, QueryRejection>,
+) -> Response {
+    let invalid = |reason| error_response(StatusCode::BAD_REQUEST, "invalid_request", reason);
+    let Ok(Query(query)) = query else {
+        return invalid("invalid message query");
+    };
+    let messages = match session_messages(&state.store, &id).await {
+        Ok(messages) => messages,
+        Err(err) => return map_store_error(err),
+    };
+    let end = if let Some(cursor) = query.before {
+        let Some(index) = messages.iter().position(|m| m["id"] == cursor) else {
+            return invalid("unknown message cursor");
+        };
+        index
+    } else {
+        messages.len()
+    };
+    let start = query.limit.map_or(0, |n| end.saturating_sub(n.get()));
+    Json(serde_json::json!({ "messages": &messages[start..end] })).into_response()
+}
+
+async fn session_messages(
+    store: &agent24_store::Store,
+    id: &str,
+) -> Result<Vec<serde_json::Value>, StoreError> {
+    if store.get_session(id).await?.is_none() {
+        return Err(StoreError::NotFound(format!("session {id}")));
+    }
+    let mut messages = Vec::new();
+    // list_runs is newest first; list_run_messages is already in sequence order.
+    let runs = store.list_runs(None).await?;
+    for run in runs
+        .iter()
+        .rev()
+        .filter(|r| r.session_id.as_deref() == Some(id))
+    {
+        let thread = store.list_run_messages(&run.id).await?;
+        let tags = store.list_run_source_tags(&run.id).await?;
+        // Runs predating message origins may still have a tagged prompt.
+        let prompt_seq = tags
+            .iter()
+            .find(|tag| tag.source.kind == SourceKind::UserInput)
+            .map(|tag| tag.seq)
+            .or_else(|| {
+                thread
+                    .iter()
+                    .rfind(|m| {
+                        m.role == "user" && m.content.as_deref() == Some(run.input.prompt.as_str())
+                    })
+                    .map(|m| m.seq)
+            });
+        let mut names = std::collections::HashMap::new();
+        let mut statuses = std::collections::HashMap::new();
+        if thread.iter().any(|m| m.role == "tool") {
+            for call in store.list_tool_calls(&run.id).await? {
+                statuses.insert(call.id, call.status);
+            }
+        }
+        let mut started = false;
+        for m in &thread {
+            if m.role == "system" {
+                continue;
+            }
+            // The initial model snapshot may include recall and copies of earlier turns.
+            if !started {
+                started = match store.read_run_message_origin(&run.id, m.seq).await? {
+                    MessageOriginLookup::Present(row) => row.origin == MessageOrigin::UserPrompt,
+                    _ => prompt_seq == Some(m.seq),
+                };
+                if !started {
+                    continue;
+                }
+            }
+            let (content, tool_name, status) = match m.role.as_str() {
+                "assistant" | "user" => {
+                    for call in m.tool_calls.as_array().into_iter().flatten() {
+                        if let (Some(key), Some(name)) =
+                            (call["id"].as_str(), call["name"].as_str())
+                        {
+                            names.insert(key, name);
+                        }
+                    }
+                    (m.content.as_deref(), None, None)
+                }
+                "tool" => {
+                    let name = m
+                        .tool_call_id
+                        .as_deref()
+                        .and_then(|key| names.get(key).copied());
+                    // Only the result tag carries the stored call ID, after the origin.
+                    let status = tags
+                        .iter()
+                        .find(|tag| tag.seq == m.seq && tag.source.kind == SourceKind::ToolResult)
+                        .and_then(|tag| tag.source.source_id.rsplit_once(':'))
+                        .and_then(|(_, id)| statuses.get(id));
+                    (None, name, status)
+                }
+                _ => continue,
+            };
+            messages.push(serde_json::json!({
+                "id": format!("{}:{}", run.id, m.seq), "run_id": run.id,
+                "created_at": m.created_at, "role": m.role, "content": content,
+                "tool_name": tool_name, "status": status,
+            }));
+        }
+    }
+    Ok(messages)
 }
 
 // ── runs ─────────────────────────────────────────────────────────────────────
@@ -625,6 +750,198 @@ pub async fn cancel_run(State(state): State<AppState>, Path(id): Path<String>) -
 }
 
 #[cfg(test)]
+mod session_message_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use agent24_protocol::ToolCallStatus;
+    use agent24_store::{SourceClassification, SourceRef};
+    use axum::Router;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    async fn fixture() -> (AppState, String) {
+        fixture_with_context(&[]).await
+    }
+
+    async fn fixture_with_context(context: &[(&str, &str)]) -> (AppState, String) {
+        let state = crate::server::tests::state().await;
+        let store = &state.store;
+        let session = new_session(store, serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap();
+        for (id, day) in [("a", 2), ("z", 1), ("other", 3)] {
+            let now = format!("2026-12-0{day}T00:00:00Z");
+            let run = serde_json::from_value(json!({
+                "id": id, "session_id": (id != "other").then_some(&session.id),
+                "status": "completed", "input": {"prompt": id},
+                "usage": agent24_protocol::Usage::default(), "created_at": now
+            }))
+            .unwrap();
+            store.insert_run(&run).await.unwrap();
+            if id == "a" {
+                for &(role, text) in context {
+                    store
+                        .append_run_message(id, role, Some(text), &json!([]), None, &now)
+                        .await
+                        .unwrap();
+                }
+            }
+            for role in ["user", "assistant"] {
+                store
+                    .append_run_message(id, role, Some(id), &json!([]), None, &now)
+                    .await
+                    .unwrap();
+            }
+        }
+        (state, format!("/api/v1/sessions/{}/messages", session.id))
+    }
+
+    async fn get(state: &AppState, uri: &str) -> Value {
+        let req = Request::get(uri)
+            .header("authorization", "Bearer testtoken")
+            .body(Body::empty())
+            .unwrap();
+        let res = crate::server::build_router_with_modules(state.clone(), Router::new())
+            .oneshot(req)
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), 65536).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn session_messages_are_ordered_across_runs() {
+        let (state, path) = fixture().await;
+        let all = get(&state, &path).await;
+        let rows = all["messages"].as_array().unwrap();
+        let order: Vec<_> = rows.iter().map(|m| (&m["run_id"], &m["role"])).collect();
+        assert_eq!(
+            json!(order),
+            json!([
+                ["z", "user"],
+                ["z", "assistant"],
+                ["a", "user"],
+                ["a", "assistant"]
+            ])
+        );
+        let page = get(&state, &format!("{path}?limit=1")).await;
+        assert_eq!(page["messages"], json!(&rows[3..]));
+        let before = page["messages"][0]["id"].as_str().unwrap();
+        let prev = get(&state, &format!("{path}?before={before}&limit=2")).await;
+        assert_eq!(prev["messages"], json!(&rows[1..3]));
+    }
+
+    #[tokio::test]
+    async fn legacy_user_input_tag_excludes_recall_and_history() {
+        let (state, path) = fixture_with_context(&[
+            ("user", "private recall"),
+            ("user", "z"),
+            ("assistant", "z"),
+        ])
+        .await;
+        let now = now_iso8601();
+        state
+            .store
+            .tag_run_source("a", 3, &SourceRef::user_input("a", &now), &now)
+            .await
+            .unwrap();
+        let body = get(&state, &path).await;
+        let rows = body["messages"].as_array().unwrap();
+        let contents: Vec<_> = rows.iter().map(|m| &m["content"]).collect();
+        assert_eq!(json!(contents), json!(["z", "z", "a", "a"]));
+    }
+
+    async fn record_call(
+        state: &AppState,
+        id: &str,
+        tool: &str,
+        status: ToolCallStatus,
+        result_seq: Option<i64>,
+    ) {
+        let now = now_iso8601();
+        state
+            .store
+            .insert_tool_call(&agent24_protocol::ToolCall {
+                id: id.into(),
+                run_id: "a".into(),
+                tool: tool.into(),
+                input: Default::default(),
+                status,
+                output_summary: None,
+                started_at: now.clone(),
+                ended_at: Some(now.clone()),
+            })
+            .await
+            .unwrap();
+        if let Some(seq) = result_seq {
+            let tag = SourceRef::tool_result(
+                &format!("tool:{tool}"),
+                id,
+                SourceClassification::Ordinary,
+                &now,
+            );
+            state
+                .store
+                .tag_tool_result("a", seq, &tag, None, &now)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_status_uses_result_tag_after_empty_knowledge_search() {
+        let (state, path) = fixture().await;
+        let tool = "knowledge_search";
+        record_call(&state, "tc_1", tool, ToolCallStatus::Completed, None).await;
+        record_call(&state, "tc_2", tool, ToolCallStatus::Failed, Some(3)).await;
+        let calls = json!([{"id":"c","name":tool}, {"id":"d","name":tool}]);
+        for (role, text, calls, id) in [
+            ("assistant", "checking", calls, None),
+            ("tool", "tool error: unavailable", json!([]), Some("c")),
+            ("tool", "unknown result", json!([]), Some("d")),
+        ] {
+            state
+                .store
+                .append_run_message("a", role, Some(text), &calls, id, &now_iso8601())
+                .await
+                .unwrap();
+        }
+        let body = get(&state, &path).await;
+        let rows = body["messages"].as_array().unwrap();
+        assert_eq!(rows[5]["status"], "failed");
+        assert_eq!(rows[6]["status"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn system_messages_are_not_returned() {
+        let (state, path) = fixture().await;
+        record_call(&state, "tc_1", "lookup", ToolCallStatus::Completed, Some(4)).await;
+        let calls = json!([{"id":"c","name":"lookup","arguments":"hidden input"}]);
+        for (role, text, calls, id) in [
+            ("system", "hidden system", json!([]), None),
+            ("assistant", "checking", calls, None),
+            ("tool", "hidden output", json!([]), Some("c")),
+        ] {
+            state
+                .store
+                .append_run_message("a", role, Some(text), &calls, id, &now_iso8601())
+                .await
+                .unwrap();
+        }
+        let body = get(&state, &path).await;
+        let rows = body["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 6);
+        assert!(!body.to_string().contains("hidden"));
+        assert_eq!(rows[4]["content"], "checking");
+        assert_eq!(rows[5]["tool_name"], "lookup");
+        assert_eq!(rows[5]["status"], "completed");
+        assert!(rows[5]["content"].is_null());
+    }
+}
+
+#[cfg(test)]
 mod skill_run_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -637,9 +954,13 @@ mod skill_run_tests {
     use crate::server::build_router_with_modules;
 
     async fn post_run(state: &crate::server::AppState, body: Value) -> (StatusCode, Value) {
+        post(state, "/api/v1/runs", body).await
+    }
+
+    async fn post(state: &crate::server::AppState, uri: &str, body: Value) -> (StatusCode, Value) {
         let request = Request::builder()
             .method("POST")
-            .uri("/api/v1/runs")
+            .uri(uri)
             .header("authorization", "Bearer testtoken")
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
@@ -720,6 +1041,78 @@ mod skill_run_tests {
             "{value}"
         );
         assert!(state.store.list_runs(None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn scheduled_skill_resolves_live_providers_and_counts_failed_ticks() {
+        use crate::domain::{MountOutcome, MountReport, ResourceStatus};
+        use chrono::{Duration, Utc};
+
+        let mut state = crate::server::tests::state().await;
+        state.os_reports = std::sync::Arc::new(vec![MountReport {
+            name: "documents".into(),
+            namespace: "/api/v1/documents".into(),
+            version: "1.2.3".into(),
+            enabled_at_start: Some(true),
+            outcome: MountOutcome::Mounted,
+            granted: Vec::new(),
+            resources: ResourceStatus::NotChecked,
+            d9: None,
+        }]);
+        let state = state.bind_schedule_components();
+        let body = json!({
+            "name": "daily",
+            "spec": {"type": "every", "secs": 60},
+            "action": {"type": "agent_run", "prompt": "hi", "skill_id": "demo"}
+        });
+        let (status, created) = post(&state, "/api/v1/schedules", body).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["action"]["skill_id"], "demo");
+        let id = created["id"].as_str().unwrap();
+        let run_now = format!("/api/v1/schedules/{id}/run_now");
+        let (status, inactive) = post(&state, &run_now, json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{inactive}");
+        assert!(
+            inactive["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("skill_not_active")
+        );
+
+        activate(&state, "documents").await;
+        let (status, started) = post(&state, &run_now, json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+        let run_id = started["run_id"].as_str().unwrap();
+        let pin = state
+            .store
+            .get_run_skill_pin(run_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .pin;
+        assert_eq!(pin.skill_id, "demo");
+        assert_eq!(pin.body_revision_id, "rb");
+        assert_eq!(pin.providers_json, r#"{"documents":"documents@1.2.3"}"#);
+
+        state.set_os_outcome("documents", MountOutcome::Disabled);
+        let now = Utc::now();
+        let err = state.scheduler.run_now(id, now).await.unwrap_err();
+        assert!(
+            err.to_string().contains("skill_capability_missing"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("documents"), "{err}");
+        for minute in 1..=5 {
+            state
+                .scheduler
+                .tick(now + Duration::minutes(minute))
+                .await
+                .unwrap();
+            let schedule = state.scheduler.get(id).await.unwrap();
+            assert_eq!(i64::from(schedule.consecutive_failures), minute);
+            assert_eq!(schedule.enabled, minute < 5);
+        }
+        assert_eq!(state.store.list_runs(None).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

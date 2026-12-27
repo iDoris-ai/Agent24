@@ -153,6 +153,8 @@ pub struct RawToolDeclaration {
     description: String,
     input_schema: serde_json::Value,
     risk: String,
+    #[serde(default)]
+    external_effect: bool,
     output_privacy: String,
     timeout_ms: u64,
     inline_wait_ms: u64,
@@ -197,6 +199,7 @@ pub struct ToolDeclaration {
     description: String,
     input_schema: serde_json::Value,
     risk: RiskClass,
+    external_effect: bool,
     output_privacy: DeclaredOutputPrivacy,
     timeout_ms: u64,
     inline_wait_ms: u64,
@@ -220,6 +223,10 @@ impl ToolDeclaration {
     /// Self-reported; see this module's docs — not an authority.
     pub fn risk(&self) -> RiskClass {
         self.risk
+    }
+
+    pub fn external_effect(&self) -> bool {
+        self.external_effect
     }
 
     /// Self-reported; see this module's docs — not a grant.
@@ -366,6 +373,7 @@ pub(crate) fn validate_tools(
             description: r.description,
             input_schema: r.input_schema,
             risk,
+            external_effect: r.external_effect,
             output_privacy,
             timeout_ms: r.timeout_ms,
             inline_wait_ms: r.inline_wait_ms,
@@ -702,6 +710,7 @@ mod tests {
             description: "does a thing".to_owned(),
             input_schema: serde_json::json!({"type": "object", "properties": {}}),
             risk: risk.to_owned(),
+            external_effect: false,
             output_privacy: output_privacy.to_owned(),
             timeout_ms: 5_000,
             inline_wait_ms: 1_000,

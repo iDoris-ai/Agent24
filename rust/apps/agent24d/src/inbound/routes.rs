@@ -45,7 +45,7 @@ use crate::server::{AppState, error_response};
 
 /// Sources that go through admission. `scheduler` and `self` do not
 /// (plan §3.4) and are not allowlist sources.
-const ALLOWLIST_SOURCES: &[&str] = &["hyphae", "wechat", "remote"];
+const ALLOWLIST_SOURCES: &[&str] = &[agent24_comm::HYPHAE_COMPONENT_ID, "wechat", "remote"];
 const SOURCE_ERROR: &str = "source must be hyphae, wechat, or remote";
 const MAX_ACTOR_CHARS: usize = 256;
 const MAX_NOTE_CHARS: usize = 500;

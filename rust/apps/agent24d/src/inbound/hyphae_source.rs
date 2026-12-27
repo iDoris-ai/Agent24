@@ -103,7 +103,7 @@ const QUIET_WARN_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Same unreadable group row for this many rounds, then skip it.
 const STUCK_ROUNDS: u32 = 3;
 
-const SOURCE: &str = "hyphae";
+const SOURCE: &str = agent24_comm::HYPHAE_COMPONENT_ID;
 const CANARY_PREFIX: &str = "a24-liveness-canary";
 const FRIEND_PREFIX: &str = "agent24.friend/v1";
 const GROUP_PREFIX: &str = "hyphae.group/";

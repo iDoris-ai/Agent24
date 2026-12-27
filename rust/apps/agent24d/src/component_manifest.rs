@@ -61,7 +61,7 @@ fn load_builtin_capabilities() -> Vec<BuiltinCapability> {
         "idoris.lock.json",
     ));
     rows.extend(rows_from_lock(
-        include_str!("../../../crates/agent24-comm/hyphae.lock.json"),
+        agent24_comm::HYPHAE_LOCK_JSON,
         "hyphae.lock.json",
     ));
     rows.extend(rows_from_catalog(include_str!(

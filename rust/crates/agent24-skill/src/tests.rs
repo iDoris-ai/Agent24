@@ -16,6 +16,44 @@ fn code_of(markdown: &str) -> &'static str {
     parse_skill_markdown(markdown).unwrap_err().code()
 }
 
+const DELIVERY: &str = "metadata:
+  agent24:
+    delivery:
+      capability: nostr-dm
+      tool: hyphae.dm_send
+      done_when: tool_succeeded
+";
+
+#[test]
+fn delivery_metadata_round_trips() {
+    let manifest = parsed(DELIVERY, "hello");
+    assert!(manifest.ineffective.is_empty());
+    let serialized = serde_json::to_value(&manifest).unwrap();
+    let expected: serde_json::Value = serde_yaml::from_str(DELIVERY).unwrap();
+    assert_eq!(serialized["metadata"], expected["metadata"]);
+    let extra = format!("metadata: {}\n", serialized["metadata"]);
+    assert_eq!(parsed(&extra, "hello"), manifest);
+}
+
+#[test]
+fn a_skill_without_delivery_still_parses() {
+    let manifest = parsed("", "hello");
+    assert!(manifest.delivery.is_none());
+    assert!(
+        serde_json::to_value(&manifest)
+            .unwrap()
+            .get("metadata")
+            .is_none()
+    );
+    assert_eq!(manifest.body, "hello");
+}
+
+#[test]
+fn unknown_done_when_is_rejected() {
+    let extra = DELIVERY.replace("tool_succeeded", "tool_started");
+    assert_eq!(code_of(&skill(&extra, "hello")), "skill_manifest_invalid");
+}
+
 #[test]
 fn sha256_of_abc_is_the_standard_vector() {
     assert_eq!(
