@@ -53,6 +53,8 @@ struct RuleSpec {
     /// The same for the character after the hit.
     not_after: Option<String>,
     validator: Option<String>,
+    #[serde(default)]
+    post_scan_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -165,11 +167,12 @@ impl Engine {
         let marks: BTreeSet<String> = next
             .rules
             .iter()
+            .filter(|rule| !rule.post_scan_only)
             .map(|rule| regex::escape(&rule.mark))
             .collect();
         let marks = marks.into_iter().collect::<Vec<_>>().join("|");
         next.marks = Some(Regex::new(&marks).map_err(|err| invalid(&pack, err))?);
-        if !next.find("").is_empty() {
+        if !next.find_raw("", true).is_empty() {
             return Err(invalid(&pack, "a rule hits the empty text"));
         }
         next.packs.push((pack.clone(), file.version));
@@ -179,7 +182,7 @@ impl Engine {
         for (case, Case { input, must_redact }) in file.cases.iter().enumerate() {
             check_length(input)?;
             let own: Vec<_> = next
-                .find_raw(input)
+                .find_raw(input, false)
                 .into_iter()
                 .filter(|hit| hit.rank >= own_rules)
                 .collect();
@@ -274,6 +277,7 @@ fn compile(
         re,
         at_start,
         validator,
+        post_scan_only: spec.post_scan_only,
     })
 }
 

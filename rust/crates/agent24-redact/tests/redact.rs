@@ -290,6 +290,12 @@ fn overlong_input_is_refused() {
             len: MAX_REDACT_INPUT + 1
         }
     );
+    assert_eq!(
+        Engine::base().unwrap().post_scan(&over).unwrap_err(),
+        RedactError::TooLong {
+            len: MAX_REDACT_INPUT + 1
+        }
+    );
     // Counted in UTF-16 units, as the desktop counts: three bytes here are one unit.
     assert!(scan(&"好".repeat(MAX_REDACT_INPUT)).is_ok());
 }
@@ -568,6 +574,28 @@ fn a_pack_over_its_size_budgets_is_rejected() {
         engine.add_pack(&employee_pack().to_string()).unwrap(),
         "acme-hr"
     );
+}
+
+#[test]
+fn post_scan_rules_cannot_claim_to_redact_or_create_placeholders() {
+    let mut engine = Engine::base().unwrap();
+    let mut pack = employee_pack();
+    pack["rules"][0]["post_scan_only"] = true.into();
+    assert!(matches!(
+        engine.add_pack(&pack.to_string()),
+        Err(RedactError::CaseFailed { .. })
+    ));
+    pack["cases"] = serde_json::json!([]);
+    engine.add_pack(&pack.to_string()).unwrap();
+    let text = "EMP-004211 password=〔已脱敏·工号〕";
+    assert_eq!(
+        engine.redact(text).unwrap().0,
+        "EMP-004211 password=〔已脱敏·凭据〕"
+    );
+    let hits = engine.post_scan(text).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].category, "employee_id");
+    assert_eq!(hits[1].category, "credential");
 }
 
 /// Hits glued together show one per round: each needs the one before it gone.
