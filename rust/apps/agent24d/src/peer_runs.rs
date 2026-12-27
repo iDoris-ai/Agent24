@@ -625,6 +625,7 @@ mod tests {
                 workspace_id: None,
                 created_at: now_iso8601(),
                 updated_at: now_iso8601(),
+                archived_at: None,
             })
             .await
             .unwrap();

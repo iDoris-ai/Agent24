@@ -127,6 +127,7 @@ async fn app_with_recall_budget(
                 channel: "test".into(),
                 created_at: "2026-10-01T00:00:00Z".into(),
                 updated_at: "2026-10-01T00:00:00Z".into(),
+                archived_at: None,
             })
             .await
             .unwrap();
@@ -199,6 +200,7 @@ async fn ensure_session(state: &AppState, session_id: &str) {
                 channel: "test".into(),
                 created_at: "2026-10-01T00:00:00Z".into(),
                 updated_at: "2026-10-01T00:00:00Z".into(),
+                archived_at: None,
             })
             .await
             .unwrap();

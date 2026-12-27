@@ -70,6 +70,7 @@ pub fn phrase(capability: &str) -> &'static str {
         "scheduler" => "登记和查看定时任务",
         "memory" => "使用只属于它自己的那一份记忆",
         "approval" => "发起审批、查询审批结果",
+        "net" => "替它访问清单里声明的网站",
         _ => "一项没有对应说明的内核能力",
     }
 }

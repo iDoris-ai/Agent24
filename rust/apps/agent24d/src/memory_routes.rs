@@ -761,6 +761,7 @@ mod tests {
                         channel: "test".into(),
                         created_at: "2026-10-01T00:00:00Z".into(),
                         updated_at: "2026-10-01T00:00:00Z".into(),
+                        archived_at: None,
                     })
                     .await
                     .unwrap();

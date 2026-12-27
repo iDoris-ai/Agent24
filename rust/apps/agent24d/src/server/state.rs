@@ -79,6 +79,8 @@ pub struct AppState {
     pub comm_slot: Option<Arc<crate::comm_routes::CommDaemonSlot>>,
     /// What the desktop reported about the components it owns (ADR-038 D5).
     pub component_reports: Arc<crate::component_routes::ComponentReports>,
+    /// Components the kernel installs, starts and stops by lock (R-43).
+    pub resident_components: Arc<agent24_components::ResidentRegistry>,
     pub managed_idoris: Option<Arc<agent24_idoris::managed_idoris::ManagedIdoris>>,
     pub tools: Arc<agent24_tools::ToolRegistry>,
     /// H2: the user's risk overrides. Held here as well as inside the registry
@@ -423,6 +425,7 @@ impl AppState {
             idoris_unavailable: false,
             comm_slot: None,
             component_reports: Arc::default(),
+            resident_components: Arc::default(),
             tools,
             broker,
             module_approval_broker,

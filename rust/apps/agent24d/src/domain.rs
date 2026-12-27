@@ -89,6 +89,8 @@ pub struct CallbackDeps {
     /// (invariant #134).
     pub models: Option<crate::model_callback::ModelCallbackDeps>,
     pub assistant: Option<crate::assistant_callback::AssistantCallbackDeps>,
+    /// Audit store for `_a24/net/fetch`. `None` grants no `net`.
+    pub net_audit: Option<agent24_store::Store>,
 }
 
 // Single definition lives in `attached` so attach validation and mount
@@ -1891,6 +1893,8 @@ pub(crate) fn build_methods_for(
     // methods above — capability gating lives inside `call()`).
     model_grant: Option<crate::model_callback::ModelGrant>,
     assistant_grant: Option<crate::assistant_callback::AssistantGrant>,
+    net_access: Option<crate::net_callback::NetAccess>,
+    net_audit: Option<agent24_store::Store>,
 ) -> agent24_os_proto::supervisor::MethodsFor {
     // ME4-1.4.1 (design §6.4, v2 M3): ONE token bucket per MOUNT — built
     // here, outside the closure below, exactly like `memory_entitlement`
@@ -1942,6 +1946,8 @@ pub(crate) fn build_methods_for(
             // SAME rate limiter and per-module health table, never a fresh one
             // (design §5: "限流桶不能被崩溃重置").
             let model_grant = model_grant.clone();
+            let net_access = net_access.clone();
+            let net_audit = net_audit.clone();
             let name = name.clone();
             let granted = granted.clone();
             let event_sink = event_sink.clone();
@@ -2068,6 +2074,16 @@ pub(crate) fn build_methods_for(
                     Arc::new(crate::model_callback::ModelCompleteHandler {
                         generation: generation.clone(),
                         grant: model_grant.clone(),
+                    }),
+                )
+                // R-18: registered even without `net`; the handler refuses.
+                .with(
+                    crate::net_callback::NET_FETCH,
+                    Arc::new(crate::net_callback::NetFetchHandler {
+                        generation: generation.clone(),
+                        module: name.clone(),
+                        access: net_access,
+                        audit: net_audit,
                     }),
                 )
         },
@@ -2260,12 +2276,19 @@ async fn mount_package(
     // `scoped.is_some()`. Same rule for `models` via `model_grant.is_some()`.
     let assistant_grant =
         crate::assistant_callback::assistant_grant(&name, &granted, deps.assistant.as_ref());
+    let net_access = crate::net_callback::net_access(
+        &name,
+        manifest.requires_apis(),
+        &granted,
+        deps.net_audit.as_ref(),
+    );
     let granted_names: Vec<String> = granted
         .iter()
         .map(|c| c.as_str().to_owned())
         .filter(|c| c != Capability::Memory.as_str() || memory_grant.is_some())
         .filter(|c| c != Capability::Models.as_str() || model_grant.is_some())
         .filter(|c| c != Capability::Assistant.as_str() || assistant_grant.is_some())
+        .filter(|c| c != Capability::Net.as_str() || net_access.is_some())
         .collect();
     // T7b/ME-3e: additive, not if/else (design doc §"现状" 1) — a module
     // granted ONLY `approval` (not `events`) must still get a non-empty
@@ -2294,6 +2317,9 @@ async fn mount_package(
     if assistant_grant.is_some() {
         provides.push("_a24/assistant/".into());
     }
+    if net_access.is_some() {
+        provides.push(crate::net_callback::NET_OFFER_PREFIX.into());
+    }
     let offer = agent24_os_proto::initialize::Offer { provides };
     let methods_for: agent24_os_proto::supervisor::MethodsFor = build_methods_for(
         name.clone(),
@@ -2304,6 +2330,8 @@ async fn mount_package(
         deps.scheduler.clone(),
         model_grant,
         assistant_grant,
+        net_access,
+        deps.net_audit.clone(),
     );
 
     let (current, prebound) = match bound {
@@ -2746,6 +2774,7 @@ pub(crate) mod tests {
             ),
             models: None,
             assistant: None,
+            net_audit: None,
         }
     }
 
@@ -7914,6 +7943,8 @@ while f.readline():
             deps.scheduler.clone(),
             None,
             None,
+            None,
+            None,
         );
 
         async fn call_list(
@@ -8053,6 +8084,8 @@ while f.readline():
             deps.scheduler.clone(),
             Some(model_grant),
             None,
+            None,
+            None,
         );
 
         // Generation 1: exhaust the 30-call burst. No provider is configured
@@ -8127,6 +8160,8 @@ while f.readline():
             crate::os_memory::MemoryEntitlement::NONE,
             deps.scheduler.clone(),
             model_grant_other,
+            None,
+            None,
             None,
         );
         let gen_other = agent24_os_proto::drain::Generation::serving_at(

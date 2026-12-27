@@ -231,6 +231,10 @@ mod first_party_http_tests;
 #[path = "tests/elevation_summaries_http.rs"]
 mod elevation_summaries_http_tests;
 
+#[cfg(test)]
+#[path = "tests/trajectory.rs"]
+mod trajectory_tests;
+
 /// Team of a package executable, using the same reader as startup discovery.
 pub(crate) fn package_signing_team(
     policy: &agent24_os_packages::signature::Policy,
@@ -268,6 +272,18 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         .route(
             "/api/v1/components/{id}/report",
             post(crate::component_routes::report),
+        )
+        .route(
+            "/api/v1/components/{id}/install",
+            post(crate::component_lifecycle::install),
+        )
+        .route(
+            "/api/v1/components/{id}/start",
+            post(crate::component_lifecycle::start),
+        )
+        .route(
+            "/api/v1/components/{id}/stop",
+            post(crate::component_lifecycle::stop),
         )
         .route("/api/v1/idoris/status", get(crate::idoris_routes::status))
         .route("/api/v1/idoris/engines", get(crate::idoris_routes::engines))
@@ -549,7 +565,10 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             "/api/v1/sessions",
             post(crate::runs::create_session).get(crate::runs::list_sessions),
         )
-        .route("/api/v1/sessions/{id}", get(crate::runs::get_session))
+        .route(
+            "/api/v1/sessions/{id}",
+            get(crate::runs::get_session).patch(crate::runs::patch_session),
+        )
         .route(
             "/api/v1/sessions/{id}/messages",
             get(crate::runs::get_session_messages),
@@ -564,6 +583,10 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             post(crate::runs::create_run).get(crate::runs::list_runs),
         )
         .route("/api/v1/runs/{id}", get(crate::runs::get_run))
+        .route(
+            "/api/v1/runs/{id}/trajectory",
+            get(crate::trajectory::get_run_trajectory),
+        )
         .route("/api/v1/runs/{id}/cancel", post(crate::runs::cancel_run))
         // K1-6b.5c-2: the redacted views the MCP server and ACP bridge relay.
         .route("/api/v1/peer/runs", get(crate::peer_runs::list_peer_runs))

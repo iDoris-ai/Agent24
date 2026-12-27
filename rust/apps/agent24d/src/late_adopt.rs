@@ -694,6 +694,7 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         assistant: Some(crate::assistant_callback::AssistantCallbackDeps::from(
             &state,
         )),
+        net_audit: Some(state.store.clone()),
     };
     let prior = state.late_board.reports(&state.os_reports);
     let report = crate::domain::admit_late_package(

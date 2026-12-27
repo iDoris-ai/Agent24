@@ -24,6 +24,7 @@ mod bundled_install;
 mod capabilities;
 mod comm_routes;
 mod component_activation;
+mod component_lifecycle;
 mod component_manifest;
 mod component_routes;
 mod consent_routes;
@@ -110,6 +111,7 @@ mod module_approvals;
 mod module_notify;
 mod module_read_dir;
 mod module_tool_runtime;
+mod net_callback;
 mod os_config;
 mod os_memory;
 mod os_memory_page;
@@ -130,6 +132,7 @@ mod source_floor;
 
 const _: () = assert!(!migration_coordinator::ENABLED);
 mod timing_recorder;
+mod trajectory;
 mod usage_recorder;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -214,6 +217,9 @@ fn main() -> std::process::ExitCode {
     // An ordinary daemon start returns at once.
     if std::env::args().nth(1).as_deref() == Some("__idoris-install-child") {
         return agent24_idoris::install::run_install_child();
+    }
+    if std::env::args().nth(1).as_deref() == Some(component_lifecycle::INSTALL_CHILD_ARG) {
+        return agent24_components::run_install_child();
     }
     agent24_os_proto::launch::run_as_trampoline_if_asked();
     tracing_subscriber::fmt()

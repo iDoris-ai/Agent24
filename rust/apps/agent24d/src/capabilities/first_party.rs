@@ -422,6 +422,14 @@ impl FirstPartyAuthority {
             return None;
         }
         match target.template.as_str() {
+            "/api/v1/components/{id}/install"
+            | "/api/v1/components/{id}/start"
+            | "/api/v1/components/{id}/stop" => {
+                return crate::component_lifecycle::elevation_summary(
+                    &target.template,
+                    &target.path,
+                );
+            }
             "/api/v1/idoris/start" => return Some("start managed iDoris".to_owned()),
             "/api/v1/idoris/stop" => return Some("stop managed iDoris".to_owned()),
             "/api/v1/comm/install" => {
@@ -785,6 +793,9 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
             && matches!(
                 (method.as_str(), policy.template),
                 ("POST", "/api/v1/comm/install")
+                    | ("POST", "/api/v1/components/{id}/install")
+                    | ("POST", "/api/v1/components/{id}/start")
+                    | ("POST", "/api/v1/components/{id}/stop")
             ))
         || (policy.operation == Operation::CapabilityMint
             && matches!(

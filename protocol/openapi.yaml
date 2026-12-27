@@ -682,6 +682,172 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /components/{id}/install:
+    post:
+      operationId: installComponent
+      x-milestone: R-43
+      tags: [components]
+      summary: Download, verify and unpack a component by its lock (R-43)
+      x-operation-level: elevated
+      x-cli: agent24 components install <id> --json
+      description: |
+        Fetches the lock's asset for this platform (a verified copy already in the
+        component's cache is reused without a download), checks its SHA-256, unpacks it
+        and checks the signature. Waits until done. Allowed from `absent`, `installed`,
+        `failed` and `incompatible`.
+        Only for a component the daemon manages by lock: the lock has a `run` section of
+        form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+        Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+        `component.install`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The component's state after the call
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentLifecycleResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: component_invalid_state (the call is not possible from the component's current state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: component_install_failed (the archive, the unpacked files or the signature do not match the lock)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: component_download_failed (network, storage, or no asset for this platform)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: shutting_down (the daemon is stopping; nothing is installed or started any more)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /components/{id}/start:
+    post:
+      operationId: startComponent
+      x-milestone: R-43
+      tags: [components]
+      summary: Start an installed component and wait until it is ready (R-43)
+      x-operation-level: elevated
+      x-cli: agent24 components start <id> --json
+      description: |
+        Re-checks the installed files against the lock, starts the process on a loopback
+        port the daemon picks and waits until the lock's `ready_http_path` answers 2xx.
+        Allowed from `installed`, `stopped` and `failed`. The result carries `port`.
+        Only for a component the daemon manages by lock: the lock has a `run` section of
+        form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+        Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+        `component.install`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The component's state after the call
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentLifecycleResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: component_invalid_state (the call is not possible from the component's current state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: component_start_failed (verification failed, the process exited, or it was not ready in time); the state is `failed`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: component_download_failed (the cached archive was missing and could not be fetched again)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: shutting_down (the daemon is stopping; nothing is installed or started any more)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /components/{id}/stop:
+    post:
+      operationId: stopComponent
+      x-milestone: R-43
+      tags: [components]
+      summary: Stop a running component (R-43)
+      x-operation-level: elevated
+      x-cli: agent24 components stop <id> --json
+      description: |
+        SIGTERM to the component's process group, then SIGKILL to the group once its
+        leader has exited or the lock's `stop_grace_ms` (5 s when absent) has passed.
+        `stopped` is reported only after the whole group is gone; otherwise 500
+        `component_stop_failed` and state `failed`. Allowed from `ready` and `degraded`.
+        The daemon stops every running component the same way when it shuts down.
+        Only for a component the daemon manages by lock: the lock has a `run` section of
+        form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+        Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+        `component.install`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The component's state after the call
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentLifecycleResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: component_invalid_state (the call is not possible from the component's current state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: component_stop_failed (the process group was still there after SIGKILL)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /decide/profile:
     get:
       operationId: getDecideProfile
@@ -1698,6 +1864,34 @@ paths:
                 $ref: "#/components/schemas/Session"
         "404":
           $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: patchSession
+      x-milestone: R-29
+      tags: [sessions]
+      summary: Rename or archive a session
+      description: |
+        Sets the title, the archive flag, or both. `archived: true` records
+        `archived_at` the first time and leaves that timestamp on a later
+        archive. `archived: false` clears it. The session stays in the list.
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionPatch"
+      responses:
+        "200":
+          description: Updated session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /sessions/{id}/messages:
     get:
@@ -1871,6 +2065,31 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Run"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /runs/{id}/trajectory:
+    get:
+      operationId: getRunTrajectory
+      x-milestone: R-04
+      tags: [runs]
+      summary: Export one run's trajectory
+      description: |
+        Requires run.trajectory.read in capabilities mode. Reading the skill pin
+        and injected skill text also requires skills.read. Other messages and
+        tool inputs are unredacted. The legacy shared token and ProductHost have
+        full access.
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: Run trajectory
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunTrajectory"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -6800,6 +7019,16 @@ components:
             anyOf:
               - $ref: "#/components/schemas/ComponentView"
               - $ref: "#/components/schemas/ComponentRedactedView"
+    ComponentLifecycleResult:
+      type: object
+      additionalProperties: false
+      required: [id, version, state]
+      properties:
+        id: { type: string }
+        version: { type: string, description: The lock's release tag }
+        state: { $ref: "#/components/schemas/ComponentState" }
+        reason: { type: string, description: Why the component is `failed` }
+        port: { type: integer, minimum: 1, maximum: 65535, description: Loopback port while the component is running }
     ComponentReport:
       type: object
       additionalProperties: false
@@ -7155,7 +7384,7 @@ components:
 
     Session:
       type: object
-      required: [id, title, channel, workspace_id, created_at, updated_at]
+      required: [id, title, channel, workspace_id, created_at, updated_at, archived_at]
       properties:
         id:
           type: string
@@ -7175,6 +7404,10 @@ components:
         updated_at:
           type: string
           format: date-time
+        archived_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the session was archived; null while it is active.
 
     SessionMessage:
       type: object
@@ -7201,6 +7434,16 @@ components:
           type: [string, "null"]
           pattern: "^ws_[0-7][0-9ABCDEFGHJKMNPQRSTVWXYZ]{25}$"
           description: Omit/null for a legacy-compatible unbound session.
+
+    SessionPatch:
+      type: object
+      description: At least one of title or archived.
+      properties:
+        title:
+          type: string
+        archived:
+          type: boolean
+          description: true archives; false clears archived_at.
 
     RunStatus:
       type: string
@@ -7308,6 +7551,60 @@ components:
             to, told from its stored tool calls and results, never from the
             answer's text, so a client can say 「这次没有改动文档」 or name what
             was made whatever the answer claims.
+
+    RunTrajectory:
+      type: object
+      required: [format, version, run, messages, tool_calls, approvals, skill_pin, omitted]
+      properties:
+        format: { type: string, const: agent24.trajectory }
+        version: { type: integer, const: 1 }
+        omitted:
+          type: array
+          description: Fields withheld for lack of permission. Includes skill_text only when at least one message was redacted.
+          uniqueItems: true
+          items: { type: string, enum: [skill_pin, skill_text, approvals] }
+        run:
+          $ref: "#/components/schemas/Run"
+        messages:
+          type: array
+          description: Persisted messages in append order. Without skills.read, SkillText messages retain their position and use "[skill_text omitted]" as content.
+          items:
+            type: object
+            required: [run_id, seq, role, content, tool_calls, tool_call_id, created_at]
+            properties:
+              run_id: { type: string }
+              seq: { type: integer, minimum: 0 }
+              role: { type: string }
+              content: { type: [string, "null"] }
+              tool_calls:
+                type: array
+                items: { type: object, additionalProperties: true }
+              tool_call_id: { type: [string, "null"] }
+              created_at: { type: string, format: date-time }
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolCall"
+        approvals:
+          type: array
+          description: Empty and listed in omitted when the caller lacks approval.status.
+          items:
+            $ref: "#/components/schemas/Approval"
+        skill_pin:
+          type: [object, "null"]
+          description: Pinned revision and its contents, or null if no skill was used. Also null and listed in omitted when the caller lacks skills.read.
+          required: [run_id, skill_id, body_revision_id, content_digest, origin, providers_json, content]
+          properties:
+            run_id: { type: string }
+            skill_id: { type: string }
+            body_revision_id: { type: string }
+            content_digest: { type: string }
+            origin: { type: string, enum: [user, imported] }
+            providers_json: { type: string }
+            content:
+              type: array
+              description: Raw bytes of the pinned skill body.
+              items: { type: integer, minimum: 0, maximum: 255 }
 
     RunDocuments:
       type: object

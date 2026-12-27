@@ -5,7 +5,12 @@
 //! provides). `provides` is the manifest's capability list, which may be empty
 //! when the package has not declared any.
 
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
+use agent24_components::ComponentLock;
 use agent24_domain::DomainOsManifest;
+use serde::Deserialize;
 
 /// ADR-038 D9 capability id: `[a-z0-9][a-z0-9-]{1,31}`.
 pub(crate) fn capability_id_ok(id: &str) -> bool {
@@ -19,22 +24,115 @@ pub(crate) fn capability_id_ok(id: &str) -> bool {
             .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
-/// Capability ids that `docs/capabilities/REGISTRY.md` ties to one provider
-/// (column 提供方). Only that provider may declare them. A drift test pins this
-/// table to the markdown.
-pub(crate) const REGISTERED_PROVIDERS: &[(&str, &str)] = &[
-    ("model-gateway", "idoris"),
-    ("nostr-dm", agent24_comm::HYPHAE_COMPONENT_ID),
-    ("nostr-friend", agent24_comm::HYPHAE_COMPONENT_ID),
-    ("nostr-group", agent24_comm::HYPHAE_COMPONENT_ID),
-    ("nostr-identity", agent24_comm::HYPHAE_COMPONENT_ID),
-    ("nostr-relay", agent24_comm::HYPHAE_COMPONENT_ID),
-    ("documents", "documents"),
-];
+/// One capability declared by a compiled-in manifest.
+struct BuiltinCapability {
+    id: String,
+    provider: String,
+    /// `provides[].name.zh` when the lock has it. Hyphae's lock has ids only.
+    name_zh: Option<String>,
+}
+
+/// Provider named by the compiled-in manifests for `id`.
+pub(crate) fn registered_provider_name(id: &str) -> Option<&'static str> {
+    builtin_capabilities()
+        .iter()
+        .find(|row| row.id == id)
+        .map(|row| row.provider.as_str())
+}
+
+/// Chinese name from the compiled-in manifest, when that manifest has one.
+pub(crate) fn capability_name_zh(id: &str) -> Option<&'static str> {
+    builtin_capabilities()
+        .iter()
+        .find(|row| row.id == id)
+        .and_then(|row| row.name_zh.as_deref())
+}
+
+fn builtin_capabilities() -> &'static [BuiltinCapability] {
+    static TABLE: OnceLock<Vec<BuiltinCapability>> = OnceLock::new();
+    TABLE.get_or_init(load_builtin_capabilities).as_slice()
+}
+
+/// Built once from the manifests compiled into this binary. Not a handwritten id list.
+fn load_builtin_capabilities() -> Vec<BuiltinCapability> {
+    let mut rows = Vec::new();
+    rows.extend(rows_from_lock(
+        include_str!("../../../crates/agent24-idoris/idoris.lock.json"),
+        "idoris.lock.json",
+    ));
+    rows.extend(rows_from_lock(
+        agent24_comm::HYPHAE_LOCK_JSON,
+        "hyphae.lock.json",
+    ));
+    rows.extend(rows_from_catalog(include_str!(
+        "../../agent24-documents/component.json"
+    )));
+    let mut seen = BTreeSet::new();
+    for row in &rows {
+        if !seen.insert(row.id.clone()) {
+            panic!(
+                "compiled-in manifests declare capability id {} twice",
+                row.id
+            );
+        }
+    }
+    if rows.is_empty() {
+        panic!("compiled-in manifests declare no capabilities");
+    }
+    rows
+}
+
+fn rows_from_lock(json: &str, which: &'static str) -> Vec<BuiltinCapability> {
+    let lock = ComponentLock::parse(json)
+        .unwrap_or_else(|err| panic!("compiled-in {which} is not a component lock: {err}"));
+    let provider = lock.id;
+    lock.provides
+        .into_iter()
+        .map(|provide| BuiltinCapability {
+            id: provide.id,
+            provider: provider.clone(),
+            name_zh: provide.name.map(|name| name.zh),
+        })
+        .collect()
+}
+
+fn rows_from_catalog(json: &str) -> Vec<BuiltinCapability> {
+    let catalog: CompiledCatalog = serde_json::from_str(json)
+        .unwrap_or_else(|err| panic!("compiled-in component.json is not a catalog: {err}"));
+    let provider = catalog.id;
+    catalog
+        .provides
+        .into_iter()
+        .map(|provide| BuiltinCapability {
+            id: provide.id,
+            provider: provider.clone(),
+            name_zh: provide.name.map(|name| name.zh),
+        })
+        .collect()
+}
+
+/// `component.json` is not a schema-2 lock. Only the fields this table needs.
+#[derive(Deserialize)]
+struct CompiledCatalog {
+    id: String,
+    provides: Vec<CompiledProvide>,
+}
+
+#[derive(Deserialize)]
+struct CompiledProvide {
+    id: String,
+    #[serde(default)]
+    name: Option<CompiledName>,
+}
+
+#[derive(Deserialize)]
+struct CompiledName {
+    zh: String,
+}
 
 /// Whether module `owner` may not declare capability `id` in its `domain-os.yml`.
 /// Reserved: `mcp-*` (generated for MCP servers), a builtin component id, and a
-/// registered id whose registry provider is another module.
+/// capability id whose compiled-in manifest names another provider.
 pub(crate) fn capability_id_reserved(owner: &str, id: &str) -> bool {
     // The Documents package comes from the desktop bundle and may be another
     // build than this daemon, so it is held to the compiled-in D9 catalog.
@@ -44,8 +142,8 @@ pub(crate) fn capability_id_reserved(owner: &str, id: &str) -> bool {
     if id.starts_with("mcp-") {
         return true;
     }
-    if let Some((_, provider)) = REGISTERED_PROVIDERS.iter().find(|(cap, _)| *cap == id) {
-        return *provider != owner;
+    if let Some(provider) = registered_provider_name(id) {
+        return provider != owner;
     }
     crate::component_routes::BUILTIN_COMPONENT_IDS.contains(&id) && id != owner
 }
@@ -127,7 +225,8 @@ mod tests {
         assert!(!capability_id_reserved("sin90", "mcpfiles"));
     }
 
-    /// The table is a copy of REGISTRY.md's 提供方 column. If one moves, this goes red.
+    /// The generated provider table matches REGISTRY.md's 提供方 column.
+    /// Names come from the manifests: a lock without `name.zh` contributes none.
     #[test]
     fn registered_providers_match_registry_md() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -152,12 +251,45 @@ mod tests {
             );
             seen.push((id.to_owned(), cells[5].to_owned()));
         }
-        let mut table: Vec<_> = REGISTERED_PROVIDERS
+        let mut table: Vec<_> = builtin_capabilities()
             .iter()
-            .map(|(c, p)| ((*c).to_owned(), (*p).to_owned()))
+            .map(|row| (row.id.clone(), row.provider.clone()))
             .collect();
         table.sort();
         seen.sort();
         assert_eq!(table, seen);
+        let by_id = |id: &str| {
+            builtin_capabilities()
+                .iter()
+                .find(|row| row.id == id)
+                .unwrap()
+        };
+        assert_eq!(
+            by_id("model-gateway").name_zh.as_deref(),
+            Some("本地模型网关")
+        );
+        assert_eq!(by_id("documents").name_zh.as_deref(), Some("本地文档"));
+        assert!(by_id("nostr-dm").name_zh.is_none());
+    }
+
+    /// A user package may not declare an id a compiled-in manifest already named.
+    /// The manifest's own provider may.
+    #[test]
+    fn a_user_package_cannot_claim_a_builtin_capability_id() {
+        let rows = builtin_capabilities();
+        assert!(!rows.is_empty());
+        for row in rows {
+            assert!(
+                capability_id_reserved("sin90", &row.id),
+                "user package claimed {}",
+                row.id
+            );
+            assert!(
+                !capability_id_reserved(&row.provider, &row.id),
+                "{} may declare {}",
+                row.provider,
+                row.id
+            );
+        }
     }
 }

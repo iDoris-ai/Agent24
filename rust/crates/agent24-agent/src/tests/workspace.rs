@@ -9,6 +9,7 @@ pub(crate) async fn seed_session(store: &Store, id: &str) {
             workspace_id: None,
             created_at: now.clone(),
             updated_at: now,
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -42,6 +43,7 @@ async fn workspace_run_admission_and_terminal_release_are_active() {
             workspace_id: Some(workspace_id.clone()),
             created_at: "2026-09-19T00:00:00.000Z".into(),
             updated_at: "2026-09-19T00:00:00.000Z".into(),
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -135,6 +137,7 @@ async fn workspace_bound_tool_call_never_downgrades_without_authority_service() 
             workspace_id: Some(workspace_id.clone()),
             created_at: now_iso8601(),
             updated_at: now_iso8601(),
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -537,8 +540,7 @@ async fn a_tool_result_is_tagged_and_an_unknown_one_restricts_later_egress() {
     );
     assert_eq!(reader.source.classification, SourceClassification::Unknown);
 
-    let (run, tags) =
-        read_then_probe(agent24_tools::ToolResultSource::ordinary("reader")).await;
+    let (run, tags) = read_then_probe(agent24_tools::ToolResultSource::ordinary("reader")).await;
     assert_eq!(run.output.unwrap().text, "tool said: egress allowed");
     assert!(
         tags.iter()
@@ -809,6 +811,7 @@ async fn workspace_admission_error_cleans_cancel_token() {
             workspace_id: Some(workspace_id.clone()),
             created_at: now_iso8601(),
             updated_at: now_iso8601(),
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -852,6 +855,7 @@ async fn workspace_terminal_fails_closed_when_exact_lease_is_missing() {
             workspace_id: Some(workspace_id.clone()),
             created_at: "2026-09-29T00:00:00.000Z".into(),
             updated_at: "2026-09-29T00:00:00.000Z".into(),
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -935,6 +939,7 @@ async fn cancelling_workspace_run_releases_exact_lease() {
             workspace_id: Some(workspace_id.clone()),
             created_at: "2026-09-29T00:00:00.000Z".into(),
             updated_at: "2026-09-29T00:00:00.000Z".into(),
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -984,6 +989,7 @@ async fn tokenless_workspace_cancel_recovers_active_released_and_missing_lease()
                 workspace_id: Some(workspace_id.clone()),
                 created_at: "2026-09-29T00:00:00.000Z".into(),
                 updated_at: "2026-09-29T00:00:00.000Z".into(),
+                archived_at: None,
             })
             .await
             .unwrap();
@@ -1112,6 +1118,7 @@ async fn timed_out_recovery_handles_released_and_missing_workspace_lease_history
                 workspace_id: Some(workspace_id.clone()),
                 created_at: "2026-09-29T00:00:00.000Z".into(),
                 updated_at: "2026-09-29T00:00:00.000Z".into(),
+                archived_at: None,
             })
             .await
             .unwrap();
@@ -1208,4 +1215,3 @@ async fn timed_out_recovery_handles_released_and_missing_workspace_lease_history
         assert!(!seen.iter().any(|event| event.as_str() == "run.started"));
     }
 }
-

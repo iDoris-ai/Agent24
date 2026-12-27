@@ -135,6 +135,22 @@ fn effective(
     (true, None)
 }
 
+fn row_to_session(r: &SqliteRow) -> Result<Session> {
+    Ok(Session {
+        id: r.get("id"),
+        title: r.get("title"),
+        channel: r.get("channel"),
+        workspace_id: r
+            .get::<Option<String>, _>("workspace_id")
+            .map(agent24_protocol::WorkspaceId::parse)
+            .transpose()
+            .map_err(|_| StoreError::Conflict("invalid session workspace_id".to_owned()))?,
+        created_at: r.get("created_at"),
+        updated_at: r.get("updated_at"),
+        archived_at: r.get("archived_at"),
+    })
+}
+
 pub(crate) fn row_to_run(row: &SqliteRow) -> Result<Run> {
     let workspace_id = row
         .get::<Option<String>, _>("workspace_id")
@@ -231,8 +247,8 @@ impl Store {
 
     pub async fn insert_session(&self, session: &Session) -> Result<()> {
         sqlx::query(
-            "INSERT INTO sessions (id, title, channel, workspace_id, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO sessions (id, title, channel, workspace_id, created_at, updated_at, archived_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&session.id)
         .bind(&session.title)
@@ -240,6 +256,7 @@ impl Store {
         .bind(session.workspace_id.as_ref().map(|id| id.as_str()))
         .bind(&session.created_at)
         .bind(&session.updated_at)
+        .bind(&session.archived_at)
         .execute(self.pool())
         .await?;
         Ok(())
@@ -271,21 +288,45 @@ impl Store {
             .bind(id)
             .fetch_optional(self.pool())
             .await?;
-        row.map(|r| {
-            Ok(Session {
-                id: r.get("id"),
-                title: r.get("title"),
-                channel: r.get("channel"),
-                workspace_id: r
-                    .get::<Option<String>, _>("workspace_id")
-                    .map(agent24_protocol::WorkspaceId::parse)
-                    .transpose()
-                    .map_err(|_| StoreError::Conflict("invalid session workspace_id".to_owned()))?,
-                created_at: r.get("created_at"),
-                updated_at: r.get("updated_at"),
-            })
-        })
-        .transpose()
+        row.as_ref().map(row_to_session).transpose()
+    }
+
+    /// Set the title and/or archive flag. `archived` `true` records `now` the
+    /// first time; a later archive leaves the original timestamp. `false` clears it.
+    pub async fn patch_session(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        archived: Option<bool>,
+        now: &str,
+    ) -> Result<Session> {
+        let Some(mut session) = self.get_session(id).await? else {
+            return Err(StoreError::NotFound(format!("session {id}")));
+        };
+        if let Some(title) = title {
+            session.title = title.to_owned();
+        }
+        match archived {
+            Some(true) if session.archived_at.is_none() => {
+                session.archived_at = Some(now.to_owned());
+            }
+            Some(false) => session.archived_at = None,
+            _ => {}
+        }
+        session.updated_at = now.to_owned();
+        let updated = sqlx::query(
+            "UPDATE sessions SET title = ?, archived_at = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(&session.title)
+        .bind(&session.archived_at)
+        .bind(&session.updated_at)
+        .bind(id)
+        .execute(self.pool())
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Err(StoreError::NotFound(format!("session {id}")));
+        }
+        Ok(session)
     }
 
     /// # Ordering
@@ -308,24 +349,7 @@ impl Store {
         let rows = sqlx::query("SELECT * FROM sessions ORDER BY created_at DESC, id DESC")
             .fetch_all(self.pool())
             .await?;
-        rows.iter()
-            .map(|r| {
-                Ok(Session {
-                    id: r.get("id"),
-                    title: r.get("title"),
-                    channel: r.get("channel"),
-                    workspace_id: r
-                        .get::<Option<String>, _>("workspace_id")
-                        .map(agent24_protocol::WorkspaceId::parse)
-                        .transpose()
-                        .map_err(|_| {
-                            StoreError::Conflict("invalid session workspace_id".to_owned())
-                        })?,
-                    created_at: r.get("created_at"),
-                    updated_at: r.get("updated_at"),
-                })
-            })
-            .collect()
+        rows.iter().map(row_to_session).collect()
     }
 
     // ── runs ─────────────────────────────────────────────────────────────────
@@ -656,6 +680,15 @@ impl Store {
                     .await?
             }
         };
+        rows.iter().map(Self::row_to_approval).collect()
+    }
+
+    pub async fn list_approvals_for_run(&self, run_id: &str) -> Result<Vec<Approval>> {
+        let rows =
+            sqlx::query("SELECT * FROM approvals WHERE run_id = ? ORDER BY created_at ASC, id ASC")
+                .bind(run_id)
+                .fetch_all(self.pool())
+                .await?;
         rows.iter().map(Self::row_to_approval).collect()
     }
 

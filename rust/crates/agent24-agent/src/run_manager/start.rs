@@ -329,6 +329,7 @@ impl RunManager {
             workspace_id: None,
             created_at: run.created_at.clone(),
             updated_at: run.created_at.clone(),
+            archived_at: None,
         };
         match self
             .store

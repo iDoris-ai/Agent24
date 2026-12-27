@@ -2,7 +2,7 @@
 
 use agent24_agent::{AgentError, SkillAdmissionError};
 use agent24_core::util::{now_iso8601, ulid};
-use agent24_protocol::{Run, RunCreate, RunStatus, Session, SessionCreate};
+use agent24_protocol::{Run, RunCreate, RunStatus, Session, SessionCreate, SessionPatch};
 use agent24_store::{
     MessageOrigin, MessageOriginLookup, RunAdmissionDenial, SourceKind, StoreError,
     WorkspaceStoreError,
@@ -207,6 +207,7 @@ pub(crate) async fn new_session(
         workspace_id: create.workspace_id,
         created_at: now.clone(),
         updated_at: now,
+        archived_at: None,
     };
     store.insert_session(&session).await?;
     Ok(session)
@@ -224,6 +225,173 @@ pub async fn get_session(State(state): State<AppState>, Path(id): Path<String>) 
         Ok(Some(session)) => Json(session).into_response(),
         Ok(None) => error_response(StatusCode::NOT_FOUND, "not_found", &format!("session {id}")),
         Err(err) => map_store_error(err),
+    }
+}
+
+pub async fn patch_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    req: Request<Body>,
+) -> Response {
+    let body = match read_body_or_response(req).await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let patch: SessionPatch = match serde_json::from_slice(&body) {
+        Ok(patch) => patch,
+        Err(err) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                &format!("invalid session body: {err}"),
+            );
+        }
+    };
+    if patch.title.is_none() && patch.archived.is_none() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "title or archived is required",
+        );
+    }
+    match state
+        .store
+        .patch_session(&id, patch.title.as_deref(), patch.archived, &now_iso8601())
+        .await
+    {
+        Ok(session) => Json(session).into_response(),
+        Err(err) => map_store_error(err),
+    }
+}
+
+#[cfg(test)]
+mod session_patch_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use crate::server::build_router_with_modules;
+
+    async fn call(
+        state: &crate::server::AppState,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", "Bearer testtoken");
+        let request = if let Some(body) = body {
+            request
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        } else {
+            request.body(Body::empty()).unwrap()
+        };
+        let response = build_router_with_modules(state.clone(), axum::Router::new())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn session_title_and_archive_can_be_patched() {
+        let state = crate::server::tests::state().await;
+        let (status, created) = call(
+            &state,
+            "POST",
+            "/api/v1/sessions",
+            Some(json!({"title": "before"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert!(created["archived_at"].is_null(), "{created}");
+        let id = created["id"].as_str().unwrap();
+
+        let (status, renamed) = call(
+            &state,
+            "PATCH",
+            &format!("/api/v1/sessions/{id}"),
+            Some(json!({"title": "after"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{renamed}");
+        assert_eq!(renamed["title"], "after");
+        assert!(renamed["archived_at"].is_null(), "{renamed}");
+
+        let (status, archived) = call(
+            &state,
+            "PATCH",
+            &format!("/api/v1/sessions/{id}"),
+            Some(json!({"archived": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{archived}");
+        assert_eq!(archived["title"], "after");
+        let archived_at = archived["archived_at"].as_str().unwrap();
+        assert!(!archived_at.is_empty(), "{archived}");
+
+        let (status, again) = call(
+            &state,
+            "PATCH",
+            &format!("/api/v1/sessions/{id}"),
+            Some(json!({"archived": true})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["archived_at"], archived_at);
+
+        let (status, list) = call(&state, "GET", "/api/v1/sessions", None).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let row = list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        assert_eq!(row["archived_at"], archived_at);
+        assert_eq!(row["title"], "after");
+
+        let (status, restored) = call(
+            &state,
+            "PATCH",
+            &format!("/api/v1/sessions/{id}"),
+            Some(json!({"archived": false})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{restored}");
+        assert!(restored["archived_at"].is_null(), "{restored}");
+        assert_eq!(restored["title"], "after");
+
+        let (status, missing) = call(
+            &state,
+            "PATCH",
+            "/api/v1/sessions/sess_missing",
+            Some(json!({"title": "nope"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+        assert_eq!(missing["error"]["code"], "not_found");
+
+        let (status, empty) = call(
+            &state,
+            "PATCH",
+            &format!("/api/v1/sessions/{id}"),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{empty}");
+        assert_eq!(empty["error"]["code"], "invalid_request");
     }
 }
 
