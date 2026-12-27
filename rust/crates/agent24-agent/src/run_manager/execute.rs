@@ -865,7 +865,7 @@ impl RunManager {
 
     pub(crate) async fn run_loop(
         &self,
-        run: Run,
+        mut run: Run,
         mut messages: Vec<Msg>,
         mut plan_mode: bool,
         cancel: CancellationToken,
@@ -1020,6 +1020,7 @@ impl RunManager {
                 "model call"
             );
             usage_total = add_usage(usage_total, &res.usage);
+            run.usage = usage_total.clone();
 
             if res.message.role != "assistant" {
                 self.finish_failed(&run_id, "provider_error", PROVIDER_ROLE_MESSAGE)
