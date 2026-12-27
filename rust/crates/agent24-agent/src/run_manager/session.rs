@@ -286,16 +286,16 @@ impl RunManager {
         ))
     }
 
-    /// Expire a session's memory (inbound text retention) under the session's
+    /// Purge a session's memory for expiry or explicit deletion under its
     /// lock; `None` when this manager has no session memory. See
     /// [`SessionMemory::purge_session`].
     pub async fn purge_session_memory(
         &self,
         session_id: &str,
-        not_after: &str,
+        mode: agent24_memory::session_log::SessionPurgeMode<'_>,
     ) -> Option<agent24_memory::Result<agent24_memory::session_log::SessionPurge>> {
         let memory = self.memory.as_ref()?;
-        Some(memory.purge_session(session_id, not_after).await)
+        Some(memory.purge_session(session_id, mode).await)
     }
 
     /// M1-T12: the SAME post-answer commit `drive_new`'s run loop performs

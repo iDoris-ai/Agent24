@@ -255,14 +255,30 @@ pub async fn delete_session(
         || "legacy_single_token".to_owned(),
         |auth| auth.audit_actor(),
     );
-    match state
+    let response = match state
         .store
         .delete_session(&id, &actor, &now_iso8601())
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => map_store_error(err),
+        // A previous attempt may have committed the store deletion before memory failed.
+        Err(err @ StoreError::NotFound(_)) => map_store_error(err),
+        Err(err) => return map_store_error(err),
+    };
+    match state
+        .runs
+        .purge_session_memory(&id, agent24_memory::session_log::SessionPurgeMode::Delete)
+        .await
+    {
+        Some(Ok(_)) => return response,
+        Some(Err(err)) => tracing::error!(error = %err, "session memory purge failed"),
+        None => tracing::error!("session memory unavailable for deletion"),
     }
+    error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "session_memory_purge_failed",
+        "session row absent but memory purge failed; retry DELETE",
+    )
 }
 
 pub async fn patch_session(
@@ -348,7 +364,7 @@ mod session_tests {
     const PATH: &str = "/api/v1/sessions/chat_x";
 
     async fn seeded() -> crate::server::AppState {
-        let state = crate::server::tests::state().await;
+        let state = crate::server::tests::state_with_session_memory().await;
         for (session, run) in [("chat_x", "a"), ("chat_x", "b"), ("chat_y", "c")] {
             state
                 .store

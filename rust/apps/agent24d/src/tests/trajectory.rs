@@ -115,7 +115,8 @@ async fn delete_session(router: &Router, token: &str) -> StatusCode {
 #[tokio::test]
 async fn session_delete_requires_delete_and_each_read() {
     use Operation::{RunRead, ScheduleRead, SessionDelete, SessionRead};
-    let (state, _, _) = tests::capability_state().await;
+    let mut state = tests::state_with_session_memory().await;
+    state.enable_capability_auth(crate::capabilities::CapabilityStore::new("daemon-test"));
     let limited = limited_tokens(&state, enrolled_shell(&state));
     let router = build_router(state.clone());
     let required = [SessionDelete, SessionRead, RunRead, ScheduleRead];

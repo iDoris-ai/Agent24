@@ -17,7 +17,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent24_memory::session_log::SessionPurge;
+use agent24_memory::session_log::{SessionPurge, SessionPurgeMode};
 use agent24_store::{InboundScrubReport, Store, format_inbound_timestamp};
 use chrono::{DateTime, Utc};
 use tokio::task::JoinHandle;
@@ -53,7 +53,7 @@ impl SessionPurger for agent24_agent::RunManager {
         not_after: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<SessionPurge, String>> + Send + 'a>> {
         Box::pin(async move {
-            self.purge_session_memory(session, not_after)
+            self.purge_session_memory(session, SessionPurgeMode::InboundExpiry { not_after })
                 .await
                 .ok_or_else(|| "no session memory configured".to_owned())?
                 .map_err(|e| e.to_string())
