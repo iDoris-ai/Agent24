@@ -1,0 +1,1896 @@
+{
+ "source": "apps/desktop/src/main/knowledge-entry-redact.test.ts",
+ "cases": [
+  {
+   "group": "placeholder",
+   "input": "前文〔已脱敏·邮箱〕后文〔已脱敏·凭据〕〔已脱敏·私钥〕",
+   "must_redact": [],
+   "must_keep": [
+    "前文〔已脱敏·邮箱〕后文〔已脱敏·凭据〕〔已脱敏·私钥〕"
+   ]
+  },
+  {
+   "group": "placeholder",
+   "input": "password=〔已脱敏·凭据〕",
+   "must_redact": [],
+   "must_keep": [
+    "password=〔已脱敏·凭据〕"
+   ]
+  },
+  {
+   "group": "placeholder",
+   "input": "ada@example.com 13800138000",
+   "must_redact": [
+    "ada@",
+    "13800138000"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "private_key",
+   "input": "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIBogIBAAJB\n-----END RSA PRIVATE KEY-----\nafter",
+   "must_redact": [
+    "MIIBogIBAAJB",
+    "BEGIN RSA"
+   ],
+   "must_keep": [
+    "before\n",
+    "\nafter"
+   ]
+  },
+  {
+   "group": "private_key",
+   "input": "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----",
+   "must_redact": [
+    "AAAA",
+    "OPENSSH"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "private_key",
+   "input": "-----BEGIN EC PRIVATE KEY-----\nkeep this line\nstill here\n",
+   "must_redact": [
+    "BEGIN EC"
+   ],
+   "must_keep": [
+    "\nkeep this line\nstill here\n"
+   ]
+  },
+  {
+   "group": "private_key",
+   "input": "-----BEGIN PRIVATE KEY-----\nnot a key body\n",
+   "must_redact": [
+    "BEGIN PRIVATE"
+   ],
+   "must_keep": [
+    "\nnot a key body\n"
+   ]
+  },
+  {
+   "group": "private_key",
+   "input": "-----BEGIN PUBLIC KEY-----\nAAA\n-----END PUBLIC KEY-----",
+   "must_redact": [],
+   "must_keep": [
+    "-----BEGIN PUBLIC KEY-----\nAAA\n-----END PUBLIC KEY-----"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "x eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c y",
+   "must_redact": [
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+    "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+   ],
+   "must_keep": [
+    "x ",
+    " y"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "eyJabcd.eyJefgh ijklmnop",
+   "must_redact": [],
+   "must_keep": [
+    "eyJabcd.eyJefgh ijklmnop"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "eyJabcd.eyJefgh_ijklmnop",
+   "must_redact": [],
+   "must_keep": [
+    "eyJabcd.eyJefgh_ijklmnop"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "eyJabc.eyJdefg.hijk",
+   "must_redact": [],
+   "must_keep": [
+    "eyJabc.eyJdefg.hijk"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "eyJabcd.eyJefgh.ijk",
+   "must_redact": [],
+   "must_keep": [
+    "eyJabcd.eyJefgh.ijk"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "eyJeyJeyJ eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+   "must_redact": [
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+   ],
+   "must_keep": [
+    "eyJeyJeyJ "
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use sk-aaaaaaaaaaaaaaaa now",
+   "must_redact": [
+    "sk-aaaaaaaaaaaaaaaa"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use sk-A1_-A1_-A1_-A1_-A1_-A1_-A1_-A1_- now",
+   "must_redact": [
+    "sk-A1_-A1_-A1_-A1_-A1_-A1_-A1_-A1_-"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use ghp_aaaaaaaaaaaaaaaaaaaa now",
+   "must_redact": [
+    "ghp_aaaaaaaaaaaaaaaaaaaa"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use gho_bbbbbbbbbbbbbbbbbbbb now",
+   "must_redact": [
+    "gho_bbbbbbbbbbbbbbbbbbbb"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use ghs_cccccccccccccccccccc now",
+   "must_redact": [
+    "ghs_cccccccccccccccccccc"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use ghu_dddddddddddddddddddd now",
+   "must_redact": [
+    "ghu_dddddddddddddddddddd"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use github_pat_eeeeeeeeeeeeeeeeeeee now",
+   "must_redact": [
+    "github_pat_eeeeeeeeeeeeeeeeeeee"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use AKIAAAAAAAAAAAAAAAAA now",
+   "must_redact": [
+    "AKIAAAAAAAAAAAAAAAAA"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use xoxb-aaaaaaaaaa now",
+   "must_redact": [
+    "xoxb-aaaaaaaaaa"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use xoxp-111111111111 now",
+   "must_redact": [
+    "xoxp-111111111111"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c now",
+   "must_redact": [
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "use Bearer tttttttttttttttt now",
+   "must_redact": [
+    "Bearer tttttttttttttttt"
+   ],
+   "must_keep": [
+    "use ",
+    " now"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "password=s3cret",
+   "must_redact": [
+    "s3cret"
+   ],
+   "must_keep": [
+    "password="
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "api_key: abcdefghijklmnop",
+   "must_redact": [
+    "abcdefghijklmnop"
+   ],
+   "must_keep": [
+    "api_key: "
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "token = hunter2",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": [
+    "token = "
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "passwd:s3cret",
+   "must_redact": [
+    "s3cret"
+   ],
+   "must_keep": [
+    "passwd:"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "access_key=s3cret",
+   "must_redact": [
+    "s3cret"
+   ],
+   "must_keep": [
+    "access_key="
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "PASSWORD=hunter2",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": [
+    "PASSWORD="
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "Password: hunter2",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": [
+    "Password: "
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "API_KEY=abc",
+   "must_redact": [
+    "abc"
+   ],
+   "must_keep": [
+    "API_KEY="
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "Secret = x1",
+   "must_redact": [
+    "x1"
+   ],
+   "must_keep": [
+    "Secret = "
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "authorization: bearer abcdefghijklmnopqrstuvwx",
+   "must_redact": [
+    "abcdefghijklmnopqrstuvwx"
+   ],
+   "must_keep": [
+    "authorization: "
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "BEARER abcdefghijklmnopqrstuvwx",
+   "must_redact": [
+    "abcdefghijklmnopqrstuvwx"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "credential",
+   "input": "İ x PASSWORD=hunter2",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": [
+    "İ x PASSWORD="
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "the token and the password stay",
+   "must_redact": [],
+   "must_keep": [
+    "the token and the password stay"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "please reset the password later",
+   "must_redact": [],
+   "must_keep": [
+    "please reset the password later"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "sk-1234567890abcde",
+   "must_redact": [],
+   "must_keep": [
+    "sk-1234567890abcde"
+   ]
+  },
+  {
+   "group": "credential",
+   "input": "sk-short",
+   "must_redact": [],
+   "must_keep": [
+    "sk-short"
+   ]
+  },
+  {
+   "group": "email",
+   "input": "write ada@example.com today",
+   "must_redact": [
+    "ada@example.com"
+   ],
+   "must_keep": [
+    "write ",
+    " today"
+   ]
+  },
+  {
+   "group": "email",
+   "input": "to first.last+tag@sub.example.co.uk.",
+   "must_redact": [
+    "first.last+tag@sub.example.co.uk"
+   ],
+   "must_keep": [
+    "to ",
+    "."
+   ]
+  },
+  {
+   "group": "email",
+   "input": "ada.example.com",
+   "must_redact": [],
+   "must_keep": [
+    "ada.example.com"
+   ]
+  },
+  {
+   "group": "email",
+   "input": "write to @example.com",
+   "must_redact": [],
+   "must_keep": [
+    "write to @example.com"
+   ]
+  },
+  {
+   "group": "email",
+   "input": "just words",
+   "must_redact": [],
+   "must_keep": [
+    "just words"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "call 13800138000 now",
+   "must_redact": [
+    "13800138000"
+   ],
+   "must_keep": [
+    "call ",
+    " now"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "call +86 139-1234-5678 now",
+   "must_redact": [
+    "+86 139-1234-5678"
+   ],
+   "must_keep": [
+    "call ",
+    " now"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "call 138 0013 8000 now",
+   "must_redact": [
+    "138 0013 8000"
+   ],
+   "must_keep": [
+    "call ",
+    " now"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "call 8613912345678 now",
+   "must_redact": [
+    "8613912345678"
+   ],
+   "must_keep": [
+    "call ",
+    " now"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "call +1 2025550199 now",
+   "must_redact": [
+    "+1 2025550199"
+   ],
+   "must_keep": [
+    "call ",
+    " now"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "call +442071838750 now",
+   "must_redact": [
+    "+442071838750"
+   ],
+   "must_keep": [
+    "call ",
+    " now"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "call 1-3800138000 now",
+   "must_redact": [
+    "1-3800138000"
+   ],
+   "must_keep": [
+    "call ",
+    " now"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "call 1 380 0138 000 now",
+   "must_redact": [
+    "1 380 0138 000"
+   ],
+   "must_keep": [
+    "call ",
+    " now"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "call +1 415-555-2671 now",
+   "must_redact": [
+    "+1 415-555-2671"
+   ],
+   "must_keep": [
+    "call ",
+    " now"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "call +44 20 7946 0958 now",
+   "must_redact": [
+    "+44 20 7946 0958"
+   ],
+   "must_keep": [
+    "call ",
+    " now"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "call +1 (415) 555.2671 now",
+   "must_redact": [
+    "+1 (415) 555.2671"
+   ],
+   "must_keep": [
+    "call ",
+    " now"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "138001380001",
+   "must_redact": [],
+   "must_keep": [
+    "138001380001"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "991380013800099",
+   "must_redact": [],
+   "must_keep": [
+    "991380013800099"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "version 1.3.4",
+   "must_redact": [],
+   "must_keep": [
+    "version 1.3.4"
+   ]
+  },
+  {
+   "group": "phone",
+   "input": "build 1.3.4-rc1",
+   "must_redact": [],
+   "must_keep": [
+    "build 1.3.4-rc1"
+   ]
+  },
+  {
+   "group": "id_card",
+   "input": "号码 110101199003078873 结束",
+   "must_redact": [
+    "110101199003078873"
+   ],
+   "must_keep": [
+    "号码 ",
+    " 结束"
+   ]
+  },
+  {
+   "group": "id_card",
+   "input": "号码 11010519491231002X 结束",
+   "must_redact": [
+    "11010519491231002X"
+   ],
+   "must_keep": [
+    "号码 ",
+    " 结束"
+   ]
+  },
+  {
+   "group": "id_card",
+   "input": "110101199003078874",
+   "must_redact": [],
+   "must_keep": [
+    "110101199003078874"
+   ]
+  },
+  {
+   "group": "id_card",
+   "input": "110105194912310020",
+   "must_redact": [],
+   "must_keep": [
+    "110105194912310020"
+   ]
+  },
+  {
+   "group": "id_card",
+   "input": "A110101199003078873",
+   "must_redact": [
+    "110101199003078873"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "id_card",
+   "input": "110101199003078873B",
+   "must_redact": [
+    "110101199003078873"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "id_card",
+   "input": "ID110101199003078873",
+   "must_redact": [
+    "110101199003078873"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "id_card",
+   "input": "110101199003078873abc",
+   "must_redact": [
+    "110101199003078873"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "bank_card",
+   "input": "卡 4111111111111111 结束",
+   "must_redact": [
+    "4111111111111111"
+   ],
+   "must_keep": [
+    "卡 ",
+    " 结束"
+   ]
+  },
+  {
+   "group": "bank_card",
+   "input": "卡 5500000000000004 结束",
+   "must_redact": [
+    "5500000000000004"
+   ],
+   "must_keep": [
+    "卡 ",
+    " 结束"
+   ]
+  },
+  {
+   "group": "bank_card",
+   "input": "卡 4111-1111-1111-1111 结束",
+   "must_redact": [
+    "4111-1111-1111-1111"
+   ],
+   "must_keep": [
+    "卡 ",
+    " 结束"
+   ]
+  },
+  {
+   "group": "bank_card",
+   "input": "卡 4111 1111 1111 1111 结束",
+   "must_redact": [
+    "4111 1111 1111 1111"
+   ],
+   "must_keep": [
+    "卡 ",
+    " 结束"
+   ]
+  },
+  {
+   "group": "bank_card",
+   "input": "卡 4111 1111-1111 1111 结束",
+   "must_redact": [
+    "4111 1111-1111 1111"
+   ],
+   "must_keep": [
+    "卡 ",
+    " 结束"
+   ]
+  },
+  {
+   "group": "bank_card",
+   "input": "卡 3782 822463 10005 结束",
+   "must_redact": [
+    "3782 822463 10005"
+   ],
+   "must_keep": [
+    "卡 ",
+    " 结束"
+   ]
+  },
+  {
+   "group": "bank_card",
+   "input": "卡 4111 1111 1111 1111 2026 结束",
+   "must_redact": [
+    "4111 1111 1111 1111"
+   ],
+   "must_keep": [
+    "卡 ",
+    " 2026 结束"
+   ]
+  },
+  {
+   "group": "bank_card",
+   "input": "卡 6222 0212 3456 7890 128 结束",
+   "must_redact": [
+    "6222"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "bank_card",
+   "input": "4111111111111112",
+   "must_redact": [],
+   "must_keep": [
+    "4111111111111112"
+   ]
+  },
+  {
+   "group": "bank_card",
+   "input": "5500000000000005",
+   "must_redact": [],
+   "must_keep": [
+    "5500000000000005"
+   ]
+  },
+  {
+   "group": "bank_card",
+   "input": "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19",
+   "must_redact": [],
+   "must_keep": [
+    "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19"
+   ]
+  },
+  {
+   "group": "bank_card",
+   "input": "证件 110101199001010250 在此",
+   "must_redact": [
+    "110101199001010250"
+   ],
+   "must_keep": [
+    "证件 ",
+    " 在此"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "see /Users/ada/notes.txt please",
+   "must_redact": [
+    "/Users/ada/notes.txt"
+   ],
+   "must_keep": [
+    "see ",
+    " please"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "see ~/secrets/key please",
+   "must_redact": [
+    "~/secrets/key"
+   ],
+   "must_keep": [
+    "see ",
+    " please"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "see C:\\Users\\ada\\a.txt please",
+   "must_redact": [
+    "C:\\Users\\ada\\a.txt"
+   ],
+   "must_keep": [
+    "see ",
+    " please"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "see \\\\server\\share\\a.txt please",
+   "must_redact": [
+    "\\\\server\\share\\a.txt"
+   ],
+   "must_keep": [
+    "see ",
+    " please"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "配置在 /etc/hosts。",
+   "must_redact": [
+    "/etc/hosts"
+   ],
+   "must_keep": [
+    "配置在 ",
+    "。"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "盘 /Volumes/UltraDisk/a 上",
+   "must_redact": [
+    "/Volumes/UltraDisk/a"
+   ],
+   "must_keep": [
+    "盘 ",
+    " 上"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "\"/Users/ada/a\"",
+   "must_redact": [
+    "/Users/ada/a"
+   ],
+   "must_keep": [
+    "\"",
+    "\""
+   ]
+  },
+  {
+   "group": "path",
+   "input": "https://a.com/Users/x",
+   "must_redact": [],
+   "must_keep": [
+    "https://a.com/Users/x"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "https://cdn.example.com/home/ada/x",
+   "must_redact": [],
+   "must_keep": [
+    "https://cdn.example.com/home/ada/x"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "https://example.com/var/log",
+   "must_redact": [],
+   "must_keep": [
+    "https://example.com/var/log"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "https://example.com/home/alice/",
+   "must_redact": [],
+   "must_keep": [
+    "https://example.com/home/alice/"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "https://example.com/Users/alice",
+   "must_redact": [],
+   "must_keep": [
+    "https://example.com/Users/alice"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "see https://a.com/Users/x and /Users/me",
+   "must_redact": [
+    "/Users/me"
+   ],
+   "must_keep": [
+    "see https://a.com/Users/x and "
+   ]
+  },
+  {
+   "group": "path",
+   "input": "see /Users/ada/x",
+   "must_redact": [
+    "/Users/ada/x"
+   ],
+   "must_keep": [
+    "see "
+   ]
+  },
+  {
+   "group": "path",
+   "input": "https://a.com /Users/ada/x",
+   "must_redact": [
+    "/Users/ada/x"
+   ],
+   "must_keep": [
+    "https://a.com "
+   ]
+  },
+  {
+   "group": "path",
+   "input": "https://a.com　/Users/ada/x",
+   "must_redact": [
+    "/Users/ada/x"
+   ],
+   "must_keep": [
+    "https://a.com　"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "/Users/ada/x after",
+   "must_redact": [
+    "/Users/ada/x"
+   ],
+   "must_keep": [
+    " after"
+   ]
+  },
+  {
+   "group": "path",
+   "input": "open file:///Users/alice/notes.txt",
+   "must_redact": [
+    "alice"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "path",
+   "input": "open file:///C:/Users/alice/notes.txt",
+   "must_redact": [
+    "alice"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "path",
+   "input": "saved to D:/Projects/alice/plan.txt",
+   "must_redact": [
+    "alice"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "path",
+   "input": "open file:///D:/Projects/alice/plan.txt",
+   "must_redact": [
+    "alice"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "path",
+   "input": "open file://localhost/Users/alice/notes.txt",
+   "must_redact": [
+    "alice"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "path",
+   "input": "https://example.com,C:\\Users\\alice\\secret.txt",
+   "must_redact": [
+    "alice"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "path",
+   "input": "see https://example.com/x \\\\fileserver\\share\\alice",
+   "must_redact": [
+    "alice"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "path",
+   "input": "C:/secret.txt",
+   "must_redact": [
+    "secret.txt"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "path",
+   "input": "see C:/secret.txt",
+   "must_redact": [
+    "secret.txt"
+   ],
+   "must_keep": [
+    "see "
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go 10.1.2.3 now",
+   "must_redact": [
+    "10.1.2.3"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go 192.168.0.10:8080 now",
+   "must_redact": [
+    "192.168.0.10:8080"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go 172.16.5.4 now",
+   "must_redact": [
+    "172.16.5.4"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go 172.31.255.255 now",
+   "must_redact": [
+    "172.31.255.255"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go 127.0.0.1 now",
+   "must_redact": [
+    "127.0.0.1"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go localhost:3000 now",
+   "must_redact": [
+    "localhost:3000"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go nas.local now",
+   "must_redact": [
+    "nas.local"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go db.corp now",
+   "must_redact": [
+    "db.corp"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go api.internal now",
+   "must_redact": [
+    "api.internal"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go db.INTERNAL now",
+   "must_redact": [
+    "db.INTERNAL"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go Nas.Local now",
+   "must_redact": [
+    "Nas.Local"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go LOCALHOST:3000 now",
+   "must_redact": [
+    "LOCALHOST:3000"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go 10.0.0.1:192.168.0.1 now",
+   "must_redact": [
+    "10.0.0.1:192.168.0.1"
+   ],
+   "must_keep": [
+    "go ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "dns 8.8.8.8",
+   "must_redact": [],
+   "must_keep": [
+    "dns 8.8.8.8"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "also 1.1.1.1",
+   "must_redact": [],
+   "must_keep": [
+    "also 1.1.1.1"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "version 10.2",
+   "must_redact": [],
+   "must_keep": [
+    "version 10.2"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "version 10.2.3",
+   "must_redact": [],
+   "must_keep": [
+    "version 10.2.3"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "host localhost",
+   "must_redact": [],
+   "must_keep": [
+    "host localhost"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go 172.15.0.1 now",
+   "must_redact": [],
+   "must_keep": [
+    "go 172.15.0.1 now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "go 172.32.0.1 now",
+   "must_redact": [],
+   "must_keep": [
+    "go 172.32.0.1 now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "public 100.20.1.1 and 8.8.8.8",
+   "must_redact": [],
+   "must_keep": [
+    "public 100.20.1.1 and 8.8.8.8"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "See 10.0.0.1.",
+   "must_redact": [
+    "10.0.0.1"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "internal_address",
+   "input": "https://db.corp./x",
+   "must_redact": [
+    "db.corp"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "internal_address",
+   "input": "link 169.254.10.20 here",
+   "must_redact": [
+    "169.254.10.20"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "internal_address",
+   "input": "tailnet 100.66.210.41 here",
+   "must_redact": [
+    "100.66.210.41"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "internal_address",
+   "input": "ula fd12:3456:789a::1 here",
+   "must_redact": [
+    "fd12:3456:789a::1"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "internal_address",
+   "input": "link fe80::1ff:fe23:4567:890a here",
+   "must_redact": [
+    "fe80::1ff:fe23:4567:890a"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "internal_address",
+   "input": "at fd00::203.0.113.7 now",
+   "must_redact": [
+    "fd00::203.0.113.7",
+    "203.0.113.7"
+   ],
+   "must_keep": [
+    "at ",
+    " now"
+   ]
+  },
+  {
+   "group": "internal_address",
+   "input": "at fe80::1 now",
+   "must_redact": [
+    "fe80::1"
+   ],
+   "must_keep": [
+    "at ",
+    " now"
+   ]
+  },
+  {
+   "group": "mixed",
+   "input": "a@b.co then b@c.co and 13800138000",
+   "must_redact": [
+    "a@b.co",
+    "b@c.co",
+    "13800138000"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "mixed",
+   "input": "",
+   "must_redact": [],
+   "must_keep": [
+    ""
+   ]
+  },
+  {
+   "group": "mixed",
+   "input": "请把资料发到 ada@example.com ，电话 13800138000。\n脚本在 /Users/ada/bin/start.sh\n临时密钥 sk-abcdefghijklmnopqrst\n只连 10.8.8.8 这台机器",
+   "must_redact": [
+    "ada@example.com",
+    "13800138000",
+    "/Users/ada/bin/start.sh",
+    "sk-abcdefghijklmnopqrst",
+    "10.8.8.8"
+   ],
+   "must_keep": [
+    "请把资料发到 ",
+    " ，电话 ",
+    "。\n脚本在 ",
+    "\n临时密钥 ",
+    "\n只连 ",
+    " 这台机器"
+   ]
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "password=TOPSECRET〔已脱敏·凭据〕",
+   "must_redact": [
+    "TOPSECRET"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "password=TOPSECRET〔已脱敏·",
+   "must_redact": [
+    "TOPSECRET"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "〔已脱敏·邮箱〕sk-abcdefghijklmnopqrst",
+   "must_redact": [
+    "abcdefghijklmnop"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "〔已脱敏·电话〕13800138000",
+   "must_redact": [
+    "13800138000"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "sk-abcdefghijklmnoppassword=TOPSECRET",
+   "must_redact": [
+    "TOPSECRET",
+    "sk-abcdefghijklmnop"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "password=sk-aaaaaaaaaaaaaaaaaaaa,hunter2",
+   "must_redact": [
+    "sk-aaaa",
+    "hunter2"
+   ],
+   "must_keep": [
+    "password="
+   ]
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "ada@example.com,token=hunter2",
+   "must_redact": [
+    "hunter2",
+    "ada@example.com"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "see /Users/ada@example.com now",
+   "must_redact": [
+    "/Users/ada@example.com"
+   ],
+   "must_keep": [
+    "see ",
+    " now"
+   ]
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "k sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa k",
+   "must_redact": [
+    "aaaaaaaaaaaaaaaa"
+   ],
+   "must_keep": [
+    "k ",
+    " k"
+   ]
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "k /Users/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa k",
+   "must_redact": [
+    "/Users/",
+    "aaaaaaaaaaaaaaaa"
+   ],
+   "must_keep": [
+    "k ",
+    " k"
+   ]
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "password=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa k",
+   "must_redact": [
+    "aaaaaaaaaaaaaaaa"
+   ],
+   "must_keep": [
+    "password=",
+    " k"
+   ]
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa k",
+   "must_redact": [
+    "aaaaaaaaaaaaaaaa"
+   ],
+   "must_keep": [
+    " k"
+   ]
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "{\"password\": \"hunter 2 x\", \"user\": \"ada\"}",
+   "must_redact": [
+    "hunter 2 x",
+    "hunter"
+   ],
+   "must_keep": [
+    "{\"password\": ",
+    ", \"user\": \"ada\"}"
+   ]
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "secret='a b c'",
+   "must_redact": [
+    "a b c"
+   ],
+   "must_keep": [
+    "secret="
+   ]
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "password=.;.;",
+   "must_redact": [
+    ".;.;"
+   ],
+   "must_keep": [
+    "password="
+   ]
+  },
+  {
+   "group": "nothing hides a secret from another rule",
+   "input": "pwd: \")\"",
+   "must_redact": [
+    "\")\""
+   ],
+   "must_keep": [
+    "pwd: "
+   ]
+  },
+  {
+   "group": "private_key blocks",
+   "input": "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n-----END EC PRIVATE KEY-----\nVJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu\n-----END RSA PRIVATE KEY-----\nafter",
+   "must_redact": [
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+    "VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu"
+   ],
+   "must_keep": [
+    "\nafter"
+   ]
+  },
+  {
+   "group": "private_key blocks",
+   "input": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\nVJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu\nNMoSfm76oqFvAp8Gy0iz5sxjZmSnXyCdPEovGhLa0VzMaQ8s+CLOyS56YyCFGeJZ\n\nThanks, that was the key.",
+   "must_redact": [
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+    "VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu",
+    "NMoSfm76oqFvAp8Gy0iz5sxjZmSnXyCdPEovGhLa0VzMaQ8s+CLOyS56YyCFGeJZ"
+   ],
+   "must_keep": [
+    "\n\nThanks, that was the key."
+   ]
+  },
+  {
+   "group": "private_key blocks",
+   "input": "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,3F17F5316E2BAC89\n\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\nVJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu\nNMoSfm76oqFvAp8Gy0iz5sxjZmSnXyCdPEovGhLa0VzMaQ8s+CLOyS56YyCFGeJZ\ndone here",
+   "must_redact": [
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+    "VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu",
+    "NMoSfm76oqFvAp8Gy0iz5sxjZmSnXyCdPEovGhLa0VzMaQ8s+CLOyS56YyCFGeJZ",
+    "3F17F5316E2BAC89"
+   ],
+   "must_keep": [
+    "\ndone here"
+   ]
+  },
+  {
+   "group": "private_key blocks",
+   "input": "k -----BEGIN PRIVATE KEY----- MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7 VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu -----END PRIVATE KEY----- k",
+   "must_redact": [
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+    "VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu"
+   ],
+   "must_keep": [
+    "k ",
+    " k"
+   ]
+  },
+  {
+   "group": "private_key blocks",
+   "input": "k -----BEGIN PRIVATE KEY----- MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7 VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu",
+   "must_redact": [
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7",
+    "VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu"
+   ],
+   "must_keep": [
+    "k "
+   ]
+  },
+  {
+   "group": "private_key blocks",
+   "input": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAAAAAAAAAAA AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-----END PRIVATE KEY-----\nafter",
+   "must_redact": [
+    "MC4CAQAwBQYDK2VwBCIEIAAAAAAAAAAA",
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+   ],
+   "must_keep": [
+    "\nafter"
+   ]
+  },
+  {
+   "group": "private_key blocks",
+   "input": "-----BEGIN RSA PRIVATE KEY-----\nThe body is below, after a note.\nMIIBogIBAAJB\n-----END RSA PRIVATE KEY-----",
+   "must_redact": [
+    "MIIBogIBAAJB"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "private_key blocks",
+   "input": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAAAAAAAAAAA AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nok then",
+   "must_redact": [
+    "MC4CAQAwBQYDK2VwBCIEIAAAAAAAAAAA",
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+   ],
+   "must_keep": [
+    "\nok then"
+   ]
+  },
+  {
+   "group": "private_key blocks",
+   "input": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAAAAAAAAAAA and more\nok",
+   "must_redact": [
+    "BEGIN PRIVATE"
+   ],
+   "must_keep": [
+    "\nMC4CAQAwBQYDK2VwBCIEIAAAAAAAAAAA and more\nok"
+   ]
+  },
+  {
+   "group": "private_key blocks",
+   "input": "-----BEGIN PRIVATE KEY-----\n-----BEGIN RSA PRIVATE KEY-----\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-----END PRIVATE KEY-----\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n-----END RSA PRIVATE KEY-----\nafter",
+   "must_redact": [
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+   ],
+   "must_keep": [
+    "\nafter"
+   ]
+  },
+  {
+   "group": "private_key blocks",
+   "input": "-----BEGIN RSA PRIVATE KEY-----\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-----END RSA PRIVATE KEY-----\nmiddle\n-----BEGIN RSA PRIVATE KEY-----\nBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n-----END RSA PRIVATE KEY-----\nafter",
+   "must_redact": [
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+   ],
+   "must_keep": [
+    "\nmiddle\n",
+    "\nafter"
+   ]
+  },
+  {
+   "group": "round 2 and 3",
+   "input": "{\"password\":\"abc\\\" TOPSECRET tail\"}",
+   "must_redact": [
+    "TOPSECRET",
+    "abc",
+    "tail"
+   ],
+   "must_keep": [
+    "{\"password\":",
+    "}"
+   ]
+  },
+  {
+   "group": "round 2 and 3",
+   "input": "secret='it\\'s TOPSECRET'",
+   "must_redact": [
+    "TOPSECRET"
+   ],
+   "must_keep": [
+    "secret="
+   ]
+  },
+  {
+   "group": "round 2 and 3",
+   "input": "password=one,password=\"two TOPSECRET\"",
+   "must_redact": [
+    "TOPSECRET",
+    "one",
+    "two"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "round 2 and 3",
+   "input": "token=a,token=\"b c TOPSECRET\" end",
+   "must_redact": [
+    "TOPSECRET"
+   ],
+   "must_keep": [
+    "token=",
+    " end"
+   ]
+  },
+  {
+   "group": "round 2 and 3",
+   "input": "Bearer aaaaaaaaaaaaaaaaabearer TOPSECRETTOPSECRET1 end",
+   "must_redact": [
+    "TOPSECRET",
+    "aaaaaaaaaaaaaaaaa"
+   ],
+   "must_keep": [
+    " end"
+   ]
+  },
+  {
+   "group": "round 2 and 3",
+   "input": "x eyJaaaa.eyJbbbb.cccceyJdddd.eyJeeee.TOPSECRET end",
+   "must_redact": [
+    "TOPSECRET",
+    "eyJaaaa"
+   ],
+   "must_keep": [
+    "x ",
+    " end"
+   ]
+  },
+  {
+   "group": "round 2 and 3",
+   "input": "localhost:1localhost:1localhost:1",
+   "must_redact": [
+    "localhost:1"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "round 2 and 3",
+   "input": "eyJaaaa.eyJbbbb.eyJcccc.TOPSECRET end",
+   "must_redact": [
+    "TOPSECRET"
+   ],
+   "must_keep": [
+    " end"
+   ]
+  },
+  {
+   "group": "round 2 and 3",
+   "input": "eyJxxxx.eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c end",
+   "must_redact": [
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+   ],
+   "must_keep": [
+    " end"
+   ]
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "{\"password\":    \"hunter2\"}",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "password      =      hunter2",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "password:                                        hunter2",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "password:\n  hunter2",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "password=\"\nhunter2\"",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "password=\"\nhunter2",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "password=\"  hunter2",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "password=\"                                                                 hunter2",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "password=\"\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nhunter2",
+   "must_redact": [
+    "hunter2"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "password='first\nsecond-part'",
+   "must_redact": [
+    "second-part",
+    "first"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "SECRET_KEY=abc123def456",
+   "must_redact": [
+    "abc123def456"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "db_password: s3cr3tvalue",
+   "must_redact": [
+    "s3cr3tvalue"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "private_key=MIIEvQIBADANBgkqhki",
+   "must_redact": [
+    "MIIEvQIBADANBgkqhki"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "passphrase: correct-horse",
+   "must_redact": [
+    "correct-horse"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "client_secret = zzz999",
+   "must_redact": [
+    "zzz999"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "Authorization: Basic dXNlcjpwYXNz",
+   "must_redact": [
+    "dXNlcjpwYXNz"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "postgres://u:pw1234@host/db",
+   "must_redact": [
+    "pw1234"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "redis://:topsecret@cache:6379",
+   "must_redact": [
+    "topsecret"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "postgres://u:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@host/db",
+   "must_redact": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "must_keep": []
+  },
+  {
+   "group": "PR-Daemon round 1",
+   "input": "postgres://uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu:pw9876@host/db",
+   "must_redact": [
+    "pw9876"
+   ],
+   "must_keep": []
+  }
+ ]
+}
