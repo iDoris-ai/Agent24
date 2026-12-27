@@ -6899,7 +6899,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                name: "sin90" | "documents" | "email" | "forms";
+                name: string;
             };
             cookie?: never;
         };
@@ -6967,7 +6967,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                name: "sin90" | "documents" | "email" | "forms";
+                name: string;
             };
             cookie?: never;
         };
