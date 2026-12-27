@@ -2827,6 +2827,14 @@ mod tool_manifest_tests {
         assert_eq!(m.tools().len(), 1);
         assert_eq!(m.tools()[0].operation(), "list-notes");
         assert!(!m.tools()[0].reversible_draft());
+        assert!(!m.tools()[0].external_effect());
+    }
+
+    #[test]
+    fn external_effect_is_an_explicit_manifest_claim() {
+        let declared = ONE_TOOL.replace("risk: read", "risk: external\n    external_effect: true");
+        let m = manifest(&declared).expect("recognized external effect");
+        assert!(m.tools()[0].external_effect());
     }
 
     #[test]
