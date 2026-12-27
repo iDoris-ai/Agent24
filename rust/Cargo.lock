@@ -514,6 +514,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent24-redact"
+version = "0.7.14"
+dependencies = [
+ "regex",
+ "regex-syntax",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "agent24-scheduler"
 version = "0.7.14"
 dependencies = [

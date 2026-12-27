@@ -1,0 +1,21 @@
+[package]
+name = "agent24-redact"
+version = "0.7.14"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Agent24 redaction engine: rules are data, a base rule pack is built in, more packs load from a directory"
+
+[dependencies]
+regex = "1"
+# Already in the tree under `regex`: used to refuse a rule whose hit can be empty.
+regex-syntax = "0.8"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
