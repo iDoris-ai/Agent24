@@ -559,9 +559,9 @@ paths:
       tags: [chat]
       summary: Pass-through chat (compat path; superseded by runs long-term)
       description: |
-        Stateless from the client's perspective, but the server creates a
-        **transient Run** (session_id = null) per call and emits the normal
-        `run.started` / `model.delta` / `run.completed` events for it.
+        The client supplies the conversation history. With a session_id, the
+        server records the latest turn as a run unless persist is false.
+        Calls without a session_id are transient.
       requestBody:
         required: true
         content:
@@ -7372,6 +7372,12 @@ components:
             uses, keyed by this id; the memory owner is always the daemon's
             own configured personal-memory owner, never taken from the
             request.
+        persist:
+          type: boolean
+          description: >-
+            Defaults to true. With a session_id, store the latest user message
+            and assistant reply as one run, including failed turns (empty reply).
+            False skips conversation storage without changing personal memory.
         stream:
           type: boolean
           description: >-

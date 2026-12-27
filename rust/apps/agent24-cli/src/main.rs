@@ -1645,6 +1645,7 @@ fn chat_request(
         }],
         model,
         session_id: session,
+        persist: true,
         stream,
     }
 }
