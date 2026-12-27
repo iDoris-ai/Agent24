@@ -549,6 +549,12 @@ pub async fn create_run(
             "skill_id must not be empty",
         );
     }
+    let acp_runs = authorization.as_ref().and_then(|auth| {
+        state
+            .capabilities
+            .as_ref()?
+            .acp_runs(&auth.claims.capability_id)
+    });
     // Checked before the run exists, pinned once it is stored and before it
     // executes, so its first Knowledge tool call already finds the pin.
     let binding = match create.knowledge_binding_id.as_deref() {
@@ -573,6 +579,7 @@ pub async fn create_run(
         create,
         binding,
         None,
+        acp_runs,
     )
     .await
     {
@@ -588,10 +595,14 @@ pub(crate) async fn start_bound_run(
     create: RunCreate,
     binding: Option<agent24_knowledge::host::RunBinding>,
     system: Option<String>,
+    acp_runs: Option<crate::events::AcpRuns>,
 ) -> Result<Run, AgentError> {
     runs.start_run_then_with_system(
         create,
         |run| {
+            if let Some(owned) = acp_runs {
+                owned.insert(&run.id);
+            }
             if let Some(binding) = binding {
                 pins.pin_run(&run.id, binding);
             }
