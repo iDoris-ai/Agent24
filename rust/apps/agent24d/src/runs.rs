@@ -948,9 +948,12 @@ struct OutcomeInput {
     note: Option<String>,
 }
 
+const MAX_OUTCOME_NOTE_CHARS: usize = 1024;
+
 pub async fn put_run_outcome(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    authorization: Option<Extension<Authorization>>,
     req: Request<Body>,
 ) -> Response {
     let body = match read_body_or_response(req).await {
@@ -976,32 +979,29 @@ pub async fn put_run_outcome(
             );
         }
     };
-    let (delivery, redo_of_run_id) = match load_outcome(&state, &id).await {
-        Ok(Some(row)) => (row.delivery, row.redo_of_run_id),
-        Ok(None) => (None, None),
-        Err(err) => return map_store_error(err),
-    };
-    let row = RunOutcome {
-        run_id: id.clone(),
-        verdict: Some(verdict),
-        verdict_source: VerdictSource::Human,
-        note: input.note,
-        delivery,
-        redo_of_run_id,
-        updated_at: now_iso8601(),
-    };
-    if let Err(err) = state.store.upsert_run_outcome(&row).await {
-        return map_store_error(err);
+    if input
+        .note
+        .as_deref()
+        .is_some_and(|note| note.chars().count() > MAX_OUTCOME_NOTE_CHARS)
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            &format!("note must be at most {MAX_OUTCOME_NOTE_CHARS} characters"),
+        );
     }
-    let detail = serde_json::json!({"run_id": id, "verdict": input.verdict});
-    if let Err(err) = state
+    let actor = authorization.map_or_else(
+        || "legacy_single_token".to_owned(),
+        |auth| auth.audit_actor(),
+    );
+    match state
         .store
-        .append_audit(&row.updated_at, "human", "run.outcome.write", &detail)
+        .write_run_verdict(&id, verdict, input.note.as_deref(), &actor, &now_iso8601())
         .await
     {
-        return map_store_error(err);
+        Ok(row) => Json(outcome_label(&id, Some(&row))).into_response(),
+        Err(err) => map_store_error(err),
     }
-    Json(outcome_label(&id, Some(&row))).into_response()
 }
 
 pub async fn cancel_run(State(state): State<AppState>, Path(id): Path<String>) -> Response {

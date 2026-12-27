@@ -294,6 +294,108 @@ async fn outcome_change_is_audited() {
     assert_eq!(changes[0].detail["verdict"], "adopted");
     assert_eq!(changes[1].detail["verdict"], "returned");
     assert_eq!(changes[1].detail["run_id"], "run_a");
+    assert_eq!(changes[0].actor, "legacy_single_token");
+    assert_eq!(changes[1].actor, "legacy_single_token");
+}
+
+#[tokio::test]
+async fn outcome_audit_identifies_the_writing_capability() {
+    let (state, host, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    let host_auth = state
+        .capabilities
+        .as_ref()
+        .unwrap()
+        .authenticate_bearer(&host, unix_now())
+        .unwrap();
+    let shell =
+        limited_tokens(&state, enrolled_shell(&state))("writer", &[Operation::RunOutcomeWrite]);
+    let router = build_router(state.clone());
+    for token in [&host, &shell] {
+        assert_eq!(
+            outcome(&router, token, "PUT", ADOPTED).await.0,
+            StatusCode::OK
+        );
+    }
+    let actors: Vec<_> = state
+        .store
+        .list_audit()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.action == "run.outcome.write")
+        .map(|r| r.actor)
+        .collect();
+    assert_eq!(
+        actors,
+        [
+            format!("product_host:{}", host_auth.claims.capability_id),
+            "first_party_shell:writer".to_owned()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn outcome_audit_records_previous_verdict() {
+    let state = tests::state().await;
+    seed_runs(&state).await;
+    let router = build_router(state.clone());
+    for body in [ADOPTED, r#"{"verdict":"returned"}"#] {
+        assert_eq!(
+            outcome(&router, "testtoken", "PUT", body).await.0,
+            StatusCode::OK
+        );
+    }
+    let rows = state.store.list_audit().await.unwrap();
+    let changes: Vec<_> = rows
+        .iter()
+        .filter(|r| r.action == "run.outcome.write")
+        .collect();
+    assert_eq!(changes[1].detail["previous_verdict"], "adopted");
+    assert_eq!(
+        changes[0].detail.get("previous_verdict"),
+        Some(&serde_json::Value::Null)
+    );
+}
+
+#[tokio::test]
+async fn outcome_rolls_back_when_audit_fails() {
+    let state = tests::state().await;
+    seed_runs(&state).await;
+    let router = build_router(state.clone());
+    let (status, before) = outcome(&router, "testtoken", "PUT", ADOPTED).await;
+    assert_eq!(status, StatusCode::OK);
+    sqlx::query(
+        "CREATE TRIGGER reject_outcome_audit BEFORE INSERT ON audit_log
+                 WHEN NEW.action = 'run.outcome.write'
+                 BEGIN SELECT RAISE(ABORT, 'audit failed'); END",
+    )
+    .execute(agent24_store::test_hooks::pool(&state.store))
+    .await
+    .unwrap();
+    let (status, _) = outcome(&router, "testtoken", "PUT", r#"{"verdict":"returned"}"#).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(outcome(&router, "testtoken", "GET", "").await.1, before);
+    let rows = state.store.list_audit().await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.action == "run.outcome.write")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn outcome_limits_note_by_unicode_characters() {
+    let state = tests::state().await;
+    seed_runs(&state).await;
+    let router = build_router(state);
+    let body = |n| serde_json::json!({"verdict": "adopted", "note": "好".repeat(n)}).to_string();
+    let (status, before) = outcome(&router, "testtoken", "PUT", &body(1024)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = outcome(&router, "testtoken", "PUT", &body(1025)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(outcome(&router, "testtoken", "GET", "").await.1, before);
 }
 
 #[tokio::test]

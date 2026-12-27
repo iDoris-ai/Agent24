@@ -933,8 +933,8 @@ export interface paths {
          */
         get: operations["getRunOutcome"];
         /**
-         * 写入人工评价
-         * @description 需要 run.outcome.write。来源固定为 human，未提供 note 时清空备注。
+         * 写入运行结果标签
+         * @description 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。
          */
         put: operations["putRunOutcome"];
         post?: never;
@@ -3563,7 +3563,10 @@ export interface components {
             run_id: string;
             /** @enum {string|null} */
             verdict: "adopted" | "modified" | "returned" | null;
-            /** @enum {string|null} */
+            /**
+             * @description human 表示通过 API 显式写入，不证明真人在场。implicit 表示隐式信号。
+             * @enum {string|null}
+             */
             verdict_source: "human" | "implicit" | null;
             note: string | null;
             /** Format: date-time */

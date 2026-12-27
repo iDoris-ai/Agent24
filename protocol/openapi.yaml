@@ -2092,8 +2092,8 @@ paths:
       operationId: putRunOutcome
       x-milestone: R-05
       tags: [runs]
-      summary: 写入人工评价
-      description: 需要 run.outcome.write。来源固定为 human，未提供 note 时清空备注。
+      summary: 写入运行结果标签
+      description: 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。
       parameters:
         - $ref: "#/components/parameters/PathId"
       requestBody:
@@ -2106,7 +2106,7 @@ paths:
               required: [verdict]
               properties:
                 verdict: { type: string, enum: [adopted, modified, returned] }
-                note: { type: [string, "null"] }
+                note: { type: [string, "null"], maxLength: 1024 }
       responses:
         "200":
           description: 本次写入的结果标签
@@ -7611,7 +7611,10 @@ components:
       properties:
         run_id: { type: string }
         verdict: { type: [string, "null"], enum: [adopted, modified, returned, null] }
-        verdict_source: { type: [string, "null"], enum: [human, implicit, null] }
+        verdict_source:
+          type: [string, "null"]
+          enum: [human, implicit, null]
+          description: human 表示通过 API 显式写入，不证明真人在场。implicit 表示隐式信号。
         note: { type: [string, "null"] }
         updated_at: { type: [string, "null"], format: date-time }
 
