@@ -129,6 +129,21 @@ pub enum ConsentAction {
 
 #[derive(clap::Subcommand)]
 pub enum ApprovalAction {
+    #[command(about = "列出待处理的运行审批")]
+    List {
+        #[arg(long, help = "只显示已休眠的待确认草稿")]
+        dormant: bool,
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
+    #[command(about = "批准或退回待处理的审批")]
+    Decide {
+        id: String,
+        #[arg(value_parser = ["approve", "deny"])]
+        decision: String,
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
     /// 读取一条 run 审批（run 审批队列，非模块审批）
     Get {
         id: String,
@@ -269,6 +284,9 @@ enum Read {
     },
     Consents,
     ConsentExport,
+    Approvals {
+        dormant: bool,
+    },
     Approval {
         id: String,
     },
@@ -454,6 +472,15 @@ pub async fn consent(action: ConsentAction) -> Result<(), String> {
 
 pub async fn approval(action: ApprovalAction) -> Result<(), String> {
     match action {
+        ApprovalAction::List { dormant, json } => run(Read::Approvals { dormant }, json).await,
+        ApprovalAction::Decide { id, decision, json } => {
+            reject_blank(&id)?;
+            let ep = super::connect().await?;
+            let result = decide_approval(&ep, &id, &decision, json).await;
+            super::finish(ep).await;
+            println!("{}", result?);
+            Ok(())
+        }
         ApprovalAction::Get { id, json } => run(Read::Approval { id }, json).await,
         ApprovalAction::Module { action } => match action {
             ModuleApprovalAction::List { decision, json } => {
@@ -469,6 +496,26 @@ pub async fn approval(action: ApprovalAction) -> Result<(), String> {
             }
         },
     }
+}
+
+async fn decide_approval(
+    ep: &crate::Endpoint,
+    id: &str,
+    decision: &str,
+    json: bool,
+) -> Result<String, String> {
+    let mut body = json!({ "type": decision });
+    if decision == "deny" {
+        body["reason"] = json!("用户退回了这项审批。");
+    }
+    super::send_elevating_json(
+        ep,
+        reqwest::Method::POST,
+        &format!("/api/v1/approvals/{}", super::qs_encode(id)),
+        body,
+        json,
+    )
+    .await
 }
 
 pub(crate) async fn decide_module_approval(
@@ -804,6 +851,18 @@ fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
             reqwest::Method::GET,
             "/api/v1/module-consents/export".to_owned(),
             View::rows("authorizations", &["module", "tool", "host_risk", "status"]),
+        ),
+        Read::Approvals { dormant } => (
+            reqwest::Method::GET,
+            with_query(
+                "/api/v1/approvals",
+                &[if *dormant {
+                    ("dormant", Some("true"))
+                } else {
+                    ("status", Some("pending"))
+                }],
+            ),
+            View::rows("approvals", &["id", "summary", "payload"]),
         ),
         Read::Approval { id } => (
             reqwest::Method::GET,
@@ -1143,6 +1202,66 @@ mod tests {
         r#"{"authorizations":[{"module":"sin90","tool":"fs","module_version":"1.0.0","scope_summary":{"readable":"a","writable":null,"external":null},"host_risk":"high","source":"manual_install","decided_at":"2026-10-26T01:00:00Z","expires_at":"2026-11-26T01:00:00Z","status":"revoked"}]}"#,
         "revoked"
     );
+    #[tokio::test]
+    async fn approval_list_dormant_shows_the_draft() {
+        let cli = crate::Cli::try_parse_from(["agent24", "approval", "list", "--dormant"]).unwrap();
+        let crate::Command::Approval {
+            action:
+                ApprovalAction::List {
+                    dormant,
+                    json: false,
+                },
+        } = cli.command
+        else {
+            panic!()
+        };
+        assert_roundtrip(
+            Read::Approvals { dormant },
+            "GET /api/v1/approvals?dormant=true HTTP/1.1",
+            r#"{"approvals":[{"id":"apr_a","summary":"mail.send: ...","payload":{"to":"运营组","body":"周报正文"}}]}"#,
+            "周报正文",
+        ).await;
+    }
+
+    #[test]
+    fn draft_decision_rejects_standing_approval() {
+        let args = [
+            "agent24",
+            "approval",
+            "decide",
+            "apr_a",
+            "approve_for_session",
+        ];
+        assert!(crate::Cli::try_parse_from(args).is_err());
+    }
+
+    #[tokio::test]
+    async fn draft_decisions_use_the_approval_endpoint() {
+        for choice in ["approve", "deny"] {
+            let cli =
+                crate::Cli::try_parse_from(["agent24", "approval", "decide", "apr_a", choice])
+                    .unwrap();
+            let crate::Command::Approval {
+                action: ApprovalAction::Decide { id, decision, json },
+            } = cli.command
+            else {
+                panic!()
+            };
+            let (port, hit) = stub("200 OK", "{}");
+            decide_approval(&endpoint(port), &id, &decision, json)
+                .await
+                .unwrap();
+            let request = hit.lock().unwrap();
+            assert!(request.starts_with("POST /api/v1/approvals/apr_a HTTP/1.1"));
+            let body: Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["type"], choice);
+            if choice == "deny" {
+                assert!(!body["reason"].as_str().unwrap().is_empty());
+            }
+        }
+    }
+
     case!(
         approval_get_encodes_the_path_segment,
         Read::Approval { id: "a/b".into() },
@@ -1278,7 +1397,7 @@ mod tests {
     /// Exhaustive on purpose (no wildcard): adding a `Read` variant is a
     /// compile error here until its contract is declared. Returns a stable
     /// variant id (0..VARIANTS) used by the completeness check below.
-    const VARIANTS: usize = 28;
+    const VARIANTS: usize = 29;
     fn variant_id(read: &Read) -> usize {
         match read {
             Read::Sessions => 0,
@@ -1309,6 +1428,7 @@ mod tests {
             Read::Migration(MigrationAction::Space) => 25,
             Read::BriefingProgress => 26,
             Read::SourceFloor { .. } => 27,
+            Read::Approvals { .. } => 28,
         }
     }
 
@@ -1367,6 +1487,11 @@ mod tests {
                 Read::ConsentExport,
                 "ModuleAuthorization",
                 Wrap::Named("ModuleAuthorizationList", "exportModuleConsents"),
+            ),
+            (
+                Read::Approvals { dormant: true },
+                "Approval",
+                Wrap::Inline("listApprovals"),
             ),
             (Read::Approval { id: id() }, "Approval", Wrap::None),
             (

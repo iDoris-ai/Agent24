@@ -6,6 +6,7 @@ declare global {
   interface Window { agent24: Agent24API }
 }
 import ChatPage from './pages/Chat'
+import { DraftProvider } from './pages/chat/DraftInbox'
 import { ProactiveBanner } from './pages/chat/ProactiveBanner'
 import { useSeeingOpenConversation } from './pages/chat/proactive'
 import HomePage from './pages/Home'
@@ -100,7 +101,9 @@ export function App({ rememberPage = false, backendReady = true, startup = null 
 } = {}): JSX.Element {
   return (
     <CapabilitiesProvider rememberPage={rememberPage} daemonReady={backendReady}>
-      <NavPrefsProvider><AppShell backendReady={backendReady} startup={startup} /></NavPrefsProvider>
+      <DraftProvider ready={backendReady}>
+        <NavPrefsProvider><AppShell backendReady={backendReady} startup={startup} /></NavPrefsProvider>
+      </DraftProvider>
     </CapabilitiesProvider>
   )
 }

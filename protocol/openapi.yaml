@@ -2288,6 +2288,10 @@ paths:
       tags: [approvals]
       summary: List approvals (polling fallback for TUI/UI)
       parameters:
+        - name: dormant
+          in: query
+          description: When true, restrict results to pending scheduled drafts after their second reminder. Combined with status by intersection.
+          schema: { type: boolean, default: false }
         - name: status
           in: query
           required: false

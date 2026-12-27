@@ -47,6 +47,7 @@ export const chatMessages = defineMessages({
 
     'history.renameInput': 'Conversation title',
     'history.filter.label': 'Show', 'history.filter.all': 'All', 'history.filter.active': 'In progress',
+    'draft.title': 'Drafts awaiting your confirmation', 'draft.target': 'To {name}', 'draft.tool': 'Tool · {name}', 'draft.approve': 'Approve', 'draft.return': 'Send back',
     'history.filter.mine': 'Needs you', 'history.filter.done': 'Done', 'history.filter.empty': 'No conversations here',
     // M6 C2: the banner on top of the main chat; its label keeps the exact number.
     'proactive.banner': 'The assistant has something to say ({n})', 'proactive.view': 'View',
@@ -199,6 +200,7 @@ export const chatMessages = defineMessages({
 
     'history.renameInput': '对话标题',
     'history.filter.label': '筛选', 'history.filter.all': '全部', 'history.filter.active': '进行中',
+    'draft.title': '等你确认的草稿', 'draft.target': '发送给 {name}', 'draft.tool': '工具 · {name}', 'draft.approve': '批准', 'draft.return': '退回',
     'history.filter.mine': '待我处理', 'history.filter.done': '已完成', 'history.filter.empty': '这里没有对话',
     'proactive.banner': '助理有话说 ({n})', 'proactive.view': '查看',
     'proactive.bannerLabel': '助理有 {n} 件事你还没看，打开最早的一件',
@@ -350,6 +352,7 @@ export const chatMessages = defineMessages({
 
     'history.renameInput': 'ชื่อบทสนทนา',
     'history.filter.label': 'แสดง', 'history.filter.all': 'ทั้งหมด', 'history.filter.active': 'กำลังดำเนินการ',
+    'draft.title': 'ฉบับร่างที่รอคุณยืนยัน', 'draft.target': 'ส่งถึง {name}', 'draft.tool': 'เครื่องมือ · {name}', 'draft.approve': 'อนุมัติ', 'draft.return': 'ส่งกลับ',
     'history.filter.mine': 'รอคุณ', 'history.filter.done': 'เสร็จแล้ว', 'history.filter.empty': 'ไม่มีบทสนทนาในส่วนนี้',
     'proactive.banner': 'ผู้ช่วยมีเรื่องจะบอก ({n})', 'proactive.view': 'ดู',
     'proactive.bannerLabel': 'ผู้ช่วยมี {n} เรื่องที่คุณยังไม่ได้ดู เปิดเรื่องแรกสุด',

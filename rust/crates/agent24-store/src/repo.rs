@@ -866,6 +866,19 @@ impl Store {
         row.as_ref().map(Self::row_to_approval).transpose()
     }
 
+    pub async fn list_dormant_drafts(&self) -> Result<Vec<Approval>> {
+        sqlx::query(
+            "SELECT * FROM approvals WHERE kind = ? AND status = 'pending' AND dormant_at IS NOT NULL
+             ORDER BY created_at ASC, id ASC",
+        )
+        .bind(Approval::SCHEDULED_DRAFT)
+        .fetch_all(self.pool())
+        .await?
+        .iter()
+        .map(Self::row_to_approval)
+        .collect()
+    }
+
     pub async fn list_approvals(&self, status: Option<ApprovalStatus>) -> Result<Vec<Approval>> {
         let rows = match status {
             Some(s) => {
