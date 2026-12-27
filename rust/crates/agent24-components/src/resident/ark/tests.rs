@@ -124,7 +124,7 @@ async fn fresh_install_serves_an_empty_library_and_stops() {
     assert!(
         fs::read_to_string(data.join("empty.xml"))
             .unwrap()
-            .contains("<library")
+            .contains(r#"<feed xmlns="http://www.w3.org/2005/Atom""#)
     );
 }
 

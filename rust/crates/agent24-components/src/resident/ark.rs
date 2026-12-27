@@ -107,7 +107,7 @@ impl Ark {
             // Kiwix needs a positional input even before the first optional ZIM.
             fs::write(
                 base.join("data/empty.xml"),
-                r#"<library version="20110515"/>"#,
+                r#"<feed xmlns="http://www.w3.org/2005/Atom"/>"#,
             )?;
             args.extend([PathBuf::from("--library"), PathBuf::from("empty.xml")]);
         }
