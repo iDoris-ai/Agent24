@@ -352,6 +352,7 @@ fn redirects_require_https_and_exact_allowlisted_hosts() {
         "https://evil.test/asset?secret=do-not-log",
         "https://github.com.evil.test/asset",
         "http://github.com/asset",
+        "http://github.com:443/asset",
         "https://user:secret@github.com/asset",
         "https://github.com:444/asset",
     ] {

@@ -57,6 +57,9 @@ pub fn registry(state_dir: &Path) -> ResidentRegistry {
     if let Err(e) = registry.register_ark(&options) {
         tracing::error!("embedded Ark lock rejected: {e}");
     }
+    if let Err(e) = registry.register_open_design(&options) {
+        tracing::error!("embedded Open Design lock rejected: {e}");
+    }
     registry
 }
 
@@ -127,6 +130,20 @@ async fn run(state: &AppState, id: &str, action: Action) -> Response {
             "No component with a resident lock has this id",
         );
     };
+    // R-46a: a reporting desktop can still launch its own sidecar.
+    if id == "open-design"
+        && !matches!(action, Action::Stop)
+        && state
+            .component_reports
+            .current(id, std::time::Instant::now())
+            .is_some()
+    {
+        return error_response(
+            StatusCode::CONFLICT,
+            "component_invalid_state",
+            "Open Design is managed by the desktop",
+        );
+    }
     respond(match action {
         Action::Install => component.install().await,
         Action::Start => component.start().await,
@@ -280,6 +297,51 @@ exec python3 -m http.server "${2#--port=}" --bind 127.0.0.1
         assert_eq!(rows[0]["state"], "ready");
         assert_eq!(rows[0]["form"], "resident");
         assert!(rows[0]["detail"]["port"].as_u64().is_some());
+    }
+
+    #[tokio::test]
+    async fn open_design_registers_idle_and_respects_desktop_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut state, host, _) = crate::server::tests::capability_state().await;
+        state.resident_components = Arc::new(registry(dir.path()));
+        let component = state.resident_components.get("open-design").unwrap();
+        assert_eq!(
+            component.status().state,
+            agent24_components::ComponentState::Absent
+        );
+        let app = crate::server::build_router(state.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/components/open-design/report")
+                    .header("authorization", format!("Bearer {host}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"state":"ready"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        let listed = crate::component_routes::host_components_json(&state).await;
+        let rows: Vec<_> = listed["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["id"] == "open-design" || row["reason"] == "duplicate")
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["state"], "ready");
+        for action in [Action::Install, Action::Start] {
+            assert_eq!(
+                run(&state, "open-design", action).await.status(),
+                StatusCode::CONFLICT
+            );
+        }
+        assert_eq!(
+            component.status().state,
+            agent24_components::ComponentState::Absent
+        );
     }
 
     #[test]

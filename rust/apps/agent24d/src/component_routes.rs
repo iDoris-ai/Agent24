@@ -1281,21 +1281,20 @@ async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
     items.push(documents_item(state, &reports));
     items.extend(os_module_items(state, &reports));
     items.push(knowledge_item(&state.knowledge_host, now).await);
-    items.push(desktop_item(state, "open-design", now));
-    items.push(desktop_item(state, "weknora-lite", now));
     let mut residents = resident_items(state);
-    // Until the desktop switches to the lifecycle API, keep its live report
-    // when the kernel has no running reader of its own.
-    let desktop = desktop_item(state, "ark", now);
-    if let Some(ark) = residents.iter_mut().find(|item| item.id == "ark") {
-        if matches!(
-            ark.state,
-            ComponentState::Absent | ComponentState::Installed
-        ) && desktop.reason.as_deref() != Some("not_reported")
-        {
-            *ark = desktop;
+    for &id in DESKTOP_OWNED {
+        let desktop = desktop_item(state, id, now);
+        if let Some(index) = residents.iter().position(|item| item.id == id) {
+            let resident = residents.remove(index);
+            if !matches!(
+                resident.state,
+                ComponentState::Absent | ComponentState::Installed
+            ) || desktop.reason.as_deref() == Some("not_reported")
+            {
+                items.push(resident);
+                continue;
+            }
         }
-    } else {
         items.push(desktop);
     }
     items.extend(residents);

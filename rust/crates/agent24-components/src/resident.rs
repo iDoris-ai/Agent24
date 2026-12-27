@@ -14,6 +14,7 @@
 //! they share is kept: the leader is not reaped until every signal has been sent.
 
 mod ark;
+mod open_design;
 
 use crate::{
     ComponentLock, ComponentState, DownloadError, DownloadOptions, Form, SignatureVerifier,
@@ -105,6 +106,7 @@ struct Running {
 enum ResidentLock {
     Release(Box<ComponentLock>),
     Ark(Box<ark::Ark>),
+    OpenDesign(Box<open_design::OpenDesign>),
 }
 
 pub struct ResidentComponent {
@@ -149,6 +151,7 @@ impl ResidentComponent {
         let run = match &lock {
             ResidentLock::Release(lock) => lock.run.clone()?,
             ResidentLock::Ark(ark) => ark.run.clone(),
+            ResidentLock::OpenDesign(od) => od.lock.run.clone(),
         };
         if run.form != RunForm::Resident {
             return None;
@@ -168,6 +171,7 @@ impl ResidentComponent {
         let installed = match &this.lock {
             ResidentLock::Release(lock) => this.version_dir(lock).is_dir(),
             ResidentLock::Ark(ark) => ark.installed(&this.base()),
+            ResidentLock::OpenDesign(od) => od.installed(&this.base()),
         };
         if installed {
             this.shared().state = ComponentState::Installed;
@@ -178,7 +182,7 @@ impl ResidentComponent {
     pub fn release_lock(&self) -> Option<&ComponentLock> {
         match &self.lock {
             ResidentLock::Release(lock) => Some(lock),
-            ResidentLock::Ark(_) => None,
+            ResidentLock::Ark(_) | ResidentLock::OpenDesign(_) => None,
         }
     }
 
@@ -186,6 +190,7 @@ impl ResidentComponent {
         match &self.lock {
             ResidentLock::Release(lock) => (&lock.id, &lock.version),
             ResidentLock::Ark(ark) => (&ark.id, &ark.version),
+            ResidentLock::OpenDesign(od) => (&od.lock.id, &od.lock.version),
         }
     }
 
@@ -283,6 +288,7 @@ impl ResidentComponent {
         let result: Result<(), ResidentError> = async {
             let lock = match &self.lock {
                 ResidentLock::Ark(ark) => return ark.install(self.base()).await,
+                ResidentLock::OpenDesign(od) => return od.install(self.base(), &self.opts).await,
                 ResidentLock::Release(lock) => lock,
             };
             let archive = self.archive(lock).await?;
@@ -376,11 +382,16 @@ impl ResidentComponent {
         Ok(installed.binary())
     }
 
-    async fn launch(&self) -> Result<(Running, u16), ResidentError> {
+    async fn command(&self) -> Result<(tokio::process::Command, Option<u16>), ResidentError> {
         let start = |e: std::io::Error| ResidentError::Start(e.to_string());
         let data = self.base().join("data");
-        crate::storage::private_directory(&data).map_err(start)?;
+        if !matches!(self.lock, ResidentLock::OpenDesign(_)) {
+            crate::storage::private_directory(&data).map_err(start)?;
+        }
         let (binary, extra) = match &self.lock {
+            ResidentLock::OpenDesign(od) => {
+                return Ok((od.command(self.base(), &self.opts).await?, None));
+            }
             ResidentLock::Release(lock) => (self.release_binary(lock).await?, Vec::new()),
             ResidentLock::Ark(ark) => ark.launch(&self.base())?,
         };
@@ -388,11 +399,6 @@ impl ResidentComponent {
             .and_then(|l| l.local_addr())
             .map_err(start)?
             .port();
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.base().join("component.log"))
-            .map_err(start)?;
         let data_text = data.to_string_lossy();
         let args = self.run.args.iter().map(|a| {
             a.replace("{port}", &port.to_string())
@@ -408,9 +414,25 @@ impl ResidentComponent {
                 ["PATH", "HOME", "TMPDIR", "LANG"]
                     .into_iter()
                     .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
-            )
+            );
+        Ok((command, Some(port)))
+    }
+
+    async fn launch(&self) -> Result<(Running, u16), ResidentError> {
+        let start = |e: std::io::Error| ResidentError::Start(e.to_string());
+        let (mut command, port) = self.command().await?;
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.base().join("component.log"))
+            .map_err(start)?;
+        command
             .stdin(Stdio::null())
-            .stdout(log.try_clone().map_err(start)?)
+            .stdout(if port.is_some() {
+                log.try_clone().map_err(start)?.into()
+            } else {
+                Stdio::piped()
+            })
             .stderr(log)
             // Its own group, so stop reaches helpers the component spawned.
             .process_group(0)
@@ -422,22 +444,46 @@ impl ResidentComponent {
             .and_then(Pid::from_raw)
             .ok_or_else(|| ResidentError::Start("the spawned process has no pid".into()))?;
 
-        if let Err(reason) = self.wait_ready(group, port).await {
-            stop_group(&mut child, group, Instant::now()).await;
-            return Err(ResidentError::Start(reason));
+        let ready = async {
+            let port = match port {
+                Some(port) => port,
+                None => {
+                    open_design::ready_port(
+                        &mut child,
+                        group,
+                        self.identity().1,
+                        self.opts.ready_timeout,
+                    )
+                    .await?
+                }
+            };
+            self.wait_ready(group, port).await?;
+            Ok::<_, String>(port)
         }
+        .await;
+        let port = match ready {
+            Ok(port) => port,
+            Err(reason) => {
+                stop_group(&mut child, group, Instant::now(), false).await;
+                return Err(ResidentError::Start(reason));
+            }
+        };
 
         let (stop, stopped) = oneshot::channel::<Option<Instant>>();
         let shared = self.shared.clone();
-        let grace = self
-            .release_lock()
-            .and_then(|lock| lock.stop_grace_ms)
-            .map_or(DEFAULT_STOP_GRACE, Duration::from_millis);
+        let design = matches!(self.lock, ResidentLock::OpenDesign(_));
+        let grace = if design {
+            Duration::from_secs(15)
+        } else {
+            self.release_lock()
+                .and_then(|lock| lock.stop_grace_ms)
+                .map_or(DEFAULT_STOP_GRACE, Duration::from_millis)
+        };
         let task = tokio::spawn(async move {
             tokio::select! {
                 // The leader ended on its own. Whatever it left in the group goes too.
                 () = leader_exit(group) => {
-                    stop_group(&mut child, group, Instant::now()).await;
+                    stop_group(&mut child, group, Instant::now(), false).await;
                     let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
                     if matches!(shared.state, ComponentState::Ready | ComponentState::Degraded) {
                         shared.state = ComponentState::Failed;
@@ -450,7 +496,7 @@ impl ResidentComponent {
                 kill_by = stopped => {
                     let grace_ends = Instant::now() + grace;
                     let kill_at = kill_by.ok().flatten().map_or(grace_ends, |at| at.min(grace_ends));
-                    stop_group(&mut child, group, kill_at).await
+                    stop_group(&mut child, group, kill_at, design).await
                 }
             }
         });
@@ -459,7 +505,13 @@ impl ResidentComponent {
 
     async fn wait_ready(&self, group: Pid, port: u16) -> Result<(), String> {
         let ark = matches!(self.lock, ResidentLock::Ark(_));
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder();
+        let builder = if matches!(self.lock, ResidentLock::OpenDesign(_)) {
+            builder.redirect(reqwest::redirect::Policy::none())
+        } else {
+            builder
+        };
+        let client = builder
             .no_proxy()
             .timeout(Duration::from_secs(if ark { 1 } else { 2 }))
             .build()
@@ -513,8 +565,12 @@ async fn leader_exit(group: Pid) {
 /// Stop the whole process group: SIGTERM, wait for the leader until `kill_at`, SIGKILL
 /// the group (helpers that outlived the leader included), reap the leader, then wait
 /// until no member is left. Returns whether the group was seen gone.
-async fn stop_group(child: &mut Child, group: Pid, kill_at: Instant) -> bool {
-    let _ = kill_process_group(group, Signal::TERM);
+async fn stop_group(child: &mut Child, group: Pid, kill_at: Instant, leader_only: bool) -> bool {
+    if leader_only {
+        let _ = rustix::process::kill_process(group, Signal::TERM);
+    } else {
+        let _ = kill_process_group(group, Signal::TERM);
+    }
     while !leader_exited(group) && Instant::now() < kill_at {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -583,6 +639,22 @@ impl ResidentRegistry {
                 self.components
                     .insert(component.identity().0.to_owned(), component);
             }
+        }
+        Ok(())
+    }
+
+    pub fn register_open_design(
+        &mut self,
+        opts: &ResidentOptions,
+    ) -> Result<(), serde_json::Error> {
+        let od = open_design::OpenDesign::embedded(opts)?;
+        if let Some(component) = ResidentComponent::with_closing(
+            ResidentLock::OpenDesign(Box::new(od)),
+            opts.clone(),
+            self.closing.clone(),
+        ) {
+            self.components
+                .insert(component.identity().0.to_owned(), component);
         }
         Ok(())
     }

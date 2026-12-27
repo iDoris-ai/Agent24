@@ -222,10 +222,28 @@ fn fetch_client(
 
 async fn fetch_response(
     client: &reqwest::Client,
-    mut url: Url,
+    url: Url,
     policy: &FetchPolicy,
 ) -> Result<reqwest::Response, DownloadError> {
-    for _ in 0..=10 {
+    fetch_with_limit(client, url, policy, 10).await
+}
+
+pub(crate) async fn open_design_response(url: Url) -> Result<reqwest::Response, DownloadError> {
+    let policy = FetchPolicy {
+        #[cfg(test)]
+        http_origin: (url.host_str() == Some("127.0.0.1")).then(|| url.clone()),
+    };
+    let client = fetch_client(&DownloadOptions::default(), &policy)?;
+    fetch_with_limit(&client, url, &policy, 5).await
+}
+
+async fn fetch_with_limit(
+    client: &reqwest::Client,
+    mut url: Url,
+    policy: &FetchPolicy,
+    redirects: usize,
+) -> Result<reqwest::Response, DownloadError> {
+    for _ in 0..=redirects {
         policy.validate(&url)?;
         // Never retain reqwest errors: their Display and Debug may contain
         // signed redirect queries. Only static network diagnostics escape.
