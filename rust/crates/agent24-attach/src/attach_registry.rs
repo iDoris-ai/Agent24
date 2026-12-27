@@ -179,6 +179,8 @@ pub struct AttachDeps {
 /// instead of once per process restart.
 struct Grant {
     offer: Offer,
+    /// Capabilities provided by the module, distinct from the kernel's offer.
+    module_provides: Vec<String>,
     methods_for: MethodsFor,
     /// What [`AttachGrant::kernel_grants`] reported for this admission.
     kernel_grants: Vec<String>,
@@ -192,6 +194,11 @@ fn build_grant(name: &str, manifest: &DomainOsManifest, deps: &AttachDeps) -> Gr
         offer: Offer {
             provides: built.provides,
         },
+        module_provides: manifest
+            .provides()
+            .iter()
+            .map(|p| p.id().to_owned())
+            .collect(),
         methods_for: built.methods_for,
         kernel_grants: built.kernel_grants,
         declared_kernel: manifest
@@ -596,6 +603,23 @@ impl AttachRegistry {
             });
         }
         Ok(())
+    }
+
+    /// Find a connected provider. Sending still goes through [`Self::reserve_ready`].
+    #[must_use]
+    pub fn ready_command_provider(&self, capability: &str, command: &str) -> Option<String> {
+        let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        state.entries.iter().find_map(|(name, entry)| {
+            let live = entry.live_calls.as_ref()?;
+            (live.generation.state() == DrainState::Running
+                && entry
+                    .grant
+                    .module_provides
+                    .iter()
+                    .any(|id| id == capability)
+                && entry.host_commands.iter().any(|c| c == command))
+            .then(|| name.clone())
+        })
     }
 
     /// A3-3 (§6.1 steps ①/②): does `name` exist at all, and if so, does its
@@ -1348,6 +1372,61 @@ mod tests {
 
     fn spawn_real_kernel_calls(methods: Methods) -> KernelCalls {
         spawn_real_kernel_calls_with_module_side(methods).0
+    }
+
+    fn registered_speaker() -> (AttachRegistry, Arc<Generation>) {
+        let registry = AttachRegistry::new(deps());
+        let manifest = DomainOsManifest::from_yaml(
+            "name: voice\nversion: \"1\"\nroute_namespace: /api/v1/voice\n\
+             event_module: voice\ndata_dir: ~/.agent24/os/voice/\n\
+             impl_kind: attached_process\nhost_commands: [speak]\nprovides: [{id: speech-out}]\n",
+        )
+        .unwrap();
+        registry.on_change(&Change::Registered {
+            name: "voice",
+            rotated: false,
+            manifest: &manifest,
+            manifest_digest: "sha256:deadbeef",
+            token_sha256_hex: &"ab".repeat(32),
+            token_id: "tok_1",
+            disabled: false,
+        });
+        let (_, generation, methods) = registry.commit(&accepted("voice", "tok_1")).unwrap();
+        registry
+            .attach_kernel_calls(
+                "voice",
+                &generation,
+                spawn_real_kernel_calls(methods),
+                b"ok\n".to_vec(),
+            )
+            .unwrap();
+        (registry, generation)
+    }
+
+    #[tokio::test]
+    async fn provider_requires_the_declared_capability() {
+        let (registry, _) = registered_speaker();
+        assert_eq!(registry.ready_command_provider("speech-in", "speak"), None);
+    }
+
+    #[tokio::test]
+    async fn provider_requires_the_declared_command() {
+        let (registry, _) = registered_speaker();
+        assert_eq!(registry.ready_command_provider("speech-out", "stop"), None);
+    }
+
+    #[tokio::test]
+    async fn provider_requires_a_live_connection() {
+        let (registry, generation) = registered_speaker();
+        registry.release("voice", &generation);
+        assert_eq!(registry.ready_command_provider("speech-out", "speak"), None);
+    }
+
+    #[tokio::test]
+    async fn provider_requires_a_running_generation() {
+        let (registry, generation) = registered_speaker();
+        assert!(generation.begin_drain(std::time::Instant::now(), std::time::Duration::ZERO));
+        assert_eq!(registry.ready_command_provider("speech-out", "speak"), None);
     }
 
     #[tokio::test]
