@@ -155,6 +155,8 @@ const POLICIES: &[RoutePolicy] = &[
     row("POST", "/api/v1/sessions", Operation::SessionCreate, AssuranceLevel::Everyday),
     row("GET", "/api/v1/sessions", Operation::SessionRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/sessions/{id}", Operation::SessionRead, AssuranceLevel::Everyday),
+    // Same everyday write as creating a session.
+    row("PATCH", "/api/v1/sessions/{id}", Operation::SessionCreate, AssuranceLevel::Everyday),
     row("GET", "/api/v1/sessions/{id}/source-floor", Operation::SessionRead, AssuranceLevel::Everyday),
     row("POST", "/api/v1/runs", Operation::RunCreate, AssuranceLevel::Everyday),
     row("GET", "/api/v1/runs", Operation::RunRead, AssuranceLevel::Everyday),

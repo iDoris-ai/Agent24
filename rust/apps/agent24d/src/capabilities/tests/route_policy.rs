@@ -410,6 +410,14 @@ fn section_3_rows_match_operation_and_level() {
         });
     }
 
+    // R-29: rename and archive. Everyday, same operation as creating a session.
+    fixed.push(DesignRow {
+        method: "PATCH".into(),
+        path: "/sessions/{id}".into(),
+        operation: "SessionCreate".into(),
+        level: AssuranceLevel::Everyday,
+    });
+
     let mut catalog = BTreeSet::new();
     for policy in policies() {
         assert!(

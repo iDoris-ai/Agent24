@@ -415,6 +415,11 @@ pub struct Session {
     pub workspace_id: Option<crate::WorkspaceId>,
     pub created_at: String,
     pub updated_at: String,
+    /// When this session was archived. Null while it is active.
+    /// Absent on an older payload reads as not archived.
+    #[serde(default)]
+    #[schemars(required)]
+    pub archived_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -430,6 +435,16 @@ pub struct SessionCreate {
 
 fn default_channel() -> String {
     "desktop".to_owned()
+}
+
+/// `PATCH /api/v1/sessions/{id}`. At least one field is set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionPatch {
+    #[serde(default)]
+    pub title: Option<String>,
+    /// `true` archives; `false` clears `archived_at`.
+    #[serde(default)]
+    pub archived: Option<bool>,
 }
 
 // ── Run ──────────────────────────────────────────────────────────────────────

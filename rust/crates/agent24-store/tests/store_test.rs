@@ -70,6 +70,7 @@ async fn session_roundtrip() {
         workspace_id: None,
         created_at: TS.to_owned(),
         updated_at: TS.to_owned(),
+        archived_at: None,
     };
     store.insert_session(&s).await.unwrap();
     assert_eq!(store.get_session("sess_1").await.unwrap().unwrap(), s);
@@ -88,6 +89,7 @@ async fn assistant_session_mapping_is_scoped_to_module_and_unique() {
                 workspace_id: None,
                 created_at: TS.to_owned(),
                 updated_at: TS.to_owned(),
+                archived_at: None,
             })
             .await
             .unwrap();
@@ -710,6 +712,7 @@ async fn same_second_rows_come_back_in_a_defined_order() {
                 workspace_id: None,
                 created_at: at.to_owned(),
                 updated_at: at.to_owned(),
+                archived_at: None,
             })
             .await
             .unwrap();

@@ -527,7 +527,10 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             "/api/v1/sessions",
             post(crate::runs::create_session).get(crate::runs::list_sessions),
         )
-        .route("/api/v1/sessions/{id}", get(crate::runs::get_session))
+        .route(
+            "/api/v1/sessions/{id}",
+            get(crate::runs::get_session).patch(crate::runs::patch_session),
+        )
         // KB-SOP-01a (#1669): read only; see source_floor.rs.
         .route(
             "/api/v1/sessions/{id}/source-floor",

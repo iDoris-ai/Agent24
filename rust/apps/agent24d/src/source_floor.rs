@@ -174,6 +174,7 @@ mod tests {
                     workspace_id: None,
                     created_at: now.clone(),
                     updated_at: now,
+                    archived_at: None,
                 };
                 state.store.insert_session(&session).await.unwrap();
             }

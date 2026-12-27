@@ -26,6 +26,15 @@ pub enum SessionAction {
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
+    /// 改标题
+    Rename { id: String, title: String },
+    /// 归档；`--undo` 取消归档
+    Archive {
+        id: String,
+        /// 取消归档
+        #[arg(long)]
+        undo: bool,
+    },
 }
 
 #[derive(clap::Subcommand)]
@@ -213,11 +222,60 @@ impl View {
 }
 
 pub async fn session(action: SessionAction) -> Result<(), String> {
-    let (read, json) = match action {
-        SessionAction::List { json } => (Read::Sessions, json),
-        SessionAction::Get { id, json } => (Read::Session { id }, json),
-    };
-    run(read, json).await
+    match action {
+        SessionAction::List { json } => run(Read::Sessions, json).await,
+        SessionAction::Get { id, json } => run(Read::Session { id }, json).await,
+        SessionAction::Rename { id, title } => {
+            patch_session(&id, serde_json::json!({ "title": title })).await
+        }
+        SessionAction::Archive { id, undo } => {
+            patch_session(&id, serde_json::json!({ "archived": !undo })).await
+        }
+    }
+}
+
+async fn patch_session(id: &str, body: Value) -> Result<(), String> {
+    reject_blank(id)?;
+    let ep = super::connect().await?;
+    let result = async {
+        let response = super::bearer(
+            &ep,
+            super::client()
+                .patch(format!(
+                    "{}/api/v1/sessions/{}",
+                    ep.base,
+                    super::qs_encode(id)
+                ))
+                .json(&body),
+        )
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+        let status = response.status();
+        let text = response.text().await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(format!("daemon returned {status}: {text}"));
+        }
+        let parsed: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("daemon returned {status} but the body is not JSON: {e}"))?;
+        render(
+            &parsed,
+            View::one(&[
+                "id",
+                "title",
+                "channel",
+                "workspace_id",
+                "created_at",
+                "updated_at",
+                "archived_at",
+            ]),
+        )
+    }
+    .await;
+    super::finish(ep).await;
+    println!("{}", result?);
+    Ok(())
 }
 
 pub async fn run_cmd(action: RunAction) -> Result<(), String> {
@@ -362,6 +420,7 @@ fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
                 "workspace_id",
                 "created_at",
                 "updated_at",
+                "archived_at",
             ]),
         ),
         Read::Run { id } => (

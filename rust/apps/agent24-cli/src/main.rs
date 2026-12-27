@@ -151,7 +151,7 @@ enum Command {
         #[command(subcommand)]
         action: package_integrity::Action,
     },
-    /// 会话：列出或读取一条（只读）
+    /// 会话：列出、读取、改名、归档
     Session {
         #[command(subcommand)]
         action: query::SessionAction,

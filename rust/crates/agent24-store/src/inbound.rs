@@ -2124,7 +2124,7 @@ mod tests {
 
         let store = Store::open(&path).await.unwrap();
         // 0034 入站表 + 0035 游标 + 0036 技能表 + 0037 来源种类；升级后旧行不变，schema 停在当前最新。
-        assert_eq!(store.latest_applied_migration().await.unwrap(), 39);
+        assert_eq!(store.latest_applied_migration().await.unwrap(), 41);
         let cursor_table: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inbound_cursor'",
         )
@@ -2512,6 +2512,7 @@ mod tests {
             workspace_id: None,
             created_at: "2026-11-11T00:00:00Z".to_owned(),
             updated_at: "2026-11-11T00:00:00Z".to_owned(),
+            archived_at: None,
         }
     }
 

@@ -221,12 +221,9 @@ async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
         assert_eq!(run.status, RunStatus::Completed, "{origin:?}: {run:?}");
 
         let tags = store.list_run_source_tags(&run.id).await.unwrap();
-        let [tag] = skill_tags(&tags)
-            .to_vec()
-            .try_into()
-            .unwrap_or_else(|_| {
-                panic!("exactly one skill tag: {tags:?}");
-            });
+        let [tag] = skill_tags(&tags).to_vec().try_into().unwrap_or_else(|_| {
+            panic!("exactly one skill tag: {tags:?}");
+        });
         assert_eq!(tag.source.source_id, "skill_text:weekly-report");
         assert_eq!(tag.source.mode, SourceMode::LocalOnly);
         let pin = store.get_run_skill_pin(&run.id).await.unwrap().unwrap();
@@ -352,12 +349,9 @@ async fn the_skill_label_commits_with_the_segment_before_the_user_input_label() 
     let run = wait_terminal(&store, &run.id).await;
     assert_eq!(run.status, RunStatus::Failed);
     let tags = store.list_run_source_tags(&run.id).await.unwrap();
-    let [tag] = skill_tags(&tags)
-        .to_vec()
-        .try_into()
-        .unwrap_or_else(|_| {
-            panic!("the skill label is stored first: {tags:?}");
-        });
+    let [tag] = skill_tags(&tags).to_vec().try_into().unwrap_or_else(|_| {
+        panic!("the skill label is stored first: {tags:?}");
+    });
     assert_eq!(tag.source.classification, SourceClassification::Unknown);
     assert_eq!(tags.len(), 1, "no user-input label was written: {tags:?}");
 }
@@ -449,6 +443,7 @@ async fn a_workspace_bound_session_with_a_skill_id_is_refused_at_admission() {
             workspace_id: Some(agent24_protocol::WorkspaceId::parse(WORKSPACE_ID).unwrap()),
             created_at: "2026-09-19T00:00:00.000Z".into(),
             updated_at: "2026-09-19T00:00:00.000Z".into(),
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -932,12 +927,9 @@ async fn cold_restart(delete_label: bool) {
         );
         assert!(!segment.contains("MOVED-SECOND-TEXT"));
         let tags = store.list_run_source_tags(&run.id).await.unwrap();
-        let [tag] = skill_tags(&tags)
-            .to_vec()
-            .try_into()
-            .unwrap_or_else(|_| {
-                panic!("one skill tag: {tags:?}");
-            });
+        let [tag] = skill_tags(&tags).to_vec().try_into().unwrap_or_else(|_| {
+            panic!("one skill tag: {tags:?}");
+        });
         assert_eq!(
             tag.source.classification,
             match origin {
