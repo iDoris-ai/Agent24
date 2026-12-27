@@ -1,10 +1,11 @@
 //! Hash-verified Hyphae binaries.
 //!
 //! `hyphae.lock.json` is Hyphae's published schema-2 `ComponentLock` (ADR-038 D2,
-//! copied byte for byte). This crate only *embeds* it ([`HYPHAE_LOCK_JSON`]): it
-//! must stay free of HTTP clients (COMM-5b), so the strict parser lives in
-//! `agent24-components` and agent24d is the one that reads digests, the release
-//! location and the signing policy out of it. [`VerifiedBinary::install`] is the
+//! copied byte for byte). This crate embeds it ([`HYPHAE_LOCK_JSON`]) and reads
+//! only the component id ([`HYPHAE_COMPONENT_ID`]). It must stay free of HTTP
+//! clients (COMM-5b), so the strict parser lives in `agent24-components` and
+//! agent24d is the one that reads digests, the release location and the signing
+//! policy out of it. [`VerifiedBinary::install`] is the
 //! *only* way to obtain a [`VerifiedBinary`]: it reads the candidate binary into
 //! memory once, hashes those bytes, and — only on a match with the caller's
 //! expected digest — has an isolated child write a copy, re-verifies it, and
@@ -22,8 +23,87 @@ use std::process::{Command, Stdio};
 use sha2::{Digest, Sha256};
 
 /// Hyphae's published `hyphae.lock.json` (schema 2), embedded at compile time.
-/// Parse it with `agent24_components::ComponentLock::parse`; nothing here reads it.
+/// Parse it with `agent24_components::ComponentLock::parse`.
 pub const HYPHAE_LOCK_JSON: &str = include_str!("../hyphae.lock.json");
+
+/// Component id from the embedded lock's top-level `id`.
+pub const HYPHAE_COMPONENT_ID: &str = top_level_string_field(HYPHAE_LOCK_JSON, b"id");
+
+/// Top-level JSON string field. Not a lock parser: schema checks stay in
+/// `agent24-components`, which this crate cannot depend on (COMM-5b).
+const fn top_level_string_field<'a>(json: &'a str, key: &[u8]) -> &'a str {
+    let bytes = json.as_bytes();
+    let mut i = 0;
+    let mut depth = 0u32;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'"' {
+            let start = i + 1;
+            i = end_of_json_string(bytes, start);
+            let content_end = i.saturating_sub(1);
+            if depth == 1 && bytes_eq_range(bytes, start, content_end, key) {
+                i = skip_ws(bytes, i);
+                if i < bytes.len() && bytes[i] == b':' {
+                    i = skip_ws(bytes, i + 1);
+                    if i < bytes.len() && bytes[i] == b'"' {
+                        let value_start = i + 1;
+                        let value_end = end_of_json_string(bytes, value_start);
+                        return slice_at(json, value_start, value_end.saturating_sub(1));
+                    }
+                }
+            }
+            continue;
+        }
+        if c == b'{' || c == b'[' {
+            depth += 1;
+        } else if (c == b'}' || c == b']') && depth > 0 {
+            depth -= 1;
+        }
+        i += 1;
+    }
+    panic!("hyphae.lock.json is missing a top-level string field")
+}
+
+const fn end_of_json_string(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += if i + 1 < bytes.len() { 2 } else { 1 };
+            continue;
+        }
+        if bytes[i] == b'"' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    i
+}
+
+const fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\n' | b'\r' | b'\t') {
+        i += 1;
+    }
+    i
+}
+
+const fn bytes_eq_range(bytes: &[u8], start: usize, end: usize, key: &[u8]) -> bool {
+    if end < start || end - start != key.len() || end > bytes.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < key.len() {
+        if bytes[start + i] != key[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn slice_at(text: &str, start: usize, end: usize) -> &str {
+    let (_, tail) = text.split_at(start);
+    let (mid, _) = tail.split_at(end - start);
+    mid
+}
 
 /// A sha256 digest, compared by raw bytes (not string case).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -278,6 +358,12 @@ mod tests {
     use super::*;
 
     const SAMPLE_SHA: &str = "bc30dcf7bcf8b5c1865a3e995518c2bdab224bd8d6a3a064c4d7fc780de5e2b7";
+
+    #[test]
+    fn component_id_matches_the_strict_lock_parser() {
+        let lock = agent24_components::ComponentLock::parse(HYPHAE_LOCK_JSON).unwrap();
+        assert_eq!(HYPHAE_COMPONENT_ID, lock.id);
+    }
 
     #[test]
     fn install_parent_never_opens_executable_inode_for_writing() {
