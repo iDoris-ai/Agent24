@@ -43,6 +43,8 @@ enum HttpMode {
     /// 403 presence_required until the right grant arrives, then 201.
     ElevateThenCreate,
     ElevateThenReply(&'static str),
+    /// 200 immediately, with or without an elevation grant.
+    DirectOk(&'static str),
     /// 201 immediately.
     CreateDirect,
     /// 403 presence_required, and 403 elevation_invalid even with a grant.
@@ -130,7 +132,7 @@ fn spawn_http_recording(
                 continue;
             }
             assert!(
-                matches!(mode, HttpMode::ElevateThenReply(_))
+                matches!(mode, HttpMode::ElevateThenReply(_) | HttpMode::DirectOk(_))
                     || line.starts_with("POST /api/v1/attached ")
                     || line.starts_with("POST /api/v1/os/agentear/delegation ")
                     || line.starts_with("PUT /api/v1/os/trusted-teams/")
@@ -160,6 +162,9 @@ fn spawn_http_recording(
                 "token_id": "tok_00000000"
             });
             match mode {
+                HttpMode::DirectOk(reply) => {
+                    respond(&mut stream, "200 OK", &serde_json::from_str(reply).unwrap());
+                }
                 HttpMode::ElevateThenReply(reply) if has_grant => {
                     respond(&mut stream, "200 OK", &serde_json::from_str(reply).unwrap());
                 }
@@ -922,6 +927,135 @@ fn assert_elevated_write(args: &[&str], method: &str, path: &str, reply: &'stati
     assert_eq!(frames[1]["method"], method);
     assert_eq!(frames[1]["path"], path);
     assert_eq!(frames[1]["body_sha256"], sha256_hex(&posts[0].body));
+}
+
+fn run_enrolled(home: &Path, args: &[&str]) -> (bool, String, String) {
+    let mut child = signature_command::clear_command(env!("CARGO_BIN_EXE_agent24"))
+        .env("PATH", os_path())
+        .env("HOME", home)
+        .env("AGENT24D_BIN", home.join("no-spawned-daemon"))
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            let _ = child.wait();
+            panic!("CLI exceeded the 15 second test deadline");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `PATCH /api/v1/attached/{name}` is ModuleAdmin. The daemon answers
+/// `403 presence_required`, the CLI elevates on the same enrolment connection,
+/// then retries with `X-Agent24-Elevation` and the same body bytes.
+/// Replacing `send_elevating` in `execute_attached_update` with a plain
+/// request leaves that 403 in place and this test fails.
+fn assert_attached_update_elevates(enabled: bool) {
+    let home = tmp_home();
+    let verb = if enabled { "enable" } else { "disable" };
+    let fake = start(
+        HttpMode::ElevateThenReply(r#"{"modules":[]}"#),
+        script(pending_then(elevated())),
+        home.path(),
+    );
+    let (ok, stdout, stderr) = run_enrolled(home.path(), &["os", "attach", verb, "agentear"]);
+    assert!(ok, "stdout={stdout} stderr={stderr}");
+    assert!(stdout.contains(&format!("{verb}d agentear")), "{stdout}");
+    assert!(
+        stderr.contains("Waiting for approval in the Agent24 app"),
+        "{stderr}"
+    );
+    assert_no_secret(&stdout, &stderr);
+    let posts = fake.posts.lock().unwrap();
+    assert_eq!(posts.len(), 2, "first request, then the elevated retry");
+    assert!(!posts[0].headers.contains_key("x-agent24-elevation"));
+    assert_eq!(posts[1].headers["x-agent24-elevation"], GRANT);
+    assert_eq!(posts[0].body, posts[1].body);
+    let expect: Value = serde_json::from_slice(&posts[0].body).unwrap();
+    assert_eq!(expect, json!({"enabled": enabled}));
+    let requests = fake.requests.lock().unwrap();
+    let patches: Vec<_> = requests
+        .iter()
+        .filter(|(line, _)| line.starts_with("PATCH /api/v1/attached/agentear "))
+        .collect();
+    assert_eq!(patches.len(), 2, "{requests:?}");
+    let frames = fake.frames.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["op"], "hello");
+    assert_eq!(frames[1]["op"], "elevate");
+    assert_eq!(frames[1]["method"], "PATCH");
+    assert_eq!(frames[1]["path"], "/api/v1/attached/agentear");
+    assert_eq!(frames[1]["body_sha256"], sha256_hex(&posts[0].body));
+}
+
+#[test]
+fn capabilities_attached_enable_elevates() {
+    assert_attached_update_elevates(true);
+}
+
+#[test]
+fn capabilities_attached_disable_elevates() {
+    assert_attached_update_elevates(false);
+}
+
+/// Revoke stays Everyday: a direct 200 never opens an elevation round.
+/// An `elevate` frame, an elevation header, or the approval wait fails this.
+fn assert_revoke_does_not_elevate(args: &[&str], path_prefix: &str) {
+    let home = tmp_home();
+    let fake = start(
+        HttpMode::DirectOk(r#"{"status":"revoked"}"#),
+        script(vec![]),
+        home.path(),
+    );
+    let (ok, stdout, stderr) = run_enrolled(home.path(), args);
+    assert!(ok, "stdout={stdout} stderr={stderr}");
+    let body: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(body["status"], "revoked");
+    assert!(!stderr.contains("Waiting"), "{stderr}");
+    assert_no_secret(&stdout, &stderr);
+    let posts = fake.posts.lock().unwrap();
+    assert_eq!(posts.len(), 1, "one request and no elevated retry");
+    assert!(!posts[0].headers.contains_key("x-agent24-elevation"));
+    let requests = fake.requests.lock().unwrap();
+    let hits: Vec<_> = requests
+        .iter()
+        .filter(|(line, _)| line.starts_with(path_prefix))
+        .collect();
+    assert_eq!(hits.len(), 1, "{requests:?}");
+    let frames = fake.frames.lock().unwrap();
+    assert_eq!(frames.len(), 1, "only hello; no elevate");
+    assert_eq!(frames[0]["op"], "hello");
+}
+
+#[test]
+fn capabilities_module_revoke_does_not_elevate() {
+    assert_revoke_does_not_elevate(
+        &["module-consents", "revoke", "m1", "--json"],
+        "DELETE /api/v1/module-consents/modules/m1 HTTP",
+    );
+}
+
+#[test]
+fn capabilities_module_revoke_tool_does_not_elevate() {
+    assert_revoke_does_not_elevate(
+        &["module-consents", "revoke-tool", "m1", "t1", "--json"],
+        "DELETE /api/v1/module-consents/modules/m1/tools/t1 HTTP",
+    );
 }
 
 #[test]
