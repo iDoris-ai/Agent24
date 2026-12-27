@@ -97,6 +97,47 @@ fn outcome_from_row(row: OutcomeColumns) -> Result<RunOutcome> {
 }
 
 impl Store {
+    /// Only the persisted approval decision distinguishes a human denial
+    /// from a tool blocked by policy or a timeout.
+    pub async fn record_implicit_run_outcome(
+        &self,
+        run_id: &str,
+        delivery_tool: Option<&str>,
+        now: &str,
+    ) -> Result<()> {
+        let denied: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM approvals
+             WHERE run_id = ? AND status = 'denied' AND json_extract(decision, '$.type') = 'deny')",
+        )
+        .bind(run_id)
+        .fetch_one(self.pool())
+        .await?;
+        let receipt: Option<(String, String)> = sqlx::query_as(
+            "SELECT id, ended_at FROM tool_calls
+             WHERE run_id = ? AND tool = ? AND status = 'completed'
+             ORDER BY ended_at DESC, id DESC LIMIT 1",
+        )
+        .bind(run_id)
+        .bind(delivery_tool)
+        .fetch_optional(self.pool())
+        .await?;
+        if !denied && receipt.is_none() {
+            return Ok(());
+        }
+        self.upsert_run_outcome(&RunOutcome {
+            run_id: run_id.to_owned(),
+            verdict: denied.then_some(RunVerdict::Returned),
+            verdict_source: VerdictSource::Implicit,
+            delivery: receipt.map(|(id, completed_at)| {
+                serde_json::json!({ "tool_call_id": id, "completed_at": completed_at })
+            }),
+            redo_of_run_id: None,
+            note: None,
+            updated_at: now.to_owned(),
+        })
+        .await
+    }
+
     pub async fn record_delivery(&self, run_id: &str, delivery: &Value) -> Result<()> {
         sqlx::query(
             "INSERT INTO run_outcomes (run_id, verdict_source, delivery, updated_at)
@@ -260,6 +301,53 @@ mod tests {
         human.updated_at = "2026-12-27T03:00:00Z".to_owned();
         store.upsert_run_outcome(&human).await.unwrap();
         assert_eq!(store.get_run_outcome("run_1").await.unwrap(), Some(human));
+    }
+
+    #[tokio::test]
+    async fn implicit_signals_are_scoped_to_the_run_and_declared_delivery() {
+        let store = store_with_run("first").await;
+        sqlx::query(
+            "INSERT INTO runs (id, status, input, usage, created_at)
+             VALUES ('second', 'completed', '{}', '{}', '2026-12-27T00:00:00Z')",
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO approvals (id, run_id, tool_call_id, kind, summary, payload,
+                available_decisions, status, decision, expires_at, created_at)
+             VALUES ('a', 'first', 'tc1', 'module', 'send', '{}', '[\"deny\"]',
+                     'denied', '{\"type\":\"deny\"}', 'later', 'now')",
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tool_calls (id, run_id, tool, input, status, started_at, ended_at)
+             VALUES ('tc2', 'first', 'send', '{}', 'completed', 'start', 'end')",
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        store
+            .record_implicit_run_outcome("second", Some("send"), "now")
+            .await
+            .unwrap();
+        assert!(store.get_run_outcome("second").await.unwrap().is_none());
+        store
+            .record_implicit_run_outcome("first", None, "now")
+            .await
+            .unwrap();
+        let returned = store.get_run_outcome("first").await.unwrap().unwrap();
+        assert_eq!(returned.verdict, Some(RunVerdict::Returned));
+        assert!(returned.delivery.is_none());
+        store
+            .record_implicit_run_outcome("first", Some("send"), "now")
+            .await
+            .unwrap();
+        let both = store.get_run_outcome("first").await.unwrap().unwrap();
+        assert_eq!(both.verdict, Some(RunVerdict::Returned));
+        assert_eq!(both.delivery.unwrap()["tool_call_id"], "tc2");
     }
 
     #[tokio::test]
