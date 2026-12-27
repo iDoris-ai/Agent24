@@ -500,6 +500,11 @@ struct RawManifest {
     /// not that every capability is provided. Ids use the capability-id rule.
     #[serde(default)]
     provides: Vec<RawProvide>,
+    /// Event kinds that raise a system notification. `None` means the key was
+    /// omitted (legacy manifests). `Some` is the declared list, including an
+    /// empty one.
+    #[serde(default)]
+    notifies: Option<Vec<String>>,
     /// Declared here ONLY so `deny_unknown_fields` does not reject the very
     /// fields step one just read. Their values are consumed by
     /// [`ManifestEnvelope`]; re-reading them here would be reading the same
@@ -568,6 +573,8 @@ pub struct DomainOsManifest {
     host_commands: Vec<String>,
     tools: Vec<tool::ToolDeclaration>,
     provides: Vec<CapabilityProvide>,
+    /// `None` when the manifest omitted `notifies`.
+    notifies: Option<Vec<String>>,
     /// The kernel protocol the manifest requires; 0 when it names none.
     min_daemon_protocol: u64,
     integrity: Option<PackageIntegrity>,
@@ -1107,6 +1114,7 @@ impl DomainOsManifest {
             spawn: raw.spawn,
             tools,
             provides,
+            notifies: raw.notifies,
             min_daemon_protocol: min_protocol.unwrap_or(0),
             integrity: raw.integrity.map(|integrity| PackageIntegrity {
                 manifest: integrity.manifest,
@@ -1240,6 +1248,14 @@ impl DomainOsManifest {
     /// `provides` — the package has not declared any, which is not an error.
     pub fn provides(&self) -> &[CapabilityProvide] {
         &self.provides
+    }
+
+    /// Event kinds that raise a system notification.
+    ///
+    /// `None` means the manifest omitted `notifies`. `Some` is the declared
+    /// list; an empty slice declares none.
+    pub fn notifies(&self) -> Option<&[String]> {
+        self.notifies.as_deref()
     }
 
     /// Whether the module speaks the protocol that grants need (K1-6a-G
@@ -1671,6 +1687,24 @@ impl_kind: in_process_crate
         assert_eq!(m.kernel_capabilities(), &[Capability::Events]);
         assert_eq!(m.ui_entry(), None);
         assert!(m.provides().is_empty());
+        assert_eq!(m.notifies(), None);
+    }
+
+    #[test]
+    fn manifest_accepts_notifies() {
+        let omitted = DomainOsManifest::from_yaml(SIN90_YAML).unwrap();
+        assert_eq!(omitted.notifies(), None);
+
+        let declared = format!("{SIN90_YAML}notifies: [\"reminder.due\", \"shift.ended\"]\n");
+        let manifest = DomainOsManifest::from_yaml(&declared).unwrap();
+        assert_eq!(
+            manifest.notifies(),
+            Some(&["reminder.due".to_owned(), "shift.ended".to_owned()][..])
+        );
+
+        let empty = format!("{SIN90_YAML}notifies: []\n");
+        let manifest = DomainOsManifest::from_yaml(&empty).unwrap();
+        assert_eq!(manifest.notifies(), Some(&[][..]));
     }
 
     #[test]
