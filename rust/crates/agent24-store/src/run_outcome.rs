@@ -97,7 +97,6 @@ fn outcome_from_row(row: OutcomeColumns) -> Result<RunOutcome> {
 }
 
 impl Store {
-<<<<<<< HEAD
     pub async fn record_delivery(&self, run_id: &str, delivery: &Value) -> Result<()> {
         sqlx::query(
             "INSERT INTO run_outcomes (run_id, verdict_source, delivery, updated_at)
@@ -110,7 +109,8 @@ impl Store {
         .execute(self.pool())
         .await?;
         Ok(())
-=======
+    }
+
     /// Update only the explicit label fields. Capture the previous verdict
     /// under the same write lock as the change and its audit entry.
     pub async fn write_run_verdict(
@@ -151,7 +151,6 @@ impl Store {
         Self::append_verified_audit_tx(&mut tx, now, actor, "run.outcome.write", &detail).await?;
         tx.commit().await?;
         Ok(outcome)
->>>>>>> origin/ab/ui
     }
 
     /// Insert the label, or replace the row for the same run.
