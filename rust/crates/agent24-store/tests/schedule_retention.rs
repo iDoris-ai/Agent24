@@ -17,6 +17,7 @@ fn fixture(id: &str) -> (Schedule, Run) {
             prompt: "wake".into(),
             session_id: None,
             model_override: None,
+            skill_id: None,
         }),
         delivery: vec![],
         last_run_at: None,
