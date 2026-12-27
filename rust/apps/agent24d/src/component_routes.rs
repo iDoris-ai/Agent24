@@ -1266,7 +1266,9 @@ fn resident_items(state: &AppState) -> Vec<Item> {
                 i.version = Some(status.version);
                 i.reason = status.reason;
                 i.detail = status.port.map(|port| json!({ "port": port }));
-                i.provides = Item::provides_of(component.lock());
+                if let Some(lock) = component.release_lock() {
+                    i.provides = Item::provides_of(lock);
+                }
             })
         })
         .collect()
@@ -1281,8 +1283,22 @@ async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
     items.push(knowledge_item(&state.knowledge_host, now).await);
     items.push(desktop_item(state, "open-design", now));
     items.push(desktop_item(state, "weknora-lite", now));
-    items.push(desktop_item(state, "ark", now));
-    items.extend(resident_items(state));
+    let mut residents = resident_items(state);
+    // Until the desktop switches to the lifecycle API, keep its live report
+    // when the kernel has no running reader of its own.
+    let desktop = desktop_item(state, "ark", now);
+    if let Some(ark) = residents.iter_mut().find(|item| item.id == "ark") {
+        if matches!(
+            ark.state,
+            ComponentState::Absent | ComponentState::Installed
+        ) && desktop.reason.as_deref() != Some("not_reported")
+        {
+            *ark = desktop;
+        }
+    } else {
+        items.push(desktop);
+    }
+    items.extend(residents);
     items.extend(mcp_items(state));
     dedupe_component_ids(&mut items);
     overlay_kernel_consent(state, &mut items).await;

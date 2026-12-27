@@ -24,7 +24,7 @@ use crate::server::AppState;
 /// Hidden subcommand `main` dispatches to `agent24_components::run_install_child`.
 pub const INSTALL_CHILD_ARG: &str = "__component-install-child";
 
-/// Embedded locks this lifecycle manages. Empty until a module moves here (R-44 on).
+/// Signed GitHub releases. Ark carries its own upstream lock.
 const LOCKS: &[&str] = &[];
 
 pub fn registry(state_dir: &Path) -> ResidentRegistry {
@@ -36,9 +36,6 @@ pub fn registry(state_dir: &Path) -> ResidentRegistry {
                 .ok()
         })
         .collect();
-    if locks.is_empty() {
-        return ResidentRegistry::default();
-    }
     let Ok(child_program) = std::env::current_exe() else {
         tracing::error!("generic components are unavailable: no path to this executable");
         return ResidentRegistry::default();
@@ -48,17 +45,19 @@ pub fn registry(state_dir: &Path) -> ResidentRegistry {
     } else {
         Arc::new(agent24_components::sign::Unsigned)
     };
-    ResidentRegistry::new(
-        locks,
-        &ResidentOptions {
-            root: state_dir.join("components"),
-            child_program,
-            child_args: vec![INSTALL_CHILD_ARG.to_owned()],
-            platform: agent24_comm::current_platform(),
-            verifier,
-            ready_timeout: Duration::from_secs(60),
-        },
-    )
+    let options = ResidentOptions {
+        root: state_dir.join("components"),
+        child_program,
+        child_args: vec![INSTALL_CHILD_ARG.to_owned()],
+        platform: agent24_comm::current_platform(),
+        verifier,
+        ready_timeout: Duration::from_secs(60),
+    };
+    let mut registry = ResidentRegistry::new(locks, &options);
+    if let Err(e) = registry.register_ark(&options) {
+        tracing::error!("embedded Ark lock rejected: {e}");
+    }
+    registry
 }
 
 /// What the presence dialog shows for an elevated lifecycle call. The id is only
@@ -189,9 +188,14 @@ mod tests {
     }
 
     #[test]
-    fn production_registry_is_empty_and_summaries_name_the_component() {
+    fn production_registry_selects_ark_and_summaries_name_the_component() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(registry(dir.path()).iter().count(), 0);
+        let registry = registry(dir.path());
+        let supported = matches!(
+            agent24_comm::current_platform().as_str(),
+            "darwin-arm64" | "darwin-x64"
+        );
+        assert_eq!(registry.get("ark").is_some(), supported);
         assert_eq!(
             elevation_summary(
                 "/api/v1/components/{id}/install",
@@ -215,6 +219,67 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn ark_http_install_start_and_stop_share_one_list_entry() {
+        use agent24_components::{ComponentState, integrity::set_unix_mode};
+        let dir = tempfile::tempdir().unwrap();
+        let lock: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../crates/agent24-components/ark.lock.json"
+        ))
+        .unwrap();
+        let runtime = dir.path().join("components/ark/runtime");
+        let asset = &lock["assets"][agent24_comm::current_platform()];
+        let binary = runtime.join(asset["serve_binary"].as_str().unwrap());
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(
+            &binary,
+            r#"#!/bin/sh
+exec python3 -m http.server "${2#--port=}" --bind 127.0.0.1
+"#,
+        )
+        .unwrap();
+        set_unix_mode(&binary, 0o755).unwrap();
+        std::fs::write(
+            runtime.join(".installed.json"),
+            serde_json::json!({"sha256":asset["sha256"]}).to_string(),
+        )
+        .unwrap();
+        let mut state = crate::server::tests::state().await;
+        state.resident_components = Arc::new(registry(dir.path()));
+        assert_eq!(
+            state.resident_components.get("ark").unwrap().status().state,
+            ComponentState::Installed
+        );
+        let app = crate::server::build_router(state.clone());
+        let post = |action: &str| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/components/ark/{action}"))
+                    .header("authorization", format!("Bearer {}", state.token))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+        };
+        assert_eq!(post("install").await.unwrap().status(), StatusCode::OK);
+        let start = post("start").await.unwrap();
+        let listed = crate::component_routes::host_components_json(&state).await;
+        let stop = post("stop").await.unwrap();
+        assert_eq!(start.status(), StatusCode::OK);
+        assert_eq!(stop.status(), StatusCode::OK);
+        let rows: Vec<_> = listed["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["id"] == "ark" || row["reason"] == "duplicate")
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["state"], "ready");
+        assert_eq!(rows[0]["form"], "resident");
+        assert!(rows[0]["detail"]["port"].as_u64().is_some());
     }
 
     #[test]
