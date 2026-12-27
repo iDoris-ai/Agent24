@@ -1599,6 +1599,7 @@ pub(super) async fn mount_domain_os(
             assistant: Some(crate::assistant_callback::AssistantCallbackDeps::from(
                 state,
             )),
+            net_audit: Some(state.store.clone()),
         },
         Some(&state.store),
     )

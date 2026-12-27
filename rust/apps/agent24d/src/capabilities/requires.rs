@@ -77,6 +77,7 @@ pub(crate) const KERNEL_OOP_GRANTS: &[Capability] = &[
     Capability::Scheduler,
     Capability::Models,
     Capability::Assistant,
+    Capability::Net,
 ];
 
 /// Attached modules may hold events, models and the kernel assistant.
@@ -432,6 +433,7 @@ mod tests {
                 Capability::Scheduler,
                 Capability::Models,
                 Capability::Assistant,
+                Capability::Net,
             ]
         );
         assert_eq!(
