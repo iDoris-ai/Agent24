@@ -144,7 +144,8 @@ fn spawn_http_recording(
                         | HttpMode::DirectOk(_)
                         | HttpMode::Unhealthy(..)
                         | HttpMode::NoContent
-                ) || line.starts_with("POST /api/v1/attached ")
+                ) || line.starts_with("PUT /api/v1/models/default ")
+                    || line.starts_with("POST /api/v1/attached ")
                     || line.starts_with("POST /api/v1/os/agentear/delegation ")
                     || line.starts_with("PUT /api/v1/os/trusted-teams/")
                     || line.starts_with("DELETE /api/v1/os/trusted-teams/"),
@@ -207,6 +208,11 @@ fn spawn_http_recording(
                     &mut stream,
                     "403 Forbidden",
                     &json!({"error":{"code":"forbidden","message":"nope"}}),
+                ),
+                _ if line.starts_with("PUT /api/v1/models/default ") => respond(
+                    &mut stream,
+                    "403 Forbidden",
+                    &json!({"error":{"code":"presence_required","message":"needs approval","operation":"ModelsAdmin"}}),
                 ),
                 _ => respond(
                     &mut stream,
@@ -1278,6 +1284,67 @@ fn capabilities_memory_forget_does_not_elevate() {
     assert!(!run_enrolled(home.path(), &["memory", "forget", "a1"]).0);
     assert_eq!(fake.frames.lock().unwrap().len(), 1);
     assert_eq!(fake.posts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn models_set_default_elevates() {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(
+        HttpMode::ElevateThenReply(r#"{"model":"local/chat"}"#),
+        script(pending_then(elevated())),
+        home.path(),
+    );
+    let (ok, out, err) = run_enrolled(
+        home.path(),
+        &["models", "set-default", "local/chat", "--json"],
+    );
+    assert!(ok, "{out} {err}");
+    let expected = json!({"model":"local/chat"});
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), expected);
+    let posts = fake.posts.lock().unwrap();
+    assert_eq!(posts.len(), 2);
+    assert!(!posts[0].headers.contains_key("x-agent24-elevation"));
+    assert_eq!(posts[1].headers["x-agent24-elevation"], GRANT);
+    assert_eq!(posts[0].body, posts[1].body);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&posts[0].body).unwrap(),
+        expected
+    );
+    let requests = fake.requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(line, _)| line == "PUT /api/v1/models/default HTTP/1.1")
+            .count(),
+        2
+    );
+    let frames = fake.frames.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["op"], "hello");
+    assert_eq!(frames[1]["op"], "elevate");
+    assert_eq!(frames[1]["method"], "PUT");
+    assert_eq!(frames[1]["path"], "/api/v1/models/default");
+    assert_eq!(frames[1]["body_sha256"], sha256_hex(&posts[0].body));
+}
+
+#[test]
+fn models_set_default_requires_resident_daemon() {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let (ok, _, err) = run_enrolled(home.path(), &["models", "set-default", "local/chat"]);
+    assert!(!ok && err.contains("daemon not running"), "{err}");
+}
+
+#[test]
+fn models_set_default_reports_forbidden() {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(HttpMode::OtherForbidden, script(vec![]), home.path());
+    let (ok, _, err) = run_enrolled(
+        home.path(),
+        &["models", "set-default", "local/chat", "--json"],
+    );
+    assert!(!ok && err.contains("forbidden"), "{err}");
+    assert_eq!(fake.posts.lock().unwrap().len(), 1);
+    assert_eq!(fake.frames.lock().unwrap().len(), 1);
 }
 
 #[test]
