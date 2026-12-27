@@ -96,6 +96,20 @@ fn outcome_from_row(row: OutcomeColumns) -> Result<RunOutcome> {
 }
 
 impl Store {
+    pub async fn record_delivery(&self, run_id: &str, delivery: &Value) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO run_outcomes (run_id, verdict_source, delivery, updated_at)
+             VALUES (?, 'implicit', ?, ?)
+             ON CONFLICT(run_id) DO UPDATE SET delivery = excluded.delivery, updated_at = excluded.updated_at",
+        )
+        .bind(run_id)
+        .bind(serde_json::to_string(delivery)?)
+        .bind(agent24_core::util::now_iso8601())
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     /// Insert the label, or replace the row for the same run.
     ///
     /// When the stored `verdict_source` is `human` and this write is

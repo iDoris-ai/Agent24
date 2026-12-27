@@ -17,6 +17,15 @@ use sqlx::{Sqlite, Transaction};
 
 use crate::{Result, Store, StoreError};
 
+/// Consumed by one dispatch. Only module calls carry an authorization reference.
+pub struct DraftBinding(Option<String>);
+
+impl DraftBinding {
+    pub fn into_authorization_ref(self) -> Option<String> {
+        self.0
+    }
+}
+
 /// A schedule and its completion evidence, read in the same SQL snapshot.
 #[derive(serde::Serialize)]
 pub struct ScheduleStatus {
@@ -603,11 +612,20 @@ impl Store {
     // ── approvals ────────────────────────────────────────────────────────────
 
     pub async fn insert_approval(&self, approval: &Approval) -> Result<()> {
+        self.insert_approval_with_binding(approval, None).await
+    }
+
+    pub async fn insert_approval_with_binding(
+        &self,
+        approval: &Approval,
+        binding: Option<&str>,
+    ) -> Result<()> {
+        let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT INTO approvals (id, run_id, tool_call_id, kind, summary, payload,
                                     available_decisions, standing_target, status, decision, expires_at,
-                                    created_at, decided_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    created_at, decided_at, reminders_sent)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&approval.id)
         .bind(&approval.run_id)
@@ -628,9 +646,44 @@ impl Store {
         .bind(&approval.expires_at)
         .bind(&approval.created_at)
         .bind(&approval.decided_at)
-        .execute(self.pool())
+        .bind(approval.kind == Approval::SCHEDULED_DRAFT)
+        .execute(&mut *tx)
         .await?;
+        if approval.kind == Approval::SCHEDULED_DRAFT {
+            sqlx::query("INSERT INTO draft_bindings VALUES (?, ?)")
+                .bind(&approval.id)
+                .bind(binding)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
+    }
+
+    pub async fn take_draft_binding(&self, id: &str) -> Result<Option<DraftBinding>> {
+        Ok(sqlx::query_scalar(
+            "DELETE FROM draft_bindings WHERE approval_id = ? RETURNING authorization_ref",
+        )
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await?
+        .map(DraftBinding))
+    }
+
+    pub async fn remind_due_drafts(&self, now: &str) -> Result<Vec<Approval>> {
+        const REMINDER_INTERVAL_SECS: i64 = 30 * 60;
+        sqlx::query(
+            "UPDATE approvals SET reminders_sent = 2, dormant_at = ?1
+             WHERE status = 'pending' AND reminders_sent = 1
+               AND unixepoch(?1) - unixepoch(created_at) >= ?2 RETURNING *",
+        )
+        .bind(now)
+        .bind(REMINDER_INTERVAL_SECS)
+        .fetch_all(self.pool())
+        .await?
+        .iter()
+        .map(Self::row_to_approval)
+        .collect()
     }
 
     fn row_to_approval(r: &SqliteRow) -> Result<Approval> {
@@ -762,7 +815,7 @@ impl Store {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let changed = sqlx::query(
             "UPDATE approvals SET status = ?, decision = ?, decided_at = ?
-             WHERE id = ? AND status = 'pending' AND expires_at >= ?",
+             WHERE id = ? AND status = 'pending' AND (reminders_sent > 0 OR expires_at >= ?)",
         )
         .bind(approval_status_str(to))
         .bind(serde_json::to_string(decision)?)
@@ -798,7 +851,7 @@ impl Store {
     pub async fn timeout_expired_approvals(&self, now: &str) -> Result<Vec<(String, String)>> {
         let rows = sqlx::query(
             "UPDATE approvals SET status = 'timed_out', decided_at = ?
-             WHERE status = 'pending' AND expires_at < ?
+             WHERE status = 'pending' AND reminders_sent = 0 AND expires_at < ?
              RETURNING id, run_id",
         )
         .bind(now)
