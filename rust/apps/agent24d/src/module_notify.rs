@@ -393,17 +393,27 @@ impl AlertActions for SystemActions {
     }
 
     async fn speak(&self, speech: Speech) -> Result<(), String> {
+        // Registration is the trust boundary: a registered, authenticated module
+        // declaring speech-out and speak may receive plaintext reminders.
+        // The kernel's offer lists callbacks the module can call on the kernel.
         let provider = self
             .attach_registry
             .ready_command_provider(SPEECH_OUT, SPEAK_COMMAND);
-        // TODO: Remove this fallback before R-26 once AgentEar declares speech-out.
+        // TODO: Remove this fallback before R-26 once the oldest supported AgentEar
+        // manifest declares both speech-out and the speak host command.
         let module = provider.as_deref().unwrap_or("agentear");
+        if provider.is_some() {
+            tracing::info!(provider = %module, "speech provider selected");
+        }
         let body = speak_command_body(&speech, &format!("cmd_{}", uuid::Uuid::new_v4().simple()));
         match send_host_command(&self.attach_registry, module, SPEAK_COMMAND, body).await {
             Ok(_accepted) => Ok(()),
             Err(HostCommandError::Refused(
                 CommandRefusal::NotDeclared | CommandRefusal::NotReady,
-            )) => Ok(()),
+            )) => {
+                tracing::debug!(%module, "speech skipped: module not attached or speak unavailable");
+                Ok(())
+            }
             Err(HostCommandError::Refused(CommandRefusal::Busy)) => Err(format!(
                 "{module} already has the maximum number of commands in flight"
             )),
@@ -1069,6 +1079,52 @@ mod tests {
         received
     }
 
+    #[derive(Clone, Default)]
+    struct SpeechLog(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SpeechLog {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SpeechLog {
+        fn capture(&self) -> tracing::subscriber::DefaultGuard {
+            let log = self.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || log.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::DEBUG)
+                .finish();
+            tracing::subscriber::set_default(subscriber)
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn speaking_logs_the_selected_provider_without_reminder_text() {
+        let state = crate::server::tests::state().await;
+        let actions = SystemActions {
+            attach_registry: Arc::clone(&state.attach_registry),
+        };
+        let mut speaker = attach_speaker(&state.attach_registry, "voice", "{id: speech-out}");
+        let log = SpeechLog::default();
+        let _guard = log.capture();
+        actions.speak(speech_for(&due("喝水", None))).await.unwrap();
+        speaker.try_recv().expect("voice must receive the command");
+        let output = log.text();
+        assert!(output.contains("provider=voice"));
+        assert!(!output.contains("喝水"));
+    }
+
     #[tokio::test]
     async fn speak_goes_to_whichever_attached_module_provides_speech_out() {
         let state = crate::server::tests::state().await;
@@ -1097,11 +1153,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn speaking_with_agentear_absent_is_a_silent_skip() {
+    async fn speaking_with_agentear_absent_logs_a_debug_skip() {
         let state = crate::server::tests::state().await;
         let actions = SystemActions {
             attach_registry: Arc::clone(&state.attach_registry),
         };
+        let log = SpeechLog::default();
+        let _guard = log.capture();
         let outcome = actions
             .speak(Speech {
                 text: "提醒：喝水".to_owned(),
@@ -1109,5 +1167,6 @@ mod tests {
             })
             .await;
         assert_eq!(outcome, Ok(()));
+        assert!(log.text().contains("speech skipped"));
     }
 }

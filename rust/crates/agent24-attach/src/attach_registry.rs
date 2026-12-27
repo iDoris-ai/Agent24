@@ -605,21 +605,27 @@ impl AttachRegistry {
         Ok(())
     }
 
-    /// Find a connected provider. Sending still goes through [`Self::reserve_ready`].
+    /// Choose the lexicographically first ready provider, independent of
+    /// registration order and HashMap seed. Sending still uses [`Self::reserve_ready`].
     #[must_use]
     pub fn ready_command_provider(&self, capability: &str, command: &str) -> Option<String> {
         let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        state.entries.iter().find_map(|(name, entry)| {
-            let live = entry.live_calls.as_ref()?;
-            (live.generation.state() == DrainState::Running
-                && entry
-                    .grant
-                    .module_provides
-                    .iter()
-                    .any(|id| id == capability)
-                && entry.host_commands.iter().any(|c| c == command))
-            .then(|| name.clone())
-        })
+        state
+            .entries
+            .iter()
+            .filter_map(|(name, entry)| {
+                let live = entry.live_calls.as_ref()?;
+                (live.generation.state() == DrainState::Running
+                    && entry
+                        .grant
+                        .module_provides
+                        .iter()
+                        .any(|id| id == capability)
+                    && entry.host_commands.iter().any(|c| c == command))
+                .then_some(name)
+            })
+            .min()
+            .cloned()
     }
 
     /// A3-3 (§6.1 steps ①/②): does `name` exist at all, and if so, does its
@@ -1374,16 +1380,15 @@ mod tests {
         spawn_real_kernel_calls_with_module_side(methods).0
     }
 
-    fn registered_speaker() -> (AttachRegistry, Arc<Generation>) {
-        let registry = AttachRegistry::new(deps());
-        let manifest = DomainOsManifest::from_yaml(
-            "name: voice\nversion: \"1\"\nroute_namespace: /api/v1/voice\n\
-             event_module: voice\ndata_dir: ~/.agent24/os/voice/\n\
-             impl_kind: attached_process\nhost_commands: [speak]\nprovides: [{id: speech-out}]\n",
-        )
+    fn register_speaker(registry: &AttachRegistry, name: &str) -> Arc<Generation> {
+        let manifest = DomainOsManifest::from_yaml(&format!(
+            "name: {name}\nversion: \"1\"\nroute_namespace: /api/v1/{name}\n\
+             event_module: {name}\ndata_dir: ~/.agent24/os/{name}/\n\
+             impl_kind: attached_process\nhost_commands: [speak]\nprovides: [{{id: speech-out}}]\n"
+        ))
         .unwrap();
         registry.on_change(&Change::Registered {
-            name: "voice",
+            name,
             rotated: false,
             manifest: &manifest,
             manifest_digest: "sha256:deadbeef",
@@ -1391,16 +1396,42 @@ mod tests {
             token_id: "tok_1",
             disabled: false,
         });
-        let (_, generation, methods) = registry.commit(&accepted("voice", "tok_1")).unwrap();
+        let (_, generation, methods) = registry.commit(&accepted(name, "tok_1")).unwrap();
         registry
             .attach_kernel_calls(
-                "voice",
+                name,
                 &generation,
                 spawn_real_kernel_calls(methods),
                 b"ok\n".to_vec(),
             )
             .unwrap();
+        generation
+    }
+
+    fn registered_speaker() -> (AttachRegistry, Arc<Generation>) {
+        let registry = AttachRegistry::new(deps());
+        let generation = register_speaker(&registry, "voice");
         (registry, generation)
+    }
+
+    #[tokio::test]
+    async fn provider_uses_the_first_name_in_both_registration_orders() {
+        for order in [["zulu", "alpha"], ["alpha", "zulu"]] {
+            // Each new registry also exercises a fresh HashMap seed.
+            for _ in 0..16 {
+                let registry = AttachRegistry::new(deps());
+                for name in order {
+                    register_speaker(&registry, name);
+                }
+                assert_eq!(
+                    registry
+                        .ready_command_provider("speech-out", "speak")
+                        .as_deref(),
+                    Some("alpha"),
+                    "registration order: {order:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
