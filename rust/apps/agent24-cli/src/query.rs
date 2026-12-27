@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const JSON_HELP: &str = "原样输出 JSON 响应";
 
@@ -79,7 +79,7 @@ pub enum ScheduleAction {
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
-    /// create、update、delete、run-now：桌面端 Schedules 页的写操作（`crate::schedules`）
+    /// create、update、delete、run-now、suspend：桌面端 Schedules 页的写操作（`crate::schedules`）
     #[command(flatten)]
     Ops(crate::schedules::SchedulesAction),
 }
@@ -127,6 +127,20 @@ pub enum ModuleApprovalAction {
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
+    /// Approve or deny a pending module approval
+    Decide {
+        id: String,
+        #[arg(value_enum)]
+        decision: ModuleApprovalDecision,
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum ModuleApprovalDecision {
+    Approved,
+    Denied,
 }
 
 #[derive(clap::Subcommand)]
@@ -277,16 +291,43 @@ pub async fn consent(action: ConsentAction) -> Result<(), String> {
 }
 
 pub async fn approval(action: ApprovalAction) -> Result<(), String> {
-    let (read, json) = match action {
-        ApprovalAction::Get { id, json } => (Read::Approval { id }, json),
+    match action {
+        ApprovalAction::Get { id, json } => run(Read::Approval { id }, json).await,
         ApprovalAction::Module { action } => match action {
             ModuleApprovalAction::List { decision, json } => {
-                (Read::ModuleApprovals { decision }, json)
+                run(Read::ModuleApprovals { decision }, json).await
             }
-            ModuleApprovalAction::Get { id, json } => (Read::ModuleApproval { id }, json),
+            ModuleApprovalAction::Get { id, json } => run(Read::ModuleApproval { id }, json).await,
+            ModuleApprovalAction::Decide { id, decision, json } => {
+                let ep = super::connect().await?;
+                let result = decide_module_approval(&ep, &id, decision, json).await;
+                super::finish(ep).await;
+                println!("{}", result?);
+                Ok(())
+            }
         },
+    }
+}
+
+pub(crate) async fn decide_module_approval(
+    ep: &crate::Endpoint,
+    id: &str,
+    decision: ModuleApprovalDecision,
+    json: bool,
+) -> Result<String, String> {
+    reject_blank(id)?;
+    let decision = match decision {
+        ModuleApprovalDecision::Approved => "approved",
+        ModuleApprovalDecision::Denied => "denied",
     };
-    run(read, json).await
+    super::send_elevating_json(
+        ep,
+        reqwest::Method::POST,
+        &format!("/api/v1/module-approvals/{}", super::qs_encode(id)),
+        json!({ "decision": decision }),
+        json,
+    )
+    .await
 }
 
 pub async fn tools(action: ToolsAction) -> Result<(), String> {

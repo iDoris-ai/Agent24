@@ -42,6 +42,7 @@ struct HttpSeen {
 enum HttpMode {
     /// 403 presence_required until the right grant arrives, then 201.
     ElevateThenCreate,
+    ElevateThenReply(&'static str),
     /// 201 immediately.
     CreateDirect,
     /// 403 presence_required, and 403 elevation_invalid even with a grant.
@@ -129,7 +130,8 @@ fn spawn_http_recording(
                 continue;
             }
             assert!(
-                line.starts_with("POST /api/v1/attached ")
+                matches!(mode, HttpMode::ElevateThenReply(_))
+                    || line.starts_with("POST /api/v1/attached ")
                     || line.starts_with("POST /api/v1/os/agentear/delegation ")
                     || line.starts_with("PUT /api/v1/os/trusted-teams/")
                     || line.starts_with("DELETE /api/v1/os/trusted-teams/"),
@@ -158,6 +160,9 @@ fn spawn_http_recording(
                 "token_id": "tok_00000000"
             });
             match mode {
+                HttpMode::ElevateThenReply(reply) if has_grant => {
+                    respond(&mut stream, "200 OK", &serde_json::from_str(reply).unwrap());
+                }
                 HttpMode::CreateDirect => respond(&mut stream, "201 Created", &created),
                 HttpMode::ElevateThenCreate if has_grant => {
                     if trust_team {
@@ -883,6 +888,103 @@ fn not_elevated_operation_preserves_json_code_and_explains_limit() {
     assert_presence_failure(
         "not_elevated_operation",
         Some("This action can't be approved from the CLI yet"),
+    );
+}
+
+fn assert_elevated_write(args: &[&str], method: &str, path: &str, reply: &'static str) {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(
+        HttpMode::ElevateThenReply(reply),
+        script(pending_then(elevated())),
+        home.path(),
+    );
+    let out = signature_command::clear_command(env!("CARGO_BIN_EXE_agent24"))
+        .env("PATH", os_path())
+        .env("HOME", home.path())
+        .env("AGENT24D_BIN", home.path().join("no-spawned-daemon"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let posts = fake.posts.lock().unwrap();
+    assert_eq!(posts.len(), 2);
+    assert!(!posts[0].headers.contains_key("x-agent24-elevation"));
+    assert_eq!(posts[1].headers["x-agent24-elevation"], GRANT);
+    assert_eq!(posts[0].body, posts[1].body);
+    let frames = fake.frames.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["op"], "hello");
+    assert_eq!(frames[1]["op"], "elevate");
+    assert_eq!(frames[1]["method"], method);
+    assert_eq!(frames[1]["path"], path);
+    assert_eq!(frames[1]["body_sha256"], sha256_hex(&posts[0].body));
+}
+
+#[test]
+fn capabilities_module_grant_elevates() {
+    assert_elevated_write(
+        &[
+            "module-consents",
+            "grant",
+            "m1",
+            "t1",
+            "--fingerprint",
+            "fp",
+            "--module-version",
+            "1",
+            "--artifact",
+            "art",
+            "--expires-at",
+            "2030-01-01T00:00:00Z",
+            "--json",
+        ],
+        "POST",
+        "/api/v1/module-consents/modules/m1/tools",
+        r#"{"status":"granted"}"#,
+    );
+}
+
+#[test]
+fn capabilities_module_approval_elevates() {
+    assert_elevated_write(
+        &["approval", "module", "decide", "a1", "approved", "--json"],
+        "POST",
+        "/api/v1/module-approvals/a1",
+        r#"{"id":"a1","decision":"approved"}"#,
+    );
+}
+
+#[test]
+fn capabilities_schedule_writes_enroll_and_elevate() {
+    let schedule = r#"{"id":"sch_1","name":"daily","enabled":true,"spec":{"type":"every","secs":3600},
+        "delivery":[],"consecutive_failures":0,"user_suspended":false,"effective_enabled":true}"#;
+    assert_elevated_write(
+        &["schedules", "update", "sch_1", "--name", "daily"],
+        "PATCH",
+        "/api/v1/schedules/sch_1",
+        schedule,
+    );
+    assert_elevated_write(
+        &["schedules", "delete", "sch_1"],
+        "DELETE",
+        "/api/v1/schedules/sch_1",
+        "{}",
+    );
+    assert_elevated_write(
+        &["schedules", "run-now", "sch_1"],
+        "POST",
+        "/api/v1/schedules/sch_1/run_now",
+        r#"{"run_id":"run_1"}"#,
+    );
+    assert_elevated_write(
+        &["schedules", "suspend", "sch_1"],
+        "POST",
+        "/api/v1/schedules/sch_1/suspend",
+        schedule,
     );
 }
 

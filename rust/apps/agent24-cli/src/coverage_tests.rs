@@ -412,6 +412,136 @@ mod tests {
         )
         .await;
     }
+    #[tokio::test]
+    async fn module_revoke() {
+        tool_case(
+            &["revoke", "m1"],
+            "DELETE /api/v1/module-consents/modules/m1 HTTP/1.1",
+            None,
+            "200 OK",
+        )
+        .await;
+    }
+    #[tokio::test]
+    async fn module_revoke_tool() {
+        tool_case(
+            &["revoke-tool", "m1", "t1"],
+            "DELETE /api/v1/module-consents/modules/m1/tools/t1 HTTP/1.1",
+            None,
+            "200 OK",
+        )
+        .await;
+    }
+    #[tokio::test]
+    async fn module_grant() {
+        tool_case(
+            &[
+                "grant",
+                "m1",
+                "t1",
+                "--fingerprint",
+                "fp",
+                "--module-version",
+                "1",
+                "--artifact",
+                "art",
+                "--expires-at",
+                "2026-11-01T00:00:00Z",
+                "--resource",
+                "file:f1",
+            ],
+            "POST /api/v1/module-consents/modules/m1/tools HTTP/1.1",
+            Some(json!({
+                "tools":[{
+                    "tool":"t1",
+                    "fingerprint":"fp",
+                    "module_version":"1",
+                    "artifact":"art"
+                }],
+                "resources":["file:f1"],
+                "expires_at":"2026-11-01T00:00:00Z"
+            })),
+            "200 OK",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn module_approval_decide() {
+        let mut argv = vec![
+            "agent24", "approval", "module", "decide", "a/b", "approved", "--json",
+        ];
+        let Command::Approval {
+            action:
+                query::ApprovalAction::Module {
+                    action:
+                        query::ModuleApprovalAction::Decide {
+                            id,
+                            decision,
+                            json: true,
+                        },
+                },
+        } = Cli::try_parse_from(&argv).unwrap().command
+        else {
+            panic!()
+        };
+        let (ep, hit) = stub("200 OK", r#"{"id":"a/b","decision":"approved"}"#);
+        let out = query::decide_module_approval(&ep, &id, decision, true)
+            .await
+            .unwrap();
+        assert_eq!(out, r#"{"id":"a/b","decision":"approved"}"#);
+        let raw = hit.join().unwrap();
+        assert_eq!(
+            raw.lines().next().unwrap(),
+            "POST /api/v1/module-approvals/a%2Fb HTTP/1.1"
+        );
+        assert!(
+            raw.to_ascii_lowercase()
+                .contains("authorization: bearer test-host")
+        );
+        let text = raw.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap(),
+            json!({"decision":"approved"})
+        );
+        argv[5] = "denied";
+        assert!(Cli::try_parse_from(&argv).is_ok());
+        argv[5] = "pending";
+        assert!(Cli::try_parse_from(&argv).is_err());
+    }
+
+    #[tokio::test]
+    async fn attached_enable_patches_enabled() {
+        let (ep, hit) = stub("200 OK", r#"{"modules":[]}"#);
+        let out = execute_attached_update(&ep, "agentear", true, true)
+            .await
+            .unwrap();
+        assert_eq!(out, r#"{"modules":[]}"#);
+        let raw = hit.join().unwrap();
+        assert_eq!(
+            raw.lines().next().unwrap(),
+            "PATCH /api/v1/attached/agentear HTTP/1.1"
+        );
+        assert!(
+            raw.to_ascii_lowercase()
+                .contains("authorization: bearer test-host")
+        );
+        let text = raw.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap(),
+            json!({"enabled":true})
+        );
+    }
+
+    #[test]
+    fn os_command_is_unavailable_without_daemon_elevation_support() {
+        let result = Cli::try_parse_from(["agent24", "os", "command", "agentear", "speak"]);
+        assert_eq!(
+            result.err().map(|e| e.kind()),
+            Some(clap::error::ErrorKind::InvalidSubcommand)
+        );
+    }
+
     #[test]
     fn module_decide_requires_card_binding_and_a_known_decision() {
         assert!(
