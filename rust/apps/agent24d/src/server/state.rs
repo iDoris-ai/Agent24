@@ -121,6 +121,9 @@ pub struct AppState {
     /// Allowlisted bundled proxies nested at startup. The namespace stays
     /// unpublished until the verified component has completed its handshake. Every clone shares this board.
     pub late_board: Arc<crate::late_adopt::LateBoard>,
+    /// Live `notifies` declarations. `module_notify::start` fills this from
+    /// the startup catalogue; late activation updates the same map.
+    pub notify_table: Arc<std::sync::RwLock<crate::module_notify::NotifyTable>>,
     /// Callback directory and trampoline captured at startup. `None` until
     /// `serve` publishes the process host. Late adopt does not build a second
     /// host: activation and supervisors stay the fields below.
@@ -191,6 +194,7 @@ pub struct AppState {
     pub shutdown_report: Arc<agent24_protocol::ShutdownReport>,
     pub runs: Arc<agent24_agent::RunManager>,
     pub scheduler: Arc<agent24_scheduler::Scheduler>,
+    pub(super) schedule_components: super::ScheduleComponents,
     /// ME4-1.3.1: the module deliverer `KernelTrigger`'s `Module` arm calls.
     /// Kept here (not only inside `KernelTrigger`, which `AppState` cannot
     /// see through its type-erased `Arc<dyn RunTrigger>`) so `serve` can call
@@ -261,6 +265,13 @@ pub struct AppDeps {
 }
 
 impl AppState {
+    // Bind after mounting. The trigger must not keep its own scheduler alive.
+    pub(crate) fn bind_schedule_components(&self) -> Arc<Self> {
+        let state = Arc::new(self.clone());
+        let _ = self.schedule_components.set(Arc::downgrade(&state));
+        state
+    }
+
     pub fn live_module_status(
         &self,
         name: &str,
@@ -354,10 +365,12 @@ impl AppState {
         let deliverer = StdArc::new(crate::scheduler_deliver::ModuleDeliverer::new(
             crate::scheduler_deliver::PRODUCTION_LIMITS,
         ));
+        let schedule_components = super::ScheduleComponents::default();
         let scheduler = agent24_scheduler::Scheduler::new(
             store.clone(),
             StdArc::new(KernelTrigger {
                 runs: Arc::clone(&runs),
+                components: Arc::clone(&schedule_components),
                 deliverer: StdArc::clone(&deliverer),
             }),
             StdArc::new(move |body| sched_hub.broadcast(body)),
@@ -423,6 +436,9 @@ impl AppState {
             os_outcome_overrides: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             module_namespaces: Arc::new(BTreeSet::new()),
             late_board: Arc::new(crate::late_adopt::LateBoard::new()),
+            notify_table: Arc::new(std::sync::RwLock::new(
+                crate::module_notify::NotifyTable::default(),
+            )),
             os_spawn: None,
             os_data_root: Arc::new(std::path::PathBuf::new()),
             model_inventory: Arc::new(crate::domain::FixedInventory::default()),
@@ -447,6 +463,7 @@ impl AppState {
             )),
             runs,
             scheduler,
+            schedule_components,
             deliverer,
             shutdown,
             attach_registry,

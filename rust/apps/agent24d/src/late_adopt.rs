@@ -589,6 +589,11 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         .scheduler
         .installed_owners()
         .record_installed(name.to_owned());
+    crate::module_notify::record_activated(
+        &state.notify_table,
+        package.manifest.name(),
+        package.manifest.notifies(),
+    );
     state
         .os_signing_teams
         .write()
