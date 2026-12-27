@@ -273,9 +273,7 @@ pub(crate) fn operation_token_ok(name: &str) -> bool {
 }
 
 fn is_registry_capability_id(name: &str) -> bool {
-    crate::component_manifest::REGISTERED_PROVIDERS
-        .iter()
-        .any(|(id, _)| *id == name)
+    crate::component_manifest::registered_provider_name(name).is_some()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
