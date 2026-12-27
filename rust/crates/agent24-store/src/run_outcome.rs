@@ -15,9 +15,10 @@ pub enum RunVerdict {
     Returned,
 }
 
-/// Who wrote the current label.
+/// How the current label was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerdictSource {
+    /// Explicit API input. This does not attest to human presence.
     Human,
     Implicit,
 }
@@ -96,6 +97,48 @@ fn outcome_from_row(row: OutcomeColumns) -> Result<RunOutcome> {
 }
 
 impl Store {
+    /// Update only the explicit label fields. Capture the previous verdict
+    /// under the same write lock as the change and its audit entry.
+    pub async fn write_run_verdict(
+        &self,
+        run_id: &str,
+        verdict: RunVerdict,
+        note: Option<&str>,
+        actor: &str,
+        now: &str,
+    ) -> Result<RunOutcome> {
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let previous: Option<String> = sqlx::query_scalar(
+            "SELECT o.verdict FROM runs r LEFT JOIN run_outcomes o ON o.run_id = r.id
+             WHERE r.id = ?",
+        )
+        .bind(run_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(format!("run {run_id}")))?;
+        let row: OutcomeColumns = sqlx::query_as(
+            "INSERT INTO run_outcomes (run_id, verdict, verdict_source, note, updated_at)
+             VALUES (?, ?, 'human', ?, ?)
+             ON CONFLICT(run_id) DO UPDATE SET
+                verdict = excluded.verdict, verdict_source = excluded.verdict_source,
+                note = excluded.note, updated_at = excluded.updated_at
+             RETURNING run_id, verdict, verdict_source, delivery, redo_of_run_id, note, updated_at",
+        )
+        .bind(run_id)
+        .bind(verdict.as_str())
+        .bind(note)
+        .bind(now)
+        .fetch_one(&mut *tx)
+        .await?;
+        let outcome = outcome_from_row(row)?;
+        let detail = serde_json::json!({
+            "run_id": run_id, "verdict": verdict.as_str(), "previous_verdict": previous,
+        });
+        Self::append_verified_audit_tx(&mut tx, now, actor, "run.outcome.write", &detail).await?;
+        tx.commit().await?;
+        Ok(outcome)
+    }
+
     /// Insert the label, or replace the row for the same run.
     ///
     /// When the stored `verdict_source` is `human` and this write is

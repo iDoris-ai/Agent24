@@ -920,6 +920,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/{id}/outcome": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取运行结果标签
+         * @description 需要 run.read。运行尚未标记时，除 run_id 外的字段均为空。
+         */
+        get: operations["getRunOutcome"];
+        /**
+         * 写入运行结果标签
+         * @description 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。
+         */
+        put: operations["putRunOutcome"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs/{id}/trajectory": {
         parameters: {
             query?: never;
@@ -3535,13 +3559,28 @@ export interface components {
              */
             documents?: components["schemas"]["RunDocuments"];
         };
+        RunOutcome: {
+            run_id: string;
+            /** @enum {string|null} */
+            verdict: "adopted" | "modified" | "returned" | null;
+            /**
+             * @description human 表示通过 API 显式写入，不证明真人在场。implicit 表示隐式信号。
+             * @enum {string|null}
+             */
+            verdict_source: "human" | "implicit" | null;
+            note: string | null;
+            /** Format: date-time */
+            updated_at: string | null;
+        };
         RunTrajectory: {
             /** @constant */
             format: "agent24.trajectory";
             /** @constant */
             version: 1;
             /** @description Fields withheld for lack of permission. Includes skill_text only when at least one message was redacted. */
-            omitted: ("skill_pin" | "skill_text" | "approvals")[];
+            omitted: ("skill_pin" | "skill_text" | "approvals" | "outcome")[];
+            /** @description 缺少 run.read 时为 null，并在 omitted 中列出 outcome。 */
+            outcome: components["schemas"]["RunOutcome"] | null;
             run: components["schemas"]["Run"];
             /** @description Persisted messages in append order. Without skills.read, SkillText messages retain their position and use "[skill_text omitted]" as content. */
             messages: {
@@ -7572,6 +7611,63 @@ export interface operations {
                     "application/json": components["schemas"]["Run"];
                 };
             };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getRunOutcome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前结果标签 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOutcome"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    putRunOutcome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    verdict: "adopted" | "modified" | "returned";
+                    note?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description 本次写入的结果标签 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOutcome"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };

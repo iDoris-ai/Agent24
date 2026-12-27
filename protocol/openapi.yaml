@@ -2068,6 +2068,59 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /runs/{id}/outcome:
+    get:
+      operationId: getRunOutcome
+      x-milestone: R-05
+      tags: [runs]
+      summary: 读取运行结果标签
+      description: 需要 run.read。运行尚未标记时，除 run_id 外的字段均为空。
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          description: 当前结果标签
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunOutcome"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: putRunOutcome
+      x-milestone: R-05
+      tags: [runs]
+      summary: 写入运行结果标签
+      description: 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [verdict]
+              properties:
+                verdict: { type: string, enum: [adopted, modified, returned] }
+                note: { type: [string, "null"], maxLength: 1024 }
+      responses:
+        "200":
+          description: 本次写入的结果标签
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunOutcome"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /runs/{id}/trajectory:
     get:
       operationId: getRunTrajectory
@@ -7552,9 +7605,22 @@ components:
             answer's text, so a client can say 「这次没有改动文档」 or name what
             was made whatever the answer claims.
 
+    RunOutcome:
+      type: object
+      required: [run_id, verdict, verdict_source, note, updated_at]
+      properties:
+        run_id: { type: string }
+        verdict: { type: [string, "null"], enum: [adopted, modified, returned, null] }
+        verdict_source:
+          type: [string, "null"]
+          enum: [human, implicit, null]
+          description: human 表示通过 API 显式写入，不证明真人在场。implicit 表示隐式信号。
+        note: { type: [string, "null"] }
+        updated_at: { type: [string, "null"], format: date-time }
+
     RunTrajectory:
       type: object
-      required: [format, version, run, messages, tool_calls, approvals, skill_pin, omitted]
+      required: [format, version, run, messages, tool_calls, approvals, skill_pin, outcome, omitted]
       properties:
         format: { type: string, const: agent24.trajectory }
         version: { type: integer, const: 1 }
@@ -7562,7 +7628,12 @@ components:
           type: array
           description: Fields withheld for lack of permission. Includes skill_text only when at least one message was redacted.
           uniqueItems: true
-          items: { type: string, enum: [skill_pin, skill_text, approvals] }
+          items: { type: string, enum: [skill_pin, skill_text, approvals, outcome] }
+        outcome:
+          description: 缺少 run.read 时为 null，并在 omitted 中列出 outcome。
+          anyOf:
+            - $ref: "#/components/schemas/RunOutcome"
+            - type: "null"
         run:
           $ref: "#/components/schemas/Run"
         messages:
