@@ -309,7 +309,7 @@ mod tests {
     async fn chat_cannot_append_to_a_workspace_bound_session() {
         let store = Store::open_memory().await.unwrap();
         sess(&store, "chat_x", Some(seed(&store).await)).await;
-        let result = store.record_chat_turn("chat_x", "r", "hi", None, TS, Ok(("ok", &Usage::default()))).await;
+        let result = store.record_chat_turn(("chat_x", "cli"), "r", "hi", None, TS, Ok(("ok", &Usage::default()))).await;
         assert!(matches!(result, Err(crate::StoreError::Conflict(_))));
         assert_eq!(counts(&store).await, (0, 0));
     }

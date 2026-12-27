@@ -99,6 +99,10 @@ impl FakeDaemon {
                         r#"{"error":{"code":"unauthorized"}}"#.to_owned(),
                     )
                 } else if line.starts_with("POST /api/v1/chat ") {
+                    assert!(
+                        head.lines()
+                            .any(|line| line.eq_ignore_ascii_case("user-agent: agent24-cli"))
+                    );
                     let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
                     let streaming = parsed.get("stream") == Some(&serde_json::Value::Bool(true));
                     seen.lock().unwrap().push(parsed);
@@ -243,23 +247,25 @@ fn chat_stream_prints_deltas_then_the_receipt() {
 }
 
 #[test]
-fn a_chat_with_no_receipt_prints_none() {
+fn chat_prints_the_generated_session_id_without_inventing_a_receipt() {
     let home = tmp_home();
     let daemon = FakeDaemon::start(chat_reply(None));
     daemon.discoverable_in(home.path());
 
-    let out = cli(home.path(), &["chat", "hi"]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        daemon.chats.lock().unwrap()[0]["session_id"],
-        serde_json::Value::Null
-    );
-    assert!(!stdout.contains("remembered"), "{stdout}");
+    for args in [&["chat", "你好"][..], &["chat", "你好", "--stream"]] {
+        let out = cli(home.path(), args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let chats = daemon.chats.lock().unwrap();
+        let id = chats.last().unwrap()["session_id"].as_str().unwrap();
+        assert!(id.starts_with("chat_"));
+        assert!(stdout.contains(id), "{stdout}");
+        assert!(!stdout.contains("remembered"), "{stdout}");
+    }
 }
 
 #[test]

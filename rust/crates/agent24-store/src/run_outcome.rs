@@ -138,6 +138,20 @@ impl Store {
         .await
     }
 
+    pub async fn record_delivery(&self, run_id: &str, delivery: &Value) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO run_outcomes (run_id, verdict_source, delivery, updated_at)
+             VALUES (?, 'implicit', ?, ?)
+             ON CONFLICT(run_id) DO UPDATE SET delivery = excluded.delivery, updated_at = excluded.updated_at",
+        )
+        .bind(run_id)
+        .bind(serde_json::to_string(delivery)?)
+        .bind(agent24_core::util::now_iso8601())
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     /// Update only the explicit label fields. Capture the previous verdict
     /// under the same write lock as the change and its audit entry.
     pub async fn write_run_verdict(

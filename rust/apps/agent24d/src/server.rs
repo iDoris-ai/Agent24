@@ -566,6 +566,10 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             post(crate::runs::create_session).get(crate::runs::list_sessions),
         )
         .route(
+            "/api/v1/sessions/import",
+            post(crate::session_import::import_session),
+        )
+        .route(
             "/api/v1/sessions/{id}",
             get(crate::runs::get_session).patch(crate::runs::patch_session),
         )

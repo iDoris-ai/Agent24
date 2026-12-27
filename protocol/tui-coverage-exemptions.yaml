@@ -122,9 +122,6 @@ exemptions:
   - operationId: putInboundPolicy
     category: planned-tui-2
     fallback: "仅桌面（host-only），CLI 不可写"
-  - operationId: putDefaultModel
-    category: planned-tui-2
-    fallback: "Elevated（ModelsAdmin，需在场确认），CLI 不可写；启动时也可用 DEFAULT_MODEL 环境变量"
   - operationId: postWechatInboundEvent
     category: visual
     fallback: "开发态微信桥专用（A24_DEV_TOOL=1）。capabilities 只收 ComponentRuntime 桥令牌。终端不做，TUI 不提供入口"

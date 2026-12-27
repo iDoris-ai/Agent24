@@ -139,7 +139,7 @@ fn map_workspace_error(err: WorkspaceStoreError) -> Response {
     }
 }
 
-fn map_store_error(err: StoreError) -> Response {
+pub(crate) fn map_store_error(err: StoreError) -> Response {
     match err {
         StoreError::NotFound(what) => error_response(StatusCode::NOT_FOUND, "not_found", &what),
         StoreError::Conflict(what) => error_response(StatusCode::CONFLICT, "conflict", &what),

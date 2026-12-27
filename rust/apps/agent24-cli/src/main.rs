@@ -59,16 +59,9 @@ enum Command {
         /// Model id override
         #[arg(long)]
         model: Option<String>,
-        /// Chat with the daemon's personal memory, as the desktop's chat page
-        /// does for each conversation: what you remember is recalled for the
-        /// reply, and an explicit "记住…" is kept unless memory is paused, with
-        /// the daemon's receipt printed, a failed save included (none when the
-        /// message is not an explicit remember, or the daemon has no personal
-        /// memory). Memory is
-        /// shared by all your conversations; this id files the turn under one
-        /// of them, whose source floor (the strictest source it has recalled) a
-        /// new memory takes. Only this one message is sent, not the turns
-        /// before it
+        /// Save this turn in the given session. Omit to create a new chat and
+        /// print its ID. Only this message is sent. The daemon recalls shared
+        /// personal memory and reports the result of explicit "记住…" requests.
         #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         session: Option<String>,
         /// Confirm using iDoris's reserved memory headroom for this request
@@ -78,7 +71,7 @@ enum Command {
         #[arg(long)]
         stream: bool,
     },
-    /// List or inspect models known to the daemon
+    /// List models, inspect them or set the default chat model
     Models {
         #[command(subcommand)]
         action: Option<ModelsAction>,
@@ -252,6 +245,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ModelsAction {
+    /// Set the resident daemon's default chat model after approval in the app
+    SetDefault {
+        model: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Ask iDoris which local chat model fits this machine
     Recommend {
         #[arg(long)]
@@ -1644,7 +1643,9 @@ fn chat_request(
             content: message,
         }],
         model,
-        session_id: session,
+        session_id: Some(
+            session.unwrap_or_else(|| format!("chat_{}", uuid::Uuid::new_v4().simple())),
+        ),
         persist: true,
         stream,
     }
@@ -1780,10 +1781,11 @@ async fn render_chat_stream(mut res: reqwest::Response) -> Result<(), String> {
     Ok(())
 }
 
-async fn cmd_chat(req: ChatRequest) -> Result<(), String> {
+async fn cmd_chat(req: ChatRequest, print_session: bool) -> Result<(), String> {
     let ep = connect().await?;
     let streaming = req.stream;
     let result = bearer(&ep, client().post(format!("{}/api/v1/chat", ep.base)))
+        .header(reqwest::header::USER_AGENT, "agent24-cli")
         // A streamed answer may run to the gateway's 600s deadline.
         .timeout(Duration::from_secs(if streaming { 610 } else { 180 }))
         .json(&req)
@@ -1810,6 +1812,12 @@ async fn cmd_chat(req: ChatRequest) -> Result<(), String> {
         Err(e) => Err(e.to_string()),
     };
     finish(ep).await;
+    if out.is_ok()
+        && print_session
+        && let Some(id) = req.session_id
+    {
+        println!("· session {id}");
+    }
     out
 }
 
@@ -2016,6 +2024,35 @@ async fn cmd_models() -> Result<(), String> {
     };
     finish(ep).await;
     out
+}
+
+async fn cmd_model_set_default(model: String, json: bool) -> Result<(), String> {
+    let ep = attach_only_with_enrollment(true)
+        .await?
+        .ok_or_else(|| "daemon not running; start it with `agent24 daemon start`".to_owned())?;
+    let body = serde_json::json!({ "model": model });
+    let reply = send_elevating(
+        &ep,
+        reqwest::Method::PUT,
+        "/api/v1/models/default",
+        Some(body.to_string().into_bytes()),
+        // The daemon may need to load the model before saving the binding.
+        Duration::from_secs(360),
+        true,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    let result: serde_json::Value = reply.json().await?;
+    if !status.is_success() {
+        return Err(format!("daemon returned {status}: {result}"));
+    }
+    if json {
+        println!("{result}");
+    } else {
+        println!("{}", result["model"].as_str().ok_or("missing model")?);
+    }
+    Ok(())
 }
 
 async fn cmd_model_read(json: bool, chat_role: bool) -> Result<(), String> {
@@ -4331,16 +4368,14 @@ async fn main() -> std::process::ExitCode {
             confirm_headroom,
             stream,
         } => {
-            cmd_chat(chat_request(
-                message,
-                model,
-                session,
-                confirm_headroom,
-                stream,
-            ))
-            .await
+            let print_session = session.is_none();
+            let req = chat_request(message, model, session, confirm_headroom, stream);
+            cmd_chat(req, print_session).await
         }
         Command::Models { action: None } => cmd_models().await,
+        Command::Models {
+            action: Some(ModelsAction::SetDefault { model, json }),
+        } => cmd_model_set_default(model, json).await,
         Command::Models {
             action: Some(ModelsAction::Recommend { json }),
         } => cmd_model_read(json, true).await,
@@ -5382,10 +5417,8 @@ mod tests {
         ));
     }
 
-    /// `--session` reaches the request as the desktop's chat page sends it;
-    /// without it the chat stays session-less.
     #[test]
-    fn chat_sends_the_session_it_was_given() {
+    fn chat_uses_the_supplied_session_or_creates_a_fresh_one() {
         let request = |args: &[&str]| {
             let cli = Cli::try_parse_from(args).unwrap();
             let Command::Chat {
@@ -5412,8 +5445,13 @@ mod tests {
         assert_eq!(body["messages"][0]["content"], "hi", "{body}");
         assert!(body.get("stream").is_none(), "{body}");
         let body = request(&["agent24", "chat", "hi"]);
-        assert_eq!(body.get("session_id"), Some(&serde_json::Value::Null));
+        let id = body["session_id"].as_str().unwrap();
+        assert!(id.starts_with("chat_"), "{body}");
+        assert_eq!(body["persist"], true);
         let body = request(&["agent24", "chat", "hi", "--stream"]);
+        let stream_id = body["session_id"].as_str().unwrap();
+        assert!(stream_id.starts_with("chat_"), "{body}");
+        assert_ne!(id, stream_id);
         assert_eq!(body["stream"], true, "{body}");
     }
 

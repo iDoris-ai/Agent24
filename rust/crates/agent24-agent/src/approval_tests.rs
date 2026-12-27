@@ -2344,3 +2344,157 @@ async fn cancelling_the_run_aborts_its_pending_approval() {
     }
     panic!("approval never left pending after run cancel");
 }
+
+mod drafts {
+    use super::*;
+
+    #[derive(Default)]
+    struct Send(StdMutex<Vec<serde_json::Value>>);
+
+    #[async_trait::async_trait]
+    impl agent24_tools::Tool for Send {
+        fn external_effect(&self) -> bool {
+            true
+        }
+        fn info(&self) -> agent24_protocol::ToolInfo {
+            agent24_protocol::ToolInfo::new("mail.send", "module", "send", RiskClass::External)
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type":"object"})
+        }
+        async fn call(
+            &self,
+            _: &ToolContext,
+            input: &serde_json::Map<String, serde_json::Value>,
+            _: &CancellationToken,
+        ) -> Result<String, ToolError> {
+            self.0.lock().unwrap().push(input["body"].clone());
+            Ok("sent".into())
+        }
+    }
+
+    async fn start(scheduled: bool) -> (Harness, Arc<Send>, Approval) {
+        let tool = Arc::new(Send::default());
+        let call = agent24_models::ToolCallRequest {
+            id: "send".into(),
+            name: "mail.send".into(),
+            arguments: r#"{"body":"draft"}"#.into(),
+        };
+        let h = scripted_plan_harness(".".into(), vec![Msg::assistant(None, vec![call])]).await;
+        h.manager
+            .tools
+            .register_shared_module_tool(tool.clone())
+            .unwrap();
+        h.manager
+            .start_run_with_schedule(create(), scheduled.then(|| "schedule".into()), None)
+            .await
+            .unwrap();
+        let id = wait_pending(&h.store).await;
+        let approval = h.store.get_approval(&id).await.unwrap().unwrap();
+        (h, tool, approval)
+    }
+
+    const LATER: &str = "2099-01-01T00:00:00Z";
+
+    #[tokio::test]
+    async fn a_scheduled_external_send_becomes_a_draft_not_a_timeout() {
+        let (h, tool, a) = start(true).await;
+        let done = wait_terminal(&h.store, &a.run_id).await;
+        assert_eq!(done.output.unwrap().text, "等待确认");
+        assert_eq!(a.payload["body"], "draft");
+        assert!(tool.0.lock().unwrap().is_empty());
+        assert_eq!(h.broker.timeout_expired(LATER).await.unwrap(), 0);
+
+        let (h, _, _) = start(false).await;
+        assert_eq!(h.broker.timeout_expired(LATER).await.unwrap(), 1);
+        let h = harness(".".into()).await;
+        h.manager
+            .start_run_with_schedule(create(), Some("schedule".into()), None)
+            .await
+            .unwrap();
+        wait_pending(&h.store).await;
+        assert_eq!(h.broker.timeout_expired(LATER).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn two_reminders_then_dormant() {
+        let (h, _, a) = start(true).await;
+        wait_terminal(&h.store, &a.run_id).await;
+        let pool = agent24_store::test_hooks::pool(&h.store);
+        sqlx::query("UPDATE approvals SET created_at='2026-01-01T00:00:00Z', expires_at='2026-01-01T00:05:00Z'")
+            .execute(pool).await.unwrap();
+        let due = "2026-01-01T00:30:00Z";
+        for (now, expected) in [("2026-01-01T00:29:59Z", 1), (due, 2), (LATER, 2)] {
+            assert_eq!(h.broker.timeout_expired(now).await.unwrap(), 0);
+            h.manager.restore_pending_approvals().await.unwrap();
+            let events = h.events.lock().unwrap();
+            assert_eq!(
+                events.iter().filter(|e| *e == "approval.required").count(),
+                expected
+            );
+        }
+        let state: (i64, String) = sqlx::query_as(
+            "SELECT reminders_sent,dormant_at FROM approvals WHERE status='pending'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(state, (2, due.into()));
+        h.broker
+            .resolve(&a.id, decision("deny", Some("no")))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn approving_a_dormant_draft_executes_the_stored_call_once() {
+        let (h, tool, a) = start(true).await;
+        wait_terminal(&h.store, &a.run_id).await;
+        h.broker.timeout_expired(LATER).await.unwrap();
+        let mut other = run_in("other", RunStatus::Completed);
+        other.schedule_id = Some("other".into());
+        h.store.insert_run(&other).await.unwrap();
+        let resume = || h.manager.resume_run(a.run_id.clone(), a.id.clone());
+        resume().await.unwrap();
+        assert!(tool.0.lock().unwrap().is_empty());
+        h.broker
+            .resolve(&a.id, decision("approve", None))
+            .await
+            .unwrap();
+        h.manager.resume_run(other.id, a.id.clone()).await.unwrap();
+        resume().await.unwrap();
+        resume().await.unwrap();
+        assert_eq!(*tool.0.lock().unwrap(), vec!["draft"]);
+        let outcome = h.store.get_run_outcome(&a.run_id).await.unwrap().unwrap();
+        let receipt = outcome.delivery.unwrap();
+        assert_eq!(receipt["tool"], "mail.send");
+        assert_eq!(receipt["status"], "completed");
+        assert!(!h.events.lock().unwrap().iter().any(|e| e == "model.delta"));
+    }
+
+    #[tokio::test]
+    async fn settled_or_unproven_drafts_cannot_send() {
+        for kind in ["deny", "approve"] {
+            let (h, tool, a) = start(true).await;
+            wait_terminal(&h.store, &a.run_id).await;
+            h.broker
+                .resolve(&a.id, decision(kind, Some("test")))
+                .await
+                .unwrap();
+            if kind == "approve" {
+                sqlx::query("DELETE FROM run_message_origins")
+                    .execute(agent24_store::test_hooks::pool(&h.store))
+                    .await
+                    .unwrap();
+            }
+            h.manager.resume_run(a.run_id.clone(), a.id).await.unwrap();
+            assert!(tool.0.lock().unwrap().is_empty());
+            h.broker.timeout_expired(LATER).await.unwrap();
+            let events = h.events.lock().unwrap();
+            assert_eq!(
+                events.iter().filter(|e| *e == "approval.required").count(),
+                1
+            );
+        }
+    }
+}

@@ -155,6 +155,9 @@ impl RunManager {
         let cutoff = agent24_core::util::iso8601_before(RESUME_TTL);
         let (mut restored, mut aborted) = (0u64, 0u64);
         for approval in pending {
+            if approval.kind == Approval::SCHEDULED_DRAFT {
+                continue;
+            }
             let thread = self.store.list_run_messages(&approval.run_id).await?;
             let run = match self.store.get_run(&approval.run_id).await? {
                 Some(run) => run,
@@ -222,13 +225,120 @@ impl RunManager {
         Ok(())
     }
 
+    pub(super) async fn save_draft(
+        &self,
+        run: &Run,
+        call: agent24_protocol::ToolCall,
+        binding: Option<String>,
+    ) {
+        let draft = Approval {
+            id: format!("apr_{}", agent24_core::util::ulid()),
+            run_id: run.id.clone(),
+            tool_call_id: call.id,
+            kind: Approval::SCHEDULED_DRAFT.into(),
+            summary: format!(
+                "{}: {}",
+                call.tool,
+                agent24_tools::summarize_input(&call.input)
+            ),
+            payload: call.input,
+            available_decisions: vec!["approve".into(), "deny".into(), "abort".into()],
+            standing_target: None,
+            status: ApprovalStatus::Pending,
+            decision: None,
+            expires_at: "9999-12-31T23:59:59Z".into(),
+            created_at: now_iso8601(),
+            decided_at: None,
+        };
+        if let Err(err) = self
+            .store
+            .insert_approval_with_binding(&draft, binding.as_deref())
+            .await
+        {
+            tracing::error!("draft persistence failed: {err}");
+            self.finish_failed(&run.id, "draft_failed", "could not save draft")
+                .await;
+            return;
+        }
+        let detail = serde_json::json!({
+            "approval_id": draft.id, "run_id": run.id, "tool": call.tool,
+            "tool_call_id": draft.tool_call_id, "payload": draft.payload,
+            "summary": draft.summary, "available_decisions": draft.available_decisions,
+        });
+        if let Err(err) = self
+            .store
+            .append_audit(&draft.created_at, "policy", "approval.required", &detail)
+            .await
+        {
+            tracing::error!("draft approval audit failed: {err}");
+        }
+        self.finish_completed(&run.id, "等待确认", run.usage.clone())
+            .await;
+        self.sink.emit(EventBody::ApprovalRequired(Box::new(draft)));
+    }
+
+    async fn settle_draft(&self, run: &Run, id: &str) -> Result<(), AgentError> {
+        use agent24_protocol::ToolCallStatus;
+        let Some(draft) = self.store.get_approval(id).await? else {
+            return Ok(());
+        };
+        if draft.run_id != run.id || draft.status == ApprovalStatus::Pending {
+            return Ok(());
+        }
+        let Some(grant) = self.store.take_draft_binding(id).await? else {
+            return Ok(());
+        };
+        let Some(tool) = self.approved_tool(&draft).await? else {
+            return Ok(());
+        };
+        if draft.status != ApprovalStatus::Approved
+            || !self.persisted_origins_allow_send(&run.id).await
+        {
+            self.store
+                .finish_tool_call(
+                    &draft.tool_call_id,
+                    ToolCallStatus::Denied,
+                    None,
+                    now_iso8601(),
+                )
+                .await?;
+            return Ok(());
+        }
+        let ctx = self
+            .tool_context_for(run, draft.tool_call_id.clone())
+            .await?;
+        let result = self
+            .tools
+            .execute_bound(&tool, &ctx, &draft.payload, &self.shutdown, Some(grant))
+            .await;
+        let status = if result.is_ok() {
+            ToolCallStatus::Completed
+        } else {
+            ToolCallStatus::Failed
+        };
+        self.store
+            .finish_tool_call(
+                &draft.tool_call_id,
+                status,
+                result.ok().map(|s| agent24_tools::truncate(&s, 500)),
+                now_iso8601(),
+            )
+            .await?;
+        let delivery = serde_json::json!({
+            "tool": tool, "tool_call_id": draft.tool_call_id, "status": status,
+        });
+        self.store.record_delivery(&run.id, &delivery).await?;
+        Ok(())
+    }
+
     /// Resume a run parked awaiting approval whose in-memory task is gone — the
     /// durable crash-recovery entry point (H3). Called when a human answers an
     /// approval that a restart re-broadcast: the decision is already on the row,
     /// so this reconstructs the conversation from the persisted thread, settles
     /// the parked tool call from that decision, and continues the loop.
     ///
-    /// Idempotent and supervised, like [`start_run_with_schedule`]: a run not in
+    /// Completed scheduled drafts settle only their stored call, without a model turn.
+    /// Otherwise, as in [`start_run_with_schedule`], a run not in
     /// `awaiting_approval`, or one that already has a live task, is a no-op (a
     /// stale or duplicate trigger must never re-drive); the continuation runs in
     /// its own task that lands the run terminal on panic and registers a cancel
@@ -243,6 +353,9 @@ impl RunManager {
             .get_run(&run_id)
             .await?
             .ok_or_else(|| AgentError::Store(StoreError::NotFound(format!("run {run_id}"))))?;
+        if run.status == RunStatus::Completed {
+            return self.settle_draft(&run, &approval_id).await;
+        }
         // Only a parked run resumes; anything else is a stale/duplicate trigger.
         if run.status != RunStatus::AwaitingApproval {
             return Ok(());

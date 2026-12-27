@@ -106,6 +106,7 @@ import { KNOWLEDGE_UI_ROUTES } from './knowledge-ui-routes'
 import { KnowledgeViewHost, registerKnowledgeViewIpc, resolveKnowledgeViewTarget, settingsKnowledgeViewTarget } from './knowledge-view'
 // KB-SOP-01a (#1669): the knowledge entry admission, additions only.
 import { createChatHistoryStore } from './chat-history'
+import { uploadChatHistory } from './chat-history-upload'
 import { daemonFloorReader } from './knowledge-entry-floor'
 import { registerKnowledgeEntryIpc } from './knowledge-entry-ipc'
 import { knowledgePending } from './knowledge-pending'
@@ -912,7 +913,21 @@ app.whenReady().then(async () => {
   }
   // Ready lands after start(), and a restarted daemon has not seen the last
   // payload. reportNow skips dedupe and ends a 403/404 suspension.
+  let historyUploadStarted = false
   stopDaemonReady = onDaemonReady(() => {
+    const connection = daemonConnection()
+    if (connection && !historyUploadStarted) {
+      historyUploadStarted = true
+      void uploadChatHistory(app.getPath('userData'), body =>
+        proxyRequest(connection, { method: 'POST', path: '/api/v1/sessions/import', body }, { host: '127.0.0.1' }),
+      ).then(({ imported, existing, failed }) => {
+        if (imported + existing + failed === 0) return
+        return dialog.showMessageBox({
+          type: failed ? 'warning' : 'info',
+          message: mt('chatHistory.importResult', { imported, existing, failed }),
+        })
+      }).catch(() => dialog.showMessageBox({ type: 'warning', message: mt('chatHistory.importError') }))
+    }
     startupTiming.mark('backend-ready')
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.BackendReady)
     openDesignReporter?.reportNow()

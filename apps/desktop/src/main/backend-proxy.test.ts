@@ -38,6 +38,14 @@ describe('A1 findAllowedRoute', () => {
     expect(isAllowedProxyRoute('GET', '/api/v1/idoris/upstream-models?endpoint=http%3A%2F%2Flocalhost')).toBe(false)
     expect(isAllowedProxyRoute('GET', '/api/v1/idoris/omlx/candidates')).toBe(true)
   })
+  it('allows only GET and PUT for one run outcome', () => {
+    const path = '/api/v1/runs/run_1/outcome'
+    expect(isAllowedProxyRoute('GET', path)).toBe(true)
+    expect(isAllowedProxyRoute('PUT', path)).toBe(true)
+    for (const method of ['POST', 'PATCH', 'DELETE']) expect(isAllowedProxyRoute(method, path)).toBe(false)
+    expect(isAllowedProxyRoute('PUT', '/api/v1/runs/run_1/other')).toBe(false)
+    expect(isAllowedProxyRoute('GET', '/api/v1/runs/a/b/outcome')).toBe(false)
+  })
   it('allows creating a confirmed rerun through the backend proxy', () => {
     expect(isAllowedProxyRoute('POST', '/api/v1/runs')).toBe(true)
   })

@@ -903,6 +903,9 @@ impl ApprovalBroker {
     /// recovery loop.  The store CAS chooses the winners; only those rows are
     /// announced and audited here, so repeated scans are side-effect free.
     pub async fn timeout_expired(&self, now: &str) -> Result<u64, StoreError> {
+        for draft in self.store.remind_due_drafts(now).await? {
+            (self.emit)(EventBody::ApprovalRequired(Box::new(draft)));
+        }
         let expired = self.store.timeout_expired_approvals(now).await?;
         for (approval_id, run_id) in &expired {
             self.broadcast_resolution(approval_id, run_id, "timed_out")

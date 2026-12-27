@@ -25,6 +25,8 @@ const en = {
   // M4 A5: the conversation a schedule's runs go to.
   'schedule.conversationTitle': 'Schedule: {name}',
   'assistant.conversationTitle': 'Started by the assistant',
+  'chatHistory.importResult': 'Chat history: {imported} imported, {existing} already present, {failed} failed. Original files were kept.',
+  'chatHistory.importError': 'Could not read chat history. Agent24 will try again at the next launch.',
   // M4 A7: a Knowledge citation dialog waiting in its conversation, when no cited title has a name.
   'knowledge.confirmPending': 'Knowledge citations to confirm',
   'presence.message': '{requester} (pid {pid}) is asking for permission: {operation}',
@@ -220,6 +222,8 @@ const zh: Record<MainMessageKey, string> = {
   'presence.title': '请在本机确认',
   'schedule.conversationTitle': '日程：{name}',
   'assistant.conversationTitle': '助理发起',
+  'chatHistory.importResult': '对话历史导入完成。新导入 {imported} 条，已存在 {existing} 条，失败 {failed} 条。原文件已保留。',
+  'chatHistory.importError': '无法读取对话历史，下次启动时会重试。',
   'knowledge.confirmPending': '待确认的知识库引用',
   'presence.message': '{requester}（pid {pid}）请求授权：{operation}',
   'presence.requester.cli': '命令行（agent24 CLI，{identifier}）',
@@ -412,6 +416,8 @@ const th: Record<MainMessageKey, string> = {
   'presence.title': 'ยืนยันบนเครื่องนี้',
   'schedule.conversationTitle': 'กำหนดการ: {name}',
   'assistant.conversationTitle': 'ผู้ช่วยเริ่มเอง',
+  'chatHistory.importResult': 'ประวัติการสนทนา นำเข้าแล้ว {imported} รายการ มีอยู่แล้ว {existing} รายการ ล้มเหลว {failed} รายการ เก็บไฟล์ต้นฉบับไว้แล้ว',
+  'chatHistory.importError': 'อ่านประวัติการสนทนาไม่ได้ Agent24 จะลองอีกครั้งเมื่อเปิดแอปครั้งถัดไป',
   'knowledge.confirmPending': 'การอ้างอิงคลังความรู้ที่รอยืนยัน',
   'presence.message': '{requester} (pid {pid}) ขออนุญาต: {operation}',
   'presence.requester.cli': 'บรรทัดคำสั่ง (agent24 CLI, {identifier})',

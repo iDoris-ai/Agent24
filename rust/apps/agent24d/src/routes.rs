@@ -565,6 +565,14 @@ pub async fn get_timings_summary(
 }
 
 pub async fn post_chat(State(state): State<AppState>, req: Request<Body>) -> Response {
+    let mut context = ChatContext::from(&state);
+    if req
+        .headers()
+        .get(axum::http::header::USER_AGENT)
+        .is_some_and(|ua| ua == "agent24-cli")
+    {
+        context.channel = "cli";
+    }
     let request_id = req
         .extensions()
         .get::<crate::request_timing::RequestId>()
@@ -591,19 +599,12 @@ pub async fn post_chat(State(state): State<AppState>, req: Request<Body>) -> Res
 
     let run_id = format!("run_{}", agent24_core::util::ulid());
     let cancel = state.shutdown.child_token();
-    chat_response(
-        ChatContext::from(&state),
-        chat,
-        run_id,
-        cancel,
-        None,
-        &request_id,
-    )
-    .await
+    chat_response(context, chat, run_id, cancel, None, &request_id).await
 }
 
 #[derive(Clone)]
 pub(crate) struct ChatContext {
+    channel: &'static str,
     store: agent24_store::Store,
     runs: Arc<agent24_agent::RunManager>,
     router: Arc<agent24_models::router::ModelRouter>,
@@ -615,6 +616,7 @@ pub(crate) struct ChatContext {
 impl From<&AppState> for ChatContext {
     fn from(state: &AppState) -> Self {
         Self {
+            channel: "desktop",
             store: state.store.clone(),
             runs: state.runs.clone(),
             router: state.router.clone(),
@@ -639,7 +641,14 @@ impl ChatContext {
             return Ok(());
         };
         self.store
-            .record_chat_turn(sid, run_id, prompt, chat.model.clone(), started_at, outcome)
+            .record_chat_turn(
+                (sid, self.channel),
+                run_id,
+                prompt,
+                chat.model.clone(),
+                started_at,
+                outcome,
+            )
             .await
             .map_err(|err| {
                 tracing::error!(%run_id, %err, "could not store chat turn");
@@ -1477,6 +1486,30 @@ mod tests {
             assert_eq!(export["messages"].as_array().unwrap().len(), 2);
             assert_eq!(export["messages"][0]["content"], "你好");
             assert_eq!(export["messages"][1]["content"], "ok");
+        }
+
+        #[tokio::test]
+        async fn cli_chat_adds_one_listed_session_and_desktop_can_continue_it() {
+            let state = state_with_stub().await;
+            let req = Request::post("/api/v1/chat")
+                .header("authorization", "Bearer testtoken")
+                .header("content-type", "application/json")
+                .header("user-agent", "agent24-cli")
+                .body(Body::from(turn("你好").to_string()))
+                .unwrap();
+            request(&state, req, StatusCode::OK).await;
+            let list = get(&state, "/api/v1/sessions").await;
+            assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+            assert_eq!(list["sessions"][0]["id"], "chat_x");
+            assert_eq!(list["sessions"][0]["channel"], "cli");
+
+            chat(&state, turn("继续"), StatusCode::OK).await;
+            let list = get(&state, "/api/v1/sessions").await;
+            assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+            assert_eq!(list["sessions"][0]["channel"], "cli");
+            let history = get(&state, "/api/v1/sessions/chat_x/messages").await;
+            assert_eq!(history["messages"][0]["content"], "你好");
+            assert_eq!(history["messages"][2]["content"], "继续");
         }
 
         #[tokio::test]

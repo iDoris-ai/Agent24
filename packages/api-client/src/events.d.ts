@@ -379,12 +379,12 @@ export interface Approval {
    */
   decision: Decision | null;
   /**
-   * After this instant the approval resolves to timed_out
+   * Ordinary approvals time out here. Scheduled drafts stay pending.
    */
   expires_at: string;
   id: string;
   /**
-   * Open enum: exec | fs_write | network | module
+   * Open enum: exec | fs_write | network | module | scheduled_draft
    */
   kind: string;
   /**
