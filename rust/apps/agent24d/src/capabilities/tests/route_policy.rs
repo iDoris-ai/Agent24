@@ -265,6 +265,7 @@ fn section_3_rows_match_operation_and_level() {
         ("POST", "/components/{id}/report", "ComponentsReport"),
         // Loop 9 3c: host-only at the route, like the report.
         ("POST", "/idoris/lite-embedding", "IdorisLiteEmbedding"),
+        ("GET", "/runs/{id}/trajectory", "RunTrajectoryRead"),
     ] {
         fixed.push(DesignRow {
             method: method.into(),

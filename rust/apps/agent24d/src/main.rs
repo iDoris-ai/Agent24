@@ -130,6 +130,7 @@ mod source_floor;
 
 const _: () = assert!(!migration_coordinator::ENABLED);
 mod timing_recorder;
+mod trajectory;
 mod usage_recorder;
 
 use clap::{Parser, Subcommand, ValueEnum};

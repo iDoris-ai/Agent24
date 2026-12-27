@@ -231,6 +231,10 @@ mod first_party_http_tests;
 #[path = "tests/elevation_summaries_http.rs"]
 mod elevation_summaries_http_tests;
 
+#[cfg(test)]
+#[path = "tests/trajectory.rs"]
+mod trajectory_tests;
+
 /// Team of a package executable, using the same reader as startup discovery.
 pub(crate) fn package_signing_team(
     policy: &agent24_os_packages::signature::Policy,
@@ -567,6 +571,10 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             post(crate::runs::create_run).get(crate::runs::list_runs),
         )
         .route("/api/v1/runs/{id}", get(crate::runs::get_run))
+        .route(
+            "/api/v1/runs/{id}/trajectory",
+            get(crate::trajectory::get_run_trajectory),
+        )
         .route("/api/v1/runs/{id}/cancel", post(crate::runs::cancel_run))
         // K1-6b.5c-2: the redacted views the MCP server and ACP bridge relay.
         .route("/api/v1/peer/runs", get(crate::peer_runs::list_peer_runs))

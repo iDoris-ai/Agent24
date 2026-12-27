@@ -839,6 +839,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/runs/{id}/trajectory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export one run's trajectory
+         * @description Requires run.trajectory.read in capabilities mode. Reading the skill pin
+         *     and injected skill text also requires skills.read. Other messages and
+         *     tool inputs are unredacted. The legacy shared token and ProductHost have
+         *     full access.
+         */
+        get: operations["getRunTrajectory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs/{id}/cancel": {
         parameters: {
             query?: never;
@@ -3420,6 +3443,43 @@ export interface components {
              *     was made whatever the answer claims.
              */
             documents?: components["schemas"]["RunDocuments"];
+        };
+        RunTrajectory: {
+            /** @constant */
+            format: "agent24.trajectory";
+            /** @constant */
+            version: 1;
+            /** @description Fields withheld for lack of permission. Includes skill_text only when at least one message was redacted. */
+            omitted: ("skill_pin" | "skill_text" | "approvals")[];
+            run: components["schemas"]["Run"];
+            /** @description Persisted messages in append order. Without skills.read, SkillText messages retain their position and use "[skill_text omitted]" as content. */
+            messages: {
+                run_id: string;
+                seq: number;
+                role: string;
+                content: string | null;
+                tool_calls: {
+                    [key: string]: unknown;
+                }[];
+                tool_call_id: string | null;
+                /** Format: date-time */
+                created_at: string;
+            }[];
+            tool_calls: components["schemas"]["ToolCall"][];
+            /** @description Empty and listed in omitted when the caller lacks approval.status. */
+            approvals: components["schemas"]["Approval"][];
+            /** @description Pinned revision and its contents, or null if no skill was used. Also null and listed in omitted when the caller lacks skills.read. */
+            skill_pin: {
+                run_id: string;
+                skill_id: string;
+                body_revision_id: string;
+                content_digest: string;
+                /** @enum {string} */
+                origin: "user" | "imported";
+                providers_json: string;
+                /** @description Raw bytes of the pinned skill body. */
+                content: number[];
+            } | null;
         };
         RunDocuments: {
             /** @description The run asked for a documents write (compose, fill, patch, or any documents operation that is not a read). */
@@ -7256,6 +7316,30 @@ export interface operations {
                     "application/json": components["schemas"]["Run"];
                 };
             };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getRunTrajectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Run trajectory */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTrajectory"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };

@@ -683,6 +683,15 @@ impl Store {
         rows.iter().map(Self::row_to_approval).collect()
     }
 
+    pub async fn list_approvals_for_run(&self, run_id: &str) -> Result<Vec<Approval>> {
+        let rows =
+            sqlx::query("SELECT * FROM approvals WHERE run_id = ? ORDER BY created_at ASC, id ASC")
+                .bind(run_id)
+                .fetch_all(self.pool())
+                .await?;
+        rows.iter().map(Self::row_to_approval).collect()
+    }
+
     /// Resolve a pending approval inside the caller's transaction.
     pub(crate) async fn resolve_approval_tx(
         tx: &mut Transaction<'_, Sqlite>,
