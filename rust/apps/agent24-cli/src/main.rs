@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use agent24_protocol::state_file::{self, DaemonState};
 use agent24_protocol::{
-    AttachedAddRequest, AttachedAddResponse, AttachedList, ChatMessage, ChatRequest, ChatResponse,
+    AttachedAddRequest, AttachedAddResponse, AttachedList, AttachedUpdate, ChatMessage,
+    ChatRequest, ChatResponse,
 };
 use clap::{Parser, Subcommand};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -474,6 +475,18 @@ enum OsAttachAction {
     /// `revoke`; this project's task brief spelled it `remove`. Both work.
     #[command(alias = "revoke")]
     Remove {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable an attached module
+    Enable {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disable an attached module
+    Disable {
         name: String,
         #[arg(long)]
         json: bool,
@@ -1540,6 +1553,40 @@ async fn send_elevating(
     read_reply(build(Some(grant.as_str())).send().await)
         .await
         .map_err(SendError::Http)
+}
+
+async fn send_elevating_json(
+    ep: &Endpoint,
+    method: reqwest::Method,
+    path: &str,
+    body: serde_json::Value,
+    raw: bool,
+) -> Result<String, String> {
+    let reply = send_elevating(
+        ep,
+        method,
+        path,
+        Some(body.to_string().into_bytes()),
+        Duration::from_secs(15),
+        true,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    let text = match reply.body {
+        ReplyBody::Legacy(res) => res.text().await.map_err(|e| e.to_string())?,
+        ReplyBody::Buffered(bytes) => String::from_utf8(bytes).map_err(|e| e.to_string())?,
+    };
+    if !status.is_success() {
+        return Err(format!("daemon returned {status}: {text}"));
+    }
+    let body: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("daemon returned {status} but the body is not JSON: {e}"))?;
+    if raw {
+        Ok(text)
+    } else {
+        serde_json::to_string_pretty(&body).map_err(|e| e.to_string())
+    }
 }
 
 async fn read_reply(
@@ -3507,6 +3554,8 @@ async fn cmd_os_attach(action: OsAttachAction) -> Result<(), String> {
         } => cmd_attach_add(&manifest, allow_remote, json).await,
         OsAttachAction::List { json } => cmd_attach_list(json).await,
         OsAttachAction::Remove { name, json } => cmd_attach_remove(&name, json).await,
+        OsAttachAction::Enable { name, json } => cmd_attach_set_enabled(&name, true, json).await,
+        OsAttachAction::Disable { name, json } => cmd_attach_set_enabled(&name, false, json).await,
     }
 }
 
@@ -3755,6 +3804,69 @@ async fn cmd_attach_remove(name: &str, json: bool) -> Result<(), String> {
     };
     finish(ep).await;
     out
+}
+
+async fn cmd_attach_set_enabled(name: &str, enabled: bool, json: bool) -> Result<(), String> {
+    let ep = match connect_detailed().await {
+        Ok(ep) => ep,
+        Err(e) => {
+            if json {
+                println!("{}", error_envelope(&e.code, &e.message));
+            }
+            return Err(e.message);
+        }
+    };
+    let out = match execute_attached_update(&ep, name, enabled, json).await {
+        Ok(text) => {
+            println!("{text}");
+            Ok(())
+        }
+        Err(message) => {
+            if json {
+                println!("{}", error_envelope("daemon_error", &message));
+            }
+            Err(message)
+        }
+    };
+    finish(ep).await;
+    out
+}
+
+async fn execute_attached_update(
+    ep: &Endpoint,
+    name: &str,
+    enabled: bool,
+    json: bool,
+) -> Result<String, String> {
+    let body = serde_json::to_vec(&AttachedUpdate { enabled }).map_err(|e| e.to_string())?;
+    let sent = send_elevating(
+        ep,
+        reqwest::Method::PATCH,
+        &format!("/api/v1/attached/{name}"),
+        Some(body),
+        Duration::from_secs(10),
+        true,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    if !sent.status.is_success() {
+        let status = sent.status;
+        let body = sent.json_value().await;
+        return Err(if body["error"]["message"].as_str().is_some() {
+            daemon_error_line(&body)
+        } else {
+            format!("daemon returned {status}")
+        });
+    }
+    let list: AttachedList = sent.json().await?;
+    if json {
+        serde_json::to_string(&list).map_err(|e| e.to_string())
+    } else {
+        Ok(format!(
+            "{} {name}",
+            if enabled { "enabled" } else { "disabled" }
+        ))
+    }
 }
 
 /// What to tell a user who cannot reach the daemon.
