@@ -749,6 +749,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a session's messages in chronological order
+         * @description Runs are ordered by creation time and ID, messages by sequence within each run.
+         *     System messages, tool arguments and tool output are excluded.
+         *     Without a limit, returns all messages before the cursor or the whole session.
+         */
+        get: operations["getSessionMessages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{id}/source-floor": {
         parameters: {
             query?: never;
@@ -3296,6 +3318,20 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        SessionMessage: {
+            /** @description Opaque message ID for pagination */
+            id: string;
+            run_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @enum {string} */
+            role: "user" | "assistant" | "tool";
+            /** @description Always null for tools */
+            content: string | null;
+            tool_name: string | null;
+            /** @description Tool execution status */
+            status: string | null;
         };
         SessionCreate: {
             /** @default  */
@@ -7010,6 +7046,37 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getSessionMessages: {
+        parameters: {
+            query?: {
+                /** @description Exclusive message ID. Use the first ID on a page to load older messages. */
+                before?: string;
+                /** @description Return at most this many of the most recent matching messages, oldest first. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session messages */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        messages: components["schemas"]["SessionMessage"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
         };
     };
