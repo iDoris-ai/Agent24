@@ -176,6 +176,9 @@ pub enum Capability {
     /// Submit `_a24/approval/gate`/`advise` and query `_a24/approval/status`
     /// (T7b/ME-3e). Lands with `KernelCtx::approval`.
     Approval,
+    /// Ask the kernel to make one HTTPS request to an origin listed in the
+    /// manifest's `requires_apis` (`_a24/net/fetch`).
+    Net,
 }
 
 /// Every capability this build knows, in declaration order. The single place the
@@ -189,6 +192,7 @@ pub const ALL_CAPABILITIES: &[Capability] = &[
     Capability::Policy,
     Capability::Memory,
     Capability::Approval,
+    Capability::Net,
 ];
 
 /// A capability string a manifest asked for that this build does not know.
@@ -240,6 +244,7 @@ impl Capability {
             Capability::Policy => "policy",
             Capability::Memory => "memory",
             Capability::Approval => "approval",
+            Capability::Net => "net",
         }
     }
 }
@@ -1832,6 +1837,7 @@ impl_kind: in_process_crate
             Capability::Policy,
             Capability::Memory,
             Capability::Approval,
+            Capability::Net,
         ]
         .into_iter()
         .inspect(|c| {
@@ -1844,7 +1850,8 @@ impl_kind: in_process_crate
                 | Capability::Scheduler
                 | Capability::Policy
                 | Capability::Memory
-                | Capability::Approval => {}
+                | Capability::Approval
+                | Capability::Net => {}
             }
         })
         .collect();

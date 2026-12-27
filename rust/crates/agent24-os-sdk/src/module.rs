@@ -16,7 +16,9 @@ use agent24_os_proto::module::{
     ConnectError, Connection, EnvError, FatalHook, Hello, InheritedListener, ListenError, ModuleEnv,
 };
 
-use crate::clients::{ApprovalClient, EventsClient, MemoryClient, ModelClient, SchedulerClient};
+use crate::clients::{
+    ApprovalClient, EventsClient, MemoryClient, ModelClient, NetClient, SchedulerClient,
+};
 
 /// Protocol range this SDK version implements (§8 Q7): exactly what it
 /// speaks, not the widest range a future kernel might one day negotiate
@@ -257,6 +259,12 @@ impl Module {
     #[must_use]
     pub fn model(&self) -> Option<ModelClient> {
         ModelClient::new(&self.conn)
+    }
+
+    /// `None` unless the kernel granted `net` (R-18).
+    #[must_use]
+    pub fn net(&self) -> Option<NetClient> {
+        NetClient::new(&self.conn)
     }
 
     /// Nest `router` under the manifest's `route_namespace` and serve it on
