@@ -8,7 +8,8 @@ import { randomBytes } from 'node:crypto'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron'
 import { themeSourceOf } from '../window-glass'
 import { createNavPrefsStore } from '../nav-prefs'
-import { createChatHistoryStore } from '../chat-history'
+import { createChatHistoryStore, parseChatHistoryRecord } from '../chat-history'
+import { reconcileChatHistory } from '../chat-history-reconcile'
 import { withDocumentsDelegation } from '../documents-delegation'
 import { daemonCliEndpoint, daemonConnection, daemonElevation, getBackendEndpoint, getDaemonStartupFailure } from '../backend-manager'
 import { tryDataDir } from '../data-dir'
@@ -596,6 +597,12 @@ export function registerIpcHandlers(options: {
   const chatHistory = () => createChatHistoryStore(app.getPath('userData'))
   handle(IpcChannels.ChatHistoryList, () => chatHistory().list())
   handle(IpcChannels.ChatHistoryGet, (_event, id: unknown) => chatHistory().get(id))
+  let chatMismatches = 0
+  handle(IpcChannels.ChatHistoryReconcile, async (_event, record: unknown) => {
+    const count = await reconcileChatHistory(parseChatHistoryRecord(record))
+    chatMismatches += count
+  })
+  handle(IpcChannels.ChatHistoryMismatchCount, () => chatMismatches)
   handle(IpcChannels.ChatHistorySearch, (_event, query: unknown) => chatHistory().search(query))
   handle(IpcChannels.ChatHistorySave, (_event, record: unknown) => chatHistory().save(record))
   handle(IpcChannels.ChatHistoryDelete, (_event, id: unknown) => chatHistory().delete(id))

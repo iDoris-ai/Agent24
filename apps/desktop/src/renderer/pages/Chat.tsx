@@ -901,6 +901,9 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
     setActiveConversation(record.id)
     // M6 C1: opened, so nothing of it is unseen any more.
     void markConversationSeen(record.id)
+    void window.agent24.chatHistory?.reconcile?.(record).catch(() => {
+      console.debug('[chat-history] reconciliation skipped', record.id)
+    })
   }
   useEffect(() => registerChatPage(id => void openSaved(id), newChat, showPanel))
 

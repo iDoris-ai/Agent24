@@ -69,6 +69,7 @@ export const settingsMessages = defineMessages({
     'activity.waiting': 'Waiting for approval',
     'activity.failedToday': 'Failed today',
     'activity.tokensToday': 'Tokens today',
+    'activity.chatMismatches': 'Chat message mismatches since launch',
   },
   zh: {
     'appearance.title': '外观',
@@ -138,6 +139,7 @@ export const settingsMessages = defineMessages({
     'activity.waiting': '待审批',
     'activity.failedToday': '今日失败',
     'activity.tokensToday': '今日 Token',
+    'activity.chatMismatches': '本次启动后对账不一致的消息数',
   },
   th: {
     'appearance.title': 'รูปลักษณ์',
@@ -207,5 +209,6 @@ export const settingsMessages = defineMessages({
     'activity.waiting': 'รออนุมัติ',
     'activity.failedToday': 'ล้มเหลววันนี้',
     'activity.tokensToday': 'โทเค็นวันนี้',
+    'activity.chatMismatches': 'จำนวนข้อความแชตที่ไม่ตรงกันตั้งแต่เปิดแอป',
   },
 })
