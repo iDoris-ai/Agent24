@@ -706,7 +706,7 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         &host,
         &state.module_approval_broker,
         &deps,
-        Some(&state.store),
+        Some((&state.store, &state.late_board.catalog())),
         adopted.current,
         &prior,
     )

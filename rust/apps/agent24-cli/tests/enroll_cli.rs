@@ -45,6 +45,8 @@ enum HttpMode {
     ElevateThenReply(&'static str),
     /// 200 immediately, with or without an elevation grant.
     DirectOk(&'static str),
+    NoContent,
+    Unhealthy(&'static str, &'static str, &'static str),
     /// 201 immediately.
     CreateDirect,
     /// 403 presence_required, and 403 elevation_invalid even with a grant.
@@ -124,6 +126,10 @@ fn spawn_http_recording(
                 .unwrap()
                 .push((line.trim_end().to_owned(), headers.clone()));
             if line.starts_with("GET /api/v1/health") {
+                if let HttpMode::Unhealthy(status, health, _) = mode {
+                    respond(&mut stream, status, &serde_json::from_str(health).unwrap());
+                    continue;
+                }
                 respond(
                     &mut stream,
                     "200 OK",
@@ -132,8 +138,13 @@ fn spawn_http_recording(
                 continue;
             }
             assert!(
-                matches!(mode, HttpMode::ElevateThenReply(_) | HttpMode::DirectOk(_))
-                    || line.starts_with("POST /api/v1/attached ")
+                matches!(
+                    mode,
+                    HttpMode::ElevateThenReply(_)
+                        | HttpMode::DirectOk(_)
+                        | HttpMode::Unhealthy(..)
+                        | HttpMode::NoContent
+                ) || line.starts_with("POST /api/v1/attached ")
                     || line.starts_with("POST /api/v1/os/agentear/delegation ")
                     || line.starts_with("PUT /api/v1/os/trusted-teams/")
                     || line.starts_with("DELETE /api/v1/os/trusted-teams/"),
@@ -162,7 +173,14 @@ fn spawn_http_recording(
                 "token_id": "tok_00000000"
             });
             match mode {
-                HttpMode::DirectOk(reply) => {
+                HttpMode::NoContent => {
+                    write!(
+                        stream,
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+                HttpMode::DirectOk(reply) | HttpMode::Unhealthy(_, _, reply) => {
                     respond(&mut stream, "200 OK", &serde_json::from_str(reply).unwrap());
                 }
                 HttpMode::ElevateThenReply(reply) if has_grant => {
@@ -332,6 +350,7 @@ fn start(mode: HttpMode, script: UdsScript, home: &Path) -> Fake {
         &json!({"port": http_port, "pid": std::process::id(), "version": "9.9.9",
                 "generation": GENERATION, "auth_mode": "capabilities",
                 "protocol_version": agent24_protocol::PROTOCOL_VERSION,
+                "startup_state": matches!(mode, HttpMode::Unhealthy(..)).then_some("docked"),
                 "enroll_endpoint": sock}),
     );
     Fake {
@@ -1147,6 +1166,218 @@ fn capabilities_schedule_writes_enroll_and_elevate() {
         "/api/v1/schedules/sch_1/suspend",
         schedule,
     );
+}
+
+const UNAVAILABLE: &str = "503 Service Unavailable";
+const DOCKED: &str =
+    r#"{"status":"migration_failed","startup_state":"docked","protocol_version":1}"#;
+
+fn everyday(args: &[&str], mode: HttpMode, request: &str, expected: &str) {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(mode, script(vec![]), home.path());
+    let (ok, out, err) = run_enrolled(home.path(), args);
+    assert!(ok && out.contains(expected), "{args:?}: {out} {err}");
+    let posts = fake.posts.lock().unwrap();
+    assert_eq!(posts.len(), 1);
+    assert!(!posts[0].headers.contains_key("x-agent24-elevation"));
+    assert_eq!(fake.frames.lock().unwrap().len(), 1);
+    assert_eq!(
+        fake.requests.lock().unwrap().last().unwrap().0,
+        format!("{request} HTTP/1.1")
+    );
+}
+
+#[test]
+fn capabilities_inbound_allowlist() {
+    everyday(
+        &["inbound", "allowlist"],
+        HttpMode::DirectOk(r#"{"entries":[{"source":"wechat","actor":"alice"}]}"#),
+        "GET /api/v1/inbound/allowlist",
+        "alice",
+    );
+}
+
+#[test]
+fn capabilities_inbound_policy() {
+    everyday(
+        &["inbound", "policy"],
+        HttpMode::DirectOk(r#"{"accept_mode":"observe"}"#),
+        "GET /api/v1/inbound/policy",
+        "observe",
+    );
+}
+
+#[test]
+fn capabilities_inbound_events() {
+    everyday(
+        &[
+            "inbound",
+            "events",
+            "--limit",
+            "3",
+            "--before-at",
+            "2026-12-01T00:00:00Z",
+            "--before-id",
+            "a+b",
+        ],
+        HttpMode::DirectOk(r#"{"events":[{"text_preview":"hello"}]}"#),
+        "GET /api/v1/inbound/events?limit=3&before_at=2026-12-01T00%3A00%3A00Z&before_id=a%2Bb",
+        "hello",
+    );
+}
+
+#[test]
+fn capabilities_session_source_floor() {
+    everyday(
+        &[
+            "session",
+            "source-floor",
+            "s1",
+            "--run-id",
+            "a&b",
+            "--run-id",
+            "r2",
+        ],
+        HttpMode::DirectOk(r#"{"classification":"restricted"}"#),
+        "GET /api/v1/sessions/s1/source-floor?run_id=a%26b&run_id=r2",
+        "restricted",
+    );
+}
+
+#[test]
+fn capabilities_briefing_progress() {
+    everyday(
+        &["briefing", "progress", "--json"],
+        HttpMode::DirectOk(r#"{"progress":null}"#),
+        "GET /api/v1/briefings/progress",
+        r#"{"progress":null}"#,
+    );
+}
+
+#[test]
+fn capabilities_migration_diagnostics() {
+    everyday(
+        &["migration", "diagnostics"],
+        HttpMode::Unhealthy(UNAVAILABLE, DOCKED, r#"{"attempt_id":"att_1"}"#),
+        "GET /api/v1/diagnostics/migration",
+        "att_1",
+    );
+}
+
+#[test]
+fn capabilities_migration_snapshots() {
+    everyday(
+        &["migration", "snapshots"],
+        HttpMode::Unhealthy(
+            UNAVAILABLE,
+            DOCKED,
+            r#"{"snapshot_id":"snap_1","files":[]}"#,
+        ),
+        "GET /api/v1/diagnostics/migration/snapshots",
+        "snap_1",
+    );
+}
+
+#[test]
+fn capabilities_migration_space() {
+    everyday(
+        &["migration", "space"],
+        HttpMode::Unhealthy(UNAVAILABLE, DOCKED, r#"{"available_bytes":1234}"#),
+        "GET /api/v1/diagnostics/migration/space",
+        "1234",
+    );
+}
+
+#[test]
+fn capabilities_memory_forget_does_not_elevate() {
+    everyday(
+        &["memory", "forget", "a1"],
+        HttpMode::NoContent,
+        "DELETE /api/v1/memory/assertions/a1",
+        "a1",
+    );
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(
+        HttpMode::ElevateThenReply("{}"),
+        script(pending_then(elevated())),
+        home.path(),
+    );
+    assert!(!run_enrolled(home.path(), &["memory", "forget", "a1"]).0);
+    assert_eq!(fake.frames.lock().unwrap().len(), 1);
+    assert_eq!(fake.posts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn capabilities_schedule_resume_elevates() {
+    assert_elevated_write(
+        &["schedule", "resume", "sch_1"],
+        "POST",
+        "/api/v1/schedules/sch_1/resume",
+        r#"{"id":"sch_1","name":"daily","enabled":true,"spec":{"type":"every","secs":3600},
+        "delivery":[],"consecutive_failures":0,"user_suspended":false,"effective_enabled":true}"#,
+    );
+}
+
+#[test]
+fn capabilities_rejects_invalid_path_ids() {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(HttpMode::DirectOk("{}"), script(vec![]), home.path());
+    for args in [
+        ["memory", "forget", "../x"],
+        ["schedule", "resume", "a/b"],
+        ["session", "source-floor", ".."],
+    ] {
+        let (ok, _, err) = run_enrolled(home.path(), &args);
+        assert!(!ok && err.contains("not an id"), "{args:?}: {err}");
+    }
+    assert!(fake.posts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn capabilities_docked_health_is_diagnostics_only() {
+    for (args, status, health) in [
+        (["migration", "space"], "500 Internal Server Error", DOCKED),
+        (["inbound", "policy"], UNAVAILABLE, DOCKED),
+        (
+            ["migration", "space"],
+            UNAVAILABLE,
+            r#"{"status":"busy","startup_state":"docked","protocol_version":1}"#,
+        ),
+        (
+            ["migration", "space"],
+            UNAVAILABLE,
+            r#"{"status":"migration_failed","protocol_version":1}"#,
+        ),
+        (
+            ["migration", "space"],
+            UNAVAILABLE,
+            r#"{"status":"migration_failed","startup_state":"docked","protocol_version":2}"#,
+        ),
+    ] {
+        let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let fake = start(
+            HttpMode::Unhealthy(status, health, "{}"),
+            script(vec![]),
+            home.path(),
+        );
+        assert!(!run_enrolled(home.path(), &args).0, "{args:?} {health}");
+        assert!(fake.frames.lock().unwrap().is_empty());
+        assert!(fake.posts.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn capabilities_management_requires_resident_daemon() {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    for args in [
+        &["inbound", "events"][..],
+        &["memory", "forget", "a1"],
+        &["schedule", "resume", "sch_1"],
+        &["migration", "space"],
+    ] {
+        let (ok, _, err) = run_enrolled(home.path(), args);
+        assert!(!ok && err.contains("daemon not running"), "{args:?}: {err}");
+    }
 }
 
 #[test]

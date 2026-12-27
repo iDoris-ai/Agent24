@@ -327,14 +327,12 @@ pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,
     #[serde(default)]
     pub model: Option<String>,
-    /// M1-T12: opt-in session id for D1 personal memory on the stateless chat
-    /// surface. `None` (the default) keeps `/api/v1/chat` byte-for-byte
-    /// unchanged — no recall, no write. When set, the daemon reuses the SAME
-    /// `SessionMemory` recall/retain machinery the agent loop (`/api/v1/runs`)
-    /// uses, keyed by this id. The owner is always the daemon-injected
-    /// personal-memory owner — never taken from the request.
+    /// Identifies the conversation and enables daemon-owned personal memory.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Store this turn as a run when a session is present. Independent of memory.
+    #[serde(default = "default_true")]
+    pub persist: bool,
     /// When true, `POST /api/v1/chat` answers `text/event-stream` instead of one
     /// JSON body. Omitted and false keep the JSON response byte-for-byte.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

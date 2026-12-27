@@ -179,6 +179,8 @@ pub struct AttachDeps {
 /// instead of once per process restart.
 struct Grant {
     offer: Offer,
+    /// Capabilities provided by the module, distinct from the kernel's offer.
+    module_provides: Vec<String>,
     methods_for: MethodsFor,
     /// What [`AttachGrant::kernel_grants`] reported for this admission.
     kernel_grants: Vec<String>,
@@ -192,6 +194,11 @@ fn build_grant(name: &str, manifest: &DomainOsManifest, deps: &AttachDeps) -> Gr
         offer: Offer {
             provides: built.provides,
         },
+        module_provides: manifest
+            .provides()
+            .iter()
+            .map(|p| p.id().to_owned())
+            .collect(),
         methods_for: built.methods_for,
         kernel_grants: built.kernel_grants,
         declared_kernel: manifest
@@ -596,6 +603,29 @@ impl AttachRegistry {
             });
         }
         Ok(())
+    }
+
+    /// Choose the lexicographically first ready provider, independent of
+    /// registration order and HashMap seed. Sending still uses [`Self::reserve_ready`].
+    #[must_use]
+    pub fn ready_command_provider(&self, capability: &str, command: &str) -> Option<String> {
+        let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .entries
+            .iter()
+            .filter_map(|(name, entry)| {
+                let live = entry.live_calls.as_ref()?;
+                (live.generation.state() == DrainState::Running
+                    && entry
+                        .grant
+                        .module_provides
+                        .iter()
+                        .any(|id| id == capability)
+                    && entry.host_commands.iter().any(|c| c == command))
+                .then_some(name)
+            })
+            .min()
+            .cloned()
     }
 
     /// A3-3 (§6.1 steps ①/②): does `name` exist at all, and if so, does its
@@ -1348,6 +1378,86 @@ mod tests {
 
     fn spawn_real_kernel_calls(methods: Methods) -> KernelCalls {
         spawn_real_kernel_calls_with_module_side(methods).0
+    }
+
+    fn register_speaker(registry: &AttachRegistry, name: &str) -> Arc<Generation> {
+        let manifest = DomainOsManifest::from_yaml(&format!(
+            "name: {name}\nversion: \"1\"\nroute_namespace: /api/v1/{name}\n\
+             event_module: {name}\ndata_dir: ~/.agent24/os/{name}/\n\
+             impl_kind: attached_process\nhost_commands: [speak]\nprovides: [{{id: speech-out}}]\n"
+        ))
+        .unwrap();
+        registry.on_change(&Change::Registered {
+            name,
+            rotated: false,
+            manifest: &manifest,
+            manifest_digest: "sha256:deadbeef",
+            token_sha256_hex: &"ab".repeat(32),
+            token_id: "tok_1",
+            disabled: false,
+        });
+        let (_, generation, methods) = registry.commit(&accepted(name, "tok_1")).unwrap();
+        registry
+            .attach_kernel_calls(
+                name,
+                &generation,
+                spawn_real_kernel_calls(methods),
+                b"ok\n".to_vec(),
+            )
+            .unwrap();
+        generation
+    }
+
+    fn registered_speaker() -> (AttachRegistry, Arc<Generation>) {
+        let registry = AttachRegistry::new(deps());
+        let generation = register_speaker(&registry, "voice");
+        (registry, generation)
+    }
+
+    #[tokio::test]
+    async fn provider_uses_the_first_name_in_both_registration_orders() {
+        for order in [["zulu", "alpha"], ["alpha", "zulu"]] {
+            // Each new registry also exercises a fresh HashMap seed.
+            for _ in 0..16 {
+                let registry = AttachRegistry::new(deps());
+                for name in order {
+                    register_speaker(&registry, name);
+                }
+                assert_eq!(
+                    registry
+                        .ready_command_provider("speech-out", "speak")
+                        .as_deref(),
+                    Some("alpha"),
+                    "registration order: {order:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_requires_the_declared_capability() {
+        let (registry, _) = registered_speaker();
+        assert_eq!(registry.ready_command_provider("speech-in", "speak"), None);
+    }
+
+    #[tokio::test]
+    async fn provider_requires_the_declared_command() {
+        let (registry, _) = registered_speaker();
+        assert_eq!(registry.ready_command_provider("speech-out", "stop"), None);
+    }
+
+    #[tokio::test]
+    async fn provider_requires_a_live_connection() {
+        let (registry, generation) = registered_speaker();
+        registry.release("voice", &generation);
+        assert_eq!(registry.ready_command_provider("speech-out", "speak"), None);
+    }
+
+    #[tokio::test]
+    async fn provider_requires_a_running_generation() {
+        let (registry, generation) = registered_speaker();
+        assert!(generation.begin_drain(std::time::Instant::now(), std::time::Duration::ZERO));
+        assert_eq!(registry.ready_command_provider("speech-out", "speak"), None);
     }
 
     #[tokio::test]

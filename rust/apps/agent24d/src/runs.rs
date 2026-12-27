@@ -4,8 +4,8 @@ use agent24_agent::{AgentError, SkillAdmissionError};
 use agent24_core::util::{now_iso8601, ulid};
 use agent24_protocol::{Run, RunCreate, RunStatus, Session, SessionCreate, SessionPatch};
 use agent24_store::{
-    MessageOrigin, MessageOriginLookup, RunAdmissionDenial, SourceKind, StoreError,
-    WorkspaceStoreError,
+    MessageOrigin, MessageOriginLookup, RunAdmissionDenial, RunOutcome, RunVerdict, SourceKind,
+    StoreError, VerdictSource, WorkspaceStoreError,
 };
 use axum::Json;
 use axum::body::Body;
@@ -906,6 +906,100 @@ pub async fn get_run(State(state): State<AppState>, Path(id): Path<String>) -> R
             .into_response()
         }
         Ok(None) => error_response(StatusCode::NOT_FOUND, "not_found", &format!("run {id}")),
+        Err(err) => map_store_error(err),
+    }
+}
+
+pub(crate) fn outcome_label(id: &str, row: Option<&RunOutcome>) -> serde_json::Value {
+    let verdict = row.and_then(|r| r.verdict).map(|v| match v {
+        RunVerdict::Adopted => "adopted",
+        RunVerdict::Modified => "modified",
+        RunVerdict::Returned => "returned",
+    });
+    let source = row.map(|r| match r.verdict_source {
+        VerdictSource::Human => "human",
+        VerdictSource::Implicit => "implicit",
+    });
+    serde_json::json!({
+        "run_id": id, "verdict": verdict, "verdict_source": source,
+        "note": row.and_then(|r| r.note.as_deref()), "updated_at": row.map(|r| &r.updated_at),
+    })
+}
+
+async fn load_outcome(state: &AppState, id: &str) -> Result<Option<RunOutcome>, StoreError> {
+    let row = state.store.get_run_outcome(id).await?;
+    if row.is_none() && state.store.get_run(id).await?.is_none() {
+        return Err(StoreError::NotFound(format!("run {id}")));
+    }
+    Ok(row)
+}
+
+pub async fn get_run_outcome(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match load_outcome(&state, &id).await {
+        Ok(row) => Json(outcome_label(&id, row.as_ref())).into_response(),
+        Err(err) => map_store_error(err),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OutcomeInput {
+    verdict: String,
+    note: Option<String>,
+}
+
+const MAX_OUTCOME_NOTE_CHARS: usize = 1024;
+
+pub async fn put_run_outcome(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    authorization: Option<Extension<Authorization>>,
+    req: Request<Body>,
+) -> Response {
+    let body = match read_body_or_response(req).await {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let Ok(input) = serde_json::from_slice::<OutcomeInput>(&body) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "expected verdict and optional note",
+        );
+    };
+    let verdict = match input.verdict.as_str() {
+        "adopted" => RunVerdict::Adopted,
+        "modified" => RunVerdict::Modified,
+        "returned" => RunVerdict::Returned,
+        _ => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "invalid verdict",
+            );
+        }
+    };
+    if input
+        .note
+        .as_deref()
+        .is_some_and(|note| note.chars().count() > MAX_OUTCOME_NOTE_CHARS)
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            &format!("note must be at most {MAX_OUTCOME_NOTE_CHARS} characters"),
+        );
+    }
+    let actor = authorization.map_or_else(
+        || "legacy_single_token".to_owned(),
+        |auth| auth.audit_actor(),
+    );
+    match state
+        .store
+        .write_run_verdict(&id, verdict, input.note.as_deref(), &actor, &now_iso8601())
+        .await
+    {
+        Ok(row) => Json(outcome_label(&id, Some(&row))).into_response(),
         Err(err) => map_store_error(err),
     }
 }

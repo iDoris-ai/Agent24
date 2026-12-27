@@ -174,7 +174,7 @@ async fn trajectory_checks_operation_and_redacts_sections_independently() {
     let body = export(&router, &limited("export", &[RunTrajectoryRead])).await;
     assert_eq!(
         body["omitted"],
-        serde_json::json!(["skill_pin", "approvals"])
+        serde_json::json!(["skill_pin", "approvals", "outcome"])
     );
     assert_eq!(body.get("skill_pin"), Some(&serde_json::Value::Null));
     assert_eq!(body["approvals"], serde_json::json!([]));
@@ -182,7 +182,7 @@ async fn trajectory_checks_operation_and_redacts_sections_independently() {
     assert_eq!(body["tool_calls"][0]["input"]["cmd"], "echo hi");
 
     let body = export(&router, &limited("skill", &[RunTrajectoryRead, SkillsRead])).await;
-    assert_eq!(body["omitted"], serde_json::json!(["approvals"]));
+    assert_eq!(body["omitted"], serde_json::json!(["approvals", "outcome"]));
     assert_eq!(body["skill_pin"]["content"], serde_json::json!([104, 105]));
     assert_eq!(body["approvals"], serde_json::json!([]));
 
@@ -191,7 +191,7 @@ async fn trajectory_checks_operation_and_redacts_sections_independently() {
         &limited("approval", &[RunTrajectoryRead, ApprovalStatusRead]),
     )
     .await;
-    assert_eq!(body["omitted"], serde_json::json!(["skill_pin"]));
+    assert_eq!(body["omitted"], serde_json::json!(["skill_pin", "outcome"]));
     assert_eq!(body.get("skill_pin"), Some(&serde_json::Value::Null));
     assert_eq!(body["approvals"][0]["run_id"], "run_a");
 }
@@ -249,12 +249,15 @@ async fn trajectory_requires_skills_read_for_pinned_snapshot_text() {
     assert_eq!(messages[2]["content"], "[skill_text omitted]");
     assert_eq!(
         restricted["omitted"],
-        serde_json::json!(["skill_pin", "skill_text", "approvals"])
+        serde_json::json!(["skill_pin", "skill_text", "approvals", "outcome"])
     );
 
     let allowed = export(&router, &limited("skill", &[RunTrajectoryRead, SkillsRead])).await;
     assert_eq!(allowed["messages"][2]["content"], segment);
-    assert_eq!(allowed["omitted"], serde_json::json!(["approvals"]));
+    assert_eq!(
+        allowed["omitted"],
+        serde_json::json!(["approvals", "outcome"])
+    );
 }
 
 #[tokio::test]
@@ -294,4 +297,265 @@ fn assert_complete(body: serde_json::Value) {
     assert_eq!(body["approvals"][0]["run_id"], "run_a");
     assert_eq!(body["skill_pin"]["body_revision_id"], "rev_a");
     assert_eq!(body["skill_pin"]["content"], serde_json::json!([104, 105]));
+}
+
+async fn outcome(
+    router: &Router,
+    token: &str,
+    method: &str,
+    body: &str,
+) -> (StatusCode, serde_json::Value) {
+    let req = Request::builder()
+        .method(method)
+        .uri("/api/v1/runs/run_a/outcome")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+const ADOPTED: &str = r#"{"verdict":"adopted","note":"keep"}"#;
+
+#[tokio::test]
+async fn outcome_put_then_get() {
+    let state = tests::state().await;
+    seed_runs(&state).await;
+    let router = build_router(state);
+    let (status, empty) = outcome(&router, "testtoken", "GET", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty.get("verdict"), Some(&serde_json::Value::Null));
+    let (status, written) = outcome(&router, "testtoken", "PUT", ADOPTED).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, label) = outcome(&router, "testtoken", "GET", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(label, written);
+    assert_eq!(label["run_id"], "run_a");
+    assert_eq!(label["verdict"], "adopted");
+    assert_eq!(label["verdict_source"], "human");
+    assert_eq!(label["note"], "keep");
+}
+
+#[tokio::test]
+async fn outcome_change_is_audited() {
+    let state = tests::state().await;
+    seed_runs(&state).await;
+    let router = build_router(state.clone());
+    for body in [ADOPTED, r#"{"verdict":"returned"}"#] {
+        assert_eq!(
+            outcome(&router, "testtoken", "PUT", body).await.0,
+            StatusCode::OK
+        );
+    }
+    let rows = state.store.list_audit().await.unwrap();
+    let changes: Vec<_> = rows
+        .iter()
+        .filter(|r| r.action == "run.outcome.write")
+        .collect();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].detail["verdict"], "adopted");
+    assert_eq!(changes[1].detail["verdict"], "returned");
+    assert_eq!(changes[1].detail["run_id"], "run_a");
+    assert_eq!(changes[0].actor, "legacy_single_token");
+    assert_eq!(changes[1].actor, "legacy_single_token");
+}
+
+#[tokio::test]
+async fn outcome_audit_identifies_the_writing_capability() {
+    let (state, host, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    let host_auth = state
+        .capabilities
+        .as_ref()
+        .unwrap()
+        .authenticate_bearer(&host, unix_now())
+        .unwrap();
+    let shell =
+        limited_tokens(&state, enrolled_shell(&state))("writer", &[Operation::RunOutcomeWrite]);
+    let router = build_router(state.clone());
+    for token in [&host, &shell] {
+        assert_eq!(
+            outcome(&router, token, "PUT", ADOPTED).await.0,
+            StatusCode::OK
+        );
+    }
+    let actors: Vec<_> = state
+        .store
+        .list_audit()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.action == "run.outcome.write")
+        .map(|r| r.actor)
+        .collect();
+    assert_eq!(
+        actors,
+        [
+            format!("product_host:{}", host_auth.claims.capability_id),
+            "first_party_shell:writer".to_owned()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn outcome_audit_records_previous_verdict() {
+    let state = tests::state().await;
+    seed_runs(&state).await;
+    let router = build_router(state.clone());
+    for body in [ADOPTED, r#"{"verdict":"returned"}"#] {
+        assert_eq!(
+            outcome(&router, "testtoken", "PUT", body).await.0,
+            StatusCode::OK
+        );
+    }
+    let rows = state.store.list_audit().await.unwrap();
+    let changes: Vec<_> = rows
+        .iter()
+        .filter(|r| r.action == "run.outcome.write")
+        .collect();
+    assert_eq!(changes[1].detail["previous_verdict"], "adopted");
+    assert_eq!(
+        changes[0].detail.get("previous_verdict"),
+        Some(&serde_json::Value::Null)
+    );
+}
+
+#[tokio::test]
+async fn outcome_rolls_back_when_audit_fails() {
+    let state = tests::state().await;
+    seed_runs(&state).await;
+    let router = build_router(state.clone());
+    let (status, before) = outcome(&router, "testtoken", "PUT", ADOPTED).await;
+    assert_eq!(status, StatusCode::OK);
+    sqlx::query(
+        "CREATE TRIGGER reject_outcome_audit BEFORE INSERT ON audit_log
+                 WHEN NEW.action = 'run.outcome.write'
+                 BEGIN SELECT RAISE(ABORT, 'audit failed'); END",
+    )
+    .execute(agent24_store::test_hooks::pool(&state.store))
+    .await
+    .unwrap();
+    let (status, _) = outcome(&router, "testtoken", "PUT", r#"{"verdict":"returned"}"#).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(outcome(&router, "testtoken", "GET", "").await.1, before);
+    let rows = state.store.list_audit().await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.action == "run.outcome.write")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn outcome_limits_note_by_unicode_characters() {
+    let state = tests::state().await;
+    seed_runs(&state).await;
+    let router = build_router(state);
+    let body = |n| serde_json::json!({"verdict": "adopted", "note": "好".repeat(n)}).to_string();
+    let (status, before) = outcome(&router, "testtoken", "PUT", &body(1024)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = outcome(&router, "testtoken", "PUT", &body(1025)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(outcome(&router, "testtoken", "GET", "").await.1, before);
+}
+
+#[tokio::test]
+async fn outcome_rejects_forged_source() {
+    let state = tests::state().await;
+    seed_runs(&state).await;
+    let router = build_router(state.clone());
+    let forged = r#"{"verdict":"modified","verdict_source":"implicit"}"#;
+    assert_eq!(
+        outcome(&router, "testtoken", "PUT", forged).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(state.store.get_run_outcome("run_a").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn outcome_rejects_invalid_verdict() {
+    let state = tests::state().await;
+    seed_runs(&state).await;
+    let router = build_router(state);
+    let bad = r#"{"verdict":"invalid"}"#;
+    let (status, _) = outcome(&router, "testtoken", "PUT", bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn outcome_limits_request_body() {
+    let state = tests::state().await;
+    seed_runs(&state).await;
+    let router = build_router(state);
+    let large = format!(
+        "{ADOPTED}{}",
+        " ".repeat(agent24_domain::http::MAX_BODY_BYTES)
+    );
+    let (status, _) = outcome(&router, "testtoken", "PUT", &large).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn outcome_requires_existing_run() {
+    let router = build_router(tests::state().await);
+    for (method, body) in [("GET", ""), ("PUT", ADOPTED)] {
+        let (status, _) = outcome(&router, "testtoken", method, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn outcome_requires_run_read() {
+    let (state, _, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    let limited = limited_tokens(&state, enrolled_shell(&state));
+    let token = limited("export", &[Operation::RunTrajectoryRead]);
+    let router = build_router(state.clone());
+    assert_eq!(
+        outcome(&router, &token, "GET", "").await.0,
+        StatusCode::FORBIDDEN
+    );
+    let reader = limited("reader", &[Operation::RunRead]);
+    assert_eq!(outcome(&router, &reader, "GET", "").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn outcome_requires_dedicated_write() {
+    let (state, _, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    let limited = limited_tokens(&state, enrolled_shell(&state));
+    let token = limited("reader", &[Operation::RunRead, Operation::RunCancel]);
+    let router = build_router(state.clone());
+    assert_eq!(
+        outcome(&router, &token, "PUT", ADOPTED).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(state.store.get_run_outcome("run_a").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn trajectory_carries_outcome() {
+    let (state, host, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    let router = build_router(state.clone());
+    let (status, label) = outcome(&router, &host, "PUT", ADOPTED).await;
+    assert_eq!(status, StatusCode::OK);
+    let limited = limited_tokens(&state, enrolled_shell(&state));
+    let reader = limited(
+        "reader",
+        &[Operation::RunTrajectoryRead, Operation::RunRead],
+    );
+    assert_eq!(export(&router, &reader).await["outcome"], label);
+    let hidden = export(&router, &limited("export", &[Operation::RunTrajectoryRead])).await;
+    assert_eq!(hidden.get("outcome"), Some(&serde_json::Value::Null));
+    assert!(
+        hidden["omitted"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("outcome"))
+    );
 }

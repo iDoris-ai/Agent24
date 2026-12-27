@@ -165,6 +165,8 @@ const POLICIES: &[RoutePolicy] = &[
     row("POST", "/api/v1/runs", Operation::RunCreate, AssuranceLevel::Everyday),
     row("GET", "/api/v1/runs", Operation::RunRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/runs/{id}", Operation::RunRead, AssuranceLevel::Everyday),
+    row("GET", "/api/v1/runs/{id}/outcome", Operation::RunRead, AssuranceLevel::Everyday),
+    row("PUT", "/api/v1/runs/{id}/outcome", Operation::RunOutcomeWrite, AssuranceLevel::Everyday),
     row("GET", "/api/v1/runs/{id}/trajectory", Operation::RunTrajectoryRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/peer/runs", Operation::RunRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/peer/runs/{id}", Operation::RunRead, AssuranceLevel::Everyday),

@@ -354,6 +354,76 @@ impl Store {
 
     // ── runs ─────────────────────────────────────────────────────────────────
 
+    pub async fn record_chat_turn(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        prompt: &str,
+        model: Option<String>,
+        started_at: &str,
+        outcome: std::result::Result<(&str, &Usage), &ErrorBody>,
+    ) -> Result<()> {
+        let ended_at = agent24_core::util::now_iso8601();
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let saved = sqlx::query(
+            "INSERT INTO sessions (id, title, channel, created_at, updated_at)
+             VALUES (?, '', 'desktop', ?, ?)
+             ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at
+             WHERE sessions.workspace_id IS NULL",
+        )
+        .bind(session_id)
+        .bind(started_at)
+        .bind(&ended_at)
+        .execute(&mut *tx)
+        .await?;
+        if saved.rows_affected() == 0 {
+            return Err(StoreError::Conflict(
+                "workspace-bound sessions require atomic admission".to_owned(),
+            ));
+        }
+        let run = Run {
+            id: run_id.to_owned(),
+            session_id: Some(session_id.to_owned()),
+            workspace_id: None,
+            status: if outcome.is_ok() {
+                RunStatus::Completed
+            } else {
+                RunStatus::Failed
+            },
+            input: agent24_protocol::RunInput {
+                prompt: prompt.to_owned(),
+                model_override: model,
+                mode: Default::default(),
+                workspace_id: None,
+                knowledge_binding_id: None,
+            },
+            output: outcome.ok().map(|(text, _)| RunOutput {
+                text: text.to_owned(),
+            }),
+            error: outcome.err().cloned(),
+            usage: outcome.map(|(_, usage)| usage.clone()).unwrap_or_default(),
+            schedule_id: None,
+            created_at: started_at.to_owned(),
+            started_at: Some(started_at.to_owned()),
+            ended_at: Some(ended_at.clone()),
+        };
+        insert_run_tx(&mut tx, &run).await?;
+        sqlx::query(
+            "INSERT INTO run_messages (run_id, seq, role, content, created_at)
+             VALUES (?, 0, 'user', ?, ?), (?, 1, 'assistant', ?, ?)",
+        )
+        .bind(run_id)
+        .bind(prompt)
+        .bind(started_at)
+        .bind(run_id)
+        .bind(outcome.map(|(text, _)| text).unwrap_or_default())
+        .bind(ended_at)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn insert_run(&self, run: &Run) -> Result<()> {
         if run.workspace_id != run.input.workspace_id {
             return Err(StoreError::Conflict(

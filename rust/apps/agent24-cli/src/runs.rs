@@ -23,6 +23,14 @@ pub enum RunsAction {
     },
     /// Export a run as JSON, listing any sections withheld by permissions in `omitted`
     Export { id: String },
+    #[command(about = "读取运行结果标签，或用 --set 写入人工评价")]
+    Outcome {
+        id: String,
+        #[arg(long, value_parser = ["adopted", "modified", "returned"])]
+        set: Option<String>,
+        #[arg(long, requires = "set")]
+        note: Option<String>,
+    },
     /// Cancel a queued, running or waiting run
     Cancel { id: String },
 }
@@ -167,7 +175,8 @@ pub(super) fn pretty(value: &serde_json::Value) -> String {
 
 pub(crate) async fn cmd_runs(action: RunsAction) -> Result<(), String> {
     let export = matches!(action, RunsAction::Export { .. });
-    let ep = resident_with_enrollment(export).await?;
+    let enroll = export || matches!(action, RunsAction::Outcome { .. });
+    let ep = resident_with_enrollment(enroll).await?;
     let suffix = if export { "" } else { "\n" };
     let out = runs(&ep, action).await;
     finish(ep).await;
@@ -207,6 +216,16 @@ async fn runs(ep: &Endpoint, action: RunsAction) -> Result<String, String> {
                 .text()
                 .await
                 .map_err(|e| e.to_string())?
+        }
+        RunsAction::Outcome { id, set, note } => {
+            let id = segment(&id)?;
+            let req = match set {
+                Some(verdict) => client()
+                    .put(format!("{base}/api/v1/runs/{id}/outcome"))
+                    .json(&serde_json::json!({"verdict": verdict, "note": note})),
+                None => client().get(format!("{base}/api/v1/runs/{id}/outcome")),
+            };
+            pretty(&send(bearer(ep, req)).await?)
         }
         RunsAction::Cancel { id } => {
             let url = format!("{base}/api/v1/runs/{}/cancel", segment(&id)?);
@@ -412,6 +431,12 @@ pub(crate) mod tests {
             )
             .await;
             assert!(show.unwrap_err().starts_with("not an id"), "{id:?}");
+            let label = RunsAction::Outcome {
+                id: id.to_owned(),
+                set: None,
+                note: None,
+            };
+            assert!(runs(&ep, label).await.unwrap_err().starts_with("not an id"));
             let cancel = runs(&ep, RunsAction::Cancel { id: id.to_owned() }).await;
             assert!(cancel.unwrap_err().starts_with("not an id"), "{id:?}");
         }

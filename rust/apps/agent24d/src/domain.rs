@@ -1336,9 +1336,8 @@ pub async fn mount_all_with_refusals(
     // call below as `&deps`; dropped when this function returns.
     deps: CallbackDeps,
     // `None` leaves today's grant (tests and `mount_all`). `serve` passes the
-    // store so a package that needs a card does not receive kernel handles
-    // until a record exists.
-    kernel_store: Option<&agent24_store::Store>,
+    // store and installer catalog to gate kernel handles on consent.
+    kernel_consent: Option<(&agent24_store::Store, &crate::late_adopt::BundledCatalog)>,
 ) -> (Router, Vec<MountReport>, crate::os_memory::OsMemoryCatalog) {
     let mut app = Router::new();
     let mut reports = Vec::new();
@@ -1604,7 +1603,7 @@ pub async fn mount_all_with_refusals(
                     .collect();
                 let operations = crate::component_routes::kernel_consent_operations(&name);
                 let narrowed = crate::kernel_consent::narrow_for_mount(
-                    kernel_store,
+                    kernel_consent,
                     &name,
                     package.signing_team.as_deref(),
                     &kernel_names,
@@ -1633,7 +1632,7 @@ pub async fn mount_all_with_refusals(
                 )
                 .await;
                 if report.outcome == MountOutcome::Mounted
-                    && let Some(store) = kernel_store
+                    && let Some((store, _)) = kernel_consent
                 {
                     crate::skill_routes::scan_package_skills(store, &report.name, &package.dir)
                         .await;
@@ -2627,7 +2626,7 @@ pub(crate) async fn admit_late_package(
     host: &ProcessHost,
     approval_broker: &Arc<crate::module_approval_broker::ModuleApprovalBroker>,
     deps: &CallbackDeps,
-    kernel_store: Option<&agent24_store::Store>,
+    kernel_consent: Option<(&agent24_store::Store, &crate::late_adopt::BundledCatalog)>,
     current: Arc<agent24_os_proto::drain::Current>,
     prior: &[MountReport],
 ) -> MountReport {
@@ -2681,7 +2680,7 @@ pub(crate) async fn admit_late_package(
         .collect();
     let operations = crate::component_routes::kernel_consent_operations(&name);
     let narrowed = crate::kernel_consent::narrow_for_mount(
-        kernel_store,
+        kernel_consent,
         &name,
         package.signing_team.as_deref(),
         &kernel_names,
@@ -3221,7 +3220,7 @@ while f.readline():
             &state.module_approval_broker,
             &[],
             test_callback_deps().await,
-            Some(&state.store),
+            Some((&state.store, &state.late_board.catalog())),
         )
         .await;
         assert!(matches!(reports[0].outcome, MountOutcome::Degraded(_)));
@@ -3252,7 +3251,7 @@ while f.readline():
             &state.module_approval_broker,
             &[],
             test_callback_deps().await,
-            Some(&state.store),
+            Some((&state.store, &state.late_board.catalog())),
         )
         .await;
         assert_eq!(reports.len(), names.len());
@@ -3823,7 +3822,7 @@ while f.readline():
             &test_approval_broker(&hub).await,
             &[],
             test_callback_deps().await,
-            Some(&store),
+            Some((&store, &Default::default())),
         )
         .await;
         assert_eq!(

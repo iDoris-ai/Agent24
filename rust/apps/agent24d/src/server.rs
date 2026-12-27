@@ -584,6 +584,10 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         )
         .route("/api/v1/runs/{id}", get(crate::runs::get_run))
         .route(
+            "/api/v1/runs/{id}/outcome",
+            get(crate::runs::get_run_outcome).put(crate::runs::put_run_outcome),
+        )
+        .route(
             "/api/v1/runs/{id}/trajectory",
             get(crate::trajectory::get_run_trajectory),
         )
