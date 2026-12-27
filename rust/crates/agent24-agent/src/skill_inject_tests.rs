@@ -202,7 +202,11 @@ fn recording() -> Arc<RecordingProvider> {
 /// in the body is only text: the label comes from the stored revision.
 #[tokio::test]
 async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
-    for origin in [StoredOrigin::Imported, StoredOrigin::User] {
+    for origin in [
+        StoredOrigin::Imported,
+        StoredOrigin::Module,
+        StoredOrigin::User,
+    ] {
         let provider = recording();
         let (manager, _sink, store) = manager_with(provider.clone()).await;
         activate(
@@ -221,12 +225,9 @@ async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
         assert_eq!(run.status, RunStatus::Completed, "{origin:?}: {run:?}");
 
         let tags = store.list_run_source_tags(&run.id).await.unwrap();
-        let [tag] = skill_tags(&tags)
-            .to_vec()
-            .try_into()
-            .unwrap_or_else(|_| {
-                panic!("exactly one skill tag: {tags:?}");
-            });
+        let [tag] = skill_tags(&tags).to_vec().try_into().unwrap_or_else(|_| {
+            panic!("exactly one skill tag: {tags:?}");
+        });
         assert_eq!(tag.source.source_id, "skill_text:weekly-report");
         assert_eq!(tag.source.mode, SourceMode::LocalOnly);
         let pin = store.get_run_skill_pin(&run.id).await.unwrap().unwrap();
@@ -236,7 +237,7 @@ async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
             "the label carries the pinned digest"
         );
         let expected = match origin {
-            StoredOrigin::Imported => SourceClassification::Unknown,
+            StoredOrigin::Imported | StoredOrigin::Module => SourceClassification::Unknown,
             StoredOrigin::User => SourceClassification::Ordinary,
         };
         assert_eq!(tag.source.classification, expected, "{origin:?}");
@@ -251,13 +252,14 @@ async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].len(), 2, "{:?}", seen[0]);
         let segment = seen[0][0].content.clone().unwrap();
-        // Only an imported segment carries the host's third-party notice, and
+        // Third-party text carries the host's third-party notice, and
         // the skill's own text cannot add it to a user segment or hide it.
         match origin {
-            StoredOrigin::Imported => assert!(
+            StoredOrigin::Imported | StoredOrigin::Module => assert!(
                 segment.starts_with(&format!(
-                    "{}\n<<<agent24-skill>>>\norigin: imported\n",
-                    agent24_skill::IMPORTED_NOTICE
+                    "{}\n<<<agent24-skill>>>\norigin: {}\n",
+                    agent24_skill::IMPORTED_NOTICE,
+                    origin.as_str()
                 )),
                 "{segment}"
             ),
@@ -352,12 +354,9 @@ async fn the_skill_label_commits_with_the_segment_before_the_user_input_label() 
     let run = wait_terminal(&store, &run.id).await;
     assert_eq!(run.status, RunStatus::Failed);
     let tags = store.list_run_source_tags(&run.id).await.unwrap();
-    let [tag] = skill_tags(&tags)
-        .to_vec()
-        .try_into()
-        .unwrap_or_else(|_| {
-            panic!("the skill label is stored first: {tags:?}");
-        });
+    let [tag] = skill_tags(&tags).to_vec().try_into().unwrap_or_else(|_| {
+        panic!("the skill label is stored first: {tags:?}");
+    });
     assert_eq!(tag.source.classification, SourceClassification::Unknown);
     assert_eq!(tags.len(), 1, "no user-input label was written: {tags:?}");
 }
@@ -932,16 +931,13 @@ async fn cold_restart(delete_label: bool) {
         );
         assert!(!segment.contains("MOVED-SECOND-TEXT"));
         let tags = store.list_run_source_tags(&run.id).await.unwrap();
-        let [tag] = skill_tags(&tags)
-            .to_vec()
-            .try_into()
-            .unwrap_or_else(|_| {
-                panic!("one skill tag: {tags:?}");
-            });
+        let [tag] = skill_tags(&tags).to_vec().try_into().unwrap_or_else(|_| {
+            panic!("one skill tag: {tags:?}");
+        });
         assert_eq!(
             tag.source.classification,
             match origin {
-                StoredOrigin::Imported => SourceClassification::Unknown,
+                StoredOrigin::Imported | StoredOrigin::Module => SourceClassification::Unknown,
                 StoredOrigin::User => SourceClassification::Ordinary,
             }
         );

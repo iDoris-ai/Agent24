@@ -594,6 +594,7 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         .unwrap_or_else(PoisonError::into_inner)
         .insert(name.to_owned(), package.signing_team.clone());
     crate::server::publish_mounted_package_tools(&state, &package).await;
+    crate::skill_routes::scan_package_skills(&state.store, name, &package.dir).await;
     reply_response(Reply::Body(json!({
         "status": status,
         "activation": "live",

@@ -1630,6 +1630,12 @@ pub async fn mount_all_with_refusals(
                     None,
                 )
                 .await;
+                if report.outcome == MountOutcome::Mounted
+                    && let Some(store) = kernel_store
+                {
+                    crate::skill_routes::scan_package_skills(store, &report.name, &package.dir)
+                        .await;
+                }
                 app = next;
                 reports.push(report);
                 continue;
@@ -3162,6 +3168,42 @@ while f.readline():
             })),
         })
         .collect()
+    }
+
+    pub(crate) async fn mount_skill_packages(
+        state: &mut crate::server::AppState,
+        root: &Path,
+        names: &[&str],
+    ) {
+        let packages = root.join("packages");
+        for name in names {
+            write_package(&packages, name);
+        }
+        let mut host = test_host(root);
+        host.activation = Some(crate::component_activation::ComponentActivation::new(
+            host.shutdown.clone(),
+        ));
+        let (_, reports, _) = mount_all_with_refusals(
+            &discovered(&packages),
+            &root.join("os"),
+            &state.events,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Ok(&host),
+            &state.module_approval_broker,
+            &[],
+            test_callback_deps().await,
+            Some(&state.store),
+        )
+        .await;
+        assert_eq!(reports.len(), names.len());
+        for report in &reports {
+            assert_eq!(report.outcome, MountOutcome::Mounted);
+        }
+        state.os_reports = Arc::new(reports);
+        state.activation = host.activation;
+        state.supervisors = Some(host.supervisors);
     }
 
     /// A process host for tests: a callback directory under a short path, and

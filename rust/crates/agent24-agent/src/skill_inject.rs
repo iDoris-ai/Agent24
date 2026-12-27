@@ -92,7 +92,7 @@ pub(crate) fn parse_for_origin(
 ) -> Result<agent24_skill::SkillManifest, agent24_skill::SkillError> {
     match origin {
         SkillOrigin::User => agent24_skill::parse_skill_markdown(markdown),
-        SkillOrigin::Imported => agent24_skill::parse_imported(markdown),
+        SkillOrigin::Imported | SkillOrigin::Module => agent24_skill::parse_imported(markdown),
     }
 }
 
@@ -179,6 +179,7 @@ pub(crate) fn render(pinned: &PinnedSkill) -> Result<Injection, String> {
     let origin = match pinned.pin.origin {
         SkillOrigin::User => agent24_skill::SkillOrigin::User,
         SkillOrigin::Imported => agent24_skill::SkillOrigin::Imported,
+        SkillOrigin::Module => agent24_skill::SkillOrigin::Module,
     };
     Ok(Injection {
         segment: agent24_skill::render_skill_segment(
@@ -219,7 +220,7 @@ pub(crate) async fn label_missing(store: &agent24_store::Store, run_id: &str) ->
         tag.source.kind == SourceKind::SkillText
             && tag.source.source_id == id
             && tag.source.revision_digest.as_deref() == Some(pinned.pin.content_digest.as_str())
-            && (pinned.pin.origin != Origin::Imported
+            && (pinned.pin.origin == Origin::User
                 || tag.source.classification != SourceClassification::Ordinary)
     })
 }

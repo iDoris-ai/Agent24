@@ -200,6 +200,13 @@ pub async fn serve(
         &model_deps,
     )
     .await;
+    // Reconcile offline uninstalls before runs can use an old pointer.
+    let installed: Vec<_> = package_dirs.keys().map(String::as_str).collect();
+    state
+        .store
+        .deactivate_skills_of_missing_packages(&installed)
+        .await
+        .map_err(std::io::Error::other)?;
     serve_steps::arm_scheduler_after_mount(&mut state, &catalogue, &host, &cancel);
     serve_steps::publish_mount_and_attach(
         &mut state,

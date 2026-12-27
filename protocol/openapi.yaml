@@ -8477,7 +8477,7 @@ components:
         - text_consistency
       properties:
         skill_id: { type: string }
-        origin: { type: string, enum: [imported, user] }
+        origin: { type: string, enum: [imported, module, user] }
         semver: { type: string }
         body_revision_id: { type: string }
         evals_revision_id: { type: string }
@@ -8503,7 +8503,7 @@ components:
       type: object
       required: [origin, body_revision_id, evals_revision_id, generation]
       properties:
-        origin: { type: string, enum: [imported, user] }
+        origin: { type: string, enum: [imported, module, user] }
         body_revision_id: { type: string }
         evals_revision_id: { type: string }
         generation: { type: integer }
@@ -8512,7 +8512,7 @@ components:
       required: [skill_id, origin, semver, generation, active]
       properties:
         skill_id: { type: string }
-        origin: { type: string, enum: [imported, user] }
+        origin: { type: string, enum: [imported, module, user] }
         semver: { type: string }
         generation: { type: integer }
         active: { type: boolean }
@@ -8529,7 +8529,7 @@ components:
       required: [revision_id, origin, semver, kind, content_digest, created_at]
       properties:
         revision_id: { type: string }
-        origin: { type: string, enum: [imported, user] }
+        origin: { type: string, enum: [imported, module, user] }
         semver: { type: string }
         kind: { type: string, enum: [body, evals] }
         content_digest: { type: string }
@@ -8563,8 +8563,8 @@ components:
         body_revision_id: { type: string }
         evals_revision_id: { type: string }
         result_code: { type: string, enum: [activated, rolled_back] }
-        origin_from: { type: [string, "null"], enum: [imported, user, null] }
-        origin_to: { type: string, enum: [imported, user] }
+        origin_from: { type: [string, "null"], enum: [imported, module, user, null] }
+        origin_to: { type: string, enum: [imported, module, user] }
         created_at: { type: string }
         accepted_count:
           type: integer

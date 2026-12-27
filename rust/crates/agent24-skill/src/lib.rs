@@ -132,6 +132,8 @@ fn is_admitted_capability(id: &str) -> bool {
 pub enum SkillOrigin {
     User,
     Imported,
+    /// Bundled with a domain package. Parsed with the import filler.
+    Module,
 }
 
 impl SkillOrigin {
@@ -139,6 +141,7 @@ impl SkillOrigin {
         match self {
             Self::User => "user",
             Self::Imported => "imported",
+            Self::Module => "module",
         }
     }
 }
@@ -696,7 +699,7 @@ fn dot_separated_idents(text: &str, reject_numeric_leading_zero: bool) -> bool {
 pub fn render_skill_segment(body: &str, origin: SkillOrigin, content_digest: &str) -> String {
     let body = escape_segment_body(body);
     let notice = match origin {
-        SkillOrigin::Imported => format!("{IMPORTED_NOTICE}\n"),
+        SkillOrigin::Imported | SkillOrigin::Module => format!("{IMPORTED_NOTICE}\n"),
         SkillOrigin::User => String::new(),
     };
     format!(

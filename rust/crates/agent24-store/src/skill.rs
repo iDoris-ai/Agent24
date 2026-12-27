@@ -72,6 +72,8 @@ pub enum SkillOrigin {
     User,
     /// Imported text. Stays imported after activation.
     Imported,
+    /// Bundled with a domain package.
+    Module,
 }
 
 impl SkillOrigin {
@@ -79,6 +81,7 @@ impl SkillOrigin {
         match self {
             Self::User => "user",
             Self::Imported => "imported",
+            Self::Module => "module",
         }
     }
 
@@ -86,6 +89,7 @@ impl SkillOrigin {
         match value {
             "user" => Ok(Self::User),
             "imported" => Ok(Self::Imported),
+            "module" => Ok(Self::Module),
             other => Err(StoreError::Conflict(format!("skill origin {other}"))),
         }
     }
@@ -425,6 +429,24 @@ impl Store {
         body: &NewSkillRevision,
         evals: &NewSkillRevision,
     ) -> Result<(SkillRevisionInsert, SkillRevisionInsert)> {
+        self.install_skill_pair_from(body, evals, None).await
+    }
+
+    /// Install both revisions with their package name in the same transaction.
+    ///
+    /// # Errors
+    /// As for [`Self::install_skill_pair`], or an inconsistent package origin.
+    pub async fn install_skill_pair_from(
+        &self,
+        body: &NewSkillRevision,
+        evals: &NewSkillRevision,
+        package: Option<&str>,
+    ) -> Result<(SkillRevisionInsert, SkillRevisionInsert)> {
+        if (body.origin == SkillOrigin::Module) != package.is_some() {
+            return Err(StoreError::Conflict(
+                "skill package origin mismatch".to_owned(),
+            ));
+        }
         require_revision_input(body)?;
         require_revision_input(evals)?;
         if body.kind != SkillRevisionKind::Body || evals.kind != SkillRevisionKind::Evals {
@@ -441,8 +463,8 @@ impl Store {
             ));
         }
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
-        let body_row = adopt_or_insert(&mut tx, body).await?;
-        let evals_row = adopt_or_insert(&mut tx, evals).await?;
+        let body_row = adopt_or_insert(&mut tx, body, package).await?;
+        let evals_row = adopt_or_insert(&mut tx, evals, package).await?;
         tx.commit().await?;
         Ok((body_row, evals_row))
     }
@@ -602,6 +624,37 @@ impl Store {
         }
         Ok(outcome)
     }
+
+    /// Remove only the active pointer, preserving revisions and history.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn deactivate_package_skills(&self, package: &str) -> Result<()> {
+        sqlx::query(
+            "DELETE FROM skill_pointer WHERE body_revision_id IN (\
+                SELECT revision_id FROM skill_revision WHERE package_name = ?)",
+        )
+        .bind(package)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Reconcile packages removed while the daemon was offline.
+    ///
+    /// # Errors
+    /// Storage or serialization failure.
+    pub async fn deactivate_skills_of_missing_packages(&self, installed: &[&str]) -> Result<()> {
+        sqlx::query(
+            "DELETE FROM skill_pointer WHERE body_revision_id IN (\
+                SELECT revision_id FROM skill_revision WHERE package_name IS NOT NULL \
+                AND package_name NOT IN (SELECT value FROM json_each(?)))",
+        )
+        .bind(serde_json::to_string(installed)?)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
 }
 
 async fn insert_revision_tx(
@@ -688,6 +741,7 @@ async fn insert_revision_tx(
 async fn adopt_or_insert(
     tx: &mut Transaction<'_, Sqlite>,
     rev: &NewSkillRevision,
+    package: Option<&str>,
 ) -> Result<SkillRevisionInsert> {
     if rev.kind == SkillRevisionKind::Evals {
         let computed = content_digest_of(&rev.content);
@@ -737,7 +791,7 @@ async fn adopt_or_insert(
             revision_id: stored_id,
         });
     }
-    insert_pair_row(tx, rev).await
+    insert_pair_row(tx, rev, package).await
 }
 
 /// `adopting` is the revision a dedupe hit would return. The requested id may
@@ -775,6 +829,7 @@ fn meta_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<SkillRevisionMeta> {
 async fn insert_pair_row(
     tx: &mut Transaction<'_, Sqlite>,
     rev: &NewSkillRevision,
+    package: Option<&str>,
 ) -> Result<SkillRevisionInsert> {
     let taken = sqlx::query("SELECT 1 AS present FROM skill_revision WHERE revision_id = ?")
         .bind(&rev.revision_id)
@@ -787,8 +842,8 @@ async fn insert_pair_row(
     }
     sqlx::query(
         "INSERT INTO skill_revision ( \
-            revision_id, skill_id, origin, semver, kind, content_digest, content, created_at \
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            revision_id, skill_id, origin, semver, kind, content_digest, content, created_at, package_name \
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&rev.revision_id)
     .bind(&rev.skill_id)
@@ -798,6 +853,7 @@ async fn insert_pair_row(
     .bind(&rev.content_digest)
     .bind(&rev.content)
     .bind(&rev.created_at)
+    .bind(package)
     .execute(&mut **tx)
     .await?;
     Ok(SkillRevisionInsert::Inserted {
