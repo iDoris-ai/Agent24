@@ -202,7 +202,11 @@ fn recording() -> Arc<RecordingProvider> {
 /// in the body is only text: the label comes from the stored revision.
 #[tokio::test]
 async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
-    for origin in [StoredOrigin::Imported, StoredOrigin::User] {
+    for origin in [
+        StoredOrigin::Imported,
+        StoredOrigin::Module,
+        StoredOrigin::User,
+    ] {
         let provider = recording();
         let (manager, _sink, store) = manager_with(provider.clone()).await;
         activate(
@@ -233,7 +237,7 @@ async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
             "the label carries the pinned digest"
         );
         let expected = match origin {
-            StoredOrigin::Imported => SourceClassification::Unknown,
+            StoredOrigin::Imported | StoredOrigin::Module => SourceClassification::Unknown,
             StoredOrigin::User => SourceClassification::Ordinary,
         };
         assert_eq!(tag.source.classification, expected, "{origin:?}");
@@ -248,13 +252,14 @@ async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].len(), 2, "{:?}", seen[0]);
         let segment = seen[0][0].content.clone().unwrap();
-        // Only an imported segment carries the host's third-party notice, and
+        // Third-party text carries the host's third-party notice, and
         // the skill's own text cannot add it to a user segment or hide it.
         match origin {
-            StoredOrigin::Imported => assert!(
+            StoredOrigin::Imported | StoredOrigin::Module => assert!(
                 segment.starts_with(&format!(
-                    "{}\n<<<agent24-skill>>>\norigin: imported\n",
-                    agent24_skill::IMPORTED_NOTICE
+                    "{}\n<<<agent24-skill>>>\norigin: {}\n",
+                    agent24_skill::IMPORTED_NOTICE,
+                    origin.as_str()
                 )),
                 "{segment}"
             ),
@@ -982,7 +987,7 @@ async fn cold_restart(delete_label: bool) {
         assert_eq!(
             tag.source.classification,
             match origin {
-                StoredOrigin::Imported => SourceClassification::Unknown,
+                StoredOrigin::Imported | StoredOrigin::Module => SourceClassification::Unknown,
                 StoredOrigin::User => SourceClassification::Ordinary,
             }
         );
@@ -1123,6 +1128,23 @@ async fn a_tool_approved_after_the_skill_label_vanished_is_not_executed() {
     assert!(!marker.exists(), "the tool was not executed");
     assert_eq!(done.status, RunStatus::Failed, "{done:?}");
     assert_eq!(done.error.unwrap().code, "source_policy_unavailable");
+}
+
+#[tokio::test]
+async fn module_skill_rejects_an_ordinary_label() {
+    let (manager, _sink, store) = manager_with(recording()).await;
+    activate(&store, "weekly-report", StoredOrigin::Module, &[], SKILL_BODY).await;
+    let run = manager.start_run(with_skill("weekly-report")).await.unwrap();
+    let run = wait_terminal(&store, &run.id).await;
+    assert!(!skill_inject::label_missing(&store, &run.id).await);
+    sqlx::query(
+        "UPDATE run_source_tags SET tag_json = json_set(tag_json, '$.classification', 'ordinary') WHERE source_id LIKE 'skill_text:%'",
+    )
+    .execute(agent24_store::test_hooks::pool(&store))
+    .await
+    .unwrap();
+    assert!(skill_inject::label_missing(&store, &run.id).await);
+    assert!(!process_egress_allowed_in(&manager, &run).await);
 }
 
 /// An imported skill's label changed to Ordinary, or one carrying another

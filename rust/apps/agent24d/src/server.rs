@@ -614,7 +614,10 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         kernel
     };
 
-    let timing_namespaces = state.module_namespaces.clone();
+    let timing = crate::request_timing::TimingState {
+        namespaces: state.module_namespaces.clone(),
+        bundled: state.late_board.catalog(),
+    };
     // Modules first, auth next, timing last (outer). Timing must see auth
     // failures; it does not read the body or replace `auth`.
     kernel
@@ -622,7 +625,7 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         .merge(modules)
         .layer(middleware::from_fn_with_state(state, auth))
         .layer(middleware::from_fn_with_state(
-            timing_namespaces,
+            timing,
             crate::request_timing::record,
         ))
 }

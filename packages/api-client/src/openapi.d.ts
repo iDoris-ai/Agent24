@@ -4342,7 +4342,7 @@ export interface components {
         SkillInstall: {
             skill_id: string;
             /** @enum {string} */
-            origin: "imported" | "user";
+            origin: "imported" | "module" | "user";
             semver: string;
             body_revision_id: string;
             evals_revision_id: string;
@@ -4357,7 +4357,7 @@ export interface components {
         };
         SkillPointer: {
             /** @enum {string} */
-            origin: "imported" | "user";
+            origin: "imported" | "module" | "user";
             body_revision_id: string;
             evals_revision_id: string;
             generation: number;
@@ -4365,7 +4365,7 @@ export interface components {
         SkillListItem: {
             skill_id: string;
             /** @enum {string} */
-            origin: "imported" | "user";
+            origin: "imported" | "module" | "user";
             semver: string;
             generation: number;
             active: boolean;
@@ -4376,7 +4376,7 @@ export interface components {
         SkillRevisionMeta: {
             revision_id: string;
             /** @enum {string} */
-            origin: "imported" | "user";
+            origin: "imported" | "module" | "user";
             semver: string;
             /** @enum {string} */
             kind: "body" | "evals";
@@ -4397,9 +4397,9 @@ export interface components {
             /** @enum {string} */
             result_code: "activated" | "rolled_back";
             /** @enum {string|null} */
-            origin_from: "imported" | "user" | null;
+            origin_from: "imported" | "module" | "user" | null;
             /** @enum {string} */
-            origin_to: "imported" | "user";
+            origin_to: "imported" | "module" | "user";
             created_at: string;
             /** @description How many failing cases this activation accepted. Omitted when the binding's accepted list is not a JSON array. Case text is not included. */
             accepted_count?: number;
