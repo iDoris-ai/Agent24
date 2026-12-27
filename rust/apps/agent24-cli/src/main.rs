@@ -78,7 +78,7 @@ enum Command {
         #[arg(long)]
         stream: bool,
     },
-    /// List or inspect models known to the daemon
+    /// List models, inspect them or set the default chat model
     Models {
         #[command(subcommand)]
         action: Option<ModelsAction>,
@@ -252,6 +252,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ModelsAction {
+    /// Set the resident daemon's default chat model after approval in the app
+    SetDefault {
+        model: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Ask iDoris which local chat model fits this machine
     Recommend {
         #[arg(long)]
@@ -2016,6 +2022,35 @@ async fn cmd_models() -> Result<(), String> {
     };
     finish(ep).await;
     out
+}
+
+async fn cmd_model_set_default(model: String, json: bool) -> Result<(), String> {
+    let ep = attach_only_with_enrollment(true)
+        .await?
+        .ok_or_else(|| "daemon not running; start it with `agent24 daemon start`".to_owned())?;
+    let body = serde_json::json!({ "model": model });
+    let reply = send_elevating(
+        &ep,
+        reqwest::Method::PUT,
+        "/api/v1/models/default",
+        Some(body.to_string().into_bytes()),
+        // The daemon may need to load the model before saving the binding.
+        Duration::from_secs(360),
+        true,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    let result: serde_json::Value = reply.json().await?;
+    if !status.is_success() {
+        return Err(format!("daemon returned {status}: {result}"));
+    }
+    if json {
+        println!("{result}");
+    } else {
+        println!("{}", result["model"].as_str().ok_or("missing model")?);
+    }
+    Ok(())
 }
 
 async fn cmd_model_read(json: bool, chat_role: bool) -> Result<(), String> {
@@ -4341,6 +4376,9 @@ async fn main() -> std::process::ExitCode {
             .await
         }
         Command::Models { action: None } => cmd_models().await,
+        Command::Models {
+            action: Some(ModelsAction::SetDefault { model, json }),
+        } => cmd_model_set_default(model, json).await,
         Command::Models {
             action: Some(ModelsAction::Recommend { json }),
         } => cmd_model_read(json, true).await,
