@@ -175,6 +175,11 @@ jobs:
           node scripts/check-no-direct-model.mjs
           node scripts/check-no-direct-model.mjs --self-test
 
+      - name: Kernel module id literals (report only)
+        run: |
+          node scripts/check-kernel-module-ids.mjs
+          node scripts/check-kernel-module-ids.mjs --self-test
+
       - name: fmt
         working-directory: rust
         run: cargo fmt --check

@@ -55,6 +55,7 @@
 │ scheduler · mcp · comm（Hyphae，例外：自带 REST 面） · hw · decide 🟡    │
 │ components（通用组件机制）· idoris（建在 components 之上）             │
 │ knowledge · documents-client（worker 已于 2026-12-25 删除）             │
+│ redact（脱敏引擎 + 规则包；规则是数据，尚未接入调用方）                │
 └──────────────┬───────────────────────────────────────────────────────┘
 ┌──────────────▼──────── L2 权威与持久化 ────────────────────────────────┐
 │ store：SQLite + 哈希链审计 + workspace 注册表/租约/分配/保留/恢复       │
@@ -105,6 +106,7 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | memory | L3 | core, models, store | — |
 | models | L3 | domain, idoris, protocol | — |
 | policy | L3 | core, domain, models, protocol, store, tools | — |
+| redact | L3 | （无） | — |
 | scheduler | L3 | core, protocol, store | — |
 | tools | L3 | domain, protocol, store, workspace | — |
 | comm | L3（例外：自带 REST 面） | （无） | components |
@@ -120,7 +122,7 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | sidecar-host | L6 | sidecar-host-protocol | — |
 | cli | L7 | documents-client, hw, mcp, os-packages, os-proc, protocol, skill, store | — |
 
-共 33 个 crate（`cargo metadata` 的 workspace member 数）。
+共 34 个 crate（`cargo metadata` 的 workspace member 数）。
 <!-- END GENERATED: layer-deps -->
 
 读表时的几点说明（手写，依赖表变了要回来核对）：
