@@ -1079,6 +1079,14 @@ async fn attach_discovered(state: &DaemonState) -> DiscoveredAttach {
 /// (`host authority unavailable`): best-effort callers such as the uninstall
 /// hot-stop must not pop an approval prompt or enrol just to probe.
 async fn attach_discovered_with(state: &DaemonState, enroll_if_possible: bool) -> DiscoveredAttach {
+    attach_as(state, enroll_if_possible, None).await
+}
+
+async fn attach_as(
+    state: &DaemonState,
+    enroll_if_possible: bool,
+    role: Option<&str>,
+) -> DiscoveredAttach {
     // Probe first. A leftover daemon.json with no protocol_version, or a
     // record that names another version, must not refuse a port that is
     // down or a live daemon that actually speaks this protocol. The record
@@ -1095,7 +1103,7 @@ async fn attach_discovered_with(state: &DaemonState, enroll_if_possible: bool) -
             return DiscoveredAttach::Unreachable;
         }
     };
-    attach_probed(state, base, daemon_protocol, enroll_if_possible).await
+    attach_probed(state, base, daemon_protocol, enroll_if_possible, role).await
 }
 
 async fn attach_probed(
@@ -1103,6 +1111,7 @@ async fn attach_probed(
     base: String,
     daemon_protocol: Option<u32>,
     enroll_if_possible: bool,
+    role: Option<&str>,
 ) -> DiscoveredAttach {
     let client_version = agent24_protocol::PROTOCOL_VERSION;
     if agent24_protocol::protocol_compatibility(daemon_protocol, client_version).is_err() {
@@ -1116,8 +1125,13 @@ async fn attach_probed(
         if let (true, Some(socket)) = (enroll_if_possible, state.enroll_endpoint.as_deref()) {
             // The session's `enrolled` frame must name `state.port`, or the
             // token would go to whoever listens there (#1446 F1).
-            let enrolled =
-                enroll::enroll(std::path::Path::new(socket), &state.generation, state.port).await;
+            let enrolled = enroll::enroll(
+                std::path::Path::new(socket),
+                &state.generation,
+                state.port,
+                role,
+            )
+            .await;
             return match enrolled {
                 Ok(session) => DiscoveredAttach::Ready(Endpoint {
                     base,
@@ -1146,12 +1160,16 @@ async fn connect() -> Result<Endpoint, String> {
 /// Like [`connect`], but keeps the machine-readable error code for `--json`
 /// callers (`daemon_unavailable` unless enrolment itself said otherwise).
 async fn connect_detailed() -> Result<Endpoint, enroll::EnrollError> {
+    connect_as(None).await
+}
+
+async fn connect_as(role: Option<&str>) -> Result<Endpoint, enroll::EnrollError> {
     let unavailable = |message: String| enroll::EnrollError {
         code: "daemon_unavailable".to_owned(),
         message,
     };
     if let Some(state) = state_file::read_live() {
-        match attach_discovered(&state).await {
+        match attach_as(&state, true, role).await {
             DiscoveredAttach::Ready(endpoint) => return Ok(endpoint),
             DiscoveredAttach::Incompatible(err) => return Err(unavailable(err)),
             DiscoveredAttach::EnrollFailed(err) => return Err(err),
@@ -1213,7 +1231,9 @@ async fn attach_only_from(state: &DaemonState, enroll: bool) -> Result<Option<En
 /// daemon (or a private ephemeral one) and proxies a curated, host-gated surface
 /// to it. Runs until the MCP client closes stdin.
 async fn cmd_mcp() -> Result<(), String> {
-    let ep = connect().await?;
+    let ep = connect_as(Some("mcp-bridge"))
+        .await
+        .map_err(|e| e.message)?;
     // C-04: `agent24_run` gets a total time limit (default 600s).
     let run_timeout = agent24_mcp::server::parse_run_timeout(
         std::env::var(agent24_mcp::server::RUN_TIMEOUT_ENV)
@@ -1233,7 +1253,9 @@ async fn cmd_mcp() -> Result<(), String> {
 /// Prototype-first: the bridge reuses the daemon's existing run/session/event
 /// APIs; richer ACP capabilities are added only after the M4 product path runs.
 async fn cmd_acp() -> Result<(), String> {
-    let ep = connect().await?;
+    let ep = connect_as(Some("acp-bridge"))
+        .await
+        .map_err(|e| e.message)?;
     let result = acp::serve(&ep).await;
     finish(ep).await;
     result

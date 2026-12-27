@@ -543,7 +543,7 @@ async fn resident(diagnostics: bool) -> Result<crate::Endpoint, String> {
         return Err("daemon 未进入迁移停靠状态".into());
     }
     let version = serde_json::from_value(health["protocol_version"].clone()).ok();
-    match super::attach_probed(&state, base, version, true).await {
+    match super::attach_probed(&state, base, version, true, None).await {
         super::DiscoveredAttach::Ready(ep) => Ok(ep),
         super::DiscoveredAttach::Incompatible(err) => Err(err),
         super::DiscoveredAttach::EnrollFailed(err) => Err(err.message),

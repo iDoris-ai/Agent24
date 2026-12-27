@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::capabilities::{Authorization, Operation, bridge, first_party::test_peer, unix_now};
-use crate::enroll_api::EnrollAuthority;
+use crate::enroll_api::{BridgeRole, EnrollAuthority, IssuedToken};
 use tower::ServiceExt;
 
 async fn seed_runs(state: &AppState) {
@@ -71,6 +71,71 @@ fn enrolled_shell(state: &AppState) -> Authorization {
     store
         .authenticate_bearer(&shell.secret, unix_now())
         .unwrap()
+}
+
+fn issue_bridge(state: &AppState, role: BridgeRole) -> IssuedToken {
+    let mut peer = test_peer("daemon-test");
+    peer.bridge = Some(role);
+    state.first_party.as_ref().unwrap().issue(&peer).unwrap()
+}
+
+async fn check_bridge_trajectory(role: BridgeRole) {
+    use Operation::*;
+    let (state, _, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    let token = issue_bridge(&state, role);
+    let store = state.capabilities.as_ref().unwrap();
+    let claims = store.claims_by_id(&token.token_id).unwrap();
+    let expected: std::collections::BTreeSet<_> = match role {
+        BridgeRole::Acp => [SessionCreate, RunCreate, EventsRead, RunRead].into(),
+        BridgeRole::Mcp => [ConfigRead, RunCreate, RunRead].into(),
+    };
+    assert_eq!(claims.allowed_operations, expected);
+    assert_forbidden(&build_router(state), "bridge", &token.secret).await;
+}
+
+#[tokio::test]
+async fn an_acp_bridge_cannot_read_a_trajectory() {
+    check_bridge_trajectory(BridgeRole::Acp).await;
+}
+
+#[tokio::test]
+async fn an_mcp_bridge_cannot_read_a_trajectory() {
+    check_bridge_trajectory(BridgeRole::Mcp).await;
+}
+
+#[tokio::test]
+async fn a_bridge_cannot_read_raw_runs_only_the_peer_view() {
+    let (state, _, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    let router = build_router(state.clone());
+    for role in [BridgeRole::Acp, BridgeRole::Mcp] {
+        let token = issue_bridge(&state, role);
+        for (method, path, allowed) in [
+            ("GET", "/api/v1/runs/run_a", false),
+            ("GET", "/api/v1/runs", false),
+            ("GET", "/api/v1/peer/runs/run_a", true),
+            ("GET", "/api/v1/peer/runs", role == BridgeRole::Mcp),
+            ("GET", "/api/v1/tools", role == BridgeRole::Mcp),
+            ("GET", "/api/v1/module-consents", false),
+            ("PATCH", "/api/v1/sessions/s", false),
+        ] {
+            let bearer = format!("Bearer {}", token.secret.as_str());
+            let req = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::AUTHORIZATION, bearer)
+                .body(Body::empty())
+                .unwrap();
+            let status = router.clone().oneshot(req).await.unwrap().status();
+            let expected = if allowed {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            assert_eq!(status, expected, "{role:?} {method} {path}");
+        }
+    }
 }
 
 // Narrow an enrolled shell in the test store, keeping its audience and scope.

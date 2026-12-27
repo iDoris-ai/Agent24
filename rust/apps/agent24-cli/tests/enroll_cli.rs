@@ -954,16 +954,43 @@ fn assert_elevated_write(args: &[&str], method: &str, path: &str, reply: &'stati
     assert_eq!(frames[1]["body_sha256"], sha256_hex(&posts[0].body));
 }
 
+#[test]
+fn bridge_commands_send_their_role_in_hello() {
+    let mcp = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+"#;
+    for (command, input) in [("acp", ""), ("mcp", mcp)] {
+        let home = tmp_home();
+        let fake = start(HttpMode::CreateDirect, script(vec![]), home.path());
+        let (ok, _, stderr) = run_enrolled_with_input(home.path(), &[command], input);
+        assert!(ok, "{command}: {stderr}");
+        assert_eq!(
+            fake.frames.lock().unwrap()[0]["role"],
+            format!("{command}-bridge")
+        );
+    }
+}
+
 fn run_enrolled(home: &Path, args: &[&str]) -> (bool, String, String) {
+    run_enrolled_with_input(home, args, "")
+}
+
+fn run_enrolled_with_input(home: &Path, args: &[&str], input: &str) -> (bool, String, String) {
     let mut child = signature_command::clear_command(env!("CARGO_BIN_EXE_agent24"))
         .env("PATH", os_path())
         .env("HOME", home)
         .env("AGENT24D_BIN", home.join("no-spawned-daemon"))
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
         .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     loop {
