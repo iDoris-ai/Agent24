@@ -2,6 +2,7 @@
 # namespace /api/v1/documents, data dir ~/.agent24/os/documents/, events with module `documents`.
 name: documents
 version: "0.2.0"
+warmup_priority: 1
 route_namespace: /api/v1/documents
 event_module: documents
 data_dir: ~/.agent24/os/documents/

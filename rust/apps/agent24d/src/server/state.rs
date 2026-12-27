@@ -383,9 +383,13 @@ impl AppState {
                 }),
             },
         ));
+        let os_signature = os_signature_policy();
+        let bundled = Arc::new(crate::late_adopt::BundledCatalog::from_installer(
+            &os_signature,
+        ));
         Self {
             assistant_admission: crate::model_callback::ModelAdmission::new(usize::MAX, 1),
-            os_signature: os_signature_policy(),
+            os_signature,
             risk_overrides,
             token: Arc::new(token),
             auth_mode: AuthMode::LegacySingleToken,
@@ -422,7 +426,7 @@ impl AppState {
             os_reports: Arc::new(Vec::new()),
             os_outcome_overrides: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             module_namespaces: Arc::new(BTreeSet::new()),
-            late_board: Arc::new(crate::late_adopt::LateBoard::new()),
+            late_board: Arc::new(crate::late_adopt::LateBoard::new(bundled)),
             os_spawn: None,
             os_data_root: Arc::new(std::path::PathBuf::new()),
             model_inventory: Arc::new(crate::domain::FixedInventory::default()),
@@ -491,9 +495,11 @@ impl AppState {
     pub(crate) fn enable_capability_auth(&mut self, store: crate::capabilities::CapabilityStore) {
         self.token = Arc::new(String::new());
         self.auth_mode = AuthMode::Capabilities;
-        self.first_party = Some(Arc::new(
-            crate::capabilities::first_party::FirstPartyAuthority::new(store.clone()),
-        ));
+        let authority = crate::capabilities::first_party::FirstPartyAuthority::with_bundled(
+            store.clone(),
+            self.late_board.catalog(),
+        );
+        self.first_party = Some(Arc::new(authority));
         self.capabilities = Some(store);
     }
 

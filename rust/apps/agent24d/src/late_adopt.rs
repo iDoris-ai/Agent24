@@ -1,7 +1,7 @@
-//! Allowlisted bundled packages that appear after the daemon has started.
+//! Bundled packages that appear after the daemon has started.
 //!
 //! Startup still mounts whatever discovery found. This module pre-nests a proxy
-//! for each allowlisted name that startup did not mount, and does not publish
+//! for each first-party installer package that startup did not mount, and does not publish
 //! the namespace. A request stays 404 until adopt has registered the package on
 //! that same [`agent24_os_proto::drain::Current`], `ensure` has reached
 //! `Running`, and [`LateBoard::publish`] opens the namespace.
@@ -17,7 +17,7 @@
 //! tools and grant cards on the startup runtime.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use agent24_domain::DomainOsManifest;
@@ -35,9 +35,118 @@ use tokio_util::sync::CancellationToken;
 use crate::capabilities::delegation::ModuleSurface;
 use crate::server::{AppState, error_response};
 
-/// Bundled components the desktop may install and this daemon may adopt.
-/// Email and forms stay absent until a real package is on disk.
-pub const BUNDLED_NAMES: &[&str] = &["sin90", "documents", "email", "forms"];
+/// Packages in the installer resource directory that verify as first-party.
+#[derive(Clone, Debug, Default)]
+pub struct BundledCatalog {
+    entries: BTreeMap<String, Option<i32>>,
+}
+
+impl BundledCatalog {
+    /// Scan `Contents/Resources` beside this daemon.
+    #[must_use]
+    pub fn from_installer(policy: &Policy) -> Self {
+        installer_resources_dir()
+            .map(|dir| Self::scan(&dir, policy))
+            .unwrap_or_default()
+    }
+
+    /// Immediate children that parse as a package and pass first-party verification.
+    ///
+    /// The macOS app does not ship `files.json` (electron-builder re-signs every
+    /// Mach-O; the desktop writes integrity metadata only when it installs).
+    /// Enumeration checks the spawn program with the host signature policy.
+    /// Install and adopt still run `verify_with_policy`.
+    #[must_use]
+    pub fn scan(resources: &Path, policy: &Policy) -> Self {
+        let mut entries = BTreeMap::new();
+        let Ok(dir) = std::fs::read_dir(resources) else {
+            return Self { entries };
+        };
+        // User-trusted publishers are not first-party installer packages.
+        let first_party = Policy {
+            verifier: Arc::clone(&policy.verifier),
+            trust_file: None,
+        };
+        let cancel = CancellationToken::new();
+        for ent in dir.flatten() {
+            let path = ent.path();
+            let Ok(file_type) = ent.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() || !file_type.is_dir() {
+                continue;
+            }
+            let Ok(yaml) = std::fs::read_to_string(path.join("domain-os.yml")) else {
+                continue;
+            };
+            let Ok(manifest) = DomainOsManifest::from_yaml(&yaml) else {
+                continue;
+            };
+            // Off macOS the signature policy accepts every path, so a missing
+            // program is not a first-party binary.
+            let Some(command) = manifest.spawn().map(|spawn| spawn.command.as_str()) else {
+                continue;
+            };
+            if !path.join(command).is_file() {
+                continue;
+            }
+            if first_party
+                .verify(
+                    &path,
+                    command,
+                    agent24_components::sign::VerifyMode::AtRest,
+                    &cancel,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            entries
+                .entry(manifest.name().to_owned())
+                .or_insert_with(|| manifest.warmup_priority());
+        }
+        Self { entries }
+    }
+
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.entries.keys().cloned().collect()
+    }
+
+    /// Lower `warmup_priority` first; missing is 0; ties are by name.
+    #[must_use]
+    pub fn warmup_order(&self) -> Vec<String> {
+        let mut rows: Vec<(&str, i32)> = self
+            .entries
+            .iter()
+            .map(|(name, priority)| (name.as_str(), priority.unwrap_or(0)))
+            .collect();
+        rows.sort_by(|left, right| left.1.cmp(&right.1).then(left.0.cmp(right.0)));
+        rows.into_iter().map(|(name, _)| name.to_owned()).collect()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn from_names(names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            entries: names.into_iter().map(|name| (name.into(), None)).collect(),
+        }
+    }
+}
+
+fn installer_resources_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let backend = exe.parent()?;
+    if backend.file_name() != Some(std::ffi::OsStr::new("backend")) {
+        return None;
+    }
+    Some(backend.parent()?.to_path_buf())
+}
 
 struct Adopted {
     dir: PathBuf,
@@ -74,13 +183,15 @@ struct Inner {
 /// Shared by every `AppState` clone. The router keeps the `Current` values
 /// created in [`nest_unmounted`].
 pub struct LateBoard {
+    bundled: Arc<BundledCatalog>,
     inner: Mutex<Inner>,
 }
 
 impl LateBoard {
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(bundled: Arc<BundledCatalog>) -> Self {
         Self {
+            bundled,
             inner: Mutex::new(Inner {
                 slots: BTreeMap::new(),
                 published: BTreeSet::new(),
@@ -89,6 +200,16 @@ impl LateBoard {
                 registry_override: None,
             }),
         }
+    }
+
+    #[must_use]
+    pub(crate) fn catalog(&self) -> Arc<BundledCatalog> {
+        Arc::clone(&self.bundled)
+    }
+
+    #[must_use]
+    pub(crate) fn is_bundled(&self, name: &str) -> bool {
+        self.bundled.contains(name)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -171,7 +292,7 @@ impl LateBoard {
     /// mount and [`Self::publish`] has not opened.
     #[must_use]
     pub fn hides(&self, path: &str, startup: &BTreeSet<String>) -> bool {
-        let Some(name) = bundled_name_of_path(path) else {
+        let Some(name) = bundled_name_of_path(path, &self.bundled) else {
             return false;
         };
         let namespace = DomainOsManifest::declared_namespace(name);
@@ -255,31 +376,25 @@ pub(crate) fn nest_unmounted(
     startup: &BTreeSet<String>,
     board: &LateBoard,
 ) -> axum::Router {
-    for name in BUNDLED_NAMES {
-        let namespace = DomainOsManifest::declared_namespace(name);
+    for name in board.catalog().names() {
+        let namespace = DomainOsManifest::declared_namespace(&name);
         if startup.contains(&namespace) {
             continue;
         }
-        let current = board.ensure_slot(name);
+        let current = board.ensure_slot(&name);
         app = agent24_os_proto::proxy::mount(app, &namespace, current);
     }
     app
 }
 
-fn canonical_name(name: &str) -> Option<&'static str> {
-    BUNDLED_NAMES
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == name)
-}
-
-pub(crate) fn bundled_name_of_path(path: &str) -> Option<&'static str> {
+pub(crate) fn bundled_name_of_path<'a>(path: &'a str, catalog: &BundledCatalog) -> Option<&'a str> {
     let rest = path.strip_prefix("/api/v1/")?;
     let name = rest.split('/').next()?;
-    if name.is_empty() {
-        return None;
+    if name.is_empty() || !catalog.contains(name) {
+        None
+    } else {
+        Some(name)
     }
-    canonical_name(name)
 }
 
 fn path_in_namespace(path: &str, namespace: &str) -> bool {
@@ -363,9 +478,9 @@ fn startup_names(state: &AppState) -> Vec<String> {
         .iter()
         .map(|report| report.name.clone())
         .collect();
-    for name in BUNDLED_NAMES {
-        if !names.iter().any(|have| have == name) {
-            names.push((*name).to_owned());
+    for name in state.late_board.catalog().names() {
+        if !names.iter().any(|have| have == &name) {
+            names.push(name);
         }
     }
     names
@@ -394,7 +509,7 @@ pub async fn adopt(
     AxumPath(name): AxumPath<String>,
     body: Bytes,
 ) -> Response {
-    if canonical_name(&name).is_none() || name.contains('/') || name.contains("..") {
+    if !state.late_board.is_bundled(&name) || name.contains('/') || name.contains("..") {
         return reply_response(Reply::NotFound);
     }
     if !body_is_empty_object(&body) {
@@ -642,9 +757,10 @@ struct AdoptJob {
 }
 
 fn adopt_job(job: AdoptJob) -> Reply {
-    let Some(name) = canonical_name(&job.name) else {
+    if !job.board.is_bundled(&job.name) {
         return Reply::NotFound;
-    };
+    }
+    let name = job.name.as_str();
     if job
         .startup
         .iter()
@@ -781,6 +897,27 @@ mod tests {
         agent24_os_packages::test_support::seal_exit_stub(dir, "bin/mod").unwrap();
     }
 
+    fn catalog_of(names: &[&str]) -> (tempfile::TempDir, Arc<BundledCatalog>) {
+        let root = tempfile::tempdir().unwrap();
+        for name in names {
+            seal_named(&root.path().join(name), name);
+        }
+        let catalog = Arc::new(BundledCatalog::scan(
+            root.path(),
+            &agent24_os_packages::test_support::signature_policy(),
+        ));
+        for name in names {
+            assert!(catalog.contains(name), "{name}");
+        }
+        (root, catalog)
+    }
+
+    fn board_with(names: &[&str]) -> (tempfile::TempDir, LateBoard) {
+        let (root, catalog) = catalog_of(names);
+        let board = LateBoard::new(catalog);
+        (root, board)
+    }
+
     fn job(
         root: &Path,
         board: &Arc<LateBoard>,
@@ -807,10 +944,11 @@ mod tests {
 
     #[test]
     fn allowlist_rejects_other_names_without_reading_a_path() {
+        let (_bundle, catalog) = catalog_of(&["sin90"]);
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("sin90")).unwrap();
-        let board = Arc::new(LateBoard::new());
-        for name in ["other", "..", "sin90/../other", "email/extra"] {
+        let board = Arc::new(LateBoard::new(catalog));
+        for name in ["other", "..", "sin90/../other", "sin90/extra"] {
             let reply = adopt_job(job(root.path(), &board, name, Ok(true), Vec::new()));
             assert_eq!(
                 reply_response(reply).status(),
@@ -825,18 +963,20 @@ mod tests {
 
     #[test]
     fn missing_allowlisted_directory_is_not_found_and_not_pending() {
+        let (_bundle, catalog) = catalog_of(&["sin90"]);
         let root = tempfile::tempdir().unwrap();
-        let board = Arc::new(LateBoard::new());
-        let reply = adopt_job(job(root.path(), &board, "email", Ok(true), Vec::new()));
+        let board = Arc::new(LateBoard::new(catalog));
+        let reply = adopt_job(job(root.path(), &board, "sin90", Ok(true), Vec::new()));
         assert_eq!(reply_response(reply).status(), StatusCode::NOT_FOUND);
         assert!(board.visible_namespaces(&BTreeSet::new()).is_empty());
-        assert!(board.hides("/api/v1/email", &BTreeSet::new()));
+        assert!(board.hides("/api/v1/sin90", &BTreeSet::new()));
     }
 
     #[test]
     fn startup_mounted_name_is_already_mounted_and_not_slotted_again() {
+        let (_bundle, catalog) = catalog_of(&["sin90"]);
         let root = tempfile::tempdir().unwrap();
-        let board = Arc::new(LateBoard::new());
+        let board = Arc::new(LateBoard::new(catalog));
         let value = ok_body(adopt_job(job(
             root.path(),
             &board,
@@ -850,22 +990,119 @@ mod tests {
 
     #[test]
     fn nest_skips_a_namespace_startup_already_mounted() {
-        let board = LateBoard::new();
+        let (_bundle, board) = board_with(&["sin90", "documents"]);
         let startup = BTreeSet::from([DomainOsManifest::declared_namespace("sin90")]);
         let _app = nest_unmounted(Router::new(), &startup, &board);
         assert!(!board.has_slot("sin90"));
         assert!(board.has_slot("documents"));
-        assert!(board.has_slot("email"));
-        assert!(board.has_slot("forms"));
+    }
+
+    #[test]
+    fn catalog_keeps_first_party_packages_and_orders_warmup() {
+        let root = tempfile::tempdir().unwrap();
+        seal_named(&root.path().join("sin90"), "sin90");
+        seal_named(&root.path().join("documents"), "documents");
+        std::fs::create_dir_all(root.path().join("unsigned")).unwrap();
+        std::fs::write(
+            root.path().join("unsigned/domain-os.yml"),
+            "name: unsigned\nversion: \"0.1.0\"\nroute_namespace: /api/v1/unsigned\n\
+             event_module: unsigned\ndata_dir: ~/.agent24/os/unsigned/\n\
+             kernel_capabilities: []\nimpl_kind: out_of_process_provider\n\
+             spawn:\n  command: bin/mod\n",
+        )
+        .unwrap();
+        let yaml = std::fs::read_to_string(root.path().join("documents/domain-os.yml")).unwrap();
+        agent24_os_packages::test_support::make_writable(
+            &root.path().join("documents/domain-os.yml"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("documents/domain-os.yml"),
+            format!("warmup_priority: 1\n{yaml}"),
+        )
+        .unwrap();
+        agent24_os_packages::test_support::seal(&root.path().join("documents"), &["bin/mod"])
+            .unwrap();
+        let catalog = BundledCatalog::scan(
+            root.path(),
+            &agent24_os_packages::test_support::signature_policy(),
+        );
+        assert!(catalog.contains("sin90"));
+        assert!(catalog.contains("documents"));
+        assert!(!catalog.contains("unsigned"));
+        assert_eq!(catalog.warmup_order(), ["sin90", "documents"]);
+    }
+
+    /// macOS Resources layout: `documents-module` is staged with no integrity
+    /// metadata, and `sin90-module` has the publisher `files.json` removed.
+    /// Directory names are not the package names.
+    #[test]
+    fn shipped_resources_without_files_json_stay_in_the_catalog() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("backend")).unwrap();
+        let documents = root.path().join("documents-module");
+        shipped_module(
+            &documents,
+            "name: documents\nversion: \"0.2.0\"\nroute_namespace: /api/v1/documents\n\
+             event_module: documents\ndata_dir: ~/.agent24/os/documents/\n\
+             kernel_capabilities: []\nimpl_kind: out_of_process_provider\n\
+             warmup_priority: 1\nspawn:\n  command: bin/agent24-documents\n",
+            &["bin/agent24-documents", "bin/agent24-documents-pdfkit"],
+        );
+        let sin90 = root.path().join("sin90-module");
+        shipped_module(
+            &sin90,
+            "name: sin90\nversion: \"0.2.1\"\nroute_namespace: /api/v1/sin90\n\
+             event_module: sin90\ndata_dir: ~/.agent24/os/sin90/\n\
+             kernel_capabilities: []\nimpl_kind: out_of_process_provider\n\
+             spawn:\n  command: bin/sin90\n\
+             integrity:\n  manifest: files.json\n  sha256: digest\n  files: [bin/sin90]\n  \
+             executables: [bin/sin90]\n",
+            &["bin/sin90"],
+        );
+        let policy = agent24_os_packages::test_support::signature_policy();
+        let cancel = CancellationToken::new();
+        for dir in [&documents, &sin90] {
+            let yaml = std::fs::read_to_string(dir.join("domain-os.yml")).unwrap();
+            let manifest = DomainOsManifest::from_yaml(&yaml).unwrap();
+            assert!(
+                agent24_os_packages::package_integrity::verify_with_policy(
+                    dir,
+                    &manifest,
+                    &cancel,
+                    &policy,
+                    agent24_components::sign::VerifyMode::AtRest,
+                )
+                .is_err(),
+                "{}",
+                dir.display()
+            );
+        }
+        let catalog = BundledCatalog::scan(root.path(), &policy);
+        assert!(catalog.contains("documents"), "{:?}", catalog.names());
+        assert!(catalog.contains("sin90"), "{:?}", catalog.names());
+        assert!(!catalog.contains("documents-module"));
+        assert!(!catalog.contains("sin90-module"));
+        assert_eq!(catalog.warmup_order(), ["sin90", "documents"]);
+    }
+
+    fn shipped_module(dir: &Path, yaml: &str, programs: &[&str]) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("domain-os.yml"), yaml).unwrap();
+        for program in programs {
+            agent24_os_packages::test_support::native_exit(dir, program).unwrap();
+        }
+        assert!(!dir.join("files.json").exists(), "{}", dir.display());
     }
 
     #[test]
     fn unsealed_package_does_not_register_or_publish() {
+        let (_bundle, catalog) = catalog_of(&["sin90"]);
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("sin90");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("domain-os.yml"), "name: sin90\n").unwrap();
-        let board = Arc::new(LateBoard::new());
+        let board = Arc::new(LateBoard::new(catalog));
         let reply = adopt_job(job(root.path(), &board, "sin90", Ok(true), Vec::new()));
         assert_eq!(reply_response(reply).status(), StatusCode::CONFLICT);
         assert!(board.visible_namespaces(&BTreeSet::new()).is_empty());
@@ -875,11 +1112,12 @@ mod tests {
 
     #[test]
     fn tampered_seal_does_not_register() {
+        let (_bundle, catalog) = catalog_of(&["documents"]);
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("documents");
         seal_named(&dir, "documents");
         std::fs::write(dir.join("extra.txt"), b"tamper").unwrap();
-        let board = Arc::new(LateBoard::new());
+        let board = Arc::new(LateBoard::new(catalog));
         let reply = adopt_job(job(root.path(), &board, "documents", Ok(true), Vec::new()));
         assert_eq!(reply_response(reply).status(), StatusCode::CONFLICT);
         assert!(board.visible_namespaces(&BTreeSet::new()).is_empty());
@@ -888,17 +1126,15 @@ mod tests {
 
     #[test]
     fn disabled_os_json_records_nothing_pending_and_does_not_publish() {
+        let (_bundle, catalog) = catalog_of(&["sin90"]);
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("sin90");
         seal_named(&dir, "sin90");
         let registry = root.path().join("os.json");
         std::fs::write(&registry, r#"{"domainOs":{"sin90":{"enabled":false}}}"#).unwrap();
-        let board = Arc::new(LateBoard::new());
+        let board = Arc::new(LateBoard::new(catalog));
         board.set_registry_override(registry);
-        let provided = BUNDLED_NAMES
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect::<Vec<_>>();
+        let provided = board.catalog().names();
         let enabled = load_enabled(&board, &provided, "sin90").unwrap();
         assert!(!enabled);
         let value = ok_body(adopt_job(job(
@@ -917,7 +1153,7 @@ mod tests {
     #[test]
     fn unknown_disabled_and_broken_registry_fail_closed() {
         let root = tempfile::tempdir().unwrap();
-        let board = LateBoard::new();
+        let board = LateBoard::new(Arc::default());
         let broken = root.path().join("broken.json");
         std::fs::write(&broken, "{").unwrap();
         board.set_registry_override(broken);
@@ -931,28 +1167,27 @@ mod tests {
         )
         .unwrap();
         board.set_registry_override(unknown);
-        let names = BUNDLED_NAMES
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect::<Vec<_>>();
+        let (_bundle, catalog) = catalog_of(&["sin90", "documents"]);
+        let names = catalog.names();
         assert!(load_enabled(&board, &names, "sin90").is_err());
 
         let missing = root.path().join("missing.json");
         board.set_registry_override(missing);
-        assert!(load_enabled(&board, &names, "forms").unwrap());
+        assert!(load_enabled(&board, &names, "sin90").unwrap());
     }
 
     #[test]
     fn second_adopt_of_the_same_digest_is_idempotent_and_a_published_change_conflicts() {
+        let (_bundle, catalog) = catalog_of(&["documents"]);
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("forms");
-        seal_named(&dir, "forms");
-        let board = Arc::new(LateBoard::new());
-        board.ensure_slot("forms");
+        let dir = root.path().join("documents");
+        seal_named(&dir, "documents");
+        let board = Arc::new(LateBoard::new(catalog));
+        board.ensure_slot("documents");
         let first = ok_body(adopt_job(job(
             root.path(),
             &board,
-            "forms",
+            "documents",
             Ok(true),
             Vec::new(),
         )));
@@ -961,23 +1196,23 @@ mod tests {
         let again = ok_body(adopt_job(job(
             root.path(),
             &board,
-            "forms",
+            "documents",
             Ok(true),
             Vec::new(),
         )));
         assert_eq!(again["status"], "already_registered");
-        let current = board.adopted("forms").unwrap().current;
-        assert!(board.hides("/api/v1/forms/x", &BTreeSet::new()));
-        assert!(board.publish("forms"));
+        let current = board.adopted("documents").unwrap().current;
+        assert!(board.hides("/api/v1/documents/x", &BTreeSet::new()));
+        assert!(board.publish("documents"));
         assert!(Arc::ptr_eq(
             &current,
-            &board.adopted("forms").unwrap().current
+            &board.adopted("documents").unwrap().current
         ));
-        assert!(!board.hides("/api/v1/forms/x", &BTreeSet::new()));
+        assert!(!board.hides("/api/v1/documents/x", &BTreeSet::new()));
         let live = ok_body(adopt_job(job(
             root.path(),
             &board,
-            "forms",
+            "documents",
             Ok(true),
             Vec::new(),
         )));
@@ -990,17 +1225,18 @@ mod tests {
             .replace("0.1.0", "0.1.1");
         std::fs::write(dir.join("domain-os.yml"), text).unwrap();
         agent24_os_packages::test_support::seal(&dir, &["bin/mod"]).unwrap();
-        let changed = adopt_job(job(root.path(), &board, "forms", Ok(true), Vec::new()));
+        let changed = adopt_job(job(root.path(), &board, "documents", Ok(true), Vec::new()));
         assert!(matches!(changed, Reply::Changed));
-        assert!(!board.hides("/api/v1/forms", &BTreeSet::new()));
+        assert!(!board.hides("/api/v1/documents", &BTreeSet::new()));
     }
 
     #[test]
     fn adopt_does_not_make_decide_treat_the_path_as_a_module_until_publish() {
+        let (_bundle, catalog) = catalog_of(&["sin90"]);
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("sin90");
         seal_named(&dir, "sin90");
-        let board = Arc::new(LateBoard::new());
+        let board = Arc::new(LateBoard::new(catalog));
         board.ensure_slot("sin90");
         let _ = adopt_job(job(root.path(), &board, "sin90", Ok(true), Vec::new()));
         let startup = BTreeSet::new();
@@ -1114,6 +1350,8 @@ mod tests {
             },
         }));
         state.module_namespaces = Arc::new(BTreeSet::new());
+        let (_bundle, catalog) = catalog_of(&["sin90"]);
+        state.late_board = Arc::new(LateBoard::new(catalog));
         let board = Arc::clone(&state.late_board);
         let modules = nest_unmounted(Router::new(), &state.module_namespaces, &board);
         let app = crate::server::build_router_with_modules(state, modules);
@@ -1193,7 +1431,7 @@ mod tests {
 
     #[test]
     fn a_late_report_replaces_every_startup_report_of_the_same_name() {
-        let board = LateBoard::new();
+        let board = LateBoard::new(Arc::default());
         let startup = vec![
             sample_report(
                 "documents",
@@ -1250,9 +1488,11 @@ mod tests {
         let registry = tmp.join("os.json");
         std::fs::write(
             &registry,
-            r#"{"domainOs":{"sin90":{"enabled":true},"documents":{"enabled":true},"email":{"enabled":true},"forms":{"enabled":true}}}"#,
+            r#"{"domainOs":{"sin90":{"enabled":true},"documents":{"enabled":true}}}"#,
         )
         .unwrap();
+        let (_bundle, catalog) = catalog_of(&["sin90", "documents"]);
+        state.late_board = Arc::new(LateBoard::new(catalog));
         state.late_board.set_registry_override(registry);
         let board = Arc::clone(&state.late_board);
         let modules = nest_unmounted(Router::new(), &state.module_namespaces, &board);

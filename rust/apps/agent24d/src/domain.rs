@@ -8191,20 +8191,22 @@ while f.readline():
             .unwrap();
         let packages = tmp.path().join("packages");
         let log = tmp.path().join("launch.log");
-        for name in [
-            "sin90",
-            "documents",
-            "forms",
-            "other",
-            "listener",
-            "pager",
-            "duebox",
-            "tooled",
-        ] {
+        for name in ["sin90", "documents", "forms"] {
             write_logged(&packages, name, &log, false);
         }
         write_logged(&packages, "email", &log, true);
-        amend_manifest(&packages, "sin90", "requires_models:\n  - missing-model\n");
+        amend_manifest(
+            &packages,
+            "sin90",
+            "warmup_priority: -1\nrequires_models:\n  - missing-model\n",
+        );
+        let bundled = crate::late_adopt::BundledCatalog::scan(
+            &packages,
+            &agent24_os_packages::test_support::signature_policy(),
+        );
+        for name in ["other", "listener", "pager", "duebox", "tooled"] {
+            write_logged(&packages, name, &log, false);
+        }
         let sin90_yaml =
             std::fs::read_to_string(packages.join("sin90").join("domain-os.yml")).unwrap();
         assert!(DomainOsManifest::from_yaml(&sin90_yaml).is_ok());
@@ -8213,6 +8215,7 @@ while f.readline():
         let mut host = test_host(tmp.path());
         let activation =
             crate::component_activation::ComponentActivation::new(host.shutdown.clone());
+        activation.set_warmup(bundled.warmup_order());
         host.activation = Some(std::sync::Arc::clone(&activation));
         let hub = crate::events::EventsHub::default();
         let (app, reports, _) = mount_all(

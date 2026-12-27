@@ -184,6 +184,11 @@ pub async fn serve(
         &module_tool_supervisors,
         &module_tool_activation,
     );
+    if let Ok(host) = &host
+        && let Some(activation) = &host.activation
+    {
+        activation.set_warmup(state.late_board.catalog().warmup_order());
+    }
     let (attach_registry_cell, comm_daemon_slot, stopping) =
         serve_steps::spawn_ordered_shutdown(&shutdown, &host, ephemeral, idoris_stopping, marker);
     let (usage_recorder, usage_writer, model_deps) =
