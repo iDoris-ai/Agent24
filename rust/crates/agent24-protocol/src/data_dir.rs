@@ -554,29 +554,48 @@ pub(crate) mod tests {
         }
     }
 
+    // Lowercase keeps this test-only marker out of the CLI's daemon env scan.
+    const TEMP_HOME_TEST: &str = "agent24_temp_home_test";
+    const TEST_STARTED: &str = ".test-started";
+
     // Re-run just this test with a private home instead of changing the
     // environment of other tests running on the same process.
     pub(crate) fn run_in_temp_home() -> bool {
         let thread = std::thread::current();
         let name = thread.name().unwrap();
-        if std::env::var("A24_HOME_TEST").as_deref() == Ok(name) {
+        if std::env::var(TEMP_HOME_TEST).as_deref() == Ok(name) {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            std::fs::File::create_new(home.join(TEST_STARTED)).unwrap();
             return false;
         }
+        run_named_test_in_temp_home(name);
+        true
+    }
+
+    fn run_named_test_in_temp_home(name: &str) {
         let home = scratch(&name.replace("::", "-"));
         for dir in ["Documents", "Desktop", "Downloads", "Library"] {
             std::fs::create_dir(home.join(dir)).unwrap();
         }
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name])
-            .env("A24_HOME_TEST", name)
+            .env(TEMP_HOME_TEST, name)
             .env("HOME", &home)
             .env("LOCALAPPDATA", &home)
             .env_remove(DATA_DIR_ENV)
             .output()
             .unwrap();
+        // libtest exits successfully even when --exact matches zero tests.
+        let started = home.join(TEST_STARTED).is_file();
         std::fs::remove_dir_all(home).unwrap();
         assert!(result.status.success(), "{result:?}");
-        true
+        assert!(started, "no test ran in temporary home: {name}");
+    }
+
+    #[test]
+    #[should_panic(expected = "no test ran in temporary home")]
+    fn temp_home_rejects_unmatched_test_name() {
+        run_named_test_in_temp_home("data_dir::tests::nonexistent_test");
     }
 
     #[test]
