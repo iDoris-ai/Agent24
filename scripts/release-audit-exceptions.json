@@ -1,0 +1,10 @@
+[
+  {
+    "id": "RUSTSEC-2026-0724",
+    "package": "zbus",
+    "version": "4.4.0",
+    "reason": "只影响 Linux；同机本地进程可使钥匙串访问中断，不泄露数据；等 keyring 稳定版带上 zbus >=6.9.0 后升级并删除本条。",
+    "registeredOn": "2026-12-27",
+    "expiresOn": "2027-02-28"
+  }
+]
