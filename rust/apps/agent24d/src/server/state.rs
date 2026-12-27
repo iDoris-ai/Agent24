@@ -121,6 +121,9 @@ pub struct AppState {
     /// Allowlisted bundled proxies nested at startup. The namespace stays
     /// unpublished until the verified component has completed its handshake. Every clone shares this board.
     pub late_board: Arc<crate::late_adopt::LateBoard>,
+    /// Live `notifies` declarations. `module_notify::start` fills this from
+    /// the startup catalogue; late activation updates the same map.
+    pub notify_table: Arc<std::sync::RwLock<crate::module_notify::NotifyTable>>,
     /// Callback directory and trampoline captured at startup. `None` until
     /// `serve` publishes the process host. Late adopt does not build a second
     /// host: activation and supervisors stay the fields below.
@@ -423,6 +426,9 @@ impl AppState {
             os_outcome_overrides: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             module_namespaces: Arc::new(BTreeSet::new()),
             late_board: Arc::new(crate::late_adopt::LateBoard::new()),
+            notify_table: Arc::new(std::sync::RwLock::new(
+                crate::module_notify::NotifyTable::default(),
+            )),
             os_spawn: None,
             os_data_root: Arc::new(std::path::PathBuf::new()),
             model_inventory: Arc::new(crate::domain::FixedInventory::default()),
