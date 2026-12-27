@@ -222,6 +222,7 @@ pub async fn enroll(
     socket: &Path,
     generation: &str,
     http_port: u16,
+    role: Option<&str>,
 ) -> Result<Session, EnrollError> {
     let stream = tokio::time::timeout(HANDSHAKE_STEP, UnixStream::connect(socket))
         .await
@@ -246,11 +247,12 @@ pub async fn enroll(
     }
     let nonce = challenge_nonce(&challenge)
         .ok_or_else(|| EnrollError::new("bad_frame", "challenge frame carries no valid nonce"))?;
-    write_frame(
-        &mut conn.writer,
-        &json!({"v": PROTOCOL_V, "op": "hello", "generation": generation, "nonce": nonce}),
-    )
-    .await?;
+    let mut hello =
+        json!({"v": PROTOCOL_V, "op": "hello", "generation": generation, "nonce": nonce});
+    if let Some(role) = role {
+        hello["role"] = role.into();
+    }
+    write_frame(&mut conn.writer, &hello).await?;
     let enrolled = read_step(&mut conn.reader, HANDSHAKE_STEP, timeout).await?;
     match enrolled["op"].as_str() {
         Some("enrolled") => {}

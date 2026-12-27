@@ -20,6 +20,20 @@ use zeroize::Zeroizing;
 pub const TOKEN_TTL: u64 = 3600;
 const GRANT_TTL: u64 = 60;
 
+impl BridgeRole {
+    pub(super) fn permits(self, method: &str, template: &str) -> bool {
+        matches!(
+            (self, method, template),
+            (_, "POST", "/api/v1/runs")
+                | (_, "GET", "/api/v1/peer/runs/{id}")
+                | (Self::Acp, "POST", "/api/v1/sessions")
+                // FU: scope the global ACP event stream separately.
+                | (Self::Acp, "GET", "/api/v1/events")
+                | (Self::Mcp, "GET", "/api/v1/tools" | "/api/v1/peer/runs")
+        )
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Target {
     pub operation: Operation,
@@ -619,7 +633,13 @@ impl FirstPartyAuthority {
                     // forgets its gate still stays closed to a shell.
                     // `ModelsAdmin` stays: saving the default chat model is
                     // Elevated, so a shell reaches it only after presence.
-                    allowed_operations: if self.docked {
+                    allowed_operations: if let Some(role) = peer.bridge {
+                        policies()
+                            .iter()
+                            .filter(|p| !self.docked && role.permits(p.method, p.template))
+                            .map(|p| p.operation)
+                            .collect()
+                    } else if self.docked {
                         [Operation::HealthRead, Operation::DiagnosticRead].into()
                     } else {
                         policies()
@@ -886,6 +906,9 @@ impl EnrollAuthority for FirstPartyAuthority {
         cancel: CancellationToken,
     ) -> Result<ElevationGrant, EnrollErrorCode> {
         self.live_peer(peer, id)?;
+        if peer.bridge.is_some() {
+            return Err(EnrollErrorCode::WrongRole);
+        }
         let target = resolve_target(&request)?;
         let challenge_id = random_capability_id()[..16].to_owned();
         let expires_at = unix_now() + GRANT_TTL;
@@ -1227,6 +1250,7 @@ pub(crate) fn test_peer_as(generation: &str, identifier: &str) -> EnrolledPeer {
     let start =
         agent24_os_proc::start_time(pid).unwrap_or(agent24_os_proc::ProcStart { sec: 0, usec: 0 });
     EnrolledPeer {
+        bridge: None,
         conn_id: "original-connection".into(),
         uid: 0,
         pid,
@@ -1294,6 +1318,13 @@ mod tests {
     #[test]
     fn docked_tokens_reach_only_health_and_diagnostics() {
         let store = CapabilityStore::new("g");
+        let mut peer = test_peer("g");
+        peer.bridge = Some(BridgeRole::Acp);
+        let bridge = FirstPartyAuthority::new_docked(store.clone())
+            .issue(&peer)
+            .unwrap();
+        let claims = store.claims_by_id(&bridge.token_id).unwrap();
+        assert!(claims.allowed_operations.is_empty());
         let token = FirstPartyAuthority::new_docked(store.clone())
             .issue(&test_peer("g"))
             .unwrap();

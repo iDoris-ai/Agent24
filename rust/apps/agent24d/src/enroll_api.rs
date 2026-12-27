@@ -36,9 +36,16 @@ pub struct VerifiedIdentity {
     pub audit_token: Option<agent24_os_proc::AuditToken>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BridgeRole {
+    Acp,
+    Mcp,
+}
+
 /// A peer that passed the handshake on one enrolment connection.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EnrolledPeer {
+    pub bridge: Option<BridgeRole>,
     pub conn_id: String,
     pub uid: u32,
     pub pid: i32,
