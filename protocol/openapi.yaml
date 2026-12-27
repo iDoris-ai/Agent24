@@ -682,6 +682,172 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /components/{id}/install:
+    post:
+      operationId: installComponent
+      x-milestone: R-43
+      tags: [components]
+      summary: Download, verify and unpack a component by its lock (R-43)
+      x-operation-level: elevated
+      x-cli: agent24 components install <id> --json
+      description: |
+        Fetches the lock's asset for this platform (a verified copy already in the
+        component's cache is reused without a download), checks its SHA-256, unpacks it
+        and checks the signature. Waits until done. Allowed from `absent`, `installed`,
+        `failed` and `incompatible`.
+        Only for a component the daemon manages by lock: the lock has a `run` section of
+        form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+        Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+        `component.install`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The component's state after the call
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentLifecycleResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: component_invalid_state (the call is not possible from the component's current state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: component_install_failed (the archive, the unpacked files or the signature do not match the lock)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: component_download_failed (network, storage, or no asset for this platform)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: shutting_down (the daemon is stopping; nothing is installed or started any more)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /components/{id}/start:
+    post:
+      operationId: startComponent
+      x-milestone: R-43
+      tags: [components]
+      summary: Start an installed component and wait until it is ready (R-43)
+      x-operation-level: elevated
+      x-cli: agent24 components start <id> --json
+      description: |
+        Re-checks the installed files against the lock, starts the process on a loopback
+        port the daemon picks and waits until the lock's `ready_http_path` answers 2xx.
+        Allowed from `installed`, `stopped` and `failed`. The result carries `port`.
+        Only for a component the daemon manages by lock: the lock has a `run` section of
+        form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+        Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+        `component.install`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The component's state after the call
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentLifecycleResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: component_invalid_state (the call is not possible from the component's current state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: component_start_failed (verification failed, the process exited, or it was not ready in time); the state is `failed`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: component_download_failed (the cached archive was missing and could not be fetched again)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: shutting_down (the daemon is stopping; nothing is installed or started any more)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /components/{id}/stop:
+    post:
+      operationId: stopComponent
+      x-milestone: R-43
+      tags: [components]
+      summary: Stop a running component (R-43)
+      x-operation-level: elevated
+      x-cli: agent24 components stop <id> --json
+      description: |
+        SIGTERM to the component's process group, then SIGKILL to the group once its
+        leader has exited or the lock's `stop_grace_ms` (5 s when absent) has passed.
+        `stopped` is reported only after the whole group is gone; otherwise 500
+        `component_stop_failed` and state `failed`. Allowed from `ready` and `degraded`.
+        The daemon stops every running component the same way when it shuts down.
+        Only for a component the daemon manages by lock: the lock has a `run` section of
+        form `resident`. No module uses this yet, so every id is 404 today; iDoris and
+        Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+        `component.install`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The component's state after the call
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentLifecycleResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: component_invalid_state (the call is not possible from the component's current state)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: component_stop_failed (the process group was still there after SIGKILL)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /decide/profile:
     get:
       operationId: getDecideProfile
@@ -6762,6 +6928,16 @@ components:
             anyOf:
               - $ref: "#/components/schemas/ComponentView"
               - $ref: "#/components/schemas/ComponentRedactedView"
+    ComponentLifecycleResult:
+      type: object
+      additionalProperties: false
+      required: [id, version, state]
+      properties:
+        id: { type: string }
+        version: { type: string, description: The lock's release tag }
+        state: { $ref: "#/components/schemas/ComponentState" }
+        reason: { type: string, description: Why the component is `failed` }
+        port: { type: integer, minimum: 1, maximum: 65535, description: Loopback port while the component is running }
     ComponentReport:
       type: object
       additionalProperties: false

@@ -184,8 +184,17 @@ pub async fn serve(
         &module_tool_supervisors,
         &module_tool_activation,
     );
-    let (attach_registry_cell, comm_daemon_slot, stopping) =
-        serve_steps::spawn_ordered_shutdown(&shutdown, &host, ephemeral, idoris_stopping, marker);
+    // Built before the shutdown task so that task owns stopping them from the start.
+    let resident_components = Arc::new(crate::component_lifecycle::registry(&state_dir));
+    state.resident_components = Arc::clone(&resident_components);
+    let (attach_registry_cell, comm_daemon_slot, stopping) = serve_steps::spawn_ordered_shutdown(
+        &shutdown,
+        &host,
+        ephemeral,
+        idoris_stopping,
+        marker,
+        resident_components,
+    );
     let (usage_recorder, usage_writer, model_deps) =
         serve_steps::start_usage_and_model_deps(&shutdown, &state);
     let (module_routes, reports, partitions, package_dirs) = serve_steps::mount_domain_os(

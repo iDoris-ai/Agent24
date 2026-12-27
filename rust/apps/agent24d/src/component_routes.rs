@@ -1237,6 +1237,23 @@ fn desktop_item(state: &AppState, id: &str, now: Instant) -> Item {
     }
 }
 
+/// Components the kernel runs by lock (R-43); the state is the registry's own.
+fn resident_items(state: &AppState) -> Vec<Item> {
+    state
+        .resident_components
+        .iter()
+        .map(|component| {
+            let status = component.status();
+            Item::new(&status.id, Form::Resident, status.state).with(|i| {
+                i.version = Some(status.version);
+                i.reason = status.reason;
+                i.detail = status.port.map(|port| json!({ "port": port }));
+                i.provides = Item::provides_of(component.lock());
+            })
+        })
+        .collect()
+}
+
 async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
     let mut items = vec![idoris_item(state).await, hyphae_item(state)];
     items.extend(attach_items(state));
@@ -1247,6 +1264,7 @@ async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
     items.push(desktop_item(state, "open-design", now));
     items.push(desktop_item(state, "weknora-lite", now));
     items.push(desktop_item(state, "ark", now));
+    items.extend(resident_items(state));
     items.extend(mcp_items(state));
     dedupe_component_ids(&mut items);
     overlay_kernel_consent(state, &mut items).await;
