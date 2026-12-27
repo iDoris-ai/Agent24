@@ -317,12 +317,12 @@ async fn http_204_does_not_mean_ready() {
         python::script(
             r#"#!/bin/sh
 exec @PYTHON@ - "$@" <<'PY'
-import http.server, sys
+import http.server, socketserver, sys
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(204)
         self.end_headers()
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[2].split("=")[1])), Handler).handle_request()
+socketserver.TCPServer(("127.0.0.1", int(sys.argv[2].split("=")[1])), Handler).handle_request()
 PY
 "#,
         ),
