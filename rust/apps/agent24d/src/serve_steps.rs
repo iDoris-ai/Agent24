@@ -1625,7 +1625,7 @@ pub(super) async fn mount_domain_os(
             )),
             net_audit: Some(state.store.clone()),
         },
-        Some(&state.store),
+        Some((&state.store, &state.late_board.catalog())),
     )
     .await;
     let (refusal_rows, package_dirs) =
