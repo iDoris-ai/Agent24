@@ -30,7 +30,7 @@ impl CapabilityStore {
         token: &CapabilityToken,
         now: UnixSeconds,
         scan_process: bool,
-    ) -> Result<(), CapabilityError> {
+    ) -> Result<Option<crate::events::AcpRuns>, CapabilityError> {
         self.with_live_record(token, scan_process, |record, epoch| {
             self.validate_record(
                 record,
@@ -38,7 +38,8 @@ impl CapabilityStore {
                 &Resource::global(),
                 now,
                 epoch,
-            )
+            )?;
+            Ok(record.acp_runs.clone())
         })
     }
 
