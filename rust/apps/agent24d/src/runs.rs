@@ -228,6 +228,43 @@ pub async fn get_session(State(state): State<AppState>, Path(id): Path<String>) 
     }
 }
 
+pub async fn delete_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    authorization: Option<Extension<Authorization>>,
+) -> Response {
+    use crate::capabilities::{Audience, Operation};
+    // Conflicts disclose session ownership, active runs and schedule bindings.
+    if let Some(Extension(auth)) = &authorization
+        && auth.claims.audience != Audience::ProductHost
+        && ![
+            Operation::SessionRead,
+            Operation::RunRead,
+            Operation::ScheduleRead,
+        ]
+        .iter()
+        .all(|op| auth.claims.allowed_operations.contains(op))
+    {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "session deletion denied",
+        );
+    }
+    let actor = authorization.map_or_else(
+        || "legacy_single_token".to_owned(),
+        |auth| auth.audit_actor(),
+    );
+    match state
+        .store
+        .delete_session(&id, &actor, &now_iso8601())
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => map_store_error(err),
+    }
+}
+
 pub async fn patch_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -265,7 +302,7 @@ pub async fn patch_session(
 }
 
 #[cfg(test)]
-mod session_patch_tests {
+mod session_tests {
     #![allow(clippy::unwrap_used)]
 
     use axum::body::Body;
@@ -301,7 +338,205 @@ mod session_patch_tests {
         let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
             .await
             .unwrap();
+        if status == StatusCode::NO_CONTENT {
+            assert!(bytes.is_empty());
+            return (status, Value::Null);
+        }
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    const PATH: &str = "/api/v1/sessions/chat_x";
+
+    async fn seeded() -> crate::server::AppState {
+        let state = crate::server::tests::state().await;
+        for (session, run) in [("chat_x", "a"), ("chat_x", "b"), ("chat_y", "c")] {
+            state
+                .store
+                .record_chat_turn(
+                    (session, "desktop"),
+                    run,
+                    "hi",
+                    None,
+                    &super::now_iso8601(),
+                    Ok(("ok", &Default::default())),
+                )
+                .await
+                .unwrap();
+        }
+        state
+    }
+
+    #[tokio::test]
+    async fn session_delete_removes_only_its_turns_and_audits_once() {
+        let state = seeded().await;
+        let store = &state.store;
+        store
+            .write_run_verdict(
+                "a",
+                super::RunVerdict::Adopted,
+                None,
+                "user",
+                &super::now_iso8601(),
+            )
+            .await
+            .unwrap();
+        let before = store.list_audit().await.unwrap();
+        assert_eq!(
+            call(&state, "DELETE", PATH, None).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let (status, list) = call(&state, "GET", "/api/v1/sessions", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(list["sessions"][0]["id"], "chat_y");
+        assert_eq!(
+            call(&state, "GET", "/api/v1/sessions/chat_y/messages", None)
+                .await
+                .1["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        for path in [
+            "/api/v1/sessions/chat_x/messages",
+            "/api/v1/runs/a",
+            "/api/v1/runs/b",
+        ] {
+            assert_eq!(
+                call(&state, "GET", path, None).await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert!(store.list_run_messages("a").await.unwrap().is_empty());
+        for path in [PATH, "/api/v1/sessions/missing"] {
+            assert_eq!(
+                call(&state, "DELETE", path, None).await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        let audit = store.list_audit().await.unwrap();
+        assert_eq!(audit.len(), before.len() + 1);
+        assert_eq!(audit[0].hash, before[0].hash);
+        let entry = audit.last().unwrap();
+        assert_eq!(entry.action, "session.delete");
+        assert_eq!(entry.detail["session_id"], "chat_x");
+    }
+
+    async fn rejected(setup: &'static str, reason: &str) {
+        let state = seeded().await;
+        sqlx::raw_sql(setup)
+            .execute(agent24_store::test_hooks::pool(&state.store))
+            .await
+            .unwrap();
+        let (status, body) = call(&state, "DELETE", PATH, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body["error"]["message"].as_str().unwrap().contains(reason),
+            "{body}"
+        );
+        assert!(state.store.get_session("chat_x").await.unwrap().is_some());
+        assert_eq!(state.store.list_run_messages("a").await.unwrap().len(), 2);
+        assert!(
+            state
+                .store
+                .list_audit()
+                .await
+                .unwrap()
+                .iter()
+                .all(|e| e.action != "session.delete")
+        );
+    }
+
+    #[tokio::test]
+    async fn session_delete_workspace() {
+        rejected("INSERT INTO workspaces (id,kind,state,provenance_source,writeback_policy,lifecycle_owner_kind,lifecycle_owner_ref,concurrency_policy,created_at,expires_at,revision,canonical_root,root_generation,root_identity_kind,unix_device,unix_inode)
+            VALUES ('ws_01J5M4Q2Y7N8P9R0S1T2V3W4X5','orchestrator_scratch','active','test','external','orchestrator','owner','serial','2026-09-19T00:00:00.000Z','2026-09-19T00:01:00.000Z',1,'/scratch','g1','unix',X'0101010101010101',X'0202020202020202');
+            UPDATE sessions SET workspace_id='ws_01J5M4Q2Y7N8P9R0S1T2V3W4X5' WHERE id='chat_x'", "workspace").await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_fixed_schedule() {
+        rejected(r#"INSERT INTO schedules (id,name,enabled,spec,action,delivery)
+            VALUES ('s','test',0,'{"type":"every","secs":60}','{"type":"agent_run","prompt":"hi","session_id":"chat_x"}','[]')"#, "schedule").await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_other_channel() {
+        rejected(
+            "UPDATE sessions SET channel='wechat' WHERE id='chat_x'",
+            "main chat",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_module_assistant() {
+        rejected(
+            "INSERT INTO assistant_sessions VALUES ('module','conversation','chat_x')",
+            "main chat",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_inbound_run() {
+        rejected("INSERT INTO inbound_events (id,source,category,human,addressed,at,received_at,disposition)
+            VALUES ('e','wechat','chat',1,'direct','now','now','internal');
+            INSERT INTO inbound_runs VALUES ('a','e')", "main chat").await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_keeps_past_schedule_runs() {
+        let state = seeded().await;
+        sqlx::query("UPDATE runs SET schedule_id='old' WHERE id='a'")
+            .execute(agent24_store::test_hooks::pool(&state.store))
+            .await
+            .unwrap();
+        assert_eq!(
+            call(&state, "DELETE", PATH, None).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let run = state.store.get_run("a").await.unwrap().unwrap();
+        assert_eq!(run.session_id, None);
+        assert_eq!(run.schedule_id.as_deref(), Some("old"));
+        assert_eq!(state.store.list_run_messages("a").await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn session_delete_queued() {
+        rejected("UPDATE runs SET status='queued' WHERE id='b'", "active run").await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_running() {
+        rejected(
+            "UPDATE runs SET status='running' WHERE id='b'",
+            "active run",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_awaiting_approval() {
+        rejected(
+            "UPDATE runs SET status='awaiting_approval' WHERE id='b'",
+            "active run",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_rolls_back_if_audit_fails() {
+        let state = seeded().await;
+        sqlx::raw_sql("CREATE TRIGGER reject_delete BEFORE INSERT ON audit_log WHEN NEW.action='session.delete'
+            BEGIN SELECT RAISE(ABORT, 'fail'); END;").execute(agent24_store::test_hooks::pool(&state.store)).await.unwrap();
+        assert_eq!(
+            call(&state, "DELETE", PATH, None).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert!(state.store.get_session("chat_x").await.unwrap().is_some());
+        assert_eq!(state.store.list_run_messages("b").await.unwrap().len(), 2);
     }
 
     #[tokio::test]

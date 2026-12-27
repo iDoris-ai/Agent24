@@ -846,7 +846,13 @@ export interface paths {
         get: operations["getSession"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * 永久删除未绑定工作区的主对话会话
+         * @description 删除会话、主对话运行和消息，保留原审计并追加 session.delete。
+         *     已解除绑定的日程保留其历史运行。需要 session.delete、session.read、
+         *     run.read 和 schedule.read 权限。
+         */
+        delete: operations["deleteSession"];
         options?: never;
         head?: never;
         /**
@@ -7513,6 +7519,37 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+        };
+    };
+    deleteSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 会话已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 非主对话、已绑定工作区、日程固定使用或仍有排队、执行中、等待审批的运行 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     patchSession: {

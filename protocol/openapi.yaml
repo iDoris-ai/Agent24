@@ -1958,6 +1958,30 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: deleteSession
+      x-milestone: R-31b
+      tags: [sessions]
+      summary: 永久删除未绑定工作区的主对话会话
+      description: |
+        删除会话、主对话运行和消息，保留原审计并追加 session.delete。
+        已解除绑定的日程保留其历史运行。需要 session.delete、session.read、
+        run.read 和 schedule.read 权限。
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "204":
+          description: 会话已删除
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 非主对话、已绑定工作区、日程固定使用或仍有排队、执行中、等待审批的运行
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /sessions/{id}/messages:
     get:
