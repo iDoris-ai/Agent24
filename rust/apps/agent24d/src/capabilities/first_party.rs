@@ -27,7 +27,6 @@ impl BridgeRole {
             (_, "POST", "/api/v1/runs")
                 | (_, "GET", "/api/v1/peer/runs/{id}")
                 | (Self::Acp, "POST", "/api/v1/sessions")
-                // FU: scope the global ACP event stream separately.
                 | (Self::Acp, "GET", "/api/v1/events")
                 | (Self::Mcp, "GET", "/api/v1/tools" | "/api/v1/peer/runs")
         )
@@ -659,7 +658,12 @@ impl FirstPartyAuthority {
         if let Some(id) = old
             && let Some(digest) = state.ids.remove(id)
         {
-            state.records.remove(&digest);
+            // The same enrolled peer keeps its runs across token rotation.
+            if let Some(previous) = state.records.remove(&digest)
+                && let Some(current) = state.records.get_mut(&super::token::digest(minted.token()))
+            {
+                current.acp_runs = previous.acp_runs;
+            }
             state.epoch = state.epoch.wrapping_add(1);
             let _ = self.store.shared.changed.send(state.epoch);
         }
