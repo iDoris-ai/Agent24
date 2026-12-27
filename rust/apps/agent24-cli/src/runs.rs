@@ -6,7 +6,7 @@ use agent24_protocol::state_file;
 use agent24_protocol::{Run, RunStatus};
 use clap::Subcommand;
 
-use super::{Endpoint, attach_only, bearer, client, daemon_error_line, finish};
+use super::{Endpoint, attach_only_with_enrollment, bearer, client, daemon_error_line, finish};
 
 #[derive(Subcommand)]
 pub enum RunsAction {
@@ -21,7 +21,7 @@ pub enum RunsAction {
         #[arg(long)]
         json: bool,
     },
-    /// Export the complete, unredacted run trajectory as JSON
+    /// Export a run as JSON, listing any sections withheld by permissions in `omitted`
     Export { id: String },
     /// Cancel a queued, running or waiting run
     Cancel { id: String },
@@ -96,11 +96,14 @@ fn cancel_line(run: &Run) -> String {
 }
 
 pub(super) async fn resident() -> Result<Endpoint, String> {
-    if let Some(ep) = attach_only().await? {
+    resident_with_enrollment(false).await
+}
+
+async fn resident_with_enrollment(enroll: bool) -> Result<Endpoint, String> {
+    if let Some(ep) = attach_only_with_enrollment(enroll).await? {
         return Ok(ep);
     }
-    // `attach_only` also says no to a daemon that is running but keeps host
-    // authority off daemon.json; telling that user to start one would mislead.
+    // A capabilities daemon without an available enrollment endpoint may still be running.
     match state_file::read_live() {
         Some(state) if state.auth_mode.is_capabilities() => {
             Err(super::HOST_AUTHORITY_UNAVAILABLE.to_owned())
@@ -163,12 +166,9 @@ pub(super) fn pretty(value: &serde_json::Value) -> String {
 }
 
 pub(crate) async fn cmd_runs(action: RunsAction) -> Result<(), String> {
-    let ep = resident().await?;
-    let suffix = if matches!(action, RunsAction::Export { .. }) {
-        ""
-    } else {
-        "\n"
-    };
+    let export = matches!(action, RunsAction::Export { .. });
+    let ep = resident_with_enrollment(export).await?;
+    let suffix = if export { "" } else { "\n" };
     let out = runs(&ep, action).await;
     finish(ep).await;
     print!("{}{suffix}", out?);

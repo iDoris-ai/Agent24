@@ -1842,7 +1842,10 @@ paths:
       x-milestone: R-04
       tags: [runs]
       summary: Export one run's trajectory
-      description: Includes unredacted messages, tool inputs and approval details.
+      description: |
+        Requires run.trajectory.read in capabilities mode. Messages and tool inputs
+        are unredacted. The legacy shared token and ProductHost have full access.
+        See omitted for sections withheld by the caller's permissions.
       parameters:
         - $ref: "#/components/parameters/PathId"
       responses:
@@ -1852,6 +1855,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RunTrajectory"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -7280,10 +7285,15 @@ components:
 
     RunTrajectory:
       type: object
-      required: [format, version, run, messages, tool_calls, approvals, skill_pin]
+      required: [format, version, run, messages, tool_calls, approvals, skill_pin, omitted]
       properties:
         format: { type: string, const: agent24.trajectory }
         version: { type: integer, const: 1 }
+        omitted:
+          type: array
+          description: Sections withheld for lack of permission. Empty when both sections are readable, even if no data exists.
+          uniqueItems: true
+          items: { type: string, enum: [skill_pin, approvals] }
         run:
           $ref: "#/components/schemas/Run"
         messages:
@@ -7308,11 +7318,12 @@ components:
             $ref: "#/components/schemas/ToolCall"
         approvals:
           type: array
+          description: Empty and listed in omitted when the caller lacks approval.status.
           items:
             $ref: "#/components/schemas/Approval"
         skill_pin:
           type: [object, "null"]
-          description: Pinned revision and its contents, or null if the run used no skill.
+          description: Pinned revision and its contents, or null if no skill was used. Also null and listed in omitted when the caller lacks skills.read.
           required: [run_id, skill_id, body_revision_id, content_digest, origin, providers_json, content]
           properties:
             run_id: { type: string }

@@ -820,7 +820,9 @@ export interface paths {
         };
         /**
          * Export one run's trajectory
-         * @description Includes unredacted messages, tool inputs and approval details.
+         * @description Requires run.trajectory.read in capabilities mode. Messages and tool inputs
+         *     are unredacted. The legacy shared token and ProductHost have full access.
+         *     See omitted for sections withheld by the caller's permissions.
          */
         get: operations["getRunTrajectory"];
         put?: never;
@@ -3393,6 +3395,8 @@ export interface components {
             format: "agent24.trajectory";
             /** @constant */
             version: 1;
+            /** @description Sections withheld for lack of permission. Empty when both sections are readable, even if no data exists. */
+            omitted: ("skill_pin" | "approvals")[];
             run: components["schemas"]["Run"];
             /** @description Persisted messages in append order. */
             messages: {
@@ -3408,8 +3412,9 @@ export interface components {
                 created_at: string;
             }[];
             tool_calls: components["schemas"]["ToolCall"][];
+            /** @description Empty and listed in omitted when the caller lacks approval.status. */
             approvals: components["schemas"]["Approval"][];
-            /** @description Pinned revision and its contents, or null if the run used no skill. */
+            /** @description Pinned revision and its contents, or null if no skill was used. Also null and listed in omitted when the caller lacks skills.read. */
             skill_pin: {
                 run_id: string;
                 skill_id: string;
@@ -7219,6 +7224,7 @@ export interface operations {
                     "application/json": components["schemas"]["RunTrajectory"];
                 };
             };
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };
