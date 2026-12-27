@@ -15,6 +15,8 @@ const JSON_HELP: &str = "原样输出 JSON 响应";
 
 #[derive(clap::Subcommand)]
 pub enum SessionAction {
+    #[command(about = "导入一份桌面版 v3 对话记录")]
+    Import { file: std::path::PathBuf },
     /// 列出会话
     List {
         #[arg(long, help = JSON_HELP)]
@@ -305,6 +307,23 @@ impl View {
 
 pub async fn session(action: SessionAction) -> Result<(), String> {
     match action {
+        SessionAction::Import { file } => {
+            let bytes = std::fs::read(&file).map_err(|e| format!("读取对话文件失败：{e}"))?;
+            let body = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("对话文件不是有效的 JSON：{e}"))?;
+            let ep = super::connect().await?;
+            let result = super::send_elevating_json(
+                &ep,
+                reqwest::Method::POST,
+                "/api/v1/sessions/import",
+                body,
+                false,
+            )
+            .await;
+            super::finish(ep).await;
+            println!("{}", result?);
+            Ok(())
+        }
         SessionAction::List { json } => run(Read::Sessions, json).await,
         SessionAction::Get { id, json } => run(Read::Session { id }, json).await,
         SessionAction::Messages {
@@ -1003,6 +1022,11 @@ mod tests {
                 assert_roundtrip($read, $line, $body, $needle).await;
             }
         };
+    }
+
+    #[test]
+    fn session_import_parses() {
+        crate::Cli::try_parse_from(["agent24", "session", "import", "chat_a.json"]).unwrap();
     }
 
     #[test]

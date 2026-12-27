@@ -96,6 +96,8 @@ export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   r('GET', '/api/v1/runs'),
   r('POST', '/api/v1/runs'),
   r('GET', '/api/v1/runs/{id}'),
+  r('GET', '/api/v1/runs/{id}/outcome'),
+  r('PUT', '/api/v1/runs/{id}/outcome'),
   r('POST', '/api/v1/runs/{id}/cancel'),
   // schedules
   r('GET', '/api/v1/schedules'),

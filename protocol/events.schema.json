@@ -383,7 +383,7 @@
           ]
         },
         "expires_at": {
-          "description": "After this instant the approval resolves to timed_out",
+          "description": "Ordinary approvals time out here. Scheduled drafts stay pending.",
           "type": "string",
           "format": "date-time"
         },
@@ -391,7 +391,7 @@
           "type": "string"
         },
         "kind": {
-          "description": "Open enum: exec | fs_write | network | module",
+          "description": "Open enum: exec | fs_write | network | module | scheduled_draft",
           "type": "string"
         },
         "payload": {

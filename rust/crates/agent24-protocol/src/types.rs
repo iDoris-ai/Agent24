@@ -656,7 +656,7 @@ pub struct Approval {
     pub id: String,
     pub run_id: String,
     pub tool_call_id: String,
-    /// Open enum: exec | fs_write | network | module
+    /// Open enum: exec | fs_write | network | module | scheduled_draft
     pub kind: String,
     pub summary: String,
     /// Kind-specific detail (e.g. command argv, cwd, reason)
@@ -673,10 +673,14 @@ pub struct Approval {
     pub status: ApprovalStatus,
     /// Set once resolved
     pub decision: Option<Decision>,
-    /// After this instant the approval resolves to timed_out
+    /// Ordinary approvals time out here. Scheduled drafts stay pending.
     pub expires_at: String,
     pub created_at: String,
     pub decided_at: Option<String>,
+}
+
+impl Approval {
+    pub const SCHEDULED_DRAFT: &str = "scheduled_draft";
 }
 
 // ── Module approval (T7b/ME-3e, `docs/design/T7b-ME3e-approvals.md`) ─────────

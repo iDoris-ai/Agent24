@@ -127,6 +127,7 @@ mod scheduler_callback;
 mod scheduler_deliver;
 mod schedules;
 mod server;
+mod session_import;
 mod skill_routes;
 mod source_floor;
 
