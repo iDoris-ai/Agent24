@@ -5,7 +5,10 @@
 
 use agent24_components::{
     ComponentLock, ComponentState, ResidentError, ResidentOptions, ResidentRegistry,
-    lock::platform_key, sign::Unsigned,
+    install::InstallError,
+    integrity::{EXEC_MODE, set_unix_mode},
+    lock::platform_key,
+    sign::Unsigned,
 };
 use flate2::{Compression, write::GzEncoder};
 use sha2::{Digest, Sha256};
@@ -223,6 +226,80 @@ async fn installed(script: &[u8], extra: &[&str]) -> (tempfile::TempDir, Residen
     );
     registry.get("fake").unwrap().install().await.unwrap();
     (dir, registry)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_rejects_a_modified_executable() {
+    let (dir, registry) = installed(SERVER, &[]).await;
+    let fake = registry.get("fake").unwrap();
+    fake.start().await.unwrap();
+    fake.stop().await.unwrap();
+
+    // A tab instead of a space preserves both the size and the script's behavior.
+    let binary = dir
+        .path()
+        .join("components/fake/releases/1.0.0/fake-server");
+    let changed = fs::read_to_string(&binary)
+        .unwrap()
+        .replace("exec ", "exec\t");
+    set_unix_mode(&binary, 0o700).unwrap();
+    fs::write(&binary, changed).unwrap();
+    set_unix_mode(&binary, EXEC_MODE).unwrap();
+
+    let restart = fake.start().await;
+    if restart.is_ok() {
+        fake.stop().await.unwrap();
+    }
+    assert!(
+        matches!(&restart, Err(ResidentError::Install(InstallError::HashMismatch(name))) if name == "fake-server"),
+        "{restart:?}"
+    );
+    assert_eq!(fake.status().state, ComponentState::Failed);
+    assert_eq!(fake.status().port, None);
+}
+
+#[tokio::test]
+async fn start_clears_parent_environment() {
+    // Give just this test a sentinel without mutating the parallel test runner's environment.
+    if std::env::var_os("AGENT24_TEST_PARENT_ONLY").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "start_clears_parent_environment"])
+            .env("AGENT24_TEST_PARENT_ONLY", "sentinel")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let script = br#"#!/bin/sh
+echo "${AGENT24_TEST_PARENT_ONLY+inherited}" > env-check
+exec python3 -m http.server "$2" --bind 127.0.0.1
+"#;
+    let (dir, registry) = installed(script, &[]).await;
+    let fake = registry.get("fake").unwrap();
+    fake.start().await.unwrap();
+    fake.stop().await.unwrap();
+    let observed = fs::read_to_string(dir.path().join("components/fake/data/env-check")).unwrap();
+    assert_eq!(observed.trim(), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_starts_reject_the_second_start_while_ready() {
+    let (_dir, registry) = installed(SERVER, &[]).await;
+    let fake = registry.get("fake").unwrap();
+    let (a, b) = tokio::join!(fake.start(), fake.start());
+    let current = fake.status();
+    fake.stop().await.unwrap();
+
+    let (started, rejected) = if a.is_ok() { (a, b) } else { (b, a) };
+    assert!(
+        matches!(
+            rejected,
+            Err(ResidentError::InvalidState(ComponentState::Ready))
+        ),
+        "{rejected:?}"
+    );
+    assert_eq!(current.state, ComponentState::Ready);
+    assert_eq!(current, started.unwrap());
 }
 
 fn helper_alive(dir: &Path) -> bool {

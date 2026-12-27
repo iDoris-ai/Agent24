@@ -217,6 +217,12 @@ mod tests {
         );
     }
 
+    #[test]
+    fn start_while_ready_returns_http_conflict() {
+        let error = ResidentError::InvalidState(agent24_components::ComponentState::Ready);
+        assert_eq!(respond(Err(error)).status(), StatusCode::CONFLICT);
+    }
+
     #[tokio::test]
     async fn http_maps_unknown_ids_and_wrong_states_and_lists_the_component() {
         let dir = tempfile::tempdir().unwrap();
