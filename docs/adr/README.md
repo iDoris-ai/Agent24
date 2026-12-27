@@ -4,8 +4,8 @@
 
 本页列出仓库里**所有** ADR（架构决策记录）。ADR 记录「为什么这样定」，一份一个决策；「现在是什么样、往哪走」看 [架构总入口](../architecture/README.md)。
 
-- **唯一发号处**：新 ADR 的编号只在本页领取，不要自己挑号。**下一个可用编号是 ADR-047**；ADR-044（通讯）、ADR-045（路由命名约定）和 ADR-046（iDoris 托管）已接受，见末尾「发号规则」。
-- 共 **66** 条 ADR：`docs/adr/` 下 15 个文件、16 条（ADR-041 拆成 041a、041b 两条），仓库其他位置 50 条（ADR-KB-01 拆成 01a、01b 两条，另有 ADR-KB-02）；见各表「位置」，文件均未移动。另有 5 份已被取代的初稿，单列在末尾，不计入总数。
+- **唯一发号处**：新 ADR 的编号只在本页领取，不要自己挑号。**下一个可用编号是 ADR-048**。见末尾「发号规则」。
+- 共 **67** 条 ADR：`docs/adr/` 下 16 个文件、17 条（ADR-041 拆成 041a、041b 两条），仓库其他位置 50 条（ADR-KB-01 拆成 01a、01b 两条，另有 ADR-KB-02）；见各表「位置」，文件均未移动。另有 5 份已被取代的初稿，单列在末尾，不计入总数。
 - 状态分八档：已接受 / 部分接受 / 提议 / 草案 / **被替代**（含事实取代，写明取代者）/ **部分被替代**（范围收缩，或实现路线被替换但没有正式取代者）/ **废弃**（从未实现，或方向被放弃）/ **搁置**（等外部条件再评估）；索引与文件头用词一致；文件里读不到就写「未标」。「原文」列出的是文件原话，供核对；2026-11-04 订正过的行，文件首的状态行已同步改过，两处一致。
 - `docs/decision.md` 是一份**合订的决策日志**，ADR-001 至 ADR-037（缺 ADR-026）都在里面，没有单独文件，所以这些行都链到同一个文件，用编号在文内查找。
 - 关联列里，ADR-xxx 指同一编号体系里的 ADR；有重号的编号会带上位置，详见末尾「编号与冲突」。
@@ -51,6 +51,7 @@
 | ADR-KB-01a | [知识能力进入 Agent24 唯一主对话：单一主对话 + 只读检索证据](../knowledge/ADR-KB-01-SINGLE-CONVERSATION.md) | 已接受（拆分后的 KB-01a；#1503–#1511、#1515、#1524） | KB/ | 迁移入口与编排权，复用 WeKnora 流程；只有一个主对话，检索只读、带出处 | [知识契约](../knowledge/CONTRACT-OPS-v2.md) |
 | ADR-KB-01b | [知识能力进入 Agent24 唯一主对话：KnowledgeView 管理页、深度子任务、写操作](../knowledge/ADR-KB-01-SINGLE-CONVERSATION.md) | 提议（拆分后的 KB-01b；挂 KB-C2 至 KB-C4） | KB/ | 管理页、深度知识子任务、写操作 / ContextPack / SOP 另行评审；尚未开工 | [知识契约](../knowledge/CONTRACT-OPS-v2.md) |
 | ADR-KB-02 | [知识库宿主的凭据交接与授权归属](../knowledge/ADR-KB-02-HOST-AUTHORITY.md) | 已接受（2026-11-17 订正；S0-8；记录 KB-HOST-01，#1852 之后） | KB/ | 长期登录态在桌面 safeStorage；短期凭据只在 daemon 内存；ProductHost 或桌面外壳可交接；Knowledge 工具保持 builtin | ADR-KB-01a、ADR-039、ADR-K1-03 |
+| ADR-047 | [由内核托管知识库绑定与凭据](ADR-047-knowledge-host.md) | 提议 | adr/ | 内核保存绑定和开关，读写系统钥匙串，按授权为定时和入站任务选库 | ADR-KB-02、ADR-041b、ADR-042、ADR-044 |
 | ADR-OD-001 | [Agent24 × Open Design 集成边界](../open-design-workspace/design/ADR-001-INTEGRATION-BOUNDARIES.md) | 已接受（原文：Accepted / P0 frozen） | OD/ | Agent24 是唯一 AI 控制面，Open Design 是创作工作区且不取得工具权限 | ADR-OD-002/003/004/005 |
 | ADR-OD-002 | [`a24.workspace.v1`](../open-design-workspace/design/ADR-002-WORKSPACE-CONTRACT.md) | 已接受（原文：Accepted / P0 frozen） | OD/ | workspace 注册表是身份、根目录和 run 绑定的唯一来源 | ADR-OD-001、ADR-OD-006；ADR-OD-005 |
 | ADR-OD-003 | [`agent24.open-design.v1` ACP bridge](../open-design-workspace/design/ADR-003-ACP-BRIDGE.md) | 已接受（原文：Accepted / P0 frozen） | OD/ | Open Design 经 stdio ACP 调 bundled `agent24 acp` | ADR-OD-002 |
@@ -181,7 +182,7 @@ Fable 初稿的五份 ADR 草案，原样保留、不再更新，最终版见上
 ## 发号规则
 
 - **本页是唯一发号处。** 新 ADR 先在本页登记领号（在 PR 里加一行），再写文件；不要在别处自己挑号，不要沿用 `docs/decision.md` 的 ADR-001 至 ADR-037 做新条目。
-- **下一个可用编号：ADR-047。**
+- **下一个可用编号：ADR-048。**
 - 已分配：
 
 | 编号 | 用途 | 状态 |
@@ -189,6 +190,7 @@ Fable 初稿的五份 ADR 草案，原样保留、不再更新，最终版见上
 | ADR-044 | 通讯（Hyphae / Nostr） | 已有文件：[ADR-044-communication.md](ADR-044-communication.md) |
 | ADR-045 | 路由命名约定 | 已有文件：[ADR-045-route-naming.md](ADR-045-route-naming.md) |
 | ADR-046 | iDoris 由 agent24d 托管 | 已有文件：[ADR-046-idoris-managed-host.md](ADR-046-idoris-managed-host.md) |
+| ADR-047 | 由内核托管知识库绑定与凭据 | 提议 [ADR-047-knowledge-host.md](ADR-047-knowledge-host.md) |
 
 - 别名只加不改：已有文件名一个都不改，规范名只用在新写的文字里，旧文字下次修改时顺手改。别名一览：ADR-OD-001 至 ADR-OD-006（Open Design 目录里的 ADR-001 至 ADR-006）、ADR-016P（docs/ 下的消费 @auraaihq 包）、DRAFT-F04x、DRAFT-C04x（研究初稿）。
 - 新文字里裸写 `ADR-001` 至 `ADR-006` 时，必须带路径或写成 `ADR-OD-00x`；不带前缀的 ADR-00x 只指 `docs/decision.md`。
