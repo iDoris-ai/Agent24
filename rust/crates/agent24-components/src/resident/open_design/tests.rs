@@ -16,6 +16,8 @@ assert c['protocol']==2 and c['resourceSafeBase']==os.getcwd()
 assert c['resourceRoot']==os.path.join(os.getcwd(),'open-design')
 assert os.path.samefile(sys.argv[0],c['runtimeExecutable'])
 assert os.path.isdir(c['dataRoot']) and os.path.isdir(c['runtimeRoot'])
+with open(os.path.join(c['runtimeRoot'],'observed-group'),'w') as f:
+ f.write(str(os.getpgrp()))
 assert os.environ['ELECTRON_RUN_AS_NODE']=='1'
 assert os.environ['AGENT24_BIN'].endswith('/backend/agent24')
 assert not any(k.upper().startswith('A24_') for k in os.environ)
@@ -119,10 +121,18 @@ async fn adopts_desktop_tree_without_download_and_runs_headless() {
         busy,
         Err(ResidentError::Install(InstallError::Busy))
     ));
-    fs::remove_file(pgid).unwrap();
+    fs::remove_file(&pgid).unwrap();
     let ready = c.start().await.unwrap();
+    let record = fs::read_to_string(&pgid);
+    let mode = fs::metadata(&pgid);
     let duplicate = c.start().await;
     let stopped = c.stop().await.unwrap();
+    assert_eq!(
+        record.unwrap(),
+        fs::read_to_string(pgid.with_file_name("observed-group")).unwrap()
+    );
+    assert_eq!(mode.unwrap().mode() & 0o777, 0o600);
+    assert!(!pgid.exists());
     assert!(matches!(
         duplicate,
         Err(ResidentError::InvalidState(ComponentState::Ready))
@@ -308,6 +318,48 @@ fn archive(root: &Path, case: &str) -> Vec<u8> {
     tar.into_inner().unwrap().finish().unwrap()
 }
 
+fn valid_archive(dir: &Path) -> fs::File {
+    let mut file = tempfile::tempfile_in(dir).unwrap();
+    file.write_all(&archive(dir, "ok")).unwrap();
+    io::Seek::rewind(&mut file).unwrap();
+    file
+}
+
+#[test]
+fn renames_writable_stage_before_making_install_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let asset = fixture(dir.path()).0.asset.unwrap();
+    let mut writable = false;
+    asset
+        .unpack_with_rename(dir.path(), valid_archive(dir.path()), |from, to| {
+            writable = from.metadata()?.mode() & 0o200 != 0;
+            fs::rename(from, to)
+        })
+        .unwrap();
+    let dest = asset.directory(dir.path());
+    let mode = dest.metadata().unwrap().mode();
+    tree_modes(&dest, false).unwrap();
+    assert!(writable, "macOS 15 requires a writable source at rename");
+    assert_eq!(mode & 0o222, 0);
+}
+
+#[test]
+fn failed_rename_cleans_read_only_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let asset = fixture(dir.path()).0.asset.unwrap();
+    let base = tempfile::tempdir_in(dir.path()).unwrap();
+    let result = asset.unpack_with_rename(base.path(), valid_archive(dir.path()), |from, _| {
+        tree_modes(from, true)?;
+        Err(io::ErrorKind::PermissionDenied.into())
+    });
+    let empty = fs::read_dir(base.path()).unwrap().next().is_none();
+    tree_modes(base.path(), false).unwrap();
+    assert!(
+        matches!(result, Err(InstallError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied)
+    );
+    assert!(empty, "failed publication left staging files behind");
+}
+
 #[test]
 fn refuses_unsafe_archives_before_publish() {
     let dir = tempfile::tempdir().unwrap();
@@ -365,6 +417,7 @@ async fn downloads_after_five_hops_and_publishes_read_only() {
     let asset = od.asset.as_mut().unwrap();
     serve(asset, archive(dir.path(), "ok"), 5, "200 OK").await;
     let root = asset.directory(&opts.root.join("open-design"));
+    let pgid = od.state.join("runtime/open-design.pgid");
     let c = component(od, opts);
     assert!(matches!(
         c.start().await,
@@ -377,7 +430,10 @@ async fn downloads_after_five_hops_and_publishes_read_only() {
         0o555
     );
     let ready = c.start().await.unwrap();
+    let desktop = rustix::process::getpgrp().as_raw_nonzero().to_string();
+    fs::write(&pgid, &desktop).unwrap();
     c.stop().await.unwrap();
+    assert_eq!(fs::read_to_string(pgid).unwrap(), desktop);
     assert!(ready.port.is_some());
     tree_modes(&root, false).unwrap();
 }

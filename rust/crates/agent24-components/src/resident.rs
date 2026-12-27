@@ -458,11 +458,17 @@ impl ResidentComponent {
                 }
             };
             self.wait_ready(group, port).await?;
-            Ok::<_, String>(port)
+            let pgid = match &self.lock {
+                ResidentLock::OpenDesign(od) => {
+                    Some(od.record_group(group).map_err(|e| e.to_string())?)
+                }
+                _ => None,
+            };
+            Ok::<_, String>((port, pgid))
         }
         .await;
-        let port = match ready {
-            Ok(port) => port,
+        let (port, pgid) = match ready {
+            Ok(ready) => ready,
             Err(reason) => {
                 stop_group(&mut child, group, Instant::now(), false).await;
                 return Err(ResidentError::Start(reason));
@@ -471,7 +477,7 @@ impl ResidentComponent {
 
         let (stop, stopped) = oneshot::channel::<Option<Instant>>();
         let shared = self.shared.clone();
-        let design = matches!(self.lock, ResidentLock::OpenDesign(_));
+        let design = pgid.is_some();
         let grace = if design {
             Duration::from_secs(15)
         } else {
@@ -480,17 +486,17 @@ impl ResidentComponent {
                 .map_or(DEFAULT_STOP_GRACE, Duration::from_millis)
         };
         let task = tokio::spawn(async move {
-            tokio::select! {
+            let gone = tokio::select! {
                 // The leader ended on its own. Whatever it left in the group goes too.
                 () = leader_exit(group) => {
-                    stop_group(&mut child, group, Instant::now(), false).await;
+                    let gone = stop_group(&mut child, group, Instant::now(), false).await;
                     let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
                     if matches!(shared.state, ComponentState::Ready | ComponentState::Degraded) {
                         shared.state = ComponentState::Failed;
                         shared.reason = Some("the process exited".into());
                         shared.port = None;
                     }
-                    true
+                    gone
                 }
                 // A stop request, or the component itself was dropped.
                 kill_by = stopped => {
@@ -498,7 +504,11 @@ impl ResidentComponent {
                     let kill_at = kill_by.ok().flatten().map_or(grace_ends, |at| at.min(grace_ends));
                     stop_group(&mut child, group, kill_at, design).await
                 }
+            };
+            if gone && let Some(path) = pgid {
+                open_design::clear_group(&path, group);
             }
+            gone
         });
         Ok((Running { stop, task }, port))
     }

@@ -1,5 +1,10 @@
 //! The release builds the archive after compiling agent24d. Its digest, size and
 //! exact release tag live in the bundled manifest, sealed by the macOS app signature.
+//! On macOS, install and start verify the App bundle signature and Team ID only,
+//! without rechecking each Mach-O. Download verifies the archive SHA-256 against
+//! the manifest. At start, only four entry files are hashed against the local
+//! marker. This detects corruption, but a process running as the same user can
+//! change both the files and the marker. The rest of the tree is not rehashed.
 
 use super::{DownloadError, InstallError, ResidentError, ResidentOptions, Run, SigningRequirement};
 use crate::integrity::{clean_path, is_sha256_hex, set_unix_mode, sha256_hex};
@@ -138,8 +143,41 @@ impl Asset {
     }
 
     fn unpack(&self, base: &Path, file: fs::File) -> Result<(), InstallError> {
+        self.unpack_with_rename(base, file, |from, to| fs::rename(from, to))
+    }
+
+    fn unpack_with_rename(
+        &self,
+        base: &Path,
+        file: fs::File,
+        rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), InstallError> {
         let stage = tempfile::tempdir_in(base)?;
         let root = stage.path().canonicalize()?;
+        let dest = self.directory(base);
+        self.extract(&root, file)
+            .and_then(|()| {
+                if dest.exists() {
+                    tree_modes(&dest, false)?;
+                    fs::remove_dir_all(&dest)?;
+                }
+                // macOS 15 requires owner write permission on the source directory.
+                rename(&root, &dest)?;
+                Ok(())
+            })
+            .inspect_err(|_| {
+                // TempDir cannot remove children of read-only directories.
+                let _ = tree_modes(&root, false);
+            })?;
+        if let Err(error) = tree_modes(&dest, true) {
+            let _ = tree_modes(&dest, false);
+            let _ = fs::remove_dir_all(&dest);
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    fn extract(&self, root: &Path, file: fs::File) -> Result<(), InstallError> {
         let mut links = Vec::new();
         let mut archive = tar::Archive::new(GzDecoder::new(file));
         for entry in archive.entries()? {
@@ -161,7 +199,7 @@ impl Asset {
                         .into_owned(),
                 ));
             } else if kind.is_file() || kind.is_dir() {
-                entry.unpack_in(&root)?;
+                entry.unpack_in(root)?;
             } else {
                 return Err(invalid("unsupported tar member"));
             }
@@ -172,22 +210,15 @@ impl Asset {
             }
         }
         for (path, target) in links {
-            install_link(&root, &path, &target)?;
+            install_link(root, &path, &target)?;
         }
         if !REQUIRED.iter().all(|name| root.join(name).is_file())
             || read_json(&root.join(REQUIRED[0]))?["version"] != self.version
         {
             return Err(invalid("invalid Open Design package"));
         }
-        let marker = json!({"sha256":self.sha256,"entrySha256":entry_hashes(&root)?});
+        let marker = json!({"sha256":self.sha256,"entrySha256":entry_hashes(root)?});
         fs::write(root.join(MARKER), marker.to_string())?;
-        let dest = self.directory(base);
-        if dest.exists() {
-            tree_modes(&dest, false)?;
-            fs::remove_dir_all(&dest)?;
-        }
-        tree_modes(&root, true)?;
-        fs::rename(root, dest)?;
         Ok(())
     }
 }
@@ -348,6 +379,18 @@ impl OpenDesign {
         Ok(())
     }
 
+    fn pgid_path(&self) -> PathBuf {
+        self.state.join("runtime/open-design.pgid")
+    }
+
+    pub(super) fn record_group(&self, group: Pid) -> io::Result<PathBuf> {
+        let path = self.pgid_path();
+        let mut file = tempfile::NamedTempFile::new_in(self.state.join("runtime"))?;
+        write!(file, "{}", group.as_raw_nonzero())?;
+        file.persist(&path).map_err(|e| e.error)?;
+        Ok(path)
+    }
+
     pub async fn command(
         &self,
         base: PathBuf,
@@ -385,8 +428,7 @@ impl OpenDesign {
         }
         let data = self.state.join("data");
         let run = self.state.join("runtime");
-        let pgid = run.join("open-design.pgid");
-        if fs::read_to_string(pgid)
+        if fs::read_to_string(self.pgid_path())
             .ok()
             .and_then(|s| s.parse::<i32>().ok())
             .and_then(Pid::from_raw)
@@ -423,6 +465,13 @@ impl OpenDesign {
                     .unwrap_or_else(|| self.resources.join("backend/agent24").into_os_string()),
             );
         Ok(command)
+    }
+}
+
+pub(super) fn clear_group(path: &Path, group: Pid) {
+    // The desktop may have replaced our record with its own.
+    if fs::read_to_string(path).is_ok_and(|s| s == group.as_raw_nonzero().to_string()) {
+        let _ = fs::remove_file(path);
     }
 }
 
