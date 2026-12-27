@@ -1423,7 +1423,8 @@ paths:
           required: true
           schema:
             type: string
-            enum: [sin90, documents, email, forms]
+            maxLength: 64
+            pattern: "^[a-z0-9][a-z0-9_-]*$"
       requestBody:
         required: false
         content:
@@ -1477,7 +1478,8 @@ paths:
           required: true
           schema:
             type: string
-            enum: [sin90, documents, email, forms]
+            maxLength: 64
+            pattern: "^[a-z0-9][a-z0-9_-]*$"
       requestBody:
         required: false
         content:
