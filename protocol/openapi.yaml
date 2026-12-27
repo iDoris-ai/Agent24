@@ -1847,6 +1847,70 @@ paths:
                     items:
                       $ref: "#/components/schemas/Session"
 
+  /sessions/import:
+    post:
+      operationId: importSession
+      x-milestone: R-30
+      tags: [sessions]
+      summary: Import one desktop conversation
+      description: |
+        Accepts a desktop v3 record up to 8 MiB. Each user and assistant pair
+        becomes a completed run. Existing runs retain their messages and state.
+        Requires session.create, session.read, run.create and run.read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [format, version, id, title, created_at, updated_at, messages]
+              properties:
+                format: { type: string, const: agent24.desktop.chat-history }
+                version: { type: integer, const: 3 }
+                id: { type: string, pattern: '^chat_[a-z0-9_]{1,80}$' }
+                title: { type: string }
+                created_at: { type: string, format: date-time }
+                updated_at: { type: string, format: date-time }
+                archived_at: { type: [string, "null"], format: date-time }
+                messages:
+                  type: array
+                  items:
+                    type: object
+                    required: [role, content, at]
+                    properties:
+                      role: { type: string, enum: [user, assistant] }
+                      content: { type: string }
+                      at: { type: string, format: date-time }
+                      run_id: { type: [string, "null"] }
+                      delivered: { type: boolean }
+      responses:
+        "200":
+          description: Imported or already present. An existing session stays unchanged.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: { type: string }
+                  status: { type: string, enum: [imported, already_exists] }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: A referenced run already belongs to another session or a workspace.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The desktop record exceeds 8 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /sessions/{id}:
     get:
       operationId: getSession

@@ -155,6 +155,7 @@ const POLICIES: &[RoutePolicy] = &[
     row("GET", "/api/v1/presence/challenges/next", Operation::PresenceRead, AssuranceLevel::Everyday),
     row("POST", "/api/v1/presence/challenges/{id}", Operation::PresenceDecide, AssuranceLevel::Everyday),
     row("GET", "/api/v1/shutdown", Operation::ConfigRead, AssuranceLevel::Everyday),
+    row("POST", "/api/v1/sessions/import", Operation::SessionCreate, AssuranceLevel::Everyday),
     row("POST", "/api/v1/sessions", Operation::SessionCreate, AssuranceLevel::Everyday),
     row("GET", "/api/v1/sessions", Operation::SessionRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/sessions/{id}", Operation::SessionRead, AssuranceLevel::Everyday),

@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { uploadChatHistory } from './chat-history-upload'
 import { createChatHistoryStore, onChatHistoryChange, parseChatHistoryRecord } from './chat-history'
 import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, unseenCount, type ChatHistoryRecord } from '../shared/chat-history'
 
@@ -980,4 +981,42 @@ describe('who started a conversation and what of it is unseen (M6 C1)', () => {
       { initiator: 'schedule', unseen: [] },
     ])).toBe(3)
   })
+})
+
+it('U-1 uploads only v3, retries failed records and keeps the original files unchanged', async () => {
+  const root = path.join(dir, 'chat-history')
+  fs.mkdirSync(root)
+  fs.writeFileSync(path.join(root, '_groups.json'), '{}')
+  const originals = new Map<string, string>()
+  for (const [id, version] of [['chat_a', 3], ['chat_b', 3], ['chat_c', 1], ['chat_d', 2]] as const) {
+    const body = JSON.stringify({ ...record(id, '2026-11-08T01:00:00.000Z'), version }, null, 2)
+    const file = path.join(root, id + '.json')
+    fs.writeFileSync(file, body)
+    originals.set(file, body)
+  }
+  const send = vi.fn(async ({ id }: ChatHistoryRecord) => id === 'chat_a'
+    ? { ok: true, data: { id, status: 'imported' } }
+    : { ok: false, data: null })
+  expect(await uploadChatHistory(dir, send)).toEqual({ imported: 1, existing: 0, failed: 1 })
+  expect(send.mock.calls.map(([r]) => r.id).sort()).toEqual(['chat_a', 'chat_b'])
+  send.mockClear().mockImplementation(async ({ id }) => ({ ok: true, data: { id, status: 'already_exists' } }))
+  expect(await uploadChatHistory(dir, send)).toEqual({ imported: 0, existing: 1, failed: 0 })
+  expect(send.mock.calls.map(([r]) => r.id)).toEqual(['chat_b'])
+  send.mockClear()
+  await uploadChatHistory(dir, send)
+  expect(send).not.toHaveBeenCalled()
+  for (const [file, body] of originals) expect(fs.readFileSync(file, 'utf8')).toBe(body)
+})
+
+it('leaves the record pending until the daemon confirms the same conversation', async () => {
+  const id = 'chat_pending'
+  createChatHistoryStore(dir).save(record(id, '2026-11-08T01:00:00.000Z'))
+  for (const response of [
+    { ok: false, data: { id, status: 'imported' } },
+    { ok: true, data: { id: 'chat_other', status: 'imported' } },
+    { ok: true, data: { id, status: 'failed' } },
+  ]) {
+    expect((await uploadChatHistory(dir, async () => response)).failed).toBe(1)
+    expect(fs.readdirSync(path.join(dir, 'chat-history'))).toEqual([id + '.json'])
+  }
 })
