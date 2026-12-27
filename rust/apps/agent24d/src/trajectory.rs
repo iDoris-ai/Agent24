@@ -43,9 +43,28 @@ async fn trajectory(
     let Some(run) = store.get_run(id).await? else {
         return Ok(None);
     };
-    let messages: Vec<_> = store
-        .list_run_messages(id)
-        .await?
+    let mut messages = store.list_run_messages(id).await?;
+    let mut omitted = Vec::new();
+    let skill = if allows(Operation::SkillsRead) {
+        store.get_run_skill_pin(id).await?
+    } else {
+        omitted.push("skill_pin");
+        // Snapshot messages and their origins commit together. Match by seq,
+        // since other system messages (e.g. pause notices) stay readable.
+        let skill_seqs = store.skill_text_message_seqs(id).await?;
+        let mut redacted = false;
+        for message in &mut messages {
+            if skill_seqs.contains(&message.seq) {
+                message.content = Some("[skill_text omitted]".into());
+                redacted = true;
+            }
+        }
+        if redacted {
+            omitted.push("skill_text");
+        }
+        None
+    };
+    let messages: Vec<_> = messages
         .into_iter()
         .map(|m| {
             json!({
@@ -55,13 +74,6 @@ async fn trajectory(
         })
         .collect();
     let tool_calls = store.list_tool_calls(id).await?;
-    let mut omitted = Vec::new();
-    let skill = if allows(Operation::SkillsRead) {
-        store.get_run_skill_pin(id).await?
-    } else {
-        omitted.push("skill_pin");
-        None
-    };
     let skill_pin = skill.map(|skill| {
         let pin = skill.pin;
         json!({

@@ -1843,9 +1843,10 @@ paths:
       tags: [runs]
       summary: Export one run's trajectory
       description: |
-        Requires run.trajectory.read in capabilities mode. Messages and tool inputs
-        are unredacted. The legacy shared token and ProductHost have full access.
-        See omitted for sections withheld by the caller's permissions.
+        Requires run.trajectory.read in capabilities mode. Reading the skill pin
+        and injected skill text also requires skills.read. Other messages and
+        tool inputs are unredacted. The legacy shared token and ProductHost have
+        full access.
       parameters:
         - $ref: "#/components/parameters/PathId"
       responses:
@@ -7291,14 +7292,14 @@ components:
         version: { type: integer, const: 1 }
         omitted:
           type: array
-          description: Sections withheld for lack of permission. Empty when both sections are readable, even if no data exists.
+          description: Fields withheld for lack of permission. Includes skill_text only when at least one message was redacted.
           uniqueItems: true
-          items: { type: string, enum: [skill_pin, approvals] }
+          items: { type: string, enum: [skill_pin, skill_text, approvals] }
         run:
           $ref: "#/components/schemas/Run"
         messages:
           type: array
-          description: Persisted messages in append order.
+          description: Persisted messages in append order. Without skills.read, SkillText messages retain their position and use "[skill_text omitted]" as content.
           items:
             type: object
             required: [run_id, seq, role, content, tool_calls, tool_call_id, created_at]

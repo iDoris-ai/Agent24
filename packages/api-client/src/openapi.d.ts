@@ -820,9 +820,10 @@ export interface paths {
         };
         /**
          * Export one run's trajectory
-         * @description Requires run.trajectory.read in capabilities mode. Messages and tool inputs
-         *     are unredacted. The legacy shared token and ProductHost have full access.
-         *     See omitted for sections withheld by the caller's permissions.
+         * @description Requires run.trajectory.read in capabilities mode. Reading the skill pin
+         *     and injected skill text also requires skills.read. Other messages and
+         *     tool inputs are unredacted. The legacy shared token and ProductHost have
+         *     full access.
          */
         get: operations["getRunTrajectory"];
         put?: never;
@@ -3395,10 +3396,10 @@ export interface components {
             format: "agent24.trajectory";
             /** @constant */
             version: 1;
-            /** @description Sections withheld for lack of permission. Empty when both sections are readable, even if no data exists. */
-            omitted: ("skill_pin" | "approvals")[];
+            /** @description Fields withheld for lack of permission. Includes skill_text only when at least one message was redacted. */
+            omitted: ("skill_pin" | "skill_text" | "approvals")[];
             run: components["schemas"]["Run"];
-            /** @description Persisted messages in append order. */
+            /** @description Persisted messages in append order. Without skills.read, SkillText messages retain their position and use "[skill_text omitted]" as content. */
             messages: {
                 run_id: string;
                 seq: number;
