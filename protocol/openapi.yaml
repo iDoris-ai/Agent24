@@ -7715,6 +7715,12 @@ components:
           description: Null = each firing creates a transient run
         model_override:
           type: [string, "null"]
+        skill_id:
+          type: [string, "null"]
+          description: >-
+            Each firing resolves the skill's required capabilities and pins
+            its active revision to the run. An inactive skill or a missing
+            capability fails that firing. Omit or set to null for no skill.
 
     DeliveryTarget:
       type: object

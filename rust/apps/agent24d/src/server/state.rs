@@ -194,6 +194,7 @@ pub struct AppState {
     pub shutdown_report: Arc<agent24_protocol::ShutdownReport>,
     pub runs: Arc<agent24_agent::RunManager>,
     pub scheduler: Arc<agent24_scheduler::Scheduler>,
+    pub(super) schedule_components: super::ScheduleComponents,
     /// ME4-1.3.1: the module deliverer `KernelTrigger`'s `Module` arm calls.
     /// Kept here (not only inside `KernelTrigger`, which `AppState` cannot
     /// see through its type-erased `Arc<dyn RunTrigger>`) so `serve` can call
@@ -264,6 +265,13 @@ pub struct AppDeps {
 }
 
 impl AppState {
+    // Bind after mounting. The trigger must not keep its own scheduler alive.
+    pub(crate) fn bind_schedule_components(&self) -> Arc<Self> {
+        let state = Arc::new(self.clone());
+        let _ = self.schedule_components.set(Arc::downgrade(&state));
+        state
+    }
+
     pub fn live_module_status(
         &self,
         name: &str,
@@ -357,10 +365,12 @@ impl AppState {
         let deliverer = StdArc::new(crate::scheduler_deliver::ModuleDeliverer::new(
             crate::scheduler_deliver::PRODUCTION_LIMITS,
         ));
+        let schedule_components = super::ScheduleComponents::default();
         let scheduler = agent24_scheduler::Scheduler::new(
             store.clone(),
             StdArc::new(KernelTrigger {
                 runs: Arc::clone(&runs),
+                components: Arc::clone(&schedule_components),
                 deliverer: StdArc::clone(&deliverer),
             }),
             StdArc::new(move |body| sched_hub.broadcast(body)),
@@ -453,6 +463,7 @@ impl AppState {
             )),
             runs,
             scheduler,
+            schedule_components,
             deliverer,
             shutdown,
             attach_registry,

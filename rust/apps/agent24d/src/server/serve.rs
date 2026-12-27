@@ -200,7 +200,6 @@ pub async fn serve(
         &model_deps,
     )
     .await;
-    serve_steps::arm_scheduler_after_mount(&mut state, &catalogue, &host, &cancel);
     serve_steps::publish_mount_and_attach(
         &mut state,
         &partitions,
@@ -254,6 +253,8 @@ pub async fn serve(
     .await;
 
     serve_steps::fill_module_surfaces(&mut state, &catalogue);
+    let _schedule_components = state.bind_schedule_components();
+    serve_steps::arm_scheduler_after_mount(&mut state, &catalogue, &host, &cancel);
     let enroll_authority = state.first_party.clone();
     // The user-directory scan runs after the listener is accepting. It must
     // not sit on the path that publishes the ready line.
