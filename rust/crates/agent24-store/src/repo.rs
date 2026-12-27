@@ -356,7 +356,7 @@ impl Store {
 
     pub async fn record_chat_turn(
         &self,
-        session_id: &str,
+        (session_id, channel): (&str, &str),
         run_id: &str,
         prompt: &str,
         model: Option<String>,
@@ -367,11 +367,12 @@ impl Store {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
         let saved = sqlx::query(
             "INSERT INTO sessions (id, title, channel, created_at, updated_at)
-             VALUES (?, '', 'desktop', ?, ?)
+             VALUES (?, '', ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at
              WHERE sessions.workspace_id IS NULL",
         )
         .bind(session_id)
+        .bind(channel)
         .bind(started_at)
         .bind(&ended_at)
         .execute(&mut *tx)
