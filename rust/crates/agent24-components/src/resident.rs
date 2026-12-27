@@ -13,6 +13,8 @@
 //! to `agent24-comm`, and iDoris's lives in a crate that depends on this one. The rule
 //! they share is kept: the leader is not reaped until every signal has been sent.
 
+mod ark;
+
 use crate::{
     ComponentLock, ComponentState, DownloadError, DownloadOptions, Form, SignatureVerifier,
     SigningRequirement, VerifyMode, download_locked_asset,
@@ -100,8 +102,13 @@ struct Running {
     task: JoinHandle<bool>,
 }
 
+enum ResidentLock {
+    Release(Box<ComponentLock>),
+    Ark(Box<ark::Ark>),
+}
+
 pub struct ResidentComponent {
-    lock: ComponentLock,
+    lock: ResidentLock,
     run: Run,
     opts: ResidentOptions,
     shared: Arc<Mutex<Shared>>,
@@ -131,15 +138,21 @@ impl SignatureVerifier for ArcVerifier {
 impl ResidentComponent {
     /// `None` when the lock has no `run` section: such a component is not ours to start.
     pub fn new(lock: ComponentLock, opts: ResidentOptions) -> Option<Arc<Self>> {
-        Self::with_closing(lock, opts, Arc::default())
+        Self::with_closing(ResidentLock::Release(Box::new(lock)), opts, Arc::default())
     }
 
     fn with_closing(
-        lock: ComponentLock,
+        lock: ResidentLock,
         opts: ResidentOptions,
         closing: Arc<AtomicBool>,
     ) -> Option<Arc<Self>> {
-        let run = lock.run.clone().filter(|r| r.form == RunForm::Resident)?;
+        let run = match &lock {
+            ResidentLock::Release(lock) => lock.run.clone()?,
+            ResidentLock::Ark(ark) => ark.run.clone(),
+        };
+        if run.form != RunForm::Resident {
+            return None;
+        }
         let this = Self {
             lock,
             run,
@@ -152,21 +165,35 @@ impl ResidentComponent {
             closing,
             op: tokio::sync::Mutex::new(None),
         };
-        if this.version_dir().is_dir() {
+        let installed = match &this.lock {
+            ResidentLock::Release(lock) => this.version_dir(lock).is_dir(),
+            ResidentLock::Ark(ark) => ark.installed(&this.base()),
+        };
+        if installed {
             this.shared().state = ComponentState::Installed;
         }
         Some(Arc::new(this))
     }
 
-    pub fn lock(&self) -> &ComponentLock {
-        &self.lock
+    pub fn release_lock(&self) -> Option<&ComponentLock> {
+        match &self.lock {
+            ResidentLock::Release(lock) => Some(lock),
+            ResidentLock::Ark(_) => None,
+        }
+    }
+
+    fn identity(&self) -> (&str, &str) {
+        match &self.lock {
+            ResidentLock::Release(lock) => (&lock.id, &lock.version),
+            ResidentLock::Ark(ark) => (&ark.id, &ark.version),
+        }
     }
 
     pub fn status(&self) -> ResidentStatus {
         let shared = self.shared();
         ResidentStatus {
-            id: self.lock.id.clone(),
-            version: self.lock.version.clone(),
+            id: self.identity().0.to_owned(),
+            version: self.identity().1.to_owned(),
             state: shared.state,
             reason: shared.reason.clone(),
             port: shared.port,
@@ -212,13 +239,13 @@ impl ResidentComponent {
     }
 
     fn base(&self) -> PathBuf {
-        self.opts.root.join(&self.lock.id)
+        self.opts.root.join(self.identity().0)
     }
 
-    fn version_dir(&self) -> PathBuf {
+    fn version_dir(&self, lock: &ComponentLock) -> PathBuf {
         self.base()
             .join("releases")
-            .join(self.lock.version.trim_start_matches('v'))
+            .join(lock.version.trim_start_matches('v'))
     }
 
     fn transition(&self, to: ComponentState) -> Result<(), ResidentError> {
@@ -238,9 +265,9 @@ impl ResidentComponent {
         shared.port = port;
     }
 
-    async fn archive(&self) -> Result<crate::VerifiedArchive, DownloadError> {
+    async fn archive(&self, lock: &ComponentLock) -> Result<crate::VerifiedArchive, DownloadError> {
         download_locked_asset(
-            &self.lock,
+            lock,
             &self.opts.platform,
             &self.base().join("cache"),
             &DownloadOptions::default(),
@@ -254,12 +281,16 @@ impl ResidentComponent {
         self.refuse_when_closing()?;
         self.transition(ComponentState::Installing)?;
         let result: Result<(), ResidentError> = async {
-            let archive = self.archive().await?;
+            let lock = match &self.lock {
+                ResidentLock::Ark(ark) => return ark.install(self.base()).await,
+                ResidentLock::Release(lock) => lock,
+            };
+            let archive = self.archive(lock).await?;
             let mut options =
                 InstallOptions::new(self.base().join("releases"), &self.opts.child_program);
             options.child_args = self.opts.child_args.clone();
             install_locked_asset(
-                &self.lock,
+                lock,
                 &self.opts.platform,
                 &archive,
                 &options,
@@ -320,12 +351,12 @@ impl ResidentComponent {
         Ok(self.status())
     }
 
-    async fn launch(&self) -> Result<(Running, u16), ResidentError> {
+    async fn release_binary(&self, lock: &ComponentLock) -> Result<PathBuf, ResidentError> {
         // The installed tree is re-checked against the pinned archive on every start.
-        let archive = self.archive().await?;
+        let archive = self.archive(lock).await?;
         let (directory, lock, platform, verifier) = (
-            self.version_dir(),
-            self.lock.clone(),
+            self.version_dir(lock),
+            lock.clone(),
             self.opts.platform.clone(),
             self.opts.verifier.clone(),
         );
@@ -342,13 +373,21 @@ impl ResidentComponent {
         .await
         .map_err(|e| ResidentError::Start(e.to_string()))??;
 
+        Ok(installed.binary())
+    }
+
+    async fn launch(&self) -> Result<(Running, u16), ResidentError> {
         let start = |e: std::io::Error| ResidentError::Start(e.to_string());
+        let data = self.base().join("data");
+        crate::storage::private_directory(&data).map_err(start)?;
+        let (binary, extra) = match &self.lock {
+            ResidentLock::Release(lock) => (self.release_binary(lock).await?, Vec::new()),
+            ResidentLock::Ark(ark) => ark.launch(&self.base())?,
+        };
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
             .and_then(|l| l.local_addr())
             .map_err(start)?
             .port();
-        let data = self.base().join("data");
-        crate::storage::private_directory(&data).map_err(start)?;
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -359,9 +398,10 @@ impl ResidentComponent {
             a.replace("{port}", &port.to_string())
                 .replace("{data_dir}", &data_text)
         });
-        let mut command = tokio::process::Command::new(installed.binary());
+        let mut command = tokio::process::Command::new(binary);
         command
             .args(args)
+            .args(extra)
             .current_dir(&data)
             .env_clear()
             .envs(
@@ -390,8 +430,8 @@ impl ResidentComponent {
         let (stop, stopped) = oneshot::channel::<Option<Instant>>();
         let shared = self.shared.clone();
         let grace = self
-            .lock
-            .stop_grace_ms
+            .release_lock()
+            .and_then(|lock| lock.stop_grace_ms)
             .map_or(DEFAULT_STOP_GRACE, Duration::from_millis);
         let task = tokio::spawn(async move {
             tokio::select! {
@@ -418,9 +458,10 @@ impl ResidentComponent {
     }
 
     async fn wait_ready(&self, group: Pid, port: u16) -> Result<(), String> {
+        let ark = matches!(self.lock, ResidentLock::Ark(_));
         let client = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(if ark { 1 } else { 2 }))
             .build()
             .map_err(|e| e.to_string())?;
         let url = format!("http://127.0.0.1:{port}{}", self.run.ready_http_path);
@@ -429,18 +470,24 @@ impl ResidentComponent {
             if leader_exited(group) {
                 return Err("the process exited before it was ready".into());
             }
-            if client
-                .get(&url)
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success())
-            {
+            if client.get(&url).send().await.is_ok_and(|r| {
+                if ark {
+                    r.status() == reqwest::StatusCode::OK
+                } else {
+                    r.status().is_success()
+                }
+            }) {
                 return Ok(());
             }
             if Instant::now() >= deadline {
                 return Err("the process did not become ready in time".into());
             }
-            tokio::time::sleep(READY_POLL).await;
+            tokio::time::sleep(if ark {
+                Duration::from_millis(100)
+            } else {
+                READY_POLL
+            })
+            .await;
         }
     }
 }
@@ -512,12 +559,32 @@ impl ResidentRegistry {
             components: locks
                 .into_iter()
                 .filter_map(|lock| {
-                    ResidentComponent::with_closing(lock, opts.clone(), closing.clone())
+                    ResidentComponent::with_closing(
+                        ResidentLock::Release(Box::new(lock)),
+                        opts.clone(),
+                        closing.clone(),
+                    )
                 })
-                .map(|c| (c.lock.id.clone(), c))
+                .map(|c| (c.identity().0.to_owned(), c))
                 .collect(),
             closing,
         }
+    }
+
+    pub fn register_ark(&mut self, opts: &ResidentOptions) -> Result<(), serde_json::Error> {
+        if let Some(ark) = ark::Ark::embedded(&opts.platform)? {
+            let mut opts = opts.clone();
+            opts.ready_timeout = Duration::from_secs(15);
+            if let Some(component) = ResidentComponent::with_closing(
+                ResidentLock::Ark(Box::new(ark)),
+                opts,
+                self.closing.clone(),
+            ) {
+                self.components
+                    .insert(component.identity().0.to_owned(), component);
+            }
+        }
+        Ok(())
     }
 
     pub fn get(&self, id: &str) -> Option<&Arc<ResidentComponent>> {
