@@ -667,13 +667,22 @@ fn hyphae_item(state: &AppState) -> Item {
     let lock = match crate::hyphae_install::HyphaeLock::embedded() {
         Ok(lock) => lock,
         Err(_) => {
-            return Item::new("hyphae", Form::Resident, ComponentState::Failed)
-                .with(|i| i.reason = Some("lock_invalid".into()));
+            return Item::new(
+                agent24_comm::HYPHAE_COMPONENT_ID,
+                Form::Resident,
+                ComponentState::Failed,
+            )
+            .with(|i| i.reason = Some("lock_invalid".into()));
         }
     };
     let lock = lock.component();
     let kernel = kernel_without_channel(&lock.requires.kernel, &lock.requires.operations);
-    let item = Item::new("hyphae", Form::Resident, ComponentState::Absent).with(|i| {
+    let item = Item::new(
+        agent24_comm::HYPHAE_COMPONENT_ID,
+        Form::Resident,
+        ComponentState::Absent,
+    )
+    .with(|i| {
         i.provides = Item::provides_of(lock);
         i.detail = Some(json!({"contract": {
             "name": lock.contract.name, "major": lock.contract.major,

@@ -1865,6 +1865,44 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /sessions/{id}/messages:
+    get:
+      operationId: getSessionMessages
+      x-milestone: R-27
+      tags: [sessions]
+      summary: Read a session's messages in chronological order
+      description: |
+        Runs are ordered by creation time and ID, messages by sequence within each run.
+        System messages, tool arguments and tool output are excluded.
+        Without a limit, returns all messages before the cursor or the whole session.
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+        - name: before
+          in: query
+          description: Exclusive message ID. Use the first ID on a page to load older messages.
+          schema: { type: string }
+        - name: limit
+          in: query
+          description: Return at most this many of the most recent matching messages, oldest first.
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Session messages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages]
+                properties:
+                  messages:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SessionMessage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /sessions/{id}/source-floor:
     get:
       operationId: getSessionSourceFloor
@@ -7314,6 +7352,18 @@ components:
           type: string
           format: date-time
 
+    SessionMessage:
+      type: object
+      required: [id, run_id, created_at, role, content, tool_name, status]
+      properties:
+        id: { type: string, description: Opaque message ID for pagination }
+        run_id: { type: string }
+        created_at: { type: string, format: date-time }
+        role: { type: string, enum: [user, assistant, tool] }
+        content: { type: [string, "null"], description: Always null for tools }
+        tool_name: { type: [string, "null"] }
+        status: { type: [string, "null"], description: Tool execution status }
+
     SessionCreate:
       type: object
       properties:
@@ -7891,6 +7941,12 @@ components:
           description: Null = each firing creates a transient run
         model_override:
           type: [string, "null"]
+        skill_id:
+          type: [string, "null"]
+          description: >-
+            Each firing resolves the skill's required capabilities and pins
+            its active revision to the run. An inactive skill or a missing
+            capability fails that firing. Omit or set to null for no skill.
 
     DeliveryTarget:
       type: object
