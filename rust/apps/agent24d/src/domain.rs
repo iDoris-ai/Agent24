@@ -1632,6 +1632,12 @@ pub async fn mount_all_with_refusals(
                     None,
                 )
                 .await;
+                if report.outcome == MountOutcome::Mounted
+                    && let Some(store) = kernel_store
+                {
+                    crate::skill_routes::scan_package_skills(store, &report.name, &package.dir)
+                        .await;
+                }
                 app = next;
                 reports.push(report);
                 continue;
@@ -3191,6 +3197,71 @@ while f.readline():
             })),
         })
         .collect()
+    }
+
+    #[tokio::test]
+    async fn failed_package_mount_skips_skill_scan() {
+        let state = crate::server::tests::state().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let packages = tmp.path().join("packages");
+        crate::skill_routes::module_skills::write_skill(
+            &packages.join("remote"),
+            "pkg-note",
+            "hello",
+        );
+        write_package(&packages, "remote");
+        let (_, reports, _) = mount_all_with_refusals(
+            &discovered(&packages),
+            &tmp.path().join("os"),
+            &state.events,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Err("no process host"),
+            &state.module_approval_broker,
+            &[],
+            test_callback_deps().await,
+            Some(&state.store),
+        )
+        .await;
+        assert!(matches!(reports[0].outcome, MountOutcome::Degraded(_)));
+        assert!(state.store.list_skill_revisions().await.unwrap().is_empty());
+    }
+
+    pub(crate) async fn mount_skill_packages(
+        state: &mut crate::server::AppState,
+        root: &Path,
+        names: &[&str],
+    ) {
+        let packages = root.join("packages");
+        for name in names {
+            write_package(&packages, name);
+        }
+        let mut host = test_host(root);
+        host.activation = Some(crate::component_activation::ComponentActivation::new(
+            host.shutdown.clone(),
+        ));
+        let (_, reports, _) = mount_all_with_refusals(
+            &discovered(&packages),
+            &root.join("os"),
+            &state.events,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Ok(&host),
+            &state.module_approval_broker,
+            &[],
+            test_callback_deps().await,
+            Some(&state.store),
+        )
+        .await;
+        assert_eq!(reports.len(), names.len());
+        for report in &reports {
+            assert_eq!(report.outcome, MountOutcome::Mounted);
+        }
+        state.os_reports = Arc::new(reports);
+        state.activation = host.activation;
+        state.supervisors = Some(host.supervisors);
     }
 
     /// A process host for tests: a callback directory under a short path, and
@@ -8226,20 +8297,22 @@ while f.readline():
             .unwrap();
         let packages = tmp.path().join("packages");
         let log = tmp.path().join("launch.log");
-        for name in [
-            "sin90",
-            "documents",
-            "forms",
-            "other",
-            "listener",
-            "pager",
-            "duebox",
-            "tooled",
-        ] {
+        for name in ["sin90", "documents", "forms"] {
             write_logged(&packages, name, &log, false);
         }
         write_logged(&packages, "email", &log, true);
-        amend_manifest(&packages, "sin90", "requires_models:\n  - missing-model\n");
+        amend_manifest(
+            &packages,
+            "sin90",
+            "warmup_priority: -1\nrequires_models:\n  - missing-model\n",
+        );
+        let bundled = crate::late_adopt::BundledCatalog::scan(
+            &packages,
+            &agent24_os_packages::test_support::signature_policy(),
+        );
+        for name in ["other", "listener", "pager", "duebox", "tooled"] {
+            write_logged(&packages, name, &log, false);
+        }
         let sin90_yaml =
             std::fs::read_to_string(packages.join("sin90").join("domain-os.yml")).unwrap();
         assert!(DomainOsManifest::from_yaml(&sin90_yaml).is_ok());
@@ -8248,6 +8321,7 @@ while f.readline():
         let mut host = test_host(tmp.path());
         let activation =
             crate::component_activation::ComponentActivation::new(host.shutdown.clone());
+        activation.set_warmup(bundled.warmup_order());
         host.activation = Some(std::sync::Arc::clone(&activation));
         let hub = crate::events::EventsHub::default();
         let (app, reports, _) = mount_all(
