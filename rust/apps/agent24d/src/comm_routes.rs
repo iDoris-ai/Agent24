@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent24_comm::{
-    CommState, ContractExpectation, HyphaeDaemonSupervisor, HyphaeRunner, KeyringPasswordStore,
-    MemoryPasswordStore, PasswordStore, ProbeArm, VerifiedBinary, current_platform,
+    CommState, ContractExpectation, HYPHAE_COMPONENT_ID, HyphaeDaemonSupervisor, HyphaeRunner,
+    KeyringPasswordStore, MemoryPasswordStore, PasswordStore, ProbeArm, VerifiedBinary,
+    current_platform,
 };
 
 use crate::hyphae_install::{HyphaeLock, InstallError, Verifier};
@@ -47,7 +48,7 @@ fn hyphae_probe_arm(lock: &HyphaeLock) -> ProbeArm {
     })
     .with_failures_before_degraded(health_failure_threshold(
         lock.component().health_failures_before_degraded,
-        "hyphae",
+        HYPHAE_COMPONENT_ID,
     ))
 }
 
@@ -390,7 +391,7 @@ async fn resolve_source_path(
     }
     let sibling = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("hyphae")));
+        .and_then(|exe| exe.parent().map(|dir| dir.join(HYPHAE_COMPONENT_ID)));
     resolve_candidates(
         primary,
         deprecated,
@@ -713,7 +714,7 @@ pub async fn build(state_dir: &Path, grace: Duration, slot: &Arc<CommDaemonSlot>
     // ADR-038 D5: the lock's stop grace, unless the daemon's shutdown budget
     // (the configured global grace, already capped by `shutdown_bounds::GRACE_MAX_MS`)
     // is shorter. A longer per-component wait would be cut off at `deadlines.modules`.
-    let grace = component_stop_grace(lock.component().stop_grace_ms, grace, "hyphae");
+    let grace = component_stop_grace(lock.component().stop_grace_ms, grace, HYPHAE_COMPONENT_ID);
     slot.set_stop_grace(grace);
     let runtime = Arc::new(CommRuntime {
         state_dir: state_dir.to_path_buf(),
