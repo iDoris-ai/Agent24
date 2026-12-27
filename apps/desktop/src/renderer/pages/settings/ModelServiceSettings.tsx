@@ -87,7 +87,7 @@ export function ModelServiceSettings(): JSX.Element {
   const [active, setActive] = useState('')
   const [daemonOffline, setDaemonOffline] = useState(true)
   const [saveError, setSaveError] = useState(false)
-  // The daemon rebinds iDoris and waits for the model: about 20 s, and it
+  // The daemon rebinds iDoris and waits for the model: up to minutes for a large one, and it
   // answers 409 to a second change meanwhile. One at a time, and say so.
   const [saving, setSaving] = useState<string | null>(null)
   const [idorisState, setIdorisState] = useState<IdorisStatus['state'] | null>(null)
@@ -145,6 +145,8 @@ export function ModelServiceSettings(): JSX.Element {
       const res = await proxy({ method: 'PUT', path: '/api/v1/models/default', body: { model } })
       if (!res.ok) {
         setSaveError(true)
+        // Show what is in effect now, not the mark from before the attempt.
+        await load()
         return
       }
       setActive(model)

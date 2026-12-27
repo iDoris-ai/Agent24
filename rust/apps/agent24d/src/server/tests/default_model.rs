@@ -61,6 +61,42 @@
         assert_eq!(fresh.default_model().as_deref(), Some("Qwen3-30B"));
     }
 
+    /// 0.7.13: the desktop gave up after 30 s while a 15B model was still
+    /// loading. The handler was dropped with it, so the choice was never saved
+    /// although iDoris had already moved.
+    #[tokio::test]
+    async fn put_default_model_still_saves_when_the_caller_hangs_up() {
+        let (state, _host, _creative, _dir) = memory_state().await;
+        let kv = state.memory_kv.clone().unwrap();
+        let router = std::sync::Arc::clone(&state.router);
+        let call = crate::routes::put_default_model(
+            axum::extract::State(state),
+            Ok(axum::Json(crate::routes::PutDefaultModelBody {
+                model: "Qwen3-30B".into(),
+            })),
+        );
+        {
+            let mut call = std::pin::pin!(call);
+            let _ = futures::poll!(call.as_mut());
+        }
+        for _ in 0..200 {
+            if router.default_model().as_deref() == Some("Qwen3-30B") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(router.default_model().as_deref(), Some("Qwen3-30B"));
+        let saved = kv
+            .fetch::<crate::default_model::SavedDefaultChatModel>(
+                crate::default_model::NAMESPACE,
+                crate::default_model::KEY,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.model, "Qwen3-30B");
+    }
+
     #[tokio::test]
     async fn put_default_model_rejects_invalid_ids() {
         let (state, host, _, _dir) = memory_state().await;

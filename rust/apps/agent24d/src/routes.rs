@@ -109,6 +109,27 @@ pub async fn put_default_model(
             return error_response(StatusCode::BAD_REQUEST, "invalid_request", message);
         }
     };
+    // Loading a large model takes minutes. A caller that hangs up first must
+    // not leave iDoris on the new model with the old one still saved, so the
+    // switch runs to its end on its own task.
+    match tokio::spawn(switch_default_model(state, kv, model)).await {
+        Ok(response) => response,
+        Err(err) => {
+            tracing::error!("switching the default chat model: {err}");
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "could not switch the default model",
+            )
+        }
+    }
+}
+
+async fn switch_default_model(
+    state: AppState,
+    kv: agent24_memory::KvStore,
+    model: String,
+) -> Response {
     if let Some(host) = &state.idoris_host
         && host.daily_model().await.as_deref() != Some(&model)
         && let Err(code) = host.replace_daily_model(&model).await

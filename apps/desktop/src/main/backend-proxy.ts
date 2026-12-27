@@ -16,6 +16,10 @@ export const PROXY_MAX_BODY_BYTES = 8 * 1024 * 1024
  *  can legitimately take minutes, so it gets its own, longer deadline. */
 export const CHAT_TIMEOUT_MS = 10 * 60_000
 
+/** Changing the default chat model waits for iDoris to load it. A 15B model
+ *  took about 90 s on an M1 Max; the daemon itself waits up to 300 s. */
+export const MODEL_SWITCH_TIMEOUT_MS = 6 * 60_000
+
 export interface ProxyRoute {
   method: HttpMethod
   /** Same syntax as the daemon's axum `MatchedPath` templates in
@@ -82,7 +86,7 @@ export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   r('GET', '/api/v1/models'),
   r('GET', '/api/v1/models/local'),
   r('GET', '/api/v1/models/recommendation'),
-  r('PUT', '/api/v1/models/default'), // [E] ProductHost writes the default chat model
+  r('PUT', '/api/v1/models/default', MODEL_SWITCH_TIMEOUT_MS), // [E] ProductHost writes the default chat model
   r('POST', '/api/v1/chat', CHAT_TIMEOUT_MS),
   // A real session for the main chat, so its turns can go to /runs too
   // (Knowledge on; Everyday in route_policy.rs).
