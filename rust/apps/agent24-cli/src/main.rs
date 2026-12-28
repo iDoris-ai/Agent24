@@ -24,9 +24,9 @@ use zeroize::{Zeroize, Zeroizing};
 compile_error!("test-support must not be enabled in release builds");
 
 mod acp;
-mod ark;
 mod bridge_token;
 mod comm_groups;
+mod component_content;
 mod documents;
 mod enroll;
 mod idoris;
@@ -76,11 +76,6 @@ enum Command {
     Models {
         #[command(subcommand)]
         action: Option<ModelsAction>,
-    },
-    /// Manage offline Ark knowledge packs
-    Ark {
-        #[command(subcommand)]
-        action: ark::Action,
     },
     /// Lifecycle state of every component: iDoris, Hyphae, attached modules, Documents,
     /// Knowledge, Open Design (ADR-038 D5)
@@ -1943,6 +1938,14 @@ enum ComponentsAction {
         #[arg(long)]
         json: bool,
     },
+    /// List, download, cancel or remove the content files a component declares
+    Content {
+        #[command(subcommand)]
+        action: component_content::ContentAction,
+        /// Print the immediate daemon response, without waiting for the download
+        #[arg(long, global = true)]
+        json: bool,
+    },
 }
 
 fn component_lines(body: &serde_json::Value) -> Vec<String> {
@@ -1987,7 +1990,7 @@ fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, Stri
             format!("/api/v1/components/{id}/stop"),
             *json,
         ),
-        ComponentsAction::List { .. } => return None,
+        ComponentsAction::List { .. } | ComponentsAction::Content { .. } => return None,
     })
 }
 
@@ -2055,8 +2058,12 @@ async fn cmd_components(action: ComponentsAction) -> Result<(), String> {
     if let Some((method, path, json)) = component_request(&action) {
         return component_lifecycle(method, path, json).await;
     }
-    let ComponentsAction::List { json } = action else {
-        return Err("not a components action".to_owned());
+    let json = match action {
+        ComponentsAction::List { json } => json,
+        ComponentsAction::Content { action, json } => {
+            return component_content::run(action, json).await;
+        }
+        _ => return Err("not a components action".to_owned()),
     };
     let ep = connect().await?;
     let result = bearer(&ep, client().get(format!("{}/api/v1/components", ep.base)))
@@ -4499,7 +4506,6 @@ async fn main() -> std::process::ExitCode {
         Command::Tui => cmd_tui().await,
         Command::Os { action } => cmd_os(action).await,
         Command::Components { action } => cmd_components(action).await,
-        Command::Ark { action } => ark::run(action).await,
         Command::Documents { action } => documents::cmd_documents(action).await,
         Command::Comm { action, json } => cmd_comm(action, json).await,
         Command::ModuleConsents { action } => module_tools::run(action).await,

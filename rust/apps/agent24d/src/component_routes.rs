@@ -30,20 +30,25 @@ use crate::comm_routes::BuildMark;
 use crate::component_activation::ModuleReading;
 use crate::domain::{MountOutcome, MountReport};
 use crate::server::AppState;
+use agent24_components::identity::{IdentityDirectory, OriginKind};
 use agent24_components::{ComponentState, Form};
 use agent24_protocol::state_file::AuthMode;
 
-pub(crate) mod ark_packs;
+pub(crate) mod content;
 mod documents_catalog;
 
 /// A desktop report is believed for this long. The desktop re-sends on a timer (C3b), so a
 /// silent desktop (crashed, quit) reads as "not reporting" rather than as a stale `ready`.
 /// There is no connection to watch: the report is a plain HTTP POST.
 pub const REPORT_TTL: Duration = Duration::from_secs(90);
-/// Single definition is [`agent24_attach::attached::BUILTIN_COMPONENT_IDS`].
-pub(crate) use agent24_attach::attached::BUILTIN_COMPONENT_IDS;
-/// Components whose state the desktop owns. Anything else is the daemon's to say.
-const DESKTOP_OWNED: &[&str] = &["open-design", "weknora-lite"];
+/// Whether the desktop owns this component's state: the identity directory
+/// reserves `id` for a desktop-reported instance. Anything else is the daemon's
+/// to say.
+fn desktop_owned(identity: &IdentityDirectory, id: &str) -> bool {
+    identity
+        .reserved(id)
+        .is_some_and(|entry| entry.origin.kind() == OriginKind::DesktopReported)
+}
 
 #[derive(Serialize, Clone)]
 pub struct Provide {
@@ -750,17 +755,20 @@ fn attach_state(
 }
 
 fn attach_items(state: &AppState) -> Vec<Item> {
-    attach_items_from(state.attach_registry.snapshot())
+    attach_items_from(state.attach_registry.snapshot(), &state.identity)
 }
 
-fn attach_items_from(mut modules: Vec<agent24_attach::attach_registry::AttachSnap>) -> Vec<Item> {
+fn attach_items_from(
+    mut modules: Vec<agent24_attach::attach_registry::AttachSnap>,
+    identity: &IdentityDirectory,
+) -> Vec<Item> {
     // D9 has no catalog for an attached module: no component lock (D2 does
     // not apply), `kernel_capabilities` are `requires` (ADR-039 §4), and
     // `docs/capabilities/REGISTRY.md` is C7. `provides` stays empty.
     modules.sort_by(|a, b| a.name.cmp(&b.name));
     modules
         .into_iter()
-        .filter(|module| !BUILTIN_COMPONENT_IDS.contains(&module.name.as_str()))
+        .filter(|module| !identity.is_reserved(&module.name))
         .map(|module| {
             let (mapped, reason) = attach_state(module.disabled, module.drain);
             // A user-disabled module stays `stopped`. The mismatch is kept
@@ -971,14 +979,6 @@ fn documents_shown(
     item
 }
 
-/// The capability ids in the compiled-in Documents D9 catalog (`component.json`).
-/// Empty when the catalog is unusable, which makes every declared id reserved.
-pub(crate) fn documents_provide_ids() -> Vec<String> {
-    documents_catalog::DocumentsCatalog::embedded()
-        .map(|catalog| catalog.into_provides().into_iter().map(|p| p.id).collect())
-        .unwrap_or_default()
-}
-
 /// The Documents package. State comes from the mount report and its supervisor.
 /// Not mounted at all is `absent`. Provides and version come from the D9 catalog.
 fn documents_item(state: &AppState, reports: &[MountReport]) -> Item {
@@ -1066,7 +1066,7 @@ fn os_module_items(state: &AppState, reports: &[MountReport]) -> Vec<Item> {
         // is never invisible; `dedupe_component_ids` makes its id unique. The
         // builtin's own report is not listed twice.
         .filter(|r| {
-            !BUILTIN_COMPONENT_IDS.contains(&r.name.as_str())
+            !state.identity.is_reserved(&r.name)
                 || (is_refused(&r.outcome) && documents != Some(std::ptr::from_ref(*r)))
         })
         .collect();
@@ -1153,7 +1153,7 @@ fn os_module_items(state: &AppState, reports: &[MountReport]) -> Vec<Item> {
                 if let Some(message) = message {
                     detail["message"] = json!(message);
                 }
-                if BUILTIN_COMPONENT_IDS.contains(&report.name.as_str()) {
+                if state.identity.is_reserved(&report.name) {
                     detail["package"] = json!(report.name);
                 }
                 i.detail = Some(detail);
@@ -1484,7 +1484,7 @@ impl ComponentReports {
         body: ReportBody,
         now: Instant,
     ) -> Result<Option<(ComponentState, ComponentState)>, ReportError> {
-        if !DESKTOP_OWNED.contains(&id) {
+        if !desktop_owned(crate::component_manifest::embedded_identity(), id) {
             return Err(ReportError::UnknownComponent);
         }
         if !Form::Sidecar.allows(body.state) {
@@ -1536,7 +1536,7 @@ pub async fn report(
     req: Request<Body>,
 ) -> Response {
     // The id first: an unknown component is 404 whatever the body looks like.
-    if !DESKTOP_OWNED.contains(&id.as_str()) {
+    if !desktop_owned(&state.identity, &id) {
         return error_response(
             StatusCode::NOT_FOUND,
             "not_found",

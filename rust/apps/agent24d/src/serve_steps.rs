@@ -1604,6 +1604,7 @@ pub(super) async fn mount_domain_os(
         host.as_ref().map_err(String::as_str),
         &state.module_approval_broker,
         &integrity_refusals,
+        &state.identity,
         crate::domain::CallbackDeps {
             scheduler: state.scheduler.clone(),
             // ME4-4.2.2b2 (design §2.4/§10.1): `router` is the SAME kernel

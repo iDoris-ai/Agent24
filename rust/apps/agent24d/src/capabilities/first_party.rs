@@ -442,12 +442,8 @@ impl FirstPartyAuthority {
             return None;
         }
         match target.template.as_str() {
-            "/api/v1/components/ark/packs/{pack}" => {
-                let pack = target.path.strip_prefix("/api/v1/components/ark/packs/")?;
-                if pack.is_empty() || !pack.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
-                    return None;
-                }
-                return Some(format!("remove Ark pack {pack}"));
+            "/api/v1/components/{id}/content/{item}" => {
+                return crate::component_routes::content::elevation_summary(&target.path);
             }
             "/api/v1/components/{id}/install"
             | "/api/v1/components/{id}/start"
@@ -843,7 +839,7 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
             && matches!(
                 (method.as_str(), policy.template),
                 ("POST", "/api/v1/comm/install")
-                    | ("DELETE", "/api/v1/components/ark/packs/{pack}")
+                    | ("DELETE", "/api/v1/components/{id}/content/{item}")
                     | ("POST", "/api/v1/components/{id}/install")
                     | ("POST", "/api/v1/components/{id}/start")
                     | ("POST", "/api/v1/components/{id}/stop")
@@ -2183,18 +2179,32 @@ mod tests {
     }
 
     #[test]
-    fn ark_pack_only_removal_is_elevatable() {
+    fn component_content_only_removal_is_elevatable() {
         let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
-        let path = "/api/v1/components/ark/packs/water";
+        let path = "/api/v1/components/demo/content/item-1";
         for action in ["download", "cancel"] {
-            assert!(resolve_target(&idoris("POST", &format!("{path}/{action}"), b"")).is_err());
+            let target = resolve_target(&idoris("POST", &format!("{path}/{action}"), b""));
+            assert!(target.is_err(), "{action}");
         }
         let target = resolve_target(&idoris("DELETE", path, b"")).unwrap();
         assert_eq!(target.operation, Operation::ComponentInstall);
         assert_eq!(
             authority.target_summary("id", &target).as_deref(),
-            Some("remove Ark pack water")
+            Some("remove content item-1 from the demo component")
         );
+        // Names outside the two character sets get no summary, so no prompt.
+        for bad in [
+            "/api/v1/components/Demo/content/item-1",
+            "/api/v1/components/demo/content/Item",
+            "/api/v1/components/demo/content/a%2Fb",
+        ] {
+            let summary = resolve_target(&idoris("DELETE", bad, b""))
+                .ok()
+                .and_then(|target| authority.target_summary("id", &target));
+            assert!(summary.is_none(), "{bad}");
+        }
+        let with_body = resolve_target(&idoris("DELETE", path, b"{}")).unwrap();
+        assert!(authority.target_summary("id", &with_body).is_none());
     }
 
     #[test]

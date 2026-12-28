@@ -119,6 +119,32 @@ describe('IdorisReadiness', () => {
     expect(screen.getByRole('button', { name: '打开 oMLX 下载页' })).toBeInTheDocument()
   })
 
+  it.each([
+    ['zh', '校验本地模型引擎的签名', '自动重试'],
+    ['en', "local model engine's signature", 'retries automatically'],
+    ['th', 'ตรวจสอบลายเซ็น', 'ลองใหม่โดยอัตโนมัติ'],
+  ] as const)('explains automatic signature checks in %s without offering a download', async (locale, check, retry) => {
+    setLocale(locale)
+    status = { ...base, state: 'degraded' }
+    engines = [{ id: 'local', engine_kind: 'local', state: 'absent', reason: 'engine_verify_timeout', managed: true, owned: true }]
+    render(<IdorisReadiness />)
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(check))
+    expect(screen.getByRole('status')).toHaveTextContent(retry)
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it.each([
+    ['failed', 'startup_timeout', '在后台自动重试'],
+    ['absent', 'future_reason', '本地模型服务还没准备好。'],
+  ])('handles %s with %s without suggesting installation', async (state, reason, message) => {
+    engines = [{ id: 'local', engine_kind: 'local', state, reason, managed: true, owned: true }]
+    render(<IdorisReadiness />)
+    const notice = await screen.findByRole('status')
+    expect(notice).toHaveTextContent(message)
+    expect(notice).toHaveTextContent(reason)
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
   it('reports an engine failure while the gateway runs, unless another engine is ready', async () => {
     const engine = { id: 'local', engine_kind: 'local', state: 'failed', reason: 'engine_exited', managed: true, owned: true }
     engines = [engine]
