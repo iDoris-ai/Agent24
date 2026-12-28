@@ -1477,7 +1477,10 @@ Send the report.";
         let outcome = finish(&manager).await.unwrap();
         assert_eq!(
             outcome.delivery,
-            Some(json!({"tool_call_id": "tc", "completed_at": "2026-12-27T01:00:00Z"}))
+            Some(agent24_protocol::OutcomeDelivery {
+                tool_call_id: "tc".to_owned(),
+                completed_at: "2026-12-27T01:00:00Z".to_owned(),
+            })
         );
         assert_eq!(outcome.verdict, None);
         assert_eq!(outcome.verdict_source, VerdictSource::Implicit);
