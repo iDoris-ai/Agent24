@@ -25,7 +25,7 @@ use std::{
     sync::OnceLock,
 };
 
-const EMBEDDED: &str = include_str!("../idoris.lock.json");
+const EMBEDDED: &str = include_str!("../../../../locks/idoris.lock.json");
 
 /// iDoris's view of its schema-2 `ComponentLock`: the generic lock stays the
 /// source of truth, and this keeps the shape the supervisor and host already use
@@ -139,7 +139,15 @@ impl IdorisLock {
     pub fn from_component(component: ComponentLock) -> Result<Self, LockError> {
         require(component.id == "idoris", "id")?;
         require(component.source.repo == REPO, "source.repo")?;
-        require(component.contract.name == "idoris-http", "contract.name")?;
+        let contract = component
+            .contract
+            .as_ref()
+            .ok_or(LockError::Invalid("contract"))?;
+        require(contract.name == "idoris-http", "contract.name")?;
+        let release_url_base = component
+            .release_url_base
+            .clone()
+            .ok_or(LockError::Invalid("release_url_base"))?;
         let signing = component
             .signing
             .as_ref()
@@ -177,9 +185,9 @@ impl IdorisLock {
             commit: component.source.commit.clone(),
             assets,
             team_id: signing.macos_team_id.clone(),
-            contract_major: component.contract.major,
-            min_contract_minor: component.contract.min_minor,
-            tested_contract_version: component.contract.tested.clone(),
+            contract_major: contract.major,
+            min_contract_minor: contract.min_minor,
+            tested_contract_version: contract.tested.clone(),
             capabilities: component
                 .assurance
                 .iter()
@@ -188,7 +196,7 @@ impl IdorisLock {
                     source: a.source.clone(),
                 })
                 .collect(),
-            release_url_base: component.release_url_base.clone(),
+            release_url_base,
             component,
         })
     }
@@ -200,10 +208,13 @@ impl IdorisLock {
         let mut lock = self.component.clone();
         lock.version = self.tag.clone();
         lock.source.commit = self.commit.clone();
-        lock.release_url_base = self.release_url_base.clone();
-        lock.contract.major = self.contract_major;
-        lock.contract.min_minor = self.min_contract_minor;
-        lock.contract.tested = self.tested_contract_version.clone();
+        lock.release_url_base = Some(self.release_url_base.clone());
+        // `from_component` refused a lock without a contract.
+        if let Some(contract) = &mut lock.contract {
+            contract.major = self.contract_major;
+            contract.min_minor = self.min_contract_minor;
+            contract.tested = self.tested_contract_version.clone();
+        }
         if let Some(signing) = &mut lock.signing {
             signing.macos_team_id = self.team_id.clone();
         }

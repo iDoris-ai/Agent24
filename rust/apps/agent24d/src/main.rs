@@ -120,6 +120,8 @@ mod overrides;
 mod peer_runs;
 mod presence_desktop;
 mod presence_service;
+#[cfg(target_os = "macos")]
+mod presence_system_auth;
 mod request_timing;
 mod routes;
 mod runs;

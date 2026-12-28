@@ -24,12 +24,12 @@ on:
   push:
     branches: [main]
     paths:
-      - 'rust/crates/agent24-comm/hyphae.lock.json'
+      - 'locks/hyphae.lock.json'
       - '.github/workflows/hyphae-lock-verify.yml'
   pull_request:
     branches: [main]
     paths:
-      - 'rust/crates/agent24-comm/hyphae.lock.json'
+      - 'locks/hyphae.lock.json'
       - '.github/workflows/hyphae-lock-verify.yml'
   workflow_dispatch: {}
   workflow_call:
@@ -67,7 +67,7 @@ jobs:
             darwin-arm64) GOOS=darwin; GOARCH=arm64 ;;
             *) echo "::error::unsupported platform: $HYPHAE_PLATFORM"; exit 1 ;;
           esac
-          LOCK=agent24/rust/crates/agent24-comm/hyphae.lock.json
+          LOCK=agent24/locks/hyphae.lock.json
           if [ "$(jq -r '.schema' "$LOCK")" != 2 ]; then
             echo "::error::hyphae.lock.json must be schema 2"
             exit 1

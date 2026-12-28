@@ -23,8 +23,8 @@ pub use content::{
 
 use crate::{
     ComponentLock, ComponentState, DownloadError, DownloadOptions, Form, SignatureVerifier,
-    SigningRequirement, VerifyMode, download_locked_asset,
-    install::{InstallError, InstallOptions, InstalledVersion, install_locked_asset},
+    SigningRequirement, VerifiedLock, VerifyMode, download_verified_asset,
+    install::{InstallError, InstallOptions, InstalledVersion, install_verified_asset},
     lock::{Run, RunForm},
 };
 use rustix::process::{
@@ -109,7 +109,7 @@ struct Running {
 }
 
 enum ResidentLock {
-    Release(Box<ComponentLock>),
+    Release(Arc<VerifiedLock>),
     Ark(Box<ark::Ark>),
 }
 
@@ -146,8 +146,9 @@ impl SignatureVerifier for ArcVerifier {
 
 impl ResidentComponent {
     /// `None` when the lock has no `run` section: such a component is not ours to start.
-    pub fn new(lock: ComponentLock, opts: ResidentOptions) -> Option<Arc<Self>> {
-        Self::with_closing(ResidentLock::Release(Box::new(lock)), opts, Arc::default())
+    /// Only an embedded lock is accepted: a parsed `ComponentLock` cannot get here.
+    pub fn new(lock: VerifiedLock, opts: ResidentOptions) -> Option<Arc<Self>> {
+        Self::with_closing(ResidentLock::Release(Arc::new(lock)), opts, Arc::default())
     }
 
     fn with_closing(
@@ -188,7 +189,7 @@ impl ResidentComponent {
 
     pub fn release_lock(&self) -> Option<&ComponentLock> {
         match &self.lock {
-            ResidentLock::Release(lock) => Some(lock),
+            ResidentLock::Release(lock) => Some(&***lock),
             ResidentLock::Ark(_) => None,
         }
     }
@@ -276,8 +277,8 @@ impl ResidentComponent {
         shared.port = port;
     }
 
-    async fn archive(&self, lock: &ComponentLock) -> Result<crate::VerifiedArchive, DownloadError> {
-        download_locked_asset(
+    async fn archive(&self, lock: &VerifiedLock) -> Result<crate::VerifiedArchive, DownloadError> {
+        download_verified_asset(
             lock,
             &self.opts.platform,
             &self.base().join("cache"),
@@ -300,7 +301,7 @@ impl ResidentComponent {
             let mut options =
                 InstallOptions::new(self.base().join("releases"), &self.opts.child_program);
             options.child_args = self.opts.child_args.clone();
-            install_locked_asset(
+            install_verified_asset(
                 lock,
                 &self.opts.platform,
                 &archive,
@@ -362,7 +363,7 @@ impl ResidentComponent {
         Ok(self.status())
     }
 
-    async fn release_binary(&self, lock: &ComponentLock) -> Result<PathBuf, ResidentError> {
+    async fn release_binary(&self, lock: &Arc<VerifiedLock>) -> Result<PathBuf, ResidentError> {
         // The installed tree is re-checked against the pinned archive on every start.
         let archive = self.archive(lock).await?;
         let (directory, lock, platform, verifier) = (
@@ -372,7 +373,7 @@ impl ResidentComponent {
             self.opts.verifier.clone(),
         );
         let installed = tokio::task::spawn_blocking(move || {
-            InstalledVersion::verify_existing(
+            InstalledVersion::verify_existing_verified(
                 &directory,
                 &lock,
                 &platform,
@@ -565,15 +566,16 @@ pub struct ResidentRegistry {
 }
 
 impl ResidentRegistry {
-    /// Locks without a resident `run` section are skipped.
-    pub fn new(locks: Vec<ComponentLock>, opts: &ResidentOptions) -> Self {
+    /// Locks without a resident `run` section are skipped. Only embedded locks are
+    /// accepted: parsing a lock does not make it eligible to run.
+    pub fn new(locks: Vec<VerifiedLock>, opts: &ResidentOptions) -> Self {
         let closing = Arc::<AtomicBool>::default();
         Self {
             components: locks
                 .into_iter()
                 .filter_map(|lock| {
                     ResidentComponent::with_closing(
-                        ResidentLock::Release(Box::new(lock)),
+                        ResidentLock::Release(Arc::new(lock)),
                         opts.clone(),
                         closing.clone(),
                     )

@@ -683,9 +683,9 @@ async fn serve_connection(
                 // Poll both: elevate sends pending before awaiting the provider.
                 let result = tokio::select! {
                     biased;
-                    id = receive => {
-                        if let Ok(id) = id
-                            && send(&mut write, serde_json::json!({"v":1,"op":"elevation_pending","challenge_id":id})).await.is_err() { connection_cancel.cancel(); return; }
+                    notice = receive => {
+                        if let Ok(notice) = notice
+                            && send(&mut write, serde_json::json!({"v":1,"op":"elevation_pending","challenge_id":notice.challenge_id,"channel":notice.channel.as_str()})).await.is_err() { connection_cancel.cancel(); return; }
                         tokio::select! {
                             result = &mut future => result,
                             filled = reader.fill_buf() => {
@@ -1280,7 +1280,7 @@ pub(crate) mod handshake_tests {
             _peer: &EnrolledPeer,
             _id: &str,
             _request: ElevateRequest,
-            _pending: tokio::sync::oneshot::Sender<String>,
+            _pending: tokio::sync::oneshot::Sender<crate::enroll_api::PendingElevation>,
             _cancel: CancellationToken,
         ) -> Result<ElevationGrant, EnrollErrorCode> {
             Err(EnrollErrorCode::PresenceUnavailable)
@@ -1724,7 +1724,7 @@ pub(crate) mod handshake_tests {
             _peer: &EnrolledPeer,
             _id: &str,
             _request: ElevateRequest,
-            pending: tokio::sync::oneshot::Sender<String>,
+            pending: tokio::sync::oneshot::Sender<crate::enroll_api::PendingElevation>,
             cancel: CancellationToken,
         ) -> Result<ElevationGrant, EnrollErrorCode> {
             if self.hold {
@@ -2076,11 +2076,33 @@ pub(crate) mod handshake_tests {
         send(client.get_mut(), frame.clone()).await.unwrap();
         assert_eq!(line(&mut client).await["op"], "elevation_pending");
         assert_eq!(line(&mut client).await["code"], "presence_unavailable");
+        // The frame names the channel the provider reports.
+        struct DenyOnSystemBox;
+        #[async_trait]
+        impl crate::capabilities::presence::PresenceProvider for DenyOnSystemBox {
+            async fn confirm(
+                &self,
+                _req: crate::capabilities::presence::PresenceRequest,
+                _cancel: CancellationToken,
+            ) -> crate::capabilities::presence::PresenceOutcome {
+                crate::capabilities::presence::PresenceOutcome::Denied
+            }
+            fn channel(&self) -> crate::capabilities::presence::PresenceChannel {
+                crate::capabilities::presence::PresenceChannel::SystemAuth
+            }
+        }
+        authority.set_provider(Some(Arc::new(DenyOnSystemBox)));
+        send(client.get_mut(), frame.clone()).await.unwrap();
+        let pending = line(&mut client).await;
+        assert_eq!(pending["op"], "elevation_pending");
+        assert_eq!(pending["channel"], "system_auth");
+        assert_eq!(line(&mut client).await["code"], "presence_denied");
         authority.set_provider(Some(Arc::new(AllowPresence)));
         send(client.get_mut(), frame).await.unwrap();
         let pending = line(&mut client).await;
         let elevated = line(&mut client).await;
         assert_eq!(pending["op"], "elevation_pending");
+        assert_eq!(pending["channel"], "desktop");
         assert_eq!(elevated["op"], "elevated");
         assert_eq!(pending["challenge_id"], elevated["challenge_id"]);
         client

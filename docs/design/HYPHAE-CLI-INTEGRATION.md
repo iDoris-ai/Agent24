@@ -6,7 +6,7 @@
 
 下文 2026-09-30 的源码/构建快照保留为历史记录。COMM-0 与 Agent24 第一轮记录分别见 [#612](https://github.com/iDoris-ai/Agent24/pull/612) 和 [JOINT-ROUND1](../comm/JOINT-ROUND1.md)；新实现状态按各自 PR 和实际 main 判断，不沿用历史“没有通信子命令”的结论。
 
-本轮固定 Hyphae source `a4aa606eb81d5c040d94c51cdf94553e646d8674`，采用生产 [hyphae.lock.json](../../rust/crates/agent24-comm/hyphae.lock.json) 的 Go 1.26.4、CGO_ENABLED=0、`-trimpath -buildvcs=false -ldflags='-buildid='` 配方。macOS arm64 CLI SHA-256 为 `f53c29b31d8ca5eb0124ced246bcff6610f048f18bc8dcc2de27f685dad8b221`；relay 为 `a012d86e549cbeb564d5a5932c54f9b3511c2434203846537096420c89f36aef`。它们与 Agent24 第一轮制品一致；旧 Go 1.27.1 的 `bc30dcf7…` 不用于本轮。
+本轮固定 Hyphae source `a4aa606eb81d5c040d94c51cdf94553e646d8674`，采用生产 [hyphae.lock.json](../../locks/hyphae.lock.json) 的 Go 1.26.4、CGO_ENABLED=0、`-trimpath -buildvcs=false -ldflags='-buildid='` 配方。macOS arm64 CLI SHA-256 为 `f53c29b31d8ca5eb0124ced246bcff6610f048f18bc8dcc2de27f685dad8b221`；relay 为 `a012d86e549cbeb564d5a5932c54f9b3511c2434203846537096420c89f36aef`。它们与 Agent24 第一轮制品一致；旧 Go 1.27.1 的 `bc30dcf7…` 不用于本轮。
 
 Hyphae 用两个临时 HOME、合成加密身份及本地 relay 独立运行一次，exit 0。实际断言覆盖：双方加密身份、互加联系人、显式 relay、拉取前本地 history 为空、A→B 与 B→A 的事件 ID/明文/加密标记对应、断线入队、重启 relay 后原 event_id 重试、outbox 清空和重复拉取后历史恰一条。错误断言为错口令 exit 3/auth_error、非法 contact 公钥 exit 4/other_error、发送给不存在联系人 exit 1/user_error；最后一项不冒充 Agent24 的“非法 npub 发送”测试。所有 CLI 调用均为独立进程；本轮没有启动 Agent24 的生产入口，也不验收 Agent24 daemon 重启、模型/模块计数或基础 UI。
 

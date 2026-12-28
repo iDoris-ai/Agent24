@@ -195,6 +195,33 @@ fn error_from_frame(frame: &Value) -> EnrollError {
     EnrollError::new(code, message)
 }
 
+const SYSTEM_AUTH_TIMEOUT: &str =
+    "Timed out waiting for Touch ID or the login password on this Mac's screen.";
+
+/// The one notice printed while the human decides, by where the daemon shows
+/// the confirmation (`elevation_pending{channel}`).
+fn waiting_notice(system_auth: bool) -> &'static str {
+    if system_auth {
+        "Confirm on this Mac's screen with Touch ID or your login password…"
+    } else {
+        "Waiting for approval in the Agent24 app…"
+    }
+}
+
+/// The presence outcomes, reworded for a confirmation that was shown by the
+/// system (Touch ID / login password) rather than the Agent24 app.
+fn system_auth_error(err: EnrollError) -> EnrollError {
+    let message = match err.code.as_str() {
+        "presence_denied" => "The request was not confirmed on this Mac (cancelled or failed).",
+        "presence_timeout" => SYSTEM_AUTH_TIMEOUT,
+        "presence_unavailable" => {
+            "The Touch ID / login password prompt could not be shown on this Mac (is the screen locked?). Unlock it, or open Agent24, and try again."
+        }
+        _ => return err,
+    };
+    EnrollError::new(&err.code, message)
+}
+
 /// Length of the challenge nonce in hex digits (128 random bits, §3.1).
 const NONCE_HEX_LEN: usize = 32;
 
@@ -362,7 +389,7 @@ impl Session {
             }),
         )
         .await?;
-        eprintln!("Waiting for approval in the Agent24 app…");
+        let mut system_auth = false;
         let deadline = tokio::time::Instant::now() + ELEVATION_WAIT;
         let mut pending_id: Option<String> = None;
         loop {
@@ -372,7 +399,11 @@ impl Session {
                 remaining,
                 (
                     "presence_timeout",
-                    "Timed out waiting for approval in the Agent24 app.",
+                    if system_auth {
+                        SYSTEM_AUTH_TIMEOUT
+                    } else {
+                        "Timed out waiting for approval in the Agent24 app."
+                    },
                 ),
             )
             .await?;
@@ -391,6 +422,10 @@ impl Session {
                             EnrollError::new("bad_frame", "pending frame carries no challenge id")
                         })?;
                     pending_id = Some(id.to_owned());
+                    // The daemon says where the confirmation is shown; a
+                    // daemon that does not say shows it in the desktop app.
+                    system_auth = frame["channel"].as_str() == Some("system_auth");
+                    eprintln!("{}", waiting_notice(system_auth));
                 }
                 Some("elevated") => {
                     let matches_pending = pending_id
@@ -410,7 +445,14 @@ impl Session {
                         })?;
                     return Ok(Zeroizing::new(grant.to_owned()));
                 }
-                Some("error") => return Err(error_from_frame(&frame)),
+                Some("error") => {
+                    let err = error_from_frame(&frame);
+                    return Err(if system_auth {
+                        system_auth_error(err)
+                    } else {
+                        err
+                    });
+                }
                 _ => {
                     return Err(EnrollError::new(
                         "bad_frame",
@@ -494,6 +536,115 @@ mod tests {
     #[tokio::test]
     async fn elevated_requires_matching_id() {
         reject_elevation_frames(vec![pending(json!("a")), granted(json!("b"))]).await;
+    }
+
+    /// What `elevate` returns after these daemon frames.
+    async fn elevation_error(frames: Vec<Value>) -> EnrollError {
+        let (client, server) = UnixStream::pair().unwrap();
+        let session = Session::for_test(client);
+        let (read, mut write) = server.into_split();
+        let peer = tokio::spawn(async move {
+            let mut request = String::new();
+            BufReader::new(read).read_line(&mut request).await.unwrap();
+            for frame in frames {
+                let _ = write.write_all(format!("{frame}\n").as_bytes()).await;
+            }
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            session.elevate("POST", "/api/v1/attached", b"{}"),
+        )
+        .await
+        .unwrap();
+        peer.await.unwrap();
+        result.unwrap_err()
+    }
+
+    fn pending_on(channel: Value) -> Value {
+        json!({"v":1,"op":"elevation_pending","challenge_id":"a","channel":channel})
+    }
+    fn refused(code: &str) -> Value {
+        json!({"v":1,"op":"error","code":code,"message":"daemon text"})
+    }
+
+    #[test]
+    fn the_waiting_notice_says_where_to_confirm() {
+        assert!(waiting_notice(true).contains("Touch ID or your login password"));
+        assert!(!waiting_notice(true).contains("Agent24 app"));
+        assert_eq!(
+            waiting_notice(false),
+            "Waiting for approval in the Agent24 app…"
+        );
+    }
+
+    #[tokio::test]
+    async fn system_auth_outcomes_point_at_this_mac_not_the_app() {
+        for code in [
+            "presence_denied",
+            "presence_timeout",
+            "presence_unavailable",
+        ] {
+            let err = elevation_error(vec![pending_on(json!("system_auth")), refused(code)]).await;
+            assert_eq!(err.code, code);
+            assert!(err.message.contains("this Mac"), "{code}: {}", err.message);
+            assert!(
+                !err.message.contains("Agent24 app"),
+                "{code}: {}",
+                err.message
+            );
+        }
+        // Any other error keeps its own words.
+        let err = elevation_error(vec![
+            pending_on(json!("system_auth")),
+            refused("not_elevated_operation"),
+        ])
+        .await;
+        assert_eq!(
+            err.message,
+            "This action can't be approved from the CLI yet"
+        );
+    }
+
+    /// Reverse control: the desktop channel, an unknown channel and a daemon
+    /// that names none all keep the Agent24-app wording.
+    #[tokio::test]
+    async fn desktop_missing_or_unknown_channel_keeps_the_app_wording() {
+        for frame in [
+            pending_on(json!("desktop")),
+            pending_on(json!("carrier_pigeon")),
+            pending(json!("a")),
+        ] {
+            let err = elevation_error(vec![frame.clone(), refused("presence_denied")]).await;
+            assert_eq!(
+                err.message, "The request was denied in the Agent24 app.",
+                "{frame}"
+            );
+            let err = elevation_error(vec![frame.clone(), refused("presence_unavailable")]).await;
+            assert!(
+                err.message.contains("open Agent24"),
+                "{frame}: {}",
+                err.message
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_grant_after_a_system_auth_pending_frame_is_accepted() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let session = Session::for_test(client);
+        let (read, mut write) = server.into_split();
+        tokio::spawn(async move {
+            let mut request = String::new();
+            BufReader::new(read).read_line(&mut request).await.unwrap();
+            for frame in [pending_on(json!("system_auth")), granted(json!("a"))] {
+                let _ = write.write_all(format!("{frame}\n").as_bytes()).await;
+            }
+        });
+        let grant = session
+            .elevate("POST", "/api/v1/attached", b"{}")
+            .await
+            .unwrap();
+        assert_eq!(grant.as_str(), "test-grant");
     }
 
     async fn sized_frame(size: usize) -> Result<Value, EnrollError> {

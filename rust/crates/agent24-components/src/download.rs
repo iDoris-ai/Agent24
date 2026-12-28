@@ -2,7 +2,7 @@
 
 use crate::{
     install::{OperationLock, operation_lock},
-    lock::ComponentLock,
+    lock::{ComponentLock, VerifiedLock},
     storage::{open_regular, prepare_cache},
 };
 use sha2::{Digest, Sha256};
@@ -31,6 +31,9 @@ pub const RELEASE_HOSTS: &[&str] = &[
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 ];
+/// Redirect hops allowed when an embedded lock names a source outside GitHub.
+const EXTERNAL_REDIRECTS: usize = 5;
+const RELEASE_REDIRECTS: usize = 10;
 
 #[derive(Debug, Clone)]
 pub struct DownloadOptions {
@@ -118,9 +121,22 @@ pub struct PinnedAsset {
     pub url: String,
     pub name: String,
     pub sha256: String,
+    /// Set only by [`PinnedAsset::from_verified`]: the source is outside GitHub and
+    /// this is the exact size the embedded lock records for it.
+    pub(crate) external_bytes: Option<u64>,
 }
 
 impl PinnedAsset {
+    /// A GitHub release file. This is the only kind code outside this crate can build.
+    pub fn release(url: String, name: String, sha256: String) -> Self {
+        Self {
+            url,
+            name,
+            sha256,
+            external_bytes: None,
+        }
+    }
+
     pub fn from_lock(lock: &ComponentLock, platform: &str) -> Result<Self, DownloadError> {
         let asset = lock
             .asset_for(platform)
@@ -129,8 +145,47 @@ impl PinnedAsset {
             url: lock.asset_url(asset),
             name: asset.name.clone(),
             sha256: asset.sha256.clone(),
+            external_bytes: None,
         })
     }
+
+    /// As [`PinnedAsset::from_lock`], and an asset `url` outside GitHub is accepted:
+    /// any https host, exact size, sha256. A GitHub address keeps the release rules.
+    pub fn from_verified(lock: &VerifiedLock, platform: &str) -> Result<Self, DownloadError> {
+        let mut pinned = Self::from_lock(lock, platform)?;
+        let asset = lock
+            .asset_for(platform)
+            .ok_or(DownloadError::UnsupportedPlatform)?;
+        let on_github = Url::parse(&pinned.url).is_ok_and(|url| validate_url(&url).is_ok());
+        if asset.url.is_some() && !on_github {
+            // `validate` makes `bytes` mandatory next to `url`; a lock mutated after
+            // parsing gets a size nothing can match rather than no limit.
+            pinned.external_bytes = Some(asset.bytes.unwrap_or(0));
+        }
+        Ok(pinned)
+    }
+}
+
+/// [`download_locked_asset`] for an embedded lock, whose asset may live outside GitHub.
+pub async fn download_verified_asset(
+    lock: &VerifiedLock,
+    platform: &str,
+    cache_dir: &Path,
+    opts: &DownloadOptions,
+    cancel: &CancellationToken,
+) -> Result<VerifiedArchive, DownloadError> {
+    let asset = PinnedAsset::from_verified(lock, platform)?;
+    let policy = FetchPolicy {
+        external: asset.external_bytes.is_some(),
+        #[cfg(test)]
+        http_origin: None,
+    };
+    let policy = &policy;
+    download_with(&asset, cache_dir, opts, cancel, |url| async move {
+        let client = fetch_client(opts, policy)?;
+        fetch_response(&client, url, policy).await
+    })
+    .await
 }
 
 /// Fetch or reverify an archive while holding the component's operation lock.
@@ -168,6 +223,9 @@ pub async fn download_pinned(
 
 #[derive(Default)]
 struct FetchPolicy {
+    /// Any https host and at most [`EXTERNAL_REDIRECTS`] hops, instead of the GitHub
+    /// allow-list. Only [`download_verified_asset`] sets it.
+    external: bool,
     // The HTTP exception exists only in unit tests and is restricted to their
     // exact local origin. Redirects to any other HTTP origin remain forbidden.
     #[cfg(test)]
@@ -185,7 +243,18 @@ impl FetchPolicy {
         {
             return Ok(());
         }
-        validate_url(url)
+        if self.external {
+            validate_external_url(url)
+        } else {
+            validate_url(url)
+        }
+    }
+    fn redirects(&self) -> usize {
+        if self.external {
+            EXTERNAL_REDIRECTS
+        } else {
+            RELEASE_REDIRECTS
+        }
     }
 }
 fn fetch_client(
@@ -225,7 +294,7 @@ async fn fetch_response(
     mut url: Url,
     policy: &FetchPolicy,
 ) -> Result<reqwest::Response, DownloadError> {
-    for _ in 0..=10 {
+    for _ in 0..=policy.redirects() {
         policy.validate(&url)?;
         // Never retain reqwest errors: their Display and Debug may contain
         // signed redirect queries. Only static network diagnostics escape.
@@ -289,7 +358,10 @@ async fn download_with<S: Source, F: Future<Output = Result<S, DownloadError>>>(
         );
     }
     let url = Url::parse(&asset.url).map_err(|_| DownloadError::Network("invalid locked URL"))?;
-    validate_url(&url)?;
+    match asset.external_bytes {
+        Some(_) => validate_external_url(&url)?,
+        None => validate_url(&url)?,
+    }
     let cache_dir = cache_dir.to_path_buf();
     let name = asset.name.clone();
     let state = blocking(move || {
@@ -307,7 +379,11 @@ async fn download_with<S: Source, F: Future<Output = Result<S, DownloadError>>>(
     })
     .await?;
     let verified = state.path.with_extension("verified");
-    let limit = opts.max_bytes.min(MAX_ARCHIVE_BYTES);
+    let limit = asset
+        .external_bytes
+        .unwrap_or(opts.max_bytes)
+        .min(opts.max_bytes)
+        .min(MAX_ARCHIVE_BYTES);
     let worker_cancel = cancel.child_token();
     let _cancel_on_drop = worker_cancel.clone().drop_guard();
     let operation = async {
@@ -375,6 +451,9 @@ async fn download_with<S: Source, F: Future<Output = Result<S, DownloadError>>>(
                 bytes_total: total.filter(|t| *t >= size),
             })
             .await;
+        if asset.external_bytes.is_some_and(|bytes| bytes != size) {
+            return Err(DownloadError::Network("wrong size"));
+        }
         let sha256 = format!("{:x}", hash.finalize());
         if !hash_matches(&sha256, &asset.sha256) {
             return Err(DownloadError::HashMismatch);
@@ -432,6 +511,21 @@ fn validate_url(url: &Url) -> Result<(), DownloadError> {
         && url.username().is_empty()
         && url.password().is_none()
         && url.port_or_known_default() == Some(443)
+    {
+        Ok(())
+    } else {
+        Err(DownloadError::Redirect(host.to_owned()))
+    }
+}
+
+/// A source an embedded lock names outside GitHub: https, no credentials. The host is
+/// not restricted (mirrors redirect); the size and sha256 from the lock decide.
+fn validate_external_url(url: &Url) -> Result<(), DownloadError> {
+    let host = url.host_str().unwrap_or("<missing>");
+    if url.scheme() == "https"
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
     {
         Ok(())
     } else {

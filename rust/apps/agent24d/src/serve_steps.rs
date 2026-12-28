@@ -949,6 +949,7 @@ pub(super) async fn assemble_app_state(
     #[cfg(feature = "test-enrollment")]
     if crate::enroll_test_support::fixed_presence() {
         state.presence_provider = Some(Arc::new(crate::enroll_test_support::TestPresence));
+        state.presence_elevation = None;
     }
     // X11-2g / C9-B. `A24_DEV_TOOL=1` opens the route in either mode. The
     // seed string stays empty in capabilities mode, so
@@ -2628,7 +2629,9 @@ mod bootstrap_retry_tests {
 mod resident_shutdown_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use agent24_components::{ComponentLock, ResidentError, ResidentOptions, ResidentRegistry};
+    use agent24_components::{
+        ComponentLock, ResidentError, ResidentOptions, ResidentRegistry, VerifiedLock,
+    };
 
     /// R-43: the step the ordered shutdown runs for the lock-run components. Once it
     /// has run, a start arriving during shutdown is refused instead of leaving a
@@ -2641,7 +2644,9 @@ mod resident_shutdown_tests {
             serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();
         lock["run"] = serde_json::json!({ "form": "resident", "ready_http_path": "/" });
         let registry = ResidentRegistry::new(
-            vec![ComponentLock::parse(&lock.to_string()).unwrap()],
+            vec![VerifiedLock::for_test(
+                ComponentLock::parse(&lock.to_string()).unwrap(),
+            )],
             &ResidentOptions {
                 root: dir.path().join("components"),
                 child_program: "/usr/bin/false".into(),

@@ -51,8 +51,8 @@ const KERNEL_OWNED_IDS: &[&str] = &["knowledge"];
 /// the embedded locks, the same-repository package catalog, `locks/expected/*`
 /// and the kernel's own ids.
 ///
-/// The `include_str!` of each `locks/expected` file is a stopgap until the
-/// embedded lock index exists (CS-2).
+/// CS-2 moved the locks to `locks/` and added `VerifiedLock`, but no embedded
+/// lock index: each file is still named here with its own `include_str!`.
 fn identity_sources() -> Vec<Reserved> {
     #[derive(Deserialize)]
     struct IdOnly {
@@ -96,7 +96,7 @@ fn identity_sources() -> Vec<Reserved> {
         .collect();
     sources.extend([
         id_only(
-            include_str!("../../../crates/agent24-components/ark.lock.json"),
+            include_str!("../../../../locks/ark.lock.json"),
             "embedded lock read for its id only",
         ),
         package(compiled_catalog(), "component.json"),
@@ -147,7 +147,7 @@ fn builtin_capabilities() -> &'static [BuiltinCapability] {
 fn compiled_locks() -> [(&'static str, &'static str); 2] {
     [
         (
-            include_str!("../../../crates/agent24-idoris/idoris.lock.json"),
+            include_str!("../../../../locks/idoris.lock.json"),
             "idoris.lock.json",
         ),
         (agent24_comm::HYPHAE_LOCK_JSON, "hyphae.lock.json"),
