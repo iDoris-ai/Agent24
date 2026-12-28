@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const METHODS = ['get', 'post', 'put', 'patch', 'delete'];
+const OS_CALL_MODULES = ['sin90', 'documents'];
 // ADR-037 §4: exemption only for purely visual capabilities; everything else is planned work.
 const CATEGORIES = ['visual', 'planned-tui-2', 'planned-tui-3'];
 const norm = (p) => p.replace(/\{[^}]*\}/g, '{}').replace(/\/+$/, '');
@@ -68,7 +69,10 @@ export function parseExemptions(text) {
 // commented-out or test-only HTTP calls don't count as coverage. Blanked, not removed, to keep offsets.
 export function cliCode(src) {
   const cut = src.search(/#\[cfg\(test\)\]/);
-  if (cut >= 0) src = src.slice(0, cut);
+  return stripComments(cut >= 0 ? src.slice(0, cut) : src);
+}
+
+function stripComments(src) {
   let out = '', i = 0, depth = 0;
   while (i < src.length) {
     const c = src[i], n = src[i + 1];
@@ -127,11 +131,48 @@ export function cliCalls(files) {
   return calls;
 }
 
+// Keep the normal Method::X tuple coverage rule. Check the entire declaration
+// separately so a malformed or out-of-scope row cannot silently pass.
+function checkOsCall(files, ops, errors) {
+  const routes = new Set(ops.map((o) => o.method + ' ' + o.path));
+  const covered = new Set();
+  let found = false;
+  for (const src of files) {
+    if (!src.includes('OS_CALL_OPS')) continue;
+    const code = cliCode(src);
+    if (!/\bconst\s+OS_CALL_OPS\b/.test(code)) continue;
+    found = true;
+    const table = code.match(/\bconst\s+OS_CALL_OPS\s*:[^=;]+=\s*&\s*\[([\s\S]*?)\]\s*;/);
+    const row = /\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*Method::([A-Z]+)\s*,\s*"([^"]+)"\s*,?\s*\)\s*(?:,|$)/y;
+    let rest = table?.[1].trim();
+    while (rest) {
+      row.lastIndex = 0;
+      const match = row.exec(rest);
+      if (!match) break;
+      rest = rest.slice(row.lastIndex).trimStart();
+      const [, module, op, method, path] = match;
+      const route = method.toLowerCase() + ' ' + norm(path.slice('/api/v1'.length));
+      if (!OS_CALL_MODULES.includes(module)) {
+        errors.push('G2 OS_CALL_OPS unknown module: ' + module);
+      } else if (!path.startsWith('/api/v1/' + module + '/') || !routes.has(route)) {
+        errors.push('G1 OS_CALL_OPS invalid route for ' + module + '.' + op + ': ' + method + ' ' + path);
+      } else covered.add(route);
+    }
+    if (!table || rest) errors.push('G1 cannot parse OS_CALL_OPS literal rows');
+  }
+  const test = /#\[(?:tokio::)?test\]\s*(?:async\s+)?fn\s+os_call_every_row_reaches_its_route\s*\(/;
+  if (found && !files.some((s) => s.includes('os_call_every_row_reaches_its_route') && test.test(stripComments(s)))) {
+    errors.push('G3 OS_CALL_OPS needs test os_call_every_row_reaches_its_route');
+  }
+  return covered.size;
+}
+
 export function check({ openapi, exemptions, cliFiles }) {
   const ops = parseOpenapi(openapi);
   const ex = parseExemptions(exemptions);
   const calls = cliCalls(cliFiles);
   const errors = [];
+  const osCall = checkOsCall(cliFiles, ops, errors);
   const ids = new Set(ops.map((o) => o.id));
   for (const e of ex) {
     if (!ids.has(e.id)) errors.push(`exemption for unknown operationId: ${e.id}`);
@@ -144,7 +185,7 @@ export function check({ openapi, exemptions, cliFiles }) {
   for (const e of ex) if (coveredIds.has(e.id)) errors.push(`stale exemption (already covered by CLI): ${e.id}`);
   const missing = ops.filter((o) => !coveredIds.has(o.id) && !exIds.has(o.id));
   for (const o of missing) errors.push(`uncovered: ${o.id} (${o.method.toUpperCase()} ${o.path}) — add a CLI call or an exemption`);
-  return { total: ops.length, covered: covered.length, exempt: ex.filter((e) => ids.has(e.id) && !coveredIds.has(e.id)).length, missing, errors, coveredIds, ops };
+  return { total: ops.length, covered: covered.length, osCall, exempt: ex.filter((e) => ids.has(e.id) && !coveredIds.has(e.id)).length, missing, errors, coveredIds, ops };
 }
 
 function loadCli(dir) {
@@ -159,6 +200,7 @@ function loadCli(dir) {
 }
 
 function report(r) {
+  console.log('经 os call 覆盖 ' + r.osCall + ' 项');
   console.log(`TUI coverage: ${r.covered}/${r.total} operations covered by CLI, ${r.exempt} exempted, ${r.missing.length} unaccounted`);
   for (const e of r.errors) console.error(`ERROR ${e}`);
 }
@@ -194,11 +236,8 @@ function selfTest() {
   expect('stale exemption (already covered) is red', f4.errors.some((e) => e.includes('stale exemption')));
   // --- Codex challenge round 1 (counter-examples; each must be red before the fix, green after) ---
   const withCli = (extra) => check({ openapi, exemptions, cliFiles: [...cliFiles, extra] });
-  // Probe an exempted GET the real CLI does not call. listTimings was the probe
-  // until TUI-2a2 covered it; a covered probe would make the negative controls
-  // pass for the wrong reason. Assert on coverage, not on errors.
-  const stillExempt = (r) => !r.coveredIds.has('sin90ListDirections');
-  const probe = '/api/v1/sin90/directions';
+  const stillExempt = (r) => !r.coveredIds.has('getModuleReadDir');
+  const probe = '/api/v1/modules/{name}/read-dir';
   expect('block-commented request is NOT coverage', stillExempt(withCli(`/* client().get(format!("{}${probe}", b)) */`)));
   expect('path literal outside the call args is NOT coverage', stillExempt(withCli(`fn x(){ client().get("/old"); let s = "${probe}"; }`)));
   expect('trailing-comment request is NOT coverage', stillExempt(withCli(`fn x(){ foo(); } // client().get("${probe}")`)));
@@ -216,6 +255,26 @@ function selfTest() {
   expect('method without operationId fails closed', throws(() => check({ openapi: withPath('/noid', ''), exemptions, cliFiles })));
   const f5 = check({ openapi, exemptions: exemptions + '\n  - operationId: getUsage\n    category: desktop-internal\n    fallback: x\n', cliFiles });
   expect('category desktop-internal is illegal (ADR-037 §4)', f5.errors.some((e) => e.includes('category')));
+  const row = '("sin90", "listDirections", Method::GET, "/api/v1/sin90/directions"),';
+  const table = (rows) => `const OS_CALL_OPS: &[(&str, &str, Method, &str)] = &[\n${rows}\n];`;
+  const test = '#[cfg(test)]\n#[tokio::test]\nasync fn os_call_every_row_reaches_its_route() {}';
+  const fixture = (code, tests = test) => check({
+    openapi: 'paths:\n  /sin90/directions:\n    get:\n      operationId: sin90ListDirections\n  /standing-grants/{id}:\n    delete:\n      operationId: revokeStandingGrant\n',
+    exemptions: '- operationId: revokeStandingGrant\n  category: planned-tui-2\n  fallback: x',
+    cliFiles: [code, tests],
+  });
+  const guarded = (r, guard) => r.errors.some((e) => e.includes(guard));
+  const kernel = '("sin90", "revoke", Method::DELETE, "/api/v1/standing-grants/{id}"),';
+  expect('os call cannot claim a kernel route', guarded(fixture(table(kernel)), 'G1'));
+  const wrong = fixture(table(row.replace('GET', 'POST')));
+  expect('os call rejects an unknown method/path pair', guarded(wrong, 'G1') && !wrong.coveredIds.has('sin90ListDirections'));
+  expect('os call rejects other modules', guarded(fixture(table(row.replaceAll('sin90', 'other'))), 'G2'));
+  expect('os call requires the route test', guarded(fixture(table(row), ''), 'G3'));
+  const valid = fixture(table(row));
+  const uncovered = (r) => valid.errors.length === 0 && valid.osCall === 1
+    && r.osCall === 0 && r.missing.some((o) => o.id === 'sin90ListDirections');
+  expect('deleting listDirections loses coverage', uncovered(fixture(table(''))));
+  expect('commenting out OS_CALL_OPS loses coverage', uncovered(fixture(`/* ${table(row)} */`)));
   process.exit(fail ? 1 : 0);
 }
 

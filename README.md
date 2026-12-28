@@ -231,10 +231,13 @@ agent24 tui                           # runs / 事件流 / 审批队列
 agent24 os list|enable|disable        # 领域 OS 处置（enable 下次启动生效；
                                       # disable 对进程外模块热停，立即生效）
 agent24 os install|uninstall <dir>    # 安装/卸载进程外领域 OS 包（下次启动生效）
+agent24 os call <模块> <操作> [--json '<对象>']
 agent24 os attach add|revoke          # 附着式模块（ADR-032/A3，如 AgentEar）注册/撤销
 agent24 mcp                           # 把 agent24d 自己变成 MCP server —— 外部 agent
                                       # 可以把任务跑在你的 agent24 上，风险动作仍在本机审批
 ```
+
+`os call` 只接受 `sin90` 和 `documents`，例如 `agent24 os call sin90 listDirections` 或 `agent24 os call documents list --json '{"limit":10}'`。写操作可能需要在 Mac 上确认委托，Sin90 写入还会读取当前数据目录中的人类 actor key。新增操作时，在 `rust/apps/agent24-cli/src/os_call.rs` 的 `OS_CALL_OPS` 中逐条登记请求方法和路径，并为 `os_call_every_row_reaches_its_route` 补上样例参数。
 
 渠道：Nostr 通信由 comm 管理，身份位于 `<data>/comm/hyphae-home`；旧 `nostr-bridge` 已移除，见 [ADR-044 X7](docs/adr/ADR-044-communication.md)。微信桥仅为开发工具，不进产品。
 约定（**是约定，不是运行时强制**）：能力模块应经注入的 LLM Gateway 调模型而不直连外部 API（[ADR-019](docs/decision.md)）。参考后端不 `require()` 外部社区包；仓内内置模块仍在参考进程内注册。清单里的 permissions 目前只做结构校验，**不参与 dispatch 时的权限强制**。

@@ -31,6 +31,7 @@ mod enroll;
 mod idoris;
 mod module_tools;
 mod offline_db;
+mod os_call;
 mod package_integrity;
 mod query;
 mod runs;
@@ -340,6 +341,14 @@ enum DecideDeleteAction {
 
 #[derive(Subcommand)]
 enum OsAction {
+    /// Call a named operation on sin90 or documents through the running daemon
+    Call {
+        module: String,
+        op: String,
+        /// Operation arguments as a JSON object
+        #[arg(long)]
+        json: Option<String>,
+    },
     /// Explicitly trust a macOS Developer ID team (daemon required; next verification)
     TrustTeam { team_id: String },
     /// Remove an added team; the built-in team cannot be removed (does not stop running modules)
@@ -2648,6 +2657,9 @@ async fn hot_disable_best_effort(name: &str) {
 /// [`cmd_uninstall`] (FU-61: it also does a best-effort hot stop, which needs
 /// the daemon call `os_local`'s shared return shape cannot carry).
 async fn cmd_os(action: OsAction) -> Result<(), String> {
+    if let OsAction::Call { module, op, json } = action {
+        return os_call::run(&module, &op, json.as_deref()).await;
+    }
     // A3-2a: always goes through the daemon (the registry it writes,
     // `attached.json`, is daemon-owned the same way `os.json` is) but has its
     // own request/response shapes and its own `--json`/TTY handling, so it is
@@ -2703,7 +2715,8 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
         // Handled before the daemon lookup above; see `os_local`.
         OsAction::Install { .. } | OsAction::Uninstall { .. } => unreachable!(),
         // Handled at the top of this function, before it ever reaches here.
-        OsAction::Attach { .. }
+        OsAction::Call { .. }
+        | OsAction::Attach { .. }
         | OsAction::Delegate { .. }
         | OsAction::TrustTeam { .. }
         | OsAction::UntrustTeam { .. }
@@ -3994,7 +4007,9 @@ fn offline_hint(path: &str, action: &OsAction) -> String {
         // Unreachable for the same reason as the `Install`/`Uninstall` arms
         // above are commented unreachable in `cmd_os`'s own match: `Attach`
         // returns from `cmd_os` before this function is ever called.
-        OsAction::Attach { .. } | OsAction::Delegate { .. } => unreachable!(),
+        OsAction::Call { .. } | OsAction::Attach { .. } | OsAction::Delegate { .. } => {
+            unreachable!()
+        }
         OsAction::Adopt { name } => late_package_offline_hint("adopt", name),
         OsAction::BundledInstall { name } => late_package_offline_hint("bundled-install", name),
         OsAction::TrustedTeams | OsAction::TrustTeam { .. } | OsAction::UntrustTeam { .. } => {
@@ -4473,6 +4488,14 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn os_call_parses_optional_json_object() {
+        let mut args = vec!["agent24", "os", "call", "sin90", "listDirections"];
+        assert!(Cli::try_parse_from(&args).is_ok());
+        args.extend(["--json", r#"{"limit":2}"#]);
+        assert!(Cli::try_parse_from(&args).is_ok());
+    }
 
     #[test]
     fn restart_hints_kickstart_when_the_launch_agent_is_installed() {
