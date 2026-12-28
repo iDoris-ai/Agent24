@@ -18,6 +18,8 @@ use std::io::{IsTerminal, Write};
 use std::time::Duration;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
+const ENGINES_PATH: &str = "/api/v1/idoris/engines";
+
 #[derive(Subcommand)]
 pub enum IdorisAction {
     /// Show the daemon's managed iDoris status
@@ -455,7 +457,7 @@ async fn verify(ep: &Endpoint) -> Result<Value, Failure> {
 async fn execute(action: IdorisAction, json_output: bool) -> Result<Value, Failure> {
     let (method, path, body) = match action {
         IdorisAction::Status(_) => (Method::GET, "/api/v1/idoris/status", None),
-        IdorisAction::Engines(_) => (Method::GET, "/api/v1/idoris/engines", None),
+        IdorisAction::Engines(_) => (Method::GET, ENGINES_PATH, None),
         IdorisAction::Candidates(_) => (Method::GET, "/api/v1/idoris/omlx/candidates", None),
         IdorisAction::Install { yes, .. } => {
             consent(
@@ -521,13 +523,13 @@ async fn execute(action: IdorisAction, json_output: bool) -> Result<Value, Failu
             // Engine health is optional. A failed lookup must not hide lifecycle status.
             if show_reasons
                 && let Ok(response) =
-                    request(&ep, Method::GET, "/api/v1/idoris/engines", None, None).await
+                    request(&ep, Method::GET, ENGINES_PATH, None, None).await
                 && let Ok(health) = decode::<Engines>(response).await
             {
                 value["engines"] = json!(health.engines);
             }
             Ok(value)
-        } else if path == "/api/v1/idoris/engines" {
+        } else if path == ENGINES_PATH {
             let engines: Engines = decode(response).await?;
             serde_json::to_value(engines).map_err(|_| Failure::local("invalid_response"))
         } else {
