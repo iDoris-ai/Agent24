@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // COMPONENT-SPEC-v1 甲.8. The Rust CI job runs before any pnpm install.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -504,8 +505,32 @@ function compare(hits, baseline) {
   return { counts, added, removed, ok: !added.length && !removed.length };
 }
 
+// --update: rewrite the baseline after code moved, changed or went away. It is
+// a ratchet: it refuses when any module id would have more hits than before,
+// so it can never admit net-new module-specific code. Rewritten entries keep
+// the category and reason of the entry they replace (same file first).
+function rebase(hits, baseline) {
+  const total = list => list.reduce((m, h) => m.set(h.id, (m.get(h.id) ?? 0) + 1), new Map());
+  const before = total(baseline), after = total(hits);
+  const grown = [...after].filter(([id, n]) => n > (before.get(id) ?? 0)).map(([id, n]) => [id, before.get(id) ?? 0, n]);
+  if (grown.length) return { grown, next: null };
+  const key = h => JSON.stringify([h.file, h.rule, h.id, h.snippet]);
+  const kept = new Map();
+  for (const e of baseline) (kept.get(key(e)) ?? kept.set(key(e), []).get(key(e))).push(e);
+  const exact = hits.map(h => kept.get(key(h))?.shift());
+  const spare = [...kept.values()].flat();
+  const next = hits.map((h, n) => {
+    if (exact[n]) return exact[n];
+    let i = spare.findIndex(e => e.id === h.id && e.file === h.file);
+    if (i < 0) i = spare.findIndex(e => e.id === h.id);
+    const from = spare.splice(i, 1)[0];
+    return { file: h.file, rule: h.rule, id: h.id, snippet: h.snippet, category: from.category, reason: from.reason };
+  });
+  return { grown, next };
+}
+
 function selfTest() {
-  const dir = mkdtempSync(path.join(ROOT, '.cs1-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'cs1-'));
   function plant(file, source) {
     const dest = path.join(dir, file);
     mkdirSync(path.dirname(dest), { recursive: true });
@@ -545,6 +570,18 @@ function selfTest() {
     assert.equal(compare([...hits, hits[0]], baseline).added.length, 1);
     assert.equal(compare(hits, [...baseline, baseline[0]]).removed.length, 1);
 
+    // --update: moved or rewritten code keeps its category and reason; growth is refused.
+    const tagged = hits.map((h, n) => ({ ...h, category: n ? 'a' : 'b1', reason: 'r' + n }));
+    assert.deepEqual(rebase(hits, tagged).next, tagged);
+    const moved = hits.map((h, n) => n ? h : { ...h, file: 'rust/crates/core/src/moved.rs', snippet: h.snippet + ' // edited' });
+    const rebased = rebase(moved, tagged);
+    assert.deepEqual(rebased.grown, []);
+    assert.deepEqual([rebased.next[0].category, rebased.next[0].reason, rebased.next[0].snippet], ['b1', 'r0', moved[0].snippet]);
+    assert.equal(compare(moved, rebased.next).ok, true);
+    assert.equal(rebase(hits.slice(1), tagged).next.length, hits.length - 1);
+    assert.deepEqual(rebase([...hits, hits[0]], tagged).grown, [['foo', 6, 7]]);
+    assert.deepEqual(rebase(hits, []).grown, [['foo', 0, 6]]);
+
     plant('rust/crates/core/old.lock.json', '{"id":"old"}');
     plant('locks/expected/ear.yml', 'name: agentear');
     plant('locks/expected/gateway.json', '{"id":"idoris"}');
@@ -579,7 +616,7 @@ function selfTest() {
       'agentear', 'foo', 'foo', 'foo', 'foo', 'foo', 'idoris', 'old', 'old',
       'open-design', 'open-design', 'open-design', 'own-module', 'sin90', 'weknora-lite',
     ]);
-    console.log('self-test: PASS (6 planted hits, stale baseline, duplicates, reason, sources, scope, variants, exclusions, OpenAPI)');
+    console.log('self-test: PASS (6 planted hits, stale baseline, update ratchet, duplicates, reason, sources, scope, variants, exclusions, OpenAPI)');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -596,14 +633,20 @@ function main() {
   console.log(`new=${added.length} stale=${removed.length}`);
   for (const h of added) console.error(`NEW ${h.file}:${h.line ?? 1} [${h.rule} ${h.id}] ${h.snippet}`);
   for (const h of removed) console.error(`STALE delete from ${BASELINE}: ${h.file} [${h.rule} ${h.id}] ${h.snippet}`);
-  // --prune only deletes entries whose code is gone; it never admits a new hit.
-  if (process.argv.includes('--prune') && removed.length) {
-    const gone = new Set(removed);
-    writeFileSync(path.join(ROOT, BASELINE), '[\n' + baseline.filter(e => !gone.has(e)).map(e => '  ' + JSON.stringify(e)).join(',\n') + '\n]\n');
-    console.log(`pruned ${removed.length} stale entries from ${BASELINE}`);
-    if (process.argv.includes('--enforce') && added.length) process.exitCode = 1;
+  if (process.argv.includes('--update')) {
+    const { grown, next } = rebase(hits, baseline);
+    if (grown.length) {
+      for (const [id, was, now] of grown) console.error(`REFUSED ${id}: ${was} -> ${now}; remove the new module-specific code or get the standard changed (COMPONENT-SPEC-v1 甲.7)`);
+      process.exitCode = 1;
+      return;
+    }
+    const file = path.join(ROOT, BASELINE);
+    writeFileSync(file + '.tmp', '[\n' + next.map(e => '  ' + JSON.stringify(e)).join(',\n') + '\n]\n');
+    renameSync(file + '.tmp', file);
+    console.log(`updated ${BASELINE}: ${added.length} rewritten, ${removed.length - added.length} dropped, ${next.length} left`);
     return;
   }
+  if (!ok) console.error(`If this is existing code that moved or changed, run: node scripts/check-kernel-module-ids.mjs --update`);
   if (process.argv.includes('--enforce') && !ok) process.exitCode = 1;
 }
 
