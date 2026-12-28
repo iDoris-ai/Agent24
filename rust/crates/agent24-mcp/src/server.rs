@@ -42,6 +42,7 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, transport::stdio};
 use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
 
 /// How long `agent24_run` waits for a run to reach a terminal state before
 /// giving up (the run itself keeps going on the daemon; only this proxy call
@@ -55,10 +56,10 @@ const RUN_POLL_INTERVAL: Duration = Duration::from_secs(1);
 pub const RUN_TIMEOUT_ENV: &str = "AGENT24_MCP_RUN_TIMEOUT_SECS";
 /// The `_meta` key a 2026-07-28 result carries the server identity under.
 const SERVER_INFO_META_KEY: &str = "io.modelcontextprotocol/serverInfo";
-/// What a caller that cancelled `agent24_run` would be told. rmcp drops the
-/// response to a cancelled request, so this normally never reaches the wire.
-const CANCELLED_BY_CALLER: &str = "cancelled by the caller: stopped waiting (a run already \
-     started is not cancelled and may still be going on the daemon; check in Agent24)";
+/// What a caller that cancelled a call would be told. rmcp drops the response
+/// to a cancelled request, so this normally never reaches the wire.
+const CANCELLED_BY_CALLER: &str = "cancelled by the caller: stopped waiting, and asked the \
+     daemon to cancel a run this call had started (best effort; check in Agent24)";
 
 /// Parse the override: a positive integer number of seconds; anything else
 /// (absent, zero, negative, junk) falls back to the 600s default.
@@ -155,8 +156,8 @@ impl Agent24Server {
                 Cow::Borrowed(
                     "Run a task on this machine's agent24d and return its final output. \
                      Risky actions are approved by the host, not the caller. Cancelling \
-                     this call only stops waiting; a run already started keeps going on \
-                     the host.",
+                     this call stops waiting and asks the host to cancel the run it \
+                     started (best effort; work already done is not undone).",
                 ),
                 run_schema,
             ),
@@ -201,8 +202,9 @@ impl Agent24Server {
         &self,
         args: &Map<String, Value>,
         limit: Duration,
+        cancel: &CancellationToken,
     ) -> Result<String, String> {
-        tokio::time::timeout(limit, self.run(args))
+        tokio::time::timeout(limit, self.run(args, cancel))
             .await
             .unwrap_or_else(|_| {
                 Err(format!(
@@ -213,7 +215,18 @@ impl Agent24Server {
     }
 
     /// Start a run and wait (bounded) for it to finish, returning its output.
-    async fn run(&self, args: &Map<String, Value>) -> Result<String, String> {
+    ///
+    /// When the caller cancels (`cancel`), stop waiting and ask the daemon,
+    /// once, to cancel the run this call created. The create request itself
+    /// is never abandoned half-way: it is short (the HTTP client's own
+    /// timeout bounds it), and dropping it could leave a run nobody holds the
+    /// id of. A cancel that lands while it is in flight is honoured as soon
+    /// as it answers.
+    async fn run(
+        &self,
+        args: &Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<String, String> {
         let Some(prompt) = args.get("prompt").and_then(Value::as_str) else {
             return Err("`prompt` (string) is required".to_owned());
         };
@@ -241,7 +254,34 @@ impl Agent24Server {
             .json()
             .await
             .map_err(|e| format!("bad run response: {e}"))?;
-        self.await_run(&run.id).await
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                self.cancel_run(&run.id);
+                Err(CANCELLED_BY_CALLER.to_owned())
+            }
+            outcome = self.await_run(&run.id) => outcome,
+        }
+    }
+
+    /// Ask the daemon to cancel a run this proxy created. Best effort and in
+    /// the background: the caller has already gone, so a failure is only
+    /// logged. The daemon refuses (404) any run this bridge did not start.
+    fn cancel_run(&self, run_id: &str) {
+        let request = self
+            .http
+            .post(format!("{}/api/v1/runs/{run_id}/cancel", self.base))
+            .bearer_auth((self.token)());
+        let run_id = run_id.to_owned();
+        tokio::spawn(async move {
+            match request.send().await {
+                Ok(res) if res.status().is_success() => {}
+                Ok(res) => {
+                    tracing::warn!(run_id, status = %res.status(), "cancelling the run failed");
+                }
+                Err(error) => tracing::warn!(run_id, %error, "cancelling the run failed"),
+            }
+        });
     }
 
     /// Poll a run's peer view to a terminal state (bounded by
@@ -290,9 +330,16 @@ impl Agent24Server {
 }
 
 impl Agent24Server {
-    async fn dispatch(&self, tool: &str, args: &Map<String, Value>) -> Result<String, String> {
+    /// `cancel` is the caller's cancellation of this one request. Only
+    /// `agent24_run` needs it; the read-only tools are simply dropped.
+    async fn dispatch(
+        &self,
+        tool: &str,
+        args: &Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<String, String> {
         match tool {
-            "agent24_run" => self.run_bounded(args, self.run_timeout).await,
+            "agent24_run" => self.run_bounded(args, self.run_timeout, cancel).await,
             "agent24_list_tools" => self.get("/api/v1/tools").await,
             "agent24_list_runs" if self.enrolled => self.get("/api/v1/peer/runs").await,
             "agent24_list_runs" => Ok(r#"{"runs":[]}"#.into()),
@@ -351,12 +398,17 @@ impl ServerHandler for Agent24Server {
     ) -> Result<CallToolResponse, McpError> {
         let args = request.arguments.unwrap_or_default();
         // rmcp only cancels the request's token when the caller cancels; the
-        // handler has to stop itself. Dropping `dispatch` ends the run poll at
-        // once. The run is left alone: this bridge holds no right to cancel it.
-        let outcome = tokio::select! {
-            biased;
-            () = context.ct.cancelled() => Err(CANCELLED_BY_CALLER.to_owned()),
-            outcome = self.dispatch(request.name.as_ref(), &args) => outcome,
+        // handler has to stop itself. `agent24_run` watches the token on its
+        // own, so it can finish creating the run and then cancel it; the
+        // read-only tools are dropped here.
+        let outcome = if request.name == "agent24_run" {
+            self.dispatch("agent24_run", &args, &context.ct).await
+        } else {
+            tokio::select! {
+                biased;
+                () = context.ct.cancelled() => Err(CANCELLED_BY_CALLER.to_owned()),
+                outcome = self.dispatch(request.name.as_ref(), &args, &context.ct) => outcome,
+            }
         };
         // Tool-level failures are returned as caller-visible error results, not
         // protocol errors (which MCP clients render opaquely).
@@ -419,7 +471,7 @@ mod tests {
         let server = Agent24Server::new(format!("http://127.0.0.1:{port}"), "t".to_owned());
         let args = json!({ "prompt": "hi" }).as_object().cloned().unwrap();
         let err = server
-            .run_bounded(&args, Duration::from_millis(300))
+            .run_bounded(&args, Duration::from_millis(300), &CancellationToken::new())
             .await
             .unwrap_err();
         assert!(err.contains("did not complete within"), "{err}");
@@ -500,6 +552,15 @@ mod tests {
     async fn routed_daemon(
         routes: Vec<(&'static str, u16, String)>,
     ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        slow_create_daemon(routes, Duration::ZERO).await
+    }
+
+    /// [`routed_daemon`], but `POST /api/v1/runs` answers only after
+    /// `create_delay` (its request line is recorded on arrival).
+    async fn slow_create_daemon(
+        routes: Vec<(&'static str, u16, String)>,
+        create_delay: Duration,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -517,6 +578,9 @@ mod tests {
                     let line = request.lines().next().unwrap_or_default().to_owned();
                     if let Ok(mut v) = cap.lock() {
                         v.push(line.clone());
+                    }
+                    if line.starts_with("POST /api/v1/runs ") {
+                        tokio::time::sleep(create_delay).await;
                     }
                     let (status, body) = routes
                         .iter()
@@ -588,7 +652,10 @@ mod tests {
     async fn an_ordinary_run_returns_its_output_from_the_peer_view() {
         let (base, seen) = routed_daemon(full_routes(peer_run("completed", false))).await;
         let server = Agent24Server::new(base, "tok".to_owned());
-        let text = server.dispatch("agent24_run", &run_args()).await.unwrap();
+        let text = server
+            .dispatch("agent24_run", &run_args(), &CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(text, format!("output {SECRET}"));
         let paths = read_paths(&seen);
         assert!(
@@ -605,7 +672,7 @@ mod tests {
         let (base, _) = routed_daemon(full_routes(peer_run("failed", false))).await;
         let server = Agent24Server::new(base, "tok".to_owned());
         let err = server
-            .dispatch("agent24_run", &run_args())
+            .dispatch("agent24_run", &run_args(), &CancellationToken::new())
             .await
             .unwrap_err();
         assert_eq!(err, format!("internal: error {SECRET}"));
@@ -617,7 +684,7 @@ mod tests {
             let (base, seen) = routed_daemon(full_routes(peer_run(status, true))).await;
             let server = Agent24Server::new(base, "tok".to_owned());
             let err = server
-                .dispatch("agent24_run", &run_args())
+                .dispatch("agent24_run", &run_args(), &CancellationToken::new())
                 .await
                 .unwrap_err();
             assert_eq!(err, format!("run {status}: withheld by agent24d"));
@@ -640,7 +707,7 @@ mod tests {
         .await;
         let server = Agent24Server::new(base, "tok".to_owned());
         let err = server
-            .dispatch("agent24_run", &run_args())
+            .dispatch("agent24_run", &run_args(), &CancellationToken::new())
             .await
             .unwrap_err();
         assert!(err.contains("409"), "{err}");
@@ -657,7 +724,7 @@ mod tests {
         .await;
         let server = Agent24Server::new(base, "shared".to_owned());
         let text = server
-            .dispatch("agent24_list_runs", &Map::new())
+            .dispatch("agent24_list_runs", &Map::new(), &CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(text, r#"{"runs":[]}"#);
@@ -669,7 +736,7 @@ mod tests {
         let (base, seen) = routed_daemon(full_routes(peer_run("completed", true))).await;
         let server = Agent24Server::with_token_provider(base, || "tok".to_owned());
         let text = server
-            .dispatch("agent24_list_runs", &Map::new())
+            .dispatch("agent24_list_runs", &Map::new(), &CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(text, r#"{"runs":[]}"#);
@@ -685,7 +752,10 @@ mod tests {
             let (base, _) =
                 routed_daemon(vec![(route, 500, format!(r#"{{"leak":"{SECRET}"}}"#))]).await;
             let server = Agent24Server::with_token_provider(base, || "tok".to_owned());
-            let err = server.dispatch(tool, &Map::new()).await.unwrap_err();
+            let err = server
+                .dispatch(tool, &Map::new(), &CancellationToken::new())
+                .await
+                .unwrap_err();
             assert!(err.contains("500"), "{tool}: {err}");
             assert!(!err.contains(SECRET), "{tool}: {err}");
         }
@@ -736,7 +806,7 @@ mod tests {
                 polled_daemon(vec![peer_run("running", false), peer_run(status, true)]).await;
             let server = Agent24Server::new(base, "tok".to_owned());
             let err = server
-                .dispatch("agent24_run", &run_args())
+                .dispatch("agent24_run", &run_args(), &CancellationToken::new())
                 .await
                 .unwrap_err();
             assert_eq!(err, format!("run {status}: withheld by agent24d"));
@@ -978,30 +1048,101 @@ mod tests {
         panic!("agent24_run never polled: {:?}", read_paths(&seen));
     }
 
-    /// D②: when the caller cancels `agent24_run`, the proxy stops polling at
-    /// once. It does not cancel the run (this bridge may not), and it sends
-    /// nothing more for the cancelled request.
-    #[tokio::test]
-    async fn a_cancelled_run_call_stops_polling_and_leaves_the_run_alone() {
-        let (mut peer, seen) = waiting_on_a_run().await;
+    fn cancels(seen: &std::sync::Mutex<Vec<String>>) -> usize {
+        read_paths(seen)
+            .iter()
+            .filter(|line| line.starts_with("POST /api/v1/runs/run_1/cancel "))
+            .count()
+    }
+
+    async fn cancel_request_7(peer: &mut RawPeer) {
         peer.send(json!({
             "jsonrpc": "2.0", "method": "notifications/cancelled",
             "params": { "requestId": 7, "reason": "caller gave up" }
         }))
         .await;
+    }
+
+    /// D②: when the caller cancels `agent24_run`, the proxy stops polling at
+    /// once, asks the daemon exactly once to cancel the run that call
+    /// created, and sends nothing more for the cancelled request.
+    #[tokio::test]
+    async fn a_cancelled_run_call_stops_polling_and_cancels_its_run_once() {
+        let (mut peer, seen) = waiting_on_a_run().await;
+        assert_eq!(cancels(&seen), 0);
+        cancel_request_7(&mut peer).await;
         // Let a poll already on the wire land, then watch three intervals.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let at_cancel = polls(&seen);
         assert!(peer.next(RUN_POLL_INTERVAL * 3).await.is_none());
         assert_eq!(polls(&seen), at_cancel, "{:?}", read_paths(&seen));
-        let paths = read_paths(&seen);
-        assert!(!paths.iter().any(|p| p.contains("/cancel")), "{paths:?}");
+        assert_eq!(cancels(&seen), 1, "{:?}", read_paths(&seen));
+        // Only the run this call created:
+        // no other write went out.
+        let writes = read_paths(&seen)
+            .iter()
+            .filter(|line| line.starts_with("POST "))
+            .count();
+        assert_eq!(writes, 2, "{:?}", read_paths(&seen));
 
         // The connection is still usable after the cancel.
         let listed = peer
             .request(json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/list" }))
             .await;
         assert_eq!(listed["tools"].as_array().unwrap().len(), 3);
+    }
+
+    /// The cancel lands while `POST /api/v1/runs` is still in flight: the
+    /// proxy lets the create answer, then cancels that run, and never polls.
+    #[tokio::test]
+    async fn a_cancel_during_run_create_still_cancels_the_created_run() {
+        let (base, seen) = slow_create_daemon(
+            full_routes(peer_run("running", false)),
+            Duration::from_millis(500),
+        )
+        .await;
+        let mut peer = RawPeer::start(Agent24Server::new(base, "tok".to_owned()));
+        peer.legacy_handshake().await;
+        peer.send(json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "agent24_run", "arguments": { "prompt": "do it" } }
+        }))
+        .await;
+        for _ in 0..100 {
+            if !read_paths(&seen).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(read_paths(&seen).len(), 1, "{:?}", read_paths(&seen));
+        cancel_request_7(&mut peer).await;
+        // Still inside the create: nothing may be cancelled yet (no id).
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(cancels(&seen), 0, "{:?}", read_paths(&seen));
+        assert!(peer.next(Duration::from_millis(1500)).await.is_none());
+        assert_eq!(cancels(&seen), 1, "{:?}", read_paths(&seen));
+        assert_eq!(polls(&seen), 0, "{:?}", read_paths(&seen));
+    }
+
+    /// A run that was never created (the daemon refused it) leaves nothing
+    /// to cancel, cancelled call or not.
+    #[tokio::test]
+    async fn a_cancelled_call_whose_run_was_never_created_sends_no_cancel() {
+        let (base, seen) = slow_create_daemon(
+            vec![("POST /api/v1/runs", 503, String::new())],
+            Duration::from_millis(300),
+        )
+        .await;
+        let server = Agent24Server::new(base, "tok".to_owned());
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = server
+            .dispatch("agent24_run", &run_args(), &cancel)
+            .await
+            .unwrap_err();
+        assert!(err.contains("run create failed"), "{err}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(read_paths(&seen).len(), 1, "{:?}", read_paths(&seen));
     }
 
     /// Control for the test above: with no cancel the proxy keeps polling
@@ -1013,6 +1154,7 @@ mod tests {
         let before = polls(&seen);
         assert!(peer.next(RUN_POLL_INTERVAL * 3).await.is_none());
         assert!(polls(&seen) >= before + 2, "{:?}", read_paths(&seen));
+        assert_eq!(cancels(&seen), 0, "{:?}", read_paths(&seen));
     }
 
     /// End-to-end through the ACTUAL MCP protocol: a real rmcp client, connected

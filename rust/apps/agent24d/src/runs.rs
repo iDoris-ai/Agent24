@@ -1412,8 +1412,31 @@ pub async fn put_run_outcome(
     }
 }
 
-pub async fn cancel_run(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+/// A bridge (`agent24 mcp` / `agent24 acp`) may cancel only a run it started;
+/// any other id is 404, the same answer `GET /peer/runs/{id}` gives it. A
+/// request with no authorization (legacy single token, in-process callers)
+/// carries no bridge identity and is not narrowed.
+pub async fn cancel_run(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    auth: Option<Extension<Authorization>>,
+) -> Response {
+    // A bridge sees a run only through the peer view, which withholds content
+    // by source (ADR-K1-02 §2.4). Its cancel answer therefore carries the id
+    // and status and nothing else, also for a run that had already finished.
+    let bridge = auth
+        .is_some()
+        .then(|| crate::peer_runs::bridge_scope(&state, auth))
+        .flatten();
+    if bridge.as_ref().is_some_and(|owned| !owned.contains(&id)) {
+        return error_response(StatusCode::NOT_FOUND, "not_found", &format!("run {id}"));
+    }
     match state.runs.cancel_run(&id).await {
+        Ok(run) if bridge.is_some() => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "id": run.id, "status": run.status })),
+        )
+            .into_response(),
         Ok(run) => (StatusCode::ACCEPTED, Json(run)).into_response(),
         Err(err) => map_agent_error(err),
     }

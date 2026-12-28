@@ -2,7 +2,7 @@
 //!
 //! One status model for every component. The daemon reads the sources it owns (iDoris, the
 //! Hyphae daemon, attached modules, the Documents package, other domain OS modules, Knowledge,
-//! configured MCP servers and Ark). Only Open Design and WeKnora Lite accept desktop
+//! configured MCP servers and the resident locks). Only Open Design and WeKnora Lite accept desktop
 //! reports. WeKnora Lite has no reporter yet, so that row reads `not_reported`.
 //! The old status routes stay as they are and are not called from here; for iDoris, Hyphae,
 //! attached modules and Documents this route reads the same objects (`IdorisHost`, the comm
@@ -1288,11 +1288,14 @@ fn resident_items(state: &AppState) -> Vec<Item> {
                 i.reason = status.reason;
                 i.detail = status.port.map(|port| json!({ "port": port }));
                 i.ui = status.ui;
-                if let Some(lock) = component.release_lock() {
-                    i.provides = Item::provides_of(lock);
-                }
+                i.provides = Item::provides_of(component.lock());
             })
         })
+        // A resident lock with no asset for this platform is listed, not hidden.
+        .chain(state.resident_components.unsupported().map(|id| {
+            Item::new(id, Form::Resident, ComponentState::Absent)
+                .with(|i| i.reason = Some("platform_unsupported".into()))
+        }))
         .collect()
 }
 
@@ -1306,12 +1309,6 @@ async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
     items.push(desktop_item(state, "open-design", now));
     items.push(desktop_item(state, "weknora-lite", now));
     items.extend(resident_items(state));
-    if state.resident_components.get("ark").is_none() {
-        items.push(
-            Item::new("ark", Form::Resident, ComponentState::Absent)
-                .with(|i| i.reason = Some("platform_unsupported".into())),
-        );
-    }
     items.extend(mcp_items(state));
     dedupe_component_ids(&mut items);
     overlay_kernel_consent(state, &mut items).await;

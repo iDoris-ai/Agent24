@@ -29,10 +29,7 @@ use tokio::{task::JoinHandle, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::{ResidentComponent, ResidentError, ResidentRegistry, detached};
-use crate::{
-    ComponentState,
-    lock::{Start, Ui},
-};
+use crate::{ComponentState, lock::Start};
 
 /// An `on_demand` component nothing has used for this long is stopped. One value for
 /// every component.
@@ -385,15 +382,6 @@ impl ResidentRegistry {
             if let Some(component) = Arc::get_mut(component) {
                 component.timing = timing;
             }
-        }
-    }
-
-    /// Give the registered component `id` the interface its lock declares, for a lock
-    /// that does not reach the registry in the generic format yet. Must be called while
-    /// the registry is being built.
-    pub(super) fn declare_ui(&mut self, id: &str, ui: Option<Ui>) {
-        if let Some(component) = self.components.get_mut(id).and_then(Arc::get_mut) {
-            component.ui = ui;
         }
     }
 

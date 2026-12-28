@@ -27,6 +27,9 @@ impl BridgeRole {
             (self, method, template),
             (_, "POST", "/api/v1/runs")
                 | (_, "GET", "/api/v1/peer/runs/{id}")
+                // Owner-scoped in the handler: `runs::cancel_run` answers 404
+                // for any run this bridge did not start.
+                | (_, "POST", "/api/v1/runs/{id}/cancel")
                 | (Self::Acp, "POST", "/api/v1/sessions")
                 | (Self::Acp, "GET", "/api/v1/events")
                 | (Self::Mcp, "GET", "/api/v1/tools" | "/api/v1/peer/runs")

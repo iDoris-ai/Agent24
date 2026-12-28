@@ -289,3 +289,124 @@ async fn a_bridge_keeps_only_its_runs_after_renewal() {
         .unwrap();
     assert!(matches!(closed, Some(Ok(Frame::Close(_)))));
 }
+
+/// `POST /runs/{id}/cancel` as `token`, returning the HTTP status.
+async fn cancel(f: &Fixture, token: &IssuedToken, id: &str) -> StatusCode {
+    reqwest::Client::new()
+        .post(format!("http://{}/api/v1/runs/{id}/cancel", f.addr))
+        .bearer_auth(token.secret.as_str())
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+/// The run's status as the host shell reads it.
+async fn status(f: &Fixture, id: &str) -> String {
+    let run: Value = reqwest::Client::new()
+        .get(format!("http://{}/api/v1/runs/{id}", f.addr))
+        .bearer_auth(f.shell.secret.as_str())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    run["status"].as_str().unwrap().to_owned()
+}
+
+async fn held(f: &Fixture, token: &IssuedToken) -> String {
+    let id = f.post(token, "runs", json!({"prompt":"wait"})).await;
+    tokio::time::timeout(Duration::from_secs(5), f.model.entered.notified())
+        .await
+        .unwrap();
+    id
+}
+
+async fn ends_cancelled(f: &Fixture, id: &str) {
+    for _ in 0..250 {
+        if status(f, id).await == "cancelled" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("run {id} is {}, not cancelled", status(f, id).await);
+}
+
+/// The body of a cancel answer.
+async fn cancel_body(f: &Fixture, token: &IssuedToken, id: &str) -> Value {
+    reqwest::Client::new()
+        .post(format!("http://{}/api/v1/runs/{id}/cancel", f.addr))
+        .bearer_auth(token.secret.as_str())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// A bridge reads runs only through the peer view, which withholds content.
+/// Its cancel answer carries the id and status and nothing else, also when the
+/// run had already ended; the host shell still gets the whole run.
+#[tokio::test]
+async fn a_bridge_cancel_answer_carries_no_run_content() {
+    let f = Fixture::new().await;
+    let own = f.held_run().await;
+
+    let first = cancel_body(&f, &f.bridge, &own).await;
+    ends_cancelled(&f, &own).await;
+    let again = cancel_body(&f, &f.bridge, &own).await; // already ended
+    for body in [&first, &again] {
+        let mut keys: Vec<_> = body
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["id", "status"], "{body}");
+        assert_eq!(body["id"], own.as_str());
+    }
+    assert_eq!(again["status"], "cancelled");
+
+    let host = cancel_body(&f, &f.shell, &own).await;
+    assert!(
+        host.get("input").is_some(),
+        "the host shell reads the whole run: {host}"
+    );
+}
+
+/// A bridge may cancel a run it started and nothing else: another bridge's
+/// run, the host's run and an unknown id all answer 404 and stay untouched.
+#[tokio::test]
+async fn a_bridge_cancels_only_the_runs_it_started() {
+    let f = Fixture::new().await;
+    let mut peer = f.peer.clone();
+    peer.bridge = Some(BridgeRole::Mcp);
+    peer.conn_id = "mcp-a".into();
+    let a = f.state.first_party.as_ref().unwrap().issue(&peer).unwrap();
+    let own = held(&f, &a).await;
+    let theirs = f.held_run().await; // the ACP bridge's
+    let hosts = held(&f, &f.shell).await;
+
+    for id in [theirs.as_str(), hosts.as_str(), "run_missing"] {
+        assert_eq!(cancel(&f, &a, id).await, StatusCode::NOT_FOUND, "{id}");
+    }
+    assert_eq!(status(&f, &theirs).await, "running");
+    assert_eq!(status(&f, &hosts).await, "running");
+    assert_eq!(status(&f, &own).await, "running");
+
+    assert_eq!(cancel(&f, &a, &own).await, StatusCode::ACCEPTED);
+    ends_cancelled(&f, &own).await;
+    assert_eq!(status(&f, &theirs).await, "running");
+    assert_eq!(status(&f, &hosts).await, "running");
+
+    // The ACP role has the same right over its own run, and the host shell
+    // still cancels any run.
+    assert_eq!(cancel(&f, &f.bridge, &own).await, StatusCode::NOT_FOUND);
+    assert_eq!(cancel(&f, &f.bridge, &theirs).await, StatusCode::ACCEPTED);
+    ends_cancelled(&f, &theirs).await;
+    assert_eq!(cancel(&f, &f.shell, &hosts).await, StatusCode::ACCEPTED);
+    ends_cancelled(&f, &hosts).await;
+}

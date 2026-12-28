@@ -51,13 +51,9 @@ const KERNEL_OWNED_IDS: &[&str] = &["knowledge"];
 /// the embedded locks, the same-repository package catalog, `locks/expected/*`
 /// and the kernel's own ids.
 ///
-/// CS-2 moved the locks to `locks/` and added `VerifiedLock`, but no embedded
-/// lock index: each file is still named here with its own `include_str!`.
+/// The resident locks come from the generic lifecycle's data list
+/// (`component_lifecycle::LOCKS`); iDoris and Hyphae are still named here.
 fn identity_sources() -> Vec<Reserved> {
-    #[derive(Deserialize)]
-    struct IdOnly {
-        id: String,
-    }
     let resident = |id: String, provides: Vec<String>, which: &str| Reserved {
         id,
         origin: Origin::Resident,
@@ -69,11 +65,6 @@ fn identity_sources() -> Vec<Reserved> {
             .unwrap_or_else(|err| panic!("compiled-in {which} is not a component lock: {err}"));
         let provides = lock.provides.into_iter().map(|p| p.id).collect();
         resident(lock.id, provides, which)
-    };
-    let id_only = |json: &str, which: &'static str| {
-        let lock: IdOnly = serde_json::from_str(json)
-            .unwrap_or_else(|err| panic!("compiled-in {which} has no id: {err}"));
-        resident(lock.id, Vec::new(), which)
     };
     let package = |json: &str, which: &'static str| {
         let catalog: CompiledCatalog = serde_json::from_str(json)
@@ -94,11 +85,12 @@ fn identity_sources() -> Vec<Reserved> {
         .into_iter()
         .map(|(json, which)| lock(json, which))
         .collect();
+    sources.extend(
+        crate::component_lifecycle::LOCKS
+            .iter()
+            .map(|json| lock(json, "embedded resident lock")),
+    );
     sources.extend([
-        id_only(
-            include_str!("../../../../locks/ark.lock.json"),
-            "embedded lock read for its id only",
-        ),
         package(compiled_catalog(), "component.json"),
         expected(
             include_str!("../../../../locks/expected/open-design.json"),
