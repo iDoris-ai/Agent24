@@ -117,6 +117,9 @@ const POLICIES: &[RoutePolicy] = &[
     elevated("POST", "/api/v1/components/{id}/install", Operation::ComponentInstall, LegacyElevation::Historical),
     elevated("POST", "/api/v1/components/{id}/start", Operation::ComponentInstall, LegacyElevation::Historical),
     elevated("POST", "/api/v1/components/{id}/stop", Operation::ComponentInstall, LegacyElevation::Historical),
+    // Ensure takes a component id and a lease id, nothing else. It starts only an
+    // installed component from its embedded lock; installing stays elevated.
+    row("POST", "/api/v1/components/{id}/ensure", Operation::ComponentEnsure, AssuranceLevel::Everyday),
     row("GET", "/api/v1/components/{id}/content", Operation::ComponentsRead, AssuranceLevel::Everyday),
     // Download and cancel accept only a component id and a content id, never a URL.
     // The component's lock fixes the source URL and filename, and writes stay in

@@ -8,8 +8,16 @@ export interface ArkComponentDeps extends ElevatingDeps {
 }
 
 type Catalog = components['schemas']['ComponentContentStatus']
+type Ensured = components['schemas']['ComponentEnsureResult']
+/** 谁在用阅读器：方舟页面开着，或阅读器窗口开着。 */
+export type ArkHolder = 'page' | 'reader'
 type WorkItem = { kind: 'runtime' } | { kind: 'pack'; pack: { id: string; bytes: number }; watching?: boolean }
 const collection = '/api/v1/components/ark/content'
+const ensurePath = '/api/v1/components/ark/ensure'
+/** 租约续期间隔；内核那边 150 秒不续就算放手。 */
+const RENEW_MS = 60_000
+const READY_POLL_MS = 300
+const READY_WAIT_MS = 90_000
 
 /** 内核的通用内容条目 → 界面用的资料包（`name` 即标题；没标语言的给空串）。 */
 function packView(item: Catalog['items'][number]): ArkPackView {
@@ -24,13 +32,16 @@ function packView(item: Catalog['items'][number]): ArkPackView {
   }
 }
 
-const lifecycle = { install: 'installed', start: 'ready', stop: 'stopped' } as const
+const lifecycle = { install: 'installed', stop: 'stopped' } as const
 
-function readerUrl(port: unknown): string {
-  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('Invalid Ark reader port')
+/** 阅读器地址只认内核给的 `ui.url`，且必须是本机回环上的 http 地址。 */
+function readerUrl(url: unknown): string {
+  let parsed: URL | null = null
+  try { parsed = typeof url === 'string' ? new URL(url) : null } catch { parsed = null }
+  if (!parsed || parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1' || !parsed.port || parsed.username || parsed.password) {
+    throw new Error('Invalid Ark reader address')
   }
-  return `http://127.0.0.1:${port}/`
+  return parsed.href
 }
 
 export function unavailableArkStatus(error: string): ArkStatus {
@@ -41,12 +52,13 @@ export function unavailableArkStatus(error: string): ArkStatus {
     progress: null,
     error,
     serverUrl: null,
+    starting: false,
   }
 }
 
 /** 非 macOS：清单里只有 macOS 的 kiwix-serve，不显示下载入口。 */
 export function unsupportedArkStatus(): ArkStatus {
-  return { state: 'unsupported', runtimeInstalled: false, packs: [], progress: null, error: null, serverUrl: null }
+  return { state: 'unsupported', runtimeInstalled: false, packs: [], progress: null, error: null, serverUrl: null, starting: false }
 }
 
 /**
@@ -74,16 +86,25 @@ export class ArkComponent {
   private serverUrl: string | null = null
   private watching = false
   private openTail: Promise<void> = Promise.resolve()
+  private readonly holders = new Set<ArkHolder>()
+  private lease: string | null = null
+  private renewTimer: ReturnType<typeof setInterval> | null = null
+  private rising: Promise<string> | null = null
+  /** 阅读器窗口是否开着（由 openNow 打开、主进程报告关闭）。 */
+  private readerWindow = false
+  private starting = false
 
   constructor(private readonly deps: ArkComponentDeps) {}
 
-  private async request<T>(method: 'GET' | 'POST' | 'DELETE', path: string): Promise<T> {
+  private async request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
     const opts = method === 'GET' ? {} : { timeoutMs: 300_000 }
     let result
-    if (method === 'POST' && path.startsWith(collection + '/')) {
+    // 日常档：内容下载/取消、ensure。不弹确认。
+    if (method === 'POST' && (path.startsWith(collection + '/') || path === ensurePath)) {
       const conn = this.deps.connection()
       if (!conn) throw new Error('Backend daemon is not ready')
-      result = await (this.deps.send ?? proxyRequest)(conn, { method, path }, opts)
+      const req = body === undefined ? { method, path } : { method, path, body }
+      result = await (this.deps.send ?? proxyRequest)(conn, req, opts)
     } else {
       result = await sendElevating({ method, path }, opts, this.deps)
     }
@@ -97,14 +118,14 @@ export class ArkComponent {
   private async refresh(): Promise<boolean> {
     const list = await this.request<components['schemas']['ComponentList']>('GET', '/api/v1/components')
     const ark = list.components.find((item) => item.id === 'ark')
-    // Service-mode component rows omit form and port. Only a lifecycle
-    // response can supply the reader port on that connection.
+    // Service-mode component rows omit form. The reader address is the kernel's
+    // `ui.url` on either kind of row; the desktop never builds it.
     if (!ark || ('form' in ark ? ark.form !== 'resident' : !this.deps.elevation())) {
       throw new Error('Ark is unavailable')
     }
-    if (ark.state !== 'ready') this.serverUrl = null
-    else if ('form' in ark) this.serverUrl = readerUrl(ark.detail?.port)
-    this.runtimeInstalled = ['installed', 'ready', 'stopped'].includes(ark.state)
+    this.serverUrl = ark.state === 'ready' && ark.ui ? readerUrl(ark.ui.url) : null
+    // `stopping`：内核正在停（比如空闲自动停），ensure 会排在它后面重新起。
+    this.runtimeInstalled = ['installed', 'starting', 'ready', 'stopping', 'stopped'].includes(ark.state)
     this.catalog = await this.request('GET', collection)
     return ark.state === 'ready'
   }
@@ -112,8 +133,96 @@ export class ArkComponent {
   private async changeRuntime(action: keyof typeof lifecycle): Promise<void> {
     const result = await this.request<components['schemas']['ComponentLifecycleResult']>('POST', `/api/v1/components/ark/${action}`)
     if (result.id !== 'ark' || result.state !== lifecycle[action]) throw new Error('Unexpected Ark response')
-    this.serverUrl = action === 'start' ? readerUrl(result.port) : null
+    this.serverUrl = null
     this.runtimeInstalled = true
+  }
+
+  /** 调一次 ensure：没在跑就让内核去起，立即返回；顺带取得或续期租约。 */
+  private async ensure(): Promise<Ensured> {
+    const result = await this.request<Ensured>('POST', ensurePath, this.lease ? { lease: this.lease } : {})
+    if (result.id !== 'ark') throw new Error('Unexpected Ark response')
+    this.lease = result.lease ?? null
+    return result
+  }
+
+  /** 等阅读器就绪，返回内核给的地址。期间状态为「正在启动」。同时只有一轮在等。 */
+  private bringUp(): Promise<string> {
+    this.rising ??= (async () => {
+      this.starting = true
+      this.emit()
+      try {
+        const deadline = Date.now() + READY_WAIT_MS
+        let starts = 0
+        for (;;) {
+          const result = await this.ensure()
+          if (result.state === 'ready' && result.ui) {
+            this.serverUrl = readerUrl(result.ui.url)
+            return this.serverUrl
+          }
+          if (result.state !== 'starting') throw new Error('Ark is not ready')
+          // 第二次还要重新起，说明上一次没起来。
+          if (result.started && ++starts > 1) throw new Error('Ark failed to start')
+          if (Date.now() >= deadline) throw new Error('Ark did not become ready in time')
+          await new Promise(resolve => setTimeout(resolve, READY_POLL_MS))
+        }
+      } finally {
+        this.starting = false
+        this.rising = null
+        this.emit()
+      }
+    })()
+    return this.rising
+  }
+
+  private canRun(): boolean {
+    return this.runtimeInstalled && this.catalog.items.some(pack => pack.installed)
+  }
+
+  private hold(who: ArkHolder): void {
+    this.holders.add(who)
+    this.renewTimer ??= setInterval(() => {
+      // 续期失败不打扰界面：下一轮再续，过期了内核按空闲处理。
+      if (this.lease) void this.ensure().catch(() => undefined)
+    }, RENEW_MS)
+  }
+
+  /** 方舟页面打开：有可读的资料就让内核把阅读器起起来，并在页面开着期间持有租约。 */
+  async enter(who: ArkHolder = 'page'): Promise<ArkStatus> {
+    this.hold(who)
+    try {
+      if (!this.task) await this.refresh()
+      if (this.canRun() && !this.catalog.needs_restart) {
+        void this.bringUp().catch((error: unknown) => {
+          this.lastError = (error as Error).message
+          this.emit()
+        })
+      }
+    } catch (error) {
+      return unavailableArkStatus((error as Error).message)
+    }
+    return this.snapshot()
+  }
+
+  /** 页面或阅读器窗口关闭：都不在用了就把租约还回去，之后由内核按空闲停掉。 */
+  async leave(who: ArkHolder = 'page'): Promise<void> {
+    this.holders.delete(who)
+    if (this.holders.size) return
+    if (this.renewTimer) clearInterval(this.renewTimer)
+    this.renewTimer = null
+    await this.rising?.catch(() => undefined)
+    // 等的这一会儿里又有人用上了（比如阅读器窗口打开）：租约是它的，不动。
+    if (this.holders.size) return
+    const lease = this.lease
+    this.lease = null
+    if (lease) {
+      await this.request('POST', ensurePath, { lease, release: true }).catch(() => undefined)
+    }
+  }
+
+  /** 主进程报告阅读器窗口关了。只有当前那个窗口关闭才算数。 */
+  async readerClosed(): Promise<void> {
+    this.readerWindow = false
+    await this.leave('reader')
   }
 
   onProgress(cb: (status: ArkStatus) => void): () => void {
@@ -149,6 +258,7 @@ export class ArkComponent {
       progress: this.task ? this.progress : null,
       error: this.task ? null : this.lastError,
       serverUrl: this.serverUrl,
+      starting: this.starting,
     }
   }
 
@@ -203,6 +313,8 @@ export class ArkComponent {
 
   shutdown(): void {
     this.task?.abort(this.watching ? 'detach' : 'cancel')
+    if (this.renewTimer) clearInterval(this.renewTimer)
+    this.renewTimer = null
   }
 
   private start(items: WorkItem[]): void {
@@ -275,13 +387,20 @@ export class ArkComponent {
       if (!this.runtimeInstalled || !this.catalog.items.some(pack => pack.installed)) {
         throw new Error('Ark is not ready')
       }
-      // Kiwix reads its list of ZIM files only at startup.
-      if (running && (this.catalog.needs_restart || !this.serverUrl)) await this.changeRuntime('stop')
-      if (!this.serverUrl) await this.changeRuntime('start')
+      // The reader reads its list of content files only at startup.
+      if (running && this.catalog.needs_restart) await this.changeRuntime('stop')
+      // The reader window holds the lease from here until main reports it closed.
+      this.hold('reader')
+      const url = await this.bringUp()
       this.lastError = null
-      this.deps.openWindow(this.serverUrl!)
+      // 等就绪期间旧窗口可能已经关掉并放了手：要打开的窗口在这里重新持有，
+      // 与打开之间没有 await。
+      this.hold('reader')
+      this.readerWindow = true
+      this.deps.openWindow(url)
     } catch (error) {
       this.lastError = (error as Error).message
+      if (!this.readerWindow) await this.leave('reader')
     }
     this.emit()
     return this.snapshot()

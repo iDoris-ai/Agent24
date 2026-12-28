@@ -1938,6 +1938,21 @@ enum ComponentsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Make sure an installed component is running, without waiting for it. Answers
+    /// not_installed, starting or ready, and a lease that expires unless renewed
+    Ensure {
+        #[arg(value_parser = component_content::name)]
+        id: String,
+        /// Renew this lease instead of taking a new one
+        #[arg(long, value_parser = component_content::name)]
+        lease: Option<String>,
+        /// Give the lease back; starts nothing
+        #[arg(long, requires = "lease")]
+        release: bool,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
     /// List, download, cancel or remove the content files a component declares
     Content {
         #[command(subcommand)]
@@ -1990,7 +2005,9 @@ fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, Stri
             format!("/api/v1/components/{id}/stop"),
             *json,
         ),
-        ComponentsAction::List { .. } | ComponentsAction::Content { .. } => return None,
+        ComponentsAction::List { .. }
+        | ComponentsAction::Ensure { .. }
+        | ComponentsAction::Content { .. } => return None,
     })
 }
 
@@ -2062,6 +2079,17 @@ async fn cmd_components(action: ComponentsAction) -> Result<(), String> {
         ComponentsAction::List { json } => json,
         ComponentsAction::Content { action, json } => {
             return component_content::run(action, json).await;
+        }
+        ComponentsAction::Ensure {
+            id,
+            lease,
+            release,
+            json,
+        } => {
+            let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
+            let result = component_content::ensure(&ep, &id, lease.as_deref(), release, json).await;
+            finish(ep).await;
+            return result;
         }
         _ => return Err("not a components action".to_owned()),
     };

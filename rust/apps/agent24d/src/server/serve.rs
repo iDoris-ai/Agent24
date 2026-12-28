@@ -192,6 +192,7 @@ pub async fn serve(
     // Built before the shutdown task so that task owns stopping them from the start.
     let resident_components = Arc::new(crate::component_lifecycle::registry(&state_dir));
     state.resident_components = Arc::clone(&resident_components);
+    let scheduled_components = Arc::clone(&resident_components);
     let (attach_registry_cell, comm_daemon_slot, stopping) = serve_steps::spawn_ordered_shutdown(
         &shutdown,
         &host,
@@ -315,6 +316,8 @@ pub async fn serve(
         return Ok(());
     };
     crate::component_activation::spawn_after_ready(&host, warmup_store, cancel.clone());
+    // Lock-run components start by their declared `start`, never before this line.
+    crate::component_lifecycle::spawn_after_ready(&scheduled_components, cancel.clone());
     // After the ready line. Awaiting the probe here would hold startup on the
     // embedding server (cold load, or a connection that never answers).
     if let (Some(backfill), Some(model_router)) = (embed_backfill, model_router) {

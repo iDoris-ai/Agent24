@@ -19,7 +19,7 @@ function pack(partial: Partial<ArkPackView> & { id: string }): ArkPackView {
 
 function status(partial: Partial<ArkStatus> = {}): ArkStatus {
   return {
-    state: 'absent', runtimeInstalled: false, packs: [], progress: null, error: null, serverUrl: null,
+    state: 'absent', runtimeInstalled: false, packs: [], progress: null, error: null, serverUrl: null, starting: false,
     ...partial,
   }
 }
@@ -33,6 +33,8 @@ function mount(initial: ArkStatus) {
     arkInstallPack: vi.fn((_id: string): Promise<ArkStatus> => Promise.resolve(initial)),
     arkCancel: vi.fn((): Promise<ArkStatus> => Promise.resolve(initial)),
     arkOpen: vi.fn((): Promise<ArkStatus> => Promise.resolve(initial)),
+    arkEnter: vi.fn((): Promise<ArkStatus> => Promise.resolve(initial)),
+    arkLeave: vi.fn((): Promise<void> => Promise.resolve()),
     onArkProgress: vi.fn((cb: (s: ArkStatus) => void): (() => void) => {
       listener = cb
       return () => { listener = null }
@@ -209,12 +211,32 @@ describe('ArkCard', () => {
       arkInstallPack: vi.fn(() => Promise.resolve(status())),
       arkCancel: vi.fn(() => Promise.resolve(status())),
       arkOpen: vi.fn(() => Promise.resolve(status())),
+      arkEnter: vi.fn(() => Promise.resolve(status())),
+      arkLeave: vi.fn(() => Promise.resolve()),
       onArkProgress,
     } as never
     const view = render(<ArkCard />)
     await screen.findByRole('button', { name: /Get the survival base pack/ })
     view.unmount()
     expect(unsubscribe).toHaveBeenCalledOnce()
+  })
+
+  it('holds the reader while the page is open and lets go when it closes', async () => {
+    const { arkEnter, arkLeave, view } = mount(status())
+    await waitFor(() => expect(arkEnter).toHaveBeenCalledOnce())
+    expect(arkLeave).not.toHaveBeenCalled()
+    view.unmount()
+    expect(arkLeave).toHaveBeenCalledOnce()
+  })
+
+  it('shows the reader as starting and does not offer to open it yet', async () => {
+    const ready = status({ state: 'ready', runtimeInstalled: true, packs: [pack({ id: 'water', installed: true })] })
+    const { emit } = mount(ready)
+    expect(await screen.findByRole('button', { name: 'Open Ark' })).toBeEnabled()
+    emit({ ...ready, starting: true })
+    expect(await screen.findByRole('button', { name: 'Starting the reader…' })).toBeDisabled()
+    emit({ ...ready, serverUrl: 'http://127.0.0.1:52811/' })
+    expect(await screen.findByRole('button', { name: 'Open Ark' })).toBeEnabled()
   })
 
   it('localizes copy and pack titles in zh', async () => {

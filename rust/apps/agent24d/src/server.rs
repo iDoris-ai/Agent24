@@ -295,6 +295,10 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             post(crate::component_lifecycle::stop),
         )
         .route(
+            "/api/v1/components/{id}/ensure",
+            post(crate::component_lifecycle::ensure),
+        )
+        .route(
             "/api/v1/components/{id}/content",
             get(crate::component_routes::content::list),
         )
