@@ -1269,7 +1269,10 @@ async fn an_attached_module_shows_the_admission_grant() {
         let snap = registry.snapshot();
         assert_eq!(snap[0].kernel_grants, held);
         assert_eq!(snap[0].declared_kernel, ["events", "models", "memory"]);
-        let row = serde_json::to_value(&attach_items_from(snap)[0]).unwrap();
+        let row = serde_json::to_value(
+            &attach_items_from(snap, crate::component_manifest::embedded_identity())[0],
+        )
+        .unwrap();
         assert_eq!(row["kernel_grants"], json!(held));
         assert_eq!(
             row["declared"],
@@ -1750,7 +1753,7 @@ fn attached_entries_named_like_a_builtin_component_are_not_listed() {
         declared_kernel: Vec::new(),
     })
     .collect();
-    let items = attach_items_from(modules);
+    let items = attach_items_from(modules, crate::component_manifest::embedded_identity());
     let ids: Vec<_> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(
         ids,

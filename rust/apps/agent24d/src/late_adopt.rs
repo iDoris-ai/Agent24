@@ -709,6 +709,7 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         Some((&state.store, &state.late_board.catalog())),
         adopted.current,
         &prior,
+        &state.identity,
     )
     .await;
     let granted = report.granted.clone();
