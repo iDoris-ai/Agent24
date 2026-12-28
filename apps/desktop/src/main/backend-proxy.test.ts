@@ -154,8 +154,13 @@ describe('A1 findAllowedRoute', () => {
     expect(isAllowedProxyRoute('POST', '/api/v1/sin90/reminders')).toBe(false)
     expect(isAllowedProxyRoute('PATCH', '/api/v1/sin90/reminders/r1')).toBe(false)
     expect(isAllowedProxyRoute('DELETE', '/api/v1/sin90/reminders/r1')).toBe(false)
-    expect(isAllowedProxyRoute('GET', '/api/v1/briefings/progress')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/briefings/progress')).toBe(false)
+    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/briefings/progress')).toBe(true)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/briefings/progress')).toBe(false)
+    // The kernel's own briefing routes are no longer used by the page (R-19).
+    expect(isAllowedProxyRoute('GET', '/api/v1/briefings/progress')).toBe(false)
+    // Generate and cancel need the human key, so they stay on the Sin90 write IPC.
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/briefings/generate')).toBe(false)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/briefings/cancel')).toBe(false)
     expect(isAllowedProxyRoute('GET', '/api/v1/sin90/directions')).toBe(true)
     expect(isAllowedProxyRoute('GET', '/api/v1/sin90/tasks?direction_id=d1')).toBe(true)
     expect(isAllowedProxyRoute('GET', '/api/v1/sin90/areas')).toBe(true)

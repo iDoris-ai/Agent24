@@ -415,7 +415,6 @@
   {"file":"rust/apps/agent24d/src/model_callback.rs","rule":"identifier","id":"idoris","snippet":"idoris_headroom_confirmed: false,","category":"b2","reason":"乙.9 模型调用的资源确认字段，通用路由与专用监管的边界待确认"},
   {"file":"rust/apps/agent24d/src/model_callback.rs","rule":"identifier","id":"idoris","snippet":"ModelError::IdorisSupervisorBusy => unavailable(","category":"c","reason":"乙.9 与架构第 4 节第 5 条规定的模型网关调用及错误处理"},
   {"file":"rust/apps/agent24d/src/model_callback.rs","rule":"identifier","id":"idoris","snippet":"ModelError::IdorisHeadroomConfirmationRequired { .. } => unavailable(","category":"c","reason":"乙.9 与架构第 4 节第 5 条规定的模型网关调用及错误处理"},
-  {"file":"rust/apps/agent24d/src/module_notify.rs","rule":"literal","id":"sin90","snippet":"const LEGACY_MODULE: &str = \"sin90\";","category":"b1","reason":"乙.6 Sin90 硬编码的模块归属"},
   {"file":"rust/apps/agent24d/src/module_notify.rs","rule":"identifier","id":"agentear","snippet":"const AGENTEAR_COMMAND_SCHEMA: &str = \"agentear.command/1\";","category":"a","reason":"乙.4；登记存量，非新增"},
   {"file":"rust/apps/agent24d/src/module_notify.rs","rule":"prefix","id":"agentear","snippet":"const AGENTEAR_COMMAND_SCHEMA: &str = \"agentear.command/1\";","category":"a","reason":"乙.4；登记存量，非新增"},
   {"file":"rust/apps/agent24d/src/module_notify.rs","rule":"literal","id":"agentear","snippet":"let module = provider.as_deref().unwrap_or(\"agentear\");","category":"a","reason":"乙.4；登记存量，非新增"},

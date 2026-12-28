@@ -10,8 +10,7 @@
 //! The payload is `fire_id`, `title`, `note` (nullable), and `scheduled_for`.
 //! Any other field is ignored.
 //!
-//! A manifest that omits `notifies` still notifies for `sin90` /
-//! `reminder.due`, so bundled Sin90 0.11 keeps working. See
+//! A manifest that omits `notifies` notifies for nothing. See
 //! [`NotifyTable::allows`].
 //!
 //! The three actions run concurrently and independently: a failure in one is
@@ -35,9 +34,6 @@ use crate::events::EventsHub;
 /// `A24_REMINDER_ALERT=off` disables the whole task (tests, CI).
 pub(crate) const ENV_SWITCH: &str = "A24_REMINDER_ALERT";
 
-/// Bundled Sin90 0.11 has no `notifies` field.
-const LEGACY_MODULE: &str = "sin90";
-const LEGACY_KIND: &str = "reminder.due";
 /// How many recent `fire_id`s are remembered for de-duplication.
 const DEDUP_CAPACITY: usize = 256;
 
@@ -47,7 +43,7 @@ const SPEAK_COMMAND: &str = "speak";
 const AGENTEAR_COMMAND_SCHEMA: &str = "agentear.command/1";
 
 /// Kinds each module declared in `notifies`. A module absent from the map
-/// omitted the field. The legacy sin90 fallback then still applies.
+/// omitted the field and notifies for nothing.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NotifyTable {
     declared: HashMap<String, HashSet<String>>,
@@ -65,8 +61,8 @@ impl NotifyTable {
         table
     }
 
-    /// `Some` records that list, including an empty one, so the legacy
-    /// fallback does not apply. `None` means the manifest omitted `notifies`.
+    /// `Some` records that list, including an empty one. `None` means the
+    /// manifest omitted `notifies`, which is the same as an empty list.
     fn set_declaration(&mut self, module: &str, notifies: Option<&[String]>) {
         match notifies {
             Some(kinds) => {
@@ -80,11 +76,9 @@ impl NotifyTable {
     }
 
     fn allows(&self, module: &str, kind: &str) -> bool {
-        if let Some(kinds) = self.declared.get(module) {
-            return kinds.contains(kind);
-        }
-        // TODO(R-19) 删除: bundled Sin90 0.11 omits `notifies`.
-        module == LEGACY_MODULE && kind == LEGACY_KIND
+        self.declared
+            .get(module)
+            .is_some_and(|kinds| kinds.contains(kind))
     }
 
     #[cfg(test)]
@@ -288,8 +282,7 @@ fn accept_shared(
 }
 
 /// Write one activated package's `notifies` into the live table `start` shares
-/// with the background task. An explicit empty list is stored, so sin90 does
-/// not fall through to the legacy kind.
+/// with the background task.
 pub(crate) fn record_activated(
     table: &RwLock<NotifyTable>,
     module: &str,
@@ -581,8 +574,9 @@ mod tests {
         }
     }
 
-    fn legacy() -> NotifyTable {
-        NotifyTable::default()
+    /// What bundled Sin90 0.12 declares: `notifies: ["reminder.due"]`.
+    fn sin90_declared() -> NotifyTable {
+        NotifyTable::only("sin90", &["reminder.due"])
     }
 
     #[derive(Default)]
@@ -628,7 +622,7 @@ mod tests {
     fn a_well_formed_reminder_due_event_parses() {
         let parsed = parse_notice(
             &module_event("sin90", "reminder.due", payload("fire_1")),
-            &legacy(),
+            &sin90_declared(),
         )
         .unwrap();
         assert_eq!(parsed.module, "sin90");
@@ -643,7 +637,8 @@ mod tests {
     fn a_null_note_parses_as_none() {
         let mut p = payload("fire_1");
         p["note"] = Value::Null;
-        let parsed = parse_notice(&module_event("sin90", "reminder.due", p), &legacy()).unwrap();
+        let parsed =
+            parse_notice(&module_event("sin90", "reminder.due", p), &sin90_declared()).unwrap();
         assert_eq!(parsed.note, None);
     }
 
@@ -652,14 +647,20 @@ mod tests {
         let mut missing = payload("fire_1");
         missing.as_object_mut().unwrap().remove("fire_id");
         assert!(matches!(
-            parse_notice(&module_event("sin90", "reminder.due", missing), &legacy()),
+            parse_notice(
+                &module_event("sin90", "reminder.due", missing),
+                &sin90_declared()
+            ),
             Err(NotANotice::Malformed(_))
         ));
 
         let mut mistyped = payload("fire_1");
         mistyped["title"] = json!(42);
         assert!(matches!(
-            parse_notice(&module_event("sin90", "reminder.due", mistyped), &legacy()),
+            parse_notice(
+                &module_event("sin90", "reminder.due", mistyped),
+                &sin90_declared()
+            ),
             Err(NotANotice::Malformed(_))
         ));
     }
@@ -669,14 +670,14 @@ mod tests {
         assert_eq!(
             parse_notice(
                 &module_event("agentear", "reminder.due", payload("f")),
-                &legacy()
+                &sin90_declared()
             ),
             Err(NotANotice::Unrelated)
         );
         assert_eq!(
             parse_notice(
                 &module_event("sin90", "task.transitioned", payload("f")),
-                &legacy()
+                &sin90_declared()
             ),
             Err(NotANotice::Unrelated)
         );
@@ -725,7 +726,7 @@ mod tests {
             ),
             Err(NotANotice::Unrelated)
         );
-        // An explicit list replaces the legacy sin90 / reminder.due pair.
+        // Sin90 gets no special case: its list decides, like any module's.
         let sin90 = NotifyTable::only("sin90", &["shift.ended"]);
         assert_eq!(
             parse_notice(&module_event("sin90", "reminder.due", payload("f")), &sin90),
@@ -743,17 +744,43 @@ mod tests {
     }
 
     #[test]
+    fn a_module_without_notifies_raises_no_notification() {
+        // R-19 removed the old sin90 / reminder.due fallback for manifests
+        // that omit `notifies`.
+        let table = NotifyTable::default();
+        assert_eq!(
+            parse_notice(&module_event("sin90", "reminder.due", payload("f")), &table),
+            Err(NotANotice::Unrelated)
+        );
+        let mut recent = RecentFires::new(DEDUP_CAPACITY);
+        assert!(
+            accept(
+                &mut recent,
+                &module_event("sin90", "reminder.due", payload("fire_undeclared")),
+                &table
+            )
+            .is_none()
+        );
+        let mut omitted = sin90_declared();
+        omitted.set_declaration("sin90", None);
+        assert_eq!(
+            parse_notice(
+                &module_event("sin90", "reminder.due", payload("f")),
+                &omitted
+            ),
+            Err(NotANotice::Unrelated)
+        );
+    }
+
+    #[test]
     fn a_hot_activated_declaration_updates_the_shared_table() {
         let table = Arc::new(RwLock::new(NotifyTable::default()));
         let mut recent = RecentFires::new(DEDUP_CAPACITY);
-        assert!(
-            accept_shared(
-                &mut recent,
-                &module_event("sin90", "reminder.due", payload("fire_legacy")),
-                &table,
-            )
-            .is_some()
-        );
+        let undeclared = module_event("sin90", "reminder.due", payload("fire_undeclared"));
+        assert!(accept_shared(&mut recent, &undeclared, &table).is_none());
+        record_activated(&table, "sin90", Some(&["reminder.due".to_owned()]));
+        let accepted = accept_shared(&mut recent, &undeclared, &table).unwrap();
+        assert_eq!(accepted.module, "sin90");
         record_activated(&table, "sin90", Some(&[]));
         assert!(
             accept_shared(
@@ -799,7 +826,7 @@ mod tests {
     #[test]
     fn the_same_fire_id_is_accepted_only_once() {
         let mut recent = RecentFires::new(DEDUP_CAPACITY);
-        let table = legacy();
+        let table = sin90_declared();
         let event = module_event("sin90", "reminder.due", payload("fire_1"));
         assert!(accept(&mut recent, &event, &table).is_some());
         assert!(accept(&mut recent, &event, &table).is_none());
@@ -810,7 +837,7 @@ mod tests {
     #[test]
     fn a_malformed_or_unrelated_event_is_not_accepted() {
         let mut recent = RecentFires::new(DEDUP_CAPACITY);
-        let table = legacy();
+        let table = sin90_declared();
         assert!(
             accept(
                 &mut recent,
@@ -986,7 +1013,7 @@ mod tests {
             hub.subscribe(),
             Arc::clone(&actions),
             cancel.clone(),
-            Arc::new(RwLock::new(legacy())),
+            Arc::new(RwLock::new(sin90_declared())),
         ));
 
         hub.broadcast(module_event("sin90", "reminder.due", payload("fire_1")));
