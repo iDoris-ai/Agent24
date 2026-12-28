@@ -300,6 +300,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/components/ark/packs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Ark packs, installation state, current download and last failure */
+        get: operations["listArkPacks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/ark/packs/{pack}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download a pinned Ark pack and verify its size and SHA-256 before installation
+         * @description Only IDs from the embedded Ark lock are accepted. Poll listArkPacks for
+         *     byte counts and completion. Network interruptions preserve partial data.
+         *     Size and digest mismatches discard it and set last_error.
+         */
+        post: operations["downloadArkPack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/ark/packs/{pack}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request cancellation and keep the partial file for resuming */
+        post: operations["cancelArkPack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/ark/packs/{pack}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete an Ark pack and any partial download */
+        delete: operations["removeArkPack"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/components/{id}/install": {
         parameters: {
             query?: never;
@@ -963,12 +1036,12 @@ export interface paths {
         };
         /**
          * 读取运行结果标签
-         * @description 需要 run.read。运行尚未标记时，除 run_id 外的字段均为空。
+         * @description 需要 run.read。没有评价时也可能有交付回执。尚无结果记录时，除 run_id 外的字段均为空。
          */
         get: operations["getRunOutcome"];
         /**
          * 写入运行结果标签
-         * @description 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。
+         * @description 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。写入保留已有交付回执，缺少 run.read 时响应中的 delivery 为 null。
          */
         put: operations["putRunOutcome"];
         post?: never;
@@ -3300,6 +3373,38 @@ export interface components {
         ComponentList: {
             components: (components["schemas"]["ComponentView"] | components["schemas"]["ComponentRedactedView"])[];
         };
+        ArkPackText: {
+            en: string;
+            zh: string;
+            th: string;
+        };
+        ArkPack: {
+            id: string;
+            file: string;
+            /** Format: int64 */
+            bytes: number;
+            installed: boolean;
+            default: boolean;
+            lang: string;
+            title: components["schemas"]["ArkPackText"];
+            summary: components["schemas"]["ArkPackText"];
+        };
+        ArkPacksStatus: {
+            packs: components["schemas"]["ArkPack"][];
+            /** @description Library changed since the last reader launch. */
+            needs_restart: boolean;
+            download?: {
+                pack: string;
+                /** Format: int64 */
+                received_bytes: number;
+                /** Format: int64 */
+                total_bytes: number;
+            };
+            last_error?: {
+                pack: string;
+                message: string;
+            };
+        };
         ComponentLifecycleResult: {
             id: string;
             /** @description The lock's release tag */
@@ -3624,6 +3729,16 @@ export interface components {
              */
             documents?: components["schemas"]["RunDocuments"];
         };
+        /** @description 运行结果上的交付回执。只有交付工具调用成功时才有。 */
+        OutcomeDelivery: {
+            /** @description 完成这次交付的工具调用 id */
+            tool_call_id: string;
+            /**
+             * Format: date-time
+             * @description 该工具调用的结束时间
+             */
+            completed_at: string;
+        };
         RunOutcome: {
             run_id: string;
             /** @enum {string|null} */
@@ -3633,6 +3748,8 @@ export interface components {
              * @enum {string|null}
              */
             verdict_source: "human" | "implicit" | null;
+            /** @description 没有交付回执或无权读取时为 null。 */
+            delivery: components["schemas"]["OutcomeDelivery"] | null;
             note: string | null;
             /** Format: date-time */
             updated_at: string | null;
@@ -6158,6 +6275,149 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    listArkPacks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current library status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArkPacksStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    downloadArkPack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pack: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pack already installed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArkPacksStatus"];
+                };
+            };
+            /** @description Download started */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArkPacksStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description A conflicting download is in progress */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Daemon shutting down */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    cancelArkPack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pack: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current library status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArkPacksStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    removeArkPack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pack: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current library status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArkPacksStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description A conflicting download is in progress */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Pack storage error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     installComponent: {

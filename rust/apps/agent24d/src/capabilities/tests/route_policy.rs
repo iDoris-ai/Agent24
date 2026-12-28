@@ -267,9 +267,27 @@ fn section_3_rows_match_operation_and_level() {
         });
     }
 
+    fixed.push(DesignRow {
+        method: "DELETE".into(),
+        path: "/components/ark/packs/{pack}".into(),
+        operation: "ComponentInstall".into(),
+        level: AssuranceLevel::Elevated,
+    });
+
     // ADR-038 C3 (the table is frozen; this extends it): component status and the desktop's
     // report. Read is everyday for any audience but Creative; report is host-only at the route.
     for (method, path, operation) in [
+        ("GET", "/components/ark/packs", "ComponentsRead"),
+        (
+            "POST",
+            "/components/ark/packs/{pack}/download",
+            "ArkPackDownload",
+        ),
+        (
+            "POST",
+            "/components/ark/packs/{pack}/cancel",
+            "ArkPackDownload",
+        ),
         ("GET", "/components", "ComponentsRead"),
         ("POST", "/sessions/import", "SessionCreate"),
         ("GET", "/sessions/{id}/messages", "SessionRead"),

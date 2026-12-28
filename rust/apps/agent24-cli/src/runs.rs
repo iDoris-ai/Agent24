@@ -28,7 +28,7 @@ pub enum RunsAction {
         #[arg(long)]
         redacted: bool,
     },
-    #[command(about = "读取运行结果标签，或用 --set 写入人工评价")]
+    #[command(about = "读取运行结果标签和交付回执，或用 --set 写入人工评价")]
     Outcome {
         id: String,
         #[arg(long, value_parser = ["adopted", "modified", "returned"])]
@@ -369,6 +369,38 @@ pub(crate) mod tests {
                 .unwrap()
                 .starts_with("GET /api/v1/runs/run_a/trajectory?redacted=true ")
         );
+    }
+
+    #[tokio::test]
+    async fn run_outcome_and_export_print_the_same_delivery() {
+        let label = serde_json::json!({
+            "run_id": "run_1", "verdict": null, "verdict_source": "implicit",
+            "delivery": {"tool_call_id": "tc", "completed_at": "2026-12-27T01:00:00Z"},
+            "note": null, "updated_at": "2026-12-27T01:00:00Z"
+        });
+        let export = serde_json::json!({"outcome": label});
+        let (ep, seen) = answer_each(vec![
+            ("200 OK", label.to_string()),
+            ("200 OK", export.to_string()),
+        ]);
+        let id = "run_1".to_owned();
+        let get = RunsAction::Outcome {
+            id: id.clone(),
+            set: None,
+            note: None,
+        };
+        assert_eq!(runs(&ep, get).await.unwrap(), pretty(&label));
+        let printed = runs(
+            &ep,
+            RunsAction::Export {
+                id,
+                redacted: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(printed, export.to_string());
+        assert_eq!(seen.join().unwrap().len(), 2);
     }
 
     #[tokio::test]

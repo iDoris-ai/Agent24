@@ -77,6 +77,7 @@ pub enum Operation {
     RunTrajectoryRead,
     RunOutcomeWrite,
     SkillTrajectoryConsent,
+    ArkPackDownload,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -122,6 +123,7 @@ impl Operation {
         match self {
             Self::ModelsAdmin => "models.admin",
             Self::ComponentInstall => "component.install",
+            Self::ArkPackDownload => "ark.pack.download",
             Self::WorkspaceCreate => "workspace.create",
             Self::WorkspaceRelease => "workspace.release",
             Self::HostLease => "host.lease",
@@ -207,6 +209,7 @@ impl Operation {
         Some(match action {
             "models.admin" => Self::ModelsAdmin,
             "component.install" => Self::ComponentInstall,
+            "ark.pack.download" => Self::ArkPackDownload,
             "workspace.create" => Self::WorkspaceCreate,
             "workspace.release" => Self::WorkspaceRelease,
             "host.lease" => Self::HostLease,
