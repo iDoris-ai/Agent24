@@ -4168,12 +4168,14 @@ async fn components(state: &crate::server::AppState) -> Value {
 }
 
 async fn speak(state: &crate::server::AppState) -> (StatusCode, Value) {
-    let app = build_router(state.clone());
+    let mut state = state.clone();
+    let host = server_tests::enable_test_host(&mut state);
+    let app = build_router(state);
     call(
         &app,
         Method::POST,
         "/api/v1/os/agentear/commands/speak",
-        Some(LEGACY),
+        Some(&host),
         r#"{"text":"hi"}"#,
     )
     .await

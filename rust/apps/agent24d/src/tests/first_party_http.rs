@@ -1806,8 +1806,6 @@ async fn skill_activation_business_failures_answer_before_elevation() {
 }
 
 /// FU-132. The legacy shared token cannot change the default chat model.
-/// Mutation: delete the `PUT /api/v1/models/default` arm of
-/// `legacy_unelevatable` and the legacy call below saves the model.
 #[tokio::test]
 async fn default_model_refuses_legacy_and_creative_tokens_and_admits_the_host() {
     let path = "/api/v1/models/default";

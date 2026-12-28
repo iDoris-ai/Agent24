@@ -7,6 +7,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use super::route_policy::LegacyElevation;
 use crate::server::{AppState, error_response};
 
 /// Bearer-token gate for everything except `GET /api/v1/health`
@@ -65,22 +66,10 @@ fn host_only_route(method: &Method, path: &str) -> bool {
             && matches!(path, "/api/v1/inbound/allowlist" | "/api/v1/inbound/policy"))
 }
 
-/// `POST /api/v1/skills/{id}/activate` is `skills.activate`, Elevated. The
-/// legacy shared token cannot be elevated, so it cannot reach it at all.
-fn skill_activate_route(method: &Method, path: &str) -> bool {
-    method == Method::POST
-        && path
-            .strip_prefix("/api/v1/skills/")
-            .and_then(|rest| rest.strip_suffix("/activate"))
-            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
-}
-
-/// Elevated routes the legacy shared token cannot confirm. Service mode
-/// reaches them with a shell token plus presence; this token has no
-/// presence channel. Saving the default chat model is one of them.
-fn legacy_unelevatable(method: &Method, path: &str) -> bool {
-    skill_activate_route(method, path)
-        || (method == Method::PUT && path == "/api/v1/models/default")
+/// 旧令牌模式对 Elevated 路由的处理写在 route_policy 的每条路由行上
+/// （`LegacyElevation`）。未写明的运行时一律按 `Unavailable` 拒绝。
+fn legacy_elevation(policy: &super::RoutePolicy) -> LegacyElevation {
+    policy.legacy.unwrap_or(LegacyElevation::Unavailable)
 }
 
 /// `/api/v1/components/{id}/report`: the desktop's status push (ADR-038 D5).
@@ -90,8 +79,7 @@ fn is_component_report(path: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
-/// Single shared token. Does not consult the route catalog or assurance levels,
-/// except for [`host_only_route`]s, which are refused outright.
+/// The shared token cannot prove presence or desktop authority.
 async fn legacy_auth(state: AppState, req: Request<Body>, next: Next) -> Response {
     let bearer = req
         .headers()
@@ -102,15 +90,27 @@ async fn legacy_auth(state: AppState, req: Request<Body>, next: Next) -> Respons
         .is_some_and(|presented| constant_time_eq(presented.as_bytes(), state.token.as_bytes()))
     {
         // A pre-nested bundled proxy is not a route until publish_for_start.
-        // Legacy auth has no catalog check, so this is what keeps it at 404.
         if state
             .late_board
             .hides(req.uri().path(), &state.module_namespaces)
         {
             return error_response(StatusCode::NOT_FOUND, "not_found", "No v1 route");
         }
-        if host_only_route(req.method(), req.uri().path())
-            || legacy_unelevatable(req.method(), req.uri().path())
+        let denial = req
+            .extensions()
+            .get::<MatchedPath>()
+            .and_then(|path| super::route_policy::find_policy(req.method(), path.as_str()))
+            .filter(|policy| policy.level == super::AssuranceLevel::Elevated)
+            .map(legacy_elevation);
+        if denial == Some(LegacyElevation::Unavailable) {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "elevation_unavailable",
+                "Legacy tokens cannot elevate. Use an enrolled first-party session or the desktop host.",
+            );
+        }
+        if denial == Some(LegacyElevation::Forbidden)
+            || host_only_route(req.method(), req.uri().path())
         {
             return error_response(
                 StatusCode::FORBIDDEN,
@@ -861,4 +861,150 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         return false;
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::capabilities::{AssuranceLevel, policies};
+    use axum::Router;
+    use tower::ServiceExt;
+
+    fn check_catalog(policies: &[crate::capabilities::RoutePolicy]) {
+        for policy in policies {
+            let route = (policy.method, policy.template);
+            if policy.level == AssuranceLevel::Elevated {
+                assert!(
+                    policy.legacy.is_some(),
+                    "新增 Elevated 路由必须显式归类 {route:?}"
+                );
+            } else {
+                assert!(policy.legacy.is_none(), "非 Elevated 不应带归类 {route:?}");
+            }
+        }
+    }
+
+    fn with_legacy(
+        pick: impl Fn(LegacyElevation) -> bool,
+    ) -> Vec<&'static crate::capabilities::RoutePolicy> {
+        policies()
+            .iter()
+            .filter(|p| p.legacy.is_some_and(&pick))
+            .collect()
+    }
+
+    #[test]
+    #[should_panic(expected = "新增 Elevated 路由必须显式归类")]
+    fn unclassified_elevated_fails_the_catalog() {
+        let mut catalog = policies().to_vec();
+        let mut extra = *catalog
+            .iter()
+            .find(|p| p.level == AssuranceLevel::Elevated)
+            .unwrap();
+        extra.template = "/api/v1/future";
+        extra.legacy = None;
+        assert_eq!(legacy_elevation(&extra), LegacyElevation::Unavailable);
+        catalog.push(extra);
+        check_catalog(&catalog);
+    }
+
+    fn example(template: &str) -> String {
+        template
+            .split('/')
+            .map(|part| if part.starts_with('{') { "x" } else { part })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    #[tokio::test]
+    async fn legacy_elevation_catalog() {
+        check_catalog(policies());
+        assert_eq!(with_legacy(LegacyElevation::is_denied).len(), 23);
+        assert_eq!(
+            policies()
+                .iter()
+                .filter(|p| p.level == AssuranceLevel::Elevated)
+                .count(),
+            72
+        );
+        let historical = with_legacy(|l| l == LegacyElevation::Historical);
+        let exempt = with_legacy(|l| l == LegacyElevation::Exempt);
+        assert_eq!(historical.len(), 45);
+        assert_eq!(exempt.len(), 4);
+        let state = crate::server::tests::state().await;
+        // Exercise the original bearer contract without running any business handler.
+        for (method, template) in historical
+            .iter()
+            .chain(&exempt)
+            .map(|p| (p.method, p.template))
+            .chain([("GET", "/api/v1/models")])
+        {
+            let app: Router = Router::new()
+                .route(
+                    template,
+                    axum::routing::any(|| async { StatusCode::NO_CONTENT }),
+                )
+                .layer(axum::middleware::from_fn_with_state(state.clone(), auth));
+            for (token, status) in [
+                ("wrong", StatusCode::UNAUTHORIZED),
+                ("testtoken", StatusCode::NO_CONTENT),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(example(template))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), status, "{method} {template}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_denied_routes_keep_their_errors() {
+        let state = crate::server::tests::state().await;
+        let comm = Router::new().nest(
+            "/api/v1/comm",
+            agent24_comm::router(agent24_comm::CommState::unconfigured("test")),
+        );
+        let app = crate::server::build_router_with_modules(state, comm);
+        for policy in with_legacy(LegacyElevation::is_denied) {
+            let (method, template) = (policy.method, policy.template);
+            let (status, code) = match template {
+                "/api/v1/standing-grants/{id}"
+                | "/api/v1/tool-overrides/{pattern}"
+                | "/api/v1/memory/settings"
+                | "/api/v1/os/{name}/commands/{command}" => {
+                    (StatusCode::FORBIDDEN, "elevation_unavailable")
+                }
+                "/api/v1/capabilities/creative" | "/api/v1/capabilities/{capability_id}/revoke" => {
+                    (StatusCode::CONFLICT, "capability_mode_required")
+                }
+                "/api/v1/capabilities/bridge"
+                | "/api/v1/os/{name}/delegation"
+                | "/api/v1/os/{name}/bundled-install"
+                | "/api/v1/os/{name}/kernel-consent" => (StatusCode::NOT_FOUND, "not_found"),
+                path if path.starts_with("/api/v1/host/knowledge/") => {
+                    (StatusCode::FORBIDDEN, "host_authority_required")
+                }
+                _ => (StatusCode::FORBIDDEN, "forbidden"),
+            };
+            let request = Request::builder()
+                .method(method)
+                .uri(example(template))
+                .header(header::AUTHORIZATION, "Bearer testtoken")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"workspace_id":"w","attachment_id":"a","principal_id":"p","sidecar_generation":"g"}"#))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status, "{method} {template}");
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(json["error"]["code"], code, "{method} {template}");
+        }
+    }
 }
