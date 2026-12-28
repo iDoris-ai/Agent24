@@ -138,7 +138,8 @@ fn start(home: &Path) -> Daemon {
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home)
         .args(["serve", "--port", "0"])
-        .stdin(Stdio::null())
+        .args(["--auth-mode", "capabilities", "--host-bootstrap-stdio"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -166,7 +167,7 @@ fn start(home: &Path) -> Daemon {
     Daemon {
         run,
         port: u16::try_from(ready["port"].as_u64().unwrap()).unwrap(),
-        token: ready["token"].as_str().unwrap().to_owned(),
+        token: ready["product_host_token"].as_str().unwrap().to_owned(),
         stderr: stderr_lines,
     }
 }
