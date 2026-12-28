@@ -150,6 +150,13 @@ impl ServicePresence {
         })
     }
 
+    /// Is a desktop presence connection attached right now?
+    // Only the macOS system-auth provider asks; other platforms have no caller.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn connected(&self) -> bool {
+        self.lock().conn.is_some()
+    }
+
     #[cfg(test)]
     fn queued(&self) -> usize {
         self.lock().entries.len()

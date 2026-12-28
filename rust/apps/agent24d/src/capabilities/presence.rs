@@ -80,9 +80,33 @@ pub enum PresenceOutcome {
     Unavailable,
     TimedOut,
 }
+/// Where a confirmation is shown. Sent to the requester in
+/// `elevation_pending{channel}` so it can tell the user where to look.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PresenceChannel {
+    /// The Agent24 desktop app's own dialog.
+    Desktop,
+    /// The system's Touch ID / login password box on this Mac's screen.
+    SystemAuth,
+}
+
+impl PresenceChannel {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::SystemAuth => "system_auth",
+        }
+    }
+}
+
 #[async_trait]
 pub trait PresenceProvider: Send + Sync {
     async fn confirm(&self, req: PresenceRequest, cancel: CancellationToken) -> PresenceOutcome;
+    /// Where the next `confirm` would be shown.
+    fn channel(&self) -> PresenceChannel {
+        PresenceChannel::Desktop
+    }
 }
 pub struct NoPresenceProvider;
 #[async_trait]

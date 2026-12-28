@@ -1112,6 +1112,31 @@ fn cli_overrides_memory_and_module_command_retry_the_same_body() {
     );
 }
 
+/// `elevation_pending{channel:"system_auth"}`: the notice sends the user to
+/// this Mac's screen, not to the Agent24 app.
+#[test]
+fn a_system_auth_confirmation_is_announced_as_touch_id_or_password() {
+    let home = tmp_home();
+    let _fake = start(
+        HttpMode::ElevateThenReply(r#"{"modules":[]}"#),
+        script(vec![
+            json!({"v":1,"op":"elevation_pending","challenge_id":"c1c1c1c1c1c1c1c1","channel":"system_auth"}),
+            elevated(),
+        ]),
+        home.path(),
+    );
+    let (ok, stdout, stderr) = run_enrolled(home.path(), &["os", "attach", "enable", "agentear"]);
+    assert!(ok, "stdout={stdout} stderr={stderr}");
+    assert!(
+        stderr.contains("Confirm on this Mac's screen with Touch ID or your login password"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("Waiting for approval in the Agent24 app"),
+        "{stderr}"
+    );
+}
+
 /// `PATCH /api/v1/attached/{name}` is ModuleAdmin. The daemon answers
 /// `403 presence_required`, the CLI elevates on the same enrolment connection,
 /// then retries with `X-Agent24-Elevation` and the same body bytes.

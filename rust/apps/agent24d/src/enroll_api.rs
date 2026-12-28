@@ -147,6 +147,23 @@ impl EnrollErrorCode {
 
 /// Implemented by S2. S1 calls it only after the identity check and the
 /// second `(pid, start)` read and original audit token recheck all passed.
+/// What `elevation_pending` tells the requester: the challenge it waits on
+/// and where the confirmation is shown.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingElevation {
+    pub challenge_id: String,
+    pub channel: crate::capabilities::presence::PresenceChannel,
+}
+
+impl From<&str> for PendingElevation {
+    fn from(challenge_id: &str) -> Self {
+        Self {
+            challenge_id: challenge_id.to_owned(),
+            channel: crate::capabilities::presence::PresenceChannel::Desktop,
+        }
+    }
+}
+
 #[async_trait]
 pub trait EnrollAuthority: Send + Sync {
     fn issue(&self, peer: &EnrolledPeer) -> Result<IssuedToken, EnrollErrorCode>;
@@ -162,7 +179,7 @@ pub trait EnrollAuthority: Send + Sync {
         peer: &EnrolledPeer,
         token_id: &str,
         request: ElevateRequest,
-        pending: tokio::sync::oneshot::Sender<String>,
+        pending: tokio::sync::oneshot::Sender<PendingElevation>,
         cancel: CancellationToken,
     ) -> Result<ElevationGrant, EnrollErrorCode>;
     /// Service mode only: where a `hello{role:"presence"}` connection
