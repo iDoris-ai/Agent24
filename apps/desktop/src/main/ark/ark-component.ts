@@ -7,9 +7,22 @@ export interface ArkComponentDeps extends ElevatingDeps {
   openWindow: (url: string) => void
 }
 
-type Catalog = components['schemas']['ArkPacksStatus']
-type WorkItem = { kind: 'runtime' } | { kind: 'pack'; pack: ArkPackView; watching?: boolean }
-const collection = '/api/v1/components/ark/packs'
+type Catalog = components['schemas']['ComponentContentStatus']
+type WorkItem = { kind: 'runtime' } | { kind: 'pack'; pack: { id: string; bytes: number }; watching?: boolean }
+const collection = '/api/v1/components/ark/content'
+
+/** 内核的通用内容条目 → 界面用的资料包（`name` 即标题；没标语言的给空串）。 */
+function packView(item: Catalog['items'][number]): ArkPackView {
+  return {
+    id: item.id,
+    title: item.name,
+    summary: item.summary,
+    lang: item.lang ?? '',
+    bytes: item.bytes,
+    default: item.default,
+    installed: item.installed,
+  }
+}
 
 const lifecycle = { install: 'installed', start: 'ready', stop: 'stopped' } as const
 
@@ -51,7 +64,7 @@ export function classifyArkUrl(serverUrl: string, target: string): 'in-app' | 'e
 }
 
 export class ArkComponent {
-  private catalog: Catalog = { packs: [], needs_restart: false }
+  private catalog: Catalog = { items: [], needs_restart: false }
   private readonly listeners = new Set<(status: ArkStatus) => void>()
   private task: AbortController | null = null
   private finished: Promise<void> = Promise.resolve()
@@ -112,7 +125,7 @@ export class ArkComponent {
     if (!this.task) {
       try {
         await this.refresh()
-        const active = this.catalog.packs.find(p => p.id === this.catalog.download?.pack)
+        const active = this.catalog.items.find(p => p.id === this.catalog.download?.item)
         if (active && !this.task) this.start([{ kind: 'pack', pack: active, watching: true }])
       } catch (error) {
         return unavailableArkStatus((error as Error).message)
@@ -123,7 +136,7 @@ export class ArkComponent {
 
   private snapshot(): ArkStatus {
     const runtimeInstalled = this.runtimeInstalled
-    const packs = this.catalog.packs
+    const packs = this.catalog.items.map(packView)
     let state: ArkState
     if (this.task) state = 'downloading'
     else if (this.lastError) state = 'error'
@@ -151,7 +164,7 @@ export class ArkComponent {
     if (this.task) return this.snapshot()
     try {
       await this.refresh()
-      if (!this.catalog.packs.some(pack => pack.id === id)) throw new Error(`unknown ark pack: ${id}`)
+      if (!this.catalog.items.some(pack => pack.id === id)) throw new Error(`unknown ark pack: ${id}`)
       this.catalog = await this.request('DELETE', `${collection}/${id}`)
       this.lastError = null
     } catch (error) {
@@ -237,7 +250,7 @@ export class ArkComponent {
   private async followPack(id: string, signal: AbortSignal): Promise<boolean> {
     if (!this.watching) this.catalog = await this.request('POST', `${collection}/${id}/download`)
     let cancellationSent = false
-    while (this.catalog.download?.pack === id) {
+    while (this.catalog.download?.item === id) {
       const { received_bytes, total_bytes } = this.catalog.download
       if (this.progress) {
         this.progress = { ...this.progress, receivedBytes: received_bytes, totalBytes: total_bytes }
@@ -252,14 +265,14 @@ export class ArkComponent {
         this.catalog = await this.request('GET', collection)
       }
     }
-    if (this.catalog.last_error?.pack === id) throw new Error(this.catalog.last_error.message)
-    return this.catalog.packs.some(pack => pack.id === id && pack.installed)
+    if (this.catalog.last_error?.item === id) throw new Error(this.catalog.last_error.message)
+    return this.catalog.items.some(pack => pack.id === id && pack.installed)
   }
 
   private async openNow(): Promise<ArkStatus> {
     try {
       const running = await this.refresh()
-      if (!this.runtimeInstalled || !this.catalog.packs.some(pack => pack.installed)) {
+      if (!this.runtimeInstalled || !this.catalog.items.some(pack => pack.installed)) {
         throw new Error('Ark is not ready')
       }
       // Kiwix reads its list of ZIM files only at startup.

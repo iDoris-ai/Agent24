@@ -33,7 +33,6 @@ use crate::server::AppState;
 use agent24_components::{ComponentState, Form};
 use agent24_protocol::state_file::AuthMode;
 
-pub(crate) mod ark_packs;
 pub(crate) mod content;
 mod documents_catalog;
 
