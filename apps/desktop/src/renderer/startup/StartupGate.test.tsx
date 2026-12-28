@@ -245,3 +245,42 @@ describe('StartupGate', () => {
     expect(startup.mock.calls.length).toBe(calls)
   })
 })
+
+it('opens a local v3 transcript while the daemon is offline without contacting it', async () => {
+  startup.mockResolvedValue(closed({ startupFailure: { code: 'start_failed', error: 'offline' } }))
+  const row = { id: 'chat_local', title: 'Offline conversation', tasks: [], pending: [], unseen: [],
+    group_id: null, archived_at: null, updated_at: '2026-11-07T10:00:00Z' }
+  Object.assign(window.agent24, { chatHistory: {
+    kernel: async () => false,
+    list: async () => [row],
+    get: async () => ({ ...row, messages: [{ role: 'user', content: 'Saved question' }, { role: 'assistant', content: 'Saved answer' }] }),
+  } })
+  render(<StartupGate />)
+  fireEvent.click(await screen.findByRole('button', { name: row.title }))
+  expect(await screen.findByText('Saved answer')).toBeInTheDocument()
+  expect(proxy).not.toHaveBeenCalled()
+})
+
+it('N5 keeps migrated titles and offers a daemon retry in the conversation', async () => {
+  startup.mockResolvedValue(closed({ startupFailure: { code: 'start_failed', error: 'offline' } }))
+  const row = { id: 'chat_cached', title: 'Cached title', updated_at: '2026-11-07T10:00:00Z',
+    tasks: [], pending: [], unseen: [], group_id: null, archived_at: null, runs: [] }
+  const append = vi.fn().mockResolvedValue(undefined)
+  const get = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+    ...row, messages: [{ role: 'user', content: 'Restored question', delivered: true },
+      { role: 'assistant', content: 'Restored reply', run_id: null, latency: null }],
+  })
+  Object.assign(window.agent24, { chatHistory: {
+    kernel: async () => false, list: async () => [row], get, append,
+  } })
+  render(<StartupGate />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Cached title' }))
+  expect(await screen.findByText('Background service disconnected')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(retry).toHaveBeenCalledOnce()
+  startup.mockResolvedValue(closed({ connected: true }))
+  Object.assign(window.agent24.chatHistory, { kernel: async () => true })
+  await act(async () => { notifyReady?.() })
+  expect(await screen.findByText('Restored reply')).toBeInTheDocument()
+  expect(append).not.toHaveBeenCalled()
+})

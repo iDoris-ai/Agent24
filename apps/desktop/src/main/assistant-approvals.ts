@@ -56,7 +56,7 @@ export interface AssistantApprovalsDeps {
   history: {
     get(id: unknown): unknown
     markDraftUnseen(runId: string): void
-    create(input: { title: string; title_source: ChatHistoryTitleSource; initiator: ChatHistoryInitiator }): ChatHistorySummary
+    create(input: { title: string; title_source: ChatHistoryTitleSource; initiator: ChatHistoryInitiator }): ChatHistorySummary | Promise<ChatHistorySummary>
     appendRun(id: unknown, runId: unknown, kind: unknown): ChatHistorySummary | null
   }
   /** Whose the run is; throws when the daemon could not tell. */
@@ -134,7 +134,7 @@ export function createAssistantApprovals(deps: AssistantApprovalsDeps): Assistan
     }
     let summary: ChatHistorySummary | null
     try {
-      summary = recordIn(runId)
+      summary = await recordIn(runId)
     } catch (err) {
       await deps.settled?.(runId, false).catch(() => {})
       throw err
@@ -145,11 +145,11 @@ export function createAssistantApprovals(deps: AssistantApprovalsDeps): Assistan
     handle(runId)
     return summary
   }
-  const recordIn = (runId: string): ChatHistorySummary | null => {
+  const recordIn = async (runId: string): Promise<ChatHistorySummary | null> => {
     const state = read()
     let conversation = state.conversation
     if (!onFile(conversation)) {
-      conversation = deps.history.create({ title: deps.title(), title_source: 'assistant', initiator: 'assistant' }).id
+      conversation = (await deps.history.create({ title: deps.title(), title_source: 'assistant', initiator: 'assistant' })).id
       write({ ...state, conversation })
     }
     let summary: ChatHistorySummary | null
@@ -159,7 +159,7 @@ export function createAssistantApprovals(deps: AssistantApprovalsDeps): Assistan
       // Full (its runs are all tasks): a new one takes the runs from now on
       // (Codex A6 C6).
       if (!(err instanceof Error && err.message === FULL)) throw err
-      conversation = deps.history.create({ title: deps.title(), title_source: 'assistant', initiator: 'assistant' }).id
+      conversation = (await deps.history.create({ title: deps.title(), title_source: 'assistant', initiator: 'assistant' })).id
       write({ ...read(), conversation })
       summary = deps.history.appendRun(conversation, runId, 'task')
     }
