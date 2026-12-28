@@ -25,7 +25,8 @@ import sys
 import threading
 import time
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socketserver
+from http.server import BaseHTTPRequestHandler
 
 BINDING = "kb-sec"
 KB = "kb-sec-01b"
@@ -100,8 +101,14 @@ class Quiet(BaseHTTPRequestHandler):
         pass
 
 
+# 不用 http.server.ThreadingHTTPServer：它监听前会 socket.getfqdn()，mac CI 上要几十秒。
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def serve(handler, host="127.0.0.1"):
-    server = ThreadingHTTPServer((host, 0), handler)
+    server = Server((host, 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
