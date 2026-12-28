@@ -67,7 +67,9 @@ report = {
 }
 with (state / 'attempts.jsonl').open('a') as output:
     output.write(json.dumps(report) + '\n')
-# The supervisor must discard child output, even when it contains a secret.
+# Keep diagnostic lines but never persist the credentials below.
+os.write(1, b'fixture stdout\n')
+os.write(2, b'fixture stderr\n')
 secret_bytes = secret.encode()
 os.write(1, b'admin=' + secret_bytes[:23])
 os.write(1, secret_bytes[23:] + b' idk_fixture-data-key\n')
@@ -145,7 +147,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if (state / 'hang-health').exists():
                 time.sleep(60)
             status = scenario.get('http_status', 200)
+            if ready.is_set() and mode == 'fail_probes':
+                with (state / 'failed-probes').open('ab') as probes:
+                    probes.write(b'x')
+                status = 503
             payload = json.dumps(health).encode()
+        if mode == 'warming_up' and status == 200:
+            status = scenario.pop('first_admin' if self.server.is_admin else 'first_health', 200)
         self.send_response(status)
         self.send_header('Content-Length', str(len(payload)))
         self.end_headers()
