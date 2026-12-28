@@ -2176,7 +2176,7 @@ paths:
       x-milestone: R-05
       tags: [runs]
       summary: 读取运行结果标签
-      description: 需要 run.read。运行尚未标记时，除 run_id 外的字段均为空。
+      description: 需要 run.read。没有评价时也可能有交付回执。尚无结果记录时，除 run_id 外的字段均为空。
       parameters:
         - $ref: "#/components/parameters/PathId"
       responses:
@@ -2195,7 +2195,7 @@ paths:
       x-milestone: R-05
       tags: [runs]
       summary: 写入运行结果标签
-      description: 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。
+      description: 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。写入保留已有交付回执，缺少 run.read 时响应中的 delivery 为 null。
       parameters:
         - $ref: "#/components/parameters/PathId"
       requestBody:
@@ -7717,9 +7717,23 @@ components:
             answer's text, so a client can say 「这次没有改动文档」 or name what
             was made whatever the answer claims.
 
+    OutcomeDelivery:
+      type: object
+      additionalProperties: false
+      description: 运行结果上的交付回执。只有交付工具调用成功时才有。
+      required: [tool_call_id, completed_at]
+      properties:
+        tool_call_id:
+          type: string
+          description: 完成这次交付的工具调用 id
+        completed_at:
+          type: string
+          format: date-time
+          description: 该工具调用的结束时间
+
     RunOutcome:
       type: object
-      required: [run_id, verdict, verdict_source, note, updated_at]
+      required: [run_id, verdict, verdict_source, delivery, note, updated_at]
       properties:
         run_id: { type: string }
         verdict: { type: [string, "null"], enum: [adopted, modified, returned, null] }
@@ -7727,6 +7741,11 @@ components:
           type: [string, "null"]
           enum: [human, implicit, null]
           description: human 表示通过 API 显式写入，不证明真人在场。implicit 表示隐式信号。
+        delivery:
+          description: 没有交付回执或无权读取时为 null。
+          oneOf:
+            - $ref: "#/components/schemas/OutcomeDelivery"
+            - type: "null"
         note: { type: [string, "null"] }
         updated_at: { type: [string, "null"], format: date-time }
 

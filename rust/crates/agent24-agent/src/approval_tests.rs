@@ -2369,16 +2369,23 @@ mod drafts {
             _: &CancellationToken,
         ) -> Result<String, ToolError> {
             self.0.lock().unwrap().push(input["body"].clone());
+            if input["body"] == "fail" {
+                return Err(ToolError::Failed("send failed".into()));
+            }
             Ok("sent".into())
         }
     }
 
     async fn start(scheduled: bool) -> (Harness, Arc<Send>, Approval) {
+        start_with_body(scheduled, "draft").await
+    }
+
+    async fn start_with_body(scheduled: bool, body: &str) -> (Harness, Arc<Send>, Approval) {
         let tool = Arc::new(Send::default());
         let call = agent24_models::ToolCallRequest {
             id: "send".into(),
             name: "mail.send".into(),
-            arguments: r#"{"body":"draft"}"#.into(),
+            arguments: serde_json::json!({"body": body}).to_string(),
         };
         let h = scripted_plan_harness(".".into(), vec![Msg::assistant(None, vec![call])]).await;
         h.manager
@@ -2467,9 +2474,24 @@ mod drafts {
         assert_eq!(*tool.0.lock().unwrap(), vec!["draft"]);
         let outcome = h.store.get_run_outcome(&a.run_id).await.unwrap().unwrap();
         let receipt = outcome.delivery.unwrap();
-        assert_eq!(receipt["tool"], "mail.send");
-        assert_eq!(receipt["status"], "completed");
+        assert_eq!(receipt.tool_call_id, a.tool_call_id);
+        let calls = h.store.list_tool_calls(&a.run_id).await.unwrap();
+        assert_eq!(calls[0].ended_at.as_ref(), Some(&receipt.completed_at));
         assert!(!h.events.lock().unwrap().iter().any(|e| e == "model.delta"));
+    }
+
+    #[tokio::test]
+    async fn failed_draft_send_is_recorded_without_a_delivery_receipt() {
+        let (h, _, a) = start_with_body(true, "fail").await;
+        wait_terminal(&h.store, &a.run_id).await;
+        h.broker
+            .resolve(&a.id, decision("approve", None))
+            .await
+            .unwrap();
+        h.manager.resume_run(a.run_id.clone(), a.id).await.unwrap();
+        let calls = h.store.list_tool_calls(&a.run_id).await.unwrap();
+        assert_eq!(calls[0].status, ToolCallStatus::Failed);
+        assert!(h.store.get_run_outcome(&a.run_id).await.unwrap().is_none());
     }
 
     #[tokio::test]
