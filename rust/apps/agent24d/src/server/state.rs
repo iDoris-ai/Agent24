@@ -571,12 +571,14 @@ impl AppState {
     /// Re-read the override set after the user changed it.
     ///
     /// A failed reload leaves the previous snapshot in place rather than
-    /// clearing it: the old rules were user-authored too, and dropping them
-    /// would silently re-tighten every tool the user had relaxed — surprising,
-    /// though never unsafe.
-    pub async fn reload_overrides(&self) {
-        if let Err(err) = self.risk_overrides.reload(&self.store).await {
-            tracing::error!("reloading risk overrides: {err}; keeping the previous set");
-        }
+    /// clearing it, and the error goes back to the caller: the change is
+    /// stored but not yet in effect, which the user must be told.
+    pub async fn reload_overrides(&self) -> Result<(), agent24_store::StoreError> {
+        self.risk_overrides
+            .reload(&self.store)
+            .await
+            .inspect_err(|err| {
+                tracing::error!("reloading risk overrides: {err}; keeping the previous set");
+            })
     }
 }

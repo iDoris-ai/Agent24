@@ -65,6 +65,16 @@ pub(crate) async fn store_override(
         .await
 }
 
+/// The change is in the database but the in-memory set the dispatcher reads
+/// could not be refreshed, so it is not in effect yet.
+fn not_applied() -> Response {
+    error_response(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "the risk override was stored but could not be applied; retry",
+    )
+}
+
 /// `GET /api/v1/tool-overrides`
 pub async fn list_overrides(State(state): State<AppState>) -> Response {
     match state.store.list_risk_overrides().await {
@@ -134,7 +144,9 @@ pub async fn put_override(
                 .store
                 .audit_override("set", &row.pattern, Some(row.risk_class))
                 .await;
-            state.reload_overrides().await;
+            if state.reload_overrides().await.is_err() {
+                return not_applied();
+            }
             (
                 axum::http::StatusCode::OK,
                 Json(row_json(
@@ -169,7 +181,9 @@ pub async fn delete_override(
                 .store
                 .audit_override("delete", pattern.trim(), None)
                 .await;
-            state.reload_overrides().await;
+            if state.reload_overrides().await.is_err() {
+                return not_applied();
+            }
             axum::http::StatusCode::NO_CONTENT.into_response()
         }
         Ok(false) => error_response(

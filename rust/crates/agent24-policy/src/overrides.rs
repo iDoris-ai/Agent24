@@ -112,6 +112,10 @@ fn specificity(pattern: &str) -> usize {
 /// the database.
 pub struct RiskOverrideStore {
     rules: RwLock<Rules>,
+    /// Held by [`Self::reload`] from its read to its publish, so a reload
+    /// that started later is never overwritten by an earlier one that
+    /// publishes late (a rule the user just removed coming back).
+    reload_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -150,23 +154,34 @@ impl RiskOverrideStore {
     ) -> Self {
         let store = Self {
             rules: RwLock::new(Rules::default()),
+            reload_lock: tokio::sync::Mutex::new(()),
         };
         store.replace(rows, bindings);
         store
     }
 
-    /// Load the user's rules from the database.
+    /// Load the user's rules from the database: rules and bindings from one
+    /// snapshot, so no class is paired with another write's bindings.
     pub async fn load(store: &Store) -> Result<Self, StoreError> {
-        Ok(Self::from_rows_and_bindings(
-            store.list_risk_overrides().await?,
-            store.list_risk_override_bindings().await?,
-        ))
+        let (rows, bindings) = store.risk_override_snapshot().await?;
+        Ok(Self::from_rows_and_bindings(rows, bindings))
     }
 
     /// Re-read after the user adds or removes a rule.
     pub async fn reload(&self, store: &Store) -> Result<(), StoreError> {
-        let rows = store.list_risk_overrides().await?;
-        let bindings = store.list_risk_override_bindings().await?;
+        self.reload_paused(store, async {}).await
+    }
+
+    /// [`Self::reload`] with `before_publish` awaited between the read and
+    /// the publish: the test seam for overlapping reloads.
+    async fn reload_paused(
+        &self,
+        store: &Store,
+        before_publish: impl std::future::Future<Output = ()>,
+    ) -> Result<(), StoreError> {
+        let _serial = self.reload_lock.lock().await;
+        let (rows, bindings) = store.risk_override_snapshot().await?;
+        before_publish.await;
         self.replace(rows, bindings);
         Ok(())
     }
@@ -219,6 +234,9 @@ impl RiskOverrideStore {
     /// over only through its own confirmation for this tool at this
     /// fingerprint — a tool that appeared or changed after it was written has
     /// none — so falling through never grants what the user did not confirm.
+    /// It can, however, bring back an older, broader relaxing rule the user
+    /// did confirm for this definition: removing or outdating the narrow rule
+    /// lets that earlier confirmation apply again.
     /// When nothing applies, the most specific stale rule is reported.
     pub fn binding_for(&self, tool_name: &str, fingerprint: &str) -> OverrideBinding {
         let Ok(rules) = self.rules.read() else {
@@ -523,6 +541,82 @@ mod tests {
             store.resolve("send", Some("sha256:b")),
             Some(RiskClass::WriteLocal)
         );
+    }
+
+    /// A broader relaxing rule confirmed only for other tools does not take
+    /// over from a stale narrow one: it has no confirmation for this tool.
+    #[test]
+    fn a_broader_relaxing_rule_bound_to_another_tool_does_not_take_over() {
+        let store = RiskOverrideStore::from_rows_and_bindings(
+            vec![row("send*", RiskClass::Read), row("send", RiskClass::Read)],
+            vec![
+                bind("send*", "send_dm", "sha256:b"),
+                bind("send", "send", "sha256:a"),
+            ],
+        );
+        assert_eq!(store.resolve("send", Some("sha256:b")), None);
+        // Positive control: the broad rule does cover the tool it is bound to.
+        assert_eq!(
+            store.resolve("send_dm", Some("sha256:b")),
+            Some(RiskClass::Read)
+        );
+    }
+
+    /// M1: a reload that read before a write and publishes after a later
+    /// reload must not overwrite it. A reads the old set and is held before
+    /// publishing; the user then rewrites the rule and reload B starts. B
+    /// must wait for A, so the last published set is B's.
+    #[tokio::test]
+    async fn an_earlier_reload_never_publishes_over_a_later_one() {
+        use std::time::Duration;
+        let db = Store::open_memory().await.unwrap();
+        let fp = |f: &str| vec![("send".to_owned(), f.to_owned())];
+        db.set_risk_override_with_bindings("send", RiskClass::Read, "cli", "t0", &fp("sha256:a"))
+            .await
+            .unwrap();
+        let mem = RiskOverrideStore::load(&db).await.unwrap();
+        let (a_read_tx, a_read_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let reload_a = mem.reload_paused(&db, async move {
+            let _ = a_read_tx.send(());
+            let _ = release_rx.await;
+        });
+        let driver = async {
+            a_read_rx.await.unwrap();
+            db.set_risk_override_with_bindings(
+                "send",
+                RiskClass::WriteLocal,
+                "cli",
+                "t1",
+                &fp("sha256:a"),
+            )
+            .await
+            .unwrap();
+            let mut reload_b = std::pin::pin!(mem.reload(&db));
+            // Only bounds the wait: with the lock B cannot finish while A is
+            // held, however long this waits; the assertions below do not
+            // depend on how long it took.
+            match tokio::time::timeout(Duration::from_secs(1), &mut reload_b).await {
+                Ok(done) => {
+                    release_tx.send(()).unwrap();
+                    done.unwrap();
+                    true
+                }
+                Err(_) => {
+                    release_tx.send(()).unwrap();
+                    reload_b.await.unwrap();
+                    false
+                }
+            }
+        };
+        let (a, b_finished_first) = tokio::join!(reload_a, driver);
+        a.unwrap();
+        assert_eq!(
+            mem.resolve("send", Some("sha256:a")),
+            Some(RiskClass::WriteLocal),
+            "the later reload's set must be the one in memory"
+        );
+        assert!(!b_finished_first, "reload B must wait for reload A");
     }
 
     /// Two stale relaxations in a row: both step aside, declared class.

@@ -1859,43 +1859,9 @@ impl Store {
 
     // ── Risk overrides (H2) ──────────────────────────────────────────────────
     //
-    // Only an explicit user action reaches these three methods. Nothing on a
-    // module/persona/MCP install path may call `set_risk_override` — see the
-    // migration's note and `agent24_tools::RiskOverrides`.
-
-    /// Upsert one user rule. Returns the row as stored.
-    pub async fn set_risk_override(
-        &self,
-        pattern: &str,
-        risk_class: RiskClass,
-        source: &str,
-        now: &str,
-    ) -> Result<RiskOverrideRow> {
-        let class = serde_json::to_value(risk_class)?
-            .as_str()
-            .unwrap_or("external")
-            .to_owned();
-        sqlx::query(
-            "INSERT INTO risk_overrides (pattern, risk_class, source, created_at) \
-             VALUES (?, ?, ?, ?) \
-             ON CONFLICT(pattern) DO UPDATE SET \
-               risk_class = excluded.risk_class, \
-               source = excluded.source, \
-               created_at = excluded.created_at",
-        )
-        .bind(pattern)
-        .bind(&class)
-        .bind(source)
-        .bind(now)
-        .execute(self.pool())
-        .await?;
-        Ok(RiskOverrideRow {
-            pattern: pattern.to_owned(),
-            risk_class,
-            source: source.to_owned(),
-            created_at: now.to_owned(),
-        })
-    }
+    // Only an explicit user action reaches these methods. Nothing on a
+    // module/persona/MCP install path may call `set_risk_override_with_bindings`
+    // — see the migration's note and `agent24_tools::RiskOverrides`.
 
     pub async fn delete_risk_override(&self, pattern: &str) -> Result<bool> {
         let mut tx = self.pool().begin().await?;
@@ -1911,42 +1877,11 @@ impl Store {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Record which tools, at which definition fingerprints, the rule
-    /// `pattern` is confirmed for (D③-S1), replacing what was recorded
-    /// before. `bindings` are `(tool, fingerprint)`. Same rule as
-    /// [`Self::set_risk_override`]: only an explicit user action calls this.
-    pub async fn replace_risk_override_bindings(
-        &self,
-        pattern: &str,
-        bindings: &[(String, String)],
-    ) -> Result<()> {
-        let mut tx = self.pool().begin().await?;
-        sqlx::query("DELETE FROM risk_override_bindings WHERE pattern = ?")
-            .bind(pattern)
-            .execute(&mut *tx)
-            .await?;
-        for (tool, fingerprint) in bindings {
-            sqlx::query(
-                "INSERT INTO risk_override_bindings (pattern, tool, fingerprint) \
-                 VALUES (?, ?, ?) \
-                 ON CONFLICT(pattern, tool) DO UPDATE SET fingerprint = excluded.fingerprint",
-            )
-            .bind(pattern)
-            .bind(tool)
-            .bind(fingerprint)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
     /// Upsert one user rule and replace what it is confirmed for, in one
     /// transaction (D③-S1). A rule's class and its bindings must change
     /// together: a new relaxing class committed over an old binding set would
-    /// apply at definitions the user confirmed for a different rule. Same
-    /// rule as [`Self::set_risk_override`]: only an explicit user action
-    /// calls this.
+    /// apply at definitions the user confirmed for a different rule. Only an
+    /// explicit user action calls this.
     pub async fn set_risk_override_with_bindings(
         &self,
         pattern: &str,
@@ -2000,18 +1935,39 @@ impl Store {
     }
 
     pub async fn list_risk_override_bindings(&self) -> Result<Vec<RiskOverrideBinding>> {
-        let rows =
-            sqlx::query("SELECT * FROM risk_override_bindings ORDER BY pattern ASC, tool ASC")
-                .fetch_all(self.pool())
-                .await?;
-        Ok(rows
-            .iter()
-            .map(|r| RiskOverrideBinding {
-                pattern: r.get("pattern"),
-                tool: r.get("tool"),
-                fingerprint: r.get("fingerprint"),
-            })
-            .collect())
+        let rows = sqlx::query(RISK_OVERRIDE_BINDINGS_SQL)
+            .fetch_all(self.pool())
+            .await?;
+        Ok(risk_override_bindings_from(&rows))
+    }
+
+    /// The rules and what they are confirmed for, read in one transaction so
+    /// they come from one snapshot of the database: a reader never pairs one
+    /// write's class with another write's bindings (D③-S1).
+    pub async fn risk_override_snapshot(
+        &self,
+    ) -> Result<(Vec<RiskOverrideRow>, Vec<RiskOverrideBinding>)> {
+        self.risk_override_snapshot_paused(async {}).await
+    }
+
+    /// [`Self::risk_override_snapshot`] with `between` awaited after the rules
+    /// are read and before the bindings are: the test seam that lets a write
+    /// land in that gap deterministically.
+    pub(crate) async fn risk_override_snapshot_paused(
+        &self,
+        between: impl std::future::Future<Output = ()>,
+    ) -> Result<(Vec<RiskOverrideRow>, Vec<RiskOverrideBinding>)> {
+        let mut tx = self.pool().begin().await?;
+        let rules = sqlx::query(RISK_OVERRIDES_SQL).fetch_all(&mut *tx).await?;
+        between.await;
+        let bindings = sqlx::query(RISK_OVERRIDE_BINDINGS_SQL)
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok((
+            risk_override_rows_from(&rules),
+            risk_override_bindings_from(&bindings),
+        ))
     }
 
     /// All rules, most specific first (see `agent24_policy::overrides`).
@@ -2021,26 +1977,10 @@ impl Store {
     /// losing the set silently re-tightens every tool the user had relaxed —
     /// noisy, but never unsafe.
     pub async fn list_risk_overrides(&self) -> Result<Vec<RiskOverrideRow>> {
-        let rows = sqlx::query("SELECT * FROM risk_overrides ORDER BY pattern ASC")
+        let rows = sqlx::query(RISK_OVERRIDES_SQL)
             .fetch_all(self.pool())
             .await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let pattern: String = row.get("pattern");
-            let raw: String = row.get("risk_class");
-            match serde_json::from_value::<RiskClass>(Value::String(raw.clone())) {
-                Ok(risk_class) => out.push(RiskOverrideRow {
-                    pattern,
-                    risk_class,
-                    source: row.get("source"),
-                    created_at: row.get("created_at"),
-                }),
-                Err(_) => {
-                    tracing::error!("skipping risk override {pattern}: unknown class {raw:?}");
-                }
-            }
-        }
-        Ok(out)
+        Ok(risk_override_rows_from(&rows))
     }
 }
 
@@ -2107,6 +2047,40 @@ pub struct RiskOverrideRow {
     /// Which surface the user acted from. Audit metadata, NOT authorization.
     pub source: String,
     pub created_at: String,
+}
+
+const RISK_OVERRIDES_SQL: &str = "SELECT * FROM risk_overrides ORDER BY pattern ASC";
+const RISK_OVERRIDE_BINDINGS_SQL: &str =
+    "SELECT * FROM risk_override_bindings ORDER BY pattern ASC, tool ASC";
+
+fn risk_override_rows_from(rows: &[sqlx::sqlite::SqliteRow]) -> Vec<RiskOverrideRow> {
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let pattern: String = row.get("pattern");
+        let raw: String = row.get("risk_class");
+        match serde_json::from_value::<RiskClass>(Value::String(raw.clone())) {
+            Ok(risk_class) => out.push(RiskOverrideRow {
+                pattern,
+                risk_class,
+                source: row.get("source"),
+                created_at: row.get("created_at"),
+            }),
+            Err(_) => {
+                tracing::error!("skipping risk override {pattern}: unknown class {raw:?}");
+            }
+        }
+    }
+    out
+}
+
+fn risk_override_bindings_from(rows: &[sqlx::sqlite::SqliteRow]) -> Vec<RiskOverrideBinding> {
+    rows.iter()
+        .map(|r| RiskOverrideBinding {
+            pattern: r.get("pattern"),
+            tool: r.get("tool"),
+            fingerprint: r.get("fingerprint"),
+        })
+        .collect()
 }
 
 #[cfg(test)]

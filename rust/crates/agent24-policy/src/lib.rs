@@ -2899,25 +2899,30 @@ mod tests {
     async fn a_card_is_marked_when_a_risk_override_no_longer_covers_the_definition() {
         let (broker, _events, store) = broker_with_timeout(Duration::from_secs(30)).await;
         seed_run(&store, "run_1").await;
-        store
-            .set_risk_override("mcp_slack_*", RiskClass::Read, "cli", &now_iso8601())
-            .await
-            .unwrap();
         let bind = |tool: &str, fingerprint: &str| vec![(tool.to_owned(), fingerprint.to_owned())];
+        let write = |bound: Vec<(String, String)>| {
+            let store = store.clone();
+            async move {
+                store
+                    .set_risk_override_with_bindings(
+                        "mcp_slack_*",
+                        RiskClass::Read,
+                        "cli",
+                        &now_iso8601(),
+                        &bound,
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
         // Confirmed for another tool only: this one was never covered.
-        store
-            .replace_risk_override_bindings("mcp_slack_*", &bind("mcp_slack_list", "sha256:l"))
-            .await
-            .unwrap();
+        write(bind("mcp_slack_list", "sha256:l")).await;
         let never = ask(&broker, &store, Some("sha256:two"), "deny")
             .await
             .unwrap();
         assert!(!never.definition_changed);
         // Confirmed for this tool at another definition.
-        store
-            .replace_risk_override_bindings("mcp_slack_*", &bind("mcp_slack_post", "sha256:one"))
-            .await
-            .unwrap();
+        write(bind("mcp_slack_post", "sha256:one")).await;
         let changed = ask(&broker, &store, Some("sha256:two"), "deny")
             .await
             .unwrap();

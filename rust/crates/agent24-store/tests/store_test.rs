@@ -865,18 +865,13 @@ async fn a_grant_without_a_fingerprint_matches_only_a_tool_without_one() {
 async fn risk_override_bindings_are_replaced_per_pattern_and_leave_with_the_rule() {
     let store = Store::open_memory().await.unwrap();
     let read = agent24_protocol::RiskClass::Read;
-    store
-        .set_risk_override("mcp_fs_*", read, "cli", TS)
-        .await
-        .unwrap();
-    store
-        .set_risk_override("mcp_git_*", read, "cli", TS)
-        .await
-        .unwrap();
     let pair = |tool: &str, fp: &str| (tool.to_owned(), fp.to_owned());
     store
-        .replace_risk_override_bindings(
+        .set_risk_override_with_bindings(
             "mcp_fs_*",
+            read,
+            "cli",
+            TS,
             &[
                 pair("mcp_fs_read", "sha256:a"),
                 pair("mcp_fs_list", "sha256:b"),
@@ -885,11 +880,23 @@ async fn risk_override_bindings_are_replaced_per_pattern_and_leave_with_the_rule
         .await
         .unwrap();
     store
-        .replace_risk_override_bindings("mcp_git_*", &[pair("mcp_git_log", "sha256:c")])
+        .set_risk_override_with_bindings(
+            "mcp_git_*",
+            read,
+            "cli",
+            TS,
+            &[pair("mcp_git_log", "sha256:c")],
+        )
         .await
         .unwrap();
     store
-        .replace_risk_override_bindings("mcp_fs_*", &[pair("mcp_fs_read", "sha256:a2")])
+        .set_risk_override_with_bindings(
+            "mcp_fs_*",
+            read,
+            "cli",
+            TS,
+            &[pair("mcp_fs_read", "sha256:a2")],
+        )
         .await
         .unwrap();
     let listed: Vec<(String, String, String)> = store
@@ -918,6 +925,70 @@ async fn risk_override_bindings_are_replaced_per_pattern_and_leave_with_the_rule
     let left = store.list_risk_override_bindings().await.unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].pattern, "mcp_git_*");
+}
+
+/// M1: rules and bindings are read from one snapshot. A write that lands
+/// between the two reads is invisible to both, so the reader never pairs the
+/// old class with the new bindings.
+#[tokio::test]
+async fn the_override_snapshot_never_pairs_one_writes_class_with_anothers_bindings() {
+    use agent24_protocol::RiskClass;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("snapshot.db")).await.unwrap();
+    let pair = |tool: &str, fp: &str| (tool.to_owned(), fp.to_owned());
+    store
+        .set_risk_override_with_bindings(
+            "send",
+            RiskClass::WriteLocal,
+            "cli",
+            TS,
+            &[pair("send", "sha256:a")],
+        )
+        .await
+        .unwrap();
+    let summary = |(rows, bound): (
+        Vec<agent24_store::RiskOverrideRow>,
+        Vec<agent24_store::RiskOverrideBinding>,
+    )| {
+        (
+            rows.into_iter()
+                .map(|r| (r.pattern, r.risk_class))
+                .collect::<Vec<_>>(),
+            bound
+                .into_iter()
+                .map(|b| (b.tool, b.fingerprint))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let during = agent24_store::test_hooks::risk_override_snapshot_paused(&store, async {
+        store
+            .set_risk_override_with_bindings(
+                "send",
+                RiskClass::Read,
+                "api",
+                "2027-01-01T00:00:00Z",
+                &[pair("send", "sha256:b")],
+            )
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        summary(during),
+        (
+            vec![("send".to_owned(), RiskClass::WriteLocal)],
+            vec![pair("send", "sha256:a")]
+        )
+    );
+    // Positive control: the write did land, and the next snapshot sees all of it.
+    assert_eq!(
+        summary(store.risk_override_snapshot().await.unwrap()),
+        (
+            vec![("send".to_owned(), RiskClass::Read)],
+            vec![pair("send", "sha256:b")]
+        )
+    );
 }
 
 /// B1: a rule's class and its bindings commit together. When writing the
