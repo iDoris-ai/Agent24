@@ -1,5 +1,5 @@
-// Chat-model name heuristic. The model list has no kind, so Settings and
-// the topbar share this filter. iDoris `/v1/models/local` `kind` replaces it.
+// Keep these exclusions in sync with is_chat_model_id in agent24-idoris.
+// For local models they supplement the kind reported by iDoris.
 //
 // `mage` is a substring, so it also matches `image`.
 
