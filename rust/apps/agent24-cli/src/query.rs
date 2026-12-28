@@ -530,7 +530,16 @@ pub(super) async fn elevated_write(
     path: &str,
     body: Option<Value>,
 ) -> Result<(), String> {
-    let ep = resident(false).await?;
+    // #2353: these five writes require enrollment. Reject legacy even before
+    // the health probe, using the same discovery record for the connection.
+    let unavailable = "daemon not running; start it with `agent24 daemon start`";
+    let state = super::state_file::read_live().ok_or(unavailable)?;
+    if !state.auth_mode.is_capabilities() {
+        return Err(super::ELEVATION_UNAVAILABLE.to_owned());
+    }
+    let ep = super::attach_only_from(&state, true)
+        .await?
+        .ok_or(unavailable)?;
     let result = super::send_elevating(
         &ep,
         method,
