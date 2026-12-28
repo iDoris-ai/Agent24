@@ -1,6 +1,8 @@
 //! Kiwix publishes tarballs outside the signed GitHub release format. Only the
 //! embedded lock supplies starting URLs. Kiwix can redirect to regional HTTPS mirrors.
 
+pub(super) mod packs;
+
 use super::{DownloadError, InstallError, ResidentError, Run};
 use crate::integrity::{clean_path, set_unix_mode, sha256_hex};
 use flate2::read::GzDecoder;
@@ -32,15 +34,16 @@ struct Runtime {
     serve_binary: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pack {
-    #[serde(rename = "id")]
-    _id: String,
-    #[serde(rename = "url")]
-    _url: String,
-    #[serde(rename = "sha256")]
-    _sha256: String,
+    id: String,
+    url: String,
+    sha256: String,
+    lang: String,
+    default: bool,
+    title: BTreeMap<String, String>,
+    summary: BTreeMap<String, String>,
     file: String,
     bytes: u64,
 }
@@ -51,6 +54,7 @@ pub(super) struct Ark {
     pub run: Run,
     asset: Runtime,
     content: Vec<Pack>,
+    downloads: std::sync::Mutex<packs::Downloads>,
 }
 
 impl Ark {
@@ -62,6 +66,7 @@ impl Ark {
             run: lock.run,
             asset,
             content: lock.content,
+            downloads: Default::default(),
         }))
     }
 
@@ -92,6 +97,8 @@ impl Ark {
                 "Ark runtime missing or stale".into(),
             ));
         }
+        // kiwix-serve reads the library only at startup.
+        self.downloads().needs_restart = false;
         let library = base.join("library");
         let mut args: Vec<_> = self
             .content

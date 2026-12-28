@@ -78,10 +78,15 @@ export const idorisMessages = defineMessages({
     "readiness.notReadyReason": "The local model service is not ready yet: {reason}",
     "readiness.autoRetry": "It will retry automatically.",
     "readiness.openSettings": "Open model settings",
-    "setup.engineMissing": "oMLX is not installed yet. Install it first; setup continues automatically once it is installed.",
+    "readiness.starting": "The local model service is starting. One moment.",
+    "readiness.stopped": "The local model service is not running.",
+    "readiness.retry": "Retry",
+    "readiness.details": "iDoris error details",
+    "setup.engineMissing": "iDoris could not find the local model engine.",
     "setup.engineDownload": "Open the oMLX download page",
-    "setup.modelMissing": "No usable local model was found. Put the model directly under ~/.omlx/models/<model name>.",
-    "managedHint": "Local models are managed by iDoris. You do not need to open oMLX.app."
+    "setup.noChatModel": "No usable local chat model was found. Download or add one in the iDoris model settings.",
+    "setup.modelMissing": "No usable local model was found. Download or add a model in the iDoris model settings.",
+    "managedHint": "Local models are managed by iDoris."
   },
   "zh": {
     "engines.title": "引擎",
@@ -159,10 +164,15 @@ export const idorisMessages = defineMessages({
     "readiness.notReadyReason": "本地模型服务还没准备好：{reason}",
     "readiness.autoRetry": "会自动重试。",
     "readiness.openSettings": "打开模型设置",
-    "setup.engineMissing": "还没有安装 oMLX。请先安装，装好后会自动继续。",
+    "readiness.starting": "本地模型服务正在启动，稍等片刻。",
+    "readiness.stopped": "本地模型服务未运行。",
+    "readiness.retry": "重试",
+    "readiness.details": "iDoris 错误详情",
+    "setup.engineMissing": "iDoris 没有找到本地模型引擎。",
     "setup.engineDownload": "打开 oMLX 下载页",
-    "setup.modelMissing": "没有找到可用的本地模型。请把模型放到 ~/.omlx/models/<模型名> 这一层目录下。",
-    "managedHint": "本地模型由 iDoris 管理，不需要再打开 oMLX.app。"
+    "setup.noChatModel": "没有找到可用的本地聊天模型。请在 iDoris 的模型设置里下载或添加模型。",
+    "setup.modelMissing": "没有找到可用的本地模型。请在 iDoris 的模型设置里下载或添加模型。",
+    "managedHint": "本地模型由 iDoris 管理。"
   },
   "th": {
     "engines.title": "เอนจิน",
@@ -240,10 +250,15 @@ export const idorisMessages = defineMessages({
     "readiness.notReadyReason": "บริการโมเดลในเครื่องยังไม่พร้อม: {reason}",
     "readiness.autoRetry": "ระบบจะลองใหม่โดยอัตโนมัติ",
     "readiness.openSettings": "เปิดการตั้งค่าโมเดล",
-    "setup.engineMissing": "ยังไม่ได้ติดตั้ง oMLX โปรดติดตั้งก่อน เมื่อติดตั้งเสร็จระบบจะดำเนินการต่อโดยอัตโนมัติ",
+    "readiness.starting": "บริการโมเดลในเครื่องกำลังเริ่มทำงาน โปรดรอสักครู่",
+    "readiness.stopped": "บริการโมเดลในเครื่องไม่ได้ทำงานอยู่",
+    "readiness.retry": "ลองอีกครั้ง",
+    "readiness.details": "รายละเอียดข้อผิดพลาดของ iDoris",
+    "setup.engineMissing": "iDoris ไม่พบเอนจินโมเดลในเครื่อง",
     "setup.engineDownload": "เปิดหน้าดาวน์โหลด oMLX",
-    "setup.modelMissing": "ไม่พบโมเดลในเครื่องที่ใช้งานได้ โปรดวางโมเดลไว้ในโฟลเดอร์ ~/.omlx/models/<ชื่อโมเดล> โดยตรง",
-    "managedHint": "โมเดลในเครื่องจัดการโดย iDoris ไม่จำเป็นต้องเปิด oMLX.app อีก"
+    "setup.noChatModel": "ไม่พบโมเดลแชตในเครื่องที่ใช้งานได้ โปรดดาวน์โหลดหรือเพิ่มโมเดลในการตั้งค่าโมเดลของ iDoris",
+    "setup.modelMissing": "ไม่พบโมเดลในเครื่องที่ใช้งานได้ โปรดดาวน์โหลดหรือเพิ่มโมเดลในการตั้งค่าโมเดลของ iDoris",
+    "managedHint": "iDoris จัดการโมเดลในเครื่อง"
   }
 })
 
@@ -280,7 +295,7 @@ export const idorisErrors = {
   },
   "start_failed": {
     "en": "The local model service could not start.",
-    "zh": "本地模型服务没能启动。",
+    "zh": "本地模型服务没有启动成功。",
     "th": "บริการโมเดลในเครื่องเริ่มทำงานไม่ได้"
   },
   "stop_timeout": {
@@ -324,19 +339,19 @@ export const idorisErrors = {
     "th": "daemon บันทึกการดำเนินการไม่ได้ โปรดตรวจสิทธิ์ดิสก์"
   },
   "omlx_unreachable": {
-    "en": "No model engine was found on this computer.",
-    "zh": "没有找到本机的模型引擎。",
-    "th": "ไม่พบเอนจินโมเดลในเครื่องนี้"
+    "en": "Could not read the local model list from iDoris.",
+    "zh": "无法读取 iDoris 的本地模型列表。",
+    "th": "อ่านรายการโมเดลในเครื่องจาก iDoris ไม่ได้"
   },
   "unknown_service": {
-    "en": "The selected endpoint is not a confirmed oMLX service.",
-    "zh": "所选端点不是已确认的 oMLX 服务。",
-    "th": "ปลายทางที่เลือกยังไม่ได้ยืนยันว่าเป็นบริการ oMLX"
+    "en": "iDoris could not identify the selected service.",
+    "zh": "iDoris 无法识别所选服务。",
+    "th": "iDoris ไม่สามารถระบุบริการที่เลือกได้"
   },
   "model_not_found": {
-    "en": "The model is missing. Refresh and choose a real oMLX model ID.",
-    "zh": "模型不存在，请刷新并选择真实 oMLX 模型 ID。",
-    "th": "ไม่พบโมเดล โปรดรีเฟรชและเลือก ID โมเดล oMLX จริง"
+    "en": "The selected model is unavailable. Check the model settings in iDoris.",
+    "zh": "所选模型不可用，请检查 iDoris 的模型设置。",
+    "th": "โมเดลที่เลือกไม่พร้อมใช้งาน โปรดตรวจสอบการตั้งค่าโมเดลใน iDoris"
   },
   "setup_failed": {
     "en": "Setting up the local model service did not finish.",
@@ -349,9 +364,9 @@ export const idorisErrors = {
     "th": "โมเดลในเครื่องไม่ผ่านการตรวจสอบแชต"
   },
   "engine_busy": {
-    "en": "Other models loaded in the model engine are using its memory, so the local model does not fit yet. Unload that model in the engine, or wait for it to be released.",
-    "zh": "模型引擎里已加载的其他模型占用了内存，本地模型暂时放不进去。在引擎里卸载那个模型，或者稍等它自动释放。",
-    "th": "โมเดลอื่นที่โหลดอยู่ในเอนจินโมเดลใช้หน่วยความจำอยู่ จึงยังโหลดโมเดลในเครื่องไม่ได้ โปรดยกเลิกการโหลดโมเดลนั้นในเอนจิน หรือรอให้ระบบคืนหน่วยความจำเอง"
+    "en": "The model engine does not have enough free memory. Check iDoris or try again later.",
+    "zh": "模型引擎的可用内存不足，请查看 iDoris 或稍后重试。",
+    "th": "เอนจินโมเดลมีหน่วยความจำไม่เพียงพอ โปรดตรวจสอบ iDoris หรือลองอีกครั้งภายหลัง"
   },
   "replace_required": {
     "en": "A connection already exists. Keep it and refresh status.",

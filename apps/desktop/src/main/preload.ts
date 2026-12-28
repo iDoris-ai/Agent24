@@ -113,6 +113,7 @@ const api = {
   installCliTool: (): Promise<CliInstallResult> => ipcRenderer.invoke(IpcChannels.CliToolInstall),
   repairUserCli: (): Promise<CliInstallResult> => ipcRenderer.invoke(IpcChannels.CliToolRepairUser),
   residentServiceStatus: (): Promise<ResidentServiceStatus> => ipcRenderer.invoke(IpcChannels.ResidentServiceStatus),
+  updateBundledModules: (): Promise<boolean> => ipcRenderer.invoke(IpcChannels.ResidentServiceUpdateModules),
   setResidentService: (on: boolean): Promise<ResidentServiceResult> => ipcRenderer.invoke(IpcChannels.ResidentServiceSet, on),
 
   setAppLocale: (locale: import('../shared/i18n').Locale): Promise<void> => ipcRenderer.invoke(IpcChannels.AppLocale, locale),
@@ -282,6 +283,7 @@ const api = {
   arkStatus: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkStatus),
   arkInstallDefault: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkInstallDefault),
   arkInstallPack: (id: string): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkInstallPack, id),
+  arkRemovePack: (id: string): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkRemovePack, id),
   arkCancel: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkCancel),
   arkOpen: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkOpen),
   onArkProgress: (cb: (status: ArkStatus) => void): (() => void) => {

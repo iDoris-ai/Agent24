@@ -67,7 +67,7 @@ import IdorisReadiness from '../components/idoris/IdorisReadiness'
 type MemoryReceipt = 'saved' | 'paused_not_saved' | 'failed' | 'partial'
 
 type ChatRequest = components['schemas']['ChatRequest']
-type Delivery = { kind: 'sending' | 'sent' | 'notSent' } | { kind: 'headroom'; request: ChatRequest; first?: KnowledgeFirst | null }
+type Delivery = { kind: 'sending' | 'sent' | 'notSent' } | { kind: 'headroom'; request: ChatRequest; first?: KnowledgeFirst | null; remediation?: string }
 type Message = { role: 'user'; content: string; delivery: Delivery } | AssistantMessage
 
 interface AssistantMessage {
@@ -1081,10 +1081,10 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
       }
       if (!res.ok) {
         dropDraft()
-        // v1 error envelope { error: { code, message } }
-        const err = (res.data as { error?: { code?: string; message?: string } } | null)?.error
+        const err = (res.data as { error?: { code?: string; message?: string; details?: { remediation?: unknown } } } | null)?.error
         if (err?.code === 'idoris_headroom_confirmation_required') {
-          setDelivery(index, { kind: 'headroom', request })
+          const guidance = err.details?.remediation
+          setDelivery(index, { kind: 'headroom', request, remediation: typeof guidance === 'string' ? guidance : undefined })
           return
         }
         if (err?.code === 'idoris_supervisor_busy') {
@@ -1356,6 +1356,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
               {m.role === 'user' && m.delivery.kind === 'headroom' && (
                 <div role="group" aria-label={t('headroom.explanation')} className="message-headroom">
                   <p role="status">{t('headroom.explanation')}</p>
+                  {m.delivery.remediation && <p>{m.delivery.remediation}</p>}
                   <button className="btn" disabled={loading || m.delivery.request.idoris_headroom_confirmed === true}
                     onClick={() => {
                       if (m.delivery.kind === 'headroom' && !m.delivery.request.idoris_headroom_confirmed) {

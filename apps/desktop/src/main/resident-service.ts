@@ -13,7 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { daemonConnection, daemonElevation, DAEMON_EXIT_WAIT_MS, processAlive, readExternalDaemonState, type BackendStatusDetail } from './backend-manager'
 import { REJECTED_CODES } from './daemon-enroll'
-import type { BackendRefusalResult } from '../shared/ipc-types'
+import type { BackendRefusalResult, UpgradeHint } from '../shared/ipc-types'
 import { sendElevating } from './elevated-request'
 
 export const SERVICE_LABEL = 'ai.auraai.agent24'
@@ -211,10 +211,13 @@ export function upgradeServiceByLaunchd(deps: UpgradeDeps, o: LaunchdUpgrade): P
   })
 }
 
+type ShutdownReason = 'module_update' | 'service_upgrade' | 'model_source' | 'user_quit'
+
 /** The elevated `POST /api/v1/shutdown` (the presence box): its status and,
  * on a refusal, the daemon's code. */
-export async function elevatedShutdown(): Promise<{ status: number; code?: string }> {
-  const res = await sendElevating({ method: 'POST', path: '/api/v1/shutdown' }, {}, { connection: daemonConnection, elevation: daemonElevation })
+export async function elevatedShutdown(reason?: ShutdownReason): Promise<{ status: number; code?: string }> {
+  const body = reason ? { reason } : undefined
+  const res = await sendElevating({ method: 'POST', path: '/api/v1/shutdown', body }, {}, { connection: daemonConnection, elevation: daemonElevation })
   return { status: res.status, code: (res.data as { error?: { code?: string } } | null)?.error?.code }
 }
 
@@ -225,7 +228,7 @@ export type UpgradeOutcome =
 
 export interface UpgradeDeps {
   /** The elevated `POST /api/v1/shutdown`: its status and, on a refusal, the daemon's code. */
-  shutdown: () => Promise<{ status: number; code?: string }>
+  shutdown: (reason: ShutdownReason) => Promise<{ status: number; code?: string }>
   /** Resolves true once the daemon that was shut down has exited. */
   exited: () => Promise<boolean>
   copy: () => 'same' | 'copied'
@@ -244,7 +247,11 @@ export interface UpgradeDeps {
  * as an upgrade says so, a packaged app whose bundled daemon is newer;
  * otherwise it is only stopped and started (PR-Daemon #1909 ⑤). */
 export function restartDeps(deps: UpgradeDeps, gate: { fromBundle: boolean; bundled: string | null; running: string | null }): UpgradeDeps {
-  return gate.fromBundle && upgradeNeeded(gate.bundled, gate.running) ? deps : { ...deps, copy: () => 'same' }
+  return {
+    ...deps,
+    shutdown: () => deps.shutdown('model_source'),
+    copy: gate.fromBundle && upgradeNeeded(gate.bundled, gate.running) ? deps.copy : () => 'same',
+  }
 }
 
 /** Nothing is started when the shutdown was refused. Once it was approved the
@@ -253,7 +260,7 @@ export function restartDeps(deps: UpgradeDeps, gate: { fromBundle: boolean; bund
  * daemon did not exit in time (no copy then) or the copy failed. */
 export function upgradeService(deps: UpgradeDeps): Promise<UpgradeOutcome> {
   return deps.hold(async (): Promise<UpgradeOutcome> => {
-    const down = await deps.shutdown()
+    const down = await deps.shutdown('service_upgrade')
     if (down.status < 200 || down.status >= 300) return { ok: false, stage: 'shutdown', code: down.code ?? `http_${down.status}` }
     const gone = await deps.exited()
     let copied = false
@@ -327,7 +334,7 @@ export function serviceUpgradeDeps(
  * shutdown is refused. */
 export function whileServiceStopped<T>(deps: UpgradeDeps, work: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; code: string }> {
   return deps.hold(async () => {
-    const down = await deps.shutdown()
+    const down = await deps.shutdown('module_update')
     if (down.status < 200 || down.status >= 300) return { ok: false as const, code: down.code ?? `http_${down.status}` }
     await deps.exited()
     let value: T
@@ -340,8 +347,6 @@ export function whileServiceStopped<T>(deps: UpgradeDeps, work: () => Promise<T>
     return { ok: true as const, value }
   })
 }
-
-export type UpgradeHint = null | { kind: 'needed' } | { kind: 'failed'; code: string }
 
 /** One upgrade per run, asked once the enrolled service daemon's version is
  * not the bundled one: the presence box is the user's say (PM 11-09). A
@@ -374,8 +379,7 @@ export class ServiceUpgrader {
     now?: () => number
   }) {}
 
-  /** An upgrade is due (or under way): other work that needs the service
-   * stopped waits for it and rides along (`UpgradeDeps.between`). */
+  /** Wait for any automatic upgrade before offering a separate module restart. */
   due(): boolean {
     return this.running || (!this.tried && this.deps.installed() && upgradeNeeded(this.deps.bundled(), this.deps.running()))
   }
@@ -403,7 +407,8 @@ export class ServiceUpgrader {
     )
   }
 
-  hint(): UpgradeHint {
+  hint(modulesPending = false): UpgradeHint {
+    if (modulesPending && !this.due()) return { kind: 'module_update' }
     if (this.failed !== null) return { kind: 'failed', code: this.failed }
     return upgradeNeeded(this.deps.bundled(), this.deps.running()) ? { kind: 'needed' } : null
   }
@@ -742,7 +747,7 @@ const realStopSystem = (): StopSystem => ({
   run: realInstallSystem(() => false).run,
   record: readExternalDaemonState,
   alive: processAlive,
-  shutdown: elevatedShutdown,
+  shutdown: () => elevatedShutdown('user_quit'),
   exitWaitMs: DAEMON_EXIT_WAIT_MS,
 })
 

@@ -173,7 +173,11 @@ fn spawn_http_recording(
                 "token": ATTACH_TOKEN, "socket_path": "/x/attach/agent24d.sock",
                 "token_id": "tok_00000000"
             });
-            match mode {
+            let response = match mode {
+                HttpMode::ElevateThenReply("") if has_grant => HttpMode::NoContent,
+                other => other,
+            };
+            match response {
                 HttpMode::NoContent => {
                     write!(
                         stream,
@@ -237,6 +241,7 @@ fn expected_bearer(headers: &HashMap<String, String>) -> String {
 /// How the fake enrolment socket behaves.
 #[derive(Clone)]
 struct UdsScript {
+    expires_in: u64,
     /// The generation the daemon believes it has.
     generation: &'static str,
     /// Replace `enrolled` with this error frame.
@@ -320,7 +325,7 @@ fn handle_uds(
     }
     send(
         &mut stream,
-        &json!({"v":1,"op":"enrolled","token":TOKEN,"expires_in":3600,"tier":"daily",
+        &json!({"v":1,"op":"enrolled","token":TOKEN,"expires_in":script.expires_in,"tier":"daily",
                 "identity":{"kind":"macos_seccode","identifier":"agent24"},
                 "http_port": script.enrolled_port.unwrap_or(http_port)}),
     );
@@ -453,6 +458,7 @@ fn error_body(stdout: &str) -> Value {
 
 fn script(elevate_replies: Vec<Value>) -> UdsScript {
     UdsScript {
+        expires_in: 3600,
         generation: GENERATION,
         handshake_error: None,
         elevate_replies,
@@ -691,10 +697,7 @@ fn generation_mismatch_is_reported_and_nothing_is_sent_over_http() {
         HttpMode::ElevateThenCreate,
         UdsScript {
             generation: "some-other-generation",
-            handshake_error: None,
-            elevate_replies: vec![],
-            challenge: None,
-            enrolled_port: None,
+            ..script(vec![])
         },
         home.path(),
     );
@@ -711,11 +714,8 @@ fn identity_rejected_is_reported() {
     let fake = start(
         HttpMode::ElevateThenCreate,
         UdsScript {
-            generation: GENERATION,
             handshake_error: Some(presence_error("identity_rejected")),
-            elevate_replies: vec![],
-            challenge: None,
-            enrolled_port: None,
+            ..script(vec![])
         },
         home.path(),
     );
@@ -971,6 +971,41 @@ fn bridge_commands_send_their_role_in_hello() {
     }
 }
 
+#[test]
+fn bridge_renewal_failure_exits_with_reason_while_stdin_is_open() {
+    for command in ["acp", "mcp"] {
+        let home = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let mut replies = script(vec![presence_error("not_enrolled")]);
+        replies.expires_in = 1;
+        let fake = start(HttpMode::CreateDirect, replies, home.path());
+        let mut child = signature_command::clear_command(env!("CARGO_BIN_EXE_agent24"))
+            .env("PATH", os_path())
+            .env("HOME", home.path())
+            .env("AGENT24D_BIN", home.path().join("no-spawned-daemon"))
+            .arg(command)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("{command} kept running after renewal failure");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(fake.frames.lock().unwrap()[1]["op"], "renew");
+        assert!(!out.status.success());
+        assert!(stderr.contains("Bridge token renewal failed"), "{stderr}");
+        assert!(stderr.contains("not_enrolled"), "{stderr}");
+        assert_no_secret("", &stderr);
+    }
+}
+
 fn run_enrolled(home: &Path, args: &[&str]) -> (bool, String, String) {
     run_enrolled_with_input(home, args, "")
 }
@@ -1010,6 +1045,47 @@ fn run_enrolled_with_input(home: &Path, args: &[&str], input: &str) -> (bool, St
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+#[test]
+fn cli_grant_revoke_retries_once_with_elevation() {
+    assert_elevated_write(
+        &["grant", "revoke", "grant_1"],
+        "DELETE",
+        "/api/v1/standing-grants/grant_1",
+        "",
+    );
+}
+
+#[test]
+fn cli_overrides_memory_and_module_command_retry_the_same_body() {
+    let path = "/api/v1/tool-overrides/mcp.%2A";
+    assert_elevated_write(
+        &["tool-override", "set", "mcp.*", "read"],
+        "PUT",
+        path,
+        "{}",
+    );
+    assert_elevated_write(&["tool-override", "delete", "mcp.*"], "DELETE", path, "");
+    assert_elevated_write(
+        &["memory", "settings", "set", "--enabled", "false"],
+        "PUT",
+        "/api/v1/memory/settings",
+        "{}",
+    );
+    assert_elevated_write(
+        &[
+            "os",
+            "command",
+            "agentear",
+            "speak",
+            "--body",
+            r#"{"text":"hi"}"#,
+        ],
+        "POST",
+        "/api/v1/os/agentear/commands/speak",
+        "{}",
+    );
 }
 
 /// `PATCH /api/v1/attached/{name}` is ModuleAdmin. The daemon answers

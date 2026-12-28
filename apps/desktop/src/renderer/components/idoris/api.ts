@@ -1,5 +1,6 @@
 import type { components } from '@agent24/api-client'
 import type { BackendProxyRequest } from '../../../shared/ipc-types'
+import { isChatModelId } from '../../pages/settings/chatModels'
 
 export type ModelSource = NonNullable<components['schemas']['IdorisConnectRequest']['source']>
 export type IdorisStatus = components['schemas']['IdorisStatus'] & { source?: ModelSource }
@@ -153,3 +154,19 @@ const actionPaths = {
   start: '/api/v1/idoris/start', stop: '/api/v1/idoris/stop',
 } satisfies Record<IdorisOperation['action'], string>
 export const submitOperation = (action: IdorisOperation['action'], body?: { consent: boolean }) => request({ method: 'POST', path: actionPaths[action], ...(body === undefined ? {} : { body }), idempotencyKey: crypto.randomUUID() }, parseOperation)
+
+// A failed inventory read is unknown. iDoris can classify embedders as chat.
+export function localChatModelIds(data: unknown): string[] | null {
+  if (!data || typeof data !== 'object' || !('models' in data) || !Array.isArray(data.models)) return null
+  const ids: string[] = []
+  for (const item of data.models as unknown[]) {
+    if (!item || typeof item !== 'object' || !('kind' in item) || typeof item.kind !== 'string') return null
+    if (item.kind !== 'chat' && item.kind !== 'vision') continue
+    if (!('omlx_id' in item)) return null
+    const { omlx_id: id } = item
+    if (typeof id !== 'string' || !id) return null
+    if (isChatModelId(id)) ids.push(id)
+  }
+  return ids
+}
+export const getLocalChatModels = () => request({ method: 'GET', path: '/api/v1/models/local' }, localChatModelIds)

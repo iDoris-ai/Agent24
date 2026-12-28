@@ -56,12 +56,9 @@ pub async fn model_recommendation(
             .into_response();
     }
     let model = "Qwen3-8B-4bit";
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let installed = home
-        .map(|p| p.join(".omlx/models").join(model).is_dir())
-        .unwrap_or(false);
+    // Without an iDoris response, installation is unknown.
     Json(serde_json::json!({"source":"fallback", "recommendation":{
-        "role":"chat", "model_id":model, "installed":installed, "size_bytes":null,
+        "role":"chat", "model_id":model, "installed":null, "size_bytes":null,
         "est_memory_bytes":null, "fits":null, "reason":"idoris_unavailable", "host":null,
         "alternatives":[]
     }}))
@@ -303,6 +300,24 @@ mod tests {
         http::{Method, Request, StatusCode},
     };
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn fallback_recommendation_leaves_installation_unknown() {
+        let (state, _, _) = crate::server::tests::capability_state().await;
+        let response = super::model_recommendation(
+            axum::extract::State(state),
+            axum::extract::Query(super::RecommendationQuery {
+                role: "chat".into(),
+            }),
+        )
+        .await;
+        let body = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["source"], "fallback");
+        assert!(value["recommendation"]["installed"].is_null());
+    }
 
     #[tokio::test]
     async fn lifecycle_routes_exist_and_creative_is_forbidden() {

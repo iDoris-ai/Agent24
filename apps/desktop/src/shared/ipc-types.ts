@@ -39,6 +39,7 @@ export const IpcChannels = {
   // M5 B4c2: Settings → General → background service switch.
   ResidentServiceStatus: 'resident-service:status',
   ResidentServiceSet: 'resident-service:set',
+  ResidentServiceUpdateModules: 'resident-service:update-modules',
   AppLocale: 'app:locale',
   AppPing: 'app:ping',
   AppVersion: 'app:version',
@@ -146,6 +147,7 @@ export const IpcChannels = {
   ArkStatus: 'ark:status',
   ArkInstallDefault: 'ark:install-default',
   ArkInstallPack: 'ark:install-pack',
+  ArkRemovePack: 'ark:remove-pack',
   ArkCancel: 'ark:cancel',
   ArkOpen: 'ark:open',
   ArkProgress: 'ark:progress',
@@ -1000,7 +1002,8 @@ export type CliInstallResult =
 
 /** M5 B4c2: whether this app can run the LaunchAgent (a packaged macOS app
  *  that ships its daemon) and whether its plist is there now. */
-export interface ResidentServiceStatus { available: boolean; installed: boolean }
+export type UpgradeHint = null | { kind: 'needed' } | { kind: 'failed'; code: string } | { kind: 'module_update' }
+export interface ResidentServiceStatus { available: boolean; installed: boolean; upgrade?: UpgradeHint }
 
 /** The switch's outcome; a failure names the step and the daemon's or the
  *  CLI's code (`install`/`start` when turning on, `shutdown`/`uninstall` off). */

@@ -3,9 +3,10 @@
 // 把按钮接到 preload 暴露的 ArkApi 上。样式复用 tools.css 的 tl-* 类。
 
 import { useEffect, useState, type ReactNode } from 'react'
+import { content } from '../../../../../../rust/crates/agent24-components/ark.lock.json'
 import type { ArkApi, ArkPackView, ArkProgress, ArkStatus } from '../../../shared/ark-types'
 import { useLocale, useT, type Locale } from '../../i18n'
-import { Badge, Button } from '../../ui'
+import { Badge, Button, ConfirmDialog } from '../../ui'
 import { Icon } from '../../components/Icon'
 import { ToolLoading, ToolNotice, ToolProgress } from '../toolParts'
 import { arkCardMessages } from './ArkCard.i18n'
@@ -31,6 +32,7 @@ export function ArkCard() {
   const t = useT(arkCardMessages)
   const locale = useLocale()
   const [status, setStatus] = useState<ArkStatus | null>(null)
+  const [removing, setRemoving] = useState<ArkPackView | null>(null)
   const [busy, setBusy] = useState(false)
   // IPC 层自己抛的错（接口返回的 error 状态走 status.error）。
   const [actionError, setActionError] = useState<string | null>(null)
@@ -103,7 +105,8 @@ export function ArkCard() {
     )
   }
 
-  function renderPack(pack: ArkPackView) {
+  function renderPack(pack: ArkPackView | typeof content[number]) {
+    const known = 'installed' in pack
     return (
       <div key={pack.id} className="tl-row" title={pick(pack.summary, locale)}>
         <span className="tl-row-icon"><Icon name="book" /></span>
@@ -113,11 +116,17 @@ export function ArkCard() {
             <span className="tag">{formatSize(pack.bytes)}</span>
             <span className="tag">{pack.lang}</span>
             {pack.default && <Badge tone="neutral">{t('pack.default')}</Badge>}
-            {pack.installed && <Badge tone="success">{t('pack.installed')}</Badge>}
+            {!known && <Badge tone="neutral">{t('pack.unknown')}</Badge>}
+            {known && pack.installed && <Badge tone="success">{t('pack.installed')}</Badge>}
           </div>
         </div>
         <div className="tl-row-side">
-          {!pack.installed && !pack.default && (
+          {known && pack.installed && (
+            <Button type="button" size="sm" disabled={downloading || busy} onClick={() => setRemoving(pack)}>
+              {t('pack.remove')}
+            </Button>
+          )}
+          {known && !pack.installed && !pack.default && (
             <Button type="button" size="sm" disabled={downloading || busy} onClick={() => void run(() => ark().arkInstallPack(pack.id))}>
               {t('pack.download')}
             </Button>
@@ -166,7 +175,21 @@ export function ArkCard() {
         </div>
         <div className="tl-row-side">{action}</div>
       </div>
-      {status?.packs.map(renderPack)}
+      {(status?.state === 'error' && !status.packs.length ? content : status?.packs)?.map(renderPack)}
+      {removing && (
+        <ConfirmDialog
+          title={t('pack.remove')}
+          message={t('pack.confirmRemove', { name: pick(removing.title, locale) })}
+          confirmLabel={t('pack.remove')}
+          cancelLabel={t('cancel')}
+          closeLabel={t('cancel')}
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => {
+            setRemoving(null)
+            void run(() => ark().arkRemovePack(removing.id))
+          }}
+        />
+      )}
     </div>
   )
 }

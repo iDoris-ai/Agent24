@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 pub const TOKEN_TTL: u64 = 3600;
+pub(crate) const BRIDGE_RENEW_GRACE: Duration = Duration::from_secs(10 * 60);
 const GRANT_TTL: u64 = 60;
 
 impl BridgeRole {
@@ -317,7 +318,7 @@ impl FirstPartyAuthority {
         );
     }
     /// Kernel consent: the summary lists the capabilities about to be stored.
-    /// Not a derived route — `DERIVED_ROUTES` stays the approval/schedule set.
+    /// Kernel consent has its own precheck outside `DERIVED_ROUTES`.
     pub fn remember_kernel_consent(
         &self,
         token_id: &str,
@@ -380,11 +381,17 @@ impl FirstPartyAuthority {
         token_id: &str,
         target: &Target,
     ) -> Option<(String, Option<String>)> {
-        let summaries = self.request_summaries.lock().ok()?;
+        let mut summaries = self.request_summaries.lock().ok()?;
         let summary = summaries
             .get(token_id)
             .filter(|s| s.expires_at > Instant::now() && s.target == *target)?;
-        Some((summary.summary.clone(), summary.approved_scope.clone()))
+        let dialog = (summary.summary.clone(), summary.approved_scope.clone());
+        // Revocation deletes the record. A second request must find it again
+        // before it can ask the user about the same grant.
+        if target.operation == Operation::GrantManage {
+            summaries.remove(token_id);
+        }
+        Some(dialog)
     }
     fn uses_remembered_summary(target: &Target) -> bool {
         matches!(
@@ -435,6 +442,13 @@ impl FirstPartyAuthority {
             return None;
         }
         match target.template.as_str() {
+            "/api/v1/components/ark/packs/{pack}" => {
+                let pack = target.path.strip_prefix("/api/v1/components/ark/packs/")?;
+                if pack.is_empty() || !pack.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+                    return None;
+                }
+                return Some(format!("remove Ark pack {pack}"));
+            }
             "/api/v1/components/{id}/install"
             | "/api/v1/components/{id}/start"
             | "/api/v1/components/{id}/stop" => {
@@ -582,10 +596,22 @@ impl FirstPartyAuthority {
                 .records
                 .get(&digest)
                 .ok_or(EnrollErrorCode::NotEnrolled)?;
-            if record.revoked
-                || record.expired(unix_now())
-                || record.claims.first_party.as_ref().map(|c| &c.peer) != Some(peer)
-            {
+            let claims = record
+                .claims
+                .first_party
+                .as_ref()
+                .filter(|claims| &claims.peer == peer)
+                .ok_or(EnrollErrorCode::NotEnrolled)?;
+            // Only renewal on this bridge's original connection gets grace.
+            // Both clocks must still be within the window.
+            let now = unix_now();
+            let too_late = if peer.bridge.is_some() {
+                now.saturating_sub(record.claims.expires_at) > BRIDGE_RENEW_GRACE.as_secs()
+                    || Instant::now() > claims.deadline + BRIDGE_RENEW_GRACE
+            } else {
+                record.expired(now)
+            };
+            if record.revoked || too_late {
                 return Err(EnrollErrorCode::NotEnrolled);
             }
         }
@@ -817,6 +843,7 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
             && matches!(
                 (method.as_str(), policy.template),
                 ("POST", "/api/v1/comm/install")
+                    | ("DELETE", "/api/v1/components/ark/packs/{pack}")
                     | ("POST", "/api/v1/components/{id}/install")
                     | ("POST", "/api/v1/components/{id}/start")
                     | ("POST", "/api/v1/components/{id}/stop")
@@ -857,6 +884,9 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
                 | Operation::Shutdown
                 | Operation::ModelsAdmin
                 | Operation::CommWrite
+                | Operation::GrantManage
+                | Operation::OverrideManage
+                | Operation::MemorySettingsWrite
                 | Operation::ModuleAdmin
         ) && derived_route(method.as_str(), policy.template));
     if policy.level != AssuranceLevel::Elevated || !supported {
@@ -928,6 +958,13 @@ impl EnrollAuthority for FirstPartyAuthority {
             )
         };
         let kind = super::presence::RequesterKind::of_executable(&peer.identity.executable);
+        // Only the desktop manages the restart. A CLI stop stays a stop even
+        // if it sends one of the desktop's reasons.
+        let details = if target.operation == Operation::Shutdown && kind != RequesterKind::Desktop {
+            crate::elevation_summaries::SHUTDOWN_TEXT
+        } else {
+            &details
+        };
         let summary = format!(
             "{} ({}, pid {}) wants to: {}",
             peer.identity.identifier,
@@ -1017,7 +1054,7 @@ pub(crate) const SUMMARY_MAX_UTF16: usize = 500;
 /// K-B3b: the routes whose summary `crate::elevation_summaries` derives.
 /// Every one is an Elevated row of the route policy; the level table itself
 /// is unchanged (`derived_routes_are_the_elevated_rows_they_summarise`).
-pub(crate) const DERIVED_ROUTES: [(&str, &str); 12] = [
+pub(crate) const DERIVED_ROUTES: [(&str, &str); 17] = [
     ("POST", "/api/v1/approvals/{id}"),
     ("POST", "/api/v1/module-approvals/{id}"),
     (
@@ -1033,6 +1070,11 @@ pub(crate) const DERIVED_ROUTES: [(&str, &str); 12] = [
     ("POST", "/api/v1/schedules/{id}/resume"),
     ("POST", "/api/v1/shutdown"),
     ("PUT", "/api/v1/models/default"),
+    ("DELETE", "/api/v1/standing-grants/{id}"),
+    ("PUT", "/api/v1/tool-overrides/{pattern}"),
+    ("DELETE", "/api/v1/tool-overrides/{pattern}"),
+    ("PUT", "/api/v1/memory/settings"),
+    ("POST", "/api/v1/os/{name}/commands/{command}"),
 ];
 
 /// The Hyphae writes the desktop makes in service mode, each summarised by
@@ -1678,6 +1720,54 @@ mod tests {
         assert!(authority.renew(&peer, &old.token_id).is_err());
     }
     #[test]
+    fn bridge_renewal_after_sleep_preserves_runs_only_on_the_same_connection() {
+        let store = CapabilityStore::new("g");
+        let authority = FirstPartyAuthority::new(store.clone());
+        let mut peer = test_peer("g");
+        peer.bridge = Some(BridgeRole::Acp);
+        let old = authority.issue(&peer).unwrap();
+        let runs = store.acp_runs(&old.token_id).unwrap();
+        runs.insert("prior-run");
+        {
+            let mut state = store.shared.state.lock().unwrap();
+            let key = state.ids[&old.token_id];
+            state.records.get_mut(&key).unwrap().claims.expires_at = unix_now() - 300;
+        }
+        assert!(store.require_live_bearer(&old.secret, unix_now()).is_err());
+        let mut other = peer.clone();
+        other.conn_id = "another".into();
+        assert!(authority.renew(&other, &old.token_id).is_err());
+        let new = authority.renew(&peer, &old.token_id).unwrap();
+        assert!(store.require_live_bearer(&new.secret, unix_now()).is_ok());
+        assert!(runs.same_bridge(&store.acp_runs(&new.token_id).unwrap()));
+        assert!(authority.renew(&peer, &old.token_id).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bridge_renewal_rejects_stale_and_revoked_tokens() {
+        let store = CapabilityStore::new("g");
+        let authority = FirstPartyAuthority::new(store.clone());
+        let mut peer = test_peer("g");
+        peer.bridge = Some(BridgeRole::Mcp);
+        let revoked = authority.issue(&peer).unwrap();
+        let stale = authority.issue(&peer).unwrap();
+        {
+            let mut state = store.shared.state.lock().unwrap();
+            let key = state.ids[&stale.token_id];
+            state.records.get_mut(&key).unwrap().claims.expires_at = unix_now() - 601;
+        }
+        assert!(authority.renew(&peer, &stale.token_id).is_err());
+        let old = authority.issue(&peer).unwrap();
+        tokio::time::advance(Duration::from_secs(TOKEN_TTL + 300)).await;
+        assert!(store.revoke_by_id(&revoked.token_id));
+        assert!(authority.renew(&peer, &revoked.token_id).is_err());
+        let boundary = authority.issue(&peer).unwrap();
+        tokio::time::advance(Duration::from_secs(TOKEN_TTL + 600)).await;
+        assert!(authority.renew(&peer, &old.token_id).is_err());
+        assert!(authority.renew(&peer, &boundary.token_id).is_ok());
+    }
+
+    #[test]
     fn invalid_process_on_uds_renewal_deletes_the_token() {
         let store = CapabilityStore::new("g");
         let authority = FirstPartyAuthority::new(store.clone());
@@ -2087,6 +2177,21 @@ mod tests {
         let other =
             resolve_target(&idoris("POST", "/api/v1/os/other/bundled-install", b"{}")).unwrap();
         assert!(authority.target_summary("id", &other).is_none());
+    }
+
+    #[test]
+    fn ark_pack_only_removal_is_elevatable() {
+        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
+        let path = "/api/v1/components/ark/packs/water";
+        for action in ["download", "cancel"] {
+            assert!(resolve_target(&idoris("POST", &format!("{path}/{action}"), b"")).is_err());
+        }
+        let target = resolve_target(&idoris("DELETE", path, b"")).unwrap();
+        assert_eq!(target.operation, Operation::ComponentInstall);
+        assert_eq!(
+            authority.target_summary("id", &target).as_deref(),
+            Some("remove Ark pack water")
+        );
     }
 
     #[test]

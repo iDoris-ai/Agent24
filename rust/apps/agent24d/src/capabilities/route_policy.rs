@@ -69,6 +69,13 @@ const POLICIES: &[RoutePolicy] = &[
     row("POST", "/api/v1/components/{id}/install", Operation::ComponentInstall, AssuranceLevel::Elevated),
     row("POST", "/api/v1/components/{id}/start", Operation::ComponentInstall, AssuranceLevel::Elevated),
     row("POST", "/api/v1/components/{id}/stop", Operation::ComponentInstall, AssuranceLevel::Elevated),
+    row("GET", "/api/v1/components/ark/packs", Operation::ComponentsRead, AssuranceLevel::Everyday),
+    // Download and cancel accept only a pack id, never a URL. The embedded lock
+    // fixes the source URL and filename. Writes stay in Ark's library and its
+    // staging directory (.dl). Keep removal on the elevated install operation.
+    row("POST", "/api/v1/components/ark/packs/{pack}/download", Operation::ArkPackDownload, AssuranceLevel::Everyday),
+    row("POST", "/api/v1/components/ark/packs/{pack}/cancel", Operation::ArkPackDownload, AssuranceLevel::Everyday),
+    row("DELETE", "/api/v1/components/ark/packs/{pack}", Operation::ComponentInstall, AssuranceLevel::Elevated),
     row("GET", "/api/v1/idoris/status", Operation::IdorisRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/idoris/engines", Operation::IdorisRead, AssuranceLevel::Everyday),
     row("POST", "/api/v1/idoris/install", Operation::IdorisLifecycle, AssuranceLevel::Elevated),
