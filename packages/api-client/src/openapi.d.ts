@@ -3212,6 +3212,11 @@ export interface components {
             crashes?: number;
             hangs?: number;
             circuit_open?: boolean;
+            /**
+             * Format: date-time
+             * @description UTC time of the next automatic restart attempt, present only during backoff.
+             */
+            next_retry_at?: string;
             /** @enum {string} */
             state: "not_installed" | "not_configured" | "stopped" | "starting" | "degraded" | "running" | "failed" | "instance_conflict";
             version: string | null;
