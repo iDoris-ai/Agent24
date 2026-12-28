@@ -73,16 +73,22 @@ pub enum McpServerError {
 pub struct Agent24Server {
     base: String,
     token: Arc<dyn Fn() -> String + Send + Sync>,
+    enrolled: bool,
     http: reqwest::Client,
     run_timeout: Duration,
 }
 
 impl Agent24Server {
+    /// Legacy and ephemeral daemons share a host bearer. Only the ID returned
+    /// by our own POST is safe to poll. Never fetch the shared run list.
     pub fn new(base: String, token: String) -> Self {
-        Self::with_token_provider(base, move || token.clone())
+        Self {
+            enrolled: false,
+            ..Self::with_token_provider(base, move || token.clone())
+        }
     }
 
-    /// Read the current bearer for every request, including polls during a run.
+    /// Read the enrolled bridge's current bearer for every request, including polls.
     pub fn with_token_provider(
         base: String,
         token: impl Fn() -> String + Send + Sync + 'static,
@@ -90,6 +96,7 @@ impl Agent24Server {
         Self {
             base,
             token: Arc::new(token),
+            enrolled: true,
             http: agent24_protocol::client::loopback_client(Duration::from_secs(2)),
             run_timeout: RUN_WAIT_TIMEOUT,
         }
@@ -152,9 +159,9 @@ impl Agent24Server {
             Tool::new(
                 Cow::Borrowed("agent24_list_runs"),
                 Cow::Borrowed(
-                    "List this agent24d's runs and their status (read-only). Only a \
-                     self-contained run (ordinary sources, no tools, no memory, no session \
-                     context) shows its content; any other shows only its status.",
+                    "List only runs started by this bridge, including before token renewal. \
+                     Legacy and ephemeral connections return an empty list. Each run includes \
+                     its status. Content appears only for finished runs the host can share.",
                 ),
                 empty_obj,
             ),
@@ -191,7 +198,7 @@ impl Agent24Server {
             .unwrap_or_else(|_| {
                 Err(format!(
                     "agent24_run did not complete within {limit:?} (the run may still be \
-                     going on the daemon; check with agent24_list_runs)"
+                     going on the daemon; check in Agent24)"
                 ))
             })
     }
@@ -268,7 +275,7 @@ impl Agent24Server {
         }
         Err(format!(
             "run {run_id} did not finish within {RUN_WAIT_TIMEOUT:?} \
-             (it is still running on the daemon; check with agent24_list_runs)"
+             (it is still running on the daemon; check in Agent24)"
         ))
     }
 }
@@ -278,7 +285,8 @@ impl Agent24Server {
         match tool {
             "agent24_run" => self.run_bounded(args, self.run_timeout).await,
             "agent24_list_tools" => self.get("/api/v1/tools").await,
-            "agent24_list_runs" => self.get("/api/v1/peer/runs").await,
+            "agent24_list_runs" if self.enrolled => self.get("/api/v1/peer/runs").await,
+            "agent24_list_runs" => Ok(r#"{"runs":[]}"#.into()),
             other => Err(format!("unknown tool: {other}")),
         }
     }
@@ -288,7 +296,7 @@ impl ServerHandler for Agent24Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
             "agent24: run tasks on a personal agent24d (gated on the host) and \
-             introspect its tools and runs.",
+             inspect its tools and this bridge's runs.",
         )
     }
 
@@ -596,9 +604,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_and_ephemeral_bridges_never_fetch_the_shared_run_list() {
+        let (base, seen) = routed_daemon(vec![(
+            "GET /api/v1/peer/runs",
+            200,
+            r#"{"runs":[{"id":"host"}]}"#.into(),
+        )])
+        .await;
+        let server = Agent24Server::new(base, "shared".to_owned());
+        let text = server
+            .dispatch("agent24_list_runs", &Map::new())
+            .await
+            .unwrap();
+        assert_eq!(text, r#"{"runs":[]}"#);
+        assert!(read_paths(&seen).is_empty());
+    }
+
+    #[tokio::test]
     async fn listing_runs_reads_the_peer_list_only() {
         let (base, seen) = routed_daemon(full_routes(peer_run("completed", true))).await;
-        let server = Agent24Server::new(base, "tok".to_owned());
+        let server = Agent24Server::with_token_provider(base, || "tok".to_owned());
         let text = server
             .dispatch("agent24_list_runs", &Map::new())
             .await
@@ -615,7 +640,7 @@ mod tests {
         ] {
             let (base, _) =
                 routed_daemon(vec![(route, 500, format!(r#"{{"leak":"{SECRET}"}}"#))]).await;
-            let server = Agent24Server::new(base, "tok".to_owned());
+            let server = Agent24Server::with_token_provider(base, || "tok".to_owned());
             let err = server.dispatch(tool, &Map::new()).await.unwrap_err();
             assert!(err.contains("500"), "{tool}: {err}");
             assert!(!err.contains(SECRET), "{tool}: {err}");

@@ -115,6 +115,17 @@ impl Fixture {
         self.post(token, "runs", body).await
     }
 
+    async fn peer_runs(&self, token: &IssuedToken, suffix: &str, status: StatusCode) -> Value {
+        let response = reqwest::Client::new()
+            .get(format!("http://{}/api/v1/peer/runs{suffix}", self.addr))
+            .bearer_auth(token.secret.as_str())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        response.json().await.unwrap()
+    }
+
     async fn held_run(&self) -> String {
         let id = self.run(&self.bridge, "wait").await;
         tokio::time::timeout(Duration::from_secs(5), self.model.entered.notified())
@@ -169,6 +180,51 @@ async fn next(ws: &mut Socket) -> Event {
         .unwrap()
         .unwrap();
     serde_json::from_str(frame.to_text().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn peer_runs_are_private_to_each_bridge_across_renewals() {
+    let f = Fixture::new().await;
+    let authority = f.state.first_party.as_ref().unwrap();
+    let mut peer = f.peer.clone();
+    peer.bridge = Some(BridgeRole::Mcp);
+    peer.conn_id = "mcp-a".into();
+    let a = authority.issue(&peer).unwrap();
+    let mut other = peer.clone();
+    other.conn_id = "mcp-b".into();
+    let b = authority.issue(&other).unwrap();
+    let host = f.run(&f.shell, "host").await;
+    let acp = f.run(&f.bridge, "acp").await;
+    let first = f.post(&a, "runs", json!({"prompt":"first"})).await;
+    let second = f.post(&b, "runs", json!({"prompt":"second"})).await;
+    let all = f.peer_runs(&f.shell, "", StatusCode::OK).await;
+    assert_eq!(all["runs"].as_array().unwrap().len(), 4);
+
+    for (token, own, hidden) in [
+        (&a, &first, [&second, &acp, &host]),
+        (&b, &second, [&first, &acp, &host]),
+        (&f.bridge, &acp, [&first, &second, &host]),
+    ] {
+        let detail = f.peer_runs(token, &format!("/{own}"), StatusCode::OK).await;
+        assert_eq!(detail["id"], *own);
+        for id in hidden {
+            f.peer_runs(token, &format!("/{id}"), StatusCode::NOT_FOUND)
+                .await;
+        }
+        if own != &acp {
+            let list = f.peer_runs(token, "", StatusCode::OK).await;
+            assert_eq!(list["runs"].as_array().unwrap().len(), 1);
+            assert_eq!(list["runs"][0]["id"], *own);
+        }
+    }
+    let renewed = authority.renew(&peer, &a.token_id).unwrap();
+    let list = f.peer_runs(&renewed, "", StatusCode::OK).await;
+    assert_eq!(list["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(list["runs"][0]["id"], first);
+    f.peer_runs(&renewed, &format!("/{first}"), StatusCode::OK)
+        .await;
+    f.peer_runs(&renewed, &format!("/{second}"), StatusCode::NOT_FOUND)
+        .await;
 }
 
 #[tokio::test]

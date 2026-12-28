@@ -688,7 +688,7 @@ impl FirstPartyAuthority {
             if let Some(previous) = state.records.remove(&digest)
                 && let Some(current) = state.records.get_mut(&super::token::digest(minted.token()))
             {
-                current.acp_runs = previous.acp_runs;
+                current.bridge_runs = previous.bridge_runs;
             }
             state.epoch = state.epoch.wrapping_add(1);
             let _ = self.store.shared.changed.send(state.epoch);
@@ -1726,7 +1726,7 @@ mod tests {
         let mut peer = test_peer("g");
         peer.bridge = Some(BridgeRole::Acp);
         let old = authority.issue(&peer).unwrap();
-        let runs = store.acp_runs(&old.token_id).unwrap();
+        let runs = store.bridge_runs(&old.token_id).unwrap();
         runs.insert("prior-run");
         {
             let mut state = store.shared.state.lock().unwrap();
@@ -1739,7 +1739,7 @@ mod tests {
         assert!(authority.renew(&other, &old.token_id).is_err());
         let new = authority.renew(&peer, &old.token_id).unwrap();
         assert!(store.require_live_bearer(&new.secret, unix_now()).is_ok());
-        assert!(runs.same_bridge(&store.acp_runs(&new.token_id).unwrap()));
+        assert!(runs.same_bridge(&store.bridge_runs(&new.token_id).unwrap()));
         assert!(authority.renew(&peer, &old.token_id).is_err());
     }
 
