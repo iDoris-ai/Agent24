@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 pub const TOKEN_TTL: u64 = 3600;
+pub(crate) const BRIDGE_RENEW_GRACE: Duration = Duration::from_secs(10 * 60);
 const GRANT_TTL: u64 = 60;
 
 impl BridgeRole {
@@ -595,10 +596,22 @@ impl FirstPartyAuthority {
                 .records
                 .get(&digest)
                 .ok_or(EnrollErrorCode::NotEnrolled)?;
-            if record.revoked
-                || record.expired(unix_now())
-                || record.claims.first_party.as_ref().map(|c| &c.peer) != Some(peer)
-            {
+            let claims = record
+                .claims
+                .first_party
+                .as_ref()
+                .filter(|claims| &claims.peer == peer)
+                .ok_or(EnrollErrorCode::NotEnrolled)?;
+            // Only renewal on this bridge's original connection gets grace.
+            // Both clocks must still be within the window.
+            let now = unix_now();
+            let too_late = if peer.bridge.is_some() {
+                now.saturating_sub(record.claims.expires_at) > BRIDGE_RENEW_GRACE.as_secs()
+                    || Instant::now() > claims.deadline + BRIDGE_RENEW_GRACE
+            } else {
+                record.expired(now)
+            };
+            if record.revoked || too_late {
                 return Err(EnrollErrorCode::NotEnrolled);
             }
         }
@@ -1706,6 +1719,54 @@ mod tests {
         assert!(store.require_live_bearer(&new.secret, unix_now()).is_ok());
         assert!(authority.renew(&peer, &old.token_id).is_err());
     }
+    #[test]
+    fn bridge_renewal_after_sleep_preserves_runs_only_on_the_same_connection() {
+        let store = CapabilityStore::new("g");
+        let authority = FirstPartyAuthority::new(store.clone());
+        let mut peer = test_peer("g");
+        peer.bridge = Some(BridgeRole::Acp);
+        let old = authority.issue(&peer).unwrap();
+        let runs = store.acp_runs(&old.token_id).unwrap();
+        runs.insert("prior-run");
+        {
+            let mut state = store.shared.state.lock().unwrap();
+            let key = state.ids[&old.token_id];
+            state.records.get_mut(&key).unwrap().claims.expires_at = unix_now() - 300;
+        }
+        assert!(store.require_live_bearer(&old.secret, unix_now()).is_err());
+        let mut other = peer.clone();
+        other.conn_id = "another".into();
+        assert!(authority.renew(&other, &old.token_id).is_err());
+        let new = authority.renew(&peer, &old.token_id).unwrap();
+        assert!(store.require_live_bearer(&new.secret, unix_now()).is_ok());
+        assert!(runs.same_bridge(&store.acp_runs(&new.token_id).unwrap()));
+        assert!(authority.renew(&peer, &old.token_id).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bridge_renewal_rejects_stale_and_revoked_tokens() {
+        let store = CapabilityStore::new("g");
+        let authority = FirstPartyAuthority::new(store.clone());
+        let mut peer = test_peer("g");
+        peer.bridge = Some(BridgeRole::Mcp);
+        let revoked = authority.issue(&peer).unwrap();
+        let stale = authority.issue(&peer).unwrap();
+        {
+            let mut state = store.shared.state.lock().unwrap();
+            let key = state.ids[&stale.token_id];
+            state.records.get_mut(&key).unwrap().claims.expires_at = unix_now() - 601;
+        }
+        assert!(authority.renew(&peer, &stale.token_id).is_err());
+        let old = authority.issue(&peer).unwrap();
+        tokio::time::advance(Duration::from_secs(TOKEN_TTL + 300)).await;
+        assert!(store.revoke_by_id(&revoked.token_id));
+        assert!(authority.renew(&peer, &revoked.token_id).is_err());
+        let boundary = authority.issue(&peer).unwrap();
+        tokio::time::advance(Duration::from_secs(TOKEN_TTL + 600)).await;
+        assert!(authority.renew(&peer, &old.token_id).is_err());
+        assert!(authority.renew(&peer, &boundary.token_id).is_ok());
+    }
+
     #[test]
     fn invalid_process_on_uds_renewal_deletes_the_token() {
         let store = CapabilityStore::new("g");
