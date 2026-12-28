@@ -769,7 +769,13 @@ fn attach_items_from(
     modules.sort_by(|a, b| a.name.cmp(&b.name));
     modules
         .into_iter()
-        .filter(|module| !identity.is_reserved(&module.name))
+        // A record under an id reserved for another origin (stored before the
+        // rule) is hidden. An id reserved for an attached module is that module.
+        .filter(|module| {
+            identity
+                .reserved(&module.name)
+                .is_none_or(|entry| entry.origin.kind() == OriginKind::Attach)
+        })
         .map(|module| {
             let (mapped, reason) = attach_state(module.disabled, module.drain);
             // A user-disabled module stays `stopped`. The mismatch is kept

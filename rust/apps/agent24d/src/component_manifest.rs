@@ -108,6 +108,12 @@ fn identity_sources() -> Vec<Reserved> {
             include_str!("../../../../locks/expected/weknora-lite.json"),
             "locks/expected/weknora-lite.json",
         ),
+        // Reserved for an attached module: only an attached registration may
+        // claim it, and only with capabilities from the file's `provides`.
+        expected(
+            include_str!("../../../../locks/expected/agentear.json"),
+            "locks/expected/agentear.json",
+        ),
     ]);
     sources.extend(KERNEL_OWNED_IDS.iter().map(|id| Reserved {
         id: (*id).to_owned(),

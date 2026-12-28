@@ -626,6 +626,16 @@ pub enum Change<'a> {
     Disabled { name: &'a str, disabled: bool },
 }
 
+/// The capability ids a manifest declares in `provides`, as the identity
+/// directory takes them.
+pub fn provided_ids(manifest: &agent24_domain::DomainOsManifest) -> Vec<String> {
+    manifest
+        .provides()
+        .iter()
+        .map(|p| p.id().to_owned())
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegisterError {
     InvalidManifest(String),
@@ -743,7 +753,7 @@ pub fn register(
         path,
         manifest_yaml,
         consent,
-        |name, _| {
+        |name, _, _| {
             if name_taken(name) {
                 Err(AdmitRefusal::Taken)
             } else {
@@ -772,19 +782,20 @@ pub fn register_with(
     path: &Path,
     manifest_yaml: &str,
     consent: RelaxConsent<'_>,
-    admit: impl Fn(&str, &str) -> Result<(), AdmitRefusal>,
+    admit: impl Fn(&str, &str, &[String]) -> Result<(), AdmitRefusal>,
     on_commit: impl FnOnce(&Change),
 ) -> Result<RegisterOutcome, RegisterError> {
     let manifest = parse_manifest(manifest_yaml).map_err(RegisterError::InvalidManifest)?;
     let name = manifest.name().to_owned();
     let facts = Facts::of(&manifest);
     let digest = manifest_digest(manifest_yaml.as_bytes());
-    // `admit` is given the name and the manifest digest, before anything is
+    // `admit` is given the name, the manifest digest and the declared
+    // capability ids (`provides`), before anything is
     // created on disk. A registration may not take a protected name. Deliberately
     // not in `parse_manifest`, which also reads records already on disk: a
     // same-named record from before this rule must still parse so it can be
     // revoked (`/api/v1/components` hides it).
-    let name_taken = match admit(&name, &digest) {
+    let name_taken = match admit(&name, &digest, &provided_ids(&manifest)) {
         Ok(()) => false,
         Err(AdmitRefusal::Taken) => true,
         Err(AdmitRefusal::Reserved(why)) => return Err(RegisterError::InvalidManifest(why)),
@@ -1341,7 +1352,7 @@ mod tests {
     /// admission check is `InvalidManifest` and writes nothing.
     #[test]
     fn a_name_the_admission_check_reserves_cannot_be_attached() {
-        let reserved = |name: &str, _: &str| {
+        let reserved = |name: &str, _: &str, _: &[String]| {
             if name == "foo" {
                 Err(AdmitRefusal::Reserved(format!("{name:?} is reserved")))
             } else {
@@ -1390,7 +1401,8 @@ mod tests {
         assert_eq!(list(&path).unwrap().len(), 1, "the old record loads");
         let m = manifest("hyphae", None, &[]);
         // The daemon's admission check is what knows the name is protected.
-        let reserved = |name: &str, _: &str| Err(AdmitRefusal::Reserved(name.to_owned()));
+        let reserved =
+            |name: &str, _: &str, _: &[String]| Err(AdmitRefusal::Reserved(name.to_owned()));
         assert!(
             matches!(
                 register_with(&path, &m, RelaxConsent::None, reserved, |_| {}),
