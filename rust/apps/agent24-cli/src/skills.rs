@@ -16,6 +16,13 @@ use serde_json::{Map, Value, json};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+#[derive(Clone, clap::ValueEnum)]
+pub(crate) enum ConsentAction {
+    Show,
+    Grant,
+    Revoke,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum SkillAction {
     /// 列出已安装的技能
@@ -24,6 +31,15 @@ pub(crate) enum SkillAction {
     Show {
         /// 技能 id
         id: String,
+    },
+    /// 查看、给予或撤销此技能的轨迹脱敏导出同意
+    TrajectoryConsent {
+        id: String,
+        #[arg(value_enum, default_value = "show")]
+        action: ConsentAction,
+        /// 已阅读用途和风险，确认给予同意
+        #[arg(long)]
+        yes: bool,
     },
     /// 读取本地 SKILL.md（以及可选的评测文件），把正文提交给 daemon
     Install {
@@ -80,6 +96,7 @@ pub(crate) async fn run(action: SkillAction, json_output: bool) -> Result<(), St
 fn local_rejection(action: &SkillAction) -> Option<String> {
     match action {
         SkillAction::Show { id }
+        | SkillAction::TrajectoryConsent { id, .. }
         | SkillAction::Activate { id, .. }
         | SkillAction::Run { id, .. }
             if id.trim().is_empty() =>
@@ -141,6 +158,9 @@ async fn dispatch(
     match action {
         SkillAction::List => list(ep, json_output).await,
         SkillAction::Show { id } => show(ep, &id, json_output).await,
+        SkillAction::TrajectoryConsent { id, action, yes } => {
+            trajectory_consent(ep, &id, action, yes, json_output).await
+        }
         SkillAction::Install { path, evals } => {
             install(ep, &path, evals.as_deref(), json_output).await
         }
@@ -172,6 +192,76 @@ async fn dispatch(
             Ok(())
         }
     }
+}
+
+async fn trajectory_consent(
+    ep: &super::Endpoint,
+    id: &str,
+    action: ConsentAction,
+    yes: bool,
+    json_output: bool,
+) -> Result<(), String> {
+    use reqwest::Method;
+    let id = super::qs_encode(id);
+    let (status, text) = match action {
+        ConsentAction::Revoke => {
+            exchange(
+                ep,
+                Method::DELETE,
+                &format!("/api/v1/skills/{id}/trajectory-consent"),
+                None,
+            )
+            .await?
+        }
+        _ => {
+            exchange(
+                ep,
+                Method::GET,
+                &format!("/api/v1/skills/{id}/trajectory-consent"),
+                None,
+            )
+            .await?
+        }
+    };
+    if !status.is_success() {
+        return fail(json_output, Some(&text), explain_failure(&text));
+    }
+    let info = parse_json(&text)?;
+    let (Some(purpose), Some(risk)) = (info["purpose"].as_str(), info["risk"].as_str()) else {
+        return fail(
+            json_output,
+            None,
+            "invalid_response: 缺少用途或风险说明".into(),
+        );
+    };
+    if !json_output || matches!(action, ConsentAction::Grant) {
+        eprintln!(
+            "{}",
+            terminal_text(&format!("用途：{purpose}\n风险：{risk}"))
+        );
+    }
+    let (status, text) = if matches!(action, ConsentAction::Grant) {
+        if !yes {
+            return fail(json_output, None, "请阅读上述说明后加 --yes 确认".into());
+        }
+        exchange(
+            ep,
+            Method::PUT,
+            &format!("/api/v1/skills/{id}/trajectory-consent"),
+            None,
+        )
+        .await?
+    } else {
+        (status, text)
+    };
+    finish_json(json_output, status, &text, |body| {
+        if body["granted"] == true {
+            "已同意"
+        } else {
+            "未同意"
+        }
+        .into()
+    })
 }
 
 async fn start_skill_run(
@@ -908,6 +998,27 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[tokio::test]
+    async fn trajectory_consent_reads_notice_before_grant_and_requires_yes() {
+        let reply = (
+            "200 OK",
+            json!({"purpose":"复盘","risk":"可能遗漏","granted":false}).to_string(),
+        );
+        for yes in [false, true] {
+            let (ep, seen) =
+                crate::runs::tests::answer_each(vec![reply.clone(); if yes { 2 } else { 1 }]);
+            let result = trajectory_consent(&ep, "demo", ConsentAction::Grant, yes, false).await;
+            let seen = seen.join().unwrap();
+            assert!(seen[0].starts_with("GET /api/v1/skills/demo/trajectory-consent "));
+            if yes {
+                result.unwrap();
+                assert!(seen[1].starts_with("PUT /api/v1/skills/demo/trajectory-consent "));
+            } else {
+                assert!(result.unwrap_err().contains("--yes"));
+            }
+        }
+    }
 
     #[test]
     fn declared_eval_name_uses_the_manifest_path() {

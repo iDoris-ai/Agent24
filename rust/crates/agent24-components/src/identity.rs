@@ -100,8 +100,10 @@ struct Expected {
 
 impl Reserved {
     /// Parse one `locks/expected/*` file. A package is expected in the directory
-    /// named after its id. An attached module cannot be expected: its digest is
-    /// not known in advance.
+    /// named after its id. An attached module is expected without a digest: the
+    /// handshake's `manifest_digest` stands in for a lock (甲.1), so the reserved
+    /// identity fixes only the id, the attach origin and the capability ids it
+    /// may own. Only an attached registration can then claim that id.
     pub fn from_expected_json(json: &str, source: &str) -> Result<Self, String> {
         let expected: Expected =
             serde_json::from_str(json).map_err(|err| format!("{source}: {err}"))?;
@@ -113,11 +115,9 @@ impl Reserved {
             OriginKind::Remote => Origin::Remote,
             OriginKind::DesktopReported => Origin::DesktopReported,
             OriginKind::Kernel => Origin::Kernel,
-            OriginKind::Attach => {
-                return Err(format!(
-                    "{source}: an attached module cannot be an expected identity"
-                ));
-            }
+            OriginKind::Attach => Origin::Attach {
+                manifest_digest: String::new(),
+            },
         };
         Ok(Self {
             id: expected.id,
@@ -528,8 +528,15 @@ mod tests {
         let entry =
             Reserved::from_expected_json(r#"{"id":"foo","origin":"package"}"#, "foo.json").unwrap();
         assert_eq!(entry.origin, package("foo"));
+        // An attached module is expected without a digest.
+        let entry = Reserved::from_expected_json(
+            r#"{"id":"foo","origin":"attach","provides":["foo-talk"]}"#,
+            "foo.json",
+        )
+        .unwrap();
+        assert_eq!(entry.origin.kind(), OriginKind::Attach);
+        assert_eq!(entry.provides, ["foo-talk"]);
         for bad in [
-            r#"{"id":"foo","origin":"attach"}"#,
             r#"{"id":"foo","origin":"somewhere"}"#,
             r#"{"id":"foo","origin":"kernel","extra":1}"#,
             r#"[{"id":"foo","origin":"kernel"}]"#,
@@ -539,6 +546,73 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// An id reserved for an attached module (parsed the way `locks/expected/*`
+    /// is): only an attached registration claims it, its reserved capability
+    /// list is an upper bound and not a requirement, and nobody else may declare
+    /// a capability on that list.
+    #[test]
+    fn an_id_reserved_for_attach_is_claimed_only_by_an_attached_module() {
+        let expected = Reserved::from_expected_json(
+            r#"{"id":"ear","origin":"attach","provides":["ear-talk"]}"#,
+            "ear.json",
+        )
+        .unwrap();
+        let dir = IdentityDirectory::from_sources([
+            expected,
+            reserved("foo", Origin::Resident, &["foo-talk"]),
+        ]);
+        assert_eq!(dir.ids_with_origin(OriginKind::Attach), ["ear"]);
+        // Declaring nothing, or exactly the reserved list: claims.
+        assert_eq!(dir.claim("ear", attach("sha256:1"), &[]), Ok(()));
+        assert_eq!(
+            dir.claim("ear", attach("sha256:2"), &ids(&["ear-talk"])),
+            Ok(())
+        );
+        assert_eq!(dir.claimed("ear").unwrap().origin, attach("sha256:2"));
+        // Any other form under that id: refused.
+        for origin in [
+            package("ear"),
+            Origin::Resident,
+            Origin::Remote,
+            Origin::DesktopReported,
+            Origin::Kernel,
+        ] {
+            assert_eq!(
+                dir.admit("ear", &origin, &[]),
+                Err(Conflict::OriginMismatch),
+                "{origin:?}"
+            );
+        }
+        // A capability outside the reserved list: refused.
+        assert_eq!(
+            dir.admit(
+                "ear",
+                &attach("sha256:3"),
+                &ids(&["ear-talk", "ear-listen"])
+            ),
+            Err(Conflict::CapabilityNotOwned {
+                capability: "ear-listen".to_owned()
+            })
+        );
+        // Another attached module declaring the reserved capability: refused.
+        assert_eq!(
+            dir.admit("qux", &attach("sha256:4"), &ids(&["ear-talk"])),
+            Err(Conflict::CapabilityNotOwned {
+                capability: "ear-talk".to_owned()
+            })
+        );
+        // Controls: that module with a capability of its own is admitted, and an
+        // id reserved for another origin still refuses an attached instance.
+        assert_eq!(
+            dir.admit("qux", &attach("sha256:4"), &ids(&["qux-talk"])),
+            Ok(())
+        );
+        assert_eq!(
+            dir.admit("foo", &attach("sha256:5"), &[]),
+            Err(Conflict::OriginMismatch)
+        );
     }
 
     fn reserved_from(id: &str, origin: Origin) -> Reserved {

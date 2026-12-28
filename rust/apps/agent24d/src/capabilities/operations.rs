@@ -77,6 +77,7 @@ pub enum Operation {
     BriefingGenerate,
     RunTrajectoryRead,
     RunOutcomeWrite,
+    SkillTrajectoryConsent,
     /// Download or cancel one of a component's declared content files. Everyday:
     /// the lock fixes what can be fetched and where it lands.
     ComponentContentDownload,
@@ -179,6 +180,7 @@ impl Operation {
             Self::IdorisLiteEmbedding => "idoris.lite_embedding",
             Self::InboundRead => "inbound.read",
             Self::InboundWrite => "inbound.write",
+            Self::SkillTrajectoryConsent => "skills.trajectory_consent",
             Self::SkillsRead => "skills.read",
             Self::SkillsInstall => "skills.install",
             Self::SkillsActivate => "skills.activate",
@@ -191,7 +193,10 @@ impl Operation {
     pub fn component_may_require(self) -> bool {
         !matches!(
             self,
-            Self::SkillsRead | Self::SkillsInstall | Self::SkillsActivate
+            Self::SkillsRead
+                | Self::SkillsInstall
+                | Self::SkillsActivate
+                | Self::SkillTrajectoryConsent
         )
     }
 
@@ -259,6 +264,7 @@ impl Operation {
             "idoris.lite_embedding" => Self::IdorisLiteEmbedding,
             "inbound.read" => Self::InboundRead,
             "inbound.write" => Self::InboundWrite,
+            "skills.trajectory_consent" => Self::SkillTrajectoryConsent,
             "skills.read" => Self::SkillsRead,
             "skills.install" => Self::SkillsInstall,
             "skills.activate" => Self::SkillsActivate,

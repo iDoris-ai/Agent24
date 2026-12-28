@@ -2066,15 +2066,34 @@ async fn a_package_named_mcp_files_does_not_share_its_id_with_the_mcp_server() {
 }
 
 /// Component ids are unique across every source at once: the five builtins, an
-/// attached module, domain packages and MCP servers. Each collision below is a
-/// different pair: attach/os (`agentear`), os/mcp (`mcp-files`), an os row that
+/// attached modules, domain packages and MCP servers. Each collision below is a
+/// different pair: attach/os (`qux`), os/mcp (`mcp-files`), an os row that
 /// sits on the fallback id the MCP row would take, and a package named like a
-/// builtin (which is not listed at all).
+/// reserved identity of another origin (a builtin, or the id reserved for the
+/// attached module), which is not listed at all.
 #[tokio::test]
 async fn component_ids_are_unique_across_builtin_attach_os_and_mcp() {
     let mut state = ear().await.state;
     let taken = crate::mcp::fallback_component_id("mcp-files");
+    // A second attached module, under an id nobody reserved.
+    let dir = tempfile::tempdir().unwrap();
+    let registry = std::sync::Arc::clone(&state.attach_registry);
+    agent24_attach::attached::register(
+        &dir.path().join("attached.json"),
+        &MANIFEST.replace("agentear", "qux"),
+        false,
+        |_| false,
+        |change| {
+            registry.on_change(change);
+        },
+    )
+    .unwrap();
     state.os_reports = Arc::new(vec![
+        os_report(
+            "qux",
+            MountOutcome::Mounted,
+            d9("qux", false, "pkg-qux", &[]),
+        ),
         os_report(
             "agentear",
             MountOutcome::Mounted,
@@ -2132,15 +2151,18 @@ async fn component_ids_are_unique_across_builtin_attach_os_and_mcp() {
         "open-design",
         "ark",
         "agentear",
+        "qux",
         "mcp-files",
         taken.as_str(),
     ] {
         assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
     }
-    // 7 builtins + attach + 3 os rows (the two builtin-named packages are
-    // dropped) + 1 mcp row = 12. Nothing was swallowed by the dedupe.
-    assert_eq!(ids.len(), 12, "{ids:?}");
+    // 7 builtins + 2 attach + 3 os rows (the three packages named like a
+    // reserved identity are dropped) + 1 mcp row = 13. Nothing was swallowed by
+    // the dedupe.
+    assert_eq!(ids.len(), 13, "{ids:?}");
     assert_eq!(find(&body, "agentear")["form"], "attach");
+    assert_eq!(find(&body, "qux")["form"], "attach");
 }
 
 /// A refused package is `failed` with the reason of its refusal and lists no
