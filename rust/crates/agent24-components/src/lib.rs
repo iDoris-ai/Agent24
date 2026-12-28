@@ -7,6 +7,7 @@
 //! `install::verify_signatures`'s call sites; nothing here reports state yet.
 
 pub mod download;
+pub mod identity;
 pub mod install;
 pub mod integrity;
 pub mod lock;

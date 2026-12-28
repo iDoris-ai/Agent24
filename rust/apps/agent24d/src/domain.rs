@@ -55,6 +55,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use agent24_components::identity::{IdentityDirectory, Origin, OriginKind};
 use agent24_domain::{Capability, DomainModule, EventBroadcast, EventSink, Grants, KernelCtx};
 use agent24_protocol::EventBody;
 
@@ -495,13 +496,14 @@ fn refusal_identities(
     existing_names: &BTreeSet<String>,
 ) -> Vec<RefusalIdentity> {
     let mut taken = existing_names.clone();
-    // `documents` is not reserved here. The desktop installs that package
-    // under this name; pre-claiming it renamed the package's own integrity
-    // refusal to `dir-*`, so the official row stayed `absent`. Other builtin
-    // ids stay reserved so a forged `name:` cannot cover them.
-    for id in crate::component_routes::BUILTIN_COMPONENT_IDS {
-        if *id != "documents" {
-            taken.insert((*id).to_owned());
+    // An id reserved for a package is not pre-claimed here. The desktop installs
+    // that package under its name; pre-claiming it renamed the package's own
+    // integrity refusal to `dir-*`, so the official row stayed `absent`. Every
+    // other reserved id is taken, so a forged `name:` cannot cover it.
+    let identity = crate::component_manifest::embedded_identity();
+    for entry in identity.all_reserved() {
+        if entry.origin.kind() != OriginKind::Package {
+            taken.insert(entry.id.clone());
         }
     }
     let mut out = Vec::new();
@@ -510,7 +512,7 @@ fn refusal_identities(
             continue;
         };
         let (name, version) = match &refused.declared {
-            Some((name, version)) if declared_name_kept(name, &refused.dir, &taken) => {
+            Some((name, version)) if declared_name_kept(identity, name, &refused.dir, &taken) => {
                 (name.clone(), version.clone())
             }
             _ => {
@@ -579,39 +581,73 @@ pub fn integrity_refusal_reports(
 
 /// Whether a parsed manifest name may be the component id.
 ///
-/// A forged builtin name is rejected. `documents` is allowed only when the
-/// package directory itself is `documents` — the copy the app installs. A
-/// manifest in some other directory that says `name: documents` is still a
-/// forgery and keeps a `dir-*` identity.
+/// A forged reserved name is rejected. An id reserved for a package is allowed
+/// only when the package directory is the one the identity directory expects —
+/// the copy the app installs. A manifest in some other directory that carries
+/// that name is still a forgery and keeps a `dir-*` identity.
 fn declared_name_kept(
+    identity: &IdentityDirectory,
     name: &str,
     dir: &std::path::Path,
     taken: &std::collections::BTreeSet<String>,
 ) -> bool {
-    if !agent24_domain::is_valid_module_name(name)
-        || !component_name_allowed(name)
-        || taken.contains(name)
-    {
-        return false;
-    }
-    name != "documents" || dir.file_name().and_then(|file| file.to_str()) == Some("documents")
+    agent24_domain::is_valid_module_name(name)
+        && !taken.contains(name)
+        && identity
+            .origin_conflict(name, &package_origin(dir))
+            .is_none()
 }
 
-/// Whether a package may carry the name `name`. Every builtin component name is
-/// closed to user packages except `documents`: Documents is installed by the
-/// desktop from its own bundle, which may be a different build from this daemon,
-/// so nothing about the package (digest, version) is compared. What it may
-/// declare is limited instead: see [`crate::component_manifest::capability_id_reserved`].
-fn component_name_allowed(name: &str) -> bool {
-    name == "documents" || !crate::component_routes::BUILTIN_COMPONENT_IDS.contains(&name)
+/// The identity-directory origin of a package found in `dir`.
+fn package_origin(dir: &std::path::Path) -> Origin {
+    Origin::Package {
+        dir_name: dir
+            .file_name()
+            .and_then(|file| file.to_str())
+            .unwrap_or_default()
+            .to_owned(),
+    }
+}
+
+/// Take every attached registration's name in `identity`, before the package
+/// pass. An attached module registered first keeps its name: a same-named
+/// package is then refused. A record under a reserved id (stored before the
+/// rule) claims nothing.
+///
+/// A read failure is logged and treated as empty: a missing file is the true
+/// empty registry, and a broken file must not be invented into a refusal list.
+fn replay_attached_claims(identity: &IdentityDirectory) {
+    let Some(path) = agent24_attach::attached::config_path() else {
+        return;
+    };
+    let views = match agent24_attach::attached::list(&path) {
+        Ok(views) => views,
+        Err(err) => {
+            tracing::error!(
+                "could not read {path:?} to check for attached-module name clashes ({err}); \
+                 proceeding as if none are registered — a package that happens to share a \
+                 live attach registration's name will NOT be refused this boot"
+            );
+            return;
+        }
+    };
+    for view in views {
+        let origin = Origin::Attach {
+            manifest_digest: view.manifest_digest,
+        };
+        if let Err(conflict) = identity.claim(&view.name, origin, &[]) {
+            tracing::warn!(name = %view.name, ?conflict, "attached record does not claim its name");
+        }
+    }
 }
 
 /// A module's `provides` against REGISTRY.md and the ids earlier modules took.
 fn capability_refusal(
+    identity: &IdentityDirectory,
     d9: &crate::component_manifest::OsD9,
     reports: &[MountReport],
 ) -> Option<(RefusalReason, String)> {
-    if let Some(id) = d9.reserved_capability() {
+    if let Some(id) = d9.reserved_capability(identity) {
         return Some((
             RefusalReason::ReservedCapabilityId,
             format!(
@@ -1307,6 +1343,7 @@ pub async fn mount_all(
         host,
         approval_broker,
         &[],
+        &crate::component_manifest::identity_directory(),
         deps,
         None,
     )
@@ -1331,6 +1368,9 @@ pub async fn mount_all_with_refusals(
     // events land on the one WS hub clients are subscribed to.
     approval_broker: &Arc<crate::module_approval_broker::ModuleApprovalBroker>,
     integrity_refusals: &[agent24_os_packages::discovery::Refused],
+    // The module identity directory (COMPONENT-SPEC-v1 甲.4). Attached records
+    // claim their names in it first, then every admitted package claims its own.
+    identity: &IdentityDirectory,
     // ME4-1.4.1 (design §10.3, v3 M-B): by VALUE, not `&CallbackDeps` — see
     // `CallbackDeps`'s own doc comment for why. Lent to each `mount_package`
     // call below as `&deps`; dropped when this function returns.
@@ -1412,7 +1452,7 @@ pub async fn mount_all_with_refusals(
     // `attached_names` stays whatever it already was (empty, on the first
     // failure), which matches this pass's existing behaviour for a missing
     // file and is no worse than A3-2b not existing at all for this one boot.
-    let attached_names = read_attached_names();
+    replay_attached_claims(identity);
 
     for entry in catalogue {
         let name = entry.name.clone();
@@ -1498,7 +1538,15 @@ pub async fn mount_all_with_refusals(
         // `/components` lists the builtins itself, and a package named `hyphae`
         // would otherwise pass for the provider of Hyphae's capabilities. The
         // bundled Documents package is the one exception (by digest).
-        if matches!(entry.build, Build::Package(_)) && !component_name_allowed(&name) {
+        // A compiled-in entry is part of this binary; a package is identified by
+        // its directory.
+        let origin = match &entry.build {
+            Build::Package(package) => package_origin(&package.dir),
+            Build::InProcess(_) => Origin::Kernel,
+        };
+        if matches!(entry.build, Build::Package(_))
+            && identity.origin_conflict(&name, &origin).is_some()
+        {
             refuse_with(
                 MountOutcome::RefusedFor(
                     RefusalReason::ReservedComponentName,
@@ -1527,7 +1575,7 @@ pub async fn mount_all_with_refusals(
             );
             continue;
         }
-        if attached_names.contains(&name) {
+        if held_by_attached(identity, &name) {
             refuse(
                 "registered as an attached module".to_owned(),
                 catalogue_d9.clone(),
@@ -1540,13 +1588,25 @@ pub async fn mount_all_with_refusals(
         // Admission, like the checks above: a disabled package is refused too,
         // so "disabled" cannot hide it.
         if let Some(d9) = &catalogue_d9
-            && let Some((reason, why)) = capability_refusal(d9, &reports)
+            && let Some((reason, why)) = capability_refusal(identity, d9, &reports)
         {
             refuse_with(
                 MountOutcome::RefusedFor(reason, why),
                 catalogue_d9
                     .clone()
                     .map(crate::component_manifest::OsD9::without_provides),
+                &mut reports,
+            );
+            continue;
+        }
+        // Admitted: the package holds its id from here on, whatever the policy
+        // below decides, so no other form can register the same id.
+        if matches!(entry.build, Build::Package(_))
+            && let Err(conflict) = identity.claim(&name, origin, &d9_provide_ids(&catalogue_d9))
+        {
+            refuse(
+                format!("the identity directory refuses {name:?}: {conflict:?}"),
+                catalogue_d9.clone(),
                 &mut reports,
             );
             continue;
@@ -1714,7 +1774,7 @@ pub async fn mount_all_with_refusals(
         }
 
         if let Some(d9) = &manifest_d9
-            && let Some((reason, why)) = capability_refusal(d9, &reports)
+            && let Some((reason, why)) = capability_refusal(identity, d9, &reports)
         {
             refuse_with(
                 MountOutcome::RefusedFor(reason, why),
@@ -2588,24 +2648,18 @@ async fn mount_package(
     (app, mounted)
 }
 
-/// Names registered as attached modules. A read failure is logged and treated
-/// as empty, the same way the startup pass does: a missing file is empty, and
-/// a broken file must not be invented into a refusal list.
-fn read_attached_names() -> BTreeSet<String> {
-    match agent24_attach::attached::config_path() {
-        Some(path) => match agent24_attach::attached::list(&path) {
-            Ok(views) => views.into_iter().map(|v| v.name).collect(),
-            Err(err) => {
-                tracing::error!(
-                    "could not read {path:?} to check for attached-module name clashes ({err}); \
-                     proceeding as if none are registered — a package that happens to share a \
-                     live attach registration's name will NOT be refused this boot"
-                );
-                BTreeSet::new()
-            }
-        },
-        None => BTreeSet::new(),
-    }
+/// Whether an attached module holds `name` in the identity directory.
+fn held_by_attached(identity: &IdentityDirectory, name: &str) -> bool {
+    identity
+        .claimed(name)
+        .is_some_and(|claim| claim.origin.kind() == OriginKind::Attach)
+}
+
+/// The capability ids a module's D9 record declares.
+fn d9_provide_ids(d9: &Option<crate::component_manifest::OsD9>) -> Vec<String> {
+    d9.iter()
+        .flat_map(|d9| d9.provides.iter().map(|p| p.id.clone()))
+        .collect()
 }
 
 /// One package installed after startup. The checks are the package half of
@@ -2629,6 +2683,7 @@ pub(crate) async fn admit_late_package(
     kernel_consent: Option<(&agent24_store::Store, &crate::late_adopt::BundledCatalog)>,
     current: Arc<agent24_os_proto::drain::Current>,
     prior: &[MountReport],
+    identity: &IdentityDirectory,
 ) -> MountReport {
     let name = package.manifest.name().to_owned();
     let version = package.manifest.version().to_owned();
@@ -2651,7 +2706,8 @@ pub(crate) async fn admit_late_package(
             "the package name or version cannot be routed".to_owned(),
         ));
     }
-    if !component_name_allowed(&name) {
+    let origin = package_origin(&package.dir);
+    if identity.origin_conflict(&name, &origin).is_some() {
         return report(MountOutcome::RefusedFor(
             RefusalReason::ReservedComponentName,
             format!("the package name {name:?} is a builtin component id"),
@@ -2662,15 +2718,20 @@ pub(crate) async fn admit_late_package(
             "the name {name:?} is a kernel route segment"
         )));
     }
-    if read_attached_names().contains(&name) {
+    if held_by_attached(identity, &name) {
         return report(MountOutcome::Refused(
             "registered as an attached module".to_owned(),
         ));
     }
     if let Some(d9) = &d9
-        && let Some((reason, why)) = capability_refusal(d9, prior)
+        && let Some((reason, why)) = capability_refusal(identity, d9, prior)
     {
         return report(MountOutcome::RefusedFor(reason, why));
+    }
+    if let Err(conflict) = identity.claim(&name, origin, &d9_provide_ids(&d9)) {
+        return report(MountOutcome::Refused(format!(
+            "the identity directory refuses {name:?}: {conflict:?}"
+        )));
     }
     let kernel_names: Vec<String> = package
         .manifest
@@ -3219,6 +3280,7 @@ while f.readline():
             Err("no process host"),
             &state.module_approval_broker,
             &[],
+            &crate::component_manifest::identity_directory(),
             test_callback_deps().await,
             Some((&state.store, &state.late_board.catalog())),
         )
@@ -3250,6 +3312,7 @@ while f.readline():
             Ok(&host),
             &state.module_approval_broker,
             &[],
+            &crate::component_manifest::identity_directory(),
             test_callback_deps().await,
             Some((&state.store, &state.late_board.catalog())),
         )
@@ -3821,6 +3884,7 @@ while f.readline():
             Ok(&host),
             &test_approval_broker(&hub).await,
             &[],
+            &crate::component_manifest::identity_directory(),
             test_callback_deps().await,
             Some((&store, &Default::default())),
         )
@@ -5157,6 +5221,154 @@ raise SystemExit(3)
             reports[0].outcome
         );
         assert_eq!(reports[0].d9.as_ref().unwrap().provides.len(), 1);
+    }
+
+    /// The identity directory after a package pass. A package reserved by the
+    /// directory, found in the directory it is expected in and declaring what it
+    /// owns, claims its reserved identity. An ordinary package claims its own
+    /// name, and another form is then refused that name. A package carrying an
+    /// id reserved for another origin, or a reserved package id from another
+    /// directory, is refused and claims nothing.
+    #[tokio::test]
+    async fn admitted_packages_claim_their_ids_and_squatters_claim_nothing() {
+        use agent24_components::identity::Conflict;
+        let identity = crate::component_manifest::identity_directory();
+        let expected = identity
+            .all_reserved()
+            .find(|entry| entry.origin.kind() == OriginKind::Package)
+            .expect("one reserved identity is a package")
+            .clone();
+        let other = identity
+            .all_reserved()
+            .find(|entry| entry.origin.kind() == OriginKind::Resident)
+            .expect("one reserved identity is a resident service")
+            .id
+            .clone();
+        let tmp = tempfile::tempdir().unwrap();
+        let packages = tmp.path().join("packages");
+        write_package(&packages, &expected.id);
+        let provides: Vec<&str> = expected.provides.iter().map(String::as_str).collect();
+        append_provides(&packages, &expected.id, &provides);
+        write_package(&packages, &other);
+        write_package(&packages, "remote");
+        // The reserved package id, from a directory it is not expected in.
+        write_package(&packages, "elsewhere");
+        let yml = packages.join("elsewhere").join("domain-os.yml");
+        agent24_os_packages::test_support::make_writable(&yml).unwrap();
+        let text = std::fs::read_to_string(&yml).unwrap();
+        std::fs::write(&yml, text.replace("elsewhere", &expected.id)).unwrap();
+        agent24_os_packages::test_support::seal(&packages.join("elsewhere"), &["bin/launch"])
+            .unwrap();
+
+        let hub = crate::events::EventsHub::default();
+        let cfg = config_from("{}");
+        let (_, reports, _) = mount_all_with_refusals(
+            &discovered(&packages),
+            &tmp.path().join("os"),
+            &hub,
+            Ok(&cfg),
+            &no_models(),
+            None,
+            Err("no process host in this test"),
+            &test_approval_broker(&hub).await,
+            &[],
+            &identity,
+            test_callback_deps().await,
+            None,
+        )
+        .await;
+        assert_eq!(reports.len(), 4);
+        let refused_names: Vec<&str> = reports
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.outcome,
+                    MountOutcome::Refused(_) | MountOutcome::RefusedFor(..)
+                )
+            })
+            .map(|r| r.name.as_str())
+            .collect();
+        // The squatter of the resident id, and one of the two packages carrying
+        // the reserved package id (whichever the pass met second or found in the
+        // wrong directory).
+        assert_eq!(refused_names.len(), 2, "{reports:?}");
+        assert!(refused_names.contains(&other.as_str()), "{refused_names:?}");
+        assert!(
+            refused_names.contains(&expected.id.as_str()),
+            "{refused_names:?}"
+        );
+
+        assert_eq!(
+            identity.claimed(&expected.id).unwrap().origin,
+            expected.origin
+        );
+        assert_eq!(
+            identity.claimed(&expected.id).unwrap().provides,
+            expected.provides
+        );
+        assert!(identity.claimed(&other).is_none());
+        assert_eq!(
+            identity.claimed("remote").unwrap().origin.kind(),
+            OriginKind::Package
+        );
+        let attach = Origin::Attach {
+            manifest_digest: "sha256:0".to_owned(),
+        };
+        assert_eq!(
+            identity.admit("remote", &attach, &[]),
+            Err(Conflict::AlreadyClaimed)
+        );
+        assert_eq!(identity.admit("nobody", &attach, &[]), Ok(()));
+    }
+
+    /// An attached module that holds a name keeps it: the same-named package is
+    /// refused. Without the claim the package is admitted.
+    #[tokio::test]
+    async fn a_package_is_refused_a_name_an_attached_module_holds() {
+        for attached_first in [true, false] {
+            let identity = crate::component_manifest::identity_directory();
+            if attached_first {
+                let attach = Origin::Attach {
+                    manifest_digest: "sha256:0".to_owned(),
+                };
+                identity.claim("remote", attach, &[]).unwrap();
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let packages = tmp.path().join("packages");
+            write_package(&packages, "remote");
+            let hub = crate::events::EventsHub::default();
+            let cfg = config_from("{}");
+            let (_, reports, _) = mount_all_with_refusals(
+                &discovered(&packages),
+                &tmp.path().join("os"),
+                &hub,
+                Ok(&cfg),
+                &no_models(),
+                None,
+                Err("no process host in this test"),
+                &test_approval_broker(&hub).await,
+                &[],
+                &identity,
+                test_callback_deps().await,
+                None,
+            )
+            .await;
+            assert_eq!(
+                reports[0].outcome
+                    == MountOutcome::Refused("registered as an attached module".to_owned()),
+                attached_first,
+                "{:?}",
+                reports[0].outcome
+            );
+            assert_eq!(
+                identity.claimed("remote").unwrap().origin.kind(),
+                if attached_first {
+                    OriginKind::Attach
+                } else {
+                    OriginKind::Package
+                }
+            );
+        }
     }
 
     /// A `documents` package may declare only what the compiled-in Documents D9
@@ -6842,6 +7054,7 @@ raise SystemExit(3)
             host,
             &test_approval_broker(&hub).await,
             refusals,
+            &crate::component_manifest::identity_directory(),
             test_callback_deps().await,
             None,
         )
@@ -7050,6 +7263,7 @@ raise SystemExit(3)
             Err("no process host in this test"),
             &test_approval_broker(&hub).await,
             &refusals,
+            &crate::component_manifest::identity_directory(),
             test_callback_deps().await,
             None,
         )

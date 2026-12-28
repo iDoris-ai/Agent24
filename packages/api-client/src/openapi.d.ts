@@ -300,15 +300,21 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/components/ark/packs": {
+    "/components/{id}/content": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** List Ark packs, installation state, current download and last failure */
-        get: operations["listArkPacks"];
+        /**
+         * List the content a component declares, installation state, current download and last failure
+         * @description The downloadable data files declared by the component's lock. An item is
+         *     installed when its file exists with the declared size. Source URLs are not
+         *     returned. Unknown components and components that declare no content
+         *     return 404. Does not start the component.
+         */
+        get: operations["listComponentContent"];
         put?: never;
         post?: never;
         delete?: never;
@@ -317,7 +323,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/components/ark/packs/{pack}/download": {
+    "/components/{id}/content/{item}/download": {
         parameters: {
             query?: never;
             header?: never;
@@ -327,19 +333,21 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Download a pinned Ark pack and verify its size and SHA-256 before installation
-         * @description Only IDs from the embedded Ark lock are accepted. Poll listArkPacks for
-         *     byte counts and completion. Network interruptions preserve partial data.
-         *     Size and digest mismatches discard it and set last_error.
+         * Download a declared content item and verify its size and SHA-256 before installation
+         * @description Only item ids from the component's lock are accepted; the lock fixes the
+         *     URL and the file name. Poll listComponentContent for byte counts and
+         *     completion. Network interruptions and cancellation preserve partial data
+         *     for a resumed download. Size and digest mismatches discard it and set
+         *     last_error. Does not start the component.
          */
-        post: operations["downloadArkPack"];
+        post: operations["downloadComponentContent"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/components/ark/packs/{pack}/cancel": {
+    "/components/{id}/content/{item}/cancel": {
         parameters: {
             query?: never;
             header?: never;
@@ -349,14 +357,14 @@ export interface paths {
         get?: never;
         put?: never;
         /** Request cancellation and keep the partial file for resuming */
-        post: operations["cancelArkPack"];
+        post: operations["cancelComponentContentDownload"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/components/ark/packs/{pack}": {
+    "/components/{id}/content/{item}": {
         parameters: {
             query?: never;
             header?: never;
@@ -366,8 +374,12 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Delete an Ark pack and any partial download */
-        delete: operations["removeArkPack"];
+        /**
+         * Delete an installed content item and any partial download
+         * @description A running component keeps what it loaded at startup; needs_restart is set.
+         *     Does not stop or start the component.
+         */
+        delete: operations["removeComponentContent"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3355,35 +3367,35 @@ export interface components {
         ComponentList: {
             components: (components["schemas"]["ComponentView"] | components["schemas"]["ComponentRedactedView"])[];
         };
-        ArkPackText: {
-            en: string;
+        ComponentContentText: {
             zh: string;
+            en: string;
             th: string;
         };
-        ArkPack: {
+        ComponentContentItem: {
             id: string;
             file: string;
+            lang?: string;
+            default: boolean;
+            name: components["schemas"]["ComponentContentText"];
+            summary: components["schemas"]["ComponentContentText"];
             /** Format: int64 */
             bytes: number;
             installed: boolean;
-            default: boolean;
-            lang: string;
-            title: components["schemas"]["ArkPackText"];
-            summary: components["schemas"]["ArkPackText"];
         };
-        ArkPacksStatus: {
-            packs: components["schemas"]["ArkPack"][];
-            /** @description Library changed since the last reader launch. */
+        ComponentContentStatus: {
+            items: components["schemas"]["ComponentContentItem"][];
+            /** @description Content changed since the component last started. */
             needs_restart: boolean;
             download?: {
-                pack: string;
+                item: string;
                 /** Format: int64 */
                 received_bytes: number;
                 /** Format: int64 */
                 total_bytes: number;
             };
             last_error?: {
-                pack: string;
+                item: string;
                 message: string;
             };
         };
@@ -6246,22 +6258,24 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
-    listArkPacks: {
+    listComponentContent: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                id: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Current library status */
+            /** @description Current content status */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ArkPacksStatus"];
+                    "application/json": components["schemas"]["ComponentContentStatus"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -6269,24 +6283,25 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
-    downloadArkPack: {
+    downloadComponentContent: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                pack: string;
+                id: string;
+                item: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Pack already installed */
+            /** @description Item already installed */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ArkPacksStatus"];
+                    "application/json": components["schemas"]["ComponentContentStatus"];
                 };
             };
             /** @description Download started */
@@ -6295,13 +6310,13 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ArkPacksStatus"];
+                    "application/json": components["schemas"]["ComponentContentStatus"];
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description A conflicting download is in progress */
+            /** @description content_download_in_progress (the component is already downloading an item) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6310,7 +6325,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Daemon shutting down */
+            /** @description shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6321,24 +6336,25 @@ export interface operations {
             };
         };
     };
-    cancelArkPack: {
+    cancelComponentContentDownload: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                pack: string;
+                id: string;
+                item: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Current library status */
+            /** @description Current content status */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ArkPacksStatus"];
+                    "application/json": components["schemas"]["ComponentContentStatus"];
                 };
             };
             401: components["responses"]["Unauthorized"];
@@ -6346,30 +6362,31 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
-    removeArkPack: {
+    removeComponentContent: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                pack: string;
+                id: string;
+                item: string;
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Current library status */
+            /** @description Current content status */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ArkPacksStatus"];
+                    "application/json": components["schemas"]["ComponentContentStatus"];
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description A conflicting download is in progress */
+            /** @description content_download_in_progress (this item is being downloaded) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6378,7 +6395,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Pack storage error */
+            /** @description content_storage_failed */
             500: {
                 headers: {
                     [name: string]: unknown;

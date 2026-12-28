@@ -23,9 +23,12 @@ export function ServiceNotice({ status, engines, onOpenSettings, refresh, panel 
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const preparing = hint?.key === 'readiness.starting' || hint?.key === 'readiness.preparing'
+  const retrying = hint?.retrying
   const failedStart = !preparing && status.state === 'failed' && status.last_error === 'start_failed'
   const code = status.state === 'not_installed' ? null : status.last_error
   const reason = idorisErrorText(code, locale)
+  // The panel already shows the retry advice next to the affected engine.
+  if (panel && retrying) return null
   if (!hint && status.state === 'running' && !(panel && code)) return null
 
   async function retry() {
@@ -58,7 +61,7 @@ export function ServiceNotice({ status, engines, onOpenSettings, refresh, panel 
     {settings}
   </> : settings
   return (
-    <Notice tone={preparing ? 'info' : 'warning'} role={panel ? 'alert' : 'status'} className="idoris-readiness" action={action}>
+    <Notice tone={preparing || retrying ? 'info' : 'warning'} role={panel ? 'alert' : 'status'} className="idoris-readiness" action={retrying ? undefined : action}>
       {failedStart ? <>
         {idorisErrors.start_failed[locale]}
         <details><summary>{t('readiness.details')}</summary>{status.state} / {status.last_error}</details>

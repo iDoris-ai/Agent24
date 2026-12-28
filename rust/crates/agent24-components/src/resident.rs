@@ -14,8 +14,12 @@
 //! they share is kept: the leader is not reaped until every signal has been sent.
 
 mod ark;
+mod content;
 
-pub use ark::packs::{PackDownload, PackError, PackFailure, PackView, PacksStatus};
+pub use content::{
+    ContentCatalog, ContentDownload, ContentError, ContentFailure, ContentItem, ContentItemView,
+    ContentStatus,
+};
 
 use crate::{
     ComponentLock, ComponentState, DownloadError, DownloadOptions, Form, SignatureVerifier,
@@ -116,6 +120,9 @@ pub struct ResidentComponent {
     shared: Arc<Mutex<Shared>>,
     /// Set by [`ResidentRegistry::shutdown`]: nothing is installed or started any more.
     closing: Arc<AtomicBool>,
+    /// The downloadable data files the component declares, if any.
+    content: Option<ContentCatalog>,
+    downloads: Mutex<content::Downloads>,
     /// Serializes install, start and stop; holds the running process.
     op: tokio::sync::Mutex<Option<Running>>,
 }
@@ -166,6 +173,8 @@ impl ResidentComponent {
                 port: None,
             })),
             closing,
+            content: None,
+            downloads: Mutex::default(),
             op: tokio::sync::Mutex::new(None),
         };
         let installed = match &this.lock {
@@ -387,6 +396,8 @@ impl ResidentComponent {
             ResidentLock::Release(lock) => (self.release_binary(lock).await?, Vec::new()),
             ResidentLock::Ark(ark) => ark.launch(&self.base())?,
         };
+        // Content is read at startup: what is on disk now is what the process sees.
+        self.downloads().needs_restart = false;
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
             .and_then(|l| l.local_addr())
             .map_err(start)?
@@ -579,13 +590,16 @@ impl ResidentRegistry {
         if let Some(ark) = ark::Ark::embedded(&opts.platform)? {
             let mut opts = opts.clone();
             opts.ready_timeout = Duration::from_secs(15);
+            let catalog = ark.catalog();
             if let Some(component) = ResidentComponent::with_closing(
                 ResidentLock::Ark(Box::new(ark)),
                 opts,
                 self.closing.clone(),
             ) {
-                self.components
-                    .insert(component.identity().0.to_owned(), component);
+                let id = component.identity().0.to_owned();
+                self.components.insert(id.clone(), component);
+                self.declare_content(&id, catalog)
+                    .map_err(serde::de::Error::custom)?;
             }
         }
         Ok(())
@@ -605,9 +619,7 @@ impl ResidentRegistry {
     pub async fn shutdown(&self, kill_by: Instant) {
         self.closing.store(true, Ordering::SeqCst);
         for component in self.iter() {
-            if let ResidentLock::Ark(ark) = &component.lock {
-                ark.cancel_active();
-            }
+            component.cancel_active_content();
         }
         let stops: Vec<_> = self
             .components

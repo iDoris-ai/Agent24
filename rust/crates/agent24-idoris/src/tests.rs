@@ -7,17 +7,17 @@ fn embedded_release_and_asset_are_pinned() {
     let lock = IdorisLock::embedded();
     assert!(std::ptr::eq(lock, IdorisLock::embedded()));
     assert_eq!(lock.schema, 2);
-    assert_eq!(lock.tag, "v0.7.2");
-    assert_eq!(lock.commit, "dc3addd167bb92371909d7fd568f6d0bca75e582");
+    assert_eq!(lock.tag, "v0.7.3");
+    assert_eq!(lock.commit, "287c48aef3f2a2dde7af6428592708f0912552f1");
     assert_eq!(lock.team_id, "HYAP444FN9");
     assert_eq!((lock.contract_major, lock.min_contract_minor), (1, 1));
-    assert_eq!(lock.tested_contract_version, "1.4.0");
+    assert_eq!(lock.tested_contract_version, "1.5.0");
     assert_eq!(lock.assets.len(), 1);
     let asset = lock.asset_for("aarch64-apple-darwin").unwrap();
-    assert_eq!(asset.name, "idoris-v0.7.2-aarch64-apple-darwin.tar.gz");
+    assert_eq!(asset.name, "idoris-v0.7.3-aarch64-apple-darwin.tar.gz");
     assert_eq!(
         asset.sha256,
-        "4db610a1bb2e2cb5761a48ab7214dd788e6b80ec1cdb7980c0f452033926fb7d"
+        "21e034c15b5af8ef40190ca09f71686e2d0335534801719c24a97903e7bfbc1b"
     );
     assert_eq!(
         asset.files,
@@ -35,7 +35,7 @@ fn embedded_release_and_asset_are_pinned() {
     );
     assert_eq!(
         lock.asset_url(asset),
-        "https://github.com/iDoris-ai/iDoris/releases/download/v0.7.2/idoris-v0.7.2-aarch64-apple-darwin.tar.gz"
+        "https://github.com/iDoris-ai/iDoris/releases/download/v0.7.3/idoris-v0.7.3-aarch64-apple-darwin.tar.gz"
     );
     assert!(lock.asset_for("x86_64-unknown-linux-gnu").is_none());
     assert_eq!(lock.capabilities.len(), 6);
@@ -48,8 +48,8 @@ fn embedded_release_and_asset_are_pinned() {
         (
             "L6",
             vec![
-                "v0.7.2",
-                "https://github.com/iDoris-ai/iDoris/releases/tag/v0.7.2",
+                "v0.7.3",
+                "https://github.com/iDoris-ai/iDoris/releases/tag/v0.7.3",
             ],
         ),
     ]) {
@@ -107,7 +107,7 @@ fn unknown_fields_are_rejected_at_every_level() {
 #[test]
 fn contract_requires_the_locked_major_and_minimum_minor() {
     let lock = IdorisLock::embedded();
-    for version in ["1.1.0", "1.2.5", "1.2.5+build.7"] {
+    for version in ["1.1.0", "1.2.5", "1.2.5+build.7", "1.4.0", "1.5.0"] {
         assert_eq!(lock.check_contract(version), Ok(()));
     }
     for version in [
@@ -163,7 +163,7 @@ fn asset_triples_reject_path_and_url_syntax() {
     ] {
         let mut value: serde_json::Value = serde_json::from_str(EMBEDDED).unwrap();
         let mut asset = value["assets"]["darwin-arm64"].take();
-        asset["name"] = json!(format!("idoris-v0.7.2-{triple}.tar.gz"));
+        asset["name"] = json!(format!("idoris-v0.7.3-{triple}.tar.gz"));
         value["assets"] = json!({triple: asset});
         assert!(
             IdorisLock::parse(&value.to_string()).is_err(),

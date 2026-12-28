@@ -280,7 +280,7 @@ async fn rejects_wrong_hash_size_and_invalid_archive_before_publish() {
 
 #[tokio::test]
 async fn production_client_rejects_plain_http() {
-    let err = Runtime::client()
+    let err = https_client()
         .no_proxy()
         .build()
         .unwrap()
@@ -340,4 +340,40 @@ PY
         let _ = c.stop().await;
     }
     assert!(matches!(result, Err(ResidentError::Start(_))));
+}
+
+#[tokio::test]
+async fn the_private_lock_feeds_the_generic_content_catalog() {
+    let catalog = fixture().catalog();
+    assert_eq!(catalog.dir, "library");
+    for item in &catalog.items {
+        assert!(item.url.starts_with("https://download.kiwix.org/zim/"));
+        assert!(item.url.ends_with(&item.file));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("ark/library");
+    fs::create_dir_all(&library).unwrap();
+    fs::File::create(library.join(&catalog.items[0].file))
+        .unwrap()
+        .set_len(catalog.items[0].bytes)
+        .unwrap();
+    fs::write(library.join(&catalog.items[1].file), b"partial").unwrap();
+    let mut registry = crate::ResidentRegistry::default();
+    registry
+        .register_ark(&ResidentOptions {
+            root: dir.path().into(),
+            platform: "darwin-arm64".into(),
+            verifier: Arc::new(Unsigned),
+            ready_timeout: Duration::from_secs(1),
+            child_program: "/usr/bin/false".into(),
+            child_args: vec![],
+        })
+        .unwrap();
+    let status = registry.get("ark").unwrap().content_status().unwrap();
+    assert_eq!(status.items.len(), 8);
+    assert_eq!(status.items.iter().filter(|p| p.default).count(), 5);
+    assert!(status.items[0].installed);
+    assert!(!status.items[1].installed);
+    assert!(status.items[0].file.ends_with(".zim"));
+    assert!(status.items.iter().all(|p| p.lang.is_some()));
 }

@@ -113,7 +113,7 @@ impl Fixture {
             .map(|installed| installed.directory().to_owned())
     }
     fn clean(&self) {
-        assert!(!self.opts.root.join("0.7.2").exists());
+        assert!(!self.opts.root.join("0.7.3").exists());
         assert!(!fs::read_dir(&self.opts.root).unwrap().any(|e| {
             e.unwrap()
                 .file_name()
@@ -162,11 +162,11 @@ fn success_permissions_and_existing_version_reverification() {
     let installed = f.install(true).unwrap();
     for (path, mode) in [
         ("", 0o700),
-        ("0.7.2", 0o700),
-        ("0.7.2/config", 0o700),
-        ("0.7.2/config/components", 0o700),
-        ("0.7.2/idoris", 0o500),
-        ("0.7.2/config/catalog.yaml", 0o400),
+        ("0.7.3", 0o700),
+        ("0.7.3/config", 0o700),
+        ("0.7.3/config/components", 0o700),
+        ("0.7.3/idoris", 0o500),
+        ("0.7.3/config/catalog.yaml", 0o400),
     ] {
         assert_eq!(
             fs::metadata(f.opts.root.join(path))
@@ -299,7 +299,7 @@ impl SignatureVerifier for WatchesFinalDir {
 fn a_failing_signature_never_creates_the_final_directory() {
     let f = Fixture::new(None);
     let watcher = std::sync::Arc::new(WatchesFinalDir {
-        final_dir: f.opts.root.join("0.7.2"),
+        final_dir: f.opts.root.join("0.7.3"),
         saw_final: Default::default(),
     });
     struct Shared(std::sync::Arc<WatchesFinalDir>);
@@ -312,7 +312,7 @@ fn a_failing_signature_never_creates_the_final_directory() {
     assert!(matches!(result, Err(InstallError::SignatureMismatch)));
     // Verified once, inside staging, before the rename: no final directory then or after.
     assert_eq!(*watcher.saw_final.lock().unwrap(), [false]);
-    assert!(!f.opts.root.join("0.7.2").exists());
+    assert!(!f.opts.root.join("0.7.3").exists());
     f.clean();
 }
 
@@ -403,7 +403,7 @@ fn insufficient_and_unknown_space_are_rejected() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[tokio::test]
-#[ignore = "downloads and installs signed iDoris v0.7.2; runs real Apple codesign"]
+#[ignore = "downloads and installs signed iDoris v0.7.3; runs real Apple codesign"]
 async fn real_v0_6_0_download_install_and_l6() {
     use agent24_idoris::{
         download::{DownloadOptions, download_locked_asset},
@@ -456,7 +456,7 @@ async fn real_v0_6_0_download_install_and_l6() {
     .unwrap();
     assert_eq!(again.directory(), installed.directory());
     eprintln!(
-        "PASS: v0.7.2 archive {}, five files installed, strict requirement + TeamIdentifier={}, existing version reverified",
+        "PASS: v0.7.3 archive {}, five files installed, strict requirement + TeamIdentifier={}, existing version reverified",
         archive.sha256, lock.team_id
     );
 }
