@@ -597,6 +597,15 @@ pub struct PeerRun {
     pub notice: Option<String>,
 }
 
+/// Receipt stored on a run outcome once a delivery tool call has finished.
+/// Both the implicit skill signal and an approved dormant draft write this shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutcomeDelivery {
+    pub tool_call_id: String,
+    /// `tool_calls.ended_at` of that call.
+    pub completed_at: String,
+}
+
 // ── ToolCall ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

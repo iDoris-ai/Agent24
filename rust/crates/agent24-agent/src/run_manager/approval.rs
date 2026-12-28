@@ -3,8 +3,8 @@ use std::sync::Arc;
 use agent24_core::util::now_iso8601;
 use agent24_models::{Msg, ToolCallRequest};
 use agent24_protocol::{
-    Approval, ApprovalStatus, Decision, EventBody, Run, RunCancelledPayload, RunStartedPayload,
-    RunStatus,
+    Approval, ApprovalStatus, Decision, EventBody, OutcomeDelivery, Run, RunCancelledPayload,
+    RunStartedPayload, RunStatus, ToolCallStatus,
 };
 use agent24_store::{RunMessage, RunPatch, RunTerminalTransition, StoreError, WorkspaceInstant};
 use agent24_tools::{ToolContext, ToolError};
@@ -278,7 +278,6 @@ impl RunManager {
     }
 
     async fn settle_draft(&self, run: &Run, id: &str) -> Result<(), AgentError> {
-        use agent24_protocol::ToolCallStatus;
         let Some(draft) = self.store.get_approval(id).await? else {
             return Ok(());
         };
@@ -316,18 +315,26 @@ impl RunManager {
         } else {
             ToolCallStatus::Failed
         };
+        let ended_at = now_iso8601();
         self.store
             .finish_tool_call(
                 &draft.tool_call_id,
                 status,
                 result.ok().map(|s| agent24_tools::truncate(&s, 500)),
-                now_iso8601(),
+                ended_at.clone(),
             )
             .await?;
-        let delivery = serde_json::json!({
-            "tool": tool, "tool_call_id": draft.tool_call_id, "status": status,
-        });
-        self.store.record_delivery(&run.id, &delivery).await?;
+        if status == ToolCallStatus::Completed {
+            self.store
+                .record_delivery(
+                    &run.id,
+                    &OutcomeDelivery {
+                        tool_call_id: draft.tool_call_id,
+                        completed_at: ended_at,
+                    },
+                )
+                .await?;
+        }
         Ok(())
     }
 
