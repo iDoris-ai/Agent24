@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import ChatPage from '../Chat'
 import { ChatHistoryList, shortTime } from './ChatHistoryList'
-import { getHistoryState, resetHistoryStore, setRetrySleepForTests, showAssistantPanel } from './history'
+import { clearConversations, deleteConversation, getHistoryState, refreshHistory, resetHistoryStore, setRetrySleepForTests, showAssistantPanel } from './history'
 import { setLocale } from '../../i18n'
 import { chatHistorySummary, type ChatHistoryRecord } from '../../../shared/chat-history'
 import { aside } from './skill-list-aside'
@@ -353,8 +353,9 @@ describe('chat history', () => {
     await waitFor(() => expect(screen.getByText('ack')).toBeInTheDocument())
     await waitFor(() => expect(deleteItem('话题甲')).toBeEnabled())
     deleteFromMenu('话题甲')
-    // The page left it at once, before the deletion settled.
-    expect(screen.queryByText('答：话题甲')).toBeNull()
+    // Keep the conversation open until main confirms the deletion.
+    expect(screen.getByText('答：话题甲')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('答：话题甲')).toBeNull())
     await waitFor(() => expect(saved.has('chat_a_1')).toBe(false))
     await retry()
     expect(saved.has('chat_a_1')).toBe(false)
@@ -835,6 +836,17 @@ it('records a local upload turn even without a model response', async () => {
   send('上传文档到知识库')
   await waitFor(() => expect(append).toHaveBeenCalled())
   expect([...saved.values()][0].messages).toMatchObject([{ role: 'user', content: '上传文档到知识库' }, { role: 'assistant' }])
+})
+
+it('propagates failed deletes and clears while the kernel is unavailable', async () => {
+  saved.set('chat_a', stored('chat_a', '对话', '2026-12-27T00:00:00Z'))
+  Object.assign(window.agent24, { chatHistory: { ...chatHistory, kernel: async () => false } })
+  await refreshHistory()
+  chatHistory.delete.mockRejectedValueOnce(new Error('offline'))
+  chatHistory.clear.mockRejectedValueOnce(new Error('offline'))
+  await expect(deleteConversation('chat_a')).rejects.toThrow()
+  await expect(clearConversations()).rejects.toThrow()
+  expect(getHistoryState().items.map(item => item.id)).toEqual(['chat_a'])
 })
 
 it('shows the kernel delete action and explains a conflict', async () => {

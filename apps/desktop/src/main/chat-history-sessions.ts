@@ -17,14 +17,10 @@ export function createDesktopHistory(dir: string, request: Request) {
   const legacy = createChatHistoryStore(dir)
   const sessions = new Map<string, Session>()
   const display = createChatHistoryStore(dir, sessions)
-  const known = new Set<string>()
-  const legacyOnly = new Map<string, ChatHistorySummary>()
-  const remoteIds = new Set<string>()
-  let store: typeof legacy | undefined = legacy
-  const local = () => {
-    if (!store) throw new Error('Chat history not ready')
-    return store
-  }
+  const root = path.join(dir, 'chat-history')
+  const migrated = path.join(root, '.v3-migrated')
+  const pending = new Set<string>()
+  const local = () => display
 
   async function read(req: BackendProxyRequest) {
     const response = await request(req)
@@ -37,7 +33,7 @@ export function createDesktopHistory(dir: string, request: Request) {
     if (!Array.isArray(data?.sessions)) throw new Error('Invalid sessions')
     const next = new Map<string, Session>()
     for (const row of data.sessions) {
-      if (known.has(row.id) && row.workspace_id === null && (row.channel === 'desktop' || row.channel === 'cli')) {
+      if (CHAT_HISTORY_ID.test(row.id) && row.workspace_id === null && (row.channel === 'desktop' || row.channel === 'cli')) {
         if (row.channel === 'desktop' && row.id.startsWith('sess_') && !row.title) {
           const visible = (await readMessages(row.id)).some(m => m.role === 'user' && m.content && (m.session_chat || m.run_id === null))
           if (!visible) continue
@@ -46,11 +42,7 @@ export function createDesktopHistory(dir: string, request: Request) {
       }
     }
     sessions.clear()
-    remoteIds.clear()
-    for (const [id, row] of next) {
-      remoteIds.add(id)
-      if (!legacyOnly.has(id)) sessions.set(id, row)
-    }
+    for (const [id, row] of next) sessions.set(id, row)
   }
 
   async function readMessages(id: string) {
@@ -73,13 +65,15 @@ export function createDesktopHistory(dir: string, request: Request) {
     await read({ method: 'POST', path: `${base}/${id}/messages`, body: { role, content, at, position } })
   }
 
-  async function keepCreated(record: ChatHistoryRecord) {
-    try {
-      display.keepDisplay(record)
-      known.add(record.id)
-    } catch (error) {
-      await remove(record.id)
-      throw error
+  function cache(write: () => void) {
+    try { write() } catch (error) {
+      console.warn('[chat-history] could not cache display state', error)
+    }
+  }
+
+  function cacheSessions() {
+    for (const row of sessions.values()) {
+      if (!pending.has(row.id)) cache(() => display.cacheSession(row))
     }
   }
 
@@ -87,14 +81,14 @@ export function createDesktopHistory(dir: string, request: Request) {
     if (!await kernel()) throw new Error('Kernel unavailable')
     const record = parseChatHistoryRecord(value)
     const { id, title, created_at, updated_at } = record
-    if (legacyOnly.has(id)) throw new Error('Read-only local conversation')
+    if (pending.has(id)) throw new Error('Read-only local conversation')
     if (!sessions.has(id)) {
       const response = await send({ ...record, messages: [], archived_at: null })
       const data = response.data as { id?: string; status?: string } | null
       if (!response.ok || data?.id !== id) throw new Error('Could not open chat session')
       if (data.status === 'imported') {
         sessions.set(id, { id, title, created_at, updated_at, archived_at: null, channel: 'desktop', workspace_id: null })
-        await keepCreated({ ...display.get(id)!, title_source: 'prompt' })
+        cache(() => display.keepDisplay({ ...display.get(id)!, title_source: 'prompt' }))
       } else {
         await refresh()
         if (!sessions.has(id)) throw new Error('Unknown chat session')
@@ -108,7 +102,7 @@ export function createDesktopHistory(dir: string, request: Request) {
       delta.shift()
     }
     for (const message of delta) await insert(id, message)
-    display.keepDisplay({ ...display.get(id)!, messages: [...prior, ...delta] })
+    cache(() => display.keepDisplay({ ...display.get(id)!, messages: [...prior, ...delta] }))
   }
 
   async function align(record: ChatHistoryRecord) {
@@ -159,7 +153,31 @@ export function createDesktopHistory(dir: string, request: Request) {
     return saved.title === record.title && (saved.archived_at !== null) === archived ? details : false
   }
 
-  async function initialize() {
+  // 0.7.15 uploaded v3 before delete/clear removed the JSON. Consume those
+  // receipts once, only for desktop chats confirmed by the kernel.
+  async function finishLegacyDeletes() {
+    const names = new Set(fs.readdirSync(root))
+    const backups = new Set([...names].map(name => /^(chat_.+)\.json\.\d+\.imported$/.exec(name)?.[1]))
+    let failed = false
+    for (const name of names) {
+      const id = /^(chat_.+)\.json\.imported$/.exec(name)?.[1]
+      if (!id || !CHAT_HISTORY_ID.test(id) || names.has(id + '.json') || backups.has(id)) continue
+      const file = path.join(root, name)
+      if (fs.statSync(file).size !== 0) continue
+      if (sessions.get(id)?.channel === 'desktop') {
+        const response = await request({ method: 'DELETE', path: `${base}/${id}` }).catch(() => null)
+        if (!response?.ok && response?.status !== 404) {
+          failed = true
+          continue
+        }
+        sessions.delete(id)
+      }
+      fs.unlinkSync(file)
+    }
+    if (failed) throw new Error('Incomplete chat history migration')
+  }
+
+  async function migrate() {
     // Legacy knowledge runs already belong to separate sessions. Copy their
     // visible text during alignment without moving or reassigning those runs.
     const result = await uploadChatHistory(dir, record => send({
@@ -168,43 +186,17 @@ export function createDesktopHistory(dir: string, request: Request) {
         ? [] : record.messages.filter((m, i, all) => !isLegacyNotice(m, all[i - 1])),
     }))
     const old = legacy.list()
-    const root = path.join(dir, 'chat-history')
     const file = (id: string) => path.join(root, id + '.json')
-    known.clear()
-    legacyOnly.clear()
-    for (const { id } of [...old, ...display.cachedSummaries()]) known.add(id)
-    const emptyMarkers = new Map<string, string[]>()
-    for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
-      const id = /^(.+)\.json\.(?:[0-9]+\.)?imported$/.exec(name)?.[1]
-      if (!id || !CHAT_HISTORY_ID.test(id) || known.has(id)) continue
-      const marker = path.join(root, name)
-      const stat = fs.statSync(marker)
-      if (!stat.isFile()) continue
-      if (stat.size > 0) known.add(id)
-      else emptyMarkers.set(id, [...(emptyMarkers.get(id) ?? []), marker])
-    }
-    // 0.7.15 left empty upload markers after delete/clear. Check all backups
-    // first, and never infer deletion from an unreadable JSON file.
-    for (const [id, markers] of emptyMarkers) {
-      if (known.has(id) || fs.existsSync(file(id))) continue
-      try {
-        const response = await request({ method: 'DELETE', path: `${base}/${id}` })
-        if (response.ok || response.status === 404) {
-          for (const marker of markers) fs.unlinkSync(marker)
-        }
-      } catch { /* Keep the marker for the next startup. */ }
-    }
     await refresh()
+    await finishLegacyDeletes()
     const records: { record: ChatHistoryRecord; details: NonNullable<ChatDisplayState['details']> }[] = []
-    for (const summary of old) {
-      const { id } = summary
+    for (const { id } of old) {
       const record = legacy.get(id)!
       const details = fs.existsSync(file(id) + '.imported') && await align(record).catch(() => false as const)
       if (details) {
         records.push({ record, details })
       } else {
-        legacyOnly.set(id, { ...summary, legacy_readonly: true })
-        sessions.delete(id)
+        pending.add(id)
       }
     }
     const moved = new Map<string, string>()
@@ -217,64 +209,75 @@ export function createDesktopHistory(dir: string, request: Request) {
         moved.set(original, backup)
         display.keepDisplay(record, details)
       }
-      // Restore snapshots for sessions known only through migration backups.
-      for (const session of sessions.values()) display.cacheSession(session)
     } catch (error) {
       for (const [original, backup] of moved) fs.renameSync(backup, original)
       throw error
     }
-    store = display
+    return result
+  }
+
+  async function initialize() {
+    pending.clear()
+    if (fs.existsSync(migrated) || !fs.existsSync(root)) {
+      await refresh()
+      cacheSessions()
+      return { imported: 0, existing: 0, failed: 0 }
+    }
+    const result = await migrate()
+    if (!pending.size) fs.writeFileSync(migrated, '', { mode: 0o600 })
+    cacheSessions()
     return result
   }
 
   let startup: ReturnType<typeof initialize> | undefined
   function start() {
     if (startup) return startup
-    store = undefined
     startup = initialize().catch(error => {
-      console.warn('[chat-history] startup failed, retaining local history', error)
-      store = legacy
+      sessions.clear()
       startup = undefined
       throw error
     })
     return startup
   }
   async function kernel() {
-    await startup?.catch(() => {})
-    return local() === display
+    return startup ? startup.then(() => true, () => false) : false
   }
 
-  const newest = (rows: ChatHistorySummary[]) =>
-    rows.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+  function cachedList() {
+    const old = fs.existsSync(migrated) ? [] : legacy.list()
+    return [...old, ...display.cachedSummaries()]
+      .map(row => ({ ...row, legacy_readonly: true }))
+      .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+  }
 
-  async function list() {
-    if (!await kernel()) return newest([...legacy.list(), ...display.cachedSummaries()])
+  async function list(): Promise<ChatHistorySummary[]> {
+    if (!await kernel()) return cachedList()
     try { await refresh() } catch (error) {
-      const cached = display.cachedSummaries()
-      if (!cached.length && !legacyOnly.size) throw error
-      return newest([...cached, ...legacyOnly.values()])
+      const cached = cachedList()
+      if (!cached.length) throw error
+      return cached
     }
-    for (const session of sessions.values()) display.cacheSession(session)
-    return newest([...display.list(), ...legacyOnly.values()])
+    cacheSessions()
+    return display.list().map(row => pending.has(row.id) ? { ...row, legacy_readonly: true } : row)
   }
   async function get(value: unknown) {
     if (!await kernel()) {
-      const record = legacy.get(value)
+      const record = fs.existsSync(migrated) ? null : legacy.get(value)
       if (!record && display.cachedSummary(value)) throw new Error('Kernel unavailable')
       return record
     }
-    if (typeof value === 'string' && legacyOnly.has(value)) return legacy.get(value)
     let record = display.get(value)
     if (!record) {
       await refresh()
       record = display.get(value)
       if (!record) return null
     }
+    if (pending.has(record.id)) return legacy.get(record.id)
     record.messages = display.decorate(record.id, await messages(record.id))
     return record
   }
   async function search(query: unknown) {
-    if (!await kernel()) return legacy.search(query)
+    if (!await kernel()) return fs.existsSync(migrated) ? [] : legacy.search(query)
     if (typeof query !== 'string' || query.length > MAX_QUERY_UNITS) return []
     const words = searchWords(query)
     const hits: ChatHistoryHit[] = []
@@ -290,63 +293,52 @@ export function createDesktopHistory(dir: string, request: Request) {
     sessions.set(id, row)
   }
   async function setTitle(id: unknown, title: unknown, source: unknown) {
-    if (await kernel()) {
-      const next = display.setTitle(id, title, source, true)
-      if (!next || next.title_source !== source) return next
-      await patch(next.id, { title: next.title })
-      const record = { ...display.get(next.id)!, title_source: next.title_source }
-      display.keepDisplay(record)
-      return chatHistorySummary(record)
-    }
-    return legacy.setTitle(id, title, source)
+    if (!await kernel()) throw new Error('Kernel unavailable')
+    if (typeof id === 'string' && pending.has(id)) return null
+    const next = display.setTitle(id, title, source, true)
+    if (!next || next.title_source !== source) return next
+    await patch(next.id, { title: next.title })
+    const record = { ...display.get(next.id)!, title_source: next.title_source }
+    cache(() => display.keepDisplay(record))
+    return chatHistorySummary(record)
   }
   async function organize(id: unknown, change: unknown) {
-    if (await kernel()) {
-      const next = display.organize(id, change, true)
-      if (!next) return null
-      if ((change as { archived?: boolean }).archived !== undefined) await patch(next.id, { archived: next.archived_at !== null })
-    }
-    return local().organize(id, change)
+    if (!await kernel()) throw new Error('Kernel unavailable')
+    if (typeof id === 'string' && pending.has(id)) return null
+    const next = display.organize(id, change, true)
+    if (!next) return null
+    if ((change as { archived?: boolean }).archived !== undefined) await patch(next.id, { archived: next.archived_at !== null })
+    return display.organize(id, change)
   }
   async function remove(id: unknown) {
-    if (!await kernel()) {
-      if (!legacy.get(id)) throw new Error('Kernel unavailable')
-      return legacy.delete(id)
-    }
-    if (typeof id !== 'string' || (!sessions.has(id) && !legacyOnly.has(id))) throw new Error('Unknown chat session')
-    if (sessions.has(id) || remoteIds.has(id)) {
-      const response = await request({ method: 'DELETE', path: `${base}/${id}` })
-      if (!response.ok) throw new Error(response.status === 409 ? 'session_conflict' : 'delete_failed')
-    }
+    if (!await kernel()) throw new Error('Kernel unavailable')
+    if (typeof id !== 'string' || !sessions.has(id)) throw new Error('Unknown chat session')
+    const response = await request({ method: 'DELETE', path: `${base}/${id}` })
+    if (!response.ok) throw new Error(response.status === 409 ? 'session_conflict' : 'delete_failed')
     sessions.delete(id)
-    known.delete(id)
-    remoteIds.delete(id)
-    legacyOnly.delete(id)
+    pending.delete(id)
     legacy.delete(id)
   }
 
   async function clear() {
-    if (!await kernel()) {
-      if (display.cachedSummaries().length) throw new Error('Kernel unavailable')
-      for (const { id } of legacy.list()) legacy.delete(id)
-      return
-    }
+    if (!await kernel()) throw new Error('Kernel unavailable')
+    await refresh()
     let failure: unknown
-    for (const { id } of await list()) {
+    for (const id of [...sessions.keys()]) {
       try { await remove(id) } catch (error) { failure ??= error }
     }
     if (failure) throw failure
   }
 
   async function create(input: Parameters<typeof newConversation>[0]) {
-    if (!await kernel()) return legacy.create(input)
+    if (!await kernel()) throw new Error('Kernel unavailable')
     const record = newConversation(input)
     const response = await send(record)
     const data = response.data as { id?: string; status?: string } | null
     if (!response.ok || data?.id !== record.id || data.status !== 'imported') throw new Error('Could not create chat session')
     const { id, title, created_at, updated_at, archived_at } = record
     sessions.set(id, { id, title, created_at, updated_at, archived_at, channel: 'desktop', workspace_id: null })
-    await keepCreated(record)
+    cache(() => display.keepDisplay(record))
     return chatHistorySummary(record)
   }
 

@@ -233,7 +233,10 @@ async fn a_bridge_cannot_read_raw_runs_only_the_peer_view() {
                 .body(Body::empty())
                 .unwrap();
             let status = router.clone().oneshot(req).await.unwrap().status();
-            let expected = if allowed {
+            let expected = if path == "/api/v1/peer/runs/run_a" {
+                // Seeded by the host, so neither bridge may discover it.
+                StatusCode::NOT_FOUND
+            } else if allowed {
                 StatusCode::OK
             } else {
                 StatusCode::FORBIDDEN
