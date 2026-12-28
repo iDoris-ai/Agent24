@@ -51,14 +51,20 @@ async fn http(
     uri: &str,
     body: Option<&str>,
 ) -> (StatusCode, Value) {
+    let mut state = state.clone();
+    let token = if method == "PUT" {
+        crate::server::tests::enable_test_host(&mut state)
+    } else {
+        state.token.to_string()
+    };
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
-        .header("authorization", format!("Bearer {}", state.token));
+        .header("authorization", format!("Bearer {token}"));
     if body.is_some() {
         builder = builder.header("content-type", "application/json");
     }
-    let response = crate::server::build_router(state.clone())
+    let response = crate::server::build_router(state)
         .oneshot(
             builder
                 .body(Body::from(body.unwrap_or("").to_owned()))

@@ -350,7 +350,8 @@ fn spawn_agent24d(
         .env("AGENT24_DEV_IDORIS_KEY", "idk_comm_blackbox_fixture")
         .env("DEFAULT_MODEL", "comm5b-stub")
         .args(["serve", "--port", "0"])
-        .stdin(Stdio::null())
+        .args(["--auth-mode", "capabilities", "--host-bootstrap-stdio"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().expect("spawn actual agent24d");
@@ -366,7 +367,10 @@ fn spawn_agent24d(
         .expect("agent24d ready line");
     let value: Value = serde_json::from_str(&ready).expect("ready JSON");
     let port = value["port"].as_u64().unwrap() as u16;
-    let token = value["token"].as_str().expect("daemon token").to_owned();
+    let token = value["product_host_token"]
+        .as_str()
+        .expect("daemon token")
+        .to_owned();
     (
         DaemonGuard {
             child,
