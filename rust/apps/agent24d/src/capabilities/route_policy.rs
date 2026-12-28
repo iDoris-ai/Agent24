@@ -222,6 +222,9 @@ const POLICIES: &[RoutePolicy] = &[
     // creative_route_permitted. Activate is Elevated and is not proxied.
     row("GET", "/api/v1/skills", Operation::SkillsRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/skills/{id}", Operation::SkillsRead, AssuranceLevel::Everyday),
+    row("GET", "/api/v1/skills/{id}/trajectory-consent", Operation::SkillsRead, AssuranceLevel::Everyday),
+    row("PUT", "/api/v1/skills/{id}/trajectory-consent", Operation::SkillTrajectoryConsent, AssuranceLevel::Everyday),
+    row("DELETE", "/api/v1/skills/{id}/trajectory-consent", Operation::SkillTrajectoryConsent, AssuranceLevel::Everyday),
     row("POST", "/api/v1/skills", Operation::SkillsInstall, AssuranceLevel::Everyday),
     row("POST", "/api/v1/skills/scans", Operation::SkillsInstall, AssuranceLevel::Everyday),
     row("POST", "/api/v1/skills/{id}/activate", Operation::SkillsActivate, AssuranceLevel::Elevated),

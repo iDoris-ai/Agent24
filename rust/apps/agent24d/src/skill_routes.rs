@@ -202,6 +202,55 @@ pub async fn get_skill(State(state): State<AppState>, AxumPath(id): AxumPath<Str
     }
 }
 
+const PURPOSE: &str = "允许将此技能的脱敏运行轨迹带离本机，用于复盘执行过程和改进技能。";
+const RISK: &str =
+    "自动脱敏可能遗漏敏感信息，接收方也可能从上下文识别个人或项目。分享前请检查导出内容。";
+const RISK_VERSION: i64 = 1;
+
+pub(crate) async fn trajectory_consent_at(
+    store: &Store,
+    id: &str,
+) -> agent24_store::Result<Option<String>> {
+    store.trajectory_consent_at(id, PURPOSE, RISK_VERSION).await
+}
+
+fn consent_response(id: &str, result: agent24_store::Result<Option<String>>) -> Response {
+    match result {
+        Ok(at) => Json(serde_json::json!({
+            "skill_id": id, "purpose": PURPOSE, "risk": RISK, "risk_version": RISK_VERSION,
+            "granted": at.is_some(), "granted_at": at,
+        }))
+        .into_response(),
+        Err(err) => fail_response(&Fail::from_store(err)),
+    }
+}
+
+pub async fn get_trajectory_consent(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    consent_response(&id, trajectory_consent_at(&state.store, &id).await)
+}
+
+pub async fn grant_trajectory_consent(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let at = state
+        .store
+        .grant_trajectory_consent(&id, PURPOSE, RISK_VERSION)
+        .await;
+    consent_response(&id, at.map(Some))
+}
+
+pub async fn revoke_trajectory_consent(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let result = state.store.revoke_trajectory_consent(&id).await;
+    consent_response(&id, result.map(|()| None))
+}
+
 pub async fn post_skill(State(state): State<AppState>, body: Body) -> Response {
     let bytes = match read_body(body).await {
         Ok(bytes) => bytes,

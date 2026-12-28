@@ -988,9 +988,10 @@ export interface paths {
         /**
          * Export one run's trajectory
          * @description Requires run.trajectory.read in capabilities mode. Reading the skill pin
-         *     and injected skill text also requires skills.read. Other messages and
-         *     tool inputs are unredacted. The legacy shared token and ProductHost have
-         *     full access.
+         *     and injected skill text also requires skills.read. By default this is
+         *     a local, unredacted view. A redacted export requires a pinned skill
+         *     and current consent for its id, otherwise the server returns 403.
+         *     Redaction failures never fall back to the local view.
          */
         get: operations["getRunTrajectory"];
         put?: never;
@@ -2839,6 +2840,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/skills/{id}/trajectory-consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the purpose, risk and current consent for this skill
+         * @description Everyday `skills.read`. No data is sent off device.
+         */
+        get: operations["getSkillTrajectoryConsent"];
+        /**
+         * Grant consent for redacted trajectory exports for this skill
+         * @description Everyday `skills.trajectory_consent`. No data is sent off device.
+         */
+        put: operations["grantSkillTrajectoryConsent"];
+        post?: never;
+        /**
+         * Revoke consent for this skill
+         * @description Everyday `skills.trajectory_consent`. No data is sent off device.
+         */
+        delete: operations["revokeSkillTrajectoryConsent"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/skills/{id}/activate": {
         parameters: {
             query?: never;
@@ -3608,7 +3637,18 @@ export interface components {
             /** Format: date-time */
             updated_at: string | null;
         };
+        SkillTrajectoryConsent: {
+            skill_id: string;
+            purpose: string;
+            risk: string;
+            risk_version: number;
+            granted: boolean;
+            /** Format: date-time */
+            granted_at: string | null;
+        };
         RunTrajectory: {
+            /** @description Present and true only on a successfully redacted export. */
+            redacted?: boolean;
             /** @constant */
             format: "agent24.trajectory";
             /** @constant */
@@ -5210,6 +5250,15 @@ export interface components {
         };
     };
     responses: {
+        /** @description Current disclosure and consent for one skill */
+        SkillTrajectoryConsent: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["SkillTrajectoryConsent"];
+            };
+        };
         /** @description Host authorization or lifecycle failure; stable error.code */
         IdorisFailure: {
             headers: {
@@ -7819,7 +7868,9 @@ export interface operations {
     };
     getRunTrajectory: {
         parameters: {
-            query?: never;
+            query?: {
+                redacted?: boolean;
+            };
             header?: never;
             path: {
                 id: components["parameters"]["PathId"];
@@ -7839,6 +7890,15 @@ export interface operations {
             };
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            /** @description Redaction failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     cancelRun: {
@@ -11587,6 +11647,52 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+        };
+    };
+    getSkillTrajectoryConsent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["SkillTrajectoryConsent"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    grantSkillTrajectoryConsent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["SkillTrajectoryConsent"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    revokeSkillTrajectoryConsent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["SkillTrajectoryConsent"];
+            403: components["responses"]["Forbidden"];
         };
     };
     activateSkill: {

@@ -613,3 +613,141 @@ async fn trajectory_carries_outcome() {
             .contains(&serde_json::json!("outcome"))
     );
 }
+
+const CONSENT: &str = "/api/v1/skills/demo/trajectory-consent";
+const REDACTED: &str = "/api/v1/runs/run_a/trajectory?redacted=true";
+
+async fn call(
+    router: &Router,
+    token: &str,
+    method: &str,
+    path: &str,
+    expected: StatusCode,
+) -> serde_json::Value {
+    let req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), expected, "{method} {path}");
+    let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn redacted_export_is_refused_without_consent() {
+    let (state, token, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    let router = build_router(state);
+    assert_eq!(
+        export(&router, &token).await["messages"][0]["content"],
+        "hello"
+    );
+    for path in [REDACTED, "/api/v1/runs/run_b/trajectory?redacted=true"] {
+        call(&router, &token, "GET", path, StatusCode::FORBIDDEN).await;
+    }
+}
+
+#[tokio::test]
+async fn consent_only_covers_the_pinned_skill() {
+    let (state, token, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    sqlx::query(
+        "INSERT INTO skill_revision (revision_id, skill_id, origin, semver, kind, content_digest, content, created_at) \
+         SELECT 'rev_b', 'other', origin, semver, kind, content_digest, content, created_at FROM skill_revision",
+    )
+    .execute(agent24_store::test_hooks::pool(&state.store))
+    .await
+    .unwrap();
+    let router = build_router(state);
+    let other = "/api/v1/skills/other/trajectory-consent";
+    call(&router, &token, "PUT", other, StatusCode::OK).await;
+    call(&router, &token, "GET", REDACTED, StatusCode::FORBIDDEN).await;
+}
+
+#[tokio::test]
+async fn redacted_export_contains_no_corpus_secret() {
+    let (state, token, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    // Synthetic credential from agent24-redact/tests/shared_corpus.json.
+    let probe = "sk-aaaaaaaaaaaaaaaa";
+    sqlx::raw_sql(
+        r#"UPDATE runs SET input = '{"prompt":"sk-aaaaaaaaaaaaaaaa","mode":"normal"}';
+           UPDATE run_messages SET content = 'use sk-aaaaaaaaaaaaaaaa now',
+             tool_calls = '[{"function":{"arguments":"sk-aaaaaaaaaaaaaaaa"}}]';
+           UPDATE tool_calls SET input = '{"nested":["sk-aaaaaaaaaaaaaaaa",13800138000],"password":"hunter2"}',
+             output_summary = 'sk-aaaaaaaaaaaaaaaa';
+           UPDATE approvals SET summary = 'sk-aaaaaaaaaaaaaaaa';
+           UPDATE skill_revision SET content = CAST('sk-aaaaaaaaaaaaaaaa' AS BLOB);"#,
+    )
+    .execute(agent24_store::test_hooks::pool(&state.store))
+    .await
+    .unwrap();
+    let router = build_router(state);
+    call(&router, &token, "PUT", CONSENT, StatusCode::OK).await;
+    let body = call(&router, &token, "GET", REDACTED, StatusCode::OK).await;
+    assert_eq!(body["redacted"], true);
+    assert_eq!(body["messages"][0]["content"], "use 〔已脱敏·凭据〕 now");
+    let pin: Vec<u8> = serde_json::from_value(body["skill_pin"]["content"].clone()).unwrap();
+    assert_eq!(pin, "〔已脱敏·凭据〕".as_bytes());
+    assert!(!body.to_string().contains(probe));
+    assert!(!body.to_string().contains("hunter2"));
+    assert!(!body.to_string().contains("13800138000"));
+    assert!(export(&router, &token).await.to_string().contains(probe));
+}
+
+#[tokio::test]
+async fn redaction_failure_never_returns_the_local_view() {
+    let (state, token, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    sqlx::query("UPDATE run_messages SET content = ?")
+        .bind("x".repeat(agent24_redact::MAX_REDACT_INPUT + 1))
+        .execute(agent24_store::test_hooks::pool(&state.store))
+        .await
+        .unwrap();
+    let router = build_router(state);
+    call(&router, &token, "PUT", CONSENT, StatusCode::OK).await;
+    let body = call(
+        &router,
+        &token,
+        "GET",
+        REDACTED,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(body["error"]["code"], "redaction_failed");
+    assert!(body.get("messages").is_none());
+}
+
+#[tokio::test]
+async fn consent_can_be_revoked() {
+    let (state, _, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    let token = state
+        .first_party
+        .as_ref()
+        .unwrap()
+        .issue(&test_peer("daemon-test"))
+        .unwrap();
+    let router = build_router(state);
+    let token = &token.secret;
+    let info = call(&router, token, "GET", CONSENT, StatusCode::OK).await;
+    assert_eq!(info["granted"], false);
+    let grant = call(&router, token, "PUT", CONSENT, StatusCode::OK).await;
+    assert!(grant["granted_at"].is_string());
+    for key in ["purpose", "risk"] {
+        assert!(info[key].is_string());
+        assert_eq!(info[key], grant[key]);
+    }
+    call(&router, token, "GET", REDACTED, StatusCode::OK).await;
+    call(&router, token, "DELETE", CONSENT, StatusCode::OK).await;
+    assert_eq!(
+        call(&router, token, "GET", CONSENT, StatusCode::OK).await["granted"],
+        false
+    );
+    call(&router, token, "GET", REDACTED, StatusCode::FORBIDDEN).await;
+}

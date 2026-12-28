@@ -87,7 +87,7 @@ async fn upgrading_from_0035_leaves_old_rows_unchanged() {
     raw.close().await;
 
     let store = Store::open(&path).await.unwrap();
-    assert_eq!(store.latest_applied_migration().await.unwrap(), 43);
+    assert_eq!(store.latest_applied_migration().await.unwrap(), 45);
     let input: String = sqlx::query_scalar("SELECT input FROM runs WHERE id = 'old_run'")
         .fetch_one(pool(&store))
         .await
@@ -107,6 +107,7 @@ async fn upgrading_from_0035_leaves_old_rows_unchanged() {
         "skill_eval_result",
         "skill_activation",
         "run_skill_pin",
+        "skill_trajectory_consents",
     ] {
         let count: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))

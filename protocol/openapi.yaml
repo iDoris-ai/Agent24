@@ -2231,11 +2231,15 @@ paths:
       summary: Export one run's trajectory
       description: |
         Requires run.trajectory.read in capabilities mode. Reading the skill pin
-        and injected skill text also requires skills.read. Other messages and
-        tool inputs are unredacted. The legacy shared token and ProductHost have
-        full access.
+        and injected skill text also requires skills.read. By default this is
+        a local, unredacted view. A redacted export requires a pinned skill
+        and current consent for its id, otherwise the server returns 403.
+        Redaction failures never fall back to the local view.
       parameters:
         - $ref: "#/components/parameters/PathId"
+        - in: query
+          name: redacted
+          schema: { type: boolean, default: false }
       responses:
         "200":
           description: Run trajectory
@@ -2247,6 +2251,11 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "422":
+          description: Redaction failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /runs/{id}/cancel:
     post:
@@ -6125,6 +6134,49 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /skills/{id}/trajectory-consent:
+    get:
+      operationId: getSkillTrajectoryConsent
+      x-milestone: R-08
+      tags: [skills]
+      summary: Read the purpose, risk and current consent for this skill
+      description: Everyday `skills.read`. No data is sent off device.
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SkillTrajectoryConsent"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      operationId: grantSkillTrajectoryConsent
+      x-milestone: R-08
+      tags: [skills]
+      summary: Grant consent for redacted trajectory exports for this skill
+      description: Everyday `skills.trajectory_consent`. No data is sent off device.
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SkillTrajectoryConsent"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: revokeSkillTrajectoryConsent
+      x-milestone: R-08
+      tags: [skills]
+      summary: Revoke consent for this skill
+      description: Everyday `skills.trajectory_consent`. No data is sent off device.
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      responses:
+        "200":
+          $ref: "#/components/responses/SkillTrajectoryConsent"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   /skills/{id}/activate:
     post:
       operationId: activateSkill
@@ -6395,6 +6447,11 @@ components:
       schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
 
   responses:
+    SkillTrajectoryConsent:
+      description: Current disclosure and consent for one skill
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SkillTrajectoryConsent" }
     IdorisFailure:
       description: Host authorization or lifecycle failure; stable error.code
       content:
@@ -7730,10 +7787,24 @@ components:
         note: { type: [string, "null"] }
         updated_at: { type: [string, "null"], format: date-time }
 
+    SkillTrajectoryConsent:
+      type: object
+      required: [skill_id, purpose, risk, risk_version, granted, granted_at]
+      properties:
+        skill_id: { type: string }
+        purpose: { type: string }
+        risk: { type: string }
+        risk_version: { type: integer }
+        granted: { type: boolean }
+        granted_at: { type: [string, "null"], format: date-time }
+
     RunTrajectory:
       type: object
       required: [format, version, run, messages, tool_calls, approvals, skill_pin, outcome, omitted]
       properties:
+        redacted:
+          type: boolean
+          description: Present and true only on a successfully redacted export.
         format: { type: string, const: agent24.trajectory }
         version: { type: integer, const: 1 }
         omitted:

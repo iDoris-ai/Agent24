@@ -356,6 +356,17 @@ fn section_3_rows_match_operation_and_level() {
     for (method, path, operation) in [
         ("GET", "/skills", "SkillsRead"),
         ("GET", "/skills/{id}", "SkillsRead"),
+        ("GET", "/skills/{id}/trajectory-consent", "SkillsRead"),
+        (
+            "PUT",
+            "/skills/{id}/trajectory-consent",
+            "SkillTrajectoryConsent",
+        ),
+        (
+            "DELETE",
+            "/skills/{id}/trajectory-consent",
+            "SkillTrajectoryConsent",
+        ),
         ("POST", "/skills", "SkillsInstall"),
         ("POST", "/skills/scans", "SkillsInstall"),
     ] {
