@@ -40,15 +40,34 @@ beforeEach(() => {
 })
 
 describe('ModelServiceSettings default chat model', () => {
-  it('uses iDoris kinds instead of name heuristics, including an empty inventory', async () => {
-    localModels = ['chat', 'vision', 'embedding', 'rerank', 'image', 'ocr', 'tts', 'unknown'].map(kind => ({
-      omlx_id: kind === 'vision' ? 'Qwen3-VL' : `model-${kind}`, kind, size_bytes: null, catalog_id: null,
-    }))
+  it('keeps a failed start distinct from a missing model and an unknown recommendation', async () => {
+    const status = { state: 'failed', version: null, data_port: null, admin_port: null, roles: [], last_error: 'start_failed',
+      last_setup_code: 'model_not_installed', current_operation: null, verification: null, budget_suggestion: null, budget_unavailable_reason: null }
+    proxy.mockImplementation(async ({ path }: { path: string }) => {
+      if (path.endsWith('/status')) return { ok: true, data: status }
+      if (path.includes('/recommendation')) return { ok: true, data: { recommendation: { model_id: 'fallback', installed: null, reason: 'idoris_unavailable' } } }
+      return { ok: true, data: { models: [] } }
+    })
+    render(<ModelServiceSettings />)
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.getByText(/The local model service could not start/)).toBeInTheDocument()
+    expect(screen.queryByText(/No usable local model|not reported a chat model|Not downloaded/)).toBeNull()
+  })
+
+  it('requires both an iDoris chat kind and a chat model name, including an empty inventory', async () => {
+    localModels = [
+      ...['chat', 'vision', 'embedding', 'rerank', 'image', 'ocr', 'tts', 'unknown'].map(kind => ({
+        omlx_id: `model-${kind}`, kind,
+      })),
+      { omlx_id: 'Qwen3-VL', kind: 'vision' },
+      { omlx_id: 'Qwen3-Embedding', kind: 'chat' },
+      { omlx_id: 'Qwen3-Reranker', kind: 'chat' },
+    ]
     const view = render(<ModelServiceSettings />)
-    expect(await screen.findByRole('button', { name: 'Qwen3-VL' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'model-vision' })).toBeInTheDocument()
     // Model rows are the labelled buttons.
     const modelButtons = () => screen.queryAllByRole('button').filter(button => button.hasAttribute('aria-label'))
-    expect(modelButtons().map(button => button.getAttribute('aria-label'))).toEqual(['model-chat', 'Qwen3-VL'])
+    expect(modelButtons().map(button => button.getAttribute('aria-label'))).toEqual(['model-chat', 'model-vision'])
     view.unmount()
     localModels = []
     render(<ModelServiceSettings />)
@@ -81,7 +100,7 @@ describe('ModelServiceSettings default chat model', () => {
     render(<ModelServiceSettings />)
     expect(await screen.findByText('推荐')).toBeInTheDocument()
     expect(screen.getByText(expected)).toBeInTheDocument()
-    expect(screen.getByText('下载功能即将提供')).toBeInTheDocument()
+    expect(screen.getByText('请在 iDoris 的模型设置里下载或添加此模型。')).toBeInTheDocument()
     expect(screen.getByText('future_reason')).toBeInTheDocument()
     fireEvent.click(screen.getByText('new-chat-model'))
     expect(screen.queryByRole('button', { name: 'new-chat-model' })).not.toBeInTheDocument()

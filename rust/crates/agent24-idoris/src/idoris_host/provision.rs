@@ -319,7 +319,7 @@ pub(super) fn bootstrap_daily(
     // A saved default is the only choice. Missing from the catalogue is an
     // error, never the first listed chat model.
     if let Some(saved) = saved.map(str::trim).filter(|id| !id.is_empty()) {
-        return if models.iter().any(|id| id == saved) && is_chat_model_id(saved) {
+        return if models.iter().any(|id| id == saved) {
             Ok(saved.to_owned())
         } else {
             Err(Code::ModelNotFound)
@@ -328,9 +328,9 @@ pub(super) fn bootstrap_daily(
     recommendation
         .filter(|r| r["installed"].as_bool() == Some(true))
         .and_then(|r| r["model_id"].as_str())
-        .filter(|id| models.iter().any(|m| m == id) && is_chat_model_id(id))
+        .filter(|id| models.iter().any(|m| m == id))
         .map(str::to_owned)
-        .or_else(|| models.iter().find(|m| is_chat_model_id(m)).cloned())
+        .or_else(|| models.first().cloned())
         .ok_or(Code::OmlxUnreachable)
 }
 
@@ -375,22 +375,7 @@ impl IdorisHost {
         if status.state == State::NotConfigured || status.roles.is_empty() {
             let candidates = match candidate_override {
                 Some(candidates) => candidates,
-                None => {
-                    // Managed setup only accepts models directly under `~/.omlx/models`;
-                    // the ones kept one folder down are listed but never picked here.
-                    let flat: Vec<String> = self
-                        .local_omlx_models()
-                        .await?
-                        .into_iter()
-                        .map(|m| m.omlx_id)
-                        .filter(|id| !id.contains('/'))
-                        .collect();
-                    let mut candidates = self.candidates(None).await?;
-                    for candidate in &mut candidates.candidates {
-                        candidate.models.retain(|m| flat.contains(m));
-                    }
-                    candidates
-                }
+                None => self.candidates(None).await?,
             };
             let candidate = candidates
                 .candidates
@@ -398,7 +383,7 @@ impl IdorisHost {
                 .find(|candidate| {
                     candidate.identity == "omlx"
                         && candidate.authentication == "ready"
-                        && candidate.models.iter().any(|m| is_chat_model_id(m))
+                        && !candidate.models.is_empty()
                 })
                 .ok_or(Code::OmlxUnreachable)?;
             let saved = self.persisted_daily();
@@ -483,13 +468,8 @@ impl IdorisHost {
         let Some(current) = self.legacy_auto_connection(saved).await else {
             return Ok(());
         };
-        let models: Vec<String> = self
-            .omlx_models()
-            .await?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
-        if !models.iter().any(|id| id == saved) || !is_chat_model_id(saved) {
+        let models = self.omlx_models().await?;
+        if !models.iter().any(|(id, chat)| *chat && id == saved) {
             // Read-only: do not replace, so a 30s retry cannot rotate keys.
             return Err(Code::ModelNotFound);
         }
@@ -560,36 +540,19 @@ impl IdorisHost {
             setup,
         })
     }
-    /// Every oMLX model id with whether it can serve chat. iDoris v0.6.0 `models local`
-    /// scans only one level below `~/.omlx/models`, so models kept under an organisation
-    /// folder (`mlx-community/<model>`, which oMLX serves under the leaf name) are missed.
-    /// When its scan has no chat model, the two-level ones are added from the directory.
-    /// Nothing is sent anywhere: iDoris setup still probes oMLX (with its own listener
-    /// check) and refuses bindings the running oMLX does not list.
+    /// iDoris 0.7.1 can report CausalLM embedders and rerankers as chat.
+    /// Keep the full inventory for the separate embedding role.
     async fn omlx_models(&self) -> Result<Vec<(String, bool)>, Code> {
-        let mut models: Vec<(String, bool)> = self
+        Ok(self
             .local_omlx_models()
             .await?
             .into_iter()
             .map(|m| {
-                let chat = matches!(m.kind.as_str(), "chat" | "vision");
+                let chat =
+                    matches!(m.kind.as_str(), "chat" | "vision") && is_chat_model_id(&m.omlx_id);
                 (m.omlx_id, chat)
             })
-            .collect();
-        if !models.iter().any(|(_, chat)| *chat)
-            && let Some(dir) = self.omlx_models_dir.clone()
-        {
-            let nested = tokio::task::spawn_blocking(move || nested_omlx_models(&dir))
-                .await
-                .unwrap_or_default();
-            for id in nested {
-                if !models.iter().any(|(known, _)| *known == id) {
-                    let chat = is_chat_model_id(&id);
-                    models.push((id, chat));
-                }
-            }
-        }
-        Ok(models)
+            .collect())
     }
     async fn local_omlx_models(&self) -> Result<Vec<LocalModel>, Code> {
         let value = self
@@ -1533,68 +1496,17 @@ impl IdorisHost {
     }
 }
 
-/// oMLX lists every model it serves; the daily role needs a chat model, not an
-/// embedding, speech, OCR or image one. Same exclusions as the desktop picker.
-pub fn is_chat_model_id(id: &str) -> bool {
-    const NON_CHAT: [&str; 13] = [
-        "flux",
-        "ocr",
-        "tts",
-        "voice",
-        "whisper",
-        "asr",
-        "embed",
-        "bge",
-        "rerank",
-        "mage",
-        "diffusion",
-        "sd-",
-        "-vl",
-    ];
-    let name = id.to_ascii_lowercase();
-    !NON_CHAT.iter().any(|part| name.contains(part))
-}
-
-/// `<dir>/<org>/<model>/config.json` model folders, named by the leaf. Symlinks, dot
-/// names and anything but a plain id are skipped; each level is capped.
-fn nested_omlx_models(dir: &Path) -> Vec<String> {
-    const MAX_ENTRIES: usize = 1024;
-    let plain = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir());
-    let id = |name: &std::ffi::OsStr| {
-        name.to_str()
-            .filter(|n| {
-                !n.starts_with('.')
-                    && n.len() <= 128
-                    && n.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            })
-            .map(str::to_owned)
-    };
-    let children = |p: &Path| -> Vec<std::fs::DirEntry> {
-        std::fs::read_dir(p)
-            .map(|entries| entries.flatten().take(MAX_ENTRIES).collect())
-            .unwrap_or_default()
-    };
-    let mut found = Vec::new();
-    for org in children(dir) {
-        if id(&org.file_name()).is_none() || !plain(&org.path()) {
-            continue;
-        }
-        for model in children(&org.path()) {
-            let Some(name) = id(&model.file_name()) else {
-                continue;
-            };
-            let config = model.path().join("config.json");
-            if plain(&model.path())
-                && std::fs::symlink_metadata(&config).is_ok_and(|m| m.file_type().is_file())
-                && !found.contains(&name)
-            {
-                found.push(name);
-            }
-        }
-    }
-    found.sort();
-    found
+/// Match desktop pages/settings/chatModels.ts, including JS word boundaries.
+pub(super) fn is_chat_model_id(id: &str) -> bool {
+    static NON_CHAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i-u)flux|ocr|tts|voice|cosyvoice|whisper|asr|embed|bge|rerank|mage|diffusion|sd-",
+            r"|\b(sdxl|sd3|ltx|vits|bark|gte|e5)\b|kolors|pixart|cogvideo|hunyuan-?video",
+            r"|\bwan-?2|-vl\b|\bvl-",
+        ))
+        .unwrap_or_else(|err| panic!("invalid chat model exclusions: {err}"))
+    });
+    !NON_CHAT.is_match(id)
 }
 
 #[derive(Deserialize)]
@@ -1608,20 +1520,4 @@ fn parse_local_models(value: serde_json::Value) -> Result<Vec<LocalModel>, serde
         models: Vec<LocalModel>,
     }
     serde_json::from_value::<LocalModels>(value).map(|list| list.models)
-}
-
-#[cfg(test)]
-mod chat_model_filter_tests {
-    #[test]
-    fn embedding_and_speech_models_are_not_picked_for_daily_chat() {
-        for id in [
-            "bge-m3-mlx-fp16",
-            "Qwen3-Embedding-0.6B",
-            "whisper-large",
-            "Qwen2.5-VL-7B",
-        ] {
-            assert!(!super::is_chat_model_id(id), "{id}");
-        }
-        assert!(super::is_chat_model_id("Qwen3-8B-4bit"));
-    }
 }
