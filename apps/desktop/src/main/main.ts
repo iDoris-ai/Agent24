@@ -63,9 +63,8 @@ import {
   type ModuleActionResult,
   uninstallDocumentsModule,
 } from './documents-module'
-import { dataDir, joinLiteral, tryDataDir } from './data-dir'
+import { tryDataDir } from './data-dir'
 import { ArkComponent, classifyArkUrl, unavailableArkStatus, unsupportedArkStatus } from './ark/ark-component'
-import { ARK_PACKS } from './ark/ark-manifest'
 import { AgentEarEventLog } from './agentear-log'
 import { ModelCallLog } from './model-call-log'
 import { IpcChannels } from '../shared/ipc-types'
@@ -839,7 +838,7 @@ app.whenReady().then(async () => {
   if (process.platform === 'darwin') {
     try {
       ark = new ArkComponent({
-        root: joinLiteral(dataDir(), 'components', 'ark'),
+        elevation: daemonElevation,
         connection: daemonConnection,
         openWindow: openArkWindow,
       })
@@ -1352,8 +1351,12 @@ app.whenReady().then(async () => {
   ipcMain.handle(IpcChannels.ArkStatus, guard(() => ark?.status() ?? arkMissing()))
   ipcMain.handle(IpcChannels.ArkInstallDefault, guard(() => ark?.installDefault() ?? arkMissing()))
   ipcMain.handle(IpcChannels.ArkInstallPack, guard((_event, id: unknown) => {
-    if (typeof id !== 'string' || !ARK_PACKS.some((pack) => pack.id === id)) throw new Error('unknown ark pack')
+    if (typeof id !== 'string' || !/^[a-z-]+$/.test(id)) throw new Error('unknown ark pack')
     return ark?.installPack(id) ?? arkMissing()
+  }))
+  ipcMain.handle(IpcChannels.ArkRemovePack, guard((_event, id: unknown) => {
+    if (typeof id !== 'string' || !/^[a-z-]+$/.test(id)) throw new Error('unknown ark pack')
+    return ark?.removePack(id) ?? arkMissing()
   }))
   ipcMain.handle(IpcChannels.ArkCancel, guard(() => ark?.cancel() ?? arkMissing()))
   ipcMain.handle(IpcChannels.ArkOpen, guard(() => ark?.open() ?? arkMissing()))
