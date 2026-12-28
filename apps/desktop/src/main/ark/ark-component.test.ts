@@ -8,10 +8,16 @@ const ok = (data: unknown) => ({ ok: true, status: 200, data })
 const collection = '/api/v1/components/ark/content'
 const defaults = ['zh-medicine', 'post-disaster', 'medicine', 'water', 'survivors']
 
-function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; active?: string } = {}) {
+const ensurePath = '/api/v1/components/ark/ensure'
+
+function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; active?: string; slow?: number } = {}) {
   const installed = new Set<string>()
   const calls: string[] = []
   const posts: string[] = []
+  /** 每次 ensure 的请求体与回答的状态。 */
+  const ensures: Array<{ body: unknown; state: string }> = []
+  let lease = 0
+  let pending = 0
   const openWindow = vi.fn()
   let fail = opts.failOnce
   let active = opts.active
@@ -51,22 +57,45 @@ function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; act
     }
     if (req.method === 'GET') {
       expect(req.path).toBe('/api/v1/components')
-      return ok({ components: [{ id: 'ark', form: 'resident', state, detail: { port } }] })
+      return ok({ components: [{
+        id: 'ark', form: 'resident', state, detail: { port },
+        ...(state === 'ready' ? { ui: { url: `http://127.0.0.1:${port}/` } } : {}),
+      }] })
     }
     expect(req.method).toBe('POST')
+    if (req.path === ensurePath) {
+      // 内核的 ensure：不等就绪；没装就说没装；没在跑就去起，过 `slow` 次询问后就绪。
+      const body = (req.body ?? {}) as { lease?: string; release?: boolean }
+      let answer: Record<string, unknown>
+      if (body.release) {
+        answer = { id: 'ark', state: state === 'ready' ? 'ready' : 'not_running', started: false }
+      } else if (state === 'absent') {
+        answer = { id: 'ark', state: 'not_installed', started: false }
+      } else {
+        let started = false
+        if (state === 'installed' || state === 'stopped') {
+          state = 'starting'; started = true; pending = opts.slow ?? 0; port++; changed = false
+        } else if (state === 'starting' && pending-- <= 0) state = 'ready'
+        answer = {
+          id: 'ark', state, started, lease: body.lease ?? `lease-${++lease}`, lease_ttl_seconds: 150,
+          ...(state === 'ready' ? { ui: { url: `http://127.0.0.1:${port}/` } } : {}),
+        }
+      }
+      ensures.push({ body: req.body, state: answer.state as string })
+      return ok(answer)
+    }
     posts.push(req.path)
     switch (req.path) {
       case '/api/v1/components/ark/install': state = 'installed'; break
-      case '/api/v1/components/ark/start': state = 'ready'; port++; changed = false; break
       case '/api/v1/components/ark/stop': state = 'stopped'; break
       default: throw new Error(req.path)
     }
-    return ok({ id: 'ark', state, port })
+    return ok({ id: 'ark', state })
   })
   const comp = new ArkComponent({
     connection: () => endpoint, elevation: () => null, send, openWindow,
   })
-  return { installed, comp, calls, posts, openWindow, send, catalog }
+  return { installed, comp, calls, posts, ensures, openWindow, send, catalog }
 }
 
 async function settled(comp: ArkComponent): Promise<ArkStatus> {
@@ -124,24 +153,80 @@ describe('ArkComponent', () => {
     await comp.open()
     expect(openWindow).toHaveBeenCalledWith('http://127.0.0.1:52811/')
     expect(calls).toHaveLength(0)
-    expect(posts).toEqual(['/api/v1/components/ark/start'])
+    // 启动只经 ensure：不再调提权的 start，也不自己拼地址。
+    expect(posts).toEqual([])
   })
 
-  it('accepts the redacted service catalog and obtains the port from a confirmed start', async () => {
+  it('accepts the redacted service catalog and takes the reader address from its ui.url', async () => {
     const { installed, send, openWindow, posts } = harness({ state: 'ready' })
     installed.add('water')
     const turn = vi.fn()
     const comp = new ArkComponent({
       connection: () => endpoint, elevation: () => turn, send, openWindow,
     })
-    const redacted = ok({ components: [{ id: 'ark', state: 'ready' }] })
+    // 服务模式的行：没有 form、没有 detail.port，只有内核给的 ui.url。
+    const redacted = ok({ components: [{ id: 'ark', state: 'ready', ui: { url: 'http://127.0.0.1:52810/' } }] })
     send.mockResolvedValueOnce(redacted)
-    expect((await comp.status()).state).toBe('ready')
-    expect(posts).toEqual([])
+    expect(await comp.status()).toMatchObject({ state: 'ready', serverUrl: 'http://127.0.0.1:52810/' })
     send.mockResolvedValueOnce(redacted)
     await comp.open()
-    expect(posts).toEqual(['/api/v1/components/ark/stop', '/api/v1/components/ark/start'])
+    expect(posts).toEqual([])
+    expect(turn).not.toHaveBeenCalled()
+    expect(openWindow).toHaveBeenCalledWith('http://127.0.0.1:52810/')
+    comp.shutdown()
+  })
+
+  it('page open asks the kernel to start the reader, shows starting, renews the lease and releases it on close', async () => {
+    vi.useFakeTimers()
+    try {
+      const { installed, comp, ensures, posts } = harness({ state: 'installed', slow: 2 })
+      installed.add('water')
+      const seen: ArkStatus[] = []
+      comp.onProgress((status) => seen.push(status))
+      await comp.enter('page')
+      await vi.waitFor(() => expect(seen.some((status) => status.starting)).toBe(true))
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(ensures.map((e) => e.state)).toEqual(['starting', 'starting', 'starting', 'ready'])
+      expect(seen.at(-1)).toMatchObject({ starting: false, serverUrl: 'http://127.0.0.1:52811/', error: null })
+      // 第一次不带租约，之后一直带着内核发的那一个。
+      expect(ensures.map((e) => e.body)).toEqual([{}, { lease: 'lease-1' }, { lease: 'lease-1' }, { lease: 'lease-1' }])
+      // 页面开着：每 60 秒续一次。
+      await vi.advanceTimersByTimeAsync(125_000)
+      expect(ensures.slice(4).map((e) => e.body)).toEqual([{ lease: 'lease-1' }, { lease: 'lease-1' }])
+      // 页面关了：还租约，之后不再续。
+      await comp.leave('page')
+      expect(ensures.at(-1)?.body).toEqual({ lease: 'lease-1', release: true })
+      const count = ensures.length
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(ensures).toHaveLength(count)
+      // 全程没有提权的启动或停止。
+      expect(posts).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the lease while the reader window is open after the page closes', async () => {
+    const { installed, comp, ensures, openWindow } = harness({ state: 'installed' })
+    installed.add('water')
+    await comp.enter('page')
+    await comp.open()
     expect(openWindow).toHaveBeenCalledWith('http://127.0.0.1:52811/')
+    await comp.leave('page')
+    expect(ensures.some((e) => (e.body as { release?: boolean }).release)).toBe(false)
+    await comp.leave('reader')
+    expect(ensures.at(-1)?.body).toEqual({ lease: 'lease-1', release: true })
+    comp.shutdown()
+  })
+
+  it('page open starts nothing when the runtime or the library is missing', async () => {
+    for (const state of ['absent', 'installed']) {
+      const { installed, comp, ensures } = harness({ state })
+      if (state === 'absent') installed.add('water')
+      expect((await comp.enter('page')).starting).toBe(false)
+      await comp.leave('page')
+      expect(ensures).toEqual([])
+    }
   })
 
   it('starts absent, then installDefault installs the runtime and only the default packs', async () => {
@@ -288,31 +373,49 @@ describe('ArkComponent', () => {
     expect(posts).toHaveLength(0)
   })
 
-  it.each([0, 65536, 1.5, '80@example.org', undefined])('rejects an invalid reader port %s', async (port) => {
-    const { installed, comp, openWindow, send } = harness()
+  it.each([
+    'https://127.0.0.1:52811/', 'http://example.org:52811/', 'http://127.0.0.1/', 'http://user@127.0.0.1:52811/', 'file:///etc/passwd', 52811, undefined,
+  ])('rejects a reader address that is not loopback http: %s', async (url) => {
+    const { installed, comp, openWindow, send, catalog } = harness({ state: 'installed' })
     installed.add('water')
-    send.mockResolvedValueOnce(ok({
-      components: [{ id: 'ark', form: 'resident', state: 'ready', detail: { port } }],
-    }))
+    send.mockResolvedValueOnce(ok({ components: [{ id: 'ark', form: 'resident', state: 'installed' }] }))
+      .mockResolvedValueOnce(ok(catalog()))
+      .mockResolvedValueOnce(ok({ id: 'ark', state: 'ready', started: false, lease: 'lease-9', ...(url === undefined ? {} : { ui: { url } }) }))
     expect((await comp.open()).state).toBe('error')
     expect(openWindow).not.toHaveBeenCalled()
+    comp.shutdown()
   })
 
-  it.each([['other', 'ready'], ['ark', 'starting']])('rejects a start reply for %s in state %s', async (id, state) => {
-    const { installed, comp, openWindow, send, catalog } = harness()
+  it('reports a reader that does not come up instead of retrying for ever', async () => {
+    const { installed, comp, openWindow, send, catalog } = harness({ state: 'installed' })
     installed.add('water')
-    send.mockResolvedValueOnce(ok({ components: [{ id: 'ark', form: 'resident', state: 'stopped' }] }))
+    const starting = ok({ id: 'ark', state: 'starting', started: true, lease: 'lease-9' })
+    send.mockResolvedValueOnce(ok({ components: [{ id: 'ark', form: 'resident', state: 'installed' }] }))
       .mockResolvedValueOnce(ok(catalog()))
-      .mockResolvedValueOnce(ok({ id, state, port: 52811 }))
+      .mockResolvedValueOnce(starting)
+      .mockResolvedValueOnce(starting)
+    expect(await comp.open()).toMatchObject({ state: 'error', error: 'Ark failed to start', starting: false })
+    expect(openWindow).not.toHaveBeenCalled()
+    comp.shutdown()
+  })
+
+  it('rejects an ensure reply for another component', async () => {
+    const { installed, comp, openWindow, send, catalog } = harness({ state: 'installed' })
+    installed.add('water')
+    send.mockResolvedValueOnce(ok({ components: [{ id: 'ark', form: 'resident', state: 'installed' }] }))
+      .mockResolvedValueOnce(ok(catalog()))
+      .mockResolvedValueOnce(ok({ id: 'other', state: 'ready', started: false, ui: { url: 'http://127.0.0.1:52811/' } }))
     expect((await comp.open()).state).toBe('error')
     expect(openWindow).not.toHaveBeenCalled()
+    comp.shutdown()
   })
 
   it.each(['absent', 'installed'])('does not start with the runtime or library missing (%s)', async (state) => {
-    const { installed, comp, posts, openWindow } = harness({ state })
+    const { installed, comp, posts, ensures, openWindow } = harness({ state })
     if (state === 'absent') installed.add('water')
     expect(await comp.open()).toMatchObject({ state: 'error', error: 'Ark is not ready' })
     expect(posts).toHaveLength(0)
+    expect(ensures).toHaveLength(0)
     expect(openWindow).not.toHaveBeenCalled()
   })
 
@@ -327,7 +430,8 @@ describe('ArkComponent', () => {
     await comp.open()
     await comp.open()
     comp.shutdown()
-    expect(posts).toEqual(['/api/v1/components/ark/stop', '/api/v1/components/ark/start'])
+    // 加了资料要重启：停走提权的 stop，再起只经 ensure。
+    expect(posts).toEqual(['/api/v1/components/ark/stop'])
     expect(openWindow).toHaveBeenLastCalledWith('http://127.0.0.1:52811/')
     expect(openWindow).toHaveBeenCalledTimes(3)
   })

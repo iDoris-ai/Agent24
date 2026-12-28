@@ -448,7 +448,12 @@ function openArkWindow(url: string): void {
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, session: arkSession },
   })
   arkWindow = win
-  win.on('closed', () => { if (arkWindow === win) arkWindow = null })
+  win.on('closed', () => {
+    if (arkWindow !== win) return
+    arkWindow = null
+    // 阅读器窗口关了：不再算「在用」，内核空闲一段时间后自己停掉阅读器。
+    void ark?.leave('reader')
+  })
   win.webContents.setWindowOpenHandler(({ url: target }) => {
     external(target)
     return { action: 'deny' }
@@ -1369,6 +1374,8 @@ app.whenReady().then(async () => {
   }))
   ipcMain.handle(IpcChannels.ArkCancel, guard(() => ark?.cancel() ?? arkMissing()))
   ipcMain.handle(IpcChannels.ArkOpen, guard(() => ark?.open() ?? arkMissing()))
+  ipcMain.handle(IpcChannels.ArkEnter, guard(() => ark?.enter('page') ?? arkMissing()))
+  ipcMain.handle(IpcChannels.ArkLeave, guard(async () => { await ark?.leave('page') }))
   ark?.onProgress((status) => {
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.ArkProgress, status)
   })

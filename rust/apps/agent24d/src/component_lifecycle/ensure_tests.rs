@@ -1,0 +1,337 @@
+//! `POST /api/v1/components/{id}/ensure` and the `ui.url` projection, over HTTP, with
+//! a fixture component that belongs to no real module.
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::capabilities::{
+    AssuranceLevel, Operation, bridge, first_party::test_peer, required_operation, unix_now,
+};
+use crate::enroll_api::{BridgeRole, EnrollAuthority};
+use agent24_components::{ComponentLock, ComponentState, integrity::set_unix_mode};
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, Request};
+use flate2::{Compression, write::GzEncoder};
+use sha2::{Digest, Sha256};
+use std::fs;
+use tower::ServiceExt;
+
+const PLATFORM: &str = "darwin-arm64";
+const ASSET: &str = "demo-v1.2.3-darwin-arm64.tar.gz";
+
+/// Answers ready only after one second, so `starting` can be observed.
+const SERVER: &str = r#"#!/bin/sh
+sleep 1
+exec python3 - "$2" <<'PY'
+import http.server, socketserver, sys
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+    def log_message(self, *args):
+        pass
+Server(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+PY
+"#;
+
+/// A registry holding `demo`, whose lock declares a `ui`. `installed` puts the verified
+/// archive in the cache and the unpacked tree where the installer would.
+fn registry(root: &Path, installed: bool) -> ResidentRegistry {
+    let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    let mut header = tar::Header::new_gnu();
+    header.set_path("demo").unwrap();
+    header.set_size(SERVER.len() as u64);
+    header.set_mode(0o755);
+    header.set_cksum();
+    tar.append(&header, SERVER.as_bytes()).unwrap();
+    let archive = tar.into_inner().unwrap().finish().unwrap();
+
+    let mut value: serde_json::Value =
+        serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();
+    value["assets"][PLATFORM] = serde_json::json!({
+        "name": ASSET,
+        "sha256": format!("{:x}", Sha256::digest(&archive)),
+        "files": ["demo"],
+        "executables": ["demo"],
+    });
+    value["run"] = serde_json::json!({
+        "form": "resident", "args": ["--port", "{port}"], "ready_http_path": "/"
+    });
+    value["ui"] = serde_json::json!({ "path": "/viewer/" });
+
+    let components = root.join("components");
+    if installed {
+        let private = |path: &Path| {
+            fs::create_dir_all(path).unwrap();
+            set_unix_mode(path, 0o700).unwrap();
+        };
+        let cache = components.join("demo/cache");
+        private(&components);
+        private(&components.join("demo"));
+        private(&cache);
+        fs::write(cache.join(format!("{ASSET}.verified")), &archive).unwrap();
+        let release = components.join("demo/releases/1.2.3");
+        private(&components.join("demo/releases"));
+        private(&release);
+        fs::write(release.join("demo"), SERVER).unwrap();
+        set_unix_mode(&release.join("demo"), 0o500).unwrap();
+    }
+    ResidentRegistry::new(
+        vec![VerifiedLock::for_test(
+            ComponentLock::parse(&value.to_string()).unwrap(),
+        )],
+        &ResidentOptions {
+            root: components,
+            child_program: "/usr/bin/false".into(),
+            child_args: Vec::new(),
+            platform: PLATFORM.into(),
+            verifier: Arc::new(agent24_components::sign::Unsigned),
+            ready_timeout: Duration::from_secs(30),
+        },
+    )
+}
+
+async fn json(res: Response) -> serde_json::Value {
+    serde_json::from_slice(&to_bytes(res.into_body(), 65536).await.unwrap()).unwrap()
+}
+
+#[test]
+fn ensure_is_an_everyday_operation_of_its_own() {
+    assert_eq!(
+        required_operation(&Method::POST, "/api/v1/components/{id}/ensure"),
+        Some(Operation::ComponentEnsure)
+    );
+    assert_eq!(
+        Operation::ComponentEnsure.assurance_level(),
+        Some(AssuranceLevel::Everyday)
+    );
+    assert_eq!(
+        Operation::canonical("component.ensure"),
+        Some(Operation::ComponentEnsure)
+    );
+    // Control: starting by hand stays elevated.
+    assert_eq!(
+        required_operation(&Method::POST, "/api/v1/components/{id}/start"),
+        Some(Operation::ComponentInstall)
+    );
+}
+
+/// The components start by their declared `start` only after the ready line, next to
+/// the module warm-up, and nothing in `serve` awaits them.
+#[test]
+fn lock_run_components_are_scheduled_after_the_ready_line() {
+    let src = include_str!("../server/serve.rs");
+    let start = src.find("pub async fn serve(").unwrap();
+    let body = &src[start..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let ready = body.find("advertise_readiness(").unwrap();
+    let still = body.find("let Some(still) = still").unwrap();
+    let scheduled = body
+        .find("crate::component_lifecycle::spawn_after_ready(")
+        .unwrap();
+    assert!(scheduled > ready && scheduled > still);
+    let line = body[scheduled..].lines().next().unwrap();
+    assert!(!line.contains(".await"), "{line}");
+    // Nothing else in the daemon starts a lock-run component on its own.
+    for (name, text) in [
+        ("serve.rs", src),
+        ("serve_steps.rs", include_str!("../serve_steps.rs")),
+    ] {
+        let production = text.split("#[cfg(test)]").next().unwrap();
+        assert!(!production.contains("start_background("), "{name}");
+    }
+}
+
+struct Tokens {
+    host: String,
+    shell: String,
+    refused: Vec<(&'static str, String)>,
+}
+
+async fn app(registry: ResidentRegistry) -> (axum::Router, Arc<ResidentRegistry>, Tokens) {
+    let (mut state, host, creative) = crate::server::tests::capability_state().await;
+    state.resident_components = Arc::new(registry);
+    let issue = |role| {
+        let mut peer = test_peer("daemon-test");
+        peer.bridge = role;
+        state.first_party.as_ref().unwrap().issue(&peer).unwrap()
+    };
+    let shell = issue(None);
+    let acp = issue(Some(BridgeRole::Acp));
+    let mcp = issue(Some(BridgeRole::Mcp));
+    let store = state.capabilities.as_ref().unwrap();
+    let auth = store
+        .authenticate_bearer(&shell.secret, unix_now())
+        .unwrap();
+    let (module, _, _) =
+        bridge::issue_wechat_bridge(store, &auth, unix_now(), |_| async { Ok(()) })
+            .await
+            .unwrap()
+            .into_bearer_parts();
+    let registry = state.resident_components.clone();
+    let tokens = Tokens {
+        host,
+        shell: shell.secret.to_string(),
+        refused: vec![
+            ("acp-bridge", acp.secret.to_string()),
+            ("mcp-bridge", mcp.secret.to_string()),
+            ("component", module.to_string()),
+            ("creative", creative),
+        ],
+    };
+    (crate::server::build_router(state), registry, tokens)
+}
+
+async fn call(app: &axum::Router, token: &str, method: &str, path: &str, body: &str) -> Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(format!("/api/v1/components{path}"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn ensure_is_refused_to_bridges_and_module_tokens_and_never_installs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, registry, tokens) = app(registry(dir.path(), false)).await;
+
+    for (role, token) in &tokens.refused {
+        let res = call(&app, token, "POST", "/demo/ensure", "").await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{role}");
+        assert_eq!(json(res).await["error"]["code"], "forbidden", "{role}");
+    }
+
+    // The shell, without presence: an answer, and it says there is nothing to start.
+    for token in [&tokens.shell, &tokens.host] {
+        let res = call(&app, token, "POST", "/demo/ensure", "").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            json(res).await,
+            serde_json::json!({ "id": "demo", "state": "not_installed", "started": false })
+        );
+    }
+    assert_eq!(
+        registry.get("demo").unwrap().status().state,
+        ComponentState::Absent
+    );
+    assert!(!dir.path().join("components/demo/releases").exists());
+
+    let unknown = call(&app, &tokens.shell, "POST", "/nope/ensure", "").await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    for body in [
+        r#"{"lease":"Not A Lease"}"#,
+        r#"{"release":true}"#,
+        r#"{"url":"http://example.invalid"}"#,
+        "not json",
+    ] {
+        let res = call(&app, &tokens.shell, "POST", "/demo/ensure", body).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            json(res).await["error"]["code"],
+            "invalid_request",
+            "{body}"
+        );
+    }
+}
+
+fn row(list: &serde_json::Value) -> &serde_json::Value {
+    list["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "demo")
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ensure_starts_an_installed_component_and_ui_url_appears_only_when_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let (app, registry, tokens) = app(registry(&root, true)).await;
+    let demo = registry.get("demo").unwrap().clone();
+    assert_eq!(demo.status().state, ComponentState::Installed);
+    let list = |token: String| {
+        let app = app.clone();
+        async move { json(call(&app, &token, "GET", "", "").await).await }
+    };
+    assert!(row(&list(tokens.shell.clone()).await).get("ui").is_none());
+
+    // Not running: the call returns at once and the start is on its way.
+    let began = std::time::Instant::now();
+    let first = json(call(&app, &tokens.shell, "POST", "/demo/ensure", "").await).await;
+    assert!(
+        began.elapsed() < Duration::from_millis(900),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(first["state"], "starting");
+    assert_eq!(first["started"], true);
+    assert_eq!(first["lease_ttl_seconds"], 150);
+    assert!(first.get("ui").is_none());
+    let lease = first["lease"].as_str().unwrap().to_owned();
+    let renew = format!(r#"{{"lease":"{lease}"}}"#);
+
+    // Starting: reported as such, to ensure and in the list, and no address yet.
+    while demo.status().state == ComponentState::Installed {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let second = json(call(&app, &tokens.shell, "POST", "/demo/ensure", &renew).await).await;
+    assert_eq!(second["state"], "starting");
+    assert_eq!(second["started"], false);
+    assert_eq!(second["lease"], lease.as_str());
+    for token in [&tokens.shell, &tokens.host] {
+        let listed = list(token.clone()).await;
+        assert_eq!(row(&listed)["state"], "starting");
+        assert!(row(&listed).get("ui").is_none());
+    }
+
+    // Ready: the address the kernel built from the lock's `ui.path` and the real port.
+    while demo.status().state == ComponentState::Starting {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let status = demo.status();
+    assert_eq!(status.state, ComponentState::Ready, "{status:?}");
+    let url = format!("http://127.0.0.1:{}/viewer/", status.port.unwrap());
+    let third = json(call(&app, &tokens.shell, "POST", "/demo/ensure", &renew).await).await;
+    assert_eq!(third["state"], "ready");
+    assert_eq!(third["ui"]["url"], url.as_str());
+    // The shell's redacted row carries it (and still no port); so does the host's.
+    let shell = list(tokens.shell.clone()).await;
+    assert_eq!(row(&shell)["ui"]["url"], url.as_str());
+    assert!(row(&shell).get("detail").is_none());
+    assert_eq!(
+        row(&list(tokens.host.clone()).await)["ui"]["url"],
+        url.as_str()
+    );
+    // Whoever may not ensure does not get the address either: refused, or a row
+    // without it.
+    for (role, token) in &tokens.refused {
+        let res = call(&app, token, "GET", "", "").await;
+        if res.status() == StatusCode::OK {
+            assert!(row(&json(res).await).get("ui").is_none(), "{role}");
+        } else {
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{role}");
+        }
+    }
+
+    // Release gives the lease back and stops nothing.
+    let release = format!(r#"{{"lease":"{lease}","release":true}}"#);
+    let released = json(call(&app, &tokens.shell, "POST", "/demo/ensure", &release).await).await;
+    assert_eq!(released["state"], "ready");
+    assert!(released.get("lease").is_none());
+    assert_eq!(demo.status().state, ComponentState::Ready);
+
+    demo.stop().await.unwrap();
+    let stopped = list(tokens.host.clone()).await;
+    assert_eq!(row(&stopped)["state"], "stopped");
+    assert!(row(&stopped).get("ui").is_none());
+}

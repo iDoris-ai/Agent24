@@ -287,6 +287,10 @@ pub struct Item {
     /// the declaration, the ceiling, and that record.
     #[serde(skip_serializing_if = "Option::is_none")]
     kernel_consent: Option<crate::kernel_consent::KernelConsentClass>,
+    /// Where the component serves its own interface, while it is ready and its lock
+    /// declares one. The host, and a shell that may `ensure` components.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ui: Option<agent24_components::resident::UiAddress>,
 }
 
 /// What a non-host audience sees in capability mode (see [`sees_everything`]): the fields are
@@ -298,6 +302,9 @@ struct Redacted<'a> {
     state: ComponentState,
     provides: &'a [Provide],
     isolation: Isolation,
+    /// Only for a caller that may `ensure` components (see [`sees_ui`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ui: Option<&'a agent24_components::resident::UiAddress>,
 }
 
 impl Item {
@@ -316,6 +323,7 @@ impl Item {
             denied: Vec::new(),
             isolation: isolation_here(class_of(form)),
             kernel_consent: None,
+            ui: None,
         }
     }
     fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
@@ -338,13 +346,14 @@ impl Item {
             })
             .collect()
     }
-    fn redacted(&self) -> Redacted<'_> {
+    fn redacted(&self, ui: bool) -> Redacted<'_> {
         Redacted {
             id: &self.id,
             version: self.version.as_deref(),
             state: self.state,
             provides: &self.provides,
             isolation: self.isolation,
+            ui: self.ui.as_ref().filter(|_| ui),
         }
     }
 
@@ -448,11 +457,17 @@ fn kernel_from_mount(
 }
 
 /// `{components: [...]}`, full or redacted as [`sees_everything`] decided for this request.
+#[cfg(test)]
 fn render(items: &[Item], full: bool) -> Value {
+    render_for(items, full, false)
+}
+
+/// `ui`: whether a redacted view still carries each component's `ui.url`.
+fn render_for(items: &[Item], full: bool, ui: bool) -> Value {
     let components = if full {
         serde_json::to_value(items)
     } else {
-        serde_json::to_value(items.iter().map(Item::redacted).collect::<Vec<_>>())
+        serde_json::to_value(items.iter().map(|i| i.redacted(ui)).collect::<Vec<_>>())
     };
     json!({ "components": components.unwrap_or(Value::Null) })
 }
@@ -1266,6 +1281,7 @@ fn resident_items(state: &AppState) -> Vec<Item> {
                 i.version = Some(status.version);
                 i.reason = status.reason;
                 i.detail = status.port.map(|port| json!({ "port": port }));
+                i.ui = status.ui;
                 if let Some(lock) = component.release_lock() {
                     i.provides = Item::provides_of(lock);
                 }
@@ -1403,6 +1419,16 @@ fn sees_everything(mode: AuthMode, authorization: Option<&Authorization>) -> boo
     }
 }
 
+/// A component's `ui.url` goes to whoever may `ensure` components: the host and
+/// first-party shells. Bridge roles and module tokens are not issued that operation.
+fn sees_ui(authorization: Option<&Authorization>) -> bool {
+    authorization.is_some_and(|a| {
+        a.claims
+            .allowed_operations
+            .contains(&crate::capabilities::Operation::ComponentEnsure)
+    })
+}
+
 /// Host JSON of `GET /api/v1/components`, for tests that drive enable and then
 /// read the row the desktop reads.
 #[cfg(test)]
@@ -1414,8 +1440,10 @@ pub async fn list(
     State(state): State<AppState>,
     authorization: Option<Extension<Authorization>>,
 ) -> Response {
-    let full = sees_everything(state.auth_mode, authorization.as_ref().map(|e| &e.0));
-    Json(render(&collect(&state, Instant::now()).await, full)).into_response()
+    let authorization = authorization.as_ref().map(|e| &e.0);
+    let full = sees_everything(state.auth_mode, authorization);
+    let ui = sees_ui(authorization);
+    Json(render_for(&collect(&state, Instant::now()).await, full, ui)).into_response()
 }
 
 // ---- the desktop's report --------------------------------------------------------------

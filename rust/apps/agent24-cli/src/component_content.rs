@@ -36,7 +36,7 @@ pub(super) enum ContentAction {
     },
 }
 
-fn name(value: &str) -> Result<String, String> {
+pub(super) fn name(value: &str) -> Result<String, String> {
     if value.is_empty()
         || !value
             .bytes()
@@ -45,6 +45,62 @@ fn name(value: &str) -> Result<String, String> {
         return Err("expected lowercase letters, digits and hyphens".into());
     }
     Ok(value.to_owned())
+}
+
+/// `components ensure`: one line `id state [started] [lease=…] [url]`, or the JSON body.
+/// Everyday, so there is no presence prompt.
+pub(super) async fn ensure(
+    ep: &Endpoint,
+    id: &str,
+    lease: Option<&str>,
+    release: bool,
+    json: bool,
+) -> Result<(), String> {
+    let mut request = serde_json::Map::new();
+    if let Some(lease) = lease {
+        request.insert("lease".into(), lease.into());
+    }
+    if release {
+        request.insert("release".into(), true.into());
+    }
+    let reply = super::send_elevating(
+        ep,
+        Method::POST,
+        &format!("/api/v1/components/{id}/ensure"),
+        Some(serde_json::Value::Object(request).to_string().into_bytes()),
+        Duration::from_secs(15),
+        true,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    let body = reply.json_value().await;
+    if !status.is_success() {
+        return Err(format!(
+            "daemon returned {status}: {}",
+            body["error"]["message"].as_str().unwrap_or("no message")
+        ));
+    }
+    if json {
+        println!("{body}");
+        return Ok(());
+    }
+    let mut line = format!(
+        "{} {}",
+        body["id"].as_str().unwrap_or("?"),
+        body["state"].as_str().unwrap_or("?")
+    );
+    if body["started"] == true {
+        line.push_str(" started");
+    }
+    if let Some(lease) = body["lease"].as_str() {
+        line.push_str(&format!(" lease={lease}"));
+    }
+    if let Some(url) = body["ui"]["url"].as_str() {
+        line.push_str(&format!(" {url}"));
+    }
+    println!("{line}");
+    Ok(())
 }
 
 pub(super) async fn run(action: ContentAction, json: bool) -> Result<(), String> {

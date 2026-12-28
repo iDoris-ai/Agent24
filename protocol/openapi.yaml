@@ -682,6 +682,63 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /components/{id}/ensure:
+    post:
+      operationId: ensureComponent
+      tags: [components]
+      summary: Make sure an installed component is running, and hold, renew or release a use lease on it
+      x-cli: agent24 components ensure <id> --json
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      description: |
+        For a component the daemon runs by lock. Returns at once, never waits for the
+        component and never installs it:
+        `not_installed` (nothing to start; installing stays the elevated
+        `installComponent`), `starting` (the process is coming up; `started` is true when
+        this call triggered the start), or `ready`.
+        A component whose lock declares `start: on_demand` (the default) is started this
+        way and stopped again by the daemon once nothing has used it for 10 minutes
+        (state `stopped`, reason `idle_stopped`); the next call starts it again. "In use"
+        is an unexpired lease, a call the daemon is forwarding to it, or a content download
+        in progress. A component that declares `start: background` is started by the
+        daemon after it is ready and is never stopped for being idle.
+        Every answer other than `not_installed` carries a `lease`. Send it back as
+        `lease` about every 60 seconds while the component's interface is open; it
+        expires `lease_ttl_seconds` after the last renewal. Send `release: true` with
+        the lease when done; that starts and stops nothing and may answer
+        `not_running`. `ui.url` is present only in a `ready` answer for a component
+        whose lock declares `ui`. Everyday, operation `component.ensure`; bridge and
+        component tokens get 403.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ComponentEnsureRequest"
+      responses:
+        "200":
+          description: The component's state right now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentEnsureResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: shutting_down (the daemon is stopping; nothing is started any more)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /components/{id}/content:
     get:
       operationId: listComponentContent
@@ -7286,6 +7343,8 @@ components:
             $ref: "#/components/schemas/ComponentDenial"
         isolation:
           $ref: "#/components/schemas/ComponentIsolation"
+        ui:
+          $ref: "#/components/schemas/ComponentUi"
         kernel_consent:
           type: string
           enum: [exempt, missing, granted]
@@ -7358,6 +7417,9 @@ components:
         state: { $ref: "#/components/schemas/ComponentState" }
         provides: { type: array, items: { $ref: "#/components/schemas/ComponentProvide" } }
         isolation: { $ref: "#/components/schemas/ComponentIsolation" }
+        ui:
+          description: Only for a caller that may `ensureComponent` (first-party shells), and only while the component is ready.
+          $ref: "#/components/schemas/ComponentUi"
     ComponentList:
       type: object
       required: [components]
@@ -7426,8 +7488,39 @@ components:
         id: { type: string }
         version: { type: string, description: The lock's release tag }
         state: { $ref: "#/components/schemas/ComponentState" }
-        reason: { type: string, description: Why the component is `failed` }
+        reason: { type: string, description: "Why the component is `failed`; `idle_stopped` on a `stopped` component the daemon stopped because nothing was using it" }
         port: { type: integer, minimum: 1, maximum: 65535, description: Loopback port while the component is running }
+        ui: { $ref: "#/components/schemas/ComponentUi" }
+    ComponentUi:
+      type: object
+      description: >-
+        Where a component serves its own interface. Built by the daemon from the lock's
+        `ui.path` and the port it gave the process; present only while the component is
+        ready.
+      additionalProperties: false
+      required: [url]
+      properties:
+        url: { type: string, format: uri }
+    ComponentEnsureRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        lease: { type: string, minLength: 1, maxLength: 64, pattern: "^[a-z0-9-]+$", description: A lease from an earlier answer; renews it instead of taking a new one }
+        release: { type: boolean, description: Give `lease` back. Needs `lease`. Starts nothing }
+    ComponentEnsureResult:
+      type: object
+      additionalProperties: false
+      required: [id, state, started]
+      properties:
+        id: { type: string }
+        state:
+          type: string
+          enum: [not_installed, not_running, starting, ready]
+          description: "`not_running` only answers a release"
+        started: { type: boolean, description: This call triggered the start }
+        lease: { type: string }
+        lease_ttl_seconds: { type: integer, minimum: 1 }
+        ui: { $ref: "#/components/schemas/ComponentUi" }
     ComponentReport:
       type: object
       additionalProperties: false
