@@ -234,22 +234,26 @@ impl ResidentComponent {
         detached(async move { this.stop_inner(kill_by).await }).await
     }
 
-    pub fn open_design_running_in_desktop(&self) -> bool {
+    fn external_open_design_group(&self) -> Option<Pid> {
         let ResidentLock::OpenDesign(od) = &self.lock else {
-            return false;
+            return None;
         };
         // Our own sidecar also writes the shared pgid file.
         use ComponentState::{Degraded, Ready, Starting, Stopping};
         let state = self.shared().state;
-        !matches!(state, Starting | Ready | Degraded | Stopping) && od.has_live_group()
+        if matches!(state, Starting | Ready | Degraded | Stopping) {
+            return None;
+        }
+        od.live_group()
     }
 
-    fn check_available(&self) -> Result<(), ResidentError> {
+    pub fn open_design_running_in_desktop(&self) -> bool {
+        self.external_open_design_group().is_some()
+    }
+
+    fn check_open(&self) -> Result<(), ResidentError> {
         if self.closing.load(Ordering::SeqCst) {
             return Err(ResidentError::ShuttingDown);
-        }
-        if self.open_design_running_in_desktop() {
-            return Err(ResidentError::OpenDesignRunningInDesktop);
         }
         Ok(())
     }
@@ -298,7 +302,10 @@ impl ResidentComponent {
 
     async fn install_inner(&self) -> Result<ResidentStatus, ResidentError> {
         let _op = self.op.lock().await;
-        self.check_available()?;
+        self.check_open()?;
+        if self.open_design_running_in_desktop() {
+            return Err(ResidentError::OpenDesignRunningInDesktop);
+        }
         self.transition(ComponentState::Installing)?;
         let result: Result<(), ResidentError> = async {
             let lock = match &self.lock {
@@ -338,7 +345,26 @@ impl ResidentComponent {
         let mut op = self.op.lock().await;
         // Checked under the operation lock: a shutdown that began while this start was
         // queued refuses it, and one that begins later waits here and then stops it.
-        self.check_available()?;
+        self.check_open()?;
+        if let ResidentLock::OpenDesign(od) = &self.lock {
+            let status = self.status();
+            if status.state == ComponentState::Ready {
+                return Ok(status);
+            }
+            let restored = status.state == ComponentState::Absent
+                && od.rediscovered(&self.opts, &self.base()).await;
+            if let Some(group) = self.external_open_design_group() {
+                if !restored
+                    && !Form::Resident.can_transition(status.state, ComponentState::Starting)
+                {
+                    return Err(ResidentError::OpenDesignRunningInDesktop);
+                }
+                od.reclaim_orphan(group).await?;
+            }
+            if restored {
+                self.set(ComponentState::Installed, None, None);
+            }
+        }
         self.transition(ComponentState::Starting)?;
         match self.launch().await {
             Ok((running, port)) => {
@@ -494,7 +520,7 @@ impl ResidentComponent {
         let shared = self.shared.clone();
         let design = pgid.is_some();
         let grace = if design {
-            Duration::from_secs(15)
+            open_design::STOP_GRACE
         } else {
             self.release_lock()
                 .and_then(|lock| lock.stop_grace_ms)
@@ -603,7 +629,11 @@ async fn stop_group(child: &mut Child, group: Pid, kill_at: Instant, leader_only
     let _ = kill_process_group(group, Signal::KILL);
     let _ = child.wait().await;
     // From here the id is only probed. Killed helpers are reaped by init.
-    let deadline = Instant::now() + GONE_WAIT;
+    wait_group_gone(group, GONE_WAIT).await
+}
+
+async fn wait_group_gone(group: Pid, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
     loop {
         if matches!(test_kill_process_group(group), Err(e) if e == rustix::io::Errno::SRCH) {
             return true;

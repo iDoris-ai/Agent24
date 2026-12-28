@@ -133,6 +133,8 @@ async fn run(state: &AppState, id: &str, action: Action) -> Response {
     // R-46a: a reporting desktop can still launch its own sidecar.
     if id == "open-design"
         && !matches!(action, Action::Stop)
+        && !(matches!(action, Action::Start)
+            && component.status().state == agent24_components::ComponentState::Ready)
         && state
             .component_reports
             .current(id, std::time::Instant::now())
@@ -426,7 +428,7 @@ PY
     }
 
     #[test]
-    fn start_while_ready_returns_http_conflict() {
+    fn invalid_state_still_returns_http_conflict() {
         let error = ResidentError::InvalidState(agent24_components::ComponentState::Ready);
         assert_eq!(respond(Err(error)).status(), StatusCode::CONFLICT);
     }

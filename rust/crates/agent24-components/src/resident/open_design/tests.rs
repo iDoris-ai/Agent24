@@ -89,17 +89,16 @@ async fn adopts_desktop_tree_without_download_and_runs_headless() {
     let record = fs::read_to_string(&pgid);
     let mode = fs::metadata(&pgid);
     let duplicate = c.start().await;
+    let after = fs::read_to_string(&pgid).unwrap();
     let stopped = c.stop().await.unwrap();
+    assert_eq!(duplicate.unwrap(), ready);
+    assert_eq!(record.as_ref().unwrap(), &after);
     assert_eq!(
         record.unwrap(),
         fs::read_to_string(pgid.with_file_name("observed-group")).unwrap()
     );
     assert_eq!(mode.unwrap().mode() & 0o777, 0o600);
     assert!(!pgid.exists());
-    assert!(matches!(
-        duplicate,
-        Err(ResidentError::InvalidState(ComponentState::Ready))
-    ));
     assert!(ready.port.is_some());
     assert_eq!(stopped.state, ComponentState::Stopped);
     assert_eq!(stopped.port, None);
@@ -109,6 +108,88 @@ async fn adopts_desktop_tree_without_download_and_runs_headless() {
         c.start().await,
         Err(ResidentError::Install(InstallError::HashMismatch(_)))
     ));
+}
+
+#[tokio::test]
+async fn service_reloads_signed_bundle_and_prefers_local_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (mut bundled, mut opts) = fixture(root);
+    install_tree(&mut bundled, &opts);
+    opts.child_program = root.join("bin/agent24d");
+    let mut service = OpenDesign::embedded(&opts).unwrap();
+    service.state = bundled.state;
+    let base = opts.root.join("open-design");
+    let file = root.join("desktop/app-bundle.path");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let app = root.join("Agent24.app");
+    fs::write(&file, app.as_os_str().as_encoded_bytes()).unwrap();
+    let mut rejected = opts.clone();
+    rejected.verifier = Arc::new(Reject);
+    assert!(OpenDesign::embedded(&rejected).unwrap().asset.is_none());
+    assert!(service.command(base.clone(), &rejected).await.is_err());
+    assert!(OpenDesign::embedded(&opts).unwrap().installed(&base));
+    service.install(base.clone(), &opts).await.unwrap();
+    let cli = |cmd: &Command| {
+        cmd.as_std()
+            .get_envs()
+            .find(|(k, _)| *k == "AGENT24_BIN")
+            .unwrap()
+            .1
+            .unwrap()
+            .to_owned()
+    };
+    let cmd = service.command(base.clone(), &opts).await.unwrap();
+    assert_eq!(cli(&cmd), bundled.resources.join("backend/agent24"));
+    let moved = root.join("Moved App.app");
+    fs::rename(&app, &moved).unwrap();
+    assert!(service.command(base.clone(), &opts).await.is_err());
+    fs::write(&file, moved.as_os_str().as_encoded_bytes()).unwrap();
+    fs::create_dir_all(root.join("bin")).unwrap();
+    fs::write(root.join("bin/agent24"), "").unwrap();
+    let cmd = service.command(base, &opts).await.unwrap();
+    assert!(Path::new(cmd.as_std().get_program()).starts_with(moved));
+    assert_eq!(cli(&cmd), root.join("bin/agent24"));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn start_reclaims_only_an_orphaned_headless_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut od, opts) = fixture(dir.path());
+    let entry = install_tree(&mut od, &opts).join(ENTRIES[0]);
+    let config = od.state.join("agent24-headless.json");
+    let pgid = od.pgid_path();
+    fs::create_dir_all(pgid.parent().unwrap()).unwrap();
+    let c = component(od, opts);
+    let mut launcher = Command::new("python3");
+    launcher
+        .args(["-c", "import time; time.sleep(10)"])
+        .arg(&entry)
+        .arg("--config")
+        .arg(&config)
+        .process_group(0)
+        .kill_on_drop(true);
+    let mut child = launcher.spawn().unwrap();
+    fs::write(&pgid, child.id().unwrap().to_string()).unwrap();
+    assert!(matches!(
+        c.start().await,
+        Err(ResidentError::OpenDesignRunningInDesktop)
+    ));
+    assert!(child.try_wait().unwrap().is_none());
+    child.kill().await.unwrap();
+    let status = Command::new("python3").args(["-c", r#"
+import subprocess, sys
+p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)', sys.argv[1], '--config', sys.argv[2]], start_new_session=True)
+open(sys.argv[3], 'w').write(str(p.pid))
+"#]).arg(entry).arg(config).arg(&pgid).status().await.unwrap();
+    assert!(status.success());
+    let group = Pid::from_raw(fs::read_to_string(&pgid).unwrap().parse().unwrap()).unwrap();
+    assert!(test_kill_process_group(group).is_ok());
+    let ready = c.start().await.unwrap();
+    assert_eq!(ready.state, ComponentState::Ready);
+    assert_eq!(test_kill_process_group(group), Err(rustix::io::Errno::SRCH));
+    c.stop().await.unwrap();
 }
 
 #[test]

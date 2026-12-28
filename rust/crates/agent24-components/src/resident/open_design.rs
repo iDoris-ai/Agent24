@@ -41,6 +41,7 @@ const REQUIRED: [&str; 6] = [
     ENTRIES[3],
 ];
 const MARKER: &str = ".agent24-component.json";
+pub(super) const STOP_GRACE: Duration = Duration::from_secs(15);
 
 #[derive(Deserialize)]
 pub(super) struct Lock {
@@ -294,21 +295,39 @@ pub(super) struct OpenDesign {
 }
 
 impl OpenDesign {
-    pub fn embedded(opts: &ResidentOptions) -> Result<Self, serde_json::Error> {
-        let lock: Lock = serde_json::from_str(include_str!("../../open-design.lock.json"))?;
-        let resources = opts
-            .child_program
-            .parent()
-            .and_then(Path::parent)
-            .unwrap_or(Path::new(""))
-            .to_owned();
-        let asset = if resources.join("backend/agent24d") == opts.child_program {
-            fs::read(resources.join(&lock.manifest)).ok()
+    fn service_data(opts: &ResidentOptions) -> Option<&Path> {
+        if opts.platform.starts_with("darwin-") && opts.child_program.ends_with("bin/agent24d") {
+            opts.root.parent()
         } else {
             None
         }
-        .and_then(|data| serde_json::from_slice::<Asset>(&data).ok())
-        .filter(|asset| asset.matches(&lock, &opts.platform));
+    }
+
+    fn service_resources(data: &Path, opts: &ResidentOptions, lock: &Lock) -> Option<PathBuf> {
+        let bundle = PathBuf::from(fs::read_to_string(data.join("desktop/app-bundle.path")).ok()?);
+        if !bundle.is_absolute() || !bundle.is_dir() || bundle.extension()? != "app" {
+            return None;
+        }
+        verify_bundle(&bundle, &opts.verifier, &lock.macos_team_id).ok()?;
+        Some(bundle.join("Contents/Resources"))
+    }
+
+    pub fn embedded(opts: &ResidentOptions) -> Result<Self, serde_json::Error> {
+        let lock: Lock = serde_json::from_str(include_str!("../../open-design.lock.json"))?;
+        let resources = if let Some(data) = Self::service_data(opts) {
+            Self::service_resources(data, opts, &lock)
+        } else {
+            opts.child_program
+                .ancestors()
+                .nth(2)
+                .filter(|dir| dir.join("backend/agent24d") == opts.child_program)
+                .map(Path::to_owned)
+        };
+        let asset = resources
+            .as_ref()
+            .and_then(|dir| fs::read(dir.join(&lock.manifest)).ok())
+            .and_then(|data| serde_json::from_slice::<Asset>(&data).ok())
+            .filter(|asset| asset.matches(&lock, &opts.platform));
         let home = std::env::home_dir().unwrap_or_default();
         let app_data = if opts.platform.starts_with("darwin-") {
             home.join("Library/Application Support")
@@ -317,7 +336,7 @@ impl OpenDesign {
         };
         Ok(Self {
             lock,
-            resources,
+            resources: resources.unwrap_or_default(),
             state: app_data.join("Agent24/creative/open-design"),
             asset,
         })
@@ -329,11 +348,32 @@ impl OpenDesign {
             .is_some_and(|asset| asset.check(&asset.directory(base)).is_ok())
     }
 
-    async fn verified_asset(&self, opts: &ResidentOptions) -> Result<Asset, InstallError> {
-        let asset = self
-            .asset
-            .clone()
-            .ok_or_else(|| invalid("missing or incompatible bundled Open Design manifest"))?;
+    // launchd may have registered the component before desktop repaired the path.
+    pub(super) async fn rediscovered(&self, opts: &ResidentOptions, base: &Path) -> bool {
+        Self::service_data(opts).is_some()
+            && self
+                .verified_asset(opts)
+                .await
+                .is_ok_and(|(asset, _)| asset.check(&asset.directory(base)).is_ok())
+    }
+
+    async fn verified_asset(
+        &self,
+        opts: &ResidentOptions,
+    ) -> Result<(Asset, PathBuf), InstallError> {
+        let missing = || invalid("missing or incompatible bundled Open Design manifest");
+        // launchd can outlive a move or upgrade. Resolve and verify the current
+        // bundle before reading its manifest, including on a cache hit.
+        if Self::service_data(opts).is_some() {
+            let opts = opts.clone();
+            return tokio::task::spawn_blocking(move || {
+                let current = Self::embedded(&opts).map_err(|_| missing())?;
+                Ok((current.asset.ok_or_else(missing)?, current.resources))
+            })
+            .await
+            .map_err(|e| InstallError::ChildFailed(e.to_string()))?;
+        }
+        let asset = self.asset.clone().ok_or_else(missing)?;
         if asset.platform == "darwin" {
             // verify-mac-open-design.sh checks every Mach-O and its JIT policy before
             // release. Authenticate the bundle sealing that exact tarball digest.
@@ -345,19 +385,11 @@ impl OpenDesign {
                 .to_owned();
             let verifier = opts.verifier.clone();
             let team = self.lock.macos_team_id.clone();
-            tokio::task::spawn_blocking(move || {
-                verifier.verify(
-                    &bundle,
-                    &SigningRequirement {
-                        team_id: &team,
-                        notarized: false,
-                    },
-                )
-            })
-            .await
-            .map_err(|e| InstallError::ChildFailed(e.to_string()))??;
+            tokio::task::spawn_blocking(move || verify_bundle(&bundle, &verifier, &team))
+                .await
+                .map_err(|e| InstallError::ChildFailed(e.to_string()))??;
         }
-        Ok(asset)
+        Ok((asset, self.resources.clone()))
     }
 
     pub async fn install(
@@ -365,8 +397,8 @@ impl OpenDesign {
         base: PathBuf,
         opts: &ResidentOptions,
     ) -> Result<(), ResidentError> {
-        let asset = self.verified_asset(opts).await?;
-        if self.installed(&base) {
+        let (asset, _) = self.verified_asset(opts).await?;
+        if asset.check(&asset.directory(&base)).is_ok() {
             return Ok(());
         }
         fs::create_dir_all(&opts.root).map_err(InstallError::from)?;
@@ -383,12 +415,44 @@ impl OpenDesign {
         self.state.join("runtime/open-design.pgid")
     }
 
-    pub(super) fn has_live_group(&self) -> bool {
+    pub(super) fn live_group(&self) -> Option<Pid> {
         fs::read_to_string(self.pgid_path())
             .ok()
             .and_then(|s| s.trim().parse::<i32>().ok())
+            .filter(|pid| *pid > 1)
             .and_then(Pid::from_raw)
-            .is_some_and(|pid| test_kill_process_group(pid).is_ok())
+            .filter(|pid| test_kill_process_group(*pid).is_ok())
+    }
+
+    pub(super) async fn reclaim_orphan(&self, group: Pid) -> Result<(), ResidentError> {
+        use rustix::process::{Signal, kill_process, kill_process_group};
+        let pid = group.as_raw_nonzero().to_string();
+        let output = Command::new("/bin/ps")
+            .args(["-ww", "-p", &pid, "-o", "ppid=,pgid=,command="])
+            .output()
+            .await
+            .map_err(|_| ResidentError::OpenDesignRunningInDesktop)?;
+        let line = String::from_utf8_lossy(&output.stdout);
+        let mut fields = line.split_whitespace();
+        let config = self.state.join("agent24-headless.json");
+        let suffix = format!("/{} --config {}", ENTRIES[0], config.display());
+        if !output.status.success()
+            || fields.next() != Some("1")
+            || fields.next() != Some(&pid)
+            || !line.trim_end().ends_with(&suffix)
+        {
+            return Err(ResidentError::OpenDesignRunningInDesktop);
+        }
+        // As for a normal stop, let the launcher shut down its helpers first.
+        kill_process(group, Signal::TERM).map_err(|_| ResidentError::Stop)?;
+        if !super::wait_group_gone(group, STOP_GRACE).await {
+            let _ = kill_process_group(group, Signal::KILL);
+            if !super::wait_group_gone(group, super::GONE_WAIT).await {
+                return Err(ResidentError::Stop);
+            }
+        }
+        clear_group(&self.pgid_path(), group);
+        Ok(())
     }
 
     pub(super) fn record_group(&self, group: Pid) -> io::Result<PathBuf> {
@@ -404,7 +468,7 @@ impl OpenDesign {
         base: PathBuf,
         opts: &ResidentOptions,
     ) -> Result<Command, InstallError> {
-        let asset = self.verified_asset(opts).await?;
+        let (asset, resources) = self.verified_asset(opts).await?;
         let dir = asset.directory(&base).canonicalize()?;
         let home = std::env::home_dir();
         for ancestor in dir.ancestors() {
@@ -417,8 +481,7 @@ impl OpenDesign {
             }
         }
         asset.check(&dir)?;
-        let parent = self
-            .resources
+        let parent = resources
             .parent()
             .ok_or_else(|| invalid("missing application directory"))?;
         let runtime = if asset.platform == "darwin" {
@@ -461,11 +524,30 @@ impl OpenDesign {
             .env("ELECTRON_RUN_AS_NODE", "1")
             .env(
                 "AGENT24_BIN",
-                std::env::var_os("AGENT24_BIN")
-                    .unwrap_or_else(|| self.resources.join("backend/agent24").into_os_string()),
+                std::env::var_os("AGENT24_BIN").unwrap_or_else(|| {
+                    Self::service_data(opts)
+                        .map(|dir| dir.join("bin/agent24"))
+                        .filter(|cli| cli.is_file())
+                        .unwrap_or_else(|| resources.join("backend/agent24"))
+                        .into_os_string()
+                }),
             );
         Ok(command)
     }
+}
+
+fn verify_bundle(
+    bundle: &Path,
+    verifier: &super::SharedVerifier,
+    team_id: &str,
+) -> Result<(), InstallError> {
+    verifier.verify(
+        bundle,
+        &SigningRequirement {
+            team_id,
+            notarized: false,
+        },
+    )
 }
 
 pub(super) fn clear_group(path: &Path, group: Pid) {

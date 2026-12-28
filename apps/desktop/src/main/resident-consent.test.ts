@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   CONSENT_VERSION, consentPath, installService, publicInstallReason, readConsent, autoInstallService, serviceInstallDeps, shouldAutoInstall, writeConsent,
-  type ConsentAnswer, type InstallDeps, type InstallOutcome, type InstallSystem,
+  refreshServiceBundle, type ConsentAnswer, type InstallDeps, type InstallOutcome, type InstallSystem,
 } from './resident-service'
 
 let root = ''
@@ -55,6 +55,16 @@ describe('the consent file', () => {
   it('a missing file is no answer', () => {
     expect(readConsent(consentPath(dataDir()))).toBeNull()
   })
+})
+
+it('refreshes the service bundle path after a move without reinstalling', () => {
+  const dir = dataDir()
+  const file = path.join(dir, 'desktop', 'app-bundle.path')
+  for (const bundle of ['/Applications/Agent24.app', '/New Folder/Agent24.app']) {
+    refreshServiceBundle(dir, path.join(bundle, 'Contents', 'Resources'))
+    expect(fs.readFileSync(file, 'utf8')).toBe(bundle)
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+  }
 })
 
 describe('shouldAutoInstall', () => {

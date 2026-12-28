@@ -256,13 +256,15 @@ pub fn render_plist(
 /// Config the daemon reads from the environment. launchd gives a LaunchAgent
 /// NONE of the login shell's environment, so without capturing these the 24/7
 /// daemon silently behaves differently from a manually started one.
-pub const PASSTHROUGH_VARS: [&str; 22] = [
+pub const PASSTHROUGH_VARS: [&str; 23] = [
     // MAINT-03: the data root (`daemon.json`, `agent24.db`, `logs/`, the tool
     // workspace). Without it a LaunchAgent-started daemon keeps using
     // `~/.agent24` while the CLI that ran `service install` and the desktop app
     // look in the override directory, so neither ever finds the daemon. Caught
     // by `passthrough_list_matches_what_the_daemon_actually_reads`.
     "AGENT24_DATA_DIR",
+    // Explicit Open Design CLI override. Leave the default to the running daemon.
+    "AGENT24_BIN",
     // The packaged desktop gives the resident daemon its app-carried core archive.
     "AGENT24_IDORIS_BUNDLE",
     // Keep exclusive gateway selection after service installation. The data key
@@ -556,6 +558,25 @@ fn write_install_files(
     Ok(())
 }
 
+// AGENT24D_BIN is resolved before install. Keep the original app location
+// separately from the copy launchd runs, so moving the app needs no bootout.
+fn write_bundle_path(data: &Path, exec: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let Some(bundle) = exec.ancestors().nth(4) else {
+        return Ok(());
+    };
+    if bundle.extension().is_some_and(|ext| ext == "app")
+        && exec == bundle.join("Contents/Resources/backend/agent24d")
+    {
+        let dir = data.join("desktop");
+        std::fs::create_dir_all(&dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        file.write_all(bundle.as_os_str().as_encoded_bytes())?;
+        file.persist(dir.join("app-bundle.path"))?;
+    }
+    Ok(())
+}
+
 /// Install (or reinstall) the LaunchAgent and start it, running a copy of
 /// `exec` ([`daemon_copy_path`]). Returns the plist, the copy, and the names
 /// of the variables captured into it.
@@ -584,6 +605,7 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
     // has exited.
     unload_and_wait()?;
     copy_daemon(exec, &copy)?;
+    write_bundle_path(&data, exec).map_err(|e| format!("saving service app path: {e}"))?;
 
     let env = capture_env();
     write_install_files(&copy, &plist, &out_log, &err_log, &env)?;
@@ -651,6 +673,21 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn service_remembers_bundled_source_across_reinstalls() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("desktop/app-bundle.path");
+        for name in ["Agent24.app", "New Folder/Agent24.app"] {
+            let bundle = dir.path().join(name);
+            let exec = bundle.join("Contents/Resources/backend/agent24d");
+            write_bundle_path(dir.path(), &exec).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                bundle.to_str().unwrap()
+            );
+        }
+    }
 
     #[test]
     fn resident_consent_is_atomic_owner_only_and_uses_desktop_format() {
@@ -1219,6 +1256,9 @@ mod tests {
                             && !matches!(
                                 name.as_str(),
                                 "HOME" | "PATH" | "LOCALAPPDATA" | "IDORIS_API_KEY"
+                                // Open Design reads XDG only outside macOS. LaunchAgents
+                                // always use ~/Library/Application Support.
+                                    | "XDG_CONFIG_HOME"
                                 // opt-in #[ignore] real-filesystem test switch
                                 // (agent24-comm export.rs); the daemon never reads it
                                     | "A24_FS_TEST_DIRS"

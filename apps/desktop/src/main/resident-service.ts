@@ -518,16 +518,28 @@ export function readConsent(file: string): ConsentRecord | null {
   }
 }
 
+export function writeConsent(file: string, answer: ConsentAnswer, now: Date): void {
+  writeDesktopFile(file, JSON.stringify({ version: CONSENT_VERSION, answer, at: now.toISOString() }))
+}
+
+/** An already running LaunchAgent must see a moved app without a reinstall. */
+export function refreshServiceBundle(dataDir: string, resources: string): void {
+  const bundle = path.dirname(path.dirname(resources))
+  if (path.isAbsolute(bundle) && bundle.endsWith('.app')) {
+    writeDesktopFile(path.join(dataDir, 'desktop', 'app-bundle.path'), bundle)
+  }
+}
+
 /** Written next to the target and renamed over it, owner-only (0600) in a
  * directory created when missing. */
-export function writeConsent(file: string, answer: ConsentAnswer, now: Date): void {
+function writeDesktopFile(file: string, contents: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  const temp = path.join(path.dirname(file), `.resident-consent.${process.pid}.tmp`)
+  const temp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`)
   fs.rmSync(temp, { force: true })
   try {
     const fd = fs.openSync(temp, 'wx', 0o600)
     try {
-      fs.writeFileSync(fd, JSON.stringify({ version: CONSENT_VERSION, answer, at: now.toISOString() }))
+      fs.writeFileSync(fd, contents)
       fs.fchmodSync(fd, 0o600)
       fs.fsyncSync(fd)
     } finally {
