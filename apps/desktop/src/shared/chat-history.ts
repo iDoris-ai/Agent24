@@ -5,7 +5,7 @@ export const CHAT_DISPLAY_VERSION = 4
 export interface ChatDisplayState {
   format: typeof CHAT_HISTORY_FORMAT
   version: typeof CHAT_DISPLAY_VERSION
-  // The per-chat v4 files with this snapshot form the desktop membership set.
+  // Optional snapshot for the read-only list while the kernel is unavailable.
   session?: Pick<ChatHistoryRecord, 'id' | 'title' | 'created_at' | 'updated_at' | 'archived_at'>
   group_id: string | null
   unread: { initiator: ChatHistoryInitiator; tasks: ChatHistoryRun[]; unseen: string[] }
