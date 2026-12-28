@@ -209,6 +209,95 @@ async fn session_delete_excludes_both_bridges() {
     }
 }
 
+async fn session_exists(router: &Router, token: &str, id: &str) -> StatusCode {
+    let request = Request::get(format!("/api/v1/sessions/{id}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    router.clone().oneshot(request).await.unwrap().status()
+}
+
+/// 架构 v2.0 §10-1：删除会话不提权（桌面令牌直接成功），但对外接口
+/// （ACP/MCP 桥）、模块（组件运行时）令牌一律 403，会话仍在。
+#[tokio::test]
+async fn session_delete_is_everyday_for_host_and_denied_to_bridges_and_modules() {
+    let mut state = tests::state_with_session_memory().await;
+    state.enable_capability_auth(crate::capabilities::CapabilityStore::new("daemon-test"));
+    let store = state.capabilities.as_ref().unwrap();
+    let shell_auth = enrolled_shell(&state);
+    let (component, _, _) =
+        bridge::issue_wechat_bridge(store, &shell_auth, unix_now(), |_| async { Ok(()) })
+            .await
+            .unwrap()
+            .into_bearer_parts();
+    let router = build_router(state.clone());
+    let shell = state
+        .first_party
+        .as_ref()
+        .unwrap()
+        .issue(&test_peer("daemon-test"))
+        .unwrap();
+    let create = |token: &str| {
+        Request::post("/api/v1/sessions")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap()
+    };
+    let created = router.clone().oneshot(create(&shell.secret)).await.unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let bytes = axum::body::to_bytes(created.into_body(), 65536)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/api/v1/sessions/{id}");
+    let delete = |token: &str| {
+        Request::delete(&path)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let denied = vec![
+        (
+            "acp",
+            issue_bridge(&state, BridgeRole::Acp).secret.to_string(),
+        ),
+        (
+            "mcp",
+            issue_bridge(&state, BridgeRole::Mcp).secret.to_string(),
+        ),
+        ("component", component.to_string()),
+    ];
+    for (who, token) in &denied {
+        let status = router
+            .clone()
+            .oneshot(delete(token))
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::FORBIDDEN, "{who}");
+        assert_eq!(
+            session_exists(&router, &shell.secret, &id).await,
+            StatusCode::OK,
+            "{who}"
+        );
+    }
+    let status = router
+        .clone()
+        .oneshot(delete(&shell.secret))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::NO_CONTENT, "shell");
+    assert_eq!(
+        session_exists(&router, &shell.secret, &id).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
 #[tokio::test]
 async fn a_bridge_cannot_read_raw_runs_only_the_peer_view() {
     let (state, _, _) = tests::capability_state().await;

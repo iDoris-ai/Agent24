@@ -44,7 +44,11 @@ pub enum SessionAction {
         json: bool,
     },
     #[command(about = "永久删除主对话会话及其消息和运行记录")]
-    Delete { id: String },
+    Delete {
+        id: String,
+        #[arg(long, help = "跳过确认直接永久删除（非交互环境必须带）")]
+        yes: bool,
+    },
     /// 改标题
     Rename { id: String, title: String },
     /// 归档；`--undo` 取消归档
@@ -407,7 +411,14 @@ pub async fn session(action: SessionAction) -> Result<(), String> {
             println!("已追加会话消息 {id}");
             Ok(())
         }
-        SessionAction::Delete { id } => {
+        SessionAction::Delete { id, yes } => {
+            reject_blank(&id)?;
+            confirm_delete(
+                &id,
+                yes,
+                std::io::IsTerminal::is_terminal(&std::io::stdin()),
+                &mut std::io::stdin().lock(),
+            )?;
             let ep = super::connect().await?;
             let result = delete_session(&ep, &id).await;
             super::finish(ep).await;
@@ -421,6 +432,36 @@ pub async fn session(action: SessionAction) -> Result<(), String> {
         SessionAction::Archive { id, undo } => {
             patch_session(&id, serde_json::json!({ "archived": !undo })).await
         }
+    }
+}
+
+const DELETE_PHRASE: &str = "我确认删除";
+
+/// 永久删除前的确认（架构 v2.0 §10 第 1 条）。`--yes` 跳过；非交互且无
+/// `--yes` 直接拒绝，不发请求。
+fn confirm_delete(
+    id: &str,
+    yes: bool,
+    interactive: bool,
+    input: &mut impl std::io::BufRead,
+) -> Result<(), String> {
+    if yes {
+        return Ok(());
+    }
+    if !interactive {
+        return Err("永久删除会话需要确认：非交互环境请加 --yes".to_owned());
+    }
+    eprintln!("将永久删除会话 {id} 及其消息、运行记录和会话记忆，无法恢复。");
+    eprint!("请输入「{DELETE_PHRASE}」继续：");
+    let _ = std::io::Write::flush(&mut std::io::stderr());
+    let mut answer = String::new();
+    input
+        .read_line(&mut answer)
+        .map_err(|e| format!("读取确认失败：{e}"))?;
+    if answer.trim() == DELETE_PHRASE {
+        Ok(())
+    } else {
+        Err("未确认，已取消，未删除任何内容".to_owned())
     }
 }
 
@@ -1243,6 +1284,22 @@ mod tests {
                 assert_roundtrip($read, $line, $body, $needle).await;
             }
         };
+    }
+
+    #[test]
+    fn delete_confirmation_gates_the_request() {
+        let mut empty = std::io::Cursor::new(Vec::new());
+        // 非交互且无 --yes：拒绝。
+        assert!(confirm_delete("s1", false, false, &mut empty).is_err());
+        // --yes：直接放行。
+        assert!(confirm_delete("s1", true, false, &mut empty).is_ok());
+        // 交互：否定 / 空输入拒绝，短语放行。
+        let mut no = std::io::Cursor::new(b"n\n".to_vec());
+        assert!(confirm_delete("s1", false, true, &mut no).is_err());
+        let mut eof = std::io::Cursor::new(Vec::new());
+        assert!(confirm_delete("s1", false, true, &mut eof).is_err());
+        let mut ok = std::io::Cursor::new("我确认删除\n".as_bytes().to_vec());
+        assert!(confirm_delete("s1", false, true, &mut ok).is_ok());
     }
 
     #[tokio::test]
