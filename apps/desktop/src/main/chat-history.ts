@@ -353,6 +353,7 @@ export function createChatHistoryStore(dir: string, sessions?: Map<string, Sessi
       try {
         const state: ChatDisplayState = JSON.parse(fs.readFileSync(fileOf(id), 'utf8'))
         if (state.format === CHAT_HISTORY_FORMAT && state.version === CHAT_DISPLAY_VERSION) return project(session, state)
+        if (forChange) return null // Preserve a v3 file awaiting migration.
       } catch (error) {
         if (forChange && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
@@ -537,6 +538,7 @@ export function createChatHistoryStore(dir: string, sessions?: Map<string, Sessi
      *  change listener, so the open window lists it. docs/ui/ASSISTANT-A.md,
      *  ASSISTANT-C.md §2. */
     create(input: { title: string; title_source: ChatHistoryTitleSource; initiator: ChatHistoryInitiator }): ChatHistorySummary {
+      if (sessions) throw new Error('Kernel owns chat history')
       const record = newConversation(input)
       write(record)
       const summary = summaryOf(record)

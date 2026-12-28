@@ -301,8 +301,8 @@ describe('chat history titles (UI-04)', () => {
 
   it('retitles only a conversation on file: never creates one', () => {
     const store = createChatHistoryStore(dir)
-    expect(store.setTitle('chat_gone', '名', 'user')).toBeNull()
-    expect(fs.existsSync(path.join(dir, 'chat-history', 'chat_gone.json'))).toBe(false)
+    expect(store.setTitle('chat_remote', '名', 'user')).toBeNull()
+    expect(fs.existsSync(path.join(dir, 'chat-history', 'chat_remote.json'))).toBe(false)
     store.save(record('chat_a', at))
     store.delete('chat_a')
     expect(store.setTitle('chat_a', '名', 'model')).toBeNull()
@@ -415,8 +415,8 @@ describe('chat history groups and archive (UI-06)', () => {
   it('organizes only a conversation on file, into a group that exists', () => {
     const store = createChatHistoryStore(dir)
     const { groups: [work] } = store.createGroup('工作')
-    expect(store.organize('chat_gone', { archived: true })).toBeNull()
-    expect(fs.existsSync(path.join(dir, 'chat-history', 'chat_gone.json'))).toBe(false)
+    expect(store.organize('chat_remote', { archived: true })).toBeNull()
+    expect(fs.existsSync(path.join(dir, 'chat-history', 'chat_remote.json'))).toBe(false)
     store.save(record('chat_a', at))
     expect(() => store.organize('chat_a', { group_id: 'grp_never' })).toThrow('Unknown chat group')
     store.deleteGroup(work.id)
@@ -1220,41 +1220,45 @@ describe('R-31b', () => {
     await expect(history.append(chat)).rejects.toThrow('Unknown chat session')
   })
 
-  it('drops a new session when the first append cannot write its display', async () => {
+  it('keeps the kernel transcript when the first display write fails', async () => {
     const backend = daemon()
     const history = backend.launch()
     await history.start()
     vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('display failed') })
-    await expect(history.append(record('chat_a', '2026-12-27T00:00:00Z'))).rejects.toThrow()
-    expect(backend.records.size).toBe(0)
+    const chat = record('chat_a', '2026-12-27T00:00:00Z')
+    await history.append(chat)
+    expect(backend.records.get(chat.id)?.messages.map(m => m.content)).toEqual(chat.messages.map(m => m.content))
   })
 
-  it('drops a newly created background session when its display write fails', async () => {
+  it('keeps a newly created background session when its display write fails', async () => {
     const backend = daemon()
     const history = backend.launch()
     await history.start()
     vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('display failed') })
-    await expect(history.routing.create({ title: '日报', title_source: 'schedule', initiator: 'schedule' })).rejects.toThrow()
-    expect(backend.records.size).toBe(0)
+    const { id } = await history.routing.create({ title: '日报', title_source: 'schedule', initiator: 'schedule' })
+    expect(backend.records.get(id)?.title).toBe('日报')
   })
 
-  it('F1 excludes empty markers and keeps migrated and new desktop chats across restarts', async () => {
+  it('R-32 lists kernel-only desktop and CLI chats alongside migrated chats across restarts', async () => {
     const backend = daemon()
     const old = seed('chat_keep')
-    for (const id of ['chat_gone', 'chat_cli', 'chat_marked']) backend.records.set(id, { ...old, id })
+    for (const id of ['chat_remote', 'chat_cli', 'chat_marked']) backend.records.set(id, { ...old, id })
     fs.writeFileSync(path.join(root(), 'chat_marked.json.imported'), '')
     const history = backend.launch()
     await history.start()
-    expect((await history.list()).map(r => r.id)).toEqual(['chat_keep'])
+    expect((await history.list()).map(r => r.id).sort()).toEqual(['chat_cli', 'chat_keep', 'chat_remote'])
     expect(fs.existsSync(path.join(root(), 'chat_marked.json.imported'))).toBe(false)
     expect(fs.existsSync(path.join(root(), 'chat_marked.json'))).toBe(false)
-    expect(await history.get('chat_gone')).toBeNull()
+    expect((await history.get('chat_cli'))?.messages.map(m => m.content)).toEqual(['你好', 'hi'])
+    await history.append({ ...old, id: 'chat_cli', messages: [old.messages[0]] })
+    expect(backend.records.get('chat_cli')?.messages).toHaveLength(3)
+    expect(backend.uploads).toEqual(['chat_keep'])
     await history.append({ ...old, id: 'chat_new', messages: [] })
     const next = backend.launch()
     await next.start()
-    expect((await next.list()).map(r => r.id).sort()).toEqual(['chat_keep', 'chat_new'])
+    expect((await next.list()).map(r => r.id).sort()).toEqual(['chat_cli', 'chat_keep', 'chat_new', 'chat_remote'])
     await next.clear()
-    expect([...backend.records.keys()].sort()).toEqual(['chat_cli', 'chat_gone'])
+    expect(backend.records.size).toBe(0)
   })
 
   async function uploadedV3() {
@@ -1274,7 +1278,7 @@ describe('R-31b', () => {
     expect(await history.list()).toEqual([])
     for (const id of ids) expect(backend.request).toHaveBeenCalledWith({ method: 'DELETE', path: '/api/v1/sessions/' + id })
     expect(backend.records.size).toBe(0)
-    expect(fs.readdirSync(root())).toEqual([])
+    expect(fs.readdirSync(root())).toEqual(['.v3-migrated'])
   })
 
   it('B1 migrates only the two uploaded chats still on disk after a 0.7.15 delete', async () => {
@@ -1291,7 +1295,7 @@ describe('R-31b', () => {
     }
   })
 
-  it('B1 hides failed deletes, retries on restart and removes markers on 404', async () => {
+  it('B1 leaves migration incomplete on failed deletes and retries on restart', async () => {
     const { backend } = await uploadedV3()
     createChatHistoryStore(dir).clear()
     backend.records.delete('chat_cleared')
@@ -1302,7 +1306,8 @@ describe('R-31b', () => {
       return request(req)
     })
     const history = backend.launch()
-    await history.start()
+    await expect(history.start()).rejects.toThrow()
+    expect(await history.kernel()).toBe(false)
     expect(await history.list()).toEqual([])
     expect(await history.get('chat_deleted')).toBeNull()
     expect(fs.readdirSync(root()).sort()).toEqual(['chat_deleted.json.imported', 'chat_keep.json.imported'])
@@ -1312,7 +1317,7 @@ describe('R-31b', () => {
     await next.start()
     expect(await next.list()).toEqual([])
     expect(backend.records.size).toBe(0)
-    expect(fs.readdirSync(root())).toEqual([])
+    expect(fs.readdirSync(root())).toEqual(['.v3-migrated'])
   })
 
   it('B1 preserves nonempty migration backups and v4 snapshots alongside empty upload markers', async () => {
@@ -1330,6 +1335,22 @@ describe('R-31b', () => {
     expect(backend.request.mock.calls.some(([r]) => r.method === 'DELETE')).toBe(false)
   })
 
+  it('does not use orphan markers to delete CLI chats or replay deletions after migration', async () => {
+    const backend = daemon()
+    const old = seed('chat_old')
+    backend.records.set('chat_cli', { ...old, id: 'chat_cli' })
+    fs.writeFileSync(path.join(root(), 'chat_cli.json.imported'), '')
+    await backend.launch().start()
+    seed('chat_stale')
+    backend.records.set('chat_later', { ...old, id: 'chat_later' })
+    fs.writeFileSync(path.join(root(), 'chat_later.json.imported'), '')
+    const next = backend.launch()
+    await next.start()
+    expect((await next.list()).map(r => r.id).sort()).toEqual(['chat_cli', 'chat_later', 'chat_old'])
+    expect(backend.uploads).toEqual(['chat_old'])
+    expect(backend.request.mock.calls.some(([r]) => r.method === 'DELETE')).toBe(false)
+  })
+
   it('N5 lists migrated summaries without the daemon, never presenting an empty transcript', async () => {
     const old = seed('chat_a')
     const backend = daemon()
@@ -1339,7 +1360,7 @@ describe('R-31b', () => {
     await first.organize(old.id, { archived: true })
     const next = backend.launch()
     backend.request.mockClear()
-    const expected = [{ id: old.id, title: '改名后', archived_at: old.updated_at }]
+    const expected = [{ id: old.id, title: '改名后', archived_at: old.updated_at, legacy_readonly: true }]
     expect(await next.list()).toMatchObject(expected)
     await expect(next.get(old.id)).rejects.toThrow()
     expect(backend.request).not.toHaveBeenCalled()
@@ -1350,6 +1371,48 @@ describe('R-31b', () => {
     backend.request.mockRejectedValueOnce(new Error('offline'))
     expect(await next.list()).toMatchObject(expected)
     expect((await next.get(old.id))?.messages).toHaveLength(2)
+    backend.records.get(old.id)!.title = '内核改名'
+    expect(await next.list()).toMatchObject([{ title: '内核改名' }])
+    expect((await next.list())[0].legacy_readonly).toBeFalsy()
+    backend.records.delete(old.id)
+    expect(await next.list()).toEqual([])
+    expect(await next.get(old.id)).toBeNull()
+  })
+
+  it('keeps v3 read-only before readiness and after failed startup, then recovers', async () => {
+    const old = seed('chat_a')
+    const backend = daemon()
+    const history = backend.launch()
+    const offline = async () => {
+      expect(await history.list()).toMatchObject([{ id: old.id, legacy_readonly: true }])
+      expect(() => history.local().save(old)).toThrow()
+      await expect(history.setTitle(old.id, '离线', 'user')).rejects.toThrow()
+      await expect(history.organize(old.id, { archived: true })).rejects.toThrow()
+      await expect(history.routing.create({ title: '日报', title_source: 'schedule', initiator: 'schedule' })).rejects.toThrow()
+      await expect(history.delete(old.id)).rejects.toThrow()
+      await expect(history.clear()).rejects.toThrow()
+      expect(createChatHistoryStore(dir).get(old.id)).toEqual(old)
+    }
+    await offline()
+    const online = backend.request.getMockImplementation()!
+    backend.request.mockRejectedValue(new Error('offline'))
+    await expect(history.start()).rejects.toThrow()
+    await offline()
+    backend.request.mockImplementation(online)
+    await history.start()
+    expect(await history.kernel()).toBe(true)
+    expect(await history.setTitle(old.id, '恢复', 'user')).toMatchObject({ title: '恢复' })
+  })
+
+  it('never clears using a cached list after a failed refresh', async () => {
+    const backend = daemon()
+    const old = seed('chat_a')
+    const history = backend.launch()
+    await history.start()
+    backend.request.mockClear().mockRejectedValueOnce(new Error('offline'))
+    await expect(history.clear()).rejects.toThrow('offline')
+    expect(backend.request).toHaveBeenCalledTimes(1)
+    expect((await history.list()).map(row => row.id)).toEqual([old.id])
   })
 
   it('N1 keeps only the mismatched conversation on read-only v3', async () => {
@@ -1405,12 +1468,16 @@ describe('R-31b', () => {
     const backend = daemon()
     const row = record('sess_01KQ00X1K609V3PDBC6D8W67CC', '2026-12-27T00:00:00Z', '')
     backend.records.set(row.id, { ...row, messages: [] })
+    const original = backend.request.getMockImplementation()!
+    backend.request.mockImplementation(async req => req.path.endsWith(row.id + '/messages')
+      ? { ok: true, data: { messages: [{ role: 'user', content: '独立运行', run_id: 'run_old' }] } }
+      : original(req))
     const history = backend.launch()
     await history.start()
     expect(await history.list()).toEqual([])
     const id = 'sess_01KQ00X1K609V3PDBC6D8W67CD'
     backend.records.set(id, { ...row, id, messages: row.messages.slice(0, 1) })
-    expect(await history.list()).toEqual([])
+    expect((await history.list()).map(r => r.id)).toEqual([id])
   })
 
   it('clears each session but keeps local copies on conflict until successful deletion', async () => {
@@ -1423,14 +1490,14 @@ describe('R-31b', () => {
     backend.fail.add('chat_a')
     await expect(history.clear()).rejects.toThrow('session_conflict')
     expect([...backend.records.keys()]).toEqual(['chat_a'])
-    expect(fs.readdirSync(root()).sort()).toEqual(['chat_a.json', 'chat_a.json.123.imported', 'chat_a.json.imported'])
+    expect(fs.readdirSync(root()).sort()).toEqual(['.v3-migrated', 'chat_a.json', 'chat_a.json.123.imported', 'chat_a.json.imported'])
     backend.fail.clear()
     await history.delete('chat_a')
-    expect(fs.readdirSync(root())).toEqual([])
+    expect(fs.readdirSync(root())).toEqual(['.v3-migrated'])
     expect(await history.list()).toEqual([])
   })
 
-  it('U-1 keeps v3 intact, reads kernel history after restart and requires local membership', async () => {
+  it('U-1 and U-2 keep kernel titles, archive and messages after moving chat-history away', async () => {
     const old = seed('chat_a')
     const file = path.join(root(), 'chat_a.json')
     const before = fs.readFileSync(file, 'utf8')
@@ -1453,10 +1520,15 @@ describe('R-31b', () => {
     expect((await again.get(old.id))?.messages.map(m => m.content)).toEqual(['你好', 'hi'])
     expect(await again.search('你好')).toMatchObject([{ id: old.id, hits: 1 }])
     fs.renameSync(root(), root() + '-aside')
-    const unknown = backend.launch()
-    await unknown.start()
-    expect(await unknown.list()).toEqual([])
-    expect(fs.existsSync(root())).toBe(false)
+    backend.records.set('chat_cli', record('chat_cli', '2026-12-27T00:00:00Z', ''))
+    const restored = backend.launch()
+    await restored.start()
+    expect(await restored.list()).toMatchObject([
+      { id: 'chat_cli', title: '' },
+      { id: old.id, title: '新标题', archived_at: old.updated_at },
+    ])
+    expect((await restored.get(old.id))?.messages.map(m => m.content)).toEqual(['你好', 'hi'])
+    expect(backend.uploads).toEqual([old.id])
   })
 
   it.each(['delete', 'clear'] as const)('rejects legacy %s in kernel mode', async action => {
@@ -1466,7 +1538,7 @@ describe('R-31b', () => {
     expect(() => history.local()[action]('chat_a')).toThrow()
   })
 
-  it('U-2 isolates partial failure and retries just the missing marker', async () => {
+  it('isolates partial failure and retries just the missing marker', async () => {
     seed('chat_a')
     seed('chat_b', '2026-11-08T02:00:00.000Z')
     const backend = daemon()
@@ -1474,8 +1546,10 @@ describe('R-31b', () => {
     const first = backend.launch()
     await first.start()
     expect(await first.kernel()).toBe(true)
-    expect((await first.list()).map(r => r.id)).toEqual(['chat_b', 'chat_a'])
-    expect((await first.get('chat_b'))?.messages).toHaveLength(2)
+    expect((await first.list()).map(r => r.id)).toEqual(['chat_a'])
+    expect(await first.get('chat_b')).toBeNull()
+    await expect(first.delete('chat_b')).rejects.toThrow()
+    expect(createChatHistoryStore(dir).get('chat_b')?.messages).toHaveLength(2)
     backend.fail.clear()
     const second = backend.launch()
     await second.start()
@@ -1497,7 +1571,7 @@ describe('R-31b', () => {
     await history.start()
     expect(await history.kernel()).toBe(true)
     expect(backend.request.mock.calls.map(([r]) => r.path)).toEqual(['/api/v1/sessions'])
-    expect(await history.list()).toHaveLength(1)
+    expect(await history.list()).toEqual([])
   })
 
   it('keeps v3 when the imported session lacks a message', async () => {
@@ -1532,9 +1606,9 @@ describe('R-31b', () => {
     backend.request.mockResolvedValueOnce({ ok: true, data: { sessions: [
       row, { ...row, id: runSession }, { ...row, id: 'chat_cli', channel: 'cli' },
       { ...row, id: 'chat_bound', workspace_id: 'ws_1' }, { ...row, id: 'chat_other', channel: 'wechat' },
-      { ...row, id: '../path' },
+      { ...row, id: 'chat_acp', channel: 'acp' }, { ...row, id: '../path' },
     ] } })
-    expect((await history.list()).map(r => r.id)).toEqual(['chat_a', runSession])
+    expect((await history.list()).map(r => r.id)).toEqual(['chat_a', runSession, 'chat_cli'])
     backend.request.mockResolvedValueOnce({ ok: true, data: { messages: [
       { role: 'user', content: '问题', created_at: row.created_at },
       { role: 'tool', content: 'hidden' }, { role: 'assistant', content: null },
@@ -1561,6 +1635,14 @@ describe('R-31b', () => {
     next.local().markSeen(id)
     next.local().clearPending(id, 'ask')
     expect(await next.list()).toMatchObject([{ id, unseen: [], pending: [] }])
+    const group_id = next.local().createGroup('提醒').groups[0].id
+    await next.organize(id, { group_id })
+    next.routing.appendRun(id, 'run_next', 'schedule')
+    expect(await next.list()).toMatchObject([{ id, group_id, unseen: ['run_next'] }])
+    fs.renameSync(root(), root() + '-aside')
+    const restored = backend.launch()
+    await restored.start()
+    expect(await restored.list()).toMatchObject([{ id, title: '日报', group_id: null, unseen: [] }])
   })
 
   it('keeps the first prompt as a prompt title until a rename', async () => {
