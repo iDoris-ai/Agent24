@@ -32,7 +32,7 @@ describe('iDoris response validation', () => {
     expect(() => parseEngines(value)).toThrow(invalidResponse)
   })
   it('accepts degraded recovery snapshots and keeps separate failure counters', () => {
-    const recovery = { ...status, state: 'degraded', crashes: 6, hangs: 2, circuit_open: true }
+    const recovery = { ...status, state: 'degraded', crashes: 6, hangs: 2, circuit_open: true, next_retry_at: '2026-12-28T12:00:00Z' }
     expect(parseStatus(recovery)).toEqual(recovery)
   })
   it('accepts complete valid snapshots', () => {
