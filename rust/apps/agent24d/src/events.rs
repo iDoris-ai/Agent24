@@ -40,10 +40,11 @@ const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// disconnected to reconcile via REST (v1 has no replay).
 const BUS_CAPACITY: usize = 4096;
 
+/// Run IDs from one enrolled MCP or ACP bridge, shared across renewals.
 #[derive(Clone, Default)]
-pub(crate) struct AcpRuns(Arc<Mutex<HashSet<String>>>);
+pub(crate) struct BridgeRuns(Arc<Mutex<HashSet<String>>>);
 
-impl AcpRuns {
+impl BridgeRuns {
     pub(crate) fn same_bridge(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -52,6 +53,14 @@ impl AcpRuns {
         if let Ok(mut runs) = self.0.lock() {
             runs.insert(id.to_owned());
         }
+    }
+
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.0.lock().is_ok_and(|runs| runs.contains(id))
+    }
+
+    pub(crate) fn ids(&self) -> HashSet<String> {
+        self.0.lock().map(|runs| runs.clone()).unwrap_or_default()
     }
 
     fn permits(&self, body: &EventBody) -> bool {
@@ -64,7 +73,7 @@ impl AcpRuns {
             EventBody::RunCancelled(p) => &p.run_id,
             _ => return false,
         };
-        self.0.lock().is_ok_and(|runs| runs.contains(id))
+        self.contains(id)
     }
 }
 
@@ -146,7 +155,7 @@ enum HeldAuth {
         store: CapabilityStore,
         token: CapabilityToken,
         watch: CapabilityWatch,
-        acp_runs: Option<AcpRuns>,
+        bridge_runs: Option<BridgeRuns>,
         last_process_scan: tokio::time::Instant,
     },
 }
@@ -156,14 +165,14 @@ impl HeldAuth {
         store: CapabilityStore,
         token: CapabilityToken,
     ) -> Result<Self, crate::capabilities::CapabilityError> {
-        let acp_runs =
+        let bridge_runs =
             store.events_subscription_open(&token, crate::capabilities::unix_now(), true, None)?;
         let watch = store.watch();
         Ok(Self::Capability {
             store,
             token,
             watch,
-            acp_runs,
+            bridge_runs,
             last_process_scan: tokio::time::Instant::now(),
         })
     }
@@ -175,7 +184,7 @@ impl HeldAuth {
         let Self::Capability {
             store,
             token,
-            acp_runs,
+            bridge_runs,
             last_process_scan,
             ..
         } = self
@@ -188,7 +197,7 @@ impl HeldAuth {
                 token,
                 crate::capabilities::unix_now(),
                 scan,
-                acp_runs.as_ref(),
+                bridge_runs.as_ref(),
             )
             .is_ok();
         if scan {
@@ -304,7 +313,7 @@ async fn client_loop(
                             close_unauthorized(&mut socket).await;
                             break;
                         }
-                        if let HeldAuth::Capability { acp_runs: Some(runs), .. } = &gate
+                        if let HeldAuth::Capability { bridge_runs: Some(runs), .. } = &gate
                             && !runs.permits(&body)
                         {
                             continue;

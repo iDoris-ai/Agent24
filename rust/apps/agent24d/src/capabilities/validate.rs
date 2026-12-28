@@ -30,8 +30,8 @@ impl CapabilityStore {
         token: &CapabilityToken,
         now: UnixSeconds,
         scan_process: bool,
-        held_runs: Option<&crate::events::AcpRuns>,
-    ) -> Result<Option<crate::events::AcpRuns>, CapabilityError> {
+        held_runs: Option<&crate::events::BridgeRuns>,
+    ) -> Result<Option<crate::events::BridgeRuns>, CapabilityError> {
         self.with_live_record(token, scan_process, held_runs, |record, epoch| {
             self.validate_record(
                 record,
@@ -40,7 +40,7 @@ impl CapabilityStore {
                 now,
                 epoch,
             )?;
-            Ok(record.acp_runs.clone())
+            Ok(record.bridge_runs.clone())
         })
     }
 
@@ -48,7 +48,7 @@ impl CapabilityStore {
         &self,
         token: &CapabilityToken,
         scan_process: bool,
-        held_runs: Option<&crate::events::AcpRuns>,
+        held_runs: Option<&crate::events::BridgeRuns>,
         body: impl FnOnce(&Record, u64) -> Result<T, CapabilityError>,
     ) -> Result<T, CapabilityError> {
         let digest = digest(token);
@@ -66,7 +66,7 @@ impl CapabilityStore {
             .or_else(|| {
                 let held = held_runs?;
                 state.records.iter().find(|(_, row)| {
-                    row.acp_runs
+                    row.bridge_runs
                         .as_ref()
                         .is_some_and(|runs| runs.same_bridge(held))
                 })
