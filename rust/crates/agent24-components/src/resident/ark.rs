@@ -92,6 +92,15 @@ impl Ark {
         }
     }
 
+    /// What the private lock declares, in the generic terms the kernel reads: the
+    /// content catalog, and the reader as the component's interface.
+    pub fn declared(&self) -> (ContentCatalog, Option<crate::lock::Ui>) {
+        let ui = crate::lock::Ui {
+            path: self.run.ready_http_path.clone(),
+        };
+        (self.catalog(), Some(ui))
+    }
+
     pub fn installed(&self, base: &Path) -> bool {
         let runtime = base.join("runtime");
         fs::read(runtime.join(".installed.json"))

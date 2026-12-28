@@ -4,6 +4,11 @@
 //! `agent24_components::resident`; this file only registers locks and maps HTTP.
 //!
 //! iDoris and Hyphae keep their own install and start paths and are not listed here.
+//!
+//! When a component runs is the lock's `start` declaration and nothing else
+//! (COMPONENT-SPEC-v1 甲.9): [`spawn_after_ready`] starts the `background` ones once the
+//! kernel is ready and stops idle `on_demand` ones; `POST .../ensure` starts an
+//! `on_demand` one when a shell needs it.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -15,6 +20,7 @@ use agent24_components::{
 };
 use agent24_domain::http::error_response;
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -135,6 +141,73 @@ async fn run(state: &AppState, id: &str, action: Action) -> Response {
     })
 }
 
+/// After the ready line, and awaited by nothing: start what declares
+/// `start: background`, and from now on stop `on_demand` components nobody uses.
+/// `serve` calls it once.
+pub fn spawn_after_ready(
+    registry: &Arc<ResidentRegistry>,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    if cancel.is_cancelled() {
+        return;
+    }
+    drop(registry.start_background());
+    drop(registry.spawn_idle_monitor(cancel));
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct EnsureBody {
+    /// A lease this caller already holds: renew it instead of taking a new one.
+    lease: Option<String>,
+    /// Give `lease` back. Starts nothing.
+    #[serde(default)]
+    release: bool,
+}
+
+/// `POST /api/v1/components/{id}/ensure`: returns at once with `not_installed`,
+/// `starting` or `ready`. Never installs and never waits for the component.
+pub async fn ensure(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    body: Bytes,
+) -> Response {
+    let Some(component) = state.resident_components.get(&id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "No component with a resident lock has this id",
+        );
+    };
+    let invalid =
+        |message: &str| error_response(StatusCode::BAD_REQUEST, "invalid_request", message);
+    let body: EnsureBody = if body.is_empty() {
+        EnsureBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(body) => body,
+            Err(e) => return invalid(&format!("invalid body: {e}")),
+        }
+    };
+    if body
+        .lease
+        .as_deref()
+        .is_some_and(|lease| !agent24_components::resident::lease_id_ok(lease))
+    {
+        return invalid("invalid lease");
+    }
+    if body.release {
+        return match body.lease.as_deref() {
+            Some(lease) => Json(component.release_lease(lease)).into_response(),
+            None => invalid("release needs a lease"),
+        };
+    }
+    match component.ensure(body.lease.as_deref()) {
+        Ok(ensured) => Json(ensured).into_response(),
+        Err(e) => respond(Err(e)),
+    }
+}
+
 pub async fn install(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
     run(&state, &id, Action::Install).await
 }
@@ -146,6 +219,9 @@ pub async fn start(State(state): State<AppState>, UrlPath(id): UrlPath<String>) 
 pub async fn stop(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
     run(&state, &id, Action::Stop).await
 }
+
+#[cfg(test)]
+mod ensure_tests;
 
 #[cfg(test)]
 mod tests {
@@ -323,6 +399,11 @@ PY
         assert_eq!(rows[0]["state"], "ready");
         assert_eq!(rows[0]["form"], "resident");
         assert!(rows[0]["detail"]["port"].as_u64().is_some());
+        // The private lock's reader is projected as the generic `ui.url`.
+        assert_eq!(
+            rows[0]["ui"]["url"],
+            format!("http://127.0.0.1:{}/", rows[0]["detail"]["port"])
+        );
     }
 
     #[test]

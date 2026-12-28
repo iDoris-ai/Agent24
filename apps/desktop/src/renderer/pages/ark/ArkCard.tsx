@@ -43,7 +43,15 @@ export function ArkCard() {
       .then((s) => { if (alive) setStatus(s) })
       .catch(() => { /* 主进程不可用：保持加载态，不伪造状态 */ })
     const unsubscribe = ark().onArkProgress((s) => setStatus(s))
-    return () => { alive = false; unsubscribe() }
+    // 页面开着期间算「在用」：内核按需把阅读器起起来，关掉页面后空闲自动停。
+    ark().arkEnter()
+      .then((s) => { if (alive) setStatus(s) })
+      .catch(() => { /* 起不来不挡页面：点「打开」时会再试并给出原因 */ })
+    return () => {
+      alive = false
+      unsubscribe()
+      void ark().arkLeave().catch(() => undefined)
+    }
   }, [])
 
   /** 调一个方舟接口，用它返回的状态刷新界面。 */
@@ -98,8 +106,8 @@ export function ArkCard() {
             {t('resumeDefault')}
           </Button>
         )}
-        <Button type="button" variant="primary" disabled={busy} onClick={() => void run(() => ark().arkOpen())}>
-          {t('open')}
+        <Button type="button" variant="primary" disabled={busy || status.starting} onClick={() => void run(() => ark().arkOpen())}>
+          {status.starting ? t('starting') : t('open')}
         </Button>
       </>
     )
