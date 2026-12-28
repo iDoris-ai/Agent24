@@ -232,6 +232,8 @@ impl RunManager {
         binding: Option<String>,
     ) {
         let draft = Approval {
+            tool_fingerprint: None,
+            definition_changed: false,
             id: format!("apr_{}", agent24_core::util::ulid()),
             run_id: run.id.clone(),
             tool_call_id: call.id,
@@ -683,25 +685,36 @@ impl RunManager {
                         )));
                     }
                 };
-                self.tools
-                    .settle_resumed(
-                        &call.name,
-                        &ctx,
-                        &approval.payload,
-                        &approval.id,
-                        &decision,
-                        approval.standing_target.as_deref(),
-                    )
-                    .await;
-                // Run EXACTLY what was approved — the payload the human signed
-                // off (assess_restore already proved it equals the thread's
-                // rebuilt input), so using it directly makes "run A, not B"
-                // structural rather than a re-parse we must trust.
-                let outcome = match self
+                // D③-S1: the human approved the tool as it was defined when
+                // they were asked. If its definition has changed since, the
+                // approval covers neither the call nor a grant: ask again.
+                let still_defined = self
                     .tools
-                    .execute_preapproved(&call.name, &ctx, &approval.payload, cancel)
-                    .await
-                {
+                    .check_approved_definition(&call.name, approval.tool_fingerprint.as_deref());
+                let settled = match still_defined {
+                    Err(stale) => Err(stale),
+                    Ok(()) => {
+                        self.tools
+                            .settle_resumed(
+                                &call.name,
+                                &ctx,
+                                &approval.payload,
+                                &approval.id,
+                                &decision,
+                                approval.standing_target.as_deref(),
+                            )
+                            .await;
+                        // Run EXACTLY what was approved — the payload the human
+                        // signed off (assess_restore already proved it equals
+                        // the thread's rebuilt input), so using it directly
+                        // makes "run A, not B" structural rather than a
+                        // re-parse we must trust.
+                        self.tools
+                            .execute_preapproved(&call.name, &ctx, &approval.payload, cancel)
+                            .await
+                    }
+                };
+                let outcome = match settled {
                     // The approval names no grant (K1-6a-G §2.3): ask again,
                     // with the run shown as awaiting that answer, as a fresh
                     // call would be.

@@ -984,8 +984,9 @@ impl Store {
         sqlx::query(
             "INSERT INTO approvals (id, run_id, tool_call_id, kind, summary, payload,
                                     available_decisions, standing_target, status, decision, expires_at,
-                                    created_at, decided_at, reminders_sent)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    created_at, decided_at, reminders_sent, tool_fingerprint,
+                                    definition_changed)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&approval.id)
         .bind(&approval.run_id)
@@ -1007,6 +1008,8 @@ impl Store {
         .bind(&approval.created_at)
         .bind(&approval.decided_at)
         .bind(approval.kind == Approval::SCHEDULED_DRAFT)
+        .bind(&approval.tool_fingerprint)
+        .bind(approval.definition_changed)
         .execute(&mut *tx)
         .await?;
         if approval.kind == Approval::SCHEDULED_DRAFT {
@@ -1048,6 +1051,8 @@ impl Store {
 
     fn row_to_approval(r: &SqliteRow) -> Result<Approval> {
         Ok(Approval {
+            tool_fingerprint: r.get("tool_fingerprint"),
+            definition_changed: r.get("definition_changed"),
             id: r.get("id"),
             run_id: r.get("run_id"),
             tool_call_id: r.get("tool_call_id"),
@@ -1614,11 +1619,17 @@ impl Store {
     // ── Standing grants (H4) ─────────────────────────────────────────────────
 
     /// Record a target-scoped pre-authorisation. Idempotent on the natural key.
+    /// Granting again after the tool's definition changed (D③-S1) keeps the
+    /// row and its id and records the fingerprint the user has now confirmed.
     pub async fn insert_standing_grant(&self, grant: &StandingGrant) -> Result<()> {
         sqlx::query(
-            "INSERT INTO standing_grants (id, scope_kind, scope_id, tool, target, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?) \
-             ON CONFLICT(scope_kind, scope_id, tool, target) DO NOTHING",
+            "INSERT INTO standing_grants \
+               (id, scope_kind, scope_id, tool, target, created_at, tool_fingerprint) \
+             VALUES (?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(scope_kind, scope_id, tool, target) DO UPDATE SET \
+               tool_fingerprint = excluded.tool_fingerprint, \
+               created_at = excluded.created_at \
+             WHERE standing_grants.tool_fingerprint IS NOT excluded.tool_fingerprint",
         )
         .bind(&grant.id)
         .bind(&grant.scope_kind)
@@ -1626,6 +1637,7 @@ impl Store {
         .bind(&grant.tool)
         .bind(&grant.target)
         .bind(&grant.created_at)
+        .bind(&grant.tool_fingerprint)
         .execute(self.pool())
         .await?;
         Ok(())
@@ -1635,7 +1647,39 @@ impl Store {
     ///
     /// Exact match on all four columns — a standing grant never widens by
     /// prefix, glob, or case. "#ops-alerts" does not authorise "#ops-alerts-2".
+    ///
+    /// `tool_fingerprint` is the calling tool's current definition fingerprint
+    /// (D③-S1). The row must carry the same one: a tool that has a
+    /// fingerprint matches only a grant given for that definition, and a
+    /// tool that has none matches only a grant recorded without one.
     pub async fn standing_grant_exists(
+        &self,
+        scope_kind: &str,
+        scope_id: &str,
+        tool: &str,
+        target: &str,
+        tool_fingerprint: Option<&str>,
+    ) -> Result<bool> {
+        let row = sqlx::query(
+            "SELECT 1 AS hit FROM standing_grants \
+             WHERE scope_kind = ? AND scope_id = ? AND tool = ? AND target = ? \
+               AND tool_fingerprint IS ?",
+        )
+        .bind(scope_kind)
+        .bind(scope_id)
+        .bind(tool)
+        .bind(target)
+        .bind(tool_fingerprint)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(row.is_some())
+    }
+
+    /// Whether a grant is recorded for this (scope, tool, target) at all,
+    /// whatever definition it was given for. After [`Self::standing_grant_exists`]
+    /// said no for a tool that has a fingerprint, `true` here means the grant
+    /// is there and the tool's definition has changed since.
+    pub async fn standing_grant_recorded(
         &self,
         scope_kind: &str,
         scope_id: &str,
@@ -1678,6 +1722,7 @@ impl Store {
             tool: r.get("tool"),
             target: r.get("target"),
             created_at: r.get("created_at"),
+            tool_fingerprint: r.get("tool_fingerprint"),
         }
     }
 
@@ -1853,11 +1898,62 @@ impl Store {
     }
 
     pub async fn delete_risk_override(&self, pattern: &str) -> Result<bool> {
+        let mut tx = self.pool().begin().await?;
         let result = sqlx::query("DELETE FROM risk_overrides WHERE pattern = ?")
             .bind(pattern)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM risk_override_bindings WHERE pattern = ?")
+            .bind(pattern)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// Record which tools, at which definition fingerprints, the rule
+    /// `pattern` is confirmed for (D③-S1), replacing what was recorded
+    /// before. `bindings` are `(tool, fingerprint)`. Same rule as
+    /// [`Self::set_risk_override`]: only an explicit user action calls this.
+    pub async fn replace_risk_override_bindings(
+        &self,
+        pattern: &str,
+        bindings: &[(String, String)],
+    ) -> Result<()> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("DELETE FROM risk_override_bindings WHERE pattern = ?")
+            .bind(pattern)
+            .execute(&mut *tx)
+            .await?;
+        for (tool, fingerprint) in bindings {
+            sqlx::query(
+                "INSERT INTO risk_override_bindings (pattern, tool, fingerprint) \
+                 VALUES (?, ?, ?) \
+                 ON CONFLICT(pattern, tool) DO UPDATE SET fingerprint = excluded.fingerprint",
+            )
+            .bind(pattern)
+            .bind(tool)
+            .bind(fingerprint)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn list_risk_override_bindings(&self) -> Result<Vec<RiskOverrideBinding>> {
+        let rows =
+            sqlx::query("SELECT * FROM risk_override_bindings ORDER BY pattern ASC, tool ASC")
+                .fetch_all(self.pool())
+                .await?;
+        Ok(rows
+            .iter()
+            .map(|r| RiskOverrideBinding {
+                pattern: r.get("pattern"),
+                tool: r.get("tool"),
+                fingerprint: r.get("fingerprint"),
+            })
+            .collect())
     }
 
     /// All rules, most specific first (see `agent24_policy::overrides`).
@@ -1901,6 +1997,18 @@ pub struct StandingGrant {
     /// The exact value of the tool's declared target argument.
     pub target: String,
     pub created_at: String,
+    /// The tool's definition fingerprint when the grant was given (D③-S1).
+    /// `None` for a tool that has none, and for every row older than the
+    /// column.
+    pub tool_fingerprint: Option<String>,
+}
+
+/// One MCP tool a risk override was confirmed for (D③-S1).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RiskOverrideBinding {
+    pub pattern: String,
+    pub tool: String,
+    pub fingerprint: String,
 }
 
 /// One message of a run's durable conversation thread (H3/G1 foundation).

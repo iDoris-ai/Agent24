@@ -513,6 +513,8 @@ mod tests {
 
     fn approval(id: &str, decisions: &[&str]) -> Approval {
         Approval {
+            tool_fingerprint: None,
+            definition_changed: false,
             id: id.to_owned(),
             run_id: "run_1".to_owned(),
             tool_call_id: "tc_1".to_owned(),

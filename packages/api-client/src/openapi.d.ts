@@ -4007,6 +4007,13 @@ export interface components {
              *     ]
              */
             available_decisions: string[];
+            /** @description The definition fingerprint the tool had when this approval was asked (see ToolInfo.definition_fingerprint). Absent for tools that have none. A decided approval is not applied after a restart if the tool's fingerprint is no longer this one; the call is asked again. */
+            tool_fingerprint?: string;
+            /**
+             * @description True when the user had already given this tool a standing grant for this target, or a risk override, and the call is asked again because the tool's definition has changed since. Omitted when false.
+             * @default false
+             */
+            definition_changed: boolean;
             status: components["schemas"]["ApprovalStatus"];
             /** @description Set once resolved */
             decision: components["schemas"]["Decision"] | null;
@@ -4334,6 +4341,11 @@ export interface components {
              * @default false
              */
             requires_approval: boolean;
+            /**
+             * @description Digest of the tool's definition (name, description, input schema, declared target argument) and of the configuration of the server it comes from. Only external MCP tools have one. A standing grant or a risk override given to such a tool applies only while this value is unchanged.
+             * @example sha256:5b0c…
+             */
+            definition_fingerprint?: string;
         };
         /**
          * @description A tool's intrinsic side-effect category (H1). Each class earns a different exemption path, which is the reason for the split: only `external` may ever be covered by a target-scoped standing grant; `exec` is asked every time. `read` covers network reads (an http GET changes nothing) — exfiltration is a taint concern, not a side effect. Omitted by a pre-H1 daemon, in which case treat it as `external`.
@@ -4358,6 +4370,11 @@ export interface components {
             target: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * @description True when the tool is registered now with a definition other than the one this grant was given for (or the grant predates recorded definitions). A stale grant is kept but no longer matches: the next call asks again, and approving for the target renews it. Only judged for tools that have a definition fingerprint and are registered at the moment of the request.
+             * @default false
+             */
+            stale: boolean;
         };
         RiskOverride: {
             /**
@@ -4375,6 +4392,11 @@ export interface components {
             source: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * @description True when the pattern matches, by name, a registered external tool it was not confirmed for at that tool's current definition: the definition changed, the server added the tool later, or the rule predates recorded definitions. Such a tool keeps its declared class. Writing the rule again (PUT) confirms it for every tool it matches at that moment.
+             * @default false
+             */
+            stale: boolean;
         };
         /** @description One qualified personal-memory assertion, with provenance (M1-T10 / `docs/research/MEMORY-STRATEGY.md` §4.1). */
         MemoryAssertion: {

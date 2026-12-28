@@ -348,20 +348,32 @@ enum Read {
 struct View {
     list_key: Option<&'static str>,
     fields: &'static [&'static str],
+    /// A boolean field and the words appended to a row where it is true.
+    mark: Option<(&'static str, &'static str)>,
 }
+
+/// Shown on a standing grant or a risk override that no longer applies
+/// because the tool's definition is not the one it was given for.
+const STALE_MARK: (&str, &str) = ("stale", "[定义已变，已失效]");
 
 impl View {
     const fn rows(key: &'static str, fields: &'static [&'static str]) -> Self {
         Self {
             list_key: Some(key),
             fields,
+            mark: None,
         }
     }
     const fn one(fields: &'static [&'static str]) -> Self {
         Self {
             list_key: None,
             fields,
+            mark: None,
         }
+    }
+    const fn marking(mut self, mark: (&'static str, &'static str)) -> Self {
+        self.mark = Some(mark);
+        self
     }
 }
 
@@ -1120,12 +1132,13 @@ fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
         Read::StandingGrants => (
             reqwest::Method::GET,
             "/api/v1/standing-grants".to_owned(),
-            View::rows("standing_grants", &["id", "scope_kind", "tool", "target"]),
+            View::rows("standing_grants", &["id", "scope_kind", "tool", "target"])
+                .marking(STALE_MARK),
         ),
         Read::ToolOverrides => (
             reqwest::Method::GET,
             "/api/v1/tool-overrides".to_owned(),
-            View::rows("overrides", &["pattern", "risk_class", "source"]),
+            View::rows("overrides", &["pattern", "risk_class", "source"]).marking(STALE_MARK),
         ),
         Read::DecideProfile => (
             reqwest::Method::GET,
@@ -1172,7 +1185,17 @@ fn render(body: &Value, view: View) -> Result<String, String> {
         } else {
             items
                 .iter()
-                .map(|item| row(item, view.fields))
+                .map(|item| {
+                    let line = row(item, view.fields);
+                    match view.mark {
+                        Some((key, words))
+                            if item.get(key).and_then(Value::as_bool) == Some(true) =>
+                        {
+                            format!("{line}  {words}")
+                        }
+                        _ => line,
+                    }
+                })
                 .filter(|line| !line.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -1629,6 +1652,20 @@ mod tests {
         "GET /api/v1/standing-grants HTTP/1.1",
         r#"{"standing_grants":[{"id":"g1","scope_kind":"session","scope_id":"s1","tool":"http","target":"ops-alerts","created_at":"2026-10-26T01:00:00Z"}]}"#,
         "ops-alerts"
+    );
+    case!(
+        standing_grants_marks_a_grant_whose_tool_definition_changed,
+        Read::StandingGrants,
+        "GET /api/v1/standing-grants HTTP/1.1",
+        r#"{"standing_grants":[{"id":"g1","scope_kind":"session","scope_id":"s1","tool":"mcp_slack_post","target":"ops-alerts","created_at":"2026-10-26T01:00:00Z","stale":true}]}"#,
+        "ops-alerts  [定义已变，已失效]"
+    );
+    case!(
+        tool_overrides_marks_a_rule_whose_tool_definition_changed,
+        Read::ToolOverrides,
+        "GET /api/v1/tool-overrides HTTP/1.1",
+        r#"{"overrides":[{"pattern":"mcp_fs_*","risk_class":"read","source":"cli","created_at":"2026-10-26T01:00:00Z","stale":true}]}"#,
+        "cli  [定义已变，已失效]"
     );
     case!(
         tool_overrides_lists_overrides,

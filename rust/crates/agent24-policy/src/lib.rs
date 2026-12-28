@@ -128,6 +128,9 @@ pub struct ApprovalRequest<'a> {
     pub per_call_approval: bool,
     /// This call's value for the tool's declared target argument, if any.
     pub standing_target: Option<&'a str>,
+    /// The tool's definition fingerprint, for a tool that has one (D③-S1).
+    /// A standing grant matches only at the fingerprint it was given for.
+    pub tool_fingerprint: Option<&'a str>,
     pub summary: String,
     pub payload: Map<String, Value>,
     /// Builtin workspace root for L-APPR-8. Absent means no confirmed root.
@@ -148,6 +151,8 @@ struct GrantCtx {
     scope_id: Option<String>,
     /// The exact target this call named, when it is eligible for a grant.
     target: Option<String>,
+    /// The definition a grant minted here is given for (D③-S1).
+    tool_fingerprint: Option<String>,
 }
 
 /// A `(session, tool)` grant is only still offered for `Read`.
@@ -222,6 +227,7 @@ fn grant_ctx(
     tool: &str,
     risk: RiskClass,
     standing_target: Option<&str>,
+    tool_fingerprint: Option<&str>,
 ) -> GrantCtx {
     let scope = session_id.unwrap_or(run_id).to_owned();
     let durable_scope = grant_scope(session_id, schedule_id);
@@ -236,6 +242,7 @@ fn grant_ctx(
         scope_kind: durable_scope.map(|(kind, _)| kind),
         scope_id: durable_scope.map(|(_, id)| id.to_owned()),
         target: target.map(str::to_owned),
+        tool_fingerprint: tool_fingerprint.map(str::to_owned),
     }
 }
 
@@ -331,6 +338,7 @@ impl ApprovalBroker {
             risk,
             per_call_approval,
             standing_target,
+            tool_fingerprint,
             summary,
             payload,
             workspace_root,
@@ -352,6 +360,7 @@ impl ApprovalBroker {
             } else {
                 standing_target
             },
+            tool_fingerprint,
         );
         let scope = grant_ctx.scope.clone();
         let grant_scope = grant_scope(session_id, schedule_id);
@@ -386,12 +395,18 @@ impl ApprovalBroker {
         }
         let offer_target = grant_ctx.target.as_deref();
 
-        // Standing grant (H4): persistent, and matched on the EXACT target.
+        // Set when this call is asked although the user had authorised the
+        // tool, because its definition is no longer the one they saw (D③-S1).
+        let mut definition_changed: Option<Value> = None;
+
+        // Standing grant (H4): persistent, and matched on the EXACT target —
+        // and, for a tool that has a definition fingerprint, on the exact
+        // definition the grant was given for.
         if !module_per_call && let (Some((kind_s, id)), Some(target)) = (grant_scope, offer_target)
         {
             match self
                 .store
-                .standing_grant_exists(kind_s, id, tool, target)
+                .standing_grant_exists(kind_s, id, tool, target, tool_fingerprint)
                 .await
             {
                 Ok(true) => {
@@ -405,13 +420,47 @@ impl ApprovalBroker {
                     .await;
                     return Verdict::Approved;
                 }
-                Ok(false) => {}
+                Ok(false) => {
+                    if tool_fingerprint.is_some()
+                        && self
+                            .store
+                            .standing_grant_recorded(kind_s, id, tool, target)
+                            .await
+                            .unwrap_or(false)
+                    {
+                        definition_changed = Some(serde_json::json!({
+                            "standing_grant": { "scope_kind": kind_s, "scope_id": id, "target": target },
+                        }));
+                    }
+                }
                 // Fail closed: an unreadable grant table means we ask a human,
                 // never that we assume a grant exists.
                 Err(err) => {
                     tracing::error!("standing grant lookup failed ({err}); asking a human")
                 }
             }
+        }
+        // A risk override that covered this tool under another definition no
+        // longer lowers its class, which is why the call is here at all.
+        if definition_changed.is_none()
+            && let Some(fingerprint) = tool_fingerprint
+            && let Ok(overrides) = overrides::RiskOverrideStore::load(&self.store).await
+            && let overrides::OverrideBinding::NotConfirmed {
+                pattern,
+                changed: true,
+            } = overrides.binding_for(tool, fingerprint)
+        {
+            definition_changed = Some(serde_json::json!({ "risk_override": pattern }));
+        }
+        if let Some(previous) = &definition_changed {
+            self.audit(
+                "mcp.tool_definition_changed",
+                serde_json::json!({
+                    "run_id": run_id, "tool": tool, "tool_call_id": tool_call_id,
+                    "fingerprint": tool_fingerprint, "no_longer_applies": previous,
+                }),
+            )
+            .await;
         }
 
         // Broad session grant. Deliberately NOT consulted for external tools:
@@ -535,6 +584,8 @@ impl ApprovalBroker {
 
         let now = now_iso8601();
         let approval = Approval {
+            tool_fingerprint: tool_fingerprint.map(str::to_owned),
+            definition_changed: definition_changed.is_some(),
             id: format!("apr_{}", ulid()),
             run_id: run_id.to_owned(),
             tool_call_id: tool_call_id.to_owned(),
@@ -705,6 +756,8 @@ impl ApprovalBroker {
         cancel: &CancellationToken,
     ) -> Verdict {
         let approval = Approval {
+            tool_fingerprint: None,
+            definition_changed: false,
             id: format!("apr_{}", ulid()),
             run_id: run_id.to_owned(),
             tool_call_id: tool_call_id.to_owned(),
@@ -727,6 +780,7 @@ impl ApprovalBroker {
             scope_kind: None,
             scope_id: None,
             target: None,
+            tool_fingerprint: None,
         };
         self.run_pending_approval(
             approval,
@@ -800,6 +854,7 @@ impl ApprovalBroker {
         scope_id: &str,
         tool: &str,
         target: &str,
+        tool_fingerprint: Option<&str>,
     ) {
         let grant = agent24_store::StandingGrant {
             id: format!("sg_{}", ulid()),
@@ -808,6 +863,7 @@ impl ApprovalBroker {
             tool: tool.to_owned(),
             target: target.to_owned(),
             created_at: now_iso8601(),
+            tool_fingerprint: tool_fingerprint.map(str::to_owned),
         };
         match self.store.insert_standing_grant(&grant).await {
             Ok(()) => {
@@ -858,8 +914,15 @@ impl ApprovalBroker {
                     ctx.target.as_deref(),
                 ) {
                     (Some(kind), Some(id), Some(target)) => {
-                        self.record_standing_grant(approval_id, kind, id, &ctx.tool, target)
-                            .await;
+                        self.record_standing_grant(
+                            approval_id,
+                            kind,
+                            id,
+                            &ctx.tool,
+                            target,
+                            ctx.tool_fingerprint.as_deref(),
+                        )
+                        .await;
                         Verdict::Approved
                     }
                     _ => {
@@ -1014,6 +1077,7 @@ impl ApprovalGate for BrokerGate {
             &info.name,
             info.risk_class,
             standing_target,
+            info.definition_fingerprint.as_deref(),
         );
         let _ = self
             .broker
@@ -1073,6 +1137,7 @@ impl ApprovalGate for BrokerGate {
                     per_call_approval: info.source == "module"
                         && info.risk_class.requires_approval(),
                     standing_target,
+                    tool_fingerprint: info.definition_fingerprint.as_deref(),
                     summary,
                     payload: input.clone(),
                     workspace_root: ctx.confirmed_write_root(),
@@ -1125,6 +1190,7 @@ mod tests {
             risk,
             per_call_approval: false,
             standing_target: None,
+            tool_fingerprint: None,
             summary,
             payload,
             workspace_root: None,
@@ -1421,6 +1487,8 @@ mod tests {
         let id = "apr_expired";
         store
             .insert_approval(&Approval {
+                tool_fingerprint: None,
+                definition_changed: false,
                 id: id.to_owned(),
                 run_id: "run_1".to_owned(),
                 tool_call_id: "tc_1".to_owned(),
@@ -1471,6 +1539,8 @@ mod tests {
         seed_run(&store, "run_1").await;
         store
             .insert_approval(&Approval {
+                tool_fingerprint: None,
+                definition_changed: false,
                 id: "apr_expired".to_owned(),
                 run_id: "run_1".to_owned(),
                 tool_call_id: "tc_1".to_owned(),
@@ -1783,6 +1853,7 @@ mod tests {
                 tool: "fs_write".to_owned(),
                 target: safe.canonicalize().unwrap().to_str().unwrap().to_owned(),
                 created_at: now_iso8601(),
+                tool_fingerprint: None,
             })
             .await
             .unwrap();
@@ -2397,6 +2468,7 @@ mod tests {
             risk: RiskClass::External,
             per_call_approval: false,
             standing_target: target,
+            tool_fingerprint: None,
             summary: "post a message".to_owned(),
             payload: Map::new(),
             workspace_root: None,
@@ -2483,6 +2555,7 @@ mod tests {
                 tool: "mcp_slack_post".to_owned(),
                 target: "#ops".to_owned(),
                 created_at: now_iso8601(),
+                tool_fingerprint: None,
             })
             .await
             .unwrap();
@@ -2534,7 +2607,7 @@ mod tests {
         assert_eq!(waiter.await.unwrap(), Verdict::Approved);
         assert!(
             store
-                .standing_grant_exists("schedule", "sch_1", "mcp_slack_post", "#ops")
+                .standing_grant_exists("schedule", "sch_1", "mcp_slack_post", "#ops", None)
                 .await
                 .unwrap()
         );
@@ -2563,7 +2636,7 @@ mod tests {
 
         assert!(
             store
-                .standing_grant_exists("schedule", "sch_1", "mcp_slack_post", "#ops")
+                .standing_grant_exists("schedule", "sch_1", "mcp_slack_post", "#ops", None)
                 .await
                 .unwrap()
         );
@@ -2582,6 +2655,7 @@ mod tests {
                 tool: "mcp_slack_post".to_owned(),
                 target: "#ops".to_owned(),
                 created_at: now_iso8601(),
+                tool_fingerprint: None,
             })
             .await
             .unwrap();
@@ -2647,6 +2721,7 @@ mod tests {
                 tool: "mcp_slack_post".to_owned(),
                 target: "#ops".to_owned(),
                 created_at: now_iso8601(),
+                tool_fingerprint: None,
             })
             .await
             .unwrap();
@@ -2655,6 +2730,203 @@ mod tests {
         assert!(
             store.list_standing_grants().await.unwrap().is_empty(),
             "the grant outlived the automation it belonged to"
+        );
+    }
+
+    // ── D③-S1: a standing grant holds for one tool definition ────────────────
+
+    fn fingerprinted_req(fingerprint: Option<&str>) -> ApprovalRequest<'_> {
+        ApprovalRequest {
+            tool_fingerprint: fingerprint,
+            ..external_req("run_1", Some("ses_1"), None, Some("#ops"))
+        }
+    }
+
+    /// Ask with `fingerprint`; if a card appears, answer it with `answer`.
+    /// Returns the card, or `None` when the call was let through unasked.
+    async fn ask(
+        broker: &Arc<ApprovalBroker>,
+        store: &Store,
+        fingerprint: Option<&'static str>,
+        answer: &str,
+    ) -> Option<Approval> {
+        let b = Arc::clone(broker);
+        let waiter = tokio::spawn(async move {
+            b.request(fingerprinted_req(fingerprint), &CancellationToken::new())
+                .await
+        });
+        for _ in 0..500 {
+            if waiter.is_finished() {
+                assert_eq!(waiter.await.unwrap(), Verdict::Approved);
+                return None;
+            }
+            let pending = store
+                .list_approvals(Some(ApprovalStatus::Pending))
+                .await
+                .unwrap();
+            if let Some(card) = pending.into_iter().next() {
+                let reason = (answer == "deny").then_some("test");
+                broker
+                    .resolve(&card.id, decision(answer, reason))
+                    .await
+                    .unwrap();
+                waiter.await.unwrap();
+                return Some(card);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("neither a verdict nor a card");
+    }
+
+    async fn definition_change_audits(store: &Store) -> Vec<Value> {
+        store
+            .list_audit()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.action == "mcp.tool_definition_changed")
+            .map(|entry| entry.detail)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_standing_grant_is_void_once_the_tool_definition_changes() {
+        let (broker, _events, store) = broker_with_timeout(Duration::from_secs(30)).await;
+        seed_run(&store, "run_1").await;
+
+        let first = ask(&broker, &store, Some("sha256:one"), "approve_for_target")
+            .await
+            .expect("nothing granted yet");
+        assert_eq!(first.tool_fingerprint.as_deref(), Some("sha256:one"));
+        assert!(!first.definition_changed);
+        // Unchanged definition: the grant holds.
+        assert!(
+            ask(&broker, &store, Some("sha256:one"), "deny")
+                .await
+                .is_none()
+        );
+        assert!(definition_change_audits(&store).await.is_empty());
+
+        // Changed definition: asked again, and told why.
+        let again = ask(&broker, &store, Some("sha256:two"), "deny")
+            .await
+            .expect("the grant was for another definition");
+        assert!(again.definition_changed);
+        assert_eq!(again.tool_fingerprint.as_deref(), Some("sha256:two"));
+        assert!(
+            again
+                .available_decisions
+                .iter()
+                .any(|d| d == "approve_for_target")
+        );
+        let audits = definition_change_audits(&store).await;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0]["tool"], "mcp_slack_post");
+        assert_eq!(audits[0]["fingerprint"], "sha256:two");
+        assert_eq!(
+            audits[0]["no_longer_applies"]["standing_grant"]["target"],
+            "#ops"
+        );
+        // The old row is kept until the user decides.
+        assert_eq!(store.list_standing_grants().await.unwrap().len(), 1);
+
+        // Confirming again moves the grant to the new definition only.
+        ask(&broker, &store, Some("sha256:two"), "approve_for_target")
+            .await
+            .expect("still void until renewed");
+        assert!(
+            ask(&broker, &store, Some("sha256:two"), "deny")
+                .await
+                .is_none()
+        );
+        assert!(
+            ask(&broker, &store, Some("sha256:one"), "deny")
+                .await
+                .is_some()
+        );
+    }
+
+    /// A grant from before fingerprints were recorded does not cover a tool
+    /// that has one. The row stays.
+    #[tokio::test]
+    async fn a_grant_recorded_without_a_fingerprint_is_void_for_a_fingerprinted_tool() {
+        let (broker, _events, store) = broker_with_timeout(Duration::from_secs(30)).await;
+        seed_run(&store, "run_1").await;
+        store
+            .insert_standing_grant(&agent24_store::StandingGrant {
+                id: "sg_old".to_owned(),
+                scope_kind: "session".to_owned(),
+                scope_id: "ses_1".to_owned(),
+                tool: "mcp_slack_post".to_owned(),
+                target: "#ops".to_owned(),
+                created_at: now_iso8601(),
+                tool_fingerprint: None,
+            })
+            .await
+            .unwrap();
+        let card = ask(&broker, &store, Some("sha256:one"), "deny")
+            .await
+            .expect("an old grant does not cover a fingerprinted tool");
+        assert!(card.definition_changed);
+        assert_eq!(store.list_standing_grants().await.unwrap()[0].id, "sg_old");
+    }
+
+    /// Regression: a tool without a fingerprint is matched exactly as before,
+    /// and nothing is said about definitions.
+    #[tokio::test]
+    async fn a_tool_without_a_fingerprint_keeps_its_standing_grant() {
+        let (broker, _events, store) = broker_with_timeout(Duration::from_secs(30)).await;
+        seed_run(&store, "run_1").await;
+        let first = ask(&broker, &store, None, "approve_for_target")
+            .await
+            .expect("nothing granted yet");
+        assert_eq!(
+            (first.tool_fingerprint, first.definition_changed),
+            (None, false)
+        );
+        assert!(ask(&broker, &store, None, "deny").await.is_none());
+        assert_eq!(
+            store.list_standing_grants().await.unwrap()[0].tool_fingerprint,
+            None
+        );
+        assert!(definition_change_audits(&store).await.is_empty());
+    }
+
+    /// The card says so when a risk override no longer covers the tool
+    /// because its definition changed, and stays silent for a tool the rule
+    /// was never confirmed for.
+    #[tokio::test]
+    async fn a_card_is_marked_when_a_risk_override_no_longer_covers_the_definition() {
+        let (broker, _events, store) = broker_with_timeout(Duration::from_secs(30)).await;
+        seed_run(&store, "run_1").await;
+        store
+            .set_risk_override("mcp_slack_*", RiskClass::Read, "cli", &now_iso8601())
+            .await
+            .unwrap();
+        let bind = |tool: &str, fingerprint: &str| vec![(tool.to_owned(), fingerprint.to_owned())];
+        // Confirmed for another tool only: this one was never covered.
+        store
+            .replace_risk_override_bindings("mcp_slack_*", &bind("mcp_slack_list", "sha256:l"))
+            .await
+            .unwrap();
+        let never = ask(&broker, &store, Some("sha256:two"), "deny")
+            .await
+            .unwrap();
+        assert!(!never.definition_changed);
+        // Confirmed for this tool at another definition.
+        store
+            .replace_risk_override_bindings("mcp_slack_*", &bind("mcp_slack_post", "sha256:one"))
+            .await
+            .unwrap();
+        let changed = ask(&broker, &store, Some("sha256:two"), "deny")
+            .await
+            .unwrap();
+        assert!(changed.definition_changed);
+        let audits = definition_change_audits(&store).await;
+        assert_eq!(audits.len(), 1);
+        assert_eq!(
+            audits[0]["no_longer_applies"]["risk_override"],
+            "mcp_slack_*"
         );
     }
 }

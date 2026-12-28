@@ -33,6 +33,8 @@
         state
             .store
             .insert_approval(&agent24_protocol::Approval {
+                tool_fingerprint: None,
+                definition_changed: false,
                 id: "apr_expired".to_owned(),
                 run_id: "run_expired".to_owned(),
                 tool_call_id: "tc_expired".to_owned(),
@@ -374,6 +376,7 @@
             },
             per_call_approval: false,
             standing_target: None,
+            tool_fingerprint: None,
             summary,
             payload,
             workspace_root: None,
@@ -405,10 +408,10 @@
         // … and after, the same object the registry resolves against carries it.
         assert_eq!(state.risk_overrides.len(), 1);
         assert_eq!(
-            state.risk_overrides.resolve("mcp_fs_read"),
+            state.risk_overrides.resolve("mcp_fs_read", None),
             Some(agent24_protocol::RiskClass::Read)
         );
-        assert_eq!(state.risk_overrides.resolve("shell_exec"), None);
+        assert_eq!(state.risk_overrides.resolve("shell_exec", None), None);
     }
 
     /// A rule that names a builtin is STORED (the user said it) but must not
@@ -431,7 +434,7 @@
         state.reload_overrides().await;
 
         assert_eq!(
-            state.risk_overrides.resolve("shell_exec"),
+            state.risk_overrides.resolve("shell_exec", None),
             Some(agent24_protocol::RiskClass::Read),
             "the rule is stored and listable"
         );

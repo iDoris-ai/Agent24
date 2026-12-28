@@ -715,6 +715,8 @@ fn parked_assistant() -> OriginatedRunMessage {
 async fn approve_and_resume(env: &ResumeEnv) -> Run {
     let (_, payload) = parked_call();
     let approval = Approval {
+        tool_fingerprint: None,
+        definition_changed: false,
         id: "apr_1".to_owned(),
         run_id: "run_1".to_owned(),
         tool_call_id: "tc_internal_1".to_owned(),

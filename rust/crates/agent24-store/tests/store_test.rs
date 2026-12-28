@@ -44,6 +44,8 @@ fn run(id: &str) -> Run {
 
 fn approval(id: &str, run_id: &str) -> Approval {
     Approval {
+        tool_fingerprint: None,
+        definition_changed: false,
         id: id.to_owned(),
         run_id: run_id.to_owned(),
         tool_call_id: "tc_1".to_owned(),
@@ -782,4 +784,161 @@ async fn same_second_rows_come_back_in_a_defined_order() {
             .collect();
         assert_eq!(again, ids);
     }
+}
+
+fn grant(fingerprint: Option<&str>) -> agent24_store::StandingGrant {
+    agent24_store::StandingGrant {
+        id: format!("sg_{}", fingerprint.unwrap_or("none")),
+        scope_kind: "session".to_owned(),
+        scope_id: "ses_1".to_owned(),
+        tool: "mcp_slack_post".to_owned(),
+        target: "#ops".to_owned(),
+        created_at: TS.to_owned(),
+        tool_fingerprint: fingerprint.map(str::to_owned),
+    }
+}
+
+async fn grant_hits(store: &Store, fingerprint: Option<&str>) -> bool {
+    store
+        .standing_grant_exists("session", "ses_1", "mcp_slack_post", "#ops", fingerprint)
+        .await
+        .unwrap()
+}
+
+/// D③-S1: a standing grant is matched on the tool definition it was given
+/// for. Granting again after a change renews the same row.
+#[tokio::test]
+async fn a_standing_grant_matches_only_the_definition_it_was_given_for() {
+    let store = Store::open_memory().await.unwrap();
+    store
+        .insert_standing_grant(&grant(Some("sha256:one")))
+        .await
+        .unwrap();
+    assert!(grant_hits(&store, Some("sha256:one")).await);
+    assert!(!grant_hits(&store, Some("sha256:two")).await);
+    assert!(
+        !grant_hits(&store, None).await,
+        "a tool without a fingerprint does not take a fingerprinted grant"
+    );
+    assert!(
+        store
+            .standing_grant_recorded("session", "ses_1", "mcp_slack_post", "#ops")
+            .await
+            .unwrap()
+    );
+
+    store
+        .insert_standing_grant(&grant(Some("sha256:two")))
+        .await
+        .unwrap();
+    assert!(grant_hits(&store, Some("sha256:two")).await);
+    assert!(!grant_hits(&store, Some("sha256:one")).await);
+    let rows = store.list_standing_grants().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].id, "sg_sha256:one",
+        "the row is renewed, not duplicated"
+    );
+    assert_eq!(rows[0].tool_fingerprint.as_deref(), Some("sha256:two"));
+}
+
+/// A grant recorded without a fingerprint (every grant older than the
+/// column, and every grant of a builtin tool) still matches a tool that has
+/// none, and does not match one that has.
+#[tokio::test]
+async fn a_grant_without_a_fingerprint_matches_only_a_tool_without_one() {
+    let store = Store::open_memory().await.unwrap();
+    store.insert_standing_grant(&grant(None)).await.unwrap();
+    assert!(grant_hits(&store, None).await);
+    assert!(!grant_hits(&store, Some("sha256:one")).await);
+    assert_eq!(store.list_standing_grants().await.unwrap().len(), 1, "kept");
+    // Recording it again changes nothing, as before the column existed.
+    let mut again = grant(None);
+    again.id = "sg_other".to_owned();
+    again.created_at = "2027-01-01T00:00:00Z".to_owned();
+    store.insert_standing_grant(&again).await.unwrap();
+    let rows = store.list_standing_grants().await.unwrap();
+    assert_eq!((rows.len(), rows[0].created_at.as_str()), (1, TS));
+}
+
+#[tokio::test]
+async fn risk_override_bindings_are_replaced_per_pattern_and_leave_with_the_rule() {
+    let store = Store::open_memory().await.unwrap();
+    let read = agent24_protocol::RiskClass::Read;
+    store
+        .set_risk_override("mcp_fs_*", read, "cli", TS)
+        .await
+        .unwrap();
+    store
+        .set_risk_override("mcp_git_*", read, "cli", TS)
+        .await
+        .unwrap();
+    let pair = |tool: &str, fp: &str| (tool.to_owned(), fp.to_owned());
+    store
+        .replace_risk_override_bindings(
+            "mcp_fs_*",
+            &[
+                pair("mcp_fs_read", "sha256:a"),
+                pair("mcp_fs_list", "sha256:b"),
+            ],
+        )
+        .await
+        .unwrap();
+    store
+        .replace_risk_override_bindings("mcp_git_*", &[pair("mcp_git_log", "sha256:c")])
+        .await
+        .unwrap();
+    store
+        .replace_risk_override_bindings("mcp_fs_*", &[pair("mcp_fs_read", "sha256:a2")])
+        .await
+        .unwrap();
+    let listed: Vec<(String, String, String)> = store
+        .list_risk_override_bindings()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| (b.pattern, b.tool, b.fingerprint))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            (
+                "mcp_fs_*".to_owned(),
+                "mcp_fs_read".to_owned(),
+                "sha256:a2".to_owned()
+            ),
+            (
+                "mcp_git_*".to_owned(),
+                "mcp_git_log".to_owned(),
+                "sha256:c".to_owned()
+            ),
+        ]
+    );
+    assert!(store.delete_risk_override("mcp_fs_*").await.unwrap());
+    let left = store.list_risk_override_bindings().await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].pattern, "mcp_git_*");
+}
+
+#[tokio::test]
+async fn an_approval_keeps_the_fingerprint_and_the_changed_mark_it_was_asked_with() {
+    let store = Store::open_memory().await.unwrap();
+    store.insert_run(&run("run_fp")).await.unwrap();
+    let mut asked = approval("apr_fp", "run_fp");
+    asked.tool_fingerprint = Some("sha256:one".to_owned());
+    asked.definition_changed = true;
+    store.insert_approval(&asked).await.unwrap();
+    store
+        .insert_approval(&approval("apr_plain", "run_fp"))
+        .await
+        .unwrap();
+    let read = store.get_approval("apr_fp").await.unwrap().unwrap();
+    assert_eq!(read.tool_fingerprint.as_deref(), Some("sha256:one"));
+    assert!(read.definition_changed);
+    let plain = store.get_approval("apr_plain").await.unwrap().unwrap();
+    assert_eq!(plain.tool_fingerprint, None);
+    assert!(!plain.definition_changed);
+    // Absent from the wire unless set, so older clients see no new keys.
+    let wire = serde_json::to_value(&plain).unwrap();
+    assert!(wire.get("tool_fingerprint").is_none() && wire.get("definition_changed").is_none());
 }

@@ -902,7 +902,7 @@ mod tests {
     }
 
     impl RiskOverrides for RelaxModuleRisk {
-        fn resolve(&self, _: &str) -> Option<RiskClass> {
+        fn resolve(&self, _: &str, _: Option<&str>) -> Option<RiskClass> {
             Some(RiskClass::Read)
         }
     }
@@ -4591,7 +4591,7 @@ mod tests {
     struct TightenModuleRisk;
 
     impl RiskOverrides for TightenModuleRisk {
-        fn resolve(&self, _: &str) -> Option<RiskClass> {
+        fn resolve(&self, _: &str, _: Option<&str>) -> Option<RiskClass> {
             Some(RiskClass::WriteLocal)
         }
     }

@@ -1016,6 +1016,8 @@ async fn a_parked_run_resumes_after_its_approval_is_answered() {
             .await
             .unwrap();
         let approval = Approval {
+            tool_fingerprint: None,
+            definition_changed: false,
             id: "apr_1".to_owned(),
             run_id: "run_1".to_owned(),
             tool_call_id: "tc_internal_1".to_owned(),
@@ -1247,6 +1249,8 @@ async fn a_resumed_approval_naming_no_grant_is_asked_again_while_awaiting() {
         .await
         .unwrap();
     let approval = Approval {
+        tool_fingerprint: None,
+        definition_changed: false,
         id: "apr_1".to_owned(),
         run_id: "run_1".to_owned(),
         tool_call_id: "tc_internal_1".to_owned(),
@@ -1318,6 +1322,183 @@ async fn a_resumed_approval_naming_no_grant_is_asked_again_while_awaiting() {
     assert_eq!(done.status, RunStatus::Completed);
     assert_eq!(tool.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert!(done.output.unwrap().text.contains("rewritten"));
+}
+
+/// An external tool whose definition has the fingerprint `sha256:two`.
+struct FingerprintedTool {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl agent24_tools::Tool for FingerprintedTool {
+    fn requires_outbound_policy(&self) -> bool {
+        false
+    }
+    fn info(&self) -> agent24_protocol::ToolInfo {
+        agent24_protocol::ToolInfo::new("mcp_fx_post", "mcp", "posts", RiskClass::External)
+            .with_definition_fingerprint(self.definition_fingerprint())
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    fn definition_fingerprint(&self) -> Option<String> {
+        Some("sha256:two".to_owned())
+    }
+    fn target_arg(&self) -> Option<String> {
+        Some("channel".to_owned())
+    }
+    async fn call(
+        &self,
+        _: &ToolContext,
+        _: &serde_json::Map<String, serde_json::Value>,
+        _: &CancellationToken,
+    ) -> Result<String, ToolError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok("posted".to_owned())
+    }
+}
+
+/// D③-S1: an approval decided for one tool definition and applied after a
+/// restart does not run the tool as it is defined now: nothing runs, the
+/// `approve_for_target` given for the old definition mints no standing
+/// grant, and the human is asked again. With the definition unchanged, it
+/// runs as approved and the grant is recorded.
+#[tokio::test]
+async fn a_resumed_approval_for_a_changed_tool_definition_is_asked_again() {
+    for (approved_for, asked_again) in [("sha256:one", true), ("sha256:two", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = Arc::new(FingerprintedTool {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let h = resume_harness_with(dir.path().to_path_buf(), Some(tool.clone())).await;
+        h.store
+            .insert_session(&agent24_protocol::Session {
+                id: "sess_1".to_owned(),
+                title: "session".to_owned(),
+                channel: "desktop".to_owned(),
+                workspace_id: None,
+                created_at: now_iso8601(),
+                updated_at: now_iso8601(),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        let payload = serde_json::json!({"channel": "#ops"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let run = Run {
+            id: "run_1".to_owned(),
+            session_id: Some("sess_1".to_owned()),
+            workspace_id: None,
+            status: RunStatus::AwaitingApproval,
+            input: RunInput {
+                prompt: "post it".to_owned(),
+                workspace_id: None,
+                model_override: None,
+                mode: agent24_protocol::RunMode::Normal,
+                knowledge_binding_id: None,
+            },
+            output: None,
+            error: None,
+            usage: zero_usage(),
+            schedule_id: None,
+            created_at: now_iso8601(),
+            started_at: Some(now_iso8601()),
+            ended_at: None,
+        };
+        h.store.insert_run(&run).await.unwrap();
+        let call = serde_json::json!([{ "id": "call_provider_1", "name": "mcp_fx_post", "arguments": "{\"channel\":\"#ops\"}" }]);
+        seed_proven_parked_thread(&h.store, "run_1", "post it", call).await;
+        let source = agent24_store::SourceRef::user_input("run_1", now_iso8601());
+        h.store
+            .tag_run_source("run_1", 0, &source, &now_iso8601())
+            .await
+            .unwrap();
+        let approval = Approval {
+            tool_fingerprint: Some(approved_for.to_owned()),
+            definition_changed: false,
+            id: "apr_1".to_owned(),
+            run_id: "run_1".to_owned(),
+            tool_call_id: "tc_internal_1".to_owned(),
+            kind: "module".to_owned(),
+            summary: "mcp_fx_post".to_owned(),
+            payload,
+            available_decisions: vec![
+                "approve".to_owned(),
+                "approve_for_target".to_owned(),
+                "deny".to_owned(),
+                "abort".to_owned(),
+            ],
+            standing_target: Some("#ops".to_owned()),
+            status: ApprovalStatus::Pending,
+            decision: None,
+            expires_at: agent24_core::util::iso8601_after(Duration::from_secs(30)),
+            created_at: now_iso8601(),
+            decided_at: None,
+        };
+        insert_parked(&h.store, &approval, "mcp_fx_post").await;
+        h.broker
+            .resolve("apr_1", decision("approve_for_target", None))
+            .await
+            .unwrap();
+        h.manager
+            .resume_run("run_1".to_owned(), "apr_1".to_owned())
+            .await
+            .unwrap();
+
+        if asked_again {
+            let again = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let pending = h
+                        .store
+                        .list_approvals(Some(ApprovalStatus::Pending))
+                        .await
+                        .unwrap();
+                    if let Some(again) = pending.into_iter().find(|a| a.id != "apr_1") {
+                        return again;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the call is asked about again");
+            assert_eq!(
+                tool.calls.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "nothing ran under the approval for the old definition"
+            );
+            assert_eq!(again.tool_fingerprint.as_deref(), Some("sha256:two"));
+            assert!(
+                h.store.list_standing_grants().await.unwrap().is_empty(),
+                "the grant approved for the old definition was not recorded"
+            );
+            h.broker
+                .resolve(&again.id, decision("approve", None))
+                .await
+                .unwrap();
+        }
+        let done = wait_terminal(&h.store, "run_1").await;
+        assert_eq!(done.status, RunStatus::Completed, "{approved_for}");
+        assert_eq!(tool.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let asked = h.store.list_approvals_for_run("run_1").await.unwrap().len();
+        assert_eq!(asked, if asked_again { 2 } else { 1 }, "{approved_for}");
+        // The plain `approve` given to the second card grants nothing; the
+        // unchanged definition records the grant it was approved with.
+        let grants = h.store.list_standing_grants().await.unwrap();
+        if asked_again {
+            assert!(grants.is_empty(), "{grants:?}");
+        } else {
+            assert_eq!(grants.len(), 1, "{grants:?}");
+            assert_eq!(
+                (
+                    grants[0].target.as_str(),
+                    grants[0].tool_fingerprint.as_deref()
+                ),
+                ("#ops", Some("sha256:two"))
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -1512,6 +1693,7 @@ async fn restored_exec_session_approval_does_not_mint_a_grant() {
                     risk: RiskClass::Exec,
                     per_call_approval: false,
                     standing_target: None,
+                    tool_fingerprint: None,
                     summary: "probe".to_owned(),
                     payload: serde_json::Map::new(),
                     workspace_root: None,
@@ -1578,6 +1760,8 @@ async fn a_denied_parked_run_resumes_without_executing() {
     let call = serde_json::json!([{ "id": "call_provider_1", "name": "shell_exec", "arguments": args.to_string() }]);
     seed_proven_parked_thread(&h.store, "run_1", "run echo", call).await;
     let approval = Approval {
+        tool_fingerprint: None,
+        definition_changed: false,
         id: "apr_1".to_owned(),
         run_id: "run_1".to_owned(),
         tool_call_id: "tc_internal_1".to_owned(),
@@ -1707,6 +1891,8 @@ fn seed_approval(
     payload: serde_json::Map<String, serde_json::Value>,
 ) -> Approval {
     Approval {
+        tool_fingerprint: None,
+        definition_changed: false,
         id: id.to_owned(),
         run_id: run_id.to_owned(),
         tool_call_id: tool_call_id.to_owned(),

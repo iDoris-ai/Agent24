@@ -281,6 +281,8 @@ impl Daemon {
             .await
             .unwrap();
         let approval = Approval {
+            tool_fingerprint: None,
+            definition_changed: false,
             id: APPROVAL.into(),
             run_id: RUN.into(),
             tool_call_id: TOOL_CALL.into(),
@@ -972,6 +974,7 @@ async fn grant_revoke_is_elevatable_with_a_stored_summary() {
             tool: "send_message".into(),
             target: "#ops".into(),
             created_at: "2026-12-01T00:00:00Z".into(),
+            tool_fingerprint: None,
         })
         .await
         .unwrap();
