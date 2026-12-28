@@ -60,7 +60,7 @@ fn not_declared_response(name: &str, command: &str) -> Response {
 /// `413`-vs-`400` distinction is not drawn here: both are the caller sending
 /// more than this endpoint accepts, and §6.1's table gives this whole branch
 /// exactly one status, `400`.
-const MAX_COMMAND_BODY_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_COMMAND_BODY_BYTES: usize = 64 * 1024;
 
 /// Why [`send_host_command`] did not return the module's result.
 #[derive(Debug)]

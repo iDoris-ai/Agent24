@@ -285,6 +285,22 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             "/api/v1/components/{id}/stop",
             post(crate::component_lifecycle::stop),
         )
+        .route(
+            "/api/v1/components/ark/packs",
+            get(crate::component_routes::ark_packs::list),
+        )
+        .route(
+            "/api/v1/components/ark/packs/{pack}/download",
+            post(crate::component_routes::ark_packs::download),
+        )
+        .route(
+            "/api/v1/components/ark/packs/{pack}/cancel",
+            post(crate::component_routes::ark_packs::cancel),
+        )
+        .route(
+            "/api/v1/components/ark/packs/{pack}",
+            axum::routing::delete(crate::component_routes::ark_packs::remove),
+        )
         .route("/api/v1/idoris/status", get(crate::idoris_routes::status))
         .route("/api/v1/idoris/engines", get(crate::idoris_routes::engines))
         .route(
