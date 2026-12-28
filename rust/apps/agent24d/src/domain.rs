@@ -1550,7 +1550,7 @@ pub async fn mount_all_with_refusals(
             refuse_with(
                 MountOutcome::RefusedFor(
                     RefusalReason::ReservedComponentName,
-                    format!("the package name {name:?} is a builtin component id"),
+                    format!("the package name {name:?} is reserved for another module"),
                 ),
                 catalogue_d9
                     .clone()
@@ -2710,7 +2710,7 @@ pub(crate) async fn admit_late_package(
     if identity.origin_conflict(&name, &origin).is_some() {
         return report(MountOutcome::RefusedFor(
             RefusalReason::ReservedComponentName,
-            format!("the package name {name:?} is a builtin component id"),
+            format!("the package name {name:?} is reserved for another module"),
         ));
     }
     if is_reserved_kernel_segment(&name) {
