@@ -67,7 +67,9 @@ report = {
 }
 with (state / 'attempts.jsonl').open('a') as output:
     output.write(json.dumps(report) + '\n')
-# The supervisor must discard child output, even when it contains a secret.
+# Keep diagnostic lines but never persist the credentials below.
+os.write(1, b'fixture stdout\n')
+os.write(2, b'fixture stderr\n')
 secret_bytes = secret.encode()
 os.write(1, b'admin=' + secret_bytes[:23])
 os.write(1, secret_bytes[23:] + b' idk_fixture-data-key\n')
@@ -119,11 +121,11 @@ if mode == 'worker_then_crash_before_ready':
 
 instance_id = str(uuid.uuid4())
 health = {
-    'status': 'ok', 'service': 'idoris', 'version': '0.7.2',
+    'status': 'ok', 'service': 'idoris', 'version': '0.7.3',
     'phase': 'ready', 'ready': True,
     'upstreams': [{'id': 'fixture-upstream', 'engine_kind': 'omlx', 'state': 'ready',
                    'managed': False, 'owned': False}],
-    'contract_version': scenario.get('contract', '1.4.0'),
+    'contract_version': scenario.get('contract', '1.5.0'),
     'instance_id': instance_id, 'dev_no_key_enabled': False,
 }
 health.update(scenario.get('health', {}))
@@ -145,7 +147,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if (state / 'hang-health').exists():
                 time.sleep(60)
             status = scenario.get('http_status', 200)
+            if ready.is_set() and mode == 'fail_probes':
+                with (state / 'failed-probes').open('ab') as probes:
+                    probes.write(b'x')
+                status = 503
             payload = json.dumps(health).encode()
+        if mode == 'warming_up' and status == 200:
+            status = scenario.pop('first_admin' if self.server.is_admin else 'first_health', 200)
         self.send_response(status)
         self.send_header('Content-Length', str(len(payload)))
         self.end_headers()
@@ -192,8 +200,8 @@ record = {
     'instance_nonce': os.urandom(32).hex(), 'instance_id': instance_id,
     'data_port': server.server_address[1],
     'admin_port': scenario.get('discovery_admin_port', admin.server_address[1]),
-    'started_at_ms': int(time.time() * 1000), 'version': '0.7.2',
-    'contract_version': '1.4.0',
+    'started_at_ms': int(time.time() * 1000), 'version': '0.7.3',
+    'contract_version': '1.5.0',
     'launch': {'db_path': os.environ['IDORIS_DB_PATH'], 'state_dir': str(state),
                'components_dir': str(root), 'allocated_budget_bytes': int(report['budget'])},
 }

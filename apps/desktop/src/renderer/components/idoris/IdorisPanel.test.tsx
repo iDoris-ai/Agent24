@@ -23,6 +23,15 @@ beforeEach(() => { requests = []; lastError = null; statusPatch = {}; engineResp
 afterEach(cleanup)
 
 describe('IdorisPanel core status', () => {
+  it('labels a pending signature check even if another engine is ready', async () => {
+    const checking = { ...engine, id: 'local', state: 'absent', reason: 'engine_verify_timeout' }
+    engineResponse = { ok: true, status: 200, data: { engines: [engine, checking] } }
+    render(<IdorisPanel />)
+    const section = within(await screen.findByRole('region', { name: 'Engines' }))
+    expect(await section.findByText(/retries automatically/)).toBeInTheDocument()
+    expect(section.queryByText('Missing')).toBeNull()
+  })
+
   it('shows engine states and reasons and replaces stale data on refresh', async () => {
     const external = { ...engine, id: 'external', state: 'failed', reason: 'connection refused', managed: false, owned: false }
     engineResponse = { ok: true, status: 200, data: { engines: [engine, external] } }

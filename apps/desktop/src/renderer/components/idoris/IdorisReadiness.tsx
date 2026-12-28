@@ -23,9 +23,12 @@ export function ServiceNotice({ status, engines, onOpenSettings, refresh, panel 
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const preparing = hint?.key === 'readiness.starting' || hint?.key === 'readiness.preparing'
+  const retrying = hint?.retrying
   const failedStart = !preparing && status.state === 'failed' && status.last_error === 'start_failed'
   const code = status.state === 'not_installed' ? null : status.last_error
   const reason = idorisErrorText(code, locale)
+  // The panel already shows the retry advice next to the affected engine.
+  if (panel && retrying) return null
   if (!hint && status.state === 'running' && !(panel && code)) return null
 
   async function retry() {
@@ -42,6 +45,14 @@ export function ServiceNotice({ status, engines, onOpenSettings, refresh, panel 
   const settings = onOpenSettings
     ? <Button type="button" size="sm" onClick={onOpenSettings}>{t('readiness.openSettings')}</Button>
     : undefined
+  if (status.next_retry_at) {
+    const time = new Date(status.next_retry_at).toLocaleTimeString(locale)
+    return (
+      <Notice tone="info" role={panel ? 'alert' : 'status'} className="idoris-readiness" action={settings}>
+        {t('readiness.retryAt', { time })}
+      </Notice>
+    )
+  }
   const action = hint?.key === 'setup.engineMissing' ? <>
     <Button type="button" size="sm" onClick={() => void window.agent24.openExternal(OMLX_RELEASES_URL)}>{t('setup.engineDownload')}</Button>
     {settings}
@@ -50,7 +61,7 @@ export function ServiceNotice({ status, engines, onOpenSettings, refresh, panel 
     {settings}
   </> : settings
   return (
-    <Notice tone={preparing ? 'info' : 'warning'} role={panel ? 'alert' : 'status'} className="idoris-readiness" action={action}>
+    <Notice tone={preparing || retrying ? 'info' : 'warning'} role={panel ? 'alert' : 'status'} className="idoris-readiness" action={retrying ? undefined : action}>
       {failedStart ? <>
         {idorisErrors.start_failed[locale]}
         <details><summary>{t('readiness.details')}</summary>{status.state} / {status.last_error}</details>

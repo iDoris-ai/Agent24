@@ -18,6 +18,8 @@ use std::io::{IsTerminal, Write};
 use std::time::Duration;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
+const ENGINES_PATH: &str = "/api/v1/idoris/engines";
+
 #[derive(Subcommand)]
 pub enum IdorisAction {
     /// Show the daemon's managed iDoris status
@@ -170,6 +172,8 @@ struct Operation {
 #[derive(Deserialize, Serialize)]
 struct Status {
     state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_retry_at: Option<String>,
     version: Option<String>,
     data_port: Option<u16>,
     admin_port: Option<u16>,
@@ -514,8 +518,19 @@ async fn execute(action: IdorisAction, json_output: bool) -> Result<Value, Failu
             Ok(value)
         } else if path == "/api/v1/idoris/status" {
             let status: Status = decode(response).await?;
-            serde_json::to_value(status).map_err(|_| Failure::local("invalid_response"))
-        } else if path == "/api/v1/idoris/engines" {
+            let show_reasons =
+                !json_output && matches!(status.state.as_str(), "running" | "degraded");
+            let mut value =
+                serde_json::to_value(status).map_err(|_| Failure::local("invalid_response"))?;
+            // Engine health is optional. A failed lookup must not hide lifecycle status.
+            if show_reasons
+                && let Ok(response) = request(&ep, Method::GET, ENGINES_PATH, None, None).await
+                && let Ok(health) = decode::<Engines>(response).await
+            {
+                value["engines"] = json!(health.engines);
+            }
+            Ok(value)
+        } else if path == ENGINES_PATH {
             let engines: Engines = decode(response).await?;
             serde_json::to_value(engines).map_err(|_| Failure::local("invalid_response"))
         } else {
@@ -555,6 +570,41 @@ pub async fn run(action: IdorisAction) -> Result<(), String> {
         }
     }
 }
+fn engine_hint(reason: &str) -> &'static str {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.is_empty())
+        .unwrap_or_default();
+    let language = locale.split(['_', '-', '.']).next().unwrap_or_default();
+    match (reason, language) {
+        ("engine_verify_timeout", "zh") => {
+            "正在校验本地模型引擎的签名，电脑较忙，这一步超时了。iDoris 约每 60 秒自动重试一次，稍等即可，无需操作。"
+        }
+        ("engine_verify_timeout", "th") => {
+            "การตรวจสอบลายเซ็นของเอนจินโมเดลในเครื่องหมดเวลาเนื่องจากคอมพิวเตอร์ทำงานหนัก iDoris จะลองใหม่โดยอัตโนมัติทุก ๆ 60 วินาทีโดยประมาณ โปรดรอสักครู่โดยไม่ต้องดำเนินการใด ๆ"
+        }
+        ("engine_verify_timeout", _) => {
+            "Checking the local model engine's signature timed out because the computer is busy. iDoris retries automatically about every 60 seconds. No action is needed."
+        }
+        ("startup_timeout", "zh") => {
+            "本地模型服务启动得比预期慢，iDoris 会在后台自动重试，约每 60 秒一次，好了会自动可用。"
+        }
+        ("startup_timeout", "th") => {
+            "บริการโมเดลในเครื่องใช้เวลาเริ่มทำงานนานกว่าที่คาดไว้ iDoris จะลองใหม่โดยอัตโนมัติในเบื้องหลังทุก ๆ 60 วินาทีโดยประมาณ เมื่อพร้อมแล้วจะใช้งานได้เอง"
+        }
+        ("startup_timeout", _) => {
+            "The local model service is taking longer than expected to start. iDoris keeps trying in the background about every 60 seconds. The service becomes available automatically."
+        }
+        ("engine_not_found", "zh") => "iDoris 没有找到本地模型引擎。",
+        ("engine_not_found", "th") => "iDoris ไม่พบเอนจินโมเดลในเครื่อง",
+        ("engine_not_found", _) => "iDoris could not find the local model engine.",
+        (_, "zh") => "本地模型服务还没准备好。",
+        (_, "th") => "บริการโมเดลในเครื่องยังไม่พร้อม",
+        _ => "The local model service is not ready yet.",
+    }
+}
+
 fn print_human(value: &Value) {
     if let Some(candidates) = value["candidates"].as_array() {
         if candidates.is_empty() {
@@ -569,7 +619,9 @@ fn print_human(value: &Value) {
                 c["models"]
             );
         }
-    } else if let Some(engines) = value["engines"].as_array() {
+    } else if let Some(engines) = value["engines"].as_array()
+        && value.get("state").is_none()
+    {
         if engines.is_empty() {
             println!("No iDoris engines reported.");
             return;
@@ -579,6 +631,7 @@ fn print_human(value: &Value) {
             "ENGINE", "KIND", "STATE", "MANAGED", "OWNED"
         );
         for engine in engines {
+            let reason = engine["reason"].as_str().unwrap_or_default();
             println!(
                 "{:<20} {:<15} {:<12} {:<8} {:<6} {}",
                 engine["id"].as_str().unwrap_or_default(),
@@ -586,14 +639,20 @@ fn print_human(value: &Value) {
                 engine["state"].as_str().unwrap_or_default(),
                 engine["managed"].as_bool().unwrap_or_default(),
                 engine["owned"].as_bool().unwrap_or_default(),
-                engine["reason"].as_str().unwrap_or_default(),
+                reason,
             );
+            if !reason.is_empty() {
+                println!("  {}", engine_hint(reason));
+            }
         }
     } else if let Some(state) = value["state"].as_str() {
         println!(
             "iDoris: {state}; version={}; data port={}; admin port={}; roles={}",
             value["version"], value["data_port"], value["admin_port"], value["roles"]
         );
+        if let Some(at) = value["next_retry_at"].as_str() {
+            println!("Automatic retry scheduled for {at}");
+        }
         if let Some(error) = value["last_error"].as_str() {
             println!("Last error: {error} — {}", english(error));
         }
@@ -602,6 +661,14 @@ fn print_human(value: &Value) {
         }
         if let Some(op) = value["current_operation"].as_str() {
             println!("Current operation: {op}");
+        }
+        if let Some(engines) = value["engines"].as_array() {
+            for engine in engines {
+                if let Some(reason) = engine["reason"].as_str() {
+                    let id = engine["id"].as_str().unwrap_or_default();
+                    println!("{id}: {reason} — {}", engine_hint(reason));
+                }
+            }
         }
     } else {
         println!(

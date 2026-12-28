@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BackendProxyRequest } from '../../../shared/ipc-types'
 import { setLocale } from '../../i18n'
@@ -29,6 +29,13 @@ describe('IdorisReadiness', () => {
     await waitFor(() => expect(proxy).toHaveBeenCalledWith({ method: 'GET', path: '/api/v1/idoris/status' }))
     await Promise.resolve()
     expect(container).toBeEmptyDOMElement()
+  })
+
+  it('shows the automatic retry time while the watchdog backs off', async () => {
+    const at = '2026-12-28T12:00:00Z'
+    status = { ...base, state: 'degraded', next_retry_at: at }
+    render(<IdorisReadiness />)
+    expect(await screen.findByRole('status')).toHaveTextContent(`本地模型服务将在 ${new Date(at).toLocaleTimeString('zh')} 自动重试。`)
   })
 
   it('says why it is not ready and that it retries', async () => {
@@ -112,6 +119,32 @@ describe('IdorisReadiness', () => {
     expect(screen.getByRole('button', { name: '打开 oMLX 下载页' })).toBeInTheDocument()
   })
 
+  it.each([
+    ['zh', '校验本地模型引擎的签名', '自动重试'],
+    ['en', "local model engine's signature", 'retries automatically'],
+    ['th', 'ตรวจสอบลายเซ็น', 'ลองใหม่โดยอัตโนมัติ'],
+  ] as const)('explains automatic signature checks in %s without offering a download', async (locale, check, retry) => {
+    setLocale(locale)
+    status = { ...base, state: 'degraded' }
+    engines = [{ id: 'local', engine_kind: 'local', state: 'absent', reason: 'engine_verify_timeout', managed: true, owned: true }]
+    render(<IdorisReadiness />)
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(check))
+    expect(screen.getByRole('status')).toHaveTextContent(retry)
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it.each([
+    ['failed', 'startup_timeout', '在后台自动重试'],
+    ['absent', 'future_reason', '本地模型服务还没准备好。'],
+  ])('handles %s with %s without suggesting installation', async (state, reason, message) => {
+    engines = [{ id: 'local', engine_kind: 'local', state, reason, managed: true, owned: true }]
+    render(<IdorisReadiness />)
+    const notice = await screen.findByRole('status')
+    expect(notice).toHaveTextContent(message)
+    expect(notice).toHaveTextContent(reason)
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
   it('reports an engine failure while the gateway runs, unless another engine is ready', async () => {
     const engine = { id: 'local', engine_kind: 'local', state: 'failed', reason: 'engine_exited', managed: true, owned: true }
     engines = [engine]
@@ -172,6 +205,17 @@ describe('IdorisReadiness', () => {
     await waitFor(() => expect(proxy).toHaveBeenCalledTimes(2))
     await Promise.resolve()
     expect(second.container).toBeEmptyDOMElement()
+  })
+
+  it('keeps polling across a two-minute cold start', async () => {
+    vi.useFakeTimers()
+    status = { ...base, state: 'starting' }
+    const view = render(<IdorisReadiness />)
+    await act(() => vi.advanceTimersByTimeAsync(120_000))
+    expect(view.container).toHaveTextContent('本地模型服务正在启动')
+    status = base
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    expect(view.container).toBeEmptyDOMElement()
   })
 
   it('polls every 5 s until ready, then every 30 s, and stops on unmount', async () => {

@@ -587,6 +587,7 @@ fn an_extra_inbound_ingest_route_is_not_admitted() {
         template: "/api/v1/inbound/events/replay",
         operation: Operation::InboundIngest,
         level: AssuranceLevel::Everyday,
+        legacy: None,
     };
     assert_eq!(extra.operation, Operation::InboundIngest);
     assert!(!component_route_permitted(&Method::POST, extra.template));

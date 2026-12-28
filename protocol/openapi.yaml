@@ -6950,6 +6950,10 @@ components:
         crashes: { type: integer, minimum: 0 }
         hangs: { type: integer, minimum: 0 }
         circuit_open: { type: boolean }
+        next_retry_at:
+          type: string
+          format: date-time
+          description: UTC time of the next automatic restart attempt, present only during backoff.
         state:
           type: string
           enum: [not_installed, not_configured, stopped, starting, degraded, running, failed, instance_conflict]

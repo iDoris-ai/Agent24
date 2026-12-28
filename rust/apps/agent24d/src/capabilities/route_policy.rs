@@ -28,6 +28,32 @@ pub struct RoutePolicy {
     pub template: &'static str,
     pub operation: Operation,
     pub level: AssuranceLevel,
+    /// 旧令牌（legacy）模式下的处理。只有 Elevated 行带它，其余为 `None`。
+    pub legacy: Option<LegacyElevation>,
+}
+
+/// 旧令牌不能证明在场，每条 Elevated 路由必须在登记时写明处理方式
+/// （[`elevated`] 的必填参数）。运行时缺省按 `Unavailable` 拒绝。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LegacyElevation {
+    /// 拒绝，返回 `elevation_unavailable`（#2353 的五项：旧令牌没有桌面确认通道）。
+    Unavailable,
+    /// 拒绝，由中间件返回 `forbidden`（原有中间件拒绝）。
+    Forbidden,
+    /// 放行到处理器，由处理器按原校验顺序拒绝（403、404、409 等）。
+    Downstream,
+    /// 历史放行（待裁决）。这仅记录历史行为，不代表认可。
+    /// 作者 2026-12-28 已裁决：无桌面时改用系统认证确认，落地后统一收口。
+    Historical,
+    /// 明确保留的豁免：CLI 停机、卸载和 Comm 维护。
+    Exempt,
+}
+
+impl LegacyElevation {
+    /// 是否属于「拒绝」类（含交给处理器拒绝的一类）。
+    pub const fn is_denied(self) -> bool {
+        matches!(self, Self::Unavailable | Self::Forbidden | Self::Downstream)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,17 +70,39 @@ pub enum RouteDecision {
 
 const MODULE_LEVEL: AssuranceLevel = AssuranceLevel::Everyday;
 
+/// Public 或 Everyday 行。Elevated 必须走 [`elevated`]；在 const 求值里
+/// 用 `row` 写 Elevated 会编译失败。
 const fn row(
     method: &'static str,
     template: &'static str,
     operation: Operation,
     level: AssuranceLevel,
 ) -> RoutePolicy {
+    assert!(
+        !matches!(level, AssuranceLevel::Elevated),
+        "Elevated 行必须用 elevated() 并写明旧令牌处理"
+    );
     RoutePolicy {
         method,
         template,
         operation,
         level,
+        legacy: None,
+    }
+}
+
+const fn elevated(
+    method: &'static str,
+    template: &'static str,
+    operation: Operation,
+    legacy: LegacyElevation,
+) -> RoutePolicy {
+    RoutePolicy {
+        method,
+        template,
+        operation,
+        level: AssuranceLevel::Elevated,
+        legacy: Some(legacy),
     }
 }
 
@@ -66,9 +114,9 @@ const POLICIES: &[RoutePolicy] = &[
     row("GET", "/api/v1/diagnostics/migration/space", Operation::DiagnosticRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/components", Operation::ComponentsRead, AssuranceLevel::Everyday),
     row("POST", "/api/v1/components/{id}/report", Operation::ComponentsReport, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/components/{id}/install", Operation::ComponentInstall, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/components/{id}/start", Operation::ComponentInstall, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/components/{id}/stop", Operation::ComponentInstall, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/components/{id}/install", Operation::ComponentInstall, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/components/{id}/start", Operation::ComponentInstall, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/components/{id}/stop", Operation::ComponentInstall, LegacyElevation::Historical),
     row("GET", "/api/v1/components/{id}/content", Operation::ComponentsRead, AssuranceLevel::Everyday),
     // Download and cancel accept only a component id and a content id, never a URL.
     // The component's lock fixes the source URL and filename, and writes stay in
@@ -76,16 +124,16 @@ const POLICIES: &[RoutePolicy] = &[
     // stays on the elevated install operation.
     row("POST", "/api/v1/components/{id}/content/{item}/download", Operation::ComponentContentDownload, AssuranceLevel::Everyday),
     row("POST", "/api/v1/components/{id}/content/{item}/cancel", Operation::ComponentContentDownload, AssuranceLevel::Everyday),
-    row("DELETE", "/api/v1/components/{id}/content/{item}", Operation::ComponentInstall, AssuranceLevel::Elevated),
+    elevated("DELETE", "/api/v1/components/{id}/content/{item}", Operation::ComponentInstall, LegacyElevation::Historical),
     row("GET", "/api/v1/idoris/status", Operation::IdorisRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/idoris/engines", Operation::IdorisRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/idoris/install", Operation::IdorisLifecycle, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/idoris/connect", Operation::IdorisLifecycle, AssuranceLevel::Elevated),
-    row("GET", "/api/v1/idoris/omlx/candidates", Operation::IdorisLifecycle, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/idoris/start", Operation::IdorisLifecycle, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/idoris/stop", Operation::IdorisLifecycle, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/idoris/install", Operation::IdorisLifecycle, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/idoris/connect", Operation::IdorisLifecycle, LegacyElevation::Historical),
+    elevated("GET", "/api/v1/idoris/omlx/candidates", Operation::IdorisLifecycle, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/idoris/start", Operation::IdorisLifecycle, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/idoris/stop", Operation::IdorisLifecycle, LegacyElevation::Historical),
     row("GET", "/api/v1/idoris/operations/{id}", Operation::IdorisRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/idoris/operations/{id}/cancel", Operation::IdorisLifecycle, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/idoris/operations/{id}/cancel", Operation::IdorisLifecycle, LegacyElevation::Historical),
     row("POST", "/api/v1/idoris/lite-embedding", Operation::IdorisLiteEmbedding, AssuranceLevel::Everyday),
     row("POST", "/api/v1/chat", Operation::ChatCreate, AssuranceLevel::Everyday),
     row("GET", "/api/v1/models", Operation::ModelsRead, AssuranceLevel::Everyday),
@@ -93,12 +141,12 @@ const POLICIES: &[RoutePolicy] = &[
     row("GET", "/api/v1/models/local", Operation::ModelsRead, AssuranceLevel::Everyday),
     // Elevated: ProductHost writes it directly. A service-mode shell token
     // holds `ModelsAdmin` and must confirm presence. The legacy shared token
-    // cannot elevate, so `legacy_unelevatable` still refuses it.
-    row("PUT", "/api/v1/models/default", Operation::ModelsAdmin, AssuranceLevel::Elevated),
+    // cannot elevate, so the legacy gate refuses it.
+    elevated("PUT", "/api/v1/models/default", Operation::ModelsAdmin, LegacyElevation::Forbidden),
     row("GET", "/api/v1/decide/profile", Operation::ConfigRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/capabilities/creative", Operation::CapabilityMint, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/capabilities/bridge", Operation::CapabilityMint, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/capabilities/{capability_id}/revoke", Operation::CapabilityRevoke, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/capabilities/creative", Operation::CapabilityMint, LegacyElevation::Downstream),
+    elevated("POST", "/api/v1/capabilities/bridge", Operation::CapabilityMint, LegacyElevation::Downstream),
+    elevated("POST", "/api/v1/capabilities/{capability_id}/revoke", Operation::CapabilityRevoke, LegacyElevation::Downstream),
     row("GET", "/api/v1/usage", Operation::UsageRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/timings", Operation::UsageRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/timings/summary", Operation::UsageRead, AssuranceLevel::Everyday),
@@ -107,59 +155,59 @@ const POLICIES: &[RoutePolicy] = &[
     row("GET", "/api/v1/module-consents/export", Operation::ConfigRead, AssuranceLevel::Everyday),
     row("DELETE", "/api/v1/module-consents/modules/{module}", Operation::ConsentRevoke, AssuranceLevel::Everyday),
     row("DELETE", "/api/v1/module-consents/modules/{module}/tools/{tool}", Operation::ConsentRevoke, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/module-consents/modules/{module}/tools/{tool}", Operation::ApprovalDecision, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/module-consents/modules/{module}/tools/{tool}", Operation::ApprovalDecision, LegacyElevation::Historical),
     // A1 (Loop 4): several tools of one module granted with one confirmation.
-    row("POST", "/api/v1/module-consents/modules/{module}/tools", Operation::ApprovalDecision, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/module-consents/modules/{module}/tools", Operation::ApprovalDecision, LegacyElevation::Historical),
     row("GET", "/api/v1/module-consents/modules/{module}/tools/{tool}/card", Operation::ConfigRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/tool-overrides", Operation::ConfigRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/standing-grants", Operation::ConfigRead, AssuranceLevel::Everyday),
-    row("DELETE", "/api/v1/standing-grants/{id}", Operation::GrantManage, AssuranceLevel::Elevated),
-    row("PUT", "/api/v1/tool-overrides/{pattern}", Operation::OverrideManage, AssuranceLevel::Elevated),
-    row("DELETE", "/api/v1/tool-overrides/{pattern}", Operation::OverrideManage, AssuranceLevel::Elevated),
+    elevated("DELETE", "/api/v1/standing-grants/{id}", Operation::GrantManage, LegacyElevation::Unavailable),
+    elevated("PUT", "/api/v1/tool-overrides/{pattern}", Operation::OverrideManage, LegacyElevation::Unavailable),
+    elevated("DELETE", "/api/v1/tool-overrides/{pattern}", Operation::OverrideManage, LegacyElevation::Unavailable),
     row("GET", "/api/v1/memory/assertions", Operation::MemoryRead, AssuranceLevel::Everyday),
     row("DELETE", "/api/v1/memory/assertions/{id}", Operation::MemoryForget, AssuranceLevel::Everyday),
     row("GET", "/api/v1/memory/settings", Operation::MemoryRead, AssuranceLevel::Everyday),
-    row("PUT", "/api/v1/memory/settings", Operation::MemorySettingsWrite, AssuranceLevel::Elevated),
+    elevated("PUT", "/api/v1/memory/settings", Operation::MemorySettingsWrite, LegacyElevation::Unavailable),
     row("GET", "/api/v1/approvals", Operation::ApprovalStatusRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/approvals/{id}", Operation::ApprovalStatusRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/approvals/{id}", Operation::ApprovalDecision, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/approvals/{id}", Operation::ApprovalDecision, LegacyElevation::Historical),
     row("GET", "/api/v1/module-approvals", Operation::ApprovalStatusRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/module-approvals/{id}", Operation::ApprovalStatusRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/module-approvals/{id}", Operation::ApprovalDecision, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/module-approvals/{id}", Operation::ApprovalDecision, LegacyElevation::Historical),
     row("GET", "/api/v1/schedules", Operation::ScheduleRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/schedules", Operation::ScheduleManage, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/schedules", Operation::ScheduleManage, LegacyElevation::Historical),
     row("GET", "/api/v1/schedules/{id}", Operation::ScheduleRead, AssuranceLevel::Everyday),
-    row("PATCH", "/api/v1/schedules/{id}", Operation::ScheduleManage, AssuranceLevel::Elevated),
-    row("DELETE", "/api/v1/schedules/{id}", Operation::ScheduleManage, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/schedules/{id}/run_now", Operation::ScheduleManage, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/schedules/{id}/suspend", Operation::ScheduleManage, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/schedules/{id}/resume", Operation::ScheduleManage, AssuranceLevel::Elevated),
+    elevated("PATCH", "/api/v1/schedules/{id}", Operation::ScheduleManage, LegacyElevation::Historical),
+    elevated("DELETE", "/api/v1/schedules/{id}", Operation::ScheduleManage, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/schedules/{id}/run_now", Operation::ScheduleManage, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/schedules/{id}/suspend", Operation::ScheduleManage, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/schedules/{id}/resume", Operation::ScheduleManage, LegacyElevation::Historical),
     row("GET", "/api/v1/events", Operation::EventsRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/attached", Operation::ModuleAdmin, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/attached", Operation::ModuleAdmin, LegacyElevation::Historical),
     row("GET", "/api/v1/attached", Operation::ModuleRead, AssuranceLevel::Everyday),
-    row("DELETE", "/api/v1/attached/{name}", Operation::ModuleAdmin, AssuranceLevel::Elevated),
-    row("PATCH", "/api/v1/attached/{name}", Operation::ModuleAdmin, AssuranceLevel::Elevated),
+    elevated("DELETE", "/api/v1/attached/{name}", Operation::ModuleAdmin, LegacyElevation::Historical),
+    elevated("PATCH", "/api/v1/attached/{name}", Operation::ModuleAdmin, LegacyElevation::Historical),
     row("GET", "/api/v1/os/trusted-teams", Operation::ModuleRead, AssuranceLevel::Everyday),
-    row("PUT", "/api/v1/os/trusted-teams/{team}", Operation::ModuleAdmin, AssuranceLevel::Elevated),
-    row("DELETE", "/api/v1/os/trusted-teams/{team}", Operation::ModuleAdmin, AssuranceLevel::Elevated),
+    elevated("PUT", "/api/v1/os/trusted-teams/{team}", Operation::ModuleAdmin, LegacyElevation::Historical),
+    elevated("DELETE", "/api/v1/os/trusted-teams/{team}", Operation::ModuleAdmin, LegacyElevation::Historical),
     row("GET", "/api/v1/modules/{name}/read-dir", Operation::ModuleRead, AssuranceLevel::Everyday),
-    row("PUT", "/api/v1/modules/{name}/read-dir", Operation::ModuleAdmin, AssuranceLevel::Elevated),
-    row("DELETE", "/api/v1/modules/{name}/read-dir", Operation::ModuleAdmin, AssuranceLevel::Elevated),
+    elevated("PUT", "/api/v1/modules/{name}/read-dir", Operation::ModuleAdmin, LegacyElevation::Forbidden),
+    elevated("DELETE", "/api/v1/modules/{name}/read-dir", Operation::ModuleAdmin, LegacyElevation::Forbidden),
     row("GET", "/api/v1/os", Operation::ModuleRead, AssuranceLevel::Everyday),
-    row("PATCH", "/api/v1/os/{name}", Operation::ModuleAdmin, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/os/{name}/delegation", Operation::ModuleAdmin, AssuranceLevel::Elevated),
+    elevated("PATCH", "/api/v1/os/{name}", Operation::ModuleAdmin, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/os/{name}/delegation", Operation::ModuleAdmin, LegacyElevation::Downstream),
     row("GET", "/api/v1/os/{name}/kernel-consent", Operation::ModuleRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/os/{name}/kernel-consent", Operation::ModuleAdmin, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/os/{name}/kernel-consent", Operation::ModuleAdmin, LegacyElevation::Downstream),
     row("DELETE", "/api/v1/os/{name}/kernel-consent", Operation::ConsentRevoke, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/os/{name}/stop", Operation::ModuleAdmin, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/os/{name}/adopt", Operation::ModuleAdmin, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/os/{name}/bundled-install", Operation::ModuleAdmin, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/os/{name}/commands/{command}", Operation::ModuleAdmin, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/shutdown", Operation::Shutdown, AssuranceLevel::Elevated),
-    row("PUT", "/api/v1/host/knowledge/bindings/{binding_id}", Operation::KnowledgeHost, AssuranceLevel::Elevated),
-    row("DELETE", "/api/v1/host/knowledge/bindings/{binding_id}", Operation::KnowledgeHost, AssuranceLevel::Elevated),
-    row("PUT", "/api/v1/host/knowledge/bindings/{binding_id}/credential", Operation::KnowledgeHost, AssuranceLevel::Elevated),
-    row("DELETE", "/api/v1/host/knowledge/bindings/{binding_id}/credential", Operation::KnowledgeHost, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/os/{name}/stop", Operation::ModuleAdmin, LegacyElevation::Exempt),
+    elevated("POST", "/api/v1/os/{name}/adopt", Operation::ModuleAdmin, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/os/{name}/bundled-install", Operation::ModuleAdmin, LegacyElevation::Downstream),
+    elevated("POST", "/api/v1/os/{name}/commands/{command}", Operation::ModuleAdmin, LegacyElevation::Unavailable),
+    elevated("POST", "/api/v1/shutdown", Operation::Shutdown, LegacyElevation::Exempt),
+    elevated("PUT", "/api/v1/host/knowledge/bindings/{binding_id}", Operation::KnowledgeHost, LegacyElevation::Downstream),
+    elevated("DELETE", "/api/v1/host/knowledge/bindings/{binding_id}", Operation::KnowledgeHost, LegacyElevation::Downstream),
+    elevated("PUT", "/api/v1/host/knowledge/bindings/{binding_id}/credential", Operation::KnowledgeHost, LegacyElevation::Downstream),
+    elevated("DELETE", "/api/v1/host/knowledge/bindings/{binding_id}/credential", Operation::KnowledgeHost, LegacyElevation::Downstream),
     row("GET", "/api/v1/presence/challenges/next", Operation::PresenceRead, AssuranceLevel::Everyday),
     row("POST", "/api/v1/presence/challenges/{id}", Operation::PresenceDecide, AssuranceLevel::Everyday),
     row("GET", "/api/v1/shutdown", Operation::ConfigRead, AssuranceLevel::Everyday),
@@ -182,46 +230,46 @@ const POLICIES: &[RoutePolicy] = &[
     row("GET", "/api/v1/peer/runs", Operation::RunRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/peer/runs/{id}", Operation::RunRead, AssuranceLevel::Everyday),
     row("POST", "/api/v1/runs/{id}/cancel", Operation::RunCancel, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/comm/install", Operation::ComponentInstall, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/comm/install", Operation::ComponentInstall, LegacyElevation::Historical),
     row("GET", "/api/v1/comm/identity", Operation::CommRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/comm/identity", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/comm/identity/default", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/comm/identity/export", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/comm/identity/import", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/comm/unlock", Operation::CommWrite, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/comm/identity", Operation::CommWrite, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/comm/identity/default", Operation::CommWrite, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/comm/identity/export", Operation::CommWrite, LegacyElevation::Forbidden),
+    elevated("POST", "/api/v1/comm/identity/import", Operation::CommWrite, LegacyElevation::Forbidden),
+    elevated("POST", "/api/v1/comm/unlock", Operation::CommWrite, LegacyElevation::Historical),
     row("GET", "/api/v1/comm/contact", Operation::CommRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/comm/contact", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("PATCH", "/api/v1/comm/contact/{name}", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("DELETE", "/api/v1/comm/contact/{name}", Operation::CommWrite, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/comm/contact", Operation::CommWrite, LegacyElevation::Historical),
+    elevated("PATCH", "/api/v1/comm/contact/{name}", Operation::CommWrite, LegacyElevation::Historical),
+    elevated("DELETE", "/api/v1/comm/contact/{name}", Operation::CommWrite, LegacyElevation::Historical),
     row("GET", "/api/v1/comm/relay", Operation::CommRead, AssuranceLevel::Everyday),
-    row("PUT", "/api/v1/comm/relay", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/comm/relay/probe", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/comm/import", Operation::CommWrite, AssuranceLevel::Elevated),
+    elevated("PUT", "/api/v1/comm/relay", Operation::CommWrite, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/comm/relay/probe", Operation::CommWrite, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/comm/import", Operation::CommWrite, LegacyElevation::Historical),
     row("GET", "/api/v1/comm/daemon", Operation::CommRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/comm/daemon/start", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/comm/daemon/stop", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/comm/send", Operation::CommWrite, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/comm/daemon/start", Operation::CommWrite, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/comm/daemon/stop", Operation::CommWrite, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/comm/send", Operation::CommWrite, LegacyElevation::Historical),
     row("GET", "/api/v1/comm/history", Operation::CommRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/comm/history/conversation", Operation::CommRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/comm/inbox/pull", Operation::CommWrite, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/comm/inbox/pull", Operation::CommWrite, LegacyElevation::Exempt),
     row("GET", "/api/v1/comm/outbox", Operation::CommRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/comm/outbox/{event_id}/retry", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/comm/outbox/clear", Operation::CommWrite, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/comm/outbox/{event_id}/retry", Operation::CommWrite, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/comm/outbox/clear", Operation::CommWrite, LegacyElevation::Exempt),
     row("GET", "/api/v1/comm/groupchat", Operation::CommRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/comm/groupchat", Operation::CommWrite, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/comm/groupchat", Operation::CommWrite, LegacyElevation::Historical),
     row("GET", "/api/v1/comm/groupchat/{group_id}/members", Operation::CommRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/comm/groupchat/{group_id}/invites", Operation::CommRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/comm/groupchat/{group_id}/messages", Operation::CommRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/comm/groupchat/{group_id}/messages", Operation::CommWrite, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/comm/groupchat/{group_id}/messages", Operation::CommWrite, LegacyElevation::Historical),
     row("GET", "/api/v1/comm/groupchat/{group_id}/messages/{logical_id}", Operation::CommRead, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/comm/groupchat/{group_id}/messages/{logical_id}/retry", Operation::CommWrite, AssuranceLevel::Elevated),
-    row("POST", "/api/v1/comm/groupchat/invites/{invite_id}/accept", Operation::CommWrite, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/comm/groupchat/{group_id}/messages/{logical_id}/retry", Operation::CommWrite, LegacyElevation::Historical),
+    elevated("POST", "/api/v1/comm/groupchat/invites/{invite_id}/accept", Operation::CommWrite, LegacyElevation::Historical),
     // X11-2f. Read and write are two operations: a shared one would mix
     // Everyday and Elevated, and assurance_level() would return None.
     row("GET", "/api/v1/inbound/allowlist", Operation::InboundRead, AssuranceLevel::Everyday),
-    row("PUT", "/api/v1/inbound/allowlist", Operation::InboundWrite, AssuranceLevel::Elevated),
+    elevated("PUT", "/api/v1/inbound/allowlist", Operation::InboundWrite, LegacyElevation::Forbidden),
     row("GET", "/api/v1/inbound/policy", Operation::InboundRead, AssuranceLevel::Everyday),
-    row("PUT", "/api/v1/inbound/policy", Operation::InboundWrite, AssuranceLevel::Elevated),
+    elevated("PUT", "/api/v1/inbound/policy", Operation::InboundWrite, LegacyElevation::Forbidden),
     row("GET", "/api/v1/inbound/events", Operation::InboundRead, AssuranceLevel::Everyday),
     // C9-B. Everyday `inbound.ingest`. The component token's route list is
     // [`component_route_permitted`], not "every row with this operation".
@@ -233,7 +281,7 @@ const POLICIES: &[RoutePolicy] = &[
     row("GET", "/api/v1/skills/{id}", Operation::SkillsRead, AssuranceLevel::Everyday),
     row("POST", "/api/v1/skills", Operation::SkillsInstall, AssuranceLevel::Everyday),
     row("POST", "/api/v1/skills/scans", Operation::SkillsInstall, AssuranceLevel::Everyday),
-    row("POST", "/api/v1/skills/{id}/activate", Operation::SkillsActivate, AssuranceLevel::Elevated),
+    elevated("POST", "/api/v1/skills/{id}/activate", Operation::SkillsActivate, LegacyElevation::Forbidden),
     // Today's briefing. Everyday, like chat and skill install: a shell calls it
     // without elevation. The feed fetch and the Sin90 call happen in the daemon.
     // A kernel route, so the module-delegation check for `/api/v1/sin90/*` does
@@ -319,7 +367,7 @@ fn module_decision() -> RouteDecision {
     }
 }
 
-fn find_policy(method: &Method, template: &str) -> Option<&'static RoutePolicy> {
+pub(super) fn find_policy(method: &Method, template: &str) -> Option<&'static RoutePolicy> {
     let name = method.as_str();
     POLICIES
         .iter()

@@ -158,6 +158,7 @@ pub async fn status(State(state): State<AppState>) -> Response {
             crashes: 0,
             hangs: 0,
             circuit_open: false,
+            next_retry_at: None,
             state: if state.idoris_unavailable {
                 LifecycleState::Failed
             } else {
@@ -400,10 +401,11 @@ mod tests {
 
         let engines = json!([
             {"id":"omlx","engine_kind":"omlx","state":"restarting","managed":true,"owned":true},
+            {"id":"local","engine_kind":"local","state":"absent","reason":"engine_verify_timeout","managed":true,"owned":true},
             {"id":"external","engine_kind":"openai_compat","state":"unavailable","reason":"connection refused","managed":false,"owned":false}
         ]);
         let health = json!({
-            "service":"idoris", "version":"0.6.0", "contract_version":"1.3.0",
+            "service":"idoris", "version":"0.7.3", "contract_version":"1.5.0",
             "instance_id":"test", "dev_no_key_enabled":false, "phase":"degraded",
             "ready":false, "upstreams":engines
         });

@@ -189,6 +189,50 @@ fn status_and_candidates_json_success_omit_credentials() {
 }
 
 #[test]
+fn status_and_engines_explain_retryable_and_unknown_reasons() {
+    for (command, locale, expected) in [
+        ("engines", "en_US", "retries automatically"),
+        ("status", "zh_CN", "自动重试"),
+        ("engines", "th_TH", "ลองใหม่โดยอัตโนมัติ"),
+    ] {
+        let mut steps = vec![];
+        if command == "status" {
+            steps.push(step(
+                "GET",
+                "/api/v1/idoris/status",
+                json!({"state":"running","roles":["daily"]}),
+            ));
+        }
+        steps.push(step(
+            "GET",
+            "/api/v1/idoris/engines",
+            json!({"engines":[
+                {"id":"a","engine_kind":"local","state":"absent","reason":"engine_verify_timeout","managed":true,"owned":true},
+                {"id":"b","engine_kind":"local","state":"absent","reason":"future_reason","managed":true,"owned":true},
+                {"id":"c","engine_kind":"local","state":"failed","reason":"startup_timeout","managed":true,"owned":true}
+            ]}),
+        ));
+        let fixture = Fixture::new(steps);
+        let output = fixture
+            .command(&[command])
+            .env("LANG", locale)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success() && text.contains(expected), "{text}");
+        assert!(text.contains("engine_verify_timeout"), "{text}");
+        if command == "status" {
+            assert!(text.contains("iDoris: running"), "{text}");
+        }
+        if locale == "en_US" {
+            assert!(text.contains("future_reason") && text.contains("not ready"));
+            assert!(text.contains("keeps trying in the background"));
+        }
+        fixture.finish();
+    }
+}
+
+#[test]
 fn every_subcommand_preserves_daemon_error_json() {
     for (command, path) in [
         ("status", "/api/v1/idoris/status"),

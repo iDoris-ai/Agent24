@@ -29,7 +29,8 @@ use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use crate::server::AppState;
-use agent24_attach::attached::{self, RegisterError, RegisterOutcome};
+use agent24_attach::attached::{self, AdmitRefusal, RegisterError, RegisterOutcome};
+use agent24_components::identity::{Conflict, IdentityDirectory, Origin};
 
 /// Set by the capabilities middleware when service mode consumed a presence
 /// grant for `POST /api/v1/attached`. The `Option` is the §3.5 widening
@@ -90,8 +91,28 @@ pub(crate) async fn post_attached_at(
     // socket to a name, is the one place that sees both worlds live and
     // rejects the clash then, as a fallback to this check rather than a
     // replacement for it.
+    //
+    // The identity directory decides first (COMPONENT-SPEC-v1 甲.4): a reserved
+    // id is never an attached module, and an id another instance holds is taken.
+    // The report snapshot stays as the second source, for the names the directory
+    // does not record: a refused package and a compiled-in module.
     let reports = state.late_board.reports(&state.os_reports);
-    let name_taken = |name: &str| reports.iter().any(|r| r.name == name);
+    let admit = |name: &str, digest: &str| {
+        let origin = Origin::Attach {
+            manifest_digest: digest.to_owned(),
+        };
+        match state.identity.admit(name, &origin, &[]) {
+            Ok(()) if reports.iter().any(|r| r.name == name) => Err(AdmitRefusal::Taken),
+            Ok(()) => Ok(()),
+            Err(Conflict::AlreadyClaimed) => Err(AdmitRefusal::Taken),
+            Err(conflict) => {
+                tracing::warn!(name, ?conflict, "attached registration refused");
+                Err(AdmitRefusal::Reserved(format!(
+                    "module name {name:?} is the id of a built-in component"
+                )))
+            }
+        }
+    };
     let consent = match &confirmed {
         // Service mode: the consumed grant's scope is the whole confirmation.
         Some(PresenceConfirmed(Some(shown))) => attached::RelaxConsent::Exactly(shown),
@@ -99,8 +120,9 @@ pub(crate) async fn post_attached_at(
         None if body.allow_relax => attached::RelaxConsent::Any,
         None => attached::RelaxConsent::None,
     };
-    match attached::register_with(path, &body.manifest, consent, name_taken, |change| {
+    match attached::register_with(path, &body.manifest, consent, admit, |change| {
         state.attach_registry.on_change(change);
+        record_identity(&state.identity, change);
     }) {
         Ok(RegisterOutcome::Created(resp)) => (StatusCode::CREATED, Json(resp)).into_response(),
         Ok(RegisterOutcome::Rotated { response, .. }) => {
@@ -126,6 +148,34 @@ pub(crate) async fn post_attached_at(
     }
 }
 
+/// Mirror a committed registry change into the identity directory: a
+/// registration claims its name, a revocation gives it up.
+fn record_identity(identity: &IdentityDirectory, change: &attached::Change<'_>) {
+    match change {
+        attached::Change::Registered {
+            name,
+            manifest_digest,
+            ..
+        } => {
+            let origin = Origin::Attach {
+                manifest_digest: (*manifest_digest).to_owned(),
+            };
+            if let Err(conflict) = identity.claim(name, origin, &[]) {
+                tracing::warn!(name, ?conflict, "attached module did not claim its name");
+            }
+        }
+        attached::Change::Revoked { name } => {
+            identity.release(
+                name,
+                &Origin::Attach {
+                    manifest_digest: String::new(),
+                },
+            );
+        }
+        attached::Change::Disabled { .. } => {}
+    }
+}
+
 pub async fn delete_attached(state: State<AppState>, name: AxumPath<String>) -> Response {
     let Some(path) = attached::config_path() else {
         return error_response(
@@ -143,7 +193,8 @@ async fn delete_attached_at(
     path: &Path,
 ) -> Response {
     match attached::revoke(path, &name, |change| {
-        state.attach_registry.on_change(change)
+        state.attach_registry.on_change(change);
+        record_identity(&state.identity, change);
     }) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => error_response(
@@ -448,6 +499,106 @@ mod tests {
         .await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         assert_eq!(body_json(r).await["error"]["code"], "invalid_manifest");
+    }
+
+    /// Every reserved identity refuses an attached registration and writes
+    /// nothing. The ids come from the directory; the list below only checks that
+    /// none of the names protected before the directory existed fell out of it.
+    #[tokio::test]
+    async fn every_reserved_identity_refuses_attachment_and_writes_nothing() {
+        let state = crate::server::tests::state().await;
+        let reserved: Vec<String> = state
+            .identity
+            .all_reserved()
+            .map(|entry| entry.id.clone())
+            .collect();
+        for name in [
+            "idoris",
+            "hyphae",
+            "documents",
+            "knowledge",
+            "open-design",
+            "weknora-lite",
+            "ark",
+        ] {
+            assert!(reserved.iter().any(|id| id == name), "{name}");
+        }
+        for name in &reserved {
+            let path = tmp_path();
+            let r = post_attached_at(
+                State(state.clone()),
+                req(serde_json::json!({"manifest": manifest(name)})),
+                &path,
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{name}");
+            assert_eq!(
+                body_json(r).await["error"]["code"],
+                "invalid_manifest",
+                "{name}"
+            );
+            assert!(!path.exists(), "{name}");
+            assert!(state.identity.claimed(name).is_none(), "{name}");
+        }
+        // Control: an id nobody reserved registers, is written and holds its name.
+        let path = tmp_path();
+        let r = post_attached_at(
+            State(state.clone()),
+            req(serde_json::json!({"manifest": manifest("agentear")})),
+            &path,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        assert!(path.exists());
+        assert_eq!(
+            state.identity.claimed("agentear").unwrap().origin.kind(),
+            agent24_components::identity::OriginKind::Attach
+        );
+    }
+
+    /// One id, one instance, across forms: a package that holds the name makes
+    /// the attached registration 409; an attached module that holds it makes the
+    /// package a conflict, until the registration is deleted.
+    #[tokio::test]
+    async fn a_second_instance_of_an_id_is_refused_across_forms() {
+        let package = |dir: &str| Origin::Package {
+            dir_name: dir.to_owned(),
+        };
+        let state = crate::server::tests::state().await;
+        state.identity.claim("foo", package("foo"), &[]).unwrap();
+        let path = tmp_path();
+        let r = post_attached_at(
+            State(state.clone()),
+            req(serde_json::json!({"manifest": manifest("foo")})),
+            &path,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
+        assert_eq!(body_json(r).await["error"]["code"], "name_taken");
+        assert!(!path.exists());
+
+        let r = post_attached_at(
+            State(state.clone()),
+            req(serde_json::json!({"manifest": manifest("bar")})),
+            &path,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        assert_eq!(
+            state.identity.claim("bar", package("bar"), &[]),
+            Err(Conflict::AlreadyClaimed)
+        );
+        // The module itself registering again is a rotation, not a conflict.
+        let r = post_attached_at(
+            State(state.clone()),
+            req(serde_json::json!({"manifest": manifest("bar")})),
+            &path,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let r = delete_attached_at(State(state.clone()), AxumPath("bar".to_owned()), &path).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        assert_eq!(state.identity.claim("bar", package("bar"), &[]), Ok(()));
     }
 
     #[tokio::test]
