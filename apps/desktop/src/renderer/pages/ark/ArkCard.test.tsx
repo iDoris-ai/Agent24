@@ -29,6 +29,7 @@ function mount(initial: ArkStatus) {
   const api = {
     arkStatus: vi.fn((): Promise<ArkStatus> => Promise.resolve(initial)),
     arkInstallDefault: vi.fn((): Promise<ArkStatus> => Promise.resolve(initial)),
+    arkRemovePack: vi.fn((_id: string): Promise<ArkStatus> => Promise.resolve(initial)),
     arkInstallPack: vi.fn((_id: string): Promise<ArkStatus> => Promise.resolve(initial)),
     arkCancel: vi.fn((): Promise<ArkStatus> => Promise.resolve(initial)),
     arkOpen: vi.fn((): Promise<ArkStatus> => Promise.resolve(initial)),
@@ -133,6 +134,10 @@ describe('ArkCard', () => {
   it('error: shows status.error with a Retry button that calls arkInstallDefault', async () => {
     const { arkInstallDefault } = mount(status({ state: 'error', error: 'sha256 mismatch' }))
     expect(await screen.findByText('sha256 mismatch')).toBeInTheDocument()
+    expect(screen.getByText('Chinese Medical Encyclopedia')).toBeInTheDocument()
+    expect(screen.getByText(formatSize(458_712_933))).toBeInTheDocument()
+    expect(screen.getAllByText('Status unknown')).toHaveLength(8)
+    expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(arkInstallDefault).toHaveBeenCalledOnce())
   })
@@ -147,7 +152,7 @@ describe('ArkCard', () => {
     expect(within(baseRow).getByText('Downloaded')).toBeInTheDocument()
     expect(within(baseRow).getByText('100.0 MB')).toBeInTheDocument()
     expect(within(baseRow).getByText('en')).toBeInTheDocument()
-    expect(within(baseRow).queryByRole('button')).toBeNull()
+    expect(within(baseRow).queryByRole('button', { name: 'Download' })).toBeNull()
     expect(baseRow).toHaveAttribute('title', 'About water')
 
     const readyRow = screen.getByText('Pack ready-gov').closest('.tl-row') as HTMLElement
@@ -155,6 +160,19 @@ describe('ArkCard', () => {
     const button = within(readyRow).getByRole('button', { name: 'Download' })
     fireEvent.click(button)
     await waitFor(() => expect(arkInstallPack).toHaveBeenCalledWith('ready-gov'))
+  })
+
+  it('confirms the named installed pack before asking the daemon to remove it', async () => {
+    const water = pack({ id: 'water', installed: true })
+    const { arkRemovePack } = mount(status({ state: 'ready', packs: [water] }))
+    arkRemovePack.mockResolvedValue(status({ packs: [{ ...water, installed: false }] }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+    expect(arkRemovePack).not.toHaveBeenCalled()
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('Pack water')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(arkRemovePack).toHaveBeenCalledWith('water'))
+    expect(await screen.findByRole('button', { name: 'Download' })).toBeInTheDocument()
   })
 
   it('pack Download buttons are disabled while a download is running', async () => {

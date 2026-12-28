@@ -38,7 +38,7 @@ const MAX_LIST_LIMIT: usize = 200;
 /// startup; see `open_memory_base`). A missing memory base is a daemon
 /// configuration fact, not something about the specific assertion or setting
 /// being asked for.
-fn memory_ctx(state: &AppState) -> Option<(KvStore, String)> {
+pub(crate) fn memory_ctx(state: &AppState) -> Option<(KvStore, String)> {
     match (state.memory_kv.clone(), state.memory_owner.clone()) {
         // An empty owner is treated the same as "no memory": every store
         // call below is owner-scoped SQL, and a blank owner is not a real
