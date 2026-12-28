@@ -468,6 +468,31 @@ async fn l4_and_contract_failures_are_mapped_and_reaped() {
 }
 
 #[tokio::test]
+async fn stop_interrupts_first_start_backoff() {
+    let f = Fixture::new().await;
+    f.install().await;
+    f.scenario(json!({"mode":"crash_before_ready"}));
+    f.host.restore().await.unwrap();
+    let start = f.host.status().await.current_operation.unwrap();
+    let attempts = f.host.root.join("data/state/attempts.jsonl");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !attempts.exists() || f.host.root.join("data/state/managed-process.json").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(f.host.status().await.state, State::Starting);
+    let stop = f.host.submit(Action::Stop, None).await.unwrap();
+    assert_eq!(f.complete(&stop).await.result, Some(Outcome::Succeeded));
+    let start = f.host.operation(&start).await.unwrap();
+    assert_eq!(start.result, Some(Outcome::Cancelled));
+    assert_eq!(f.host.status().await.state, State::Stopped);
+    assert_eq!(fs::read_to_string(attempts).unwrap().lines().count(), 1);
+    f.assert_clean();
+}
+
+#[tokio::test]
 async fn cancel_while_waiting_for_readiness_reports_stopped() {
     let f = Fixture::new().await;
     f.install().await;

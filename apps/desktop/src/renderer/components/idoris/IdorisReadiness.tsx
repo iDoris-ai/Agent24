@@ -42,6 +42,14 @@ export function ServiceNotice({ status, engines, onOpenSettings, refresh, panel 
   const settings = onOpenSettings
     ? <Button type="button" size="sm" onClick={onOpenSettings}>{t('readiness.openSettings')}</Button>
     : undefined
+  if (status.next_retry_at) {
+    const time = new Date(status.next_retry_at).toLocaleTimeString(locale)
+    return (
+      <Notice tone="info" role={panel ? 'alert' : 'status'} className="idoris-readiness" action={settings}>
+        {t('readiness.retryAt', { time })}
+      </Notice>
+    )
+  }
   const action = hint?.key === 'setup.engineMissing' ? <>
     <Button type="button" size="sm" onClick={() => void window.agent24.openExternal(OMLX_RELEASES_URL)}>{t('setup.engineDownload')}</Button>
     {settings}
