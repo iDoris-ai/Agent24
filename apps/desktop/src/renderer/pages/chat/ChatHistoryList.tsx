@@ -177,6 +177,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   const listRef = useRef<HTMLDivElement>(null)
   const entry = (id: string) => listRef.current?.querySelector<HTMLButtonElement>(`[data-history-id="${id}"]`)
   const startEdit = (id: string, title: string) => {
+    if (items.find(item => item.id === id)?.legacy_readonly) return
     // Archived conversations (or ones being archived) are restored or
     // deleted, not renamed.
     if (archiving.includes(id) || items.find(item => item.id === id)?.archived_at != null) return
@@ -287,7 +288,9 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
       : { x: box.left, y: box.bottom }
     setMenu({ kind, id, at })
   }
-  const rowMenu = (row: Row): MenuEntry[] => row.archived ? [
+  const rowMenu = (row: Row): MenuEntry[] => row.item.legacy_readonly ? [
+    { kind: 'item', key: 'delete', label: t('history.menu.delete'), danger: true, focuses: true, onSelect: () => remove(row) },
+  ] : row.archived ? [
     // Archived: brought back, or deleted. Its group is kept for its return.
     { kind: 'item', key: 'restore', label: t('history.menu.restore'), onSelect: () => restoreConversation(row.item.id) },
     ...entryItem(row.item.id),
@@ -385,7 +388,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     return (
       <li key={item.id}
         className={`chat-history-item${item.id === activeId ? ' active' : ''}${dragging === item.id ? ' dragging' : ''}`}
-        draggable={!renaming && !archived}
+        draggable={!renaming && !archived && !item.legacy_readonly}
         onDragStart={e => {
           e.dataTransfer?.setData(DRAG_TYPE, item.id)
           if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
@@ -417,6 +420,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
             onKeyDown={e => { if (e.key === 'F2') { e.preventDefault(); startEdit(item.id, item.title) } }}>
             <i className="chat-history-dot" data-state={under.get(item.id)?.has('mine') ? 'mine' : under.get(item.id)?.has('active') ? 'active' : undefined} aria-hidden="true" />
             <span className="chat-history-name">{name}</span>
+            {item.legacy_readonly && <span className="chat-history-when">{t('history.localCopy')}</span>}
             {twin && <>{' '}<span className="chat-history-when">{when}</span></>}
           </button>}
         {!renaming && (

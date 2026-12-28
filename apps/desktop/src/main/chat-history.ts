@@ -283,12 +283,14 @@ function displayState(record: ChatHistoryRecord, prior?: ChatDisplayState, migra
     if (m.role === 'user' && !m.delivered) details[i] = { delivered: false }
   })
   const { group_id, pending, title_source, initiator, unseen } = record
+  const { id, title, created_at, updated_at, archived_at } = record
   const tasks = record.runs.filter(r => r.kind !== 'answer')
   return { format: CHAT_HISTORY_FORMAT, version: CHAT_DISPLAY_VERSION, group_id, pending, title_source, details,
+    session: { id, title, created_at, updated_at, archived_at },
     unread: { initiator, tasks, unseen } }
 }
 
-function project(session: Session, state?: ChatDisplayState): ChatHistoryRecord {
+function project(session: NonNullable<ChatDisplayState['session']>, state?: ChatDisplayState): ChatHistoryRecord {
   const { id, title, created_at, updated_at, archived_at } = session
   return parseChatHistoryRecord({
     format: CHAT_HISTORY_FORMAT, version: CHAT_HISTORY_VERSION, id, title, created_at, updated_at, archived_at,
@@ -322,6 +324,12 @@ export function createChatHistoryStore(dir: string, sessions?: Map<string, Sessi
       const state = JSON.parse(fs.readFileSync(fileOf(id), 'utf8'))
       if (state.format === CHAT_HISTORY_FORMAT && state.version === CHAT_DISPLAY_VERSION) return state
     } catch { /* No display state yet. */ }
+  }
+  const cachedSummary = (id: unknown): ChatHistorySummary | null => {
+    const state = readDisplay(checkId(id))
+    if (!state?.session || state.session.id !== id) return null
+    try { return summaryOf(project(state.session, state)) }
+    catch { return null }
   }
   /** A conversation's file, or null when it is missing, damaged or not
    *  this version. For a change (`forChange`), a file that is there but cannot
@@ -461,6 +469,23 @@ export function createChatHistoryStore(dir: string, sessions?: Map<string, Sessi
   }
   const appendRun = (id: unknown, runId: unknown, kind: unknown): ChatHistorySummary | null => recordRun(id, runId, kind, false)
   return {
+    cachedSummary,
+    cachedSummaries(): ChatHistorySummary[] {
+      return names().flatMap(name => {
+        const id = name.slice(0, -5)
+        if (!name.endsWith('.json') || !CHAT_HISTORY_ID.test(id)) return []
+        const summary = cachedSummary(id)
+        return summary ? [summary] : []
+      })
+    },
+    cacheSession(session: Session) {
+      const prior = readDisplay(session.id)
+      const cached = prior?.session
+      if (!cached || cached.title !== session.title || cached.archived_at !== session.archived_at
+        || cached.updated_at !== session.updated_at || cached.created_at !== session.created_at) {
+        write(project(session, prior))
+      }
+    },
     decorate(id: string, messages: ChatHistoryMessage[]) {
       const details = readDisplay(id)?.details
       return messages.map((m, i) => {

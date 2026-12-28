@@ -435,10 +435,68 @@ impl Store {
 
     // ── runs ─────────────────────────────────────────────────────────────────
 
+    /// The part of a run belonging to this turn, excluding model context.
+    pub async fn session_thread(
+        &self,
+        run: &Run,
+    ) -> Result<(Vec<RunMessage>, Vec<crate::StoredSourceTag>)> {
+        self.session_thread_on(&mut *self.pool().acquire().await?, run)
+            .await
+    }
+
+    async fn session_thread_on(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        run: &Run,
+    ) -> Result<(Vec<RunMessage>, Vec<crate::StoredSourceTag>)> {
+        use crate::{MessageOrigin, MessageOriginLookup, SourceKind};
+
+        let thread = self.list_run_messages_on(conn, &run.id).await?;
+        let tags = self.list_run_source_tags_on(conn, &run.id).await?;
+        // Runs predating message origins may still have a tagged prompt.
+        let prompt_seq = tags
+            .iter()
+            .find(|tag| tag.source.kind == SourceKind::UserInput)
+            .map(|tag| tag.seq)
+            .or_else(|| {
+                thread
+                    .iter()
+                    .rfind(|m| {
+                        m.role == "user" && m.content.as_deref() == Some(run.input.prompt.as_str())
+                    })
+                    .map(|m| m.seq)
+            });
+        let mut started = false;
+        let mut messages = Vec::new();
+        for m in thread {
+            if m.role == "system" {
+                continue;
+            }
+            if !started {
+                started = match self
+                    .read_run_message_origin_on(conn, &run.id, m.seq)
+                    .await?
+                {
+                    MessageOriginLookup::Present(row) => row.origin == MessageOrigin::UserPrompt,
+                    _ => prompt_seq == Some(m.seq),
+                };
+            }
+            if started
+                && matches!(m.role.as_str(), "user" | "assistant" | "tool")
+                && !(run.status == RunStatus::Failed
+                    && m.role == "assistant"
+                    && m.content.as_deref() == Some(""))
+            {
+                messages.push(m);
+            }
+        }
+        Ok((messages, tags))
+    }
+
     pub async fn append_desktop_message(
         &self,
         id: &str,
-        position: i64,
+        position: Option<u32>,
         role: &str,
         content: &str,
         at: &str,
@@ -453,8 +511,35 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         if saved.rows_affected() == 0 {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?)")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if !exists {
+                return Err(StoreError::NotFound(format!("session {id}")));
+            }
             return Err(StoreError::Conflict("not an unbound chat".into()));
         }
+        // Count exactly the messages exposed by GET, under the same write lock
+        // as the insert. A second appender will see this one's committed row.
+        let mut count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM desktop_messages WHERE session_id = ?")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let runs = sqlx::query("SELECT * FROM runs WHERE session_id = ?")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+        for row in &runs {
+            let (thread, _) = self.session_thread_on(&mut tx, &row_to_run(row)?).await?;
+            count += thread
+                .iter()
+                .filter(|m| m.role != "tool" && m.content.is_some())
+                .count() as i64;
+        }
+        let position = position.map_or(count, |n| i64::from(n).min(count));
         sqlx::query(
             "INSERT INTO desktop_messages(session_id, position, role, content, created_at)
                      VALUES (?, ?, ?, ?, ?)",
@@ -1659,12 +1744,21 @@ impl Store {
     /// The full per-run thread in append order. Empty for a run that never
     /// reached its first persisted message (or one from before this table).
     pub async fn list_run_messages(&self, run_id: &str) -> Result<Vec<RunMessage>> {
+        self.list_run_messages_on(&mut *self.pool().acquire().await?, run_id)
+            .await
+    }
+
+    pub(crate) async fn list_run_messages_on(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        run_id: &str,
+    ) -> Result<Vec<RunMessage>> {
         let rows = sqlx::query(
             "SELECT run_id, seq, role, content, tool_calls, tool_call_id, created_at \
              FROM run_messages WHERE run_id = ? ORDER BY seq ASC",
         )
         .bind(run_id)
-        .fetch_all(self.pool())
+        .fetch_all(conn)
         .await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in &rows {

@@ -4,8 +4,8 @@ use agent24_agent::{AgentError, SkillAdmissionError};
 use agent24_core::util::{now_iso8601, ulid};
 use agent24_protocol::{Run, RunCreate, RunStatus, Session, SessionCreate, SessionPatch};
 use agent24_store::{
-    MessageOrigin, MessageOriginLookup, RunAdmissionDenial, RunOutcome, RunVerdict, SourceKind,
-    StoreError, VerdictSource, WorkspaceStoreError,
+    RunAdmissionDenial, RunOutcome, RunVerdict, SourceKind, StoreError, VerdictSource,
+    WorkspaceStoreError,
 };
 use axum::Json;
 use axum::body::Body;
@@ -383,6 +383,23 @@ mod session_tests {
     }
 
     #[tokio::test]
+    async fn desktop_messages_concurrent_appends_follow_commit_order() {
+        let state = seeded().await;
+        let uri = format!("{PATH}/messages");
+        let append = |content| {
+            let body = json!({"role":"assistant","content":content});
+            call(&state, "POST", &uri, Some(body))
+        };
+        let (a, b) = tokio::join!(append("first"), append("second"));
+        assert_eq!((a.0, b.0), (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT));
+        let rows = state.store.desktop_messages("chat_x").await.unwrap();
+        assert_eq!((rows[0].1, rows[1].1), (4, 5));
+        let (_, data) = call(&state, "GET", &uri, None).await;
+        assert_eq!(data["messages"][4]["content"], rows[0].3);
+        assert_eq!(data["messages"][5]["content"], rows[1].3);
+    }
+
+    #[tokio::test]
     async fn desktop_messages_interleave_without_model_runs_and_cascade() {
         let state = seeded().await;
         let uri = format!("{PATH}/messages");
@@ -750,16 +767,10 @@ pub async fn append_session_message(
             "expected user or assistant",
         );
     }
-    let current = match session_messages(&state.store, &id).await {
-        Ok(messages) => messages,
-        Err(err) => return map_store_error(err),
-    };
-    let count = current.iter().filter(|m| visible(m)).count();
-    let position = message.position.map_or(count, |n| (n as usize).min(count));
     let at = message.at.unwrap_or_else(now_iso8601);
     match state
         .store
-        .append_desktop_message(&id, position as i64, &message.role, &message.content, &at)
+        .append_desktop_message(&id, message.position, &message.role, &message.content, &at)
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -812,21 +823,7 @@ async fn session_messages(
         .rev()
         .filter(|r| r.session_id.as_deref() == Some(id))
     {
-        let thread = store.list_run_messages(&run.id).await?;
-        let tags = store.list_run_source_tags(&run.id).await?;
-        // Runs predating message origins may still have a tagged prompt.
-        let prompt_seq = tags
-            .iter()
-            .find(|tag| tag.source.kind == SourceKind::UserInput)
-            .map(|tag| tag.seq)
-            .or_else(|| {
-                thread
-                    .iter()
-                    .rfind(|m| {
-                        m.role == "user" && m.content.as_deref() == Some(run.input.prompt.as_str())
-                    })
-                    .map(|m| m.seq)
-            });
+        let (thread, tags) = store.session_thread(run).await?;
         let mut names = std::collections::HashMap::new();
         let mut statuses = std::collections::HashMap::new();
         if thread.iter().any(|m| m.role == "tool") {
@@ -834,21 +831,7 @@ async fn session_messages(
                 statuses.insert(call.id, call.status);
             }
         }
-        let mut started = false;
         for m in &thread {
-            if m.role == "system" {
-                continue;
-            }
-            // The initial model snapshot may include recall and copies of earlier turns.
-            if !started {
-                started = match store.read_run_message_origin(&run.id, m.seq).await? {
-                    MessageOriginLookup::Present(row) => row.origin == MessageOrigin::UserPrompt,
-                    _ => prompt_seq == Some(m.seq),
-                };
-                if !started {
-                    continue;
-                }
-            }
             let (content, tool_name, status) = match m.role.as_str() {
                 "assistant" | "user" => {
                     for call in m.tool_calls.as_array().into_iter().flatten() {
@@ -875,9 +858,6 @@ async fn session_messages(
                 }
                 _ => continue,
             };
-            if run.status == RunStatus::Failed && m.role == "assistant" && content == Some("") {
-                continue;
-            }
             let mut message = serde_json::json!({
                 "id": format!("{}:{}", run.id, m.seq), "run_id": run.id,
                 "created_at": m.created_at, "role": m.role, "content": content,

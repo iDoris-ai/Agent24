@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useMemo, useSyncExternalStore } from 'reac
 import { formatReplySuffix, extractServerReported, type ReplyLatency } from './chat-latency'
 import logoWelcome from '../assets/brand/agent24-icon.svg'
 import { BrandMark } from '../components/Brand'
-import { Button } from '../ui'
+import { Button, ErrorNotice } from '../ui'
 import { InColumn } from '../components/Columns'
 import { Icon } from '../components/Icon'
 import { ChatColumn } from './chat/ChatColumn'
@@ -158,7 +158,7 @@ function toRecord(id: string, messages: Message[], stamps: readonly string[]): C
 function fromRecord(record: ChatHistoryRecord): Message[] {
   return record.messages.map((m): Message => {
     if (m.role === 'user') return { role: 'user', content: m.content, delivery: { kind: m.delivered ? 'sent' : 'notSent' } }
-    const reply: AssistantMessage = { role: 'assistant', content: m.content }
+    const reply: AssistantMessage = { role: 'assistant', content: m.content, persisted: 'turn' }
     if (m.web_sources) reply.webSources = m.web_sources.map(source => ({ ...source, text: '' }))
     if (m.latency) reply.suffix = { ...m.latency, tier: m.latency.tier === 'local' || m.latency.tier === 'remote' ? m.latency.tier : null }
     if (m.run_id) reply.runId = m.run_id
@@ -276,12 +276,13 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
   // the composer gives way to a note and a way to restore it.
   const history = useSyncExternalStore(subscribeHistory, getHistoryState)
   // D2: the name a saved reply's file gets.
-  const chatTitle = history.items.find(item => item.id === sessionId)?.title
+  const [failedId, setFailedId] = useState<string | null>(null)
+  const current = history.items.find(item => item.id === sessionId)
+  const chatTitle = current?.title
     || promptTitle(messages.find(m => m.role === 'user')?.content ?? '')
-  const archived = history.archiving.includes(sessionId)
-    || history.items.some(item => item.id === sessionId && item.archived_at !== null)
-  const archivedRef = useRef(archived)
-  archivedRef.current = archived
+  const readOnly = current?.legacy_readonly || history.archiving.includes(sessionId) || !!current?.archived_at
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
   const bottomRef = useRef<HTMLDivElement>(null)
   // The turn rail: each turn's prompt element, keyed by message index, and
   // the turn being read, followed from the scroll position.
@@ -343,7 +344,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
 
   useEffect(() => {
     const first = messages.find(m => m.role === 'user')
-    if (!first) return
+    if (!first || current?.legacy_readonly) return
     if (typeof window.agent24.chatHistory?.kernel === 'function' && history.kernel === null) return
     if (history.kernel) {
       setActiveConversation(sessionId)
@@ -376,7 +377,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
       // Failed: write it again on the next change.
       if (!ok && lastSaved.current === body) lastSaved.current = ''
     })
-  }, [messages, sessionId, history.kernel, loading])
+  }, [messages, sessionId, history.kernel, loading, current?.legacy_readonly])
 
   useEffect(() => {
     // Only the message list scrolls: scrollIntoView would also scroll every
@@ -433,7 +434,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
   /** `answer`: the model answers, never the extraction (the card's 「让助手回答」). */
   /** `chosen`: L6-F2, the document picked on a delete choice card. */
   const send = async (text: string, answer = false, chosen: { id: string; title: string } | null = null) => {
-    if (!text.trim() || requestInFlight.current || awaitingConfirmation || archivedRef.current) return
+    if (!text.trim() || requestInFlight.current || awaitingConfirmation || readOnlyRef.current) return
     const userMsg: Message = { role: 'user', content: text.trim(), delivery: { kind: 'sending' } }
     const request: ChatRequest = {
       messages: [...messages.filter(m => m.role === 'assistant' || m.delivery.kind === 'sent'), userMsg]
@@ -864,6 +865,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
   const startNewChat = (skill: string | null) => {
     if (requestInFlight.current && !abandonStream()) return
     switchGen.current += 1
+    setFailedId(null)
     setMessages([])
     setInput('')
     const fresh = genChatSessionId()
@@ -901,6 +903,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
     if (requestInFlight.current && id === sessionId) return
     if (requestInFlight.current && !abandonStream()) return
     const gen = ++switchGen.current
+    setFailedId(null)
     showingConversation(id)
     // Already open: nothing to load (the page may be newer than the file);
     // the bump above still drops any other conversation's load under way.
@@ -910,14 +913,19 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
       void markConversationSeen(id)
       return
     }
-    const record = await loadConversation(id)
+    const record = await loadConversation(id).catch(() => {
+      if (gen === switchGen.current) setFailedId(id)
+      return null
+    })
     if (!record || requestInFlight.current || gen !== switchGen.current) {
       if (gen === switchGen.current) showingConversation(sessionId)
       return
     }
     const restored = fromRecord(record)
     stamps.current = record.messages.map(m => m.at)
-    lastSaved.current = history.kernel ? record.id + ':' + restored.length : JSON.stringify(toRecord(record.id, restored, stamps.current))
+    // The daemon can become ready while an offline selection is reopening.
+    const kernel = getHistoryState().kernel
+    lastSaved.current = kernel ? record.id + ':' + restored.length : JSON.stringify(toRecord(record.id, restored, stamps.current))
     setMessages(restored)
     setInput(drafts.current.get(record.id) ?? '')
     drafts.current.delete(record.id)
@@ -930,7 +938,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
     setActiveConversation(record.id)
     // M6 C1: opened, so nothing of it is unseen any more.
     void markConversationSeen(record.id)
-    if (!history.kernel) void window.agent24.chatHistory?.reconcile?.(record).catch(() => {
+    if (!kernel) void window.agent24.chatHistory?.reconcile?.(record).catch(() => {
       console.debug('[chat-history] reconciliation skipped', record.id)
     })
   }
@@ -991,7 +999,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
   const requestReply = async (index: number, request: ChatRequest, plain = false, resumed: KnowledgeFirst | null = null) => {
     // An archived conversation is read-only (UI-06 D7): nothing is sent, a
     // retry neither, until it is restored.
-    if (requestInFlight.current || archivedRef.current) return
+    if (requestInFlight.current || readOnlyRef.current) return
     requestInFlight.current = true
     setDelivery(index, { kind: 'sending' })
     setLoading(true)
@@ -1092,6 +1100,10 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
     let drafted = false
     let clientFirst: number | null = null
     try {
+      // Register the desktop id before /chat can create an unowned kernel row.
+      if (!current && (history.kernel ?? await window.agent24.chatHistory?.kernel?.())) {
+        await append([], messages.find(m => m.role === 'user')?.content ?? userWords(request.messages.at(-1)?.content ?? ''))
+      }
       const res = await takeOrdinaryChat(request, {
         alive: () => turnToken.current === myTurn,
         onDelta: (full) => {
@@ -1318,6 +1330,11 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
     }
   }
 
+  if (failedId) return <div className="chat-layout">
+    <div className="chat-toolbar"><button className="btn ui-button--sm" onClick={newChat}>{t('newChat')}</button></div>
+    <ErrorNotice message={t('history.disconnected')} actionLabel={t('history.retry')} onAction={() => void openSaved(failedId)} />
+  </div>
+
   const lastReply = [...messages].reverse().find(m => m.role === 'assistant')
   return (
     <div className="chat-layout">
@@ -1357,18 +1374,18 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
             : undefined}>
             {m.role !== 'user' && <div className="message-avatar"><BrandMark /></div>}
             <div className="message-bubble">
-              {m.role === 'assistant' && m.extraction ? <ExtractCard card={m.extraction} onAnswer={loading || archived ? undefined : () => {
+              {m.role === 'assistant' && m.extraction ? <ExtractCard card={m.extraction} onAnswer={loading || readOnly ? undefined : () => {
                 const asked = messages.slice(0, i).reverse().find(p => p.role === 'user')
                 if (asked) void send(asked.content, true)
               }} />
                 : m.role === 'assistant' && m.compare ? <><Markdown text={m.content} /><CompareCard card={m.compare} /></>
                 : m.role === 'assistant' && m.deliver ? <><Markdown text={m.content} /><DeliverCard card={m.deliver} /></>
-                : m.role === 'assistant' && m.restore ? <><Markdown text={m.content} /><RestoreCard card={m.restore} onRestore={loading || archived ? undefined : () => {
+                : m.role === 'assistant' && m.restore ? <><Markdown text={m.content} /><RestoreCard card={m.restore} onRestore={loading || readOnly ? undefined : () => {
                   const card = m.restore!
                   setMessages(prev => prev.map((p, j) => (j === i && p.role === 'assistant' ? { ...p, restore: undefined } : p)))
                   void restoreVersion(window.agent24.documents, card).then(said => setMessages(prev => [...prev, { role: 'assistant', content: said }]))
                 }} /></>
-                : m.role === 'assistant' && m.deleteChoice ? <><Markdown text={m.content} /><DeleteChoice candidates={m.deleteChoice} onPick={loading || archived ? undefined : (c, n) => {
+                : m.role === 'assistant' && m.deleteChoice ? <><Markdown text={m.content} /><DeleteChoice candidates={m.deleteChoice} onPick={loading || readOnly ? undefined : (c, n) => {
                   void send(`删除第 ${n} 份：《${c.title}》（导入于 ${c.importedAt}）`, false, { id: c.id, title: c.title })
                 }} /></>
                 : m.role === 'assistant' && m.knowledgeUpload ? <><Markdown text={m.content} /><KnowledgeUploadCard uploadIds={m.knowledgeUpload.uploadIds} onPicked={(ids) => {
@@ -1383,7 +1400,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
                 : m.role === 'assistant' ? (
                   <>
                     <Markdown text={withoutToolNames(m.content)} />
-                    {m.content === t('web.offer') && i === messages.length - 1 && !loading && !archived && (
+                    {m.content === t('web.offer') && i === messages.length - 1 && !loading && !readOnly && (
                       <Button size="sm" onClick={() => void send(t('web.confirm'))}>{t('web.confirm')}</Button>
                     )}
                     {m.webSources && <WebSources sources={m.webSources} />}
@@ -1405,7 +1422,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
                 </div>
               )}
               {m.role === 'user' && m.delivery.kind === 'notSent' && <div role="status" className="message-status">{t('status.notSent')}</div>}
-              {m.role === 'user' && m.delivery.kind === 'sent' && !archived && !loading && <HandOver conversation={sessionId} prompt={m.content} />}
+              {m.role === 'user' && m.delivery.kind === 'sent' && !readOnly && !loading && <HandOver conversation={sessionId} prompt={m.content} />}
               {m.role === 'assistant' && m.suffix && (
                 <div className="message-meta">{formatReplySuffix(m.suffix)}</div>
               )}
@@ -1452,12 +1469,12 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
             </div>
           </div>
         )}
-        <TaskCards conversation={sessionId} answered={answeredRuns} readOnly={archived} onModify={() => textareaRef.current?.focus()} />
+        <TaskCards conversation={sessionId} answered={answeredRuns} readOnly={readOnly} onModify={() => textareaRef.current?.focus()} />
         <div ref={bottomRef} />
       </div>
 
-      {!archived && <DraftAttachments draft={draft} />}
-      {!archived && boundDocument && (
+      {!readOnly && <DraftAttachments draft={draft} />}
+      {!readOnly && boundDocument && (
         <div className="chat-draft">
           <div className="chat-draft-chip" title={t('doc.context')}>
             <Icon name="doc" size={14} />{boundDocument.title}{' · '}{t('doc.context')}
@@ -1465,7 +1482,9 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
           </div>
         </div>
       )}
-      {archived ? (
+      {current?.legacy_readonly ? (
+        <div className="chat-input-bar chat-archived-bar" role="status">{t('history.localCopy')}</div>
+      ) : readOnly ? (
         <div className="chat-input-bar chat-archived-bar" role="status">
           <span className="chat-archived-notice">{t('archived.notice')}</span>
           {/* Not while main is still archiving it: the page leaves it then. */}

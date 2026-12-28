@@ -5,6 +5,8 @@ export const CHAT_DISPLAY_VERSION = 4
 export interface ChatDisplayState {
   format: typeof CHAT_HISTORY_FORMAT
   version: typeof CHAT_DISPLAY_VERSION
+  // The per-chat v4 files with this snapshot form the desktop membership set.
+  session?: Pick<ChatHistoryRecord, 'id' | 'title' | 'created_at' | 'updated_at' | 'archived_at'>
   group_id: string | null
   unread: { initiator: ChatHistoryInitiator; tasks: ChatHistoryRun[]; unseen: string[] }
   pending: ChatHistoryPending[]
@@ -181,6 +183,7 @@ export interface ChatHistoryOrganize {
 export interface ChatHistorySummary extends Pick<ChatHistoryRecord,
   'id' | 'title' | 'title_source' | 'group_id' | 'archived_at' | 'created_at' | 'updated_at' | 'pending'
   | 'initiator' | 'unseen'> {
+  legacy_readonly?: boolean
   /** The first prompt on one line, at most `FIRST_PROMPT_CHARS` characters. */
   first_prompt: string
   /** M4 A2: the conversation's tasks: its runs other than answers, which the

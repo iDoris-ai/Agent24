@@ -783,12 +783,11 @@ it('shows a disconnected history and retries without treating it as an empty lis
 })
 
 it('refreshes from the kernel after a reply without sending a transcript to save', async () => {
-  Object.defineProperty(window.agent24, 'chatHistory', { value: { ...chatHistory, kernel: async () => true } })
-  renderBoth()
-  await waitFor(() => expect(getHistoryState().kernel).toBe(true))
+  const append = await kernelPage()
   send('内核对话')
   await screen.findByText('ack')
   await waitFor(() => expect(chatHistory.list).toHaveBeenCalledTimes(2))
+  expect(append).toHaveBeenCalledWith(expect.objectContaining({ id: proxy.mock.calls[0][0].body.session_id, messages: [] }))
   expect(chatHistory.save).not.toHaveBeenCalled()
 })
 
@@ -861,4 +860,31 @@ it('uses the ordinary chat id for knowledge even after changing the scope', asyn
   }
   expect(proxy.mock.calls.filter(([r]) => r.path === '/api/v1/runs').map(([r]) => r.body.session_id)).toEqual([id, id])
   expect(proxy.mock.calls.some(([r]) => r.path === '/api/v1/sessions')).toBe(false)
+})
+
+it('N1 labels a local copy in the list and opens it read-only', async () => {
+  const row = stored('chat_local', '旧对话', '2026-12-27T00:00:00Z')
+  saved.set(row.id, row)
+  chatHistory.list.mockResolvedValue([{ ...summary(row), legacy_readonly: true }])
+  const append = await kernelPage()
+  fireEvent.click(await within(await findHistoryList()).findByText('本地副本（只读）'))
+  expect(await screen.findByText('答：旧对话')).toBeInTheDocument()
+  expect(screen.queryByPlaceholderText(/输入消息/)).toBeNull()
+  expect(append).not.toHaveBeenCalled()
+  act(() => setLocale('en'))
+  expect(within(screen.getByRole('region', { name: 'Conversations' })).getByText('Local copy (read-only)')).toBeVisible()
+  act(() => setLocale('th'))
+  expect(screen.getAllByText('สำเนาในเครื่อง (อ่านอย่างเดียว)')[0]).toBeVisible()
+})
+
+it('N5 retains the list and retries the selected body after a disconnect', async () => {
+  const row = stored('chat_retry', '断线对话', '2026-12-27T00:00:00Z')
+  saved.set(row.id, row)
+  chatHistory.get.mockRejectedValueOnce(new Error('offline'))
+  await kernelPage()
+  fireEvent.click(await within(await findHistoryList()).findByText(row.title))
+  expect(await screen.findByText('后台服务未连接')).toBeInTheDocument()
+  expect(within(historyList()).getByText(row.title)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  expect(await screen.findByText('答：断线对话')).toBeInTheDocument()
 })

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { components, Session } from '@agent24/api-client'
 import {
-  CHAT_HISTORY_ID, chatHistorySummary, type ChatHistoryMessage, type ChatHistoryRecord,
+  CHAT_HISTORY_ID, chatHistorySummary, type ChatHistoryMessage, type ChatHistoryRecord, type ChatHistorySummary,
 } from '../shared/chat-history'
 import { searchWords, type ChatHistoryHit } from '../shared/chat-search'
 import type { BackendProxyRequest } from '../shared/ipc-types'
@@ -17,6 +17,9 @@ export function createDesktopHistory(dir: string, request: Request) {
   const legacy = createChatHistoryStore(dir)
   const sessions = new Map<string, Session>()
   const display = createChatHistoryStore(dir, sessions)
+  const known = new Set<string>()
+  const legacyOnly = new Map<string, ChatHistorySummary>()
+  const remoteIds = new Set<string>()
   let store: typeof legacy | undefined = legacy
   const local = () => {
     if (!store) throw new Error('Chat history not ready')
@@ -32,15 +35,21 @@ export function createDesktopHistory(dir: string, request: Request) {
   async function refresh() {
     const data = await read({ method: 'GET', path: base }) as { sessions: Session[] }
     if (!Array.isArray(data?.sessions)) throw new Error('Invalid sessions')
-    sessions.clear()
+    const next = new Map<string, Session>()
     for (const row of data.sessions) {
-      if (CHAT_HISTORY_ID.test(row.id) && row.workspace_id === null && (row.channel === 'desktop' || row.channel === 'cli')) {
+      if (known.has(row.id) && row.workspace_id === null && (row.channel === 'desktop' || row.channel === 'cli')) {
         if (row.channel === 'desktop' && row.id.startsWith('sess_') && !row.title) {
           const visible = (await readMessages(row.id)).some(m => m.role === 'user' && m.content && (m.session_chat || m.run_id === null))
           if (!visible) continue
         }
-        sessions.set(row.id, row)
+        next.set(row.id, row)
       }
+    }
+    sessions.clear()
+    remoteIds.clear()
+    for (const [id, row] of next) {
+      remoteIds.add(id)
+      if (!legacyOnly.has(id)) sessions.set(id, row)
     }
   }
 
@@ -65,7 +74,10 @@ export function createDesktopHistory(dir: string, request: Request) {
   }
 
   async function keepCreated(record: ChatHistoryRecord) {
-    try { display.keepDisplay(record) } catch (error) {
+    try {
+      display.keepDisplay(record)
+      known.add(record.id)
+    } catch (error) {
       await remove(record.id)
       throw error
     }
@@ -75,6 +87,7 @@ export function createDesktopHistory(dir: string, request: Request) {
     if (!await kernel()) throw new Error('Kernel unavailable')
     const record = parseChatHistoryRecord(value)
     const { id, title, created_at, updated_at } = record
+    if (legacyOnly.has(id)) throw new Error('Read-only local conversation')
     if (!sessions.has(id)) {
       const response = await send({ ...record, messages: [], archived_at: null })
       const data = response.data as { id?: string; status?: string } | null
@@ -133,18 +146,27 @@ export function createDesktopHistory(dir: string, request: Request) {
     // visible text during alignment without moving or reassigning those runs.
     const result = await uploadChatHistory(dir, record =>
       send(record.messages.some(m => m.role === 'assistant' && m.run_id) ? { ...record, messages: [] } : record))
-    const fallback = (reason: string) => {
-      console.warn('[chat-history] staying on v3 until next launch:', reason)
-      store = legacy
-      return result
-    }
     const old = legacy.list()
-    const file = (id: string) => path.join(dir, 'chat-history', id + '.json')
-    if (result.failed || old.some(r => !fs.existsSync(file(r.id) + '.imported'))) return fallback('incomplete import')
+    const root = path.join(dir, 'chat-history')
+    const file = (id: string) => path.join(root, id + '.json')
+    known.clear()
+    legacyOnly.clear()
+    for (const { id } of [...old, ...display.cachedSummaries()]) known.add(id)
+    for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
+      const id = /^(.+)\.json\.(?:[0-9]+\.)?imported$/.exec(name)?.[1]
+      if (id && CHAT_HISTORY_ID.test(id)) known.add(id)
+    }
     await refresh()
-    const records = old.map(({ id }) => legacy.get(id)!)
-    for (const record of records) {
-      if (!await align(record)) return fallback('incomplete session ' + record.id)
+    const records: ChatHistoryRecord[] = []
+    for (const summary of old) {
+      const { id } = summary
+      const record = legacy.get(id)!
+      if (fs.existsSync(file(id) + '.imported') && await align(record).catch(() => false)) {
+        records.push(record)
+      } else {
+        legacyOnly.set(id, { ...summary, legacy_readonly: true })
+        sessions.delete(id)
+      }
     }
     const moved = new Map<string, string>()
     try {
@@ -156,6 +178,8 @@ export function createDesktopHistory(dir: string, request: Request) {
         moved.set(original, backup)
         display.keepDisplay(record, true)
       }
+      // Include marker-only imports and upgrade older v4 state with a snapshot.
+      for (const session of sessions.values()) display.cacheSession(session)
     } catch (error) {
       for (const [original, backup] of moved) fs.renameSync(backup, original)
       throw error
@@ -181,13 +205,26 @@ export function createDesktopHistory(dir: string, request: Request) {
     return local() === display
   }
 
+  const newest = (rows: ChatHistorySummary[]) =>
+    rows.sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+
   async function list() {
-    if (!await kernel()) return legacy.list()
-    await refresh()
-    return display.list()
+    if (!await kernel()) return newest([...legacy.list(), ...display.cachedSummaries()])
+    try { await refresh() } catch (error) {
+      const cached = display.cachedSummaries()
+      if (!cached.length && !legacyOnly.size) throw error
+      return newest([...cached, ...legacyOnly.values()])
+    }
+    for (const session of sessions.values()) display.cacheSession(session)
+    return newest([...display.list(), ...legacyOnly.values()])
   }
   async function get(value: unknown) {
-    if (!await kernel()) return legacy.get(value)
+    if (!await kernel()) {
+      const record = legacy.get(value)
+      if (!record && display.cachedSummary(value)) throw new Error('Kernel unavailable')
+      return record
+    }
+    if (typeof value === 'string' && legacyOnly.has(value)) return legacy.get(value)
     let record = display.get(value)
     if (!record) {
       await refresh()
@@ -233,17 +270,28 @@ export function createDesktopHistory(dir: string, request: Request) {
     return local().organize(id, change)
   }
   async function remove(id: unknown) {
-    if (!await kernel()) return legacy.delete(id)
-    const record = display.get(id)
-    if (!record) throw new Error('Unknown chat session')
-    const response = await request({ method: 'DELETE', path: `${base}/${record.id}` })
-    if (!response.ok) throw new Error(response.status === 409 ? 'session_conflict' : 'delete_failed')
-    sessions.delete(record.id)
-    legacy.delete(record.id)
+    if (!await kernel()) {
+      if (!legacy.get(id)) throw new Error('Kernel unavailable')
+      return legacy.delete(id)
+    }
+    if (typeof id !== 'string' || (!sessions.has(id) && !legacyOnly.has(id))) throw new Error('Unknown chat session')
+    if (sessions.has(id) || remoteIds.has(id)) {
+      const response = await request({ method: 'DELETE', path: `${base}/${id}` })
+      if (!response.ok) throw new Error(response.status === 409 ? 'session_conflict' : 'delete_failed')
+    }
+    sessions.delete(id)
+    known.delete(id)
+    remoteIds.delete(id)
+    legacyOnly.delete(id)
+    legacy.delete(id)
   }
 
   async function clear() {
-    if (!await kernel()) return legacy.clear()
+    if (!await kernel()) {
+      if (display.cachedSummaries().length) throw new Error('Kernel unavailable')
+      for (const { id } of legacy.list()) legacy.delete(id)
+      return
+    }
     let failure: unknown
     for (const { id } of await list()) {
       try { await remove(id) } catch (error) { failure ??= error }

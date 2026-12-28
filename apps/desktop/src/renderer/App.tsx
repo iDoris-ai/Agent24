@@ -6,8 +6,10 @@ declare global {
   interface Window { agent24: Agent24API }
 }
 import ChatPage from './pages/Chat'
+import { chatMessages } from './pages/Chat.i18n'
+import { ErrorNotice } from './ui'
 import type { ChatHistoryRecord } from '../shared/chat-history'
-import { loadConversation, registerChatPage } from './pages/chat/history'
+import { loadConversation, openConversation, registerChatPage } from './pages/chat/history'
 import { DraftProvider } from './pages/chat/DraftInbox'
 import { ProactiveBanner } from './pages/chat/ProactiveBanner'
 import { useSeeingOpenConversation } from './pages/chat/proactive'
@@ -128,11 +130,16 @@ function AppShell({ backendReady, startup }: {
   useEffect(() => {
     if (!prefs.showOverview && route.kind === 'page' && route.page === 'home') open('assistant', 'other')
   }, [prefs.showOverview, route, open])
-  const [offline, setOffline] = useState<ChatHistoryRecord | null>(null)
+  const chat = useT(chatMessages)
+  const [offline, setOffline] = useState<ChatHistoryRecord | string | null>(null)
   useEffect(() => {
-    if (backendReady) return
-    return registerChatPage(id => { void loadConversation(id).then(setOffline) }, () => setOffline(null))
-  }, [backendReady])
+    if (backendReady) {
+      if (typeof offline === 'string' && page === 'assistant') openConversation(offline)
+      if (offline) setOffline(null)
+      return
+    }
+    return registerChatPage(id => { void loadConversation(id).then(setOffline, () => setOffline(id)) }, () => setOffline(null))
+  }, [backendReady, offline, page])
   const [backendOk, setBackendOk] = useState<boolean | null>(null)
   const [startupFailure, setStartupFailure] = useState<DaemonStartupFailure | null>(null)
   const [reasonOpen, setReasonOpen] = useState(false)
@@ -378,10 +385,12 @@ function AppShell({ backendReady, startup }: {
         {selected && route.kind === 'capability' && <Breadcrumb capability={selected} origin={route.origin} onBack={() => navigate('capabilities')} />}
 
         {!backendReady && startup && (page === 'assistant' && offline
-          ? <div className="chat-messages">{offline.messages.map((message, i) =>
-              <div key={i} className={`message ${message.role}`}>
-                <div className="message-bubble">{message.content}</div>
-              </div>)}</div>
+          ? typeof offline === 'string'
+            ? <ErrorNotice message={chat('history.disconnected')} actionLabel={chat('history.retry')} onAction={() => void window.agent24.retryBackend()} />
+            : <div className="chat-messages">{offline.messages.map((message, i) =>
+                <div key={i} className={`message ${message.role}`}>
+                  <div className="message-bubble">{message.content}</div>
+                </div>)}</div>
           : <StartupPending pageTitle={pageTitle} {...startup} />)}
 
         {/* Review M3: the chat suffix no longer takes a default-model prop —

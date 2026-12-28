@@ -338,10 +338,7 @@ export async function loadConversation(id: string): Promise<ChatHistoryRecord | 
   const pending = unsaved.get(id)
   if (pending) return pending.record
   const mark = seq
-  const record = await api()?.get(id).catch(() => {
-    set({ disconnected: true })
-    return null
-  })
+  const record = await api()?.get(id)
   return record && !removedSince(id, mark) ? record : null
 }
 
@@ -354,7 +351,7 @@ export async function markConversationSeen(id: string): Promise<void> {
   // As `retitle` does: the list takes main's answer, unless the conversation
   // was deleted or everything cleared since; a failure leaves it unseen.
   const history = api()
-  if (!history || typeof history.markSeen !== 'function') return
+  if (!history || typeof history.markSeen !== 'function' || state.items.some(item => item.id === id && item.legacy_readonly)) return
   const mine = ++seq
   const summary = await history.markSeen(id).catch(() => null)
   if (!summary || removedSince(id, mine)) return
