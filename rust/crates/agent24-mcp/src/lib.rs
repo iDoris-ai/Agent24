@@ -149,7 +149,8 @@ impl McpServer {
 
     /// Digest of the `mcp.json` entry this server was started from: its name,
     /// command, arguments, environment and declared target arguments. The
-    /// environment's values are in the digest and nowhere else.
+    /// environment's values enter only this unsalted digest, which hides them
+    /// only when they are high-entropy (see `fingerprint::server_identity`).
     pub fn identity(&self) -> &str {
         &self.identity
     }

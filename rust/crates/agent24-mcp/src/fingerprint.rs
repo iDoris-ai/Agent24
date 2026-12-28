@@ -75,8 +75,10 @@ fn string_map(map: &std::collections::BTreeMap<String, String>) -> Value {
 
 /// Digest of one `mcp.json` entry: the same name pointed at another command,
 /// other arguments, another environment or other target arguments is another
-/// server. Environment values enter the digest only; the result reveals
-/// none of them and is safe to store and log.
+/// server. Environment values enter the digest only, as part of one unsalted
+/// SHA-256: the result does not carry them, but it is irreversible only for
+/// high-entropy values (a real token); a guessable value (a short flag, a
+/// known path) can be confirmed by hashing candidates against it.
 pub fn server_identity(spec: &McpServerSpec) -> String {
     digest(&json!({
         "name": spec.name,
@@ -239,7 +241,7 @@ mod tests {
         }
     }
 
-    /// The environment's values are hashed, not carried.
+    /// The environment's values are hashed (unsalted), not carried verbatim.
     #[test]
     fn the_identity_does_not_contain_an_environment_value() {
         let identity = server_identity(&spec());

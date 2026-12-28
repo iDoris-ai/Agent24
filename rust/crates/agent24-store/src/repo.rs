@@ -1941,6 +1941,64 @@ impl Store {
         Ok(())
     }
 
+    /// Upsert one user rule and replace what it is confirmed for, in one
+    /// transaction (D③-S1). A rule's class and its bindings must change
+    /// together: a new relaxing class committed over an old binding set would
+    /// apply at definitions the user confirmed for a different rule. Same
+    /// rule as [`Self::set_risk_override`]: only an explicit user action
+    /// calls this.
+    pub async fn set_risk_override_with_bindings(
+        &self,
+        pattern: &str,
+        risk_class: RiskClass,
+        source: &str,
+        now: &str,
+        bindings: &[(String, String)],
+    ) -> Result<RiskOverrideRow> {
+        let class = serde_json::to_value(risk_class)?
+            .as_str()
+            .unwrap_or("external")
+            .to_owned();
+        let mut tx = self.pool().begin().await?;
+        sqlx::query(
+            "INSERT INTO risk_overrides (pattern, risk_class, source, created_at) \
+             VALUES (?, ?, ?, ?) \
+             ON CONFLICT(pattern) DO UPDATE SET \
+               risk_class = excluded.risk_class, \
+               source = excluded.source, \
+               created_at = excluded.created_at",
+        )
+        .bind(pattern)
+        .bind(&class)
+        .bind(source)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM risk_override_bindings WHERE pattern = ?")
+            .bind(pattern)
+            .execute(&mut *tx)
+            .await?;
+        for (tool, fingerprint) in bindings {
+            sqlx::query(
+                "INSERT INTO risk_override_bindings (pattern, tool, fingerprint) \
+                 VALUES (?, ?, ?) \
+                 ON CONFLICT(pattern, tool) DO UPDATE SET fingerprint = excluded.fingerprint",
+            )
+            .bind(pattern)
+            .bind(tool)
+            .bind(fingerprint)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(RiskOverrideRow {
+            pattern: pattern.to_owned(),
+            risk_class,
+            source: source.to_owned(),
+            created_at: now.to_owned(),
+        })
+    }
+
     pub async fn list_risk_override_bindings(&self) -> Result<Vec<RiskOverrideBinding>> {
         let rows =
             sqlx::query("SELECT * FROM risk_override_bindings ORDER BY pattern ASC, tool ASC")

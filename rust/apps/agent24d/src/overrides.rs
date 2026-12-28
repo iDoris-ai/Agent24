@@ -55,18 +55,14 @@ pub(crate) async fn store_override(
     source: &str,
     now: &str,
 ) -> Result<agent24_store::RiskOverrideRow, agent24_store::StoreError> {
-    let row = store
-        .set_risk_override(pattern, risk_class, source, now)
-        .await?;
     let confirmed: Vec<(String, String)> = tools
         .fingerprinted_tools()
         .into_iter()
         .filter(|(name, _)| agent24_policy::overrides::glob_match(pattern, name))
         .collect();
     store
-        .replace_risk_override_bindings(pattern, &confirmed)
-        .await?;
-    Ok(row)
+        .set_risk_override_with_bindings(pattern, risk_class, source, now, &confirmed)
+        .await
 }
 
 /// `GET /api/v1/tool-overrides`

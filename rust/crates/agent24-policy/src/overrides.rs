@@ -191,9 +191,11 @@ impl RiskOverrideStore {
         let rules = Rules { sorted, bindings };
         match self.rules.write() {
             Ok(mut guard) => *guard = rules,
-            // A poisoned lock means a panic while holding it. Keeping the old
-            // snapshot is the safe read: stale rules were user-authored too,
-            // and dropping them silently re-tightens tools the user relaxed.
+            // A poisoned lock means a panic while holding it. The guard is
+            // recovered and overwritten with the new snapshot all the same:
+            // these rows were just read from the database, so they are the
+            // user's current rules, and refusing to install them would leave
+            // dispatch on whatever half-written state the panic left behind.
             Err(err) => *err.into_inner() = rules,
         }
     }
@@ -207,38 +209,45 @@ impl RiskOverrideStore {
     }
 
     /// Where the rule governing `tool_name` stands towards `fingerprint`,
-    /// the tool's current definition. The governing rule is the most
-    /// specific one matching the name, confirmed or not: a broader rule must
-    /// not take over from a narrower one that no longer applies.
+    /// the tool's current definition. Matching rules are tried most specific
+    /// first. A relaxing rule that is not confirmed for this definition is
+    /// stale and steps aside, so the next matching rule decides: a tightening
+    /// rule always applies, a relaxing one only if it is itself confirmed for
+    /// this exact definition (its own binding for this tool), and a stale one
+    /// steps aside in turn. Dropping a stale relaxation must never also drop a
+    /// broader restriction the user wrote. A broader relaxing rule can take
+    /// over only through its own confirmation for this tool at this
+    /// fingerprint — a tool that appeared or changed after it was written has
+    /// none — so falling through never grants what the user did not confirm.
+    /// When nothing applies, the most specific stale rule is reported.
     pub fn binding_for(&self, tool_name: &str, fingerprint: &str) -> OverrideBinding {
         let Ok(rules) = self.rules.read() else {
             return OverrideBinding::NoRule;
         };
-        let Some((pattern, class)) = rules
+        let mut stale: Option<OverrideBinding> = None;
+        for (pattern, class) in rules
             .sorted
             .iter()
-            .find(|(pattern, _)| glob_match(pattern, tool_name))
-        else {
-            return OverrideBinding::NoRule;
-        };
-        // A rule that does not let the tool escape more review than its
-        // declared `external` needs no confirmed definition.
-        if !relaxes_external(*class) {
-            return OverrideBinding::Current(*class);
-        }
-        let confirmed = rules.bindings.get(pattern);
-        match confirmed.and_then(|tools| tools.get(tool_name)) {
-            Some(bound) if bound == fingerprint => OverrideBinding::Current(*class),
-            Some(_) => OverrideBinding::NotConfirmed {
+            .filter(|(pattern, _)| glob_match(pattern, tool_name))
+        {
+            // A rule that does not let the tool escape more review than its
+            // declared `external` needs no confirmed definition.
+            if !relaxes_external(*class) {
+                return OverrideBinding::Current(*class);
+            }
+            let confirmed = rules.bindings.get(pattern);
+            let changed = match confirmed.and_then(|tools| tools.get(tool_name)) {
+                Some(bound) if bound == fingerprint => return OverrideBinding::Current(*class),
+                Some(_) => true,
+                // A rule with nothing recorded predates recorded definitions.
+                None => confirmed.is_none(),
+            };
+            stale.get_or_insert_with(|| OverrideBinding::NotConfirmed {
                 pattern: pattern.clone(),
-                changed: true,
-            },
-            // A rule with nothing recorded predates recorded definitions.
-            None => OverrideBinding::NotConfirmed {
-                pattern: pattern.clone(),
-                changed: confirmed.is_none(),
-            },
+                changed,
+            });
         }
+        stale.unwrap_or(OverrideBinding::NoRule)
     }
 
     /// Whether the rule `pattern` matches, by name, one of `tools`
@@ -460,10 +469,11 @@ mod tests {
         assert_eq!(bound.resolve("fs_read", None), Some(RiskClass::Exec));
     }
 
-    /// A narrower relaxing rule that is not confirmed is not replaced by a
-    /// broader one that is: the tool keeps its declared class.
+    /// A narrower relaxing rule that is stale steps aside for a broader
+    /// relaxing one only where the broader rule is itself confirmed for the
+    /// tool at its current definition.
     #[test]
-    fn an_unconfirmed_narrow_rule_is_not_replaced_by_a_broader_one() {
+    fn a_stale_narrow_relaxing_rule_yields_to_a_confirmed_broader_one() {
         let store = RiskOverrideStore::from_rows_and_bindings(
             vec![
                 row("mcp_fs_*", RiskClass::Read),
@@ -474,12 +484,75 @@ mod tests {
                 bind("mcp_fs_write", "mcp_fs_write", "sha256:one"),
             ],
         );
-        assert_eq!(store.resolve("mcp_fs_write", Some("sha256:two")), None);
-        // Positive control: at the definition the narrow rule was confirmed for.
+        // The user wrote `mcp_fs_*` while `mcp_fs_write` was at `two`.
+        assert_eq!(
+            store.resolve("mcp_fs_write", Some("sha256:two")),
+            Some(RiskClass::Read)
+        );
         assert_eq!(
             store.resolve("mcp_fs_write", Some("sha256:one")),
             Some(RiskClass::Read)
         );
+        // At a third definition neither is confirmed: declared class.
+        assert_eq!(store.resolve("mcp_fs_write", Some("sha256:three")), None);
+        assert_eq!(
+            store.binding_for("mcp_fs_write", "sha256:three"),
+            OverrideBinding::NotConfirmed {
+                pattern: "mcp_fs_write".to_owned(),
+                changed: true,
+            }
+        );
+    }
+
+    /// B2: a stale exact relaxation must not take a broader tightening rule
+    /// down with it.
+    #[test]
+    fn a_stale_exact_relaxing_rule_falls_through_to_a_broader_tightening_one() {
+        let store = RiskOverrideStore::from_rows_and_bindings(
+            vec![
+                row("send*", RiskClass::WriteLocal),
+                row("send", RiskClass::Read),
+            ],
+            vec![bind("send", "send", "sha256:a")],
+        );
+        assert_eq!(
+            store.resolve("send", Some("sha256:a")),
+            Some(RiskClass::Read)
+        );
+        assert_eq!(
+            store.resolve("send", Some("sha256:b")),
+            Some(RiskClass::WriteLocal)
+        );
+    }
+
+    /// Two stale relaxations in a row: both step aside, declared class.
+    #[test]
+    fn stale_exact_and_stale_broader_relaxing_rules_leave_the_declared_class() {
+        let store = RiskOverrideStore::from_rows_and_bindings(
+            vec![row("send*", RiskClass::Read), row("send", RiskClass::Read)],
+            vec![
+                bind("send*", "send", "sha256:a"),
+                bind("send", "send", "sha256:a"),
+            ],
+        );
+        assert_eq!(store.resolve("send", Some("sha256:b")), None);
+        assert_eq!(
+            store.binding_for("send", "sha256:b"),
+            OverrideBinding::NotConfirmed {
+                pattern: "send".to_owned(),
+                changed: true,
+            }
+        );
+    }
+
+    /// A stale exact relaxation with nothing else: declared class.
+    #[test]
+    fn a_stale_exact_relaxing_rule_alone_leaves_the_declared_class() {
+        let store = RiskOverrideStore::from_rows_and_bindings(
+            vec![row("send", RiskClass::Read)],
+            vec![bind("send", "send", "sha256:a")],
+        );
+        assert_eq!(store.resolve("send", Some("sha256:b")), None);
     }
 
     /// A rule that tightens is the user's restriction: a changed definition,

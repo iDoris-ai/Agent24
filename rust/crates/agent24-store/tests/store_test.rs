@@ -920,6 +920,59 @@ async fn risk_override_bindings_are_replaced_per_pattern_and_leave_with_the_rule
     assert_eq!(left[0].pattern, "mcp_git_*");
 }
 
+/// B1: a rule's class and its bindings commit together. When writing the
+/// bindings fails, the rule keeps its old class and old bindings, so an old
+/// tightening rule rewritten as a relaxation can never end up relaxing at the
+/// definition it was confirmed for as a restriction.
+#[tokio::test]
+async fn a_failed_binding_write_leaves_the_rule_class_unchanged() {
+    use agent24_protocol::RiskClass;
+    let store = Store::open_memory().await.unwrap();
+    let pair = |tool: &str, fp: &str| (tool.to_owned(), fp.to_owned());
+    store
+        .set_risk_override_with_bindings(
+            "send",
+            RiskClass::WriteLocal,
+            "cli",
+            TS,
+            &[pair("send", "sha256:a")],
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_bindings BEFORE INSERT ON risk_override_bindings \
+         BEGIN SELECT RAISE(ABORT, 'injected binding failure'); END",
+    )
+    .execute(store_pool(&store))
+    .await
+    .unwrap();
+    let err = store
+        .set_risk_override_with_bindings(
+            "send",
+            RiskClass::Read,
+            "api",
+            "2027-01-01T00:00:00Z",
+            &[pair("send", "sha256:a")],
+        )
+        .await;
+    assert!(err.is_err(), "the injected failure must surface");
+    let rows = store.list_risk_overrides().await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.pattern.as_str(), r.risk_class, r.source.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("send", RiskClass::WriteLocal, "cli")]
+    );
+    let bound: Vec<(String, String)> = store
+        .list_risk_override_bindings()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| (b.tool, b.fingerprint))
+        .collect();
+    assert_eq!(bound, vec![pair("send", "sha256:a")]);
+}
+
 #[tokio::test]
 async fn an_approval_keeps_the_fingerprint_and_the_changed_mark_it_was_asked_with() {
     let store = Store::open_memory().await.unwrap();
