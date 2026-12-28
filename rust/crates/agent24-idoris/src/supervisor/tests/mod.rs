@@ -12,7 +12,7 @@ const FIXTURE_FILES: [&str; 3] = [
 
 fn healthy() -> serde_json::Value {
     serde_json::json!({
-        "status": "ok", "service": "idoris", "version": "0.7.2",
+        "status": "ok", "service": "idoris", "version": "0.7.3",
         "contract_version": IdorisLock::embedded().tested_contract_version,
         "instance_id": "fixture-instance", "dev_no_key_enabled": false
     })
@@ -1183,6 +1183,7 @@ fn s1_4_health_contract_uses_only_lock_threshold() {
             "1.0.1",
             "1.0.99",
             "1.1.0",
+            "1.5.0",
             "1.9.3",
             "2.1.0",
             "1.1.0-rc1",

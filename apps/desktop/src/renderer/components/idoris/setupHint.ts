@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react'
 import { getLocalChatModels, type IdorisEngine, type IdorisStatus } from './api'
 
+export function engineRetryHint(reason?: string) {
+  if (reason === 'engine_verify_timeout') return 'engines.verifyTimeout'
+  if (reason === 'startup_timeout') return 'engines.startupTimeout'
+  return null
+}
+
 /** Only the initial, unconfigured bootstrap can stop before setup because
  *  the iDoris inventory contains no chat model. Never infer this from a
  *  lifecycle failure or from the absence of a gateway. */
@@ -23,8 +29,12 @@ export function useSetupHint(status: IdorisStatus, engines?: IdorisEngine[] | nu
   if (status.state === 'running' || status.state === 'degraded') {
     if (!engines?.length || engines.some(engine => engine.state === 'ready')) return null
     if (engines.some(engine => ['starting', 'restarting'].includes(engine.state))) return { key: 'readiness.preparing' } as const
+    for (const { reason } of engines) {
+      const key = engineRetryHint(reason)
+      if (key) return { key, reason, retrying: true } as const
+    }
     const reason = engines.find(engine => engine.reason)?.reason
-    if (reason === 'engine_not_found' || engines.every(engine => engine.state === 'absent')) {
+    if (reason === 'engine_not_found') {
       return { key: 'setup.engineMissing', reason } as const
     }
     if (reason === 'model_not_installed') return { key: 'setup.modelMissing', reason } as const
