@@ -1,5 +1,7 @@
 # Agent24 架构标准 v1.0
 
+> **已被 [v2.0](ARCHITECTURE-v2.0.md) 取代（2026-12-28 生效）。**
+
 | 项 | 内容 |
 |---|---|
 | 版本 | v1.0 |
@@ -213,7 +215,7 @@ flowchart TB
 重跑方法：
 
 ```bash
-node scripts/check-kernel-module-ids.mjs      # 内核里写死的模块名
+node scripts/check-kernel-module-ids.mjs --enforce      # 内核里写死的模块名
 node scripts/tui-coverage.mjs                 # CLI 覆盖与豁免
 git grep -n -E "BUNDLED_OS_MODULES|BUNDLED_NAMES|WARMUP_ORDER" -- rust | wc -l
 git grep -n "const DESKTOP_OWNED" -- rust

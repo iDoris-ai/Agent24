@@ -440,17 +440,14 @@ export async function deleteConversation(id: string): Promise<void> {
     // A reply sent while the tasks were stopped: kept, as above.
     if (state.busy && state.activeId === id) return
   }
-  if (state.kernel) await api()?.delete(id)
+  await api()?.delete(id)
   deletedAt.set(id, ++seq)
   promoteAfterSave.delete(id)
   unsaved.delete(id)
-  // The page leaves the conversation first, synchronously, so nothing sent
-  // while the deletion is on its way can land in it and save it again.
   if (state.activeId === id) {
     starter?.()
     set({ activeId: null })
   }
-  if (!state.kernel) await api()?.delete(id).catch(() => {})
   await refreshHistory()
 }
 
@@ -465,22 +462,19 @@ export async function clearConversations(): Promise<void> {
     if (!(await stopTasks(tasks.map(task => task.run_id)))) throw new Error(TASKS_NOT_STOPPED)
     if (state.busy) return
   }
-  if (state.kernel) {
-    try { await api()?.clear() } catch (error) {
-      await refreshHistory()
-      if (state.activeId && !state.items.some(row => row.id === state.activeId)) {
-        starter?.()
-        set({ activeId: null })
-      }
-      throw error
+  try { await api()?.clear() } catch (error) {
+    await refreshHistory()
+    if (state.activeId && !state.items.some(row => row.id === state.activeId)) {
+      starter?.()
+      set({ activeId: null })
     }
+    throw error
   }
   clearedAt = ++seq
   promoteAfterSave.clear()
   unsaved.clear()
   starter?.()
   set({ activeId: null })
-  if (!state.kernel) await api()?.clear().catch(() => {})
   await refreshHistory()
 }
 
