@@ -2700,14 +2700,15 @@ fn hyphae_with(
 ) -> Item {
     let lock = crate::hyphae_install::HyphaeLock::embedded().unwrap();
     let component = lock.component();
+    let contract = lock.contract();
     let mut item = Item::new("hyphae", Form::Resident, ComponentState::Absent).with(|item| {
         item.provides = Item::provides_of(component);
         item.version = Some(component.version.clone());
         item.detail = Some(json!({
             "contract": {
-                "name": component.contract.name,
-                "major": component.contract.major,
-                "min_minor": component.contract.min_minor,
+                "name": contract.name,
+                "major": contract.major,
+                "min_minor": contract.min_minor,
             }
         }));
     });

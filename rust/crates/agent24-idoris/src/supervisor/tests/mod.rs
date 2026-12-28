@@ -665,7 +665,8 @@ async fn pre_cancel_and_token_deadline_fail_without_downgrade() {
 
 #[test]
 fn health_uses_lock_minimum_minor_and_allows_newer_minor() {
-    let mut lock = IdorisLock::parse(include_str!("../../../idoris.lock.json")).unwrap();
+    let mut lock =
+        IdorisLock::parse(include_str!("../../../../../../locks/idoris.lock.json")).unwrap();
     lock.min_contract_minor = 3;
     let mut body = healthy();
     body["contract_version"] = serde_json::json!("1.2.99");

@@ -57,7 +57,7 @@ fn builtin_capabilities() -> &'static [BuiltinCapability] {
 fn load_builtin_capabilities() -> Vec<BuiltinCapability> {
     let mut rows = Vec::new();
     rows.extend(rows_from_lock(
-        include_str!("../../../crates/agent24-idoris/idoris.lock.json"),
+        include_str!("../../../../locks/idoris.lock.json"),
         "idoris.lock.json",
     ));
     rows.extend(rows_from_lock(

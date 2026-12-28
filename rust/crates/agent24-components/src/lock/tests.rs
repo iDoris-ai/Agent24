@@ -244,3 +244,316 @@ fn run_section_is_optional_and_checked() {
     value["run"] = json!({ "form": "sidecar", "ready_http_path": "/" });
     assert!(matches!(parse(&value), Err(LockError::Json(_))));
 }
+
+// ---- CS-2 (COMPONENT-SPEC-v1 甲.3 / 甲.5 / 甲.9) ----
+
+const ARK_LOCK: &str = include_str!("../../../../../locks/ark.lock.json");
+
+/// A lock whose asset is a direct download: no `contract`, no `release_url_base`.
+fn direct() -> Value {
+    let mut value = base();
+    let object = value.as_object_mut().unwrap();
+    object.remove("contract");
+    object.remove("release_url_base");
+    value["signing"] = json!({ "unsigned": "third-party program" });
+    value["assets"]["darwin-arm64"]["url"] = json!("https://downloads.example/demo.tar.gz");
+    value["assets"]["darwin-arm64"]["bytes"] = json!(1234);
+    value["run"] = json!({
+        "form": "resident",
+        "args": ["--port={port}", "--data", "{data_dir}", "{content_files}"],
+        "ready_http_path": "/"
+    });
+    value["content"] = json!([{
+        "id": "pack-1", "file": "pack.zim", "url": "https://downloads.example/pack.zim",
+        "bytes": 10, "sha256": "ab46e0180090ef5143b8fb6ea98b0333f2ef9c3a137bab2dc3cf7307960476d5",
+        "default": true,
+        "name": { "zh": "包", "en": "Pack", "th": "แพ็ก" },
+        "summary": { "zh": "说明", "en": "Summary", "th": "สรุป" }
+    }]);
+    value
+}
+
+fn direct_with(pointer: &str, to: Value) -> Value {
+    let mut value = direct();
+    *value.pointer_mut(pointer).unwrap() = to;
+    value
+}
+
+fn invalid(value: &Value, field: &str) {
+    match parse(value) {
+        Err(LockError::Invalid(f)) => assert_eq!(f, field),
+        other => panic!("expected Invalid({field}), got {other:?}"),
+    }
+}
+
+#[test]
+fn new_fields_parse_and_have_the_documented_defaults() {
+    // Existing locks carry none of the new fields: defaults apply.
+    let old = parse(&base()).unwrap();
+    assert_eq!(old.start, Start::OnDemand);
+    assert_eq!(old.content_dir(), "content");
+    assert!(old.content.is_empty() && old.ui.is_none());
+    let asset = old.asset_for("darwin-arm64").unwrap();
+    assert!(asset.url.is_none() && asset.bytes.is_none());
+
+    let mut value = direct();
+    value["start"] = json!("background");
+    value["content_dir"] = json!("library");
+    value["ui"] = json!({ "path": "/" });
+    let lock = parse(&value).unwrap();
+    assert_eq!(lock.start, Start::Background);
+    assert_eq!(lock.content_dir(), "library");
+    assert_eq!(lock.ui.as_ref().unwrap().path, "/");
+    assert_eq!(lock.content[0].name.zh, "包");
+    assert!(lock.content[0].lang.is_none());
+    assert!(lock.contract.is_none() && !lock.accepts_contract("1.2.0"));
+    let asset = lock.asset_for("darwin-arm64").unwrap();
+    assert_eq!(
+        lock.asset_url(asset),
+        "https://downloads.example/demo.tar.gz"
+    );
+    assert_eq!(asset.bytes, Some(1234));
+
+    for dir in ["a/b", "..", "a\\b", ""] {
+        let mut bad_dir = direct();
+        bad_dir["content_dir"] = json!(dir);
+        invalid(&bad_dir, "content_dir");
+    }
+    let mut bad_ui = direct();
+    bad_ui["ui"] = json!({ "path": "no-slash" });
+    invalid(&bad_ui, "ui.path");
+    let mut bad_start = direct();
+    bad_start["start"] = json!("immediately");
+    assert!(matches!(parse(&bad_start), Err(LockError::Json(_))));
+}
+
+#[test]
+fn contract_and_release_base_may_be_omitted_only_with_an_asset_url() {
+    // Control: with `url` on every asset both may be absent.
+    parse(&direct()).unwrap();
+    // A release asset (no `url`) needs both, as before.
+    for (field, reported) in [
+        ("contract", "contract"),
+        ("release_url_base", "release_url_base"),
+    ] {
+        let mut value = base();
+        value.as_object_mut().unwrap().remove(field);
+        invalid(&value, reported);
+    }
+    // Neither of them and no `url`.
+    let mut value = direct();
+    value["assets"]["darwin-arm64"]
+        .as_object_mut()
+        .unwrap()
+        .remove("url");
+    invalid(&value, "release_url_base");
+    // One asset with `url` does not excuse another without.
+    let mut mixed = direct();
+    let mut second = mixed["assets"]["darwin-arm64"].clone();
+    second.as_object_mut().unwrap().remove("url");
+    mixed["assets"]["darwin-x64"] = second;
+    invalid(&mixed, "release_url_base");
+}
+
+#[test]
+fn asset_url_must_be_https_without_credentials_and_carry_bytes() {
+    parse(&direct()).unwrap();
+    for url in [
+        "http://downloads.example/demo.tar.gz",
+        "https://user:secret@downloads.example/demo.tar.gz",
+        "https://downloads.example/demo.tar.gz#frag",
+        "ftp://downloads.example/demo.tar.gz",
+        "/relative",
+    ] {
+        invalid(
+            &direct_with("/assets/darwin-arm64/url", json!(url)),
+            "assets.url",
+        );
+    }
+    let mut no_bytes = direct();
+    no_bytes["assets"]["darwin-arm64"]
+        .as_object_mut()
+        .unwrap()
+        .remove("bytes");
+    invalid(&no_bytes, "assets.bytes");
+    invalid(
+        &direct_with("/assets/darwin-arm64/bytes", json!(0)),
+        "assets.bytes",
+    );
+}
+
+#[test]
+fn unsigned_and_team_id_cannot_be_mixed() {
+    // Controls: each form alone is valid.
+    parse(&direct()).unwrap();
+    parse(&base()).unwrap();
+    for signing in [
+        json!({ "unsigned": "why", "macos_team_id": "HYAP444FN9", "notarized": true }),
+        json!({ "unsigned": "why", "macos_team_id": "HYAP444FN9" }),
+        json!({ "unsigned": "why", "notarized": true }),
+        json!({ "unsigned": "" }),
+        json!({ "unsigned": "   " }),
+    ] {
+        invalid(&direct_with("/signing", signing), "signing.unsigned");
+    }
+    // Neither form.
+    invalid(&direct_with("/signing", json!({})), "signing.macos_team_id");
+    // Unsigned needs `bytes` on every asset even for a GitHub release asset.
+    let mut value = base();
+    value["signing"] = json!({ "unsigned": "why" });
+    invalid(&value, "assets.bytes");
+}
+
+#[test]
+fn run_args_outside_the_template_allow_list_are_rejected() {
+    // Control: the three known variables, `{port}` inside a longer string.
+    parse(&direct()).unwrap();
+    for arg in [
+        "{home}",
+        "--dir={state_dir}",
+        "{}",
+        "{port}{PORT}",
+        "{ port }",
+    ] {
+        invalid(
+            &direct_with("/run/args", json!(["--port={port}", arg])),
+            "run.args",
+        );
+    }
+    // Not a template: a brace that never closes, plain text.
+    parse(&direct_with("/run/args", json!(["--json", "{", "plain"]))).unwrap();
+}
+
+#[test]
+fn content_files_must_be_a_whole_argument() {
+    parse(&direct_with("/run/args", json!(["{content_files}"]))).unwrap();
+    for arg in [
+        "--zim={content_files}",
+        "{content_files} ",
+        "{content_files}{port}",
+    ] {
+        invalid(&direct_with("/run/args", json!([arg])), "run.args");
+    }
+}
+
+#[test]
+fn content_entries_are_checked_when_the_lock_is_parsed() {
+    parse(&direct()).unwrap();
+    for id in ["Pack", "pack_1", "pack 1", "pack/1", "", "-pack", "pack;rm"] {
+        invalid(&direct_with("/content/0/id", json!(id)), "content.id");
+    }
+    for file in ["a/b.zim", "a\\b.zim", "..", "../b.zim", "", "/abs.zim"] {
+        invalid(&direct_with("/content/0/file", json!(file)), "content.file");
+    }
+    invalid(
+        &direct_with("/content/0/url", json!("http://downloads.example/pack.zim")),
+        "content.url",
+    );
+    invalid(&direct_with("/content/0/bytes", json!(0)), "content.bytes");
+    invalid(
+        &direct_with("/content/0/sha256", json!("abc")),
+        "content.sha256",
+    );
+    // `bytes` is mandatory, `name` is a full `Localized`, `title` is not a field.
+    for (remove, add) in [("bytes", None), ("name", None), ("name", Some("title"))] {
+        let mut value = direct();
+        let item = value["content"][0].as_object_mut().unwrap();
+        let taken = item.remove(remove).unwrap();
+        if let Some(add) = add {
+            item.insert(add.into(), taken);
+        }
+        assert!(matches!(parse(&value), Err(LockError::Json(_))), "{remove}");
+    }
+    let mut partial = direct();
+    partial["content"][0]["name"] = json!({ "zh": "包", "en": "Pack" });
+    assert!(matches!(parse(&partial), Err(LockError::Json(_))));
+    // `lang` is optional (control: present).
+    let mut with_lang = direct();
+    with_lang["content"][0]["lang"] = json!("zh");
+    assert_eq!(
+        parse(&with_lang).unwrap().content[0].lang.as_deref(),
+        Some("zh")
+    );
+    // Duplicate id or file.
+    let mut twice = direct();
+    let copy = twice["content"][0].clone();
+    twice["content"].as_array_mut().unwrap().push(copy);
+    invalid(&twice, "content.id");
+}
+
+#[test]
+fn verified_lock_reads_like_the_lock_it_wraps() {
+    let verified = VerifiedLock::embedded(TEST_LOCK).unwrap();
+    assert_eq!(verified.id, "demo");
+    // An embedded constant that is not a valid lock is still refused.
+    assert!(matches!(
+        VerifiedLock::embedded("{\"schema\":1}"),
+        Err(LockError::Schema(1))
+    ));
+}
+
+/// The new Ark lock (乙.3) is a valid embedded lock. It is not registered anywhere
+/// yet: Ark still runs on its own code until ARK-1.
+#[test]
+fn ark_lock_in_locks_dir_parses_with_the_real_kiwix_file_lists() {
+    let lock = VerifiedLock::embedded(ARK_LOCK).unwrap();
+    assert_eq!((lock.id.as_str(), lock.version.as_str()), ("ark", "v4.0.0"));
+    assert!(lock.contract.is_none() && lock.release_url_base.is_none());
+    assert!(lock.signing.as_ref().unwrap().unsigned.is_some());
+    assert_eq!(lock.content_dir(), "library");
+    assert_eq!(lock.start, Start::OnDemand);
+    assert_eq!(lock.ui.as_ref().unwrap().path, "/");
+    assert_eq!(lock.content.len(), 8);
+    assert!(
+        lock.run
+            .as_ref()
+            .unwrap()
+            .args
+            .contains(&RUN_ARG_CONTENT_FILES.to_owned())
+    );
+    for (platform, arch, bytes) in [
+        ("darwin-arm64", "arm64", 9_962_585),
+        ("darwin-x64", "x86_64", 10_650_561),
+    ] {
+        let asset = lock.asset_for(platform).unwrap();
+        let dir = format!("kiwix-tools_macos-{arch}-4.0.0");
+        assert_eq!(asset.bytes, Some(bytes));
+        assert_eq!(
+            asset.files,
+            ["kiwix-manage", "kiwix-search", "kiwix-serve"].map(|f| format!("{dir}/{f}"))
+        );
+        assert_eq!(asset.executables, [format!("{dir}/kiwix-serve")]);
+        assert_eq!(
+            lock.asset_url(asset),
+            format!("https://download.kiwix.org/release/kiwix-tools/{dir}.tar.gz")
+        );
+    }
+    // The published content list is the one the old private lock carries.
+    let old: Value = serde_json::from_str(include_str!("../../ark.lock.json")).unwrap();
+    for (new, old) in lock.content.iter().zip(old["content"].as_array().unwrap()) {
+        assert_eq!(new.id, old["id"]);
+        assert_eq!(new.sha256, old["sha256"]);
+        assert_eq!(new.bytes, old["bytes"]);
+        assert_eq!(new.name.zh, old["title"]["zh"]);
+    }
+}
+
+/// iDoris and Hyphae locks moved to `locks/` byte for byte and still parse.
+#[test]
+fn moved_first_party_locks_still_parse() {
+    for (json, id) in [
+        (
+            include_str!("../../../../../locks/idoris.lock.json"),
+            "idoris",
+        ),
+        (
+            include_str!("../../../../../locks/hyphae.lock.json"),
+            "hyphae",
+        ),
+    ] {
+        let lock = VerifiedLock::embedded(json).unwrap();
+        assert_eq!(lock.id, id);
+        assert!(lock.contract.is_some() && lock.release_url_base.is_some());
+        assert_eq!(lock.start, Start::OnDemand);
+    }
+}

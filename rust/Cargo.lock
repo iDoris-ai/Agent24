@@ -151,6 +151,7 @@ dependencies = [
 name = "agent24-components"
 version = "0.1.0"
 dependencies = [
+ "agent24-components",
  "agent24-os-proc",
  "flate2",
  "fs2",

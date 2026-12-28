@@ -613,3 +613,75 @@ fn adhoc_requires_explicit_metadata_and_valid_seal() {
         );
     }
 }
+
+fn unsigned_lock() -> crate::lock::ComponentLock {
+    let mut value: serde_json::Value = serde_json::from_str(crate::lock::TEST_LOCK).unwrap();
+    value["signing"] = serde_json::json!({ "unsigned": "third-party program" });
+    value["assets"]["darwin-arm64"]["bytes"] = 7.into();
+    crate::lock::ComponentLock::parse(&value.to_string()).unwrap()
+}
+
+/// 甲.3: `unsigned` is honoured for an embedded lock only, and means digests only.
+#[test]
+fn unsigned_branch_is_honoured_only_for_an_embedded_lock() {
+    use crate::lock::VerifiedLock;
+    let lock = unsigned_lock();
+    for mode in [VerifyMode::Install, VerifyMode::AtRest] {
+        // A lock that was only parsed cannot waive the signature.
+        assert!(matches!(
+            signing_requirement(&lock, "darwin-arm64", mode),
+            Err(InstallError::ManifestViolation(m)) if m.contains("embedded")
+        ));
+        // The same lock as an embedded one: no system signature is required.
+        let verified = VerifiedLock::for_test(lock.clone());
+        assert!(
+            verified_signing_requirement(&verified, "darwin-arm64", mode)
+                .unwrap()
+                .is_none()
+        );
+    }
+    // Fields are public: a mix put in after parsing is refused where it counts.
+    for mix in [
+        |s: &mut crate::lock::Signing| s.macos_team_id = "HYAP444FN9".into(),
+        |s: &mut crate::lock::Signing| s.notarized = true,
+        |s: &mut crate::lock::Signing| s.unsigned = Some(" ".into()),
+    ] {
+        let mut mixed = lock.clone();
+        mix(mixed.signing.as_mut().unwrap());
+        assert!(matches!(
+            verified_signing_requirement(
+                &VerifiedLock::for_test(mixed),
+                "darwin-arm64",
+                VerifyMode::Install
+            ),
+            Err(InstallError::ManifestViolation(_))
+        ));
+    }
+}
+
+/// The signed branch is the same for an embedded lock: `notarized: false` is refused
+/// (control: `true` yields the team requirement).
+#[test]
+fn signed_branch_with_notarized_false_is_refused_for_embedded_locks_too() {
+    use crate::lock::VerifiedLock;
+    let mut lock = crate::lock::test_lock();
+    lock.signing.as_mut().unwrap().notarized = true;
+    let ok = VerifiedLock::for_test(lock.clone());
+    let required = verified_signing_requirement(&ok, "darwin-arm64", VerifyMode::Install)
+        .unwrap()
+        .unwrap();
+    assert_eq!(required.team_id, "HYAP444FN9");
+    assert!(required.notarized);
+    lock.signing.as_mut().unwrap().notarized = false;
+    let refused = VerifiedLock::for_test(lock.clone());
+    for mode in [VerifyMode::Install, VerifyMode::AtRest] {
+        assert!(matches!(
+            verified_signing_requirement(&refused, "darwin-arm64", mode),
+            Err(InstallError::ManifestViolation(m)) if m.contains("notarized")
+        ));
+        assert!(matches!(
+            signing_requirement(&lock, "darwin-arm64", mode),
+            Err(InstallError::ManifestViolation(m)) if m.contains("notarized")
+        ));
+    }
+}

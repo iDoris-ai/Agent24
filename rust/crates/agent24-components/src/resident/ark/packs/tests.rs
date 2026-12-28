@@ -391,7 +391,7 @@ async fn a_release_locked_component_has_no_packs() {
     value["run"] = serde_json::json!({ "form": "resident", "ready_http_path": "/" });
     let lock = crate::ComponentLock::parse(&value.to_string()).unwrap();
     let component = ResidentComponent::new(
-        lock,
+        crate::VerifiedLock::for_test(lock),
         ResidentOptions {
             root: dir.path().into(),
             platform: "darwin-arm64".into(),

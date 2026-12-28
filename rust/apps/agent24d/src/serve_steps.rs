@@ -2627,7 +2627,9 @@ mod bootstrap_retry_tests {
 mod resident_shutdown_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use agent24_components::{ComponentLock, ResidentError, ResidentOptions, ResidentRegistry};
+    use agent24_components::{
+        ComponentLock, ResidentError, ResidentOptions, ResidentRegistry, VerifiedLock,
+    };
 
     /// R-43: the step the ordered shutdown runs for the lock-run components. Once it
     /// has run, a start arriving during shutdown is refused instead of leaving a
@@ -2640,7 +2642,9 @@ mod resident_shutdown_tests {
             serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();
         lock["run"] = serde_json::json!({ "form": "resident", "ready_http_path": "/" });
         let registry = ResidentRegistry::new(
-            vec![ComponentLock::parse(&lock.to_string()).unwrap()],
+            vec![VerifiedLock::for_test(
+                ComponentLock::parse(&lock.to_string()).unwrap(),
+            )],
             &ResidentOptions {
                 root: dir.path().join("components"),
                 child_program: "/usr/bin/false".into(),

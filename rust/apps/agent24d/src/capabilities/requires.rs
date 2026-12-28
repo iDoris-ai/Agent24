@@ -367,8 +367,8 @@ mod tests {
     const DOCUMENTS_YML: &str = include_str!("../../../agent24-documents/domain-os.yml");
     const DOCUMENTS_JSON: &str = include_str!("../../../agent24-documents/component.json");
     const NODE_MODULE_YML: &str = include_str!("../../../../../examples/node-module/domain-os.yml");
-    const IDORIS_LOCK: &str = include_str!("../../../../crates/agent24-idoris/idoris.lock.json");
-    const HYPHAE_LOCK: &str = include_str!("../../../../crates/agent24-comm/hyphae.lock.json");
+    const IDORIS_LOCK: &str = include_str!("../../../../../locks/idoris.lock.json");
+    const HYPHAE_LOCK: &str = include_str!("../../../../../locks/hyphae.lock.json");
 
     fn names(grants: &Grants) -> Vec<&'static str> {
         grants.iter().map(Capability::as_str).collect()

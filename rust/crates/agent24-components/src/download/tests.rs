@@ -539,6 +539,8 @@ async fn cache_outside_managed_tree_is_rejected() {
 }
 
 struct RedirectServer {
+    /// Fetch with the embedded-lock policy for sources outside GitHub.
+    external: bool,
     origin: Url,
     requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -610,6 +612,7 @@ impl RedirectServer {
             }
         });
         Self {
+            external: false,
             origin,
             requests,
             stop,
@@ -619,6 +622,7 @@ impl RedirectServer {
     async fn fetch(&self, path: &str) -> Result<reqwest::Response, DownloadError> {
         let policy = FetchPolicy {
             http_origin: Some(self.origin.clone()),
+            external: self.external,
         };
         let client = fetch_client(&DownloadOptions::default(), &policy).unwrap();
         tokio::time::timeout(
@@ -839,4 +843,140 @@ async fn fetch_response_follows_exactly_ten_redirects() {
         b"ok".as_slice()
     );
     assert_eq!(server.requests.lock().unwrap().len(), 11);
+}
+
+// ---- CS-2: sources outside GitHub, embedded locks only (COMPONENT-SPEC-v1 甲.3) ----
+
+fn external_lock(bytes: u64) -> ComponentLock {
+    let mut value: serde_json::Value = serde_json::from_str(crate::lock::TEST_LOCK).unwrap();
+    let asset = &mut value["assets"][TRIPLE];
+    asset["sha256"] = format!("{:x}", Sha256::digest(PAYLOAD)).into();
+    asset["url"] = "https://downloads.example/demo.tar.gz".into();
+    asset["bytes"] = bytes.into();
+    ComponentLock::parse(&value.to_string()).unwrap()
+}
+
+async fn fetch_external(
+    asset: &PinnedAsset,
+    dir: &Path,
+    fetched: &std::sync::atomic::AtomicBool,
+) -> Result<VerifiedArchive, DownloadError> {
+    download_with(
+        asset,
+        dir,
+        &DownloadOptions::default(),
+        &CancellationToken::new(),
+        |url| {
+            assert_eq!(url.as_str(), "https://downloads.example/demo.tar.gz");
+            fetched.store(true, std::sync::atomic::Ordering::SeqCst);
+            ready(Ok(Body::new(PAYLOAD)))
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn source_outside_github_is_fetched_only_for_an_embedded_lock() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let lock = external_lock(PAYLOAD.len() as u64);
+    // Parsed only: the GitHub allow-list applies and nothing is requested.
+    let cache = CacheDir::new();
+    let fetched = AtomicBool::new(false);
+    let parsed = PinnedAsset::from_lock(&lock, TRIPLE).unwrap();
+    assert!(matches!(
+        fetch_external(&parsed, cache.path(), &fetched).await,
+        Err(DownloadError::Redirect(host)) if host == "downloads.example"
+    ));
+    assert!(!fetched.load(Ordering::SeqCst));
+    // The same lock, embedded: fetched and verified.
+    let verified = VerifiedLock::for_test(lock);
+    let embedded = PinnedAsset::from_verified(&verified, TRIPLE).unwrap();
+    assert_eq!(embedded.external_bytes, Some(PAYLOAD.len() as u64));
+    let archive = fetch_external(&embedded, cache.path(), &fetched)
+        .await
+        .unwrap();
+    assert!(fetched.load(Ordering::SeqCst));
+    assert_eq!(fs::read(archive.path).unwrap(), PAYLOAD);
+}
+
+#[tokio::test]
+async fn source_outside_github_must_have_exactly_the_locked_size() {
+    use std::sync::atomic::AtomicBool;
+    let exact = PAYLOAD.len() as u64;
+    for (bytes, expected) in [(exact + 1, "wrong size"), (exact - 1, "too large")] {
+        let cache = CacheDir::new();
+        let verified = VerifiedLock::for_test(external_lock(bytes));
+        let asset = PinnedAsset::from_verified(&verified, TRIPLE).unwrap();
+        let result = fetch_external(&asset, cache.path(), &AtomicBool::new(false)).await;
+        match (expected, result) {
+            ("wrong size", Err(DownloadError::Network("wrong size")))
+            | ("too large", Err(DownloadError::TooLarge)) => {}
+            (_, other) => panic!("{bytes} bytes locked: {other:?}"),
+        }
+        assert_clean(cache.path()).await;
+    }
+}
+
+#[test]
+fn embedded_lock_on_github_keeps_the_release_rules() {
+    // No `url`, or a `url` on a release host: not an external source.
+    let plain = VerifiedLock::for_test(lock());
+    assert_eq!(
+        PinnedAsset::from_verified(&plain, TRIPLE)
+            .unwrap()
+            .external_bytes,
+        None
+    );
+    let mut on_github = external_lock(7);
+    on_github.assets.get_mut(TRIPLE).unwrap().url =
+        Some("https://github.com/example/demo/releases/download/v1.2.3/demo.tar.gz".into());
+    let on_github = VerifiedLock::for_test(on_github);
+    assert_eq!(
+        PinnedAsset::from_verified(&on_github, TRIPLE)
+            .unwrap()
+            .external_bytes,
+        None
+    );
+}
+
+#[test]
+fn external_policy_requires_https_without_credentials() {
+    let external = FetchPolicy {
+        external: true,
+        ..FetchPolicy::default()
+    };
+    let mirror = Url::parse("https://mirror.example/demo.tar.gz").unwrap();
+    external.validate(&mirror).unwrap();
+    // Control: the release policy refuses the very same address.
+    assert!(matches!(
+        FetchPolicy::default().validate(&mirror),
+        Err(DownloadError::Redirect(_))
+    ));
+    for url in [
+        "http://mirror.example/demo.tar.gz",
+        "https://user:secret@mirror.example/demo.tar.gz",
+        "https://user@mirror.example/demo.tar.gz",
+    ] {
+        let error = external.validate(&Url::parse(url).unwrap()).unwrap_err();
+        assert!(matches!(error, DownloadError::Redirect(_)));
+        assert!(!error.to_string().contains("secret"));
+    }
+}
+
+#[tokio::test]
+async fn external_fetch_follows_five_redirects_and_refuses_the_sixth() {
+    // `/hops/N` redirects to N+1 until 11, which answers 200.
+    let mut server = RedirectServer::new();
+    server.external = true;
+    assert_eq!(
+        server.fetch("hops/6").await.unwrap().bytes().await.unwrap(),
+        b"ok".as_slice()
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 6);
+    server.requests.lock().unwrap().clear();
+    assert!(matches!(
+        server.fetch("hops/5").await,
+        Err(DownloadError::Network("redirect limit exceeded"))
+    ));
+    assert_eq!(server.requests.lock().unwrap().len(), 6);
 }
