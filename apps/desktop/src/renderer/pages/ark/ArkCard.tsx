@@ -3,13 +3,16 @@
 // 把按钮接到 preload 暴露的 ArkApi 上。样式复用 tools.css 的 tl-* 类。
 
 import { useEffect, useState, type ReactNode } from 'react'
-import { content } from '../../../../../../rust/crates/agent24-components/ark.lock.json'
+import arkLock from '../../../../../../locks/ark.lock.json'
 import type { ArkApi, ArkPackView, ArkProgress, ArkStatus } from '../../../shared/ark-types'
 import { useLocale, useT, type Locale } from '../../i18n'
 import { Badge, Button, ConfirmDialog } from '../../ui'
 import { Icon } from '../../components/Icon'
 import { ToolLoading, ToolNotice, ToolProgress } from '../toolParts'
 import { arkCardMessages } from './ArkCard.i18n'
+
+// 内核连不上时也能列出有哪些资料包：直接读通用格式的锁（`name` 即界面上的标题）。
+const content = arkLock.content.map(({ name, ...item }) => ({ ...item, title: name }))
 
 // preload 的方舟接口由另一个 worker 同时写入；这里用局部类型访问，
 // 不依赖 window.agent24 的声明里已经有它。

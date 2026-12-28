@@ -436,10 +436,10 @@ export interface paths {
          * Download, verify and unpack a component by its lock (R-43)
          * @description Fetches the lock's asset for this platform (a verified copy already in the
          *     component's cache is reused without a download), checks its SHA-256, unpacks it
-         *     and checks the signature for signed releases. Ark reuses a matching desktop installation. Waits until done. Allowed from `absent`, `installed`,
+         *     and checks the signature for signed releases. Waits until done. Allowed from `absent`, `installed`,
          *     `failed` and `incompatible`.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
+         *     form `resident`. Unregistered ids return 404. iDoris and
          *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
@@ -464,8 +464,11 @@ export interface paths {
          * @description Re-checks the installed files against the lock, starts the process on a loopback
          *     port the daemon picks and waits until the lock's `ready_http_path` answers 2xx.
          *     Allowed from `installed`, `stopped` and `failed`. The result carries `port`.
+         *     When the lock's `run.args` take `{content_files}` and no content file is
+         *     installed, nothing is started: 409 `no_content`, the state stays what it was and
+         *     its `reason` reads `no_content`.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
+         *     form `resident`. Unregistered ids return 404. iDoris and
          *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
@@ -493,7 +496,7 @@ export interface paths {
          *     `component_stop_failed` and state `failed`. Allowed from `ready` and `degraded`.
          *     The daemon stops every running component the same way when it shuts down.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
+         *     form `resident`. Unregistered ids return 404. iDoris and
          *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
@@ -6653,7 +6656,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description component_invalid_state (the call is not possible from the component's current state) */
+            /** @description component_invalid_state (the call is not possible from the component's current state), or no_content (the component needs content to start and none is installed) */
             409: {
                 headers: {
                     [name: string]: unknown;

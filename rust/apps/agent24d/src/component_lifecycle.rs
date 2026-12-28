@@ -4,6 +4,7 @@
 //! `agent24_components::resident`; this file only registers locks and maps HTTP.
 //!
 //! iDoris and Hyphae keep their own install and start paths and are not listed here.
+//! Which locks are compiled in is the data list [`LOCKS`].
 //!
 //! When a component runs is the lock's `start` declaration and nothing else
 //! (COMPONENT-SPEC-v1 甲.9): [`spawn_after_ready`] starts the `background` ones once the
@@ -30,19 +31,41 @@ use crate::server::AppState;
 /// Hidden subcommand `main` dispatches to `agent24_components::run_install_child`.
 pub const INSTALL_CHILD_ARG: &str = "__component-install-child";
 
-/// Signed GitHub releases. Ark carries its own upstream lock.
-const LOCKS: &[&str] = &[];
+/// The locks under `locks/` that the generic lifecycle may run, compiled in. This list
+/// is data: a component is added by adding its lock file here, and nothing else in the
+/// kernel names it. Locks without a resident `run` section do not belong here.
+pub(crate) const LOCKS: &[&str] = &[include_str!("../../../../locks/ark.lock.json")];
 
-pub fn registry(state_dir: &Path) -> ResidentRegistry {
-    // Only constants compiled into this binary become runnable (`VerifiedLock`).
-    let locks: Vec<VerifiedLock> = LOCKS
+/// Only constants compiled into this binary become runnable (`VerifiedLock`).
+fn embedded_locks() -> Vec<VerifiedLock> {
+    LOCKS
         .iter()
         .filter_map(|json| {
             VerifiedLock::embedded(json)
                 .inspect_err(|e| tracing::error!("embedded component lock rejected: {e}"))
                 .ok()
         })
-        .collect();
+        .collect()
+}
+
+/// The embedded locks on a platform none of them has an asset for.
+#[cfg(test)]
+pub(crate) fn registry_without_assets() -> ResidentRegistry {
+    ResidentRegistry::new(
+        embedded_locks(),
+        &ResidentOptions {
+            root: "/nonexistent/components".into(),
+            child_program: "/usr/bin/false".into(),
+            child_args: Vec::new(),
+            platform: "none".into(),
+            verifier: Arc::new(agent24_components::sign::Unsigned),
+            ready_timeout: Duration::from_secs(1),
+        },
+    )
+}
+
+pub fn registry(state_dir: &Path) -> ResidentRegistry {
+    let locks = embedded_locks();
     let Ok(child_program) = std::env::current_exe() else {
         tracing::error!("generic components are unavailable: no path to this executable");
         return ResidentRegistry::default();
@@ -60,11 +83,7 @@ pub fn registry(state_dir: &Path) -> ResidentRegistry {
         verifier,
         ready_timeout: Duration::from_secs(60),
     };
-    let mut registry = ResidentRegistry::new(locks, &options);
-    if let Err(e) = registry.register_ark(&options) {
-        tracing::error!("embedded Ark lock rejected: {e}");
-    }
-    registry
+    ResidentRegistry::new(locks, &options)
 }
 
 /// What the presence dialog shows for an elevated lifecycle call. The id is only
@@ -94,6 +113,11 @@ fn respond(result: Result<ResidentStatus, ResidentError>) -> Response {
         Err(e @ ResidentError::InvalidState(_)) => {
             (StatusCode::CONFLICT, "component_invalid_state", e)
         }
+        Err(e @ ResidentError::NoContent) => (
+            StatusCode::CONFLICT,
+            agent24_components::resident::NO_CONTENT,
+            e,
+        ),
         Err(e @ ResidentError::Download(_)) => {
             (StatusCode::BAD_GATEWAY, "component_download_failed", e)
         }
@@ -250,18 +274,99 @@ mod tests {
         )
     }
 
-    /// CS-2: the generic registry runs embedded locks only, and none is listed yet.
-    /// The new lock under `locks/` that carries a `run` section is not registered
-    /// through this path until its own migration slice.
+    /// Every lock in the data list is registered by the one generic path: runnable
+    /// where it has an asset for the platform, listed as unsupported where it has none.
     #[test]
-    fn no_embedded_lock_is_registered_with_the_generic_lifecycle_yet() {
-        assert!(LOCKS.is_empty());
+    fn every_embedded_lock_is_registered_by_the_generic_lifecycle() {
+        assert!(!LOCKS.is_empty());
         let dir = tempfile::tempdir().unwrap();
         let registry = registry(dir.path());
-        assert!(registry.iter().all(|c| c.release_lock().is_none()));
-        // Control: a lock given to the registry does show up as a release lock.
-        let fixture = fixture_registry(dir.path());
-        assert!(fixture.iter().any(|c| c.release_lock().is_some()));
+        let platform = agent24_comm::current_platform();
+        for json in LOCKS {
+            let lock = VerifiedLock::embedded(json).unwrap();
+            assert!(lock.run.is_some(), "{} has no run section", lock.id);
+            let supported = lock.asset_for(&platform).is_some();
+            assert_eq!(registry.get(&lock.id).is_some(), supported, "{}", lock.id);
+            assert_eq!(
+                registry.unsupported().any(|id| id == lock.id),
+                !supported,
+                "{}",
+                lock.id
+            );
+            if let Some(component) = registry.get(&lock.id) {
+                assert_eq!(component.lock().version, lock.version);
+                assert_eq!(
+                    component.content_status().is_some(),
+                    !lock.content.is_empty()
+                );
+            }
+        }
+        // Control: a registry given nothing has nothing.
+        assert_eq!(ResidentRegistry::default().iter().count(), 0);
+    }
+
+    /// Reverse control for the list: the same registry code with a lock that has no
+    /// asset for the platform, and a start that the lock's content rule refuses.
+    #[tokio::test]
+    async fn an_unsupported_platform_and_a_start_without_content_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();
+        value["run"] = serde_json::json!({
+            "form": "resident", "args": ["{content_files}"], "ready_http_path": "/"
+        });
+        value["content"] = serde_json::json!([{
+            "id": "item-1", "file": "item-1.bin", "url": "https://example.invalid/item-1.bin",
+            "bytes": 4, "sha256": "0".repeat(64), "default": true,
+            "name": { "zh": "a", "en": "a", "th": "a" },
+            "summary": { "zh": "a", "en": "a", "th": "a" }
+        }]);
+        let lock = || {
+            VerifiedLock::for_test(
+                agent24_components::ComponentLock::parse(&value.to_string()).unwrap(),
+            )
+        };
+        let options = |platform: &str| ResidentOptions {
+            root: dir.path().join("components"),
+            child_program: "/usr/bin/false".into(),
+            child_args: Vec::new(),
+            platform: platform.into(),
+            verifier: Arc::new(agent24_components::sign::Unsigned),
+            ready_timeout: Duration::from_secs(1),
+        };
+        let mut state = crate::server::tests::state().await;
+        state.resident_components =
+            Arc::new(ResidentRegistry::new(vec![lock()], &options("linux-x64")));
+        let listed = crate::component_routes::host_components_json(&state).await;
+        let row = listed["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "demo")
+            .unwrap();
+        assert_eq!(
+            (
+                row["state"].as_str(),
+                row["reason"].as_str(),
+                row["form"].as_str()
+            ),
+            (
+                Some("absent"),
+                Some("platform_unsupported"),
+                Some("resident")
+            )
+        );
+
+        std::fs::create_dir_all(dir.path().join("components/demo/releases/1.2.3")).unwrap();
+        let registry = ResidentRegistry::new(vec![lock()], &options("darwin-arm64"));
+        let demo = registry.get("demo").unwrap();
+        let response = respond(demo.start().await);
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(body.to_string().contains("no_content"), "{body}");
     }
 
     #[test]
@@ -281,14 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn production_registry_selects_ark_and_summaries_name_the_component() {
-        let dir = tempfile::tempdir().unwrap();
-        let registry = registry(dir.path());
-        let supported = matches!(
-            agent24_comm::current_platform().as_str(),
-            "darwin-arm64" | "darwin-x64"
-        );
-        assert_eq!(registry.get("ark").is_some(), supported);
+    fn summaries_name_the_component() {
         assert_eq!(
             elevation_summary(
                 "/api/v1/components/{id}/install",
@@ -311,98 +409,6 @@ mod tests {
                 "/api/v1/components/Bad Id/start"
             )
             .is_none()
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn ark_u6_http_reuses_desktop_runtime_and_zim_in_one_list_entry() {
-        use agent24_components::{ComponentState, integrity::set_unix_mode};
-        let dir = tempfile::tempdir().unwrap();
-        let lock: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../crates/agent24-components/ark.lock.json"
-        ))
-        .unwrap();
-        let runtime = dir.path().join("components/ark/runtime");
-        let asset = &lock["assets"][agent24_comm::current_platform()];
-        let binary = runtime.join(asset["serve_binary"].as_str().unwrap());
-        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-        std::fs::write(
-            &binary,
-            r#"#!/bin/sh
-printf '%s' "$3" > loaded-zim
-exec python3 - "${2#--port=}" <<'PY'
-import http.server, socketserver, sys
-# 不用 HTTPServer：它监听前会 socket.getfqdn()，mac CI 上要几十秒。
-class Server(socketserver.TCPServer):
-    allow_reuse_address = True
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"ok")
-    def log_message(self, *args):
-        pass
-Server(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
-PY
-"#,
-        )
-        .unwrap();
-        set_unix_mode(&binary, 0o755).unwrap();
-        std::fs::write(
-            runtime.join(".installed.json"),
-            serde_json::json!({"sha256":asset["sha256"]}).to_string(),
-        )
-        .unwrap();
-        let pack = &lock["content"][0];
-        let library = dir.path().join("components/ark/library");
-        std::fs::create_dir(&library).unwrap();
-        let zim = library.join(pack["file"].as_str().unwrap());
-        std::fs::File::create(&zim)
-            .unwrap()
-            .set_len(pack["bytes"].as_u64().unwrap())
-            .unwrap();
-        let mut state = crate::server::tests::state().await;
-        state.resident_components = Arc::new(registry(dir.path()));
-        assert_eq!(
-            state.resident_components.get("ark").unwrap().status().state,
-            ComponentState::Installed
-        );
-        let app = crate::server::build_router(state.clone());
-        let post = |action: &str| {
-            app.clone().oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/api/v1/components/ark/{action}"))
-                    .header("authorization", format!("Bearer {}", state.token))
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-        };
-        assert_eq!(post("install").await.unwrap().status(), StatusCode::OK);
-        let start = post("start").await.unwrap();
-        let listed = crate::component_routes::host_components_json(&state).await;
-        let stop = post("stop").await.unwrap();
-        assert_eq!(start.status(), StatusCode::OK);
-        assert_eq!(stop.status(), StatusCode::OK);
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("components/ark/data/loaded-zim")).unwrap(),
-            zim.to_string_lossy()
-        );
-        let rows: Vec<_> = listed["components"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row["id"] == "ark" || row["reason"] == "duplicate")
-            .collect();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["state"], "ready");
-        assert_eq!(rows[0]["form"], "resident");
-        assert!(rows[0]["detail"]["port"].as_u64().is_some());
-        // The private lock's reader is projected as the generic `ui.url`.
-        assert_eq!(
-            rows[0]["ui"]["url"],
-            format!("http://127.0.0.1:{}/", rows[0]["detail"]["port"])
         );
     }
 

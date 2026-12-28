@@ -1,6 +1,9 @@
 //! Generic lifecycle for resident components (R-43): install by lock, start, stop.
 //!
 //! One [`ResidentComponent`] per lock that carries a `run` section of form `resident`.
+//! Everything a component needs is read from its lock: the asset to download and its
+//! signing rule, `run`, `content` and `content_dir`, `ui` and `start`. Nothing here
+//! knows a component by name.
 //! Layout under `<root>/<id>/`: `cache/` (verified archive), `releases/<version>/`
 //! (immutable install), `data/` (the component's own files), `component.log`.
 //!
@@ -13,9 +16,11 @@
 //! to `agent24-comm`, and iDoris's lives in a crate that depends on this one. The rule
 //! they share is kept: the leader is not reaped until every signal has been sent.
 
-mod ark;
 mod content;
 mod usage;
+
+#[cfg(test)]
+mod lock_tests;
 
 pub use content::{
     ContentCatalog, ContentDownload, ContentError, ContentFailure, ContentItem, ContentItemView,
@@ -30,7 +35,7 @@ use crate::{
     ComponentLock, ComponentState, DownloadError, DownloadOptions, Form, SignatureVerifier,
     SigningRequirement, VerifiedLock, VerifyMode, download_verified_asset,
     install::{InstallError, InstallOptions, InstalledVersion, install_verified_asset},
-    lock::{Run, RunForm, Start, Ui},
+    lock::{RUN_ARG_CONTENT_FILES, RUN_ARG_DATA_DIR, RUN_ARG_PORT, Run, RunForm, Start, Ui},
 };
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, kill_process_group, test_kill_process_group, waitid,
@@ -38,6 +43,7 @@ use rustix::process::{
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -57,6 +63,8 @@ const READY_POLL: Duration = Duration::from_millis(200);
 const EXIT_POLL: Duration = Duration::from_millis(500);
 /// After SIGKILL, how long the group may take to disappear before the stop is a failure.
 const GONE_WAIT: Duration = Duration::from_secs(5);
+/// `reason` of a component whose start was refused for lack of content.
+pub const NO_CONTENT: &str = "no_content";
 
 #[derive(Clone)]
 pub struct ResidentOptions {
@@ -98,6 +106,9 @@ pub enum ResidentError {
     Install(#[from] InstallError),
     #[error("component failed to start: {0}")]
     Start(String),
+    /// The lock's `run.args` take `{content_files}` and no content file is installed.
+    #[error("the component has no content to start with")]
+    NoContent,
     #[error("the component's process group did not exit")]
     Stop,
     #[error("the daemon is shutting down")]
@@ -117,13 +128,8 @@ struct Running {
     task: JoinHandle<bool>,
 }
 
-enum ResidentLock {
-    Release(Arc<VerifiedLock>),
-    Ark(Box<ark::Ark>),
-}
-
 pub struct ResidentComponent {
-    lock: ResidentLock,
+    lock: Arc<VerifiedLock>,
     run: Run,
     /// When the kernel starts it; what the lock declares, `on_demand` otherwise.
     start: Start,
@@ -163,30 +169,24 @@ impl ResidentComponent {
     /// `None` when the lock has no `run` section: such a component is not ours to start.
     /// Only an embedded lock is accepted: a parsed `ComponentLock` cannot get here.
     pub fn new(lock: VerifiedLock, opts: ResidentOptions) -> Option<Arc<Self>> {
-        Self::with_closing(ResidentLock::Release(Arc::new(lock)), opts, Arc::default())
+        Self::with_closing(Arc::new(lock), opts, Arc::default())
     }
 
     fn with_closing(
-        lock: ResidentLock,
+        lock: Arc<VerifiedLock>,
         opts: ResidentOptions,
         closing: Arc<AtomicBool>,
     ) -> Option<Arc<Self>> {
-        let run = match &lock {
-            ResidentLock::Release(lock) => lock.run.clone()?,
-            ResidentLock::Ark(ark) => ark.run.clone(),
-        };
+        let run = lock.run.clone()?;
         if run.form != RunForm::Resident {
             return None;
         }
-        let (start, ui) = match &lock {
-            ResidentLock::Release(lock) => (lock.start, lock.ui.clone()),
-            _ => (Start::default(), None),
-        };
         let this = Self {
-            lock,
             run,
-            start,
-            ui,
+            start: lock.start,
+            ui: lock.ui.clone(),
+            content: ContentCatalog::from_lock(&lock),
+            lock,
             timing: UsageTiming::default(),
             usage: Mutex::default(),
             opts,
@@ -196,7 +196,6 @@ impl ResidentComponent {
                 port: None,
             })),
             closing,
-            content: None,
             downloads: Mutex::default(),
             op: tokio::sync::Mutex::new(None),
         };
@@ -207,24 +206,16 @@ impl ResidentComponent {
     }
 
     fn installed_on_disk(&self) -> bool {
-        match &self.lock {
-            ResidentLock::Release(lock) => self.version_dir(lock).is_dir(),
-            ResidentLock::Ark(ark) => ark.installed(&self.base()),
-        }
+        self.version_dir(&self.lock).is_dir()
     }
 
-    pub fn release_lock(&self) -> Option<&ComponentLock> {
-        match &self.lock {
-            ResidentLock::Release(lock) => Some(&***lock),
-            ResidentLock::Ark(_) => None,
-        }
+    /// The embedded lock this component is installed and run by.
+    pub fn lock(&self) -> &ComponentLock {
+        &self.lock
     }
 
     fn identity(&self) -> (&str, &str) {
-        match &self.lock {
-            ResidentLock::Release(lock) => (&lock.id, &lock.version),
-            ResidentLock::Ark(ark) => (&ark.id, &ark.version),
-        }
+        (&self.lock.id, &self.lock.version)
     }
 
     pub fn status(&self) -> ResidentStatus {
@@ -315,15 +306,38 @@ impl ResidentComponent {
         .await
     }
 
+    /// The installer only works in a component directory that is ours with mode 0700.
+    /// The directory can be older than the installation: content is downloaded into it
+    /// first, and earlier versions created it with the default mode. One that is ours
+    /// and that nobody else could write to is closed here; anything else is left for
+    /// the installer to refuse.
+    fn close_base(&self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let base = self.base();
+            let Ok(metadata) = std::fs::symlink_metadata(&base) else {
+                return Ok(());
+            };
+            let mode = metadata.mode() & 0o7777;
+            if metadata.is_dir()
+                && metadata.uid() == rustix::process::geteuid().as_raw()
+                && mode & 0o022 == 0
+                && mode != 0o700
+            {
+                std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        Ok(())
+    }
+
     async fn install_inner(&self) -> Result<ResidentStatus, ResidentError> {
         let _op = self.op.lock().await;
         self.refuse_when_closing()?;
         self.transition(ComponentState::Installing)?;
         let result: Result<(), ResidentError> = async {
-            let lock = match &self.lock {
-                ResidentLock::Ark(ark) => return ark.install(self.base()).await,
-                ResidentLock::Release(lock) => lock,
-            };
+            let lock = &self.lock;
+            self.close_base().map_err(DownloadError::Io)?;
             let archive = self.archive(lock).await?;
             let mut options =
                 InstallOptions::new(self.base().join("releases"), &self.opts.child_program);
@@ -357,7 +371,16 @@ impl ResidentComponent {
         // Checked under the operation lock: a shutdown that began while this start was
         // queued refuses it, and one that begins later waits here and then stops it.
         self.refuse_when_closing()?;
+        let previous = self.shared().state;
         self.transition(ComponentState::Starting)?;
+        // Nothing was started: the component stays what it was, with the reason shown.
+        if self.run.args.iter().any(|arg| arg == RUN_ARG_CONTENT_FILES)
+            && self.installed_content_files().is_empty()
+        {
+            let error = ResidentError::NoContent;
+            self.set(previous, Some(NO_CONTENT.into()), None);
+            return Err(error);
+        }
         match self.launch().await {
             Ok((running, port)) => {
                 *op = Some(running);
@@ -432,10 +455,7 @@ impl ResidentComponent {
         let start = |e: std::io::Error| ResidentError::Start(e.to_string());
         let data = self.base().join("data");
         crate::storage::private_directory(&data).map_err(start)?;
-        let (binary, extra) = match &self.lock {
-            ResidentLock::Release(lock) => (self.release_binary(lock).await?, Vec::new()),
-            ResidentLock::Ark(ark) => ark.launch(&self.base())?,
-        };
+        let binary = self.release_binary(&self.lock).await?;
         // Content is read at startup: what is on disk now is what the process sees.
         self.downloads().needs_restart = false;
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -447,15 +467,9 @@ impl ResidentComponent {
             .append(true)
             .open(self.base().join("component.log"))
             .map_err(start)?;
-        let data_text = data.to_string_lossy();
-        let args = self.run.args.iter().map(|a| {
-            a.replace("{port}", &port.to_string())
-                .replace("{data_dir}", &data_text)
-        });
         let mut command = tokio::process::Command::new(binary);
         command
-            .args(args)
-            .args(extra)
+            .args(self.launch_args(port, &data))
             .current_dir(&data)
             .env_clear()
             .envs(
@@ -484,8 +498,8 @@ impl ResidentComponent {
         let (stop, stopped) = oneshot::channel::<Option<Instant>>();
         let shared = self.shared.clone();
         let grace = self
-            .release_lock()
-            .and_then(|lock| lock.stop_grace_ms)
+            .lock
+            .stop_grace_ms
             .map_or(DEFAULT_STOP_GRACE, Duration::from_millis);
         let task = tokio::spawn(async move {
             tokio::select! {
@@ -511,11 +525,33 @@ impl ResidentComponent {
         Ok((Running { stop, task }, port))
     }
 
+    /// `run.args` with the lock's template variables filled in. `{content_files}` is
+    /// one argument per installed content file, in the lock's order.
+    fn launch_args(&self, port: u16, data: &Path) -> Vec<OsString> {
+        let data_text = data.to_string_lossy();
+        let mut args = Vec::new();
+        for arg in &self.run.args {
+            if arg == RUN_ARG_CONTENT_FILES {
+                args.extend(
+                    self.installed_content_files()
+                        .into_iter()
+                        .map(PathBuf::into_os_string),
+                );
+            } else {
+                args.push(
+                    arg.replace(RUN_ARG_PORT, &port.to_string())
+                        .replace(RUN_ARG_DATA_DIR, &data_text)
+                        .into(),
+                );
+            }
+        }
+        args
+    }
+
     async fn wait_ready(&self, group: Pid, port: u16) -> Result<(), String> {
-        let ark = matches!(self.lock, ResidentLock::Ark(_));
         let client = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(if ark { 1 } else { 2 }))
+            .timeout(Duration::from_secs(2))
             .build()
             .map_err(|e| e.to_string())?;
         let url = format!("http://127.0.0.1:{port}{}", self.run.ready_http_path);
@@ -524,24 +560,18 @@ impl ResidentComponent {
             if leader_exited(group) {
                 return Err("the process exited before it was ready".into());
             }
-            if client.get(&url).send().await.is_ok_and(|r| {
-                if ark {
-                    r.status() == reqwest::StatusCode::OK
-                } else {
-                    r.status().is_success()
-                }
-            }) {
+            if client
+                .get(&url)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
                 return Ok(());
             }
             if Instant::now() >= deadline {
                 return Err("the process did not become ready in time".into());
             }
-            tokio::time::sleep(if ark {
-                Duration::from_millis(100)
-            } else {
-                READY_POLL
-            })
-            .await;
+            tokio::time::sleep(READY_POLL).await;
         }
     }
 }
@@ -602,6 +632,8 @@ async fn detached<T: Send + 'static>(
 #[derive(Default)]
 pub struct ResidentRegistry {
     components: BTreeMap<String, Arc<ResidentComponent>>,
+    /// Ids of resident locks that have no asset for this platform.
+    unsupported: Vec<String>,
     closing: Arc<AtomicBool>,
     timing: UsageTiming,
 }
@@ -611,41 +643,33 @@ impl ResidentRegistry {
     /// accepted: parsing a lock does not make it eligible to run.
     pub fn new(locks: Vec<VerifiedLock>, opts: &ResidentOptions) -> Self {
         let closing = Arc::<AtomicBool>::default();
+        let mut components = BTreeMap::new();
+        let mut unsupported = Vec::new();
+        for lock in locks {
+            let has_asset = lock.asset_for(&opts.platform).is_some();
+            let id = lock.id.clone();
+            let Some(component) =
+                ResidentComponent::with_closing(Arc::new(lock), opts.clone(), closing.clone())
+            else {
+                continue;
+            };
+            if has_asset {
+                components.insert(id, component);
+            } else {
+                unsupported.push(id);
+            }
+        }
         Self {
-            components: locks
-                .into_iter()
-                .filter_map(|lock| {
-                    ResidentComponent::with_closing(
-                        ResidentLock::Release(Arc::new(lock)),
-                        opts.clone(),
-                        closing.clone(),
-                    )
-                })
-                .map(|c| (c.identity().0.to_owned(), c))
-                .collect(),
+            components,
+            unsupported,
             closing,
             timing: UsageTiming::default(),
         }
     }
 
-    pub fn register_ark(&mut self, opts: &ResidentOptions) -> Result<(), serde_json::Error> {
-        if let Some(ark) = ark::Ark::embedded(&opts.platform)? {
-            let mut opts = opts.clone();
-            opts.ready_timeout = Duration::from_secs(15);
-            let (catalog, ui) = ark.declared();
-            if let Some(component) = ResidentComponent::with_closing(
-                ResidentLock::Ark(Box::new(ark)),
-                opts,
-                self.closing.clone(),
-            ) {
-                let id = component.identity().0.to_owned();
-                self.components.insert(id.clone(), component);
-                self.declare_content(&id, catalog)
-                    .map_err(serde::de::Error::custom)?;
-                self.declare_ui(&id, ui);
-            }
-        }
-        Ok(())
+    /// Ids of the resident locks that cannot run here: no asset for this platform.
+    pub fn unsupported(&self) -> impl Iterator<Item = &str> {
+        self.unsupported.iter().map(String::as_str)
     }
 
     pub fn get(&self, id: &str) -> Option<&Arc<ResidentComponent>> {

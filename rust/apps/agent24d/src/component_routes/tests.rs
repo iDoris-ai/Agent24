@@ -2527,8 +2527,10 @@ async fn registry_lists_every_capability_id_the_components_emit() {
             }
         }
     }
+    // The locks live under `locks/`; `rust/` is still walked for one left behind.
+    walk(&root.join("locks"), &mut locks);
     walk(&root.join("rust"), &mut locks);
-    assert!(!locks.is_empty(), "expected component locks under rust/");
+    assert!(!locks.is_empty(), "expected component locks under locks/");
     for path in &locks {
         let text = std::fs::read_to_string(path).unwrap();
         let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);

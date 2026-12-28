@@ -492,8 +492,8 @@ fn verified_lock_reads_like_the_lock_it_wraps() {
     ));
 }
 
-/// The new Ark lock (乙.3) is a valid embedded lock. It is not registered anywhere
-/// yet: Ark still runs on its own code until ARK-1.
+/// The Ark lock (乙.3) is a valid embedded lock. What the generic lifecycle makes of
+/// it is pinned in `resident/lock_tests.rs`.
 #[test]
 fn ark_lock_in_locks_dir_parses_with_the_real_kiwix_file_lists() {
     let lock = VerifiedLock::embedded(ARK_LOCK).unwrap();
@@ -527,14 +527,6 @@ fn ark_lock_in_locks_dir_parses_with_the_real_kiwix_file_lists() {
             lock.asset_url(asset),
             format!("https://download.kiwix.org/release/kiwix-tools/{dir}.tar.gz")
         );
-    }
-    // The published content list is the one the old private lock carries.
-    let old: Value = serde_json::from_str(include_str!("../../ark.lock.json")).unwrap();
-    for (new, old) in lock.content.iter().zip(old["content"].as_array().unwrap()) {
-        assert_eq!(new.id, old["id"]);
-        assert_eq!(new.sha256, old["sha256"]);
-        assert_eq!(new.bytes, old["bytes"]);
-        assert_eq!(new.name.zh, old["title"]["zh"]);
     }
 }
 
