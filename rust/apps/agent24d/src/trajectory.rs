@@ -162,8 +162,19 @@ fn redaction_failed() -> Response {
 
 // Scan decoded text, including copies in run input/output, approvals and outcome notes.
 fn redact_json(value: &mut Value) -> Result<(), agent24_redact::RedactError> {
+    redact_value(value, false)
+}
+
+fn redact_value(value: &mut Value, sensitive: bool) -> Result<(), agent24_redact::RedactError> {
     use agent24_redact::redact;
     match value {
+        Value::String(_) | Value::Number(_) | Value::Null if sensitive => {
+            // Keep rejecting oversized text even when the whole leaf is masked.
+            if let Value::String(text) = value {
+                agent24_redact::scan(text)?;
+            }
+            *value = Value::String("〔已脱敏·凭据〕".into());
+        }
         Value::String(text) => *text = redact(text)?.0,
         // Tool arguments can encode a phone or card as a number. Skip small
         // integers, including the already scanned skill snapshot's bytes.
@@ -175,28 +186,55 @@ fn redact_json(value: &mut Value) -> Result<(), agent24_redact::RedactError> {
         }
         Value::Array(items) => {
             for item in items {
-                redact_json(item)?;
+                redact_value(item, sensitive)?;
             }
         }
         Value::Object(fields) => {
             for (key, mut item) in std::mem::take(fields) {
-                // Keep the key for R-07's assignment rules, e.g. password="...".
-                if item.is_string() {
-                    let pair = format!("{key}={item}");
-                    let (clean, hits) = redact(&pair)?;
-                    if hits
-                        .iter()
-                        .any(|h| h.start == key.len() + 1 && h.end == pair.len())
-                    {
-                        let mark = clean.rsplit_once('=').map_or(&*clean, |(_, v)| v);
-                        item = Value::String(mark.to_owned());
-                    }
-                }
-                redact_json(&mut item)?;
+                redact_value(&mut item, sensitive || sensitive_key(&key)?)?;
                 fields.insert(redact(&key)?.0, item);
             }
         }
         _ => {}
     }
     Ok(())
+}
+
+fn sensitive_key(key: &str) -> Result<bool, agent24_redact::RedactError> {
+    // Probe R-07's assignment rules independently of the JSON value's type.
+    let pair = format!(r#"{key}="x""#);
+    Ok(agent24_redact::scan(&pair)?
+        .iter()
+        .any(|h| h.start == key.len() + 1 && h.end == pair.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MASK: &str = "〔已脱敏·凭据〕";
+
+    #[test]
+    fn sensitive_key_masks_array_elements() {
+        let mut value = json!({"wrap": {"token": ["hunter4hunter4", 7, true]}});
+        assert_eq!(redact_json(&mut value), Ok(()));
+        assert_eq!(value, json!({"wrap": {"token": [MASK, MASK, true]}}));
+    }
+
+    #[test]
+    fn sensitive_key_masks_number() {
+        let mut value = json!({"password": 987654321, "count": 987654321});
+        assert_eq!(redact_json(&mut value), Ok(()));
+        assert_eq!(value, json!({"password": MASK, "count": 987654321}));
+    }
+
+    #[test]
+    fn sensitive_key_masks_nested_object_leaves() {
+        let mut value = json!({"num_secret": {"pin": 987654321, "inner": {"name": "hunter4"}}});
+        assert_eq!(redact_json(&mut value), Ok(()));
+        assert_eq!(
+            value,
+            json!({"num_secret": {"pin": MASK, "inner": {"name": MASK}}})
+        );
+    }
 }
