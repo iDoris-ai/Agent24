@@ -24,7 +24,10 @@ pass=0; fail=0
 cat > "$WORK/faked.py" <<'PY'
 import json, sys, threading, time
 from pathlib import Path
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import socketserver
+from http.server import BaseHTTPRequestHandler
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
@@ -50,7 +53,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(b)))
         self.end_headers(); self.wfile.write(b)
-srv = HTTPServer(('127.0.0.1', 0), H)
+srv = Server(('127.0.0.1', 0), H)
 json.dump({"port": srv.server_address[1], "token": "t", "pid": 4242}, open(sys.argv[1], 'w'))
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 time.sleep(float(sys.argv[2]))

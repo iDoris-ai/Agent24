@@ -10,10 +10,17 @@ import hashlib
 import http.server
 import importlib.util
 import json
+import socketserver
 import subprocess
 import tempfile
 import threading
 from pathlib import Path
+
+
+# 不用 http.server.ThreadingHTTPServer：它监听前会 socket.getfqdn()，mac CI 上要几十秒。
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
 
 
 class BudgetFixture:
@@ -56,8 +63,8 @@ class BudgetFixture:
                                 'role': 'assistant', 'content': wire.MARKER}}],
                             'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2}})
 
-        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        self.port = self.server.server_port
+        self.server = Server(('127.0.0.1', 0), Handler)
+        self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
