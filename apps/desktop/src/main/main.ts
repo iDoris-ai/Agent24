@@ -43,6 +43,7 @@ import {
   bundledInstallCall,
   bundledWarmupQueue,
   modulesNeedingAdopt,
+  ServiceModuleUpdates,
   shouldHoldDaemonFor,
 } from './bundled-warmup'
 import {
@@ -211,14 +212,17 @@ if (app.getVersion().includes('-dev')) process.env['A24_MODULE_TOOL_GRANTS'] ??=
 const backendManager = new BackendManager({ isPackaged: app.isPackaged })
 // M5 B5: the service daemon brought up to the agent24d this app ships.
 let bundledVersion: string | null = null
-if (upgradesFromBundle(app.isPackaged, process.env)) void bundledDaemonVersion(resolveRustBinary(app.isPackaged)).then((v) => { bundledVersion = v })
+const bundledVersionReady = upgradesFromBundle(app.isPackaged, process.env)
+  ? bundledDaemonVersion(resolveRustBinary(app.isPackaged)).then((v) => { bundledVersion = v })
+  : Promise.resolve()
+const moduleUpdates = new ServiceModuleUpdates()
 const serviceUpgrader = new ServiceUpgrader({
   bundled: () => bundledVersion,
   running: () => backendManager.serviceDaemonVersion(),
   installed: launchAgentPlistExists,
   pid: () => serviceDaemonOf(backendManager)?.pid ?? null,
   // U1: enrolled and the presence connection up (the Knowledge replay that follows asks through it).
-  ready: () => presenceConnection?.ready === true,
+  ready: () => moduleUpdates.pending !== null && presenceConnection?.ready === true,
   run: async (pid) => {
     const dataDir = tryDataDir()
     if (dataDir === null) return { ok: false, stage: 'copy', code: 'no_data_dir' }
@@ -227,9 +231,7 @@ const serviceUpgrader = new ServiceUpgrader({
     // the Knowledge binding replayed to the new daemon is the one box left.
     const bin = resolveRustBinary(app.isPackaged)
     const deps = serviceUpgradeDeps({ bin, dataDir, pid, hold })
-    // U1: bundled modules (documents, Sin90) that could not be replaced wait for this stop too.
-    const replaceModule = moduleNeedsServiceStop
-    const outcome = await upgradeServiceByLaunchd(replaceModule ? { ...deps, between: () => replaceModule() } : deps, {
+    const outcome = await upgradeServiceByLaunchd(moduleUpdates.upgradeDeps(deps), {
       uid: process.getuid!(),
       plist: path.join(app.getPath('home'), 'Library', 'LaunchAgents', `${SERVICE_LABEL}.plist`),
       dest: serviceDaemonCopyPath(dataDir),
@@ -246,9 +248,6 @@ function showUpgradeFailure(code: string): void {
   const key = code === 'rolled_back' ? 'upgrade.rolledBack' : 'upgrade.failed'
   void dialog.showMessageBox({ type: 'warning', message: mt(key, { code }), noLink: true }).catch(() => {})
 }
-/** Set when a bundled module (documents, Sin90) could not be replaced at launch
- * because the service daemon holds the store: the work to do once it is stopped. */
-let moduleNeedsServiceStop: (() => Promise<unknown>) | null = null
 const crashLoop = new CrashLoopDetector({
   now: () => Date.now(),
   installed: () => process.platform === 'darwin' && launchAgentPlistExists(),
@@ -964,15 +963,12 @@ app.whenReady().then(async () => {
       console.warn('[bundled-warmup] adopt failed:', error instanceof Error ? error.message : String(error))
     })
   })
-  // Service mode: the LaunchAgent's daemon holds the store, so a newer bundled
-  // module could not replace the installed one above. Once enrolled with that
-  // daemon, stop it (the presence box once), replace every module that failed,
-  // and start it again. This is the upgrade fallback, not how a fresh install
-  // becomes visible.
+  // Wait for both checks before offering a separate restart or letting launchd
+  // stop the service. An upgrade can replace the modules during that same stop.
   void bundledModulesReady.then(async (outcomes) => {
     const failed = modulesToReplaceWhileStopped(warmupQueue, outcomes)
-    if (failed.length === 0) return
-    if (!launchAgentPlistExists()) {
+    if (failed.length && !launchAgentPlistExists()) {
+      moduleUpdates.pending = []
       const again = await replaceAfterDaemonStart(failed, {
         ready: () => daemonReady(60_000),
         whileStopped: (work) => backendManager.whileStopped(work),
@@ -981,20 +977,19 @@ app.whenReady().then(async () => {
       if (again) console.log('[bundled-modules] replaced after the daemon migrated the store:', again.join(', '))
       return
     }
-    moduleNeedsServiceStop = () => ensureBundledOsModules(failed).finally(() => { moduleNeedsServiceStop = null })
-    // Enrolled, and the presence connection up: the shutdown asks the box through it.
-    for (let i = 0; i < 90 && !(serviceDaemonOf(backendManager) && presenceConnection?.ready === true); i++) await new Promise((r) => setTimeout(r, 1000))
-    // U1: an upgrade of the service daemon is due: the module rides along in its stop.
-    await new Promise((r) => setTimeout(r, 5_000))
-    if (serviceUpgrader.due() || moduleNeedsServiceStop === null) return
+    await bundledVersionReady
+    moduleUpdates.pending = failed
+  })
+  async function updateModules(): Promise<boolean> {
+    if (!moduleUpdates.pending?.length || serviceUpgrader.due() || !presenceConnection?.ready || !launchAgentPlistExists()) return false
     const service = serviceDaemonOf(backendManager)
     const dataDir = tryDataDir()
-    if (!service || dataDir === null) return
+    if (!service || dataDir === null) return false
     const hold = <T>(work: () => Promise<T>) => backendManager.whileServiceRestarts(work)
     const deps = serviceUpgradeDeps({ bin: resolveRustBinary(app.isPackaged), dataDir, pid: service.pid, hold })
-    const done = await whileServiceStopped(deps, () => moduleNeedsServiceStop?.() ?? Promise.resolve('up_to_date'))
-    console.log('[bundled-modules] replaced with the service daemon stopped:', done.ok ? done.value : done.code)
-  })
+    const done = await whileServiceStopped(deps, () => moduleUpdates.replace())
+    return done.ok && done.value
+  }
   void backendManager.start()
   // CORE-2 AgentEar S3: native confirmation for elevated operations. Idle until
   // the daemon runs in capabilities mode (main then holds the ProductHost
@@ -1013,7 +1008,10 @@ app.whenReady().then(async () => {
   // M5 B3: idle until enrolled with the daemon the LaunchAgent runs.
   presenceConnection = new PresenceConnection({
     target: () => backendManager.presenceTarget(),
-    ask: async (challenge, signal) => ((await showBox(presenceDialogOptions(challenge, mt), signal)).response === 0 ? 'allow' : 'deny'),
+    ask: async (challenge, signal) => {
+      const modules = challenge.requester.pid === process.pid ? moduleUpdates.pending?.map(m => m.spec.id) ?? [] : []
+      return (await showBox(presenceDialogOptions(challenge, mt, modules), signal)).response === 0 ? 'allow' : 'deny'
+    },
   })
   presenceConnection.start()
   // safeStorage needs the app ready. The logins load once, here, before
@@ -1107,7 +1105,12 @@ app.whenReady().then(async () => {
   const residentAvailable = () => process.platform === 'darwin' && upgradesFromBundle(app.isPackaged, process.env)
   registerResidentService({
     guard,
-    status: () => ({ available: residentAvailable(), installed: launchAgentPlistExists() }),
+    status: () => {
+      const installed = launchAgentPlistExists()
+      const canUpdate = !!moduleUpdates.pending?.length && installed && presenceConnection?.ready === true && serviceDaemonOf(backendManager) !== null
+      return { available: residentAvailable(), installed, upgrade: serviceUpgrader.hint(canUpdate) }
+    },
+    updateModules,
     set: async (on) => {
       if (!residentAvailable()) return { ok: false, stage: 'unavailable', code: 'unavailable' }
       const result = await setResident(on, {

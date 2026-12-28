@@ -133,6 +133,7 @@ All notable changes to Agent24 are documented here. This project adheres to
 
 ## [Unreleased]
 
+- 随包 iDoris 升到 0.7.2：本地模型引擎丢失后自动恢复，不再需要手动重启
 - **内核迁移 0031–0033（升级后不能回退）**：升级到带这三条 store 迁移的版本以后，之前的版本会拒绝打开这个库
   （`migration 31 was previously applied but is missing`），库本身不动。要回退，只能恢复升级前的备份，光换回旧二进制不行，
   所以升级前请先备份 `~/.agent24`。升级时还没结束的 run（多半是停在审批上的）不再恢复：升级后批准，它以

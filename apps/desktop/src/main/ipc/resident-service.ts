@@ -9,11 +9,18 @@ import type { IpcGuard } from './guard'
 export function registerResidentService(options: {
   guard: IpcGuard
   status: () => ResidentServiceStatus
+  updateModules: () => Promise<boolean>
   set: (on: boolean) => Promise<ResidentServiceResult>
 }): void {
   ipcMain.handle(IpcChannels.ResidentServiceStatus, options.guard((_event, ...args: unknown[]) => {
     if (args.length) throw new Error('resident-service:status takes no arguments')
     return options.status()
+  }))
+  let updating: Promise<boolean> | null = null
+  ipcMain.handle(IpcChannels.ResidentServiceUpdateModules, options.guard((_event, ...args: unknown[]) => {
+    if (args.length) throw new Error('resident-service:update-modules takes no arguments')
+    updating ??= options.updateModules().finally(() => { updating = null })
+    return updating
   }))
   let pending: { on: boolean; run: Promise<ResidentServiceResult> } | null = null
   ipcMain.handle(IpcChannels.ResidentServiceSet, options.guard((_event, ...args: unknown[]) => {
