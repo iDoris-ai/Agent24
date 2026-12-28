@@ -71,6 +71,7 @@ export function parseStatus(value: unknown): IdorisStatus {
     ...(v.crashes === undefined ? {} : { crashes: bytes(v.crashes) }),
     ...(v.hangs === undefined ? {} : { hangs: bytes(v.hangs) }),
     ...(v.circuit_open === undefined ? {} : { circuit_open: bool(v.circuit_open) }),
+    ...(v.next_retry_at === undefined ? {} : { next_retry_at: text(v.next_retry_at) }),
     ...(source === undefined ? {} : { source: choice(source, ['omlx', 'openai_compat']) }),
     state: choice(v.state, ['not_installed', 'not_configured', 'stopped', 'starting', 'degraded', 'running', 'failed', 'instance_conflict']),
     version: v.version === null ? null : text(v.version), data_port: port(v.data_port), admin_port: port(v.admin_port),

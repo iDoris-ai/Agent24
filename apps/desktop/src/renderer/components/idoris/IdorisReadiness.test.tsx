@@ -25,6 +25,13 @@ describe('IdorisReadiness', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  it('shows the automatic retry time while the watchdog backs off', async () => {
+    const at = '2026-12-28T12:00:00Z'
+    status = { ...base, state: 'degraded', next_retry_at: at }
+    render(<IdorisReadiness />)
+    expect(await screen.findByRole('status')).toHaveTextContent(`本地模型服务将在 ${new Date(at).toLocaleTimeString('zh')} 自动重试。`)
+  })
+
   it('says why it is not ready and that it retries', async () => {
     status = { ...base, state: 'failed', last_error: 'verify_failed' }
     render(<IdorisReadiness />)
@@ -112,6 +119,17 @@ describe('IdorisReadiness', () => {
     await waitFor(() => expect(proxy).toHaveBeenCalledTimes(2))
     await Promise.resolve()
     expect(second.container).toBeEmptyDOMElement()
+  })
+
+  it('keeps polling across a two-minute cold start', async () => {
+    vi.useFakeTimers()
+    status = { ...base, state: 'starting' }
+    const view = render(<IdorisReadiness />)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(view.container).toHaveTextContent('本地模型服务正在准备')
+    status = base
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(view.container).toBeEmptyDOMElement()
   })
 
   it('polls every 5 s until ready, then every 30 s, and stops on unmount', async () => {

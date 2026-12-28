@@ -161,6 +161,7 @@ pub async fn status(State(state): State<AppState>) -> Response {
             crashes: 0,
             hangs: 0,
             circuit_open: false,
+            next_retry_at: None,
             state: if state.idoris_unavailable {
                 LifecycleState::Failed
             } else {

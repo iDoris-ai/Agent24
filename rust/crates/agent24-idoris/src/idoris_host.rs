@@ -256,6 +256,8 @@ pub struct Status {
     pub hangs: u64,
     #[serde(default)]
     pub circuit_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_retry_at: Option<String>,
     pub state: State,
     pub version: Option<String>,
     pub data_port: Option<u16>,
@@ -783,6 +785,7 @@ impl IdorisHost {
             crashes: recovery.crashes,
             hangs: recovery.hangs,
             circuit_open: recovery.circuit_open,
+            next_retry_at: recovery.next_retry_at,
             state: i.state,
             version: r.map(|r| r.version.clone()),
             data_port: r.map(|r| r.data_port),
@@ -979,6 +982,24 @@ impl IdorisHost {
             } else {
                 Err(Code::InvalidRequest)
             };
+        }
+        // A first launch can keep retrying before a Supervisor handle exists.
+        // Interrupt it and let Start reap its child before admitting Stop.
+        if action == Action::Stop
+            && let Some((id, _)) = &i.active
+            && i.operations
+                .get(id)
+                .is_some_and(|op| op.action == Action::Start && op.phase == Phase::Starting)
+        {
+            let finished = self.changed.notified();
+            let id = id.clone();
+            drop(i);
+            self.cancel(&id).await?;
+            finished.await;
+            i = self.inner.lock().await;
+            if i.closing {
+                return Err(Code::ShuttingDown);
+            }
         }
         if i.active.is_some()
             || (action == Action::Start
