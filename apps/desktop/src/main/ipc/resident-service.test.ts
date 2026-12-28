@@ -14,6 +14,7 @@ const trusted = { senderFrame: frame } as IpcMainInvokeEvent
 const stranger = { senderFrame: { url: 'https://evil.example/' } } as IpcMainInvokeEvent
 const status = vi.fn()
 const set = vi.fn()
+const updateModules = vi.fn()
 beforeEach(() => {
   vi.resetAllMocks()
   handlers.clear()
@@ -21,7 +22,7 @@ beforeEach(() => {
   set.mockResolvedValue({ ok: true })
   registerResidentService({
     guard: createIpcGuard({ getMainWindow: () => ({ isDestroyed: () => false, webContents: { mainFrame: frame } }), isTrustedUrl: (url) => url === frame.url }),
-    status, set,
+    status, set, updateModules,
   })
 })
 const invoke = (channel: string, event: IpcMainInvokeEvent, ...args: unknown[]) => {
@@ -30,8 +31,19 @@ const invoke = (channel: string, event: IpcMainInvokeEvent, ...args: unknown[]) 
   return handler(event, ...args)
 }
 
-it('registers both channels', () => {
-  expect([...handlers.keys()].sort()).toEqual([IpcChannels.ResidentServiceSet, IpcChannels.ResidentServiceStatus].sort())
+it('only accepts a trusted click without arguments and never starts two updates', async () => {
+  const channel = IpcChannels.ResidentServiceUpdateModules
+  expect(() => invoke(channel, stranger)).toThrow()
+  expect(() => invoke(channel, trusted, 'service_upgrade')).toThrow()
+  invoke(IpcChannels.ResidentServiceStatus, trusted)
+  expect(updateModules).not.toHaveBeenCalled()
+  updateModules.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  const first = invoke(channel, trusted)
+  const second = invoke(channel, trusted)
+  expect(await first).toBe(false)
+  expect(await second).toBe(false)
+  expect(updateModules).toHaveBeenCalledTimes(1)
+  expect(await invoke(channel, trusted)).toBe(true)
 })
 
 it('status takes no argument and returns what main says', async () => {

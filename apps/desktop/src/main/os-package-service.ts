@@ -56,7 +56,7 @@ export function realOsServicePause(pid: number): ServicePauseDeps {
   const uid = process.getuid?.()
   if (uid === undefined) throw new Error('service pause is only available on macOS')
   return {
-    shutdown: elevatedShutdown,
+    shutdown: () => elevatedShutdown('module_update'),
     exited: async () => (await until(() => !processAlive(pid), DAEMON_EXIT_WAIT_MS)) && (await servicePid(uid)) === null,
     kickstart: () => kickstartService(uid),
     started: () => until(() => {

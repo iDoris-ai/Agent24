@@ -3,9 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { execFile } from 'node:child_process'
-import { SERVICE_LABEL, copyDaemonIfChanged, upgradeServiceByLaunchd, type UpgradeDeps } from './resident-service'
+import { SERVICE_LABEL, ServiceUpgrader, copyDaemonIfChanged, upgradeServiceByLaunchd, type UpgradeDeps } from './resident-service'
+import { ServiceModuleUpdates, type WarmupModule } from './bundled-warmup'
+import * as modules from './documents-module'
 
 const dirs: string[] = []
+afterEach(() => vi.restoreAllMocks())
 afterEach(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); dirs.length = 0 })
 
 /** A fake `execFile` recording each launchctl call; `fail(args, n)` says which fail. */
@@ -47,6 +50,42 @@ const BOOTOUT = ['bootout', `gui/501/${SERVICE_LABEL}`]
 const BOOTSTRAP = ['bootstrap', 'gui/501', '/p']
 
 describe('U1 option C: the upgrade stops and starts the service through launchd', () => {
+  it.each([true, false])('offers a module restart only without a service upgrade (upgrade due: %s)', async (due) => {
+    const f = files()
+    const d = deps(f)
+    const { calls, run } = launchctl()
+    const doc = { spec: modules.DOCUMENTS_OS } as WarmupModule
+    const replace = vi.spyOn(modules, 'ensureBundledOsModules').mockImplementation(async () => {
+      calls.push(['replace'])
+      return ['upgraded']
+    })
+    const updates = new ServiceModuleUpdates()
+    let running = due ? '0.6.49' : '0.6.50'
+    d.started = async () => { running = '0.6.50'; return true }
+    const upgrader = new ServiceUpgrader({
+      installed: () => true, pid: () => 42, ready: () => updates.pending !== null,
+      bundled: () => '0.6.50', running: () => running,
+      run: () => upgradeServiceByLaunchd(updates.upgradeDeps(d), { uid: 501, plist: '/p', ...f, versionOf, run }),
+    })
+    upgrader.tick()
+    expect(calls).toEqual([])
+    updates.pending = [doc]
+    const hint = () => upgrader.hint(!!updates.pending?.length)
+    expect(hint()?.kind).toBe(due ? 'needed' : 'module_update')
+    upgrader.tick()
+    if (due) {
+      expect(hint()?.kind).not.toBe('module_update')
+      await vi.waitFor(() => expect(upgrader.due()).toBe(false))
+      expect(calls).toEqual([BOOTOUT, ['replace'], BOOTSTRAP])
+      expect(replace).toHaveBeenCalledWith([doc])
+      expect(hint()).toBeNull()
+    } else {
+      expect(calls).toEqual([])
+      expect(hint()?.kind).toBe('module_update')
+    }
+    expect(d.shutdown).not.toHaveBeenCalled()
+  })
+
   it('boots the job out (no elevated /shutdown, no presence box), copies, checks the copy, bootstraps', async () => {
     const f = files()
     const { calls, run } = launchctl()

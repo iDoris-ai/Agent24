@@ -33,8 +33,40 @@ pub const PREVIEW_MAX_BYTES: usize = 200;
 const PREFIX_RESERVE_UTF16: usize = 64;
 /// Shown for a run with no session, or a session with an empty title.
 pub const UNTITLED: &str = "untitled";
-/// The fixed shutdown text.
+/// The fixed text for a stop, including legacy requests with no body.
 pub const SHUTDOWN_TEXT: &str = "stop the Agent24 background service (running work stops)";
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ShutdownReason {
+    ModuleUpdate,
+    ServiceUpgrade,
+    ModelSource,
+    UserQuit,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShutdownRequest {
+    reason: ShutdownReason,
+}
+
+// The desktop localizes these fixed summaries. The grant binds the exact body.
+fn shutdown_summary(body: &[u8]) -> Option<String> {
+    if body.is_empty() {
+        return Some(SHUTDOWN_TEXT.to_owned());
+    }
+    let request: ShutdownRequest = serde_json::from_slice(body).ok()?;
+    let purpose = match request.reason {
+        ShutdownReason::ModuleUpdate => "update built-in modules",
+        ShutdownReason::ServiceUpgrade => "upgrade the service",
+        ShutdownReason::ModelSource => "apply the saved model source",
+        ShutdownReason::UserQuit => return Some(SHUTDOWN_TEXT.to_owned()),
+    };
+    Some(format!(
+        "restart the Agent24 background service to {purpose} (running work stops)"
+    ))
+}
 
 /// Presence text for `POST /api/v1/os/{name}/delegation`.
 ///
@@ -110,7 +142,7 @@ pub async fn derive(
                 schedule_name(state, segment_before(path, "resume")?).await?
             )
         }
-        ("POST", "/api/v1/shutdown") => SHUTDOWN_TEXT.to_owned(),
+        ("POST", "/api/v1/shutdown") => shutdown_summary(body)?,
         ("PUT", "/api/v1/models/default") => {
             let parsed: crate::routes::PutDefaultModelBody = serde_json::from_slice(body).ok()?;
             let model = crate::default_model::validate_model_id(&parsed.model).ok()?;
