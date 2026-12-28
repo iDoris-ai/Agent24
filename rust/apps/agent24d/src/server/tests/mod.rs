@@ -10,3 +10,16 @@ include!("guardian_triggers.rs");
 mod schedule_sessions;
 include!("fallback_dir.rs");
 include!("default_model.rs");
+
+pub(crate) fn enable_test_host(state: &mut AppState) -> String {
+    let store = crate::capabilities::CapabilityStore::new("daemon-test");
+    let host = store
+        .mint_product_host(
+            "host-test",
+            Duration::from_secs(3_600),
+            crate::capabilities::unix_now(),
+        )
+        .unwrap();
+    state.enable_capability_auth(store);
+    host.into_bearer_parts().0
+}

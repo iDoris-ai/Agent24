@@ -443,6 +443,13 @@ async fn activate(
     choice: ActivateChoice<'_>,
     json_output: bool,
 ) -> Result<(), String> {
+    if ep.session.is_none() {
+        return fail(
+            json_output,
+            None,
+            format!("elevation_unavailable: {}", super::ELEVATION_UNAVAILABLE),
+        );
+    }
     let ActivateChoice {
         body: body_rev,
         evals: evals_rev,
