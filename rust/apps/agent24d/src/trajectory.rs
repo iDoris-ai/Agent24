@@ -79,8 +79,7 @@ async fn trajectory(
         }
         // The pin serializes as bytes, outside the JSON string walk below.
         if allows(Operation::SkillsRead) {
-            let Ok((text, _)) = agent24_redact::redact(&String::from_utf8_lossy(&snapshot.content))
-            else {
+            let Ok(text) = redact_text(&String::from_utf8_lossy(&snapshot.content)) else {
                 return Ok(redaction_failed());
             };
             snapshot.content = text.into_bytes();
@@ -165,6 +164,19 @@ fn redact_json(value: &mut Value) -> Result<(), agent24_redact::RedactError> {
     redact_value(value, false)
 }
 
+fn redact_text(text: &str) -> Result<String, agent24_redact::RedactError> {
+    // Check the original UTF-16 length before decoding can split it into smaller leaves.
+    if text.len() > agent24_redact::MAX_REDACT_INPUT {
+        agent24_redact::scan(text)?;
+    }
+    // Tool arguments, results and their copies can carry JSON inside a string.
+    let Ok(mut decoded) = serde_json::from_str::<Value>(text) else {
+        return Ok(agent24_redact::redact(text)?.0);
+    };
+    redact_json(&mut decoded)?;
+    Ok(decoded.to_string())
+}
+
 fn redact_value(value: &mut Value, sensitive: bool) -> Result<(), agent24_redact::RedactError> {
     use agent24_redact::redact;
     match value {
@@ -175,7 +187,7 @@ fn redact_value(value: &mut Value, sensitive: bool) -> Result<(), agent24_redact
             }
             *value = Value::String("〔已脱敏·凭据〕".into());
         }
-        Value::String(text) => *text = redact(text)?.0,
+        Value::String(text) => *text = redact_text(text)?,
         // Tool arguments can encode a phone or card as a number. Skip small
         // integers, including the already scanned skill snapshot's bytes.
         Value::Number(n) if n.as_u64().is_none_or(|v| v > 255) => {

@@ -736,6 +736,97 @@ async fn redacted_export_contains_no_corpus_secret() {
 }
 
 #[tokio::test]
+async fn redacted_export_masks_json_arguments() {
+    use serde_json::json;
+    const MASK: &str = "〔已脱敏·凭据〕";
+    let cases = [
+        (
+            r#"{"token": ["a1", "hunter4hunter4"]}"#,
+            json!({"token": [MASK, MASK]}),
+        ),
+        (
+            r#"{"num_secret": {"pin": 987654321}}"#,
+            json!({"num_secret": {"pin": MASK}}),
+        ),
+        (
+            r#"{"secret": {"value": "hunter4hunter4"}}"#,
+            json!({"secret": {"value": MASK}}),
+        ),
+        (
+            r#"{"token":["a1","hunter4hunter4"]}"#,
+            json!({"token": [MASK, MASK]}),
+        ),
+        (
+            r#"{"password": "hunter4hunter4"}"#,
+            json!({"password": MASK}),
+        ),
+    ];
+    let calls: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (args, _))| json!({"id": format!("tc_{i}"), "name": "demo", "arguments": args}))
+        .collect();
+    let (state, token, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    sqlx::query("UPDATE run_messages SET role = 'assistant', tool_calls = ?")
+        .bind(json!(calls).to_string())
+        .execute(agent24_store::test_hooks::pool(&state.store))
+        .await
+        .unwrap();
+    let router = build_router(state);
+    call(&router, &token, "PUT", CONSENT, StatusCode::OK).await;
+    let body = call(&router, &token, "GET", REDACTED, StatusCode::OK).await;
+    assert!(!body.to_string().contains("hunter4hunter4"));
+    assert!(!body.to_string().contains("987654321"));
+    for (i, (_, expected)) in cases.into_iter().enumerate() {
+        let args = body["messages"][0]["tool_calls"][i]["arguments"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(args).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        export(&router, &token).await["messages"][0]["tool_calls"],
+        json!(calls)
+    );
+}
+
+#[tokio::test]
+async fn redacted_export_masks_json_in_tool_results_and_copies() {
+    let (state, token, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    sqlx::raw_sql(
+        r#"UPDATE run_messages SET role = 'tool', tool_call_id = 'tc_a',
+             content = '{"token": ["a1", "hunter4hunter4"], "count": 42}';
+           UPDATE tool_calls SET output_summary = (SELECT content FROM run_messages);
+           UPDATE runs SET input = json_object('prompt', (SELECT content FROM run_messages)),
+             output = json_object('text', (SELECT content FROM run_messages));
+           UPDATE skill_revision SET content = CAST((SELECT content FROM run_messages) AS BLOB);"#,
+    )
+    .execute(agent24_store::test_hooks::pool(&state.store))
+    .await
+    .unwrap();
+    let router = build_router(state);
+    call(&router, &token, "PUT", CONSENT, StatusCode::OK).await;
+    let body = call(&router, &token, "GET", REDACTED, StatusCode::OK).await;
+    let pin: Vec<u8> = serde_json::from_value(body["skill_pin"]["content"].clone()).unwrap();
+    for text in [
+        &body["messages"][0]["content"],
+        &body["tool_calls"][0]["output_summary"],
+        &body["run"]["input"]["prompt"],
+        &body["run"]["output"]["text"],
+        &serde_json::Value::String(String::from_utf8(pin).unwrap()),
+    ] {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(text.as_str().unwrap()).unwrap(),
+            serde_json::json!({"token": ["〔已脱敏·凭据〕", "〔已脱敏·凭据〕"], "count": 42})
+        );
+    }
+}
+
+#[tokio::test]
 async fn redaction_failure_never_returns_the_local_view() {
     let (state, token, _) = tests::capability_state().await;
     seed_runs(&state).await;
