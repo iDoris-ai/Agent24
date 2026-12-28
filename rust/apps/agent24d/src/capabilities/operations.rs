@@ -79,6 +79,9 @@ pub enum Operation {
     RunOutcomeWrite,
     SkillTrajectoryConsent,
     ArkPackDownload,
+    /// Download or cancel one of a component's declared content files. Everyday:
+    /// the lock fixes what can be fetched and where it lands.
+    ComponentContentDownload,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -125,6 +128,7 @@ impl Operation {
             Self::ModelsAdmin => "models.admin",
             Self::ComponentInstall => "component.install",
             Self::ArkPackDownload => "ark.pack.download",
+            Self::ComponentContentDownload => "component.content.download",
             Self::WorkspaceCreate => "workspace.create",
             Self::WorkspaceRelease => "workspace.release",
             Self::HostLease => "host.lease",
@@ -212,6 +216,7 @@ impl Operation {
             "models.admin" => Self::ModelsAdmin,
             "component.install" => Self::ComponentInstall,
             "ark.pack.download" => Self::ArkPackDownload,
+            "component.content.download" => Self::ComponentContentDownload,
             "workspace.create" => Self::WorkspaceCreate,
             "workspace.release" => Self::WorkspaceRelease,
             "host.lease" => Self::HostLease,

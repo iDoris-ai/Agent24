@@ -286,6 +286,22 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             post(crate::component_lifecycle::stop),
         )
         .route(
+            "/api/v1/components/{id}/content",
+            get(crate::component_routes::content::list),
+        )
+        .route(
+            "/api/v1/components/{id}/content/{item}/download",
+            post(crate::component_routes::content::download),
+        )
+        .route(
+            "/api/v1/components/{id}/content/{item}/cancel",
+            post(crate::component_routes::content::cancel),
+        )
+        .route(
+            "/api/v1/components/{id}/content/{item}",
+            axum::routing::delete(crate::component_routes::content::remove),
+        )
+        .route(
             "/api/v1/components/ark/packs",
             get(crate::component_routes::ark_packs::list),
         )

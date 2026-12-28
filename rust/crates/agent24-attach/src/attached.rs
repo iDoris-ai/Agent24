@@ -157,21 +157,6 @@ pub fn is_reserved_kernel_segment(name: &str) -> bool {
     RESERVED_KERNEL_SEGMENTS.contains(&name)
 }
 
-/// The ids of the components this daemon lists itself. No attached module may
-/// take one: [`register`] refuses them for new registrations, and
-/// `component_routes::attach_items` drops same-named entries from registrations
-/// that predate the rule. Pinned by `a_builtin_component_id_cannot_be_attached`.
-/// Single definition — `component_routes` re-exports it.
-pub const BUILTIN_COMPONENT_IDS: &[&str] = &[
-    "idoris",
-    "hyphae",
-    "documents",
-    "knowledge",
-    "open-design",
-    "weknora-lite",
-    "ark",
-];
-
 /// Parse and validate a submitted `domain-os.yml` as an ATTACHED manifest
 /// (§3.1): full `agent24_domain::DomainOsManifest` validation (A3-1 added
 /// `ImplKind::AttachedProcess`/`host_commands` to that type), plus the two
@@ -754,7 +739,32 @@ pub fn register(
     } else {
         RelaxConsent::None
     };
-    register_with(path, manifest_yaml, consent, name_taken, on_commit)
+    register_with(
+        path,
+        manifest_yaml,
+        consent,
+        |name, _| {
+            if name_taken(name) {
+                Err(AdmitRefusal::Taken)
+            } else {
+                Ok(())
+            }
+        },
+        on_commit,
+    )
+}
+
+/// Why the caller's admission check refuses a registration. This crate does not
+/// know which names are protected; the daemon's identity directory does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdmitRefusal {
+    /// The name belongs to something that is never an attached module. Refused
+    /// for a new name and for a record already on disk, as
+    /// [`RegisterError::InvalidManifest`] with this message.
+    Reserved(String),
+    /// Another module holds the name: [`RegisterError::NameTaken`]. Only applied
+    /// to a BRAND NEW name; re-adding an existing record is a rotation.
+    Taken,
 }
 
 /// [`register`] with the widening confirmation spelled out.
@@ -762,22 +772,23 @@ pub fn register_with(
     path: &Path,
     manifest_yaml: &str,
     consent: RelaxConsent<'_>,
-    name_taken: impl Fn(&str) -> bool,
+    admit: impl Fn(&str, &str) -> Result<(), AdmitRefusal>,
     on_commit: impl FnOnce(&Change),
 ) -> Result<RegisterOutcome, RegisterError> {
     let manifest = parse_manifest(manifest_yaml).map_err(RegisterError::InvalidManifest)?;
-    // A NEW registration may not take a built-in component's id. Deliberately not in
-    // `parse_manifest`, which also reads records already on disk: a same-named record from
-    // before this rule must still parse so it can be revoked (`/api/v1/components` hides it).
-    if BUILTIN_COMPONENT_IDS.contains(&manifest.name()) {
-        return Err(RegisterError::InvalidManifest(format!(
-            "module name {:?} is the id of a built-in component",
-            manifest.name()
-        )));
-    }
     let name = manifest.name().to_owned();
     let facts = Facts::of(&manifest);
     let digest = manifest_digest(manifest_yaml.as_bytes());
+    // `admit` is given the name and the manifest digest, before anything is
+    // created on disk. A registration may not take a protected name. Deliberately
+    // not in `parse_manifest`, which also reads records already on disk: a
+    // same-named record from before this rule must still parse so it can be
+    // revoked (`/api/v1/components` hides it).
+    let name_taken = match admit(&name, &digest) {
+        Ok(()) => false,
+        Err(AdmitRefusal::Taken) => true,
+        Err(AdmitRefusal::Reserved(why)) => return Err(RegisterError::InvalidManifest(why)),
+    };
 
     let parent = path
         .parent()
@@ -801,7 +812,7 @@ pub fn register_with(
 
     // §3.2 processing order: validate → name clash → privacy relax → mint →
     // store.
-    if previous_record.is_none() && name_taken(&name) {
+    if previous_record.is_none() && name_taken {
         return Err(RegisterError::NameTaken(name));
     }
     let confirmed = match (describe_relax(previous_facts.as_ref(), &facts), consent) {
@@ -1325,30 +1336,33 @@ mod tests {
         assert!(matches!(err, RegisterError::InvalidManifest(_)));
     }
 
+    /// Which names are protected is the caller's data (the daemon's identity
+    /// directory; its own test walks every reserved id). Here: a refusal from the
+    /// admission check is `InvalidManifest` and writes nothing.
     #[test]
-    fn a_builtin_component_id_cannot_be_attached() {
-        // The list is pinned here so adding a component to `/api/v1/components` is a
-        // deliberate edit of both.
+    fn a_name_the_admission_check_reserves_cannot_be_attached() {
+        let reserved = |name: &str, _: &str| {
+            if name == "foo" {
+                Err(AdmitRefusal::Reserved(format!("{name:?} is reserved")))
+            } else {
+                Ok(())
+            }
+        };
+        let dir = tmp();
+        let path = dir.join("attached.json");
+        let err = register_with(
+            &path,
+            &manifest("foo", None, &[]),
+            RelaxConsent::None,
+            reserved,
+            |_| {},
+        )
+        .unwrap_err();
         assert_eq!(
-            BUILTIN_COMPONENT_IDS,
-            [
-                "idoris",
-                "hyphae",
-                "documents",
-                "knowledge",
-                "open-design",
-                "weknora-lite",
-                "ark"
-            ]
+            err,
+            RegisterError::InvalidManifest("\"foo\" is reserved".to_owned())
         );
-        for name in BUILTIN_COMPONENT_IDS {
-            let dir = tmp();
-            let path = dir.join("attached.json");
-            let err =
-                register(&path, &manifest(name, None, &[]), false, |_| false, |_| {}).unwrap_err();
-            assert!(matches!(err, RegisterError::InvalidManifest(_)), "{name}");
-            assert!(!path.exists(), "{name}");
-        }
+        assert!(!path.exists());
         let dir = tmp();
         let path = dir.join("attached.json");
         register(
@@ -1375,9 +1389,11 @@ mod tests {
         std::fs::write(&path, old).unwrap();
         assert_eq!(list(&path).unwrap().len(), 1, "the old record loads");
         let m = manifest("hyphae", None, &[]);
+        // The daemon's admission check is what knows the name is protected.
+        let reserved = |name: &str, _: &str| Err(AdmitRefusal::Reserved(name.to_owned()));
         assert!(
             matches!(
-                register(&path, &m, false, |_| false, |_| {}),
+                register_with(&path, &m, RelaxConsent::None, reserved, |_| {}),
                 Err(RegisterError::InvalidManifest(_))
             ),
             "no new registration or rotation under that name"
