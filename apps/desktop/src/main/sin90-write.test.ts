@@ -28,14 +28,28 @@ describe('performSin90Write', () => {
     expect(JSON.stringify(out)).not.toContain(HUMAN)
   })
 
-  it('asks the daemon to generate the briefing with the human key and a long deadline', async () => {
+  it('starts briefing generation on Sin90 itself with the human key and the normal deadline', async () => {
     const { api, request } = caller(true)
     const out = await performSin90Write({ op: 'briefingGenerate', date: '2026-12-04' }, api)
     expect(out.ok).toBe(true)
+    // No third argument: the start returns 202 at once, so no long deadline (R-19).
     expect(request).toHaveBeenCalledWith({
-      method: 'POST', path: '/api/v1/briefings/generate', body: { date: '2026-12-04' },
-    }, HUMAN, 1_830_000)
+      method: 'POST', path: '/api/v1/sin90/briefings/generate', body: { date: '2026-12-04' },
+    }, HUMAN)
+    expect(request.mock.calls[0]).toHaveLength(2)
     expect((await performSin90Write({ op: 'briefingGenerate', date: 'today' }, api)).ok).toBe(false)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels the briefing of one date on Sin90 with the human key', async () => {
+    const { api, request } = caller(true)
+    const out = await performSin90Write({ op: 'briefingCancel', date: '2026-12-04' }, api)
+    expect(out.ok).toBe(true)
+    expect(request).toHaveBeenCalledWith({
+      method: 'POST', path: '/api/v1/sin90/briefings/cancel', body: { date: '2026-12-04' },
+    }, HUMAN)
+    expect((await performSin90Write({ op: 'briefingCancel' }, api)).ok).toBe(false)
+    expect((await performSin90Write({ op: 'briefingCancel', date: '12-04' }, api)).ok).toBe(false)
     expect(request).toHaveBeenCalledTimes(1)
   })
 

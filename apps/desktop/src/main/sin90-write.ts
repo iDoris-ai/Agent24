@@ -11,9 +11,6 @@ import { readInstalledHumanKey, type HumanKey } from './sin90-key'
 const ID = /^[A-Za-z0-9_-]{1,80}$/
 const BRIEFING_ID = /^[A-Za-z0-9_-]{1,200}$/
 const BRIEFING_DATE = /^\d{4}-\d{2}-\d{2}$/
-/** Feed fetch (15s) plus Sin90's model call (120s in the daemon). */
-// Slightly past the daemon's 30-minute guard so the daemon reports the timeout itself.
-const BRIEFING_GENERATE_TIMEOUT_MS = 30 * 60_000 + 30_000
 const ISO_WEEK = /^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/
 const TASK_TO = new Set(['planned', 'in_progress', 'done', 'dropped'])
 const WEEK_TO = new Set(['active', 'reviewing', 'closed'])
@@ -301,10 +298,16 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
       return caller.request(route('POST', '/api/v1/sin90/data/restore-backup', { name }), human)
     }
     case 'briefingGenerate': {
-      // The daemon fetches the feed, then calls Sin90 with this key.
+      // Sin90 (>= 0.12.1) fetches the feed itself. Without `items` it answers 202
+      // at once and keeps going; the page polls `/briefings/progress?date=`.
       const date = req['date']
       if (typeof date !== 'string' || !BRIEFING_DATE.test(date)) return bad()
-      return caller.request(route('POST', '/api/v1/briefings/generate', { date }), human, BRIEFING_GENERATE_TIMEOUT_MS)
+      return caller.request(route('POST', '/api/v1/sin90/briefings/generate', { date }), human)
+    }
+    case 'briefingCancel': {
+      const date = req['date']
+      if (typeof date !== 'string' || !BRIEFING_DATE.test(date)) return bad()
+      return caller.request(route('POST', '/api/v1/sin90/briefings/cancel', { date }), human)
     }
     case 'briefingHeard': {
       const date = req['date']
