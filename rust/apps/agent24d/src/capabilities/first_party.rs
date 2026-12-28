@@ -932,7 +932,7 @@ impl EnrollAuthority for FirstPartyAuthority {
         peer: &EnrolledPeer,
         id: &str,
         request: ElevateRequest,
-        pending: tokio::sync::oneshot::Sender<String>,
+        pending: tokio::sync::oneshot::Sender<crate::enroll_api::PendingElevation>,
         cancel: CancellationToken,
     ) -> Result<ElevationGrant, EnrollErrorCode> {
         self.live_peer(peer, id)?;
@@ -992,7 +992,10 @@ impl EnrollAuthority for FirstPartyAuthority {
             .map_err(|_| EnrollErrorCode::Internal)?
             .clone()
             .unwrap_or_else(|| Arc::new(NoPresenceProvider));
-        let _ = pending.send(challenge_id.clone());
+        let _ = pending.send(crate::enroll_api::PendingElevation {
+            challenge_id: challenge_id.clone(),
+            channel: provider.channel(),
+        });
         // Yield once so the endpoint always sends pending before a fast outcome.
         tokio::task::yield_now().await;
         let outcome = tokio::select! {

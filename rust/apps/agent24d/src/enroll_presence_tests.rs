@@ -62,7 +62,7 @@ impl EnrollAuthority for Recording {
         peer: &EnrolledPeer,
         id: &str,
         request: ElevateRequest,
-        pending: tokio::sync::oneshot::Sender<String>,
+        pending: tokio::sync::oneshot::Sender<crate::enroll_api::PendingElevation>,
         cancel: CancellationToken,
     ) -> Result<ElevationGrant, EnrollErrorCode> {
         self.inner.elevate(peer, id, request, pending, cancel).await

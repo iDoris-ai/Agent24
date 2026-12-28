@@ -99,6 +99,10 @@ for b in agent24d agent24; do
   # 每次都从未签名的干净二进制起步，避免 electron-builder 对已签名文件重复处理
   codesign --remove-signature "$REPO_ROOT/rust/target/release/$b" 2>/dev/null || true
 done
+# 系统认证辅助程序（CORE-2 D7）：swiftc 现编，放在 agent24d 旁边进包（extraResources 的
+# backend/agent24-sysauth），由 electron-builder 以同一身份签名（package.json mac.binaries）。
+bash "$REPO_ROOT/rust/apps/agent24d/helpers/sysauth/build.sh" "$REPO_ROOT/rust/target/release"
+[[ -x "$REPO_ROOT/rust/target/release/agent24-sysauth" ]] || die "缺少 agent24-sysauth（helpers/sysauth/build.sh）"
 
 step "2/6 构建 node-daemon 与桌面端前端/主进程"
 cd "$DESKTOP_DIR"
