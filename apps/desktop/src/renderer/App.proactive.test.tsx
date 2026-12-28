@@ -122,3 +122,20 @@ describe('the proactive entries in the app (M6 C2)', () => {
     expect(chatHistory.markSeen).toHaveBeenCalledTimes(seen + 1)
   })
 })
+
+it('shares the dormant draft count and decision across the overview and the assistant', async () => {
+  const approval = { id: 'apr_1', kind: 'scheduled_draft', status: 'pending', summary: 'mail.send: ...',
+    payload: { to: '小组', body: '周报' }, available_decisions: ['approve', 'deny'] }
+  Object.assign(window.agent24, {
+    getNavPrefs: async () => ({ pinned: [], slotCount: 3, showOverview: true }),
+    approvalDecide: vi.fn().mockResolvedValue({ ok: true }),
+    backendProxy: vi.fn().mockResolvedValue({ ok: true, status: 200, data: { approvals: [approval], runs: [], schedules: [], modules: [] } }),
+  })
+  await act(async () => { render(<App />) })
+  const entries = screen.getAllByRole('button', { name: /等你确认的草稿/ })
+  expect(entries).toHaveLength(2)
+  expect(screen.getByRole('button', { name: /助理 1/ })).toBeInTheDocument()
+  fireEvent.click(entries[1])
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '批准' })) })
+  expect(screen.queryByRole('button', { name: /等你确认的草稿/ })).toBeNull()
+})

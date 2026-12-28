@@ -10,6 +10,7 @@ pub mod download;
 pub mod install;
 pub mod integrity;
 pub mod lock;
+pub mod resident;
 pub mod sign;
 pub mod state;
 pub mod storage;
@@ -20,6 +21,9 @@ pub use download::{
 };
 pub use install::run_install_child;
 pub use lock::{ComponentLock, LockError};
+pub use resident::{
+    ResidentComponent, ResidentError, ResidentOptions, ResidentRegistry, ResidentStatus,
+};
 pub use sign::{SignatureVerifier, SigningRequirement, VerifyMode, signing_requirement};
 pub use state::{ComponentState, Form};
 

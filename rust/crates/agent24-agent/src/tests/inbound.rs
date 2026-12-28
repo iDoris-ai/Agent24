@@ -522,9 +522,7 @@ async fn resume_pinned_remember(link: bool, tag: PinnedUserTag) -> (Store, KvSto
         .await
         .unwrap();
     let source = match tag {
-        PinnedUserTag::Unknown => {
-            agent24_store::SourceRef::inbound_external(&run.id, now.clone())
-        }
+        PinnedUserTag::Unknown => agent24_store::SourceRef::inbound_external(&run.id, now.clone()),
         PinnedUserTag::Ordinary => agent24_store::SourceRef::user_input(&run.id, now.clone()),
     };
     store
@@ -739,6 +737,7 @@ async fn seed_channel(store: &Store, id: &str, channel: &str) {
             workspace_id: None,
             created_at: now.clone(),
             updated_at: now,
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -909,4 +908,3 @@ async fn chat_origin_lookup_failure_skips_the_remember() {
     assert_eq!(skipped[0].run_id, "run_fail");
     assert_eq!(skipped[0].session_id.as_deref(), Some("s_fail"));
 }
-

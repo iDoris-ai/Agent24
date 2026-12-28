@@ -13,12 +13,21 @@ use crate::routes::read_body_or_response;
 use crate::server::{AppState, error_response};
 
 pub async fn list_approvals(State(state): State<AppState>, req: Request<Body>) -> Response {
+    let mut dormant = false;
     let mut status: Option<ApprovalStatus> = None;
     if let Some(raw) = req.uri().query() {
         for pair in raw.split('&') {
-            let mut it = pair.splitn(2, '=');
-            if it.next() == Some("status") {
-                let value = it.next().unwrap_or("");
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            if key == "dormant" {
+                let Ok(flag) = value.parse::<bool>() else {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        "invalid dormant filter",
+                    );
+                };
+                dormant = flag;
+            } else if key == "status" {
                 match serde_json::from_value::<ApprovalStatus>(serde_json::Value::String(
                     value.to_owned(),
                 )) {
@@ -34,7 +43,12 @@ pub async fn list_approvals(State(state): State<AppState>, req: Request<Body>) -
             }
         }
     }
-    match state.store.list_approvals(status).await {
+    let result = match (dormant, status) {
+        (false, _) => state.store.list_approvals(status).await,
+        (true, None | Some(ApprovalStatus::Pending)) => state.store.list_dormant_drafts().await,
+        (true, _) => Ok(Vec::new()),
+    };
+    match result {
         Ok(approvals) => Json(serde_json::json!({ "approvals": approvals })).into_response(),
         Err(err) => {
             tracing::error!("list approvals failed: {err}");
@@ -130,4 +144,55 @@ pub async fn decide_approval(State(state): State<AppState>, req: Request<Body>) 
             )
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn dormant_list_only_returns_pending_reminded_drafts() {
+    let state = crate::server::tests::state().await;
+    let pool = agent24_store::test_hooks::pool(&state.store);
+    sqlx::raw_sql(
+        r#"INSERT INTO runs (id,status,input,usage,created_at) VALUES ('r','completed','{}','{}','2026-12-01');
+           INSERT INTO approvals (id,run_id,tool_call_id,kind,summary,payload,available_decisions,status,expires_at,created_at,dormant_at)
+           SELECT id,'r',id,kind,'mail.send: ...','{"body":"hello"}','["approve","deny"]',status,'9999-12-31','2026-12-01',dormant_at
+           FROM (SELECT 'waiting' id,'scheduled_draft' kind,'pending' status,'2026-12-02' dormant_at
+                 UNION ALL SELECT 'fresh','scheduled_draft','pending',NULL
+                 UNION ALL SELECT 'done','scheduled_draft','denied','2026-12-02'
+                 UNION ALL SELECT 'other','exec','pending','2026-12-02');"#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let list = |query: &str| {
+        let req = Request::builder()
+            .uri(format!("/api/v1/approvals?{query}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = list_approvals(State(state.clone()), req);
+        async move {
+            let body = axum::body::to_bytes(response.await.into_body(), 4096)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        }
+    };
+    assert_eq!(
+        list("dormant=yes").await["error"]["code"],
+        "invalid_request"
+    );
+    let result = list("dormant=true").await;
+    assert_eq!(result["approvals"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["approvals"][0]["id"], "waiting");
+    assert_eq!(
+        list("status=pending").await["approvals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        list("status=denied&dormant=true").await["approvals"],
+        serde_json::json!([])
+    );
 }

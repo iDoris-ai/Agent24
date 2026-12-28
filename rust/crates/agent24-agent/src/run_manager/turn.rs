@@ -138,6 +138,10 @@ impl RunManager {
         // `Failed`.
         let produced = dispatched && matches!(outcome, Ok(_) | Err(ToolError::Failed(_)));
         let (status, summary, content, cancelled) = match outcome {
+            Err(ToolError::DraftRequired(binding)) => {
+                self.save_draft(run, tc, binding).await;
+                return Err(ParkedCallStop::RecoveryStopped);
+            }
             Ok(output) => {
                 let summary = truncate(&output, SUMMARY_MAX_BYTES);
                 (ToolCallStatus::Completed, summary, output, false)
@@ -360,8 +364,11 @@ impl RunManager {
         run_id: &str,
         to: RunStatus,
         mut patch: RunPatch,
-        _ended_at: &str,
+        ended_at: &str,
     ) -> Result<Run, AgentError> {
+        if let Err(err) = self.record_skill_outcome(run_id, ended_at).await {
+            tracing::warn!(run_id, error = %err, "could not record implicit skill outcome");
+        }
         let run = match self.store.active_workspace_run_lease_id(run_id).await? {
             None => Ok(self.store.transition_run(run_id, to, patch).await?),
             Some(lease_id) => {

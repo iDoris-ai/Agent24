@@ -41,6 +41,11 @@ pub trait SkillProviderSource: Send + Sync {
     fn registered_provider(&self, _capability: &str) -> Option<String> {
         None
     }
+    /// Chinese display name from the compiled-in catalog. `None` means the
+    /// message shows the capability id (the lock had no name).
+    fn capability_name(&self, _capability: &str) -> Option<&'static str> {
+        None
+    }
 }
 
 /// Why a run with a `skill_id` was refused. Nothing was written.
@@ -92,7 +97,7 @@ pub(crate) fn parse_for_origin(
 ) -> Result<agent24_skill::SkillManifest, agent24_skill::SkillError> {
     match origin {
         SkillOrigin::User => agent24_skill::parse_skill_markdown(markdown),
-        SkillOrigin::Imported => agent24_skill::parse_imported(markdown),
+        SkillOrigin::Imported | SkillOrigin::Module => agent24_skill::parse_imported(markdown),
     }
 }
 
@@ -129,7 +134,7 @@ pub(crate) async fn admit(
         match found.as_slice() {
             [] => {
                 return Err(SkillAdmissionError::CapabilityMissing {
-                    name_zh: agent24_skill::registered_capability(&capability).map(|c| c.name_zh),
+                    name_zh: providers.and_then(|source| source.capability_name(&capability)),
                     registered_provider: providers
                         .and_then(|source| source.registered_provider(&capability)),
                     capability,
@@ -179,6 +184,7 @@ pub(crate) fn render(pinned: &PinnedSkill) -> Result<Injection, String> {
     let origin = match pinned.pin.origin {
         SkillOrigin::User => agent24_skill::SkillOrigin::User,
         SkillOrigin::Imported => agent24_skill::SkillOrigin::Imported,
+        SkillOrigin::Module => agent24_skill::SkillOrigin::Module,
     };
     Ok(Injection {
         segment: agent24_skill::render_skill_segment(
@@ -219,7 +225,7 @@ pub(crate) async fn label_missing(store: &agent24_store::Store, run_id: &str) ->
         tag.source.kind == SourceKind::SkillText
             && tag.source.source_id == id
             && tag.source.revision_digest.as_deref() == Some(pinned.pin.content_digest.as_str())
-            && (pinned.pin.origin != Origin::Imported
+            && (pinned.pin.origin == Origin::User
                 || tag.source.classification != SourceClassification::Ordinary)
     })
 }

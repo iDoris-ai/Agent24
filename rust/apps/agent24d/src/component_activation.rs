@@ -25,9 +25,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::domain::{ProcessHost, Supervised};
 
-/// Startup warmup order. One place to change it.
-pub const WARMUP_ORDER: &[&str] = &["sin90", "documents", "email", "forms"];
-
 /// Why [`ComponentActivation::ensure`] did not reach a running module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActivateError {
@@ -96,6 +93,8 @@ struct Inner {
     epoch: u64,
     /// Hot stop, disable, or uninstall. Stays for this process.
     retired: HashSet<String>,
+    /// Bundled names, ordered by manifest `warmup_priority` then name.
+    warmup: Vec<String>,
 }
 
 /// What a list should show for a name [`ComponentActivation`] knows about.
@@ -181,6 +180,7 @@ impl ComponentActivation {
                 order: Vec::new(),
                 epoch: 0,
                 retired: HashSet::new(),
+                warmup: Vec::new(),
             }),
             #[cfg(test)]
             start_window: Mutex::new(None),
@@ -232,6 +232,10 @@ impl ComponentActivation {
     #[must_use]
     pub fn is_retired(&self, name: &str) -> bool {
         self.lock().retired.contains(name)
+    }
+
+    pub fn set_warmup(&self, names: Vec<String>) {
+        self.lock().warmup = names;
     }
 
     /// Remember `plan` cold. A second register of the same name is ignored.
@@ -296,14 +300,16 @@ impl ComponentActivation {
     /// Component discovery can precede the first supervisor. Only its actual
     /// handshake may report Running.
     ///
-    /// A cold module outside [`WARMUP_ORDER`] is [`ModuleReading::Standby`]:
+    /// A cold module outside the bundled warmup list is [`ModuleReading::Standby`]:
     /// mounted, and started on first use. [`Status::Stopped`] stays the
     /// reading after retire or a failed start, so that case and a module
     /// that has not started yet stay distinct.
     pub fn live_status(&self, name: &str) -> Option<ModuleReading> {
         let inner = self.lock();
         Some(match inner.entries.get(name)? {
-            Phase::Cold(_) if !WARMUP_ORDER.contains(&name) => ModuleReading::Standby,
+            Phase::Cold(_) if !inner.warmup.iter().any(|have| have == name) => {
+                ModuleReading::Standby
+            }
             Phase::Cold(_) | Phase::Launching => ModuleReading::Status(Status::Starting {
                 attempt: 1,
                 after: None,
@@ -533,10 +539,11 @@ impl ComponentActivation {
         }
     }
 
-    /// Warm the fixed order, then resident names that are mounted and not in
-    /// that order. One failure does not stop the next name.
+    /// Warm bundled names in catalog order, then resident names that are
+    /// mounted and not in that list. One failure does not stop the next name.
     pub async fn run_boot(&self, resident: HashSet<String>) {
-        for name in WARMUP_ORDER {
+        let warmup = self.lock().warmup.clone();
+        for name in &warmup {
             if self.shutdown.is_cancelled() {
                 return;
             }
@@ -549,7 +556,7 @@ impl ComponentActivation {
         }
         let mut extra: Vec<String> = resident
             .into_iter()
-            .filter(|name| self.knows(name) && !WARMUP_ORDER.contains(&name.as_str()))
+            .filter(|name| self.knows(name) && !warmup.iter().any(|have| have == name))
             .collect();
         extra.sort();
         for name in extra {
@@ -654,11 +661,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
-
-    #[test]
-    fn warmup_order_is_sin90_documents_email_forms() {
-        assert_eq!(WARMUP_ORDER, ["sin90", "documents", "email", "forms"]);
-    }
 
     #[test]
     fn warmup_is_spawned_after_the_ready_line() {

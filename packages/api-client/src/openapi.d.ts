@@ -223,9 +223,9 @@ export interface paths {
         put?: never;
         /**
          * Pass-through chat (compat path; superseded by runs long-term)
-         * @description Stateless from the client's perspective, but the server creates a
-         *     **transient Run** (session_id = null) per call and emits the normal
-         *     `run.started` / `model.delta` / `run.completed` events for it.
+         * @description The client supplies the conversation history. With a session_id, the
+         *     server records the latest turn as a run unless persist is false.
+         *     Calls without a session_id are transient.
          */
         post: operations["postChat"];
         delete?: never;
@@ -284,7 +284,7 @@ export interface paths {
         /**
          * The desktop reports the state of a component it owns (ADR-038 D5)
          * @description ProductHost audience only; legacy mode, first-party and Creative tokens get 403. Accepted
-         *     only for components whose state the desktop owns (today `open-design`, `weknora-lite`, and `ark`); any other id is
+         *     only for components whose state the desktop owns (today `open-design` and `weknora-lite`); any other id is
          *     404. The first report, or the first after the previous one expired, is taken as the
          *     baseline. Otherwise whatever legal state is reported is stored and refreshes the report
          *     (the daemon only aggregates); one that does not follow the last live report by a D5 edge
@@ -294,6 +294,87 @@ export interface paths {
          *     desktop must re-send within that time.
          */
         post: operations["reportComponentState"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/{id}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download, verify and unpack a component by its lock (R-43)
+         * @description Fetches the lock's asset for this platform (a verified copy already in the
+         *     component's cache is reused without a download), checks its SHA-256, unpacks it
+         *     and checks the signature for signed releases. Ark reuses a matching desktop installation. Waits until done. Allowed from `absent`, `installed`,
+         *     `failed` and `incompatible`.
+         *     Only for a component the daemon manages by lock: the lock has a `run` section of
+         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
+         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     `component.install`.
+         */
+        post: operations["installComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/{id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an installed component and wait until it is ready (R-43)
+         * @description Re-checks the installed files against the lock, starts the process on a loopback
+         *     port the daemon picks and waits until the lock's `ready_http_path` answers 2xx.
+         *     Allowed from `installed`, `stopped` and `failed`. The result carries `port`.
+         *     Only for a component the daemon manages by lock: the lock has a `run` section of
+         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
+         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     `component.install`.
+         */
+        post: operations["startComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/{id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a running component (R-43)
+         * @description SIGTERM to the component's process group, then SIGKILL to the group once its
+         *     leader has exited or the lock's `stop_grace_ms` (5 s when absent) has passed.
+         *     `stopped` is reported only after the whole group is gone; otherwise 500
+         *     `component_stop_failed` and state `failed`. Allowed from `ready` and `degraded`.
+         *     The daemon stops every running component the same way when it shuts down.
+         *     Only for a component the daemon manages by lock: the lock has a `run` section of
+         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
+         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     `component.install`.
+         */
+        post: operations["stopComponent"];
         delete?: never;
         options?: never;
         head?: never;
@@ -732,6 +813,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import one desktop conversation
+         * @description Accepts a desktop v3 record up to 8 MiB. Each user and assistant pair
+         *     becomes a completed run. Existing runs retain their messages and state.
+         *     Requires session.create, session.read, run.create and run.read.
+         */
+        post: operations["importSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{id}": {
         parameters: {
             query?: never;
@@ -741,6 +844,34 @@ export interface paths {
         };
         /** Get one session */
         get: operations["getSession"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Rename or archive a session
+         * @description Sets the title, the archive flag, or both. `archived: true` records
+         *     `archived_at` the first time and leaves that timestamp on a later
+         *     archive. `archived: false` clears it. The session stays in the list.
+         */
+        patch: operations["patchSession"];
+        trace?: never;
+    };
+    "/sessions/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a session's messages in chronological order
+         * @description Runs are ordered by creation time and ID, messages by sequence within each run.
+         *     System messages, tool arguments and tool output are excluded.
+         *     Without a limit, returns all messages before the cursor or the whole session.
+         */
+        get: operations["getSessionMessages"];
         put?: never;
         post?: never;
         delete?: never;
@@ -803,6 +934,53 @@ export interface paths {
         };
         /** Get one run */
         get: operations["getRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{id}/outcome": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取运行结果标签
+         * @description 需要 run.read。运行尚未标记时，除 run_id 外的字段均为空。
+         */
+        get: operations["getRunOutcome"];
+        /**
+         * 写入运行结果标签
+         * @description 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。
+         */
+        put: operations["putRunOutcome"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{id}/trajectory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export one run's trajectory
+         * @description Requires run.trajectory.read in capabilities mode. Reading the skill pin
+         *     and injected skill text also requires skills.read. Other messages and
+         *     tool inputs are unredacted. The legacy shared token and ProductHost have
+         *     full access.
+         */
+        get: operations["getRunTrajectory"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3081,6 +3259,16 @@ export interface components {
         ComponentList: {
             components: (components["schemas"]["ComponentView"] | components["schemas"]["ComponentRedactedView"])[];
         };
+        ComponentLifecycleResult: {
+            id: string;
+            /** @description The lock's release tag */
+            version: string;
+            state: components["schemas"]["ComponentState"];
+            /** @description Why the component is `failed` */
+            reason?: string;
+            /** @description Loopback port while the component is running */
+            port?: number;
+        };
         ComponentReport: {
             state: components["schemas"]["ComponentState"];
             /** @description Kept from the previous report when omitted */
@@ -3252,6 +3440,8 @@ export interface components {
             model?: string | null;
             /** @description M1-T12: opt-in session id for D1 personal memory. Omitted/null keeps this endpoint stateless (no recall, no write) — the exact prior behaviour. When set, the daemon reuses the same SessionMemory recall/retain machinery the agent loop (/runs) uses, keyed by this id; the memory owner is always the daemon's own configured personal-memory owner, never taken from the request. */
             session_id?: string | null;
+            /** @description Defaults to true. With a session_id, store the latest user message and assistant reply as one run, including failed turns (empty reply). False skips conversation storage without changing personal memory. */
+            persist?: boolean;
             /** @description Omitted means false. When true, the 200 response is `text/event-stream` instead of one JSON body. Omitted or false keeps the JSON response. */
             stream?: boolean;
         };
@@ -3296,6 +3486,25 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+            /**
+             * Format: date-time
+             * @description When the session was archived; null while it is active.
+             */
+            archived_at: string | null;
+        };
+        SessionMessage: {
+            /** @description Opaque message ID for pagination */
+            id: string;
+            run_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @enum {string} */
+            role: "user" | "assistant" | "tool";
+            /** @description Always null for tools */
+            content: string | null;
+            tool_name: string | null;
+            /** @description Tool execution status */
+            status: string | null;
         };
         SessionCreate: {
             /** @default  */
@@ -3304,6 +3513,12 @@ export interface components {
             channel: string;
             /** @description Omit/null for a legacy-compatible unbound session. */
             workspace_id?: string | null;
+        };
+        /** @description At least one of title or archived. */
+        SessionPatch: {
+            title?: string;
+            /** @description true archives; false clears archived_at. */
+            archived?: boolean;
         };
         /**
          * @description State machine (only legal transitions):
@@ -3367,6 +3582,58 @@ export interface components {
              *     was made whatever the answer claims.
              */
             documents?: components["schemas"]["RunDocuments"];
+        };
+        RunOutcome: {
+            run_id: string;
+            /** @enum {string|null} */
+            verdict: "adopted" | "modified" | "returned" | null;
+            /**
+             * @description human 表示通过 API 显式写入，不证明真人在场。implicit 表示隐式信号。
+             * @enum {string|null}
+             */
+            verdict_source: "human" | "implicit" | null;
+            note: string | null;
+            /** Format: date-time */
+            updated_at: string | null;
+        };
+        RunTrajectory: {
+            /** @constant */
+            format: "agent24.trajectory";
+            /** @constant */
+            version: 1;
+            /** @description Fields withheld for lack of permission. Includes skill_text only when at least one message was redacted. */
+            omitted: ("skill_pin" | "skill_text" | "approvals" | "outcome")[];
+            /** @description 缺少 run.read 时为 null，并在 omitted 中列出 outcome。 */
+            outcome: components["schemas"]["RunOutcome"] | null;
+            run: components["schemas"]["Run"];
+            /** @description Persisted messages in append order. Without skills.read, SkillText messages retain their position and use "[skill_text omitted]" as content. */
+            messages: {
+                run_id: string;
+                seq: number;
+                role: string;
+                content: string | null;
+                tool_calls: {
+                    [key: string]: unknown;
+                }[];
+                tool_call_id: string | null;
+                /** Format: date-time */
+                created_at: string;
+            }[];
+            tool_calls: components["schemas"]["ToolCall"][];
+            /** @description Empty and listed in omitted when the caller lacks approval.status. */
+            approvals: components["schemas"]["Approval"][];
+            /** @description Pinned revision and its contents, or null if no skill was used. Also null and listed in omitted when the caller lacks skills.read. */
+            skill_pin: {
+                run_id: string;
+                skill_id: string;
+                body_revision_id: string;
+                content_digest: string;
+                /** @enum {string} */
+                origin: "user" | "imported";
+                providers_json: string;
+                /** @description Raw bytes of the pinned skill body. */
+                content: number[];
+            } | null;
         };
         RunDocuments: {
             /** @description The run asked for a documents write (compose, fill, patch, or any documents operation that is not a read). */
@@ -3666,6 +3933,8 @@ export interface components {
             /** @description Null = each firing creates a transient run */
             session_id?: string | null;
             model_override?: string | null;
+            /** @description Each firing resolves the skill's required capabilities and pins its active revision to the run. An inactive skill or a missing capability fails that firing. Omit or set to null for no skill. */
+            skill_id?: string | null;
         };
         /** @description Open set — M-F adds channel/webhook/email targets */
         DeliveryTarget: {
@@ -4097,7 +4366,7 @@ export interface components {
         SkillInstall: {
             skill_id: string;
             /** @enum {string} */
-            origin: "imported" | "user";
+            origin: "imported" | "module" | "user";
             semver: string;
             body_revision_id: string;
             evals_revision_id: string;
@@ -4112,7 +4381,7 @@ export interface components {
         };
         SkillPointer: {
             /** @enum {string} */
-            origin: "imported" | "user";
+            origin: "imported" | "module" | "user";
             body_revision_id: string;
             evals_revision_id: string;
             generation: number;
@@ -4120,7 +4389,7 @@ export interface components {
         SkillListItem: {
             skill_id: string;
             /** @enum {string} */
-            origin: "imported" | "user";
+            origin: "imported" | "module" | "user";
             semver: string;
             generation: number;
             active: boolean;
@@ -4131,7 +4400,7 @@ export interface components {
         SkillRevisionMeta: {
             revision_id: string;
             /** @enum {string} */
-            origin: "imported" | "user";
+            origin: "imported" | "module" | "user";
             semver: string;
             /** @enum {string} */
             kind: "body" | "evals";
@@ -4152,9 +4421,9 @@ export interface components {
             /** @enum {string} */
             result_code: "activated" | "rolled_back";
             /** @enum {string|null} */
-            origin_from: "imported" | "user" | null;
+            origin_from: "imported" | "module" | "user" | null;
             /** @enum {string} */
-            origin_to: "imported" | "user";
+            origin_to: "imported" | "module" | "user";
             created_at: string;
             /** @description How many failing cases this activation accepted. Omitted when the binding's accepted list is not a JSON array. Case text is not included. */
             accepted_count?: number;
@@ -5830,6 +6099,171 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    installComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The component's state after the call */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentLifecycleResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description component_invalid_state (the call is not possible from the component's current state) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description component_install_failed (the archive, the unpacked files or the signature do not match the lock) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description component_download_failed (network, storage, or no asset for this platform) */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description shutting_down (the daemon is stopping; nothing is installed or started any more) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    startComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The component's state after the call */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentLifecycleResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description component_invalid_state (the call is not possible from the component's current state) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description component_start_failed (verification failed, the process exited, or it was not ready in time); the state is `failed` */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description component_download_failed (the cached archive was missing and could not be fetched again) */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description shutting_down (the daemon is stopping; nothing is installed or started any more) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    stopComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The component's state after the call */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentLifecycleResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description component_invalid_state (the call is not possible from the component's current state) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description component_stop_failed (the process group was still there after SIGKILL) */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     getDecideProfile: {
         parameters: {
             query?: never;
@@ -6465,7 +6899,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                name: "sin90" | "documents" | "email" | "forms";
+                name: string;
             };
             cookie?: never;
         };
@@ -6533,7 +6967,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                name: "sin90" | "documents" | "email" | "forms";
+                name: string;
             };
             cookie?: never;
         };
@@ -6988,6 +7422,76 @@ export interface operations {
             400: components["responses"]["BadRequest"];
         };
     };
+    importSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @constant */
+                    format: "agent24.desktop.chat-history";
+                    /** @constant */
+                    version: 3;
+                    id: string;
+                    title: string;
+                    /** Format: date-time */
+                    created_at: string;
+                    /** Format: date-time */
+                    updated_at: string;
+                    /** Format: date-time */
+                    archived_at?: string | null;
+                    messages: {
+                        /** @enum {string} */
+                        role: "user" | "assistant";
+                        content: string;
+                        /** Format: date-time */
+                        at: string;
+                        run_id?: string | null;
+                        delivered?: boolean;
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description Imported or already present. An existing session stays unchanged. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: string;
+                        /** @enum {string} */
+                        status: "imported" | "already_exists";
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            /** @description A referenced run already belongs to another session or a workspace. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The desktop record exceeds 8 MiB. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     getSession: {
         parameters: {
             query?: never;
@@ -7008,6 +7512,65 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    patchSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionPatch"];
+            };
+        };
+        responses: {
+            /** @description Updated session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getSessionMessages: {
+        parameters: {
+            query?: {
+                /** @description Exclusive message ID. Use the first ID on a page to load older messages. */
+                before?: string;
+                /** @description Return at most this many of the most recent matching messages, oldest first. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session messages */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        messages: components["schemas"]["SessionMessage"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -7145,6 +7708,87 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    getRunOutcome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前结果标签 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOutcome"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    putRunOutcome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    verdict: "adopted" | "modified" | "returned";
+                    note?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description 本次写入的结果标签 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOutcome"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getRunTrajectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Run trajectory */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTrajectory"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     cancelRun: {
         parameters: {
             query?: never;
@@ -7216,6 +7860,8 @@ export interface operations {
     listApprovals: {
         parameters: {
             query?: {
+                /** @description When true, restrict results to pending scheduled drafts after their second reminder. Combined with status by intersection. */
+                dormant?: boolean;
                 status?: components["schemas"]["ApprovalStatus"];
             };
             header?: never;

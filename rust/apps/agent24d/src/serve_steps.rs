@@ -1227,12 +1227,29 @@ pub(super) async fn start_hyphae_inbound(
     crate::inbound::start_hyphae_inbound(&state.store, Arc::clone(&state.runs), cli, cancel).await;
 }
 
+/// R-43: the lock-run components stop in the modules' phase of the shutdown. From this
+/// call on they refuse to install or start, and their groups get SIGKILL shortly before
+/// `modules_deadline` at the latest, so it is sent while this process is still alive.
+/// `false` when they were still stopping at the deadline.
+async fn stop_resident_components(
+    components: &agent24_components::ResidentRegistry,
+    modules_deadline: tokio::time::Instant,
+) -> bool {
+    let kill_by = modules_deadline
+        .checked_sub(Duration::from_millis(200))
+        .unwrap_or(modules_deadline);
+    tokio::time::timeout_at(modules_deadline, components.shutdown(kill_by))
+        .await
+        .is_ok()
+}
+
 pub(super) fn spawn_ordered_shutdown(
     shutdown: &Shutdown,
     host: &Result<crate::domain::ProcessHost, String>,
     ephemeral: bool,
     idoris_stopping: Option<tokio::task::JoinHandle<Result<(), agent24_idoris::idoris_host::Code>>>,
     marker: Option<crate::lifecycle::MarkerGuard>,
+    resident_components: Arc<agent24_components::ResidentRegistry>,
 ) -> (
     Arc<std::sync::OnceLock<Arc<agent24_attach::attach_registry::AttachRegistry>>>,
     Arc<crate::comm_routes::CommDaemonSlot>,
@@ -1354,9 +1371,10 @@ pub(super) fn spawn_ordered_shutdown(
                 None => None,
             }
         };
-        let (supervisors_result, comm_result, idoris_result) = tokio::join!(
+        let (supervisors_result, comm_result, residents_result, idoris_result) = tokio::join!(
             tokio::time::timeout_at(deadlines.modules, stop_supervisors(closed, params.drain)),
             tokio::time::timeout_at(deadlines.modules, comm_shutdown),
+            stop_resident_components(&resident_components, deadlines.modules),
             tokio::time::timeout_at(deadlines.persist - crate::lifecycle::PERSIST, async move {
                 match idoris_stopping {
                     Some(task) => task.await,
@@ -1366,6 +1384,12 @@ pub(super) fn spawn_ordered_shutdown(
         );
         if !matches!(idoris_result, Ok(Ok(Ok(())))) {
             tracing::warn!("managed iDoris shutdown failed or exceeded the host budget");
+        }
+        if !residents_result {
+            tracing::warn!(
+                "components run by lock were still stopping at the deadline; SIGKILL was sent \
+                 to their groups, exit unconfirmed"
+            );
         }
         if supervisors_result.is_err() {
             tracing::warn!(
@@ -1599,8 +1623,9 @@ pub(super) async fn mount_domain_os(
             assistant: Some(crate::assistant_callback::AssistantCallbackDeps::from(
                 state,
             )),
+            net_audit: Some(state.store.clone()),
         },
-        Some(&state.store),
+        Some((&state.store, &state.late_board.catalog())),
     )
     .await;
     let (refusal_rows, package_dirs) =
@@ -2595,5 +2620,51 @@ mod bootstrap_retry_tests {
         ] {
             assert!(super::bootstrap_retryable(code), "{code:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod resident_shutdown_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use agent24_components::{ComponentLock, ResidentError, ResidentOptions, ResidentRegistry};
+
+    /// R-43: the step the ordered shutdown runs for the lock-run components. Once it
+    /// has run, a start arriving during shutdown is refused instead of leaving a
+    /// process nothing stops. (The task around it cannot run in a test: a shutdown
+    /// request arms the watchdog, which exits the process.)
+    #[tokio::test]
+    async fn the_shutdown_step_closes_the_resident_components() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lock: serde_json::Value =
+            serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();
+        lock["run"] = serde_json::json!({ "form": "resident", "ready_http_path": "/" });
+        let registry = ResidentRegistry::new(
+            vec![ComponentLock::parse(&lock.to_string()).unwrap()],
+            &ResidentOptions {
+                root: dir.path().join("components"),
+                child_program: "/usr/bin/false".into(),
+                child_args: Vec::new(),
+                platform: "darwin-arm64".into(),
+                verifier: Arc::new(agent24_components::sign::Unsigned),
+                ready_timeout: Duration::from_secs(1),
+            },
+        );
+        let demo = registry.get("demo").unwrap();
+        // Before shutdown the state machine answers (nothing is installed).
+        assert!(matches!(
+            demo.start().await,
+            Err(ResidentError::InvalidState(_))
+        ));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        assert!(stop_resident_components(&registry, deadline).await);
+        assert!(matches!(
+            demo.start().await,
+            Err(ResidentError::ShuttingDown)
+        ));
+        assert!(matches!(
+            demo.install().await,
+            Err(ResidentError::ShuttingDown)
+        ));
     }
 }

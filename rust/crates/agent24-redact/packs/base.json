@@ -1,0 +1,269 @@
+{
+  "pack_id": "base",
+  "version": 1,
+  "categories": {
+    "private_key": "私钥",
+    "credential": "凭据",
+    "email": "邮箱",
+    "phone": "电话",
+    "id_card": "证件号",
+    "bank_card": "银行卡号",
+    "path": "路径",
+    "internal_address": "内网地址"
+  },
+  "defs": {
+    "usp": " \\x{a0}\\x{1680}\\x{2000}-\\x{200a}\\x{2028}\\x{2029}\\x{202f}\\x{205f}\\x{3000}\\x{feff}",
+    "sp": "\\t-\\r{{usp}}",
+    "ls": "\\t\\x0b-\\r{{usp}}",
+    "stop": "{{sp}}\\x60\"'\\)\\]>，。",
+    "b64": "[A-Za-z0-9+/=]",
+    "begin": "-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----",
+    "endl": "-----END [A-Z ]{0,40}PRIVATE KEY-----",
+    "nl": "[{{ls}}]*\\n(?:[{{ls}}]*\\n)?[{{ls}}]*",
+    "key": "(?i:access[_-]?key|private[_-]?key|api[_-]?key|password|passphrase|passwd|secret|token|pwd|credential|authorization)",
+    "sep": "[A-Za-z0-9_.-]{0,64}[\"']?[{{sp}}]{0,64}[:=][{{sp}}]{0,64}",
+    "join": "[ \\x{a0}-]",
+    "oct": "(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]{1,2})",
+    "privip": "(?:0?10\\.{{oct}}|127\\.{{oct}}|192\\.168|172\\.0?(?:1[6-9]|2[0-9]|3[01])|169\\.254|100\\.(?:0?6[4-9]|0?[7-9][0-9]|1[01][0-9]|12[0-7]))\\.{{oct}}\\.{{oct}}",
+    "host": "A-Za-z0-9.-",
+    "url": "://[^{{stop}}]{0,2046}"
+  },
+  "rules": [
+    {
+      "id": "pem-block",
+      "category": "private_key",
+      "pattern": "-----BEGIN(?P<resume>) [A-Z ]{0,40}PRIVATE KEY-----",
+      "validator": "pem_closed"
+    },
+    {
+      "id": "pem-begin",
+      "category": "private_key",
+      "pattern": "{{begin}}"
+    },
+    {
+      "id": "pem-one-line",
+      "category": "private_key",
+      "pattern": "(?P<hit>{{begin}}(?:[{{ls}}]*{{b64}}+)+)(?:[{{sp}}]|$)"
+    },
+    {
+      "id": "pem-open",
+      "category": "private_key",
+      "pattern": "(?P<hit>{{begin}}(?:[{{ls}}]*{{b64}}+)*(?:{{nl}}(?:[A-Za-z][A-Za-z0-9-]{0,40}:(?:[{{ls}}][^\\n]*)?|{{endl}}))*(?:{{nl}}(?:{{b64}}{16,}(?:[{{ls}}]+{{b64}}{16,})+|{{b64}}+|{{endl}}))*)[{{ls}}]*(?:\\n|$)",
+      "validator": "pem_open"
+    },
+    {
+      "id": "jwt",
+      "category": "credential",
+      "pattern": "eyJ[A-Za-z0-9_-]{4,}(?P<resume>)\\.eyJ[A-Za-z0-9_-]{4,}\\.[A-Za-z0-9_-]{4,}"
+    },
+    {
+      "id": "url-password",
+      "category": "credential",
+      "pattern": "://[^{{sp}}/@?#:]*:(?P<hit>[^{{sp}}/@?#]+)@"
+    },
+    {
+      "id": "openai-key",
+      "category": "credential",
+      "pattern": "sk-[A-Za-z0-9_-]{16,}"
+    },
+    {
+      "id": "github-token",
+      "category": "credential",
+      "pattern": "gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+    },
+    {
+      "id": "aws-access-key",
+      "category": "credential",
+      "pattern": "(?:AKIA|ASIA)[0-9A-Z]{16}"
+    },
+    {
+      "id": "slack-token",
+      "category": "credential",
+      "pattern": "xox[abprs]-[A-Za-z0-9-]{10,}"
+    },
+    {
+      "id": "bearer",
+      "category": "credential",
+      "pattern": "(?i:bearer)(?P<resume>)[{{sp}}]{1,4}[^{{sp}}]{16,}"
+    },
+    {
+      "id": "short-bearer",
+      "category": "credential",
+      "pattern": "(?i:bearer)(?P<resume>)[ \\t]{1,4}[A-Za-z0-9._~+/-]{1,15}=*",
+      "not_before": "A-Za-z0-9_-"
+    },
+    {
+      "id": "cookie-header",
+      "category": "credential",
+      "pattern": "(?i:(?:set-)?cookie)[ \\t]*:[ \\t]*(?P<hit>[^{{sp}}=;]+=[^\\r\\n]*)",
+      "not_before": "A-Za-z0-9_-"
+    },
+    {
+      "id": "assigned-value",
+      "category": "credential",
+      "pattern": "{{key}}{{sep}}(?P<hit>[^{{sp}}\"'][^{{sp}}]*)"
+    },
+    {
+      "id": "assigned-quoted",
+      "category": "credential",
+      "pattern": "{{key}}{{sep}}(?P<resume>)(?P<hit>\"(?:[^\"\\x5c]|\\x5c(?s:.))*\"|'(?:[^'\\x5c]|\\x5c(?s:.))*')"
+    },
+    {
+      "id": "assigned-open-quote",
+      "category": "credential",
+      "pattern": "{{key}}{{sep}}(?P<hit>\"[{{sp}}]*[^{{sp}}\"]+|'[{{sp}}]*[^{{sp}}']+|\"\"[^{{sp}}]*|''[^{{sp}}]*)"
+    },
+    {
+      "id": "authorization-line",
+      "category": "credential",
+      "pattern": "(?i:authorization){{sep}}(?P<hit>[^{{sp}}][^\\n\\r]*)"
+    },
+    {
+      "id": "email",
+      "category": "email",
+      "pattern": "[A-Za-z0-9._%+-]{1,64}@(?P<resume>)[A-Za-z0-9.-]{1,253}\\.[A-Za-z]{2,24}"
+    },
+    {
+      "id": "phone-cn-mobile",
+      "category": "phone",
+      "pattern": "(?:\\+?86{{join}}?)?1{{join}}?[3-9](?:{{join}}?[0-9]){9}",
+      "not_before": "0-9",
+      "not_after": "0-9"
+    },
+    {
+      "id": "phone-international",
+      "category": "phone",
+      "pattern": "\\+(?:[ \\x{a0}.()-]{0,2}[0-9]){8,15}",
+      "not_before": "0-9"
+    },
+    {
+      "id": "cn-id-card",
+      "category": "id_card",
+      "pattern": "[0-9]{17}[0-9Xx]",
+      "not_before": "0-9",
+      "not_after": "0-9",
+      "validator": "cn_id"
+    },
+    {
+      "id": "review-id",
+      "category": "id_card",
+      "pattern": "[0-9]{19,}|(?P<hit>[0-9]{17}[0-9Xx])",
+      "post_scan_only": true
+    },
+    {
+      "id": "bank-card",
+      "category": "bank_card",
+      "pattern": "[0-9]{3,19}(?:{{join}}[0-9]{3,19}){0,5}",
+      "not_before": "0-9",
+      "validator": "luhn"
+    },
+    {
+      "id": "review-long-digits",
+      "category": "bank_card",
+      "pattern": "[0-9]{15,}",
+      "post_scan_only": true
+    },
+    {
+      "id": "path-unix",
+      "category": "path",
+      "pattern": "{{url}}|(?P<hit>/(?:Volumes|private|Users|home|root|var|etc|opt)/[^{{stop}}]*)"
+    },
+    {
+      "id": "path-home",
+      "category": "path",
+      "pattern": "{{url}}|(?:^|[^A-Za-z0-9])(?P<hit>~/[^{{stop}}]*)"
+    },
+    {
+      "id": "path-file-url",
+      "category": "path",
+      "pattern": "(?i:file):/[^{{stop}}]*",
+      "not_before": "A-Za-z0-9"
+    },
+    {
+      "id": "path-windows",
+      "category": "path",
+      "pattern": "[A-Za-z]:(?:\\x5c[^{{stop}}]*|/(?:[^/{{stop}}][^{{stop}}]*)?)",
+      "not_before": "A-Za-z0-9",
+      "not_after": "/"
+    },
+    {
+      "id": "path-unc",
+      "category": "path",
+      "pattern": "\\x5c\\x5c[^\\x5c{{stop}}]{1,200}\\x5c[^\\x5c{{stop}}][^{{stop}}]*"
+    },
+    {
+      "id": "review-home",
+      "category": "path",
+      "pattern": "(?i:/(?:users|home)/|\\x5cusers\\x5c)[^{{stop}}]*",
+      "post_scan_only": true
+    },
+    {
+      "id": "private-ipv4",
+      "category": "internal_address",
+      "pattern": "(?P<hit>{{privip}})(?:$|[^0-9.]|\\.(?:$|[^0-9]))",
+      "not_before": "0-9."
+    },
+    {
+      "id": "private-ipv4-port",
+      "category": "internal_address",
+      "pattern": "{{privip}}:[0-9]{1,5}",
+      "not_before": "0-9.",
+      "not_after": "0-9"
+    },
+    {
+      "id": "local-ipv6",
+      "category": "internal_address",
+      "pattern": "(?i:(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):(?:[0-9a-f]{0,4}:){1,6}(?:[0-9]{1,3}(?:\\.[0-9]{1,3}){3}|[0-9a-f]{0,4}))",
+      "not_before": "0-9A-Za-z:"
+    },
+    {
+      "id": "localhost-port",
+      "category": "internal_address",
+      "pattern": "(?i:localhost):[0-9]{1,5}",
+      "not_before": "A-Za-z0-9-",
+      "not_after": "0-9"
+    },
+    {
+      "id": "internal-host",
+      "category": "internal_address",
+      "pattern": "(?P<hit>[{{host}}]*[A-Za-z0-9](?i:\\.(?:intranet|internal|local|corp|lan)))(?:$|[^{{host}}]|\\.(?:$|[^{{host}}]))",
+      "not_before": "{{host}}"
+    }
+  ],
+  "cases": [
+    {
+      "input": "-----BEGIN RSA PRIVATE KEY-----\nMIIBogIBAAJB\n-----END RSA PRIVATE KEY-----",
+      "must_redact": [
+        "MIIBogIBAAJB"
+      ]
+    },
+    {
+      "input": "password=hunter2 and sk-abcdefghijklmnopqrst",
+      "must_redact": [
+        "hunter2",
+        "sk-abcdefghijklmnopqrst"
+      ]
+    },
+    {
+      "input": "write ada@example.com or call 13800138000",
+      "must_redact": [
+        "ada@example.com",
+        "13800138000"
+      ]
+    },
+    {
+      "input": "号码 110101199003078873 卡 4111 1111 1111 1111",
+      "must_redact": [
+        "110101199003078873",
+        "4111 1111 1111 1111"
+      ]
+    },
+    {
+      "input": "see /Users/ada/notes.txt on 192.168.0.10:8080",
+      "must_redact": [
+        "/Users/ada/notes.txt",
+        "192.168.0.10"
+      ]
+    }
+  ]
+}

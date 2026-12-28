@@ -7,6 +7,17 @@ separate from the Agent24 product version (`agent24d`/`agent24-cli`) — see
 `agent24-os-sdk-v<version>` and pushed on the `main` merge commit that
 contains the corresponding change (J-S14).
 
+## [0.3.0] — 未发布
+
+### 新增
+
+- `NetClient`（`Module::net()`，R-18）：经 `_a24/net/fetch` 请内核替模块发一次 HTTPS 请求。模块要在 `kernel_capabilities` 里声明 `net`，
+  且 URL 的 origin 必须写在清单的 `requires_apis` 里，否则 `ClientError::Forbidden`。
+  内核检查 URL 中的 IP 和域名解析出的每个地址，任一地址不属于允许的公网单播范围就拒绝请求。连接只使用本次校验过的地址，不走代理，防止 DNS 重绑定。
+  只许 GET、POST，请求头只许 `content-type`、`accept`。
+  内核超时 15 秒、不跟随重定向、响应体上限 160 KiB（结果须装进 1 MiB 的单个 RPC 帧，按最坏 6 倍转义推算；超出为 `Unavailable { cause: ResponseTooLarge }`）。不支持流式。
+- `clients::METHODS` 由 5 组变为 6 组（加 `net`）。
+
 ## [0.2.0] — 未发布
 
 - N6：握手前自检 cwd 的 `domain-os.yml`，去掉顶层 `integrity` 后须与内嵌基准语义相等；握手和 facts 使用同一份磁盘原文。

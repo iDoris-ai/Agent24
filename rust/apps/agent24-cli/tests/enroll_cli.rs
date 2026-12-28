@@ -42,6 +42,11 @@ struct HttpSeen {
 enum HttpMode {
     /// 403 presence_required until the right grant arrives, then 201.
     ElevateThenCreate,
+    ElevateThenReply(&'static str),
+    /// 200 immediately, with or without an elevation grant.
+    DirectOk(&'static str),
+    NoContent,
+    Unhealthy(&'static str, &'static str, &'static str),
     /// 201 immediately.
     CreateDirect,
     /// 403 presence_required, and 403 elevation_invalid even with a grant.
@@ -121,6 +126,10 @@ fn spawn_http_recording(
                 .unwrap()
                 .push((line.trim_end().to_owned(), headers.clone()));
             if line.starts_with("GET /api/v1/health") {
+                if let HttpMode::Unhealthy(status, health, _) = mode {
+                    respond(&mut stream, status, &serde_json::from_str(health).unwrap());
+                    continue;
+                }
                 respond(
                     &mut stream,
                     "200 OK",
@@ -129,7 +138,14 @@ fn spawn_http_recording(
                 continue;
             }
             assert!(
-                line.starts_with("POST /api/v1/attached ")
+                matches!(
+                    mode,
+                    HttpMode::ElevateThenReply(_)
+                        | HttpMode::DirectOk(_)
+                        | HttpMode::Unhealthy(..)
+                        | HttpMode::NoContent
+                ) || line.starts_with("PUT /api/v1/models/default ")
+                    || line.starts_with("POST /api/v1/attached ")
                     || line.starts_with("POST /api/v1/os/agentear/delegation ")
                     || line.starts_with("PUT /api/v1/os/trusted-teams/")
                     || line.starts_with("DELETE /api/v1/os/trusted-teams/"),
@@ -158,6 +174,19 @@ fn spawn_http_recording(
                 "token_id": "tok_00000000"
             });
             match mode {
+                HttpMode::NoContent => {
+                    write!(
+                        stream,
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+                HttpMode::DirectOk(reply) | HttpMode::Unhealthy(_, _, reply) => {
+                    respond(&mut stream, "200 OK", &serde_json::from_str(reply).unwrap());
+                }
+                HttpMode::ElevateThenReply(reply) if has_grant => {
+                    respond(&mut stream, "200 OK", &serde_json::from_str(reply).unwrap());
+                }
                 HttpMode::CreateDirect => respond(&mut stream, "201 Created", &created),
                 HttpMode::ElevateThenCreate if has_grant => {
                     if trust_team {
@@ -179,6 +208,11 @@ fn spawn_http_recording(
                     &mut stream,
                     "403 Forbidden",
                     &json!({"error":{"code":"forbidden","message":"nope"}}),
+                ),
+                _ if line.starts_with("PUT /api/v1/models/default ") => respond(
+                    &mut stream,
+                    "403 Forbidden",
+                    &json!({"error":{"code":"presence_required","message":"needs approval","operation":"ModelsAdmin"}}),
                 ),
                 _ => respond(
                     &mut stream,
@@ -322,6 +356,7 @@ fn start(mode: HttpMode, script: UdsScript, home: &Path) -> Fake {
         &json!({"port": http_port, "pid": std::process::id(), "version": "9.9.9",
                 "generation": GENERATION, "auth_mode": "capabilities",
                 "protocol_version": agent24_protocol::PROTOCOL_VERSION,
+                "startup_state": matches!(mode, HttpMode::Unhealthy(..)).then_some("docked"),
                 "enroll_endpoint": sock}),
     );
     Fake {
@@ -884,6 +919,532 @@ fn not_elevated_operation_preserves_json_code_and_explains_limit() {
         "not_elevated_operation",
         Some("This action can't be approved from the CLI yet"),
     );
+}
+
+fn assert_elevated_write(args: &[&str], method: &str, path: &str, reply: &'static str) {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(
+        HttpMode::ElevateThenReply(reply),
+        script(pending_then(elevated())),
+        home.path(),
+    );
+    let out = signature_command::clear_command(env!("CARGO_BIN_EXE_agent24"))
+        .env("PATH", os_path())
+        .env("HOME", home.path())
+        .env("AGENT24D_BIN", home.path().join("no-spawned-daemon"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let posts = fake.posts.lock().unwrap();
+    assert_eq!(posts.len(), 2);
+    assert!(!posts[0].headers.contains_key("x-agent24-elevation"));
+    assert_eq!(posts[1].headers["x-agent24-elevation"], GRANT);
+    assert_eq!(posts[0].body, posts[1].body);
+    let frames = fake.frames.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["op"], "hello");
+    assert_eq!(frames[1]["op"], "elevate");
+    assert_eq!(frames[1]["method"], method);
+    assert_eq!(frames[1]["path"], path);
+    assert_eq!(frames[1]["body_sha256"], sha256_hex(&posts[0].body));
+}
+
+#[test]
+fn bridge_commands_send_their_role_in_hello() {
+    let mcp = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+"#;
+    for (command, input) in [("acp", ""), ("mcp", mcp)] {
+        let home = tmp_home();
+        let fake = start(HttpMode::CreateDirect, script(vec![]), home.path());
+        let (ok, _, stderr) = run_enrolled_with_input(home.path(), &[command], input);
+        assert!(ok, "{command}: {stderr}");
+        assert_eq!(
+            fake.frames.lock().unwrap()[0]["role"],
+            format!("{command}-bridge")
+        );
+    }
+}
+
+fn run_enrolled(home: &Path, args: &[&str]) -> (bool, String, String) {
+    run_enrolled_with_input(home, args, "")
+}
+
+fn run_enrolled_with_input(home: &Path, args: &[&str], input: &str) -> (bool, String, String) {
+    let mut child = signature_command::clear_command(env!("CARGO_BIN_EXE_agent24"))
+        .env("PATH", os_path())
+        .env("HOME", home)
+        .env("AGENT24D_BIN", home.join("no-spawned-daemon"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            let _ = child.wait();
+            panic!("CLI exceeded the 15 second test deadline");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `PATCH /api/v1/attached/{name}` is ModuleAdmin. The daemon answers
+/// `403 presence_required`, the CLI elevates on the same enrolment connection,
+/// then retries with `X-Agent24-Elevation` and the same body bytes.
+/// Replacing `send_elevating` in `execute_attached_update` with a plain
+/// request leaves that 403 in place and this test fails.
+fn assert_attached_update_elevates(enabled: bool) {
+    let home = tmp_home();
+    let verb = if enabled { "enable" } else { "disable" };
+    let fake = start(
+        HttpMode::ElevateThenReply(r#"{"modules":[]}"#),
+        script(pending_then(elevated())),
+        home.path(),
+    );
+    let (ok, stdout, stderr) = run_enrolled(home.path(), &["os", "attach", verb, "agentear"]);
+    assert!(ok, "stdout={stdout} stderr={stderr}");
+    assert!(stdout.contains(&format!("{verb}d agentear")), "{stdout}");
+    assert!(
+        stderr.contains("Waiting for approval in the Agent24 app"),
+        "{stderr}"
+    );
+    assert_no_secret(&stdout, &stderr);
+    let posts = fake.posts.lock().unwrap();
+    assert_eq!(posts.len(), 2, "first request, then the elevated retry");
+    assert!(!posts[0].headers.contains_key("x-agent24-elevation"));
+    assert_eq!(posts[1].headers["x-agent24-elevation"], GRANT);
+    assert_eq!(posts[0].body, posts[1].body);
+    let expect: Value = serde_json::from_slice(&posts[0].body).unwrap();
+    assert_eq!(expect, json!({"enabled": enabled}));
+    let requests = fake.requests.lock().unwrap();
+    let patches: Vec<_> = requests
+        .iter()
+        .filter(|(line, _)| line.starts_with("PATCH /api/v1/attached/agentear "))
+        .collect();
+    assert_eq!(patches.len(), 2, "{requests:?}");
+    let frames = fake.frames.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["op"], "hello");
+    assert_eq!(frames[1]["op"], "elevate");
+    assert_eq!(frames[1]["method"], "PATCH");
+    assert_eq!(frames[1]["path"], "/api/v1/attached/agentear");
+    assert_eq!(frames[1]["body_sha256"], sha256_hex(&posts[0].body));
+}
+
+#[test]
+fn capabilities_attached_enable_elevates() {
+    assert_attached_update_elevates(true);
+}
+
+#[test]
+fn capabilities_attached_disable_elevates() {
+    assert_attached_update_elevates(false);
+}
+
+/// Revoke stays Everyday: a direct 200 never opens an elevation round.
+/// An `elevate` frame, an elevation header, or the approval wait fails this.
+fn assert_revoke_does_not_elevate(args: &[&str], path_prefix: &str) {
+    let home = tmp_home();
+    let fake = start(
+        HttpMode::DirectOk(r#"{"status":"revoked"}"#),
+        script(vec![]),
+        home.path(),
+    );
+    let (ok, stdout, stderr) = run_enrolled(home.path(), args);
+    assert!(ok, "stdout={stdout} stderr={stderr}");
+    let body: Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(body["status"], "revoked");
+    assert!(!stderr.contains("Waiting"), "{stderr}");
+    assert_no_secret(&stdout, &stderr);
+    let posts = fake.posts.lock().unwrap();
+    assert_eq!(posts.len(), 1, "one request and no elevated retry");
+    assert!(!posts[0].headers.contains_key("x-agent24-elevation"));
+    let requests = fake.requests.lock().unwrap();
+    let hits: Vec<_> = requests
+        .iter()
+        .filter(|(line, _)| line.starts_with(path_prefix))
+        .collect();
+    assert_eq!(hits.len(), 1, "{requests:?}");
+    let frames = fake.frames.lock().unwrap();
+    assert_eq!(frames.len(), 1, "only hello; no elevate");
+    assert_eq!(frames[0]["op"], "hello");
+}
+
+#[test]
+fn capabilities_module_revoke_does_not_elevate() {
+    assert_revoke_does_not_elevate(
+        &["module-consents", "revoke", "m1", "--json"],
+        "DELETE /api/v1/module-consents/modules/m1 HTTP",
+    );
+}
+
+#[test]
+fn capabilities_module_revoke_tool_does_not_elevate() {
+    assert_revoke_does_not_elevate(
+        &["module-consents", "revoke-tool", "m1", "t1", "--json"],
+        "DELETE /api/v1/module-consents/modules/m1/tools/t1 HTTP",
+    );
+}
+
+#[test]
+fn capabilities_module_grant_elevates() {
+    assert_elevated_write(
+        &[
+            "module-consents",
+            "grant",
+            "m1",
+            "t1",
+            "--fingerprint",
+            "fp",
+            "--module-version",
+            "1",
+            "--artifact",
+            "art",
+            "--expires-at",
+            "2030-01-01T00:00:00Z",
+            "--json",
+        ],
+        "POST",
+        "/api/v1/module-consents/modules/m1/tools",
+        r#"{"status":"granted"}"#,
+    );
+}
+
+#[test]
+fn capabilities_module_approval_elevates() {
+    assert_elevated_write(
+        &["approval", "module", "decide", "a1", "approved", "--json"],
+        "POST",
+        "/api/v1/module-approvals/a1",
+        r#"{"id":"a1","decision":"approved"}"#,
+    );
+}
+
+#[test]
+fn capabilities_schedule_writes_enroll_and_elevate() {
+    let schedule = r#"{"id":"sch_1","name":"daily","enabled":true,"spec":{"type":"every","secs":3600},
+        "delivery":[],"consecutive_failures":0,"user_suspended":false,"effective_enabled":true}"#;
+    assert_elevated_write(
+        &["schedules", "update", "sch_1", "--name", "daily"],
+        "PATCH",
+        "/api/v1/schedules/sch_1",
+        schedule,
+    );
+    assert_elevated_write(
+        &["schedules", "delete", "sch_1"],
+        "DELETE",
+        "/api/v1/schedules/sch_1",
+        "{}",
+    );
+    assert_elevated_write(
+        &["schedules", "run-now", "sch_1"],
+        "POST",
+        "/api/v1/schedules/sch_1/run_now",
+        r#"{"run_id":"run_1"}"#,
+    );
+    assert_elevated_write(
+        &["schedules", "suspend", "sch_1"],
+        "POST",
+        "/api/v1/schedules/sch_1/suspend",
+        schedule,
+    );
+}
+
+const UNAVAILABLE: &str = "503 Service Unavailable";
+const DOCKED: &str =
+    r#"{"status":"migration_failed","startup_state":"docked","protocol_version":1}"#;
+
+fn everyday(args: &[&str], mode: HttpMode, request: &str, expected: &str) {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(mode, script(vec![]), home.path());
+    let (ok, out, err) = run_enrolled(home.path(), args);
+    assert!(ok && out.contains(expected), "{args:?}: {out} {err}");
+    let posts = fake.posts.lock().unwrap();
+    assert_eq!(posts.len(), 1);
+    assert!(!posts[0].headers.contains_key("x-agent24-elevation"));
+    assert_eq!(fake.frames.lock().unwrap().len(), 1);
+    assert_eq!(
+        fake.requests.lock().unwrap().last().unwrap().0,
+        format!("{request} HTTP/1.1")
+    );
+}
+
+#[test]
+fn capabilities_inbound_allowlist() {
+    everyday(
+        &["inbound", "allowlist"],
+        HttpMode::DirectOk(r#"{"entries":[{"source":"wechat","actor":"alice"}]}"#),
+        "GET /api/v1/inbound/allowlist",
+        "alice",
+    );
+}
+
+#[test]
+fn capabilities_inbound_policy() {
+    everyday(
+        &["inbound", "policy"],
+        HttpMode::DirectOk(r#"{"accept_mode":"observe"}"#),
+        "GET /api/v1/inbound/policy",
+        "observe",
+    );
+}
+
+#[test]
+fn capabilities_inbound_events() {
+    everyday(
+        &[
+            "inbound",
+            "events",
+            "--limit",
+            "3",
+            "--before-at",
+            "2026-12-01T00:00:00Z",
+            "--before-id",
+            "a+b",
+        ],
+        HttpMode::DirectOk(r#"{"events":[{"text_preview":"hello"}]}"#),
+        "GET /api/v1/inbound/events?limit=3&before_at=2026-12-01T00%3A00%3A00Z&before_id=a%2Bb",
+        "hello",
+    );
+}
+
+#[test]
+fn capabilities_session_source_floor() {
+    everyday(
+        &[
+            "session",
+            "source-floor",
+            "s1",
+            "--run-id",
+            "a&b",
+            "--run-id",
+            "r2",
+        ],
+        HttpMode::DirectOk(r#"{"classification":"restricted"}"#),
+        "GET /api/v1/sessions/s1/source-floor?run_id=a%26b&run_id=r2",
+        "restricted",
+    );
+}
+
+#[test]
+fn capabilities_briefing_progress() {
+    everyday(
+        &["briefing", "progress", "--json"],
+        HttpMode::DirectOk(r#"{"progress":null}"#),
+        "GET /api/v1/briefings/progress",
+        r#"{"progress":null}"#,
+    );
+}
+
+#[test]
+fn capabilities_migration_diagnostics() {
+    everyday(
+        &["migration", "diagnostics"],
+        HttpMode::Unhealthy(UNAVAILABLE, DOCKED, r#"{"attempt_id":"att_1"}"#),
+        "GET /api/v1/diagnostics/migration",
+        "att_1",
+    );
+}
+
+#[test]
+fn capabilities_migration_snapshots() {
+    everyday(
+        &["migration", "snapshots"],
+        HttpMode::Unhealthy(
+            UNAVAILABLE,
+            DOCKED,
+            r#"{"snapshot_id":"snap_1","files":[]}"#,
+        ),
+        "GET /api/v1/diagnostics/migration/snapshots",
+        "snap_1",
+    );
+}
+
+#[test]
+fn capabilities_migration_space() {
+    everyday(
+        &["migration", "space"],
+        HttpMode::Unhealthy(UNAVAILABLE, DOCKED, r#"{"available_bytes":1234}"#),
+        "GET /api/v1/diagnostics/migration/space",
+        "1234",
+    );
+}
+
+#[test]
+fn capabilities_memory_forget_does_not_elevate() {
+    everyday(
+        &["memory", "forget", "a1"],
+        HttpMode::NoContent,
+        "DELETE /api/v1/memory/assertions/a1",
+        "a1",
+    );
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(
+        HttpMode::ElevateThenReply("{}"),
+        script(pending_then(elevated())),
+        home.path(),
+    );
+    assert!(!run_enrolled(home.path(), &["memory", "forget", "a1"]).0);
+    assert_eq!(fake.frames.lock().unwrap().len(), 1);
+    assert_eq!(fake.posts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn models_set_default_elevates() {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(
+        HttpMode::ElevateThenReply(r#"{"model":"local/chat"}"#),
+        script(pending_then(elevated())),
+        home.path(),
+    );
+    let (ok, out, err) = run_enrolled(
+        home.path(),
+        &["models", "set-default", "local/chat", "--json"],
+    );
+    assert!(ok, "{out} {err}");
+    let expected = json!({"model":"local/chat"});
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), expected);
+    let posts = fake.posts.lock().unwrap();
+    assert_eq!(posts.len(), 2);
+    assert!(!posts[0].headers.contains_key("x-agent24-elevation"));
+    assert_eq!(posts[1].headers["x-agent24-elevation"], GRANT);
+    assert_eq!(posts[0].body, posts[1].body);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&posts[0].body).unwrap(),
+        expected
+    );
+    let requests = fake.requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(line, _)| line == "PUT /api/v1/models/default HTTP/1.1")
+            .count(),
+        2
+    );
+    let frames = fake.frames.lock().unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["op"], "hello");
+    assert_eq!(frames[1]["op"], "elevate");
+    assert_eq!(frames[1]["method"], "PUT");
+    assert_eq!(frames[1]["path"], "/api/v1/models/default");
+    assert_eq!(frames[1]["body_sha256"], sha256_hex(&posts[0].body));
+}
+
+#[test]
+fn models_set_default_requires_resident_daemon() {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let (ok, _, err) = run_enrolled(home.path(), &["models", "set-default", "local/chat"]);
+    assert!(!ok && err.contains("daemon not running"), "{err}");
+}
+
+#[test]
+fn models_set_default_reports_forbidden() {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(HttpMode::OtherForbidden, script(vec![]), home.path());
+    let (ok, _, err) = run_enrolled(
+        home.path(),
+        &["models", "set-default", "local/chat", "--json"],
+    );
+    assert!(!ok && err.contains("forbidden"), "{err}");
+    assert_eq!(fake.posts.lock().unwrap().len(), 1);
+    assert_eq!(fake.frames.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn capabilities_schedule_resume_elevates() {
+    assert_elevated_write(
+        &["schedule", "resume", "sch_1"],
+        "POST",
+        "/api/v1/schedules/sch_1/resume",
+        r#"{"id":"sch_1","name":"daily","enabled":true,"spec":{"type":"every","secs":3600},
+        "delivery":[],"consecutive_failures":0,"user_suspended":false,"effective_enabled":true}"#,
+    );
+}
+
+#[test]
+fn capabilities_rejects_invalid_path_ids() {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let fake = start(HttpMode::DirectOk("{}"), script(vec![]), home.path());
+    for args in [
+        ["memory", "forget", "../x"],
+        ["schedule", "resume", "a/b"],
+        ["session", "source-floor", ".."],
+    ] {
+        let (ok, _, err) = run_enrolled(home.path(), &args);
+        assert!(!ok && err.contains("not an id"), "{args:?}: {err}");
+    }
+    assert!(fake.posts.lock().unwrap().is_empty());
+}
+
+#[test]
+fn capabilities_docked_health_is_diagnostics_only() {
+    for (args, status, health) in [
+        (["migration", "space"], "500 Internal Server Error", DOCKED),
+        (["inbound", "policy"], UNAVAILABLE, DOCKED),
+        (
+            ["migration", "space"],
+            UNAVAILABLE,
+            r#"{"status":"busy","startup_state":"docked","protocol_version":1}"#,
+        ),
+        (
+            ["migration", "space"],
+            UNAVAILABLE,
+            r#"{"status":"migration_failed","protocol_version":1}"#,
+        ),
+        (
+            ["migration", "space"],
+            UNAVAILABLE,
+            r#"{"status":"migration_failed","startup_state":"docked","protocol_version":2}"#,
+        ),
+    ] {
+        let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let fake = start(
+            HttpMode::Unhealthy(status, health, "{}"),
+            script(vec![]),
+            home.path(),
+        );
+        assert!(!run_enrolled(home.path(), &args).0, "{args:?} {health}");
+        assert!(fake.frames.lock().unwrap().is_empty());
+        assert!(fake.posts.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn capabilities_management_requires_resident_daemon() {
+    let home = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    for args in [
+        &["inbound", "events"][..],
+        &["memory", "forget", "a1"],
+        &["schedule", "resume", "sch_1"],
+        &["migration", "space"],
+    ] {
+        let (ok, _, err) = run_enrolled(home.path(), args);
+        assert!(!ok && err.contains("daemon not running"), "{args:?}: {err}");
+    }
 }
 
 #[test]

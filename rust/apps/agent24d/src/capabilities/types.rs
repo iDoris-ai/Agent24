@@ -134,6 +134,19 @@ pub struct Authorization {
     pub epoch: u64,
 }
 
+impl Authorization {
+    /// Identify the authenticated caller by audience and public token ID.
+    pub(crate) fn audit_actor(&self) -> String {
+        let audience = match self.claims.audience {
+            Audience::ProductHost => "product_host",
+            Audience::FirstPartyShell => "first_party_shell",
+            Audience::CreativeRuntime => "creative_runtime",
+            Audience::ComponentRuntime => "component_runtime",
+        };
+        format!("{audience}:{}", self.claims.capability_id)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CapabilityError {
     Unauthorized,

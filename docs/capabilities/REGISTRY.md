@@ -27,7 +27,7 @@ Hyphae 的锁只带 id，没有三语名。上表的中文、英文、泰文是�
 - 能力 id 违规：挂载时拒绝，`/api/v1/components` 里是 `failed`，`reason` 为 `reserved_capability_id`（保留）或 `duplicate_capability_id`（重复），不列任何 `provides`。被拒绝的模块不占 id。
 - 用户包不能叫内置组件的名字（`idoris`、`hyphae`、`knowledge`、`open-design`、`weknora-lite`、`ark`），否则用户可以靠包名冒充登记表上的提供方。这样的包在准入阶段被拒绝，`reason` 为 `reserved_component_name`。它仍出现在 `/components`，组件 id 与内置行重名，按 `mcp-bad-<hash>` 规则改写，原包名在 `detail.package`。例外是 `documents`：它由桌面从安装包装入，可能与 daemon 不是同一次构建，所以照常准入、不比对 digest；但它声明的每个能力 id 必须在编译进来的 Documents D9 清单（`component.json`）的 `provides` 里，超出的按 `reserved_capability_id` 拒绝。
 - 禁用的包同样被拒绝（准入在启停之前）。进程内模块要先 `build()` 才拿得到 manifest，而禁用的模块不调 `build()`，所以进程内模块的能力 id 检查只在启用时进行。
-- 代码里的提供方对照表是 `component_manifest::REGISTERED_PROVIDERS`，由测试 `registered_providers_match_registry_md` 与本表的「提供方」列对账。
+- 代码不再抄这份表。提供方对照在启动时由编译进来的清单生成（`idoris.lock.json`、`hyphae.lock.json`、`agent24-documents/component.json` 的 `provides`）。测试 `registered_providers_match_registry_md` 用生成的表与本表的「提供方」列对账。中文名以锁里的 `name.zh` 为准；锁里没有就显示能力 id，不从本表回写（Hyphae 见 ADR-038 §7.4）。
 
 内置 id（`idoris`、`hyphae`、`documents`、`knowledge`、`open-design`、`weknora-lite`、`ark`）不从模块报告再列一次。Documents 的条目仍由它自己的映射负责。Ark 没有工具，不在上表登记能力。
 

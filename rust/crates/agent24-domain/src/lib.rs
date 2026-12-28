@@ -176,6 +176,9 @@ pub enum Capability {
     /// Submit `_a24/approval/gate`/`advise` and query `_a24/approval/status`
     /// (T7b/ME-3e). Lands with `KernelCtx::approval`.
     Approval,
+    /// Ask the kernel to make one HTTPS request to an origin listed in the
+    /// manifest's `requires_apis` (`_a24/net/fetch`).
+    Net,
 }
 
 /// Every capability this build knows, in declaration order. The single place the
@@ -189,6 +192,7 @@ pub const ALL_CAPABILITIES: &[Capability] = &[
     Capability::Policy,
     Capability::Memory,
     Capability::Approval,
+    Capability::Net,
 ];
 
 /// A capability string a manifest asked for that this build does not know.
@@ -240,6 +244,7 @@ impl Capability {
             Capability::Policy => "policy",
             Capability::Memory => "memory",
             Capability::Approval => "approval",
+            Capability::Net => "net",
         }
     }
 }
@@ -500,6 +505,11 @@ struct RawManifest {
     /// not that every capability is provided. Ids use the capability-id rule.
     #[serde(default)]
     provides: Vec<RawProvide>,
+    /// Event kinds that raise a system notification. `None` means the key was
+    /// omitted (legacy manifests). `Some` is the declared list, including an
+    /// empty one.
+    #[serde(default)]
+    notifies: Option<Vec<String>>,
     /// Declared here ONLY so `deny_unknown_fields` does not reject the very
     /// fields step one just read. Their values are consumed by
     /// [`ManifestEnvelope`]; re-reading them here would be reading the same
@@ -518,6 +528,9 @@ struct RawManifest {
     /// keeps the previous behaviour. Present means the package must verify.
     #[serde(default, deserialize_with = "present_integrity")]
     integrity: Option<RawIntegrity>,
+    /// Optional boot order among bundled packages. Missing sorts as 0, then by name.
+    #[serde(default)]
+    warmup_priority: Option<i32>,
 }
 
 /// Wire shape of `domain-os.yml`'s `integrity` section. Security checks live
@@ -568,9 +581,12 @@ pub struct DomainOsManifest {
     host_commands: Vec<String>,
     tools: Vec<tool::ToolDeclaration>,
     provides: Vec<CapabilityProvide>,
+    /// `None` when the manifest omitted `notifies`.
+    notifies: Option<Vec<String>>,
     /// The kernel protocol the manifest requires; 0 when it names none.
     min_daemon_protocol: u64,
     integrity: Option<PackageIntegrity>,
+    warmup_priority: Option<i32>,
 }
 
 /// Optional `integrity` section of `domain-os.yml` (S1-9).
@@ -1107,6 +1123,7 @@ impl DomainOsManifest {
             spawn: raw.spawn,
             tools,
             provides,
+            notifies: raw.notifies,
             min_daemon_protocol: min_protocol.unwrap_or(0),
             integrity: raw.integrity.map(|integrity| PackageIntegrity {
                 manifest: integrity.manifest,
@@ -1114,6 +1131,7 @@ impl DomainOsManifest {
                 files: integrity.files,
                 executables: integrity.executables,
             }),
+            warmup_priority: raw.warmup_priority,
         })
     }
 
@@ -1123,6 +1141,11 @@ impl DomainOsManifest {
 
     pub fn version(&self) -> &str {
         &self.version
+    }
+
+    /// Boot order among bundled packages. Missing is sorted as 0, then by name.
+    pub fn warmup_priority(&self) -> Option<i32> {
+        self.warmup_priority
     }
 
     /// Derived, never stored: `/api/v1/<name>`.
@@ -1240,6 +1263,14 @@ impl DomainOsManifest {
     /// `provides` — the package has not declared any, which is not an error.
     pub fn provides(&self) -> &[CapabilityProvide] {
         &self.provides
+    }
+
+    /// Event kinds that raise a system notification.
+    ///
+    /// `None` means the manifest omitted `notifies`. `Some` is the declared
+    /// list; an empty slice declares none.
+    pub fn notifies(&self) -> Option<&[String]> {
+        self.notifies.as_deref()
     }
 
     /// Whether the module speaks the protocol that grants need (K1-6a-G
@@ -1671,6 +1702,24 @@ impl_kind: in_process_crate
         assert_eq!(m.kernel_capabilities(), &[Capability::Events]);
         assert_eq!(m.ui_entry(), None);
         assert!(m.provides().is_empty());
+        assert_eq!(m.notifies(), None);
+    }
+
+    #[test]
+    fn manifest_accepts_notifies() {
+        let omitted = DomainOsManifest::from_yaml(SIN90_YAML).unwrap();
+        assert_eq!(omitted.notifies(), None);
+
+        let declared = format!("{SIN90_YAML}notifies: [\"reminder.due\", \"shift.ended\"]\n");
+        let manifest = DomainOsManifest::from_yaml(&declared).unwrap();
+        assert_eq!(
+            manifest.notifies(),
+            Some(&["reminder.due".to_owned(), "shift.ended".to_owned()][..])
+        );
+
+        let empty = format!("{SIN90_YAML}notifies: []\n");
+        let manifest = DomainOsManifest::from_yaml(&empty).unwrap();
+        assert_eq!(manifest.notifies(), Some(&[][..]));
     }
 
     #[test]
@@ -1744,6 +1793,18 @@ impl_kind: in_process_crate
         assert!(!SIN90_YAML.contains("manifest_version"));
         let m = DomainOsManifest::from_yaml(SIN90_YAML).unwrap();
         assert_eq!(m.name(), "sin90");
+        assert_eq!(m.warmup_priority(), None);
+    }
+
+    #[test]
+    fn warmup_priority_is_optional_and_an_integer_when_present() {
+        let m = DomainOsManifest::from_yaml(SIN90_YAML).unwrap();
+        assert_eq!(m.warmup_priority(), None);
+        let with = format!("{SIN90_YAML}warmup_priority: 1\n");
+        let m = DomainOsManifest::from_yaml(&with).unwrap();
+        assert_eq!(m.warmup_priority(), Some(1));
+        let bad = format!("{SIN90_YAML}warmup_priority: first\n");
+        assert!(DomainOsManifest::from_yaml(&bad).is_err());
     }
 
     #[test]
@@ -1798,6 +1859,7 @@ impl_kind: in_process_crate
             Capability::Policy,
             Capability::Memory,
             Capability::Approval,
+            Capability::Net,
         ]
         .into_iter()
         .inspect(|c| {
@@ -1810,7 +1872,8 @@ impl_kind: in_process_crate
                 | Capability::Scheduler
                 | Capability::Policy
                 | Capability::Memory
-                | Capability::Approval => {}
+                | Capability::Approval
+                | Capability::Net => {}
             }
         })
         .collect();
@@ -2827,6 +2890,14 @@ mod tool_manifest_tests {
         assert_eq!(m.tools().len(), 1);
         assert_eq!(m.tools()[0].operation(), "list-notes");
         assert!(!m.tools()[0].reversible_draft());
+        assert!(!m.tools()[0].external_effect());
+    }
+
+    #[test]
+    fn external_effect_is_an_explicit_manifest_claim() {
+        let declared = ONE_TOOL.replace("risk: read", "risk: external\n    external_effect: true");
+        let m = manifest(&declared).expect("recognized external effect");
+        assert!(m.tools()[0].external_effect());
     }
 
     #[test]

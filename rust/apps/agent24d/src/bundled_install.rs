@@ -2,8 +2,8 @@
 //!
 //! The desktop seals the app, checks each program, generates integrity, and
 //! renames that tree into `<data dir>/bundled-install-staging/<name>`. This
-//! route takes no path and no command. The name must be one of the four
-//! bundled packages. Verification of the slot, the signature, and
+//! route takes no path and no command. The name must be a first-party package
+//! present in the installer resource directory. Verification of the slot, the signature, and
 //! `manifest.name` finishes before any consent row changes. An already
 //! installed package is left in place. Tool grants and the kernel consent for
 //! this one module are then revoked on the open store, and the same
@@ -33,12 +33,7 @@ pub async fn bundled_install(
     AxumPath(name): AxumPath<String>,
     body: Bytes,
 ) -> Response {
-    if crate::late_adopt::BUNDLED_NAMES
-        .iter()
-        .all(|allowed| *allowed != name)
-        || name.contains('/')
-        || name.contains("..")
-    {
+    if !state.late_board.is_bundled(&name) || name.contains('/') || name.contains("..") {
         return error_response(StatusCode::NOT_FOUND, "not_found", "No v1 route");
     }
     if state.auth_mode != agent24_protocol::state_file::AuthMode::Capabilities {
@@ -63,17 +58,17 @@ pub async fn bundled_install(
         );
     };
     match install_allowlisted(&state, &data_dir, &name).await {
-        Reply::Installed(name) => {
+        Reply::Installed(installed) => {
             // File installation has committed. Use the same named authority to activate it.
             // A failed activation stays `installed`: the bytes are in place, so a
             // retry adopts again and does not revoke consent a second time.
             let response =
-                crate::late_adopt::adopt(State(state), AxumPath(name.to_owned()), Bytes::new())
+                crate::late_adopt::adopt(State(state), AxumPath(installed.clone()), Bytes::new())
                     .await;
             if !response.status().is_success() {
-                tracing::warn!(module = name, status = %response.status(), "installed package could not be activated");
+                tracing::warn!(module = installed, status = %response.status(), "installed package could not be activated");
             }
-            installed_response(name, response).await
+            installed_response(&installed, response).await
         }
         Reply::AlreadyInstalled => error_response(
             StatusCode::CONFLICT,
@@ -133,7 +128,7 @@ fn installed_activation(status: StatusCode, body: &Value) -> &'static str {
 }
 
 enum Reply {
-    Installed(&'static str),
+    Installed(String),
     AlreadyInstalled,
     Rejected(String),
     ConsentFailed,
@@ -143,28 +138,31 @@ enum Reply {
 
 /// Verify, then revoke this module only, then `install_with_policy`.
 async fn install_allowlisted(state: &AppState, data_dir: &Path, name: &str) -> Reply {
-    let Some(name) = allowlisted(name) else {
+    if !state.late_board.is_bundled(name) {
         return Reply::Rejected("package name is not allowed".to_owned());
-    };
+    }
+    let name = name.to_owned();
     let _control = state.os_control.clone().lock_owned().await;
     let data_dir = data_dir.to_path_buf();
     let packages_root = (*state.packages_root).clone();
     let policy = state.os_signature.clone();
-    let verified = tokio::task::spawn_blocking(move || prepare(&data_dir, name, &policy)).await;
+    let slot_name = name.clone();
+    let verified =
+        tokio::task::spawn_blocking(move || prepare(&data_dir, &slot_name, &policy)).await;
     let source = match verified {
         Ok(Ok(source)) => source,
         Ok(Err(message)) => return Reply::Rejected(message),
         Err(_) => return Reply::Unavailable,
     };
-    match agent24_os_packages::install::package_is_installed(name, &packages_root) {
+    match agent24_os_packages::install::package_is_installed(&name, &packages_root) {
         Ok(true) => return Reply::AlreadyInstalled,
         Ok(false) => {}
         Err(error) => return Reply::Rejected(error.to_string()),
     }
-    if state.store.invalidate_module_consents(name).await.is_err() {
+    if state.store.invalidate_module_consents(&name).await.is_err() {
         return Reply::ConsentFailed;
     }
-    if state.store.delete_kernel_consent(name).await.is_err() {
+    if state.store.delete_kernel_consent(&name).await.is_err() {
         return Reply::ConsentFailed;
     }
     let policy = state.os_signature.clone();
@@ -182,27 +180,28 @@ async fn install_allowlisted(state: &AppState, data_dir: &Path, name: &str) -> R
     }
 }
 
-fn allowlisted(name: &str) -> Option<&'static str> {
-    crate::late_adopt::BUNDLED_NAMES
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == name)
-}
-
-/// Presence text for a service-mode shell. The name is the allowlisted path
+/// Presence text for a service-mode shell. The name is a bundled path
 /// segment. Any other body has no summary, so elevation is refused.
-pub(crate) fn elevation_summary(name: &str) -> Option<String> {
-    let name = allowlisted(name)?;
+pub(crate) fn elevation_summary(
+    name: &str,
+    catalog: &crate::late_adopt::BundledCatalog,
+) -> Option<String> {
+    if !catalog.contains(name) {
+        return None;
+    }
     Some(format!(
         "install and activate the bundled {name} package from the app staging slot"
     ))
 }
 
-pub(crate) fn name_from_install_path(path: &str) -> Option<&str> {
+pub(crate) fn name_from_install_path<'a>(
+    path: &'a str,
+    catalog: &crate::late_adopt::BundledCatalog,
+) -> Option<&'a str> {
     let name = path
         .strip_prefix("/api/v1/os/")?
         .strip_suffix("/bundled-install")?;
-    allowlisted(name)
+    catalog.contains(name).then_some(name)
 }
 
 fn body_is_empty(body: &[u8]) -> bool {
@@ -267,7 +266,11 @@ fn real_directory(path: &Path) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use std::sync::Arc;
+
     use agent24_store::{ConsentSource, HostRiskLevel, KernelConsentRow, ToolPermissionSummary};
+
+    use crate::late_adopt::BundledCatalog;
 
     fn manifest(name: &str) -> String {
         format!(
@@ -282,6 +285,24 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("domain-os.yml"), manifest(name)).unwrap();
         agent24_os_packages::test_support::seal_exit_stub(dir, "bin/mod").unwrap();
+    }
+
+    fn catalog_of(names: &[&str]) -> (tempfile::TempDir, Arc<BundledCatalog>) {
+        let root = tempfile::tempdir().unwrap();
+        for name in names {
+            seal(&root.path().join(name), name);
+        }
+        let catalog = Arc::new(BundledCatalog::scan(
+            root.path(),
+            &agent24_os_packages::test_support::signature_policy(),
+        ));
+        (root, catalog)
+    }
+
+    fn with_bundle(state: &mut AppState, names: &[&str]) -> tempfile::TempDir {
+        let (root, catalog) = catalog_of(names);
+        state.late_board = Arc::new(crate::late_adopt::LateBoard::new(catalog));
+        root
     }
 
     async fn seeded(state: &AppState, module: &str) {
@@ -341,19 +362,20 @@ mod tests {
     }
 
     #[test]
-    fn summary_names_only_the_four_packages() {
-        for name in ["sin90", "documents", "email", "forms"] {
-            let text = elevation_summary(name).unwrap();
+    fn summary_names_only_packages_in_the_bundle() {
+        let (_root, catalog) = catalog_of(&["sin90", "documents"]);
+        for name in ["sin90", "documents"] {
+            let text = elevation_summary(name, &catalog).unwrap();
             assert!(text.contains(name), "{text}");
             assert_eq!(
-                name_from_install_path(&format!("/api/v1/os/{name}/bundled-install")),
+                name_from_install_path(&format!("/api/v1/os/{name}/bundled-install"), &catalog),
                 Some(name)
             );
         }
-        assert!(elevation_summary("other").is_none());
-        assert!(elevation_summary("sin90/../../tmp").is_none());
-        assert!(name_from_install_path("/api/v1/os/other/bundled-install").is_none());
-        assert!(name_from_install_path("/api/v1/os/sin90/adopt").is_none());
+        assert!(elevation_summary("other", &catalog).is_none());
+        assert!(elevation_summary("sin90/../../tmp", &catalog).is_none());
+        assert!(name_from_install_path("/api/v1/os/other/bundled-install", &catalog).is_none());
+        assert!(name_from_install_path("/api/v1/os/sin90/adopt", &catalog).is_none());
     }
 
     #[test]
@@ -383,6 +405,7 @@ mod tests {
         std::fs::create_dir_all(&packages).unwrap();
         state.packages_root = std::sync::Arc::new(packages);
         state.os_signature = agent24_os_packages::test_support::signature_policy();
+        let _bundle = with_bundle(&mut state, &["sin90"]);
         seeded(&state, "sin90").await;
         let slot = tmp.path().join(STAGING_DIR).join("sin90");
         std::fs::create_dir_all(&slot).unwrap();
@@ -410,6 +433,7 @@ mod tests {
         let mut state = crate::server::tests::state().await;
         state.packages_root = std::sync::Arc::new(tmp.path().join("packages"));
         state.os_signature = agent24_os_packages::test_support::signature_policy();
+        let _bundle = with_bundle(&mut state, &["sin90"]);
         seeded(&state, "sin90").await;
         seal(&tmp.path().join(STAGING_DIR).join("sin90"), "documents");
         let reply = install_allowlisted(&state, tmp.path(), "sin90").await;
@@ -432,6 +456,7 @@ mod tests {
         let mut state = crate::server::tests::state().await;
         state.packages_root = std::sync::Arc::new(tmp.path().join("packages"));
         state.os_signature = agent24_os_packages::test_support::signature_policy();
+        let _bundle = with_bundle(&mut state, &["sin90"]);
         seeded(&state, "sin90").await;
         let elsewhere = tmp.path().join("elsewhere");
         seal(&elsewhere, "sin90");
@@ -461,6 +486,7 @@ mod tests {
         std::fs::write(packages.join("sin90").join("keep"), "stay").unwrap();
         state.packages_root = std::sync::Arc::new(packages.clone());
         state.os_signature = agent24_os_packages::test_support::signature_policy();
+        let _bundle = with_bundle(&mut state, &["sin90"]);
         seeded(&state, "sin90").await;
         seal(&tmp.path().join(STAGING_DIR).join("sin90"), "sin90");
         let reply = install_allowlisted(&state, tmp.path(), "sin90").await;
@@ -493,11 +519,12 @@ mod tests {
         }
         state.packages_root = std::sync::Arc::new(packages.clone());
         state.os_signature = agent24_os_packages::test_support::signature_policy();
+        let _bundle = with_bundle(&mut state, &["sin90", "documents"]);
         seeded(&state, "sin90").await;
         seeded(&state, "documents").await;
         seal(&tmp.path().join(STAGING_DIR).join("sin90"), "sin90");
         let reply = install_allowlisted(&state, tmp.path(), "sin90").await;
-        assert!(matches!(reply, Reply::Installed("sin90")));
+        assert!(matches!(reply, Reply::Installed(name) if name == "sin90"));
         assert!(packages.join("sin90").join("domain-os.yml").is_file());
         assert!(
             state
@@ -523,9 +550,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_name_outside_the_four_does_not_touch_the_store() {
+    async fn a_name_outside_the_bundle_does_not_touch_the_store() {
         let tmp = tempfile::tempdir().unwrap();
-        let state = crate::server::tests::state().await;
+        let mut state = crate::server::tests::state().await;
+        let _bundle = with_bundle(&mut state, &["sin90"]);
         seeded(&state, "widget").await;
         let reply = install_allowlisted(&state, tmp.path(), "widget").await;
         assert!(matches!(reply, Reply::Rejected(_)));
@@ -537,6 +565,28 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn a_package_outside_the_bundle_cannot_be_bundled_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = crate::server::tests::state().await;
+        state.packages_root = std::sync::Arc::new(tmp.path().join("packages"));
+        state.os_signature = agent24_os_packages::test_support::signature_policy();
+        let _bundle = with_bundle(&mut state, &["sin90"]);
+        seeded(&state, "widget").await;
+        seal(&tmp.path().join(STAGING_DIR).join("widget"), "widget");
+        let reply = install_allowlisted(&state, tmp.path(), "widget").await;
+        assert!(matches!(reply, Reply::Rejected(_)));
+        assert!(
+            state
+                .store
+                .get_kernel_consent("widget")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(!tmp.path().join("packages").join("widget").exists());
     }
 
     #[test]

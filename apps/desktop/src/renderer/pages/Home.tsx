@@ -11,6 +11,7 @@ import { RecentActivity } from './home/RecentActivity'
 import {
   STAGES, STATIONS, STATION_BY_ID, machineAt, stepTo, type MachineState, type StationId,
 } from './home/machine-model'
+import { DraftInbox, useDraftCount } from './chat/DraftInbox'
 import { filtersOf } from './chat/filters'
 import { getHistoryState, openConversation, subscribeHistory } from './chat/history'
 import { useRunStatuses } from './chat/run-status'
@@ -202,6 +203,8 @@ export default function HomePage({ backendOk, refusal = null, moduleCount, defau
     : refused ?? (status === 'offline' ? t('live.offline') : t('live.checking'))
   const online = status === 'online'
   const mine = online ? waitingOnYou(history.items, statuses) : []
+  const draftCount = useDraftCount()
+  const count = mine.length + draftCount
 
   const openConfirm = (id: string) => {
     onNavigate('assistant')
@@ -230,12 +233,13 @@ export default function HomePage({ backendOk, refusal = null, moduleCount, defau
           <header className="home-card-head">
             <div className="home-card-titles">
               <div className="home-card-title-row">
-                <h2 id="home-confirm-heading">{t('confirm.title')}{online && mine.length > 0 ? <span className="ui-badge home-confirm-count">{mine.length}</span> : null}</h2>
+                <h2 id="home-confirm-heading">{t('confirm.title')}{online && count > 0 ? <span className="ui-badge home-confirm-count">{count}</span> : null}</h2>
               </div>
               <p>{t('confirm.sub')}</p>
             </div>
           </header>
-          {!online ? <p className="home-empty">{t('confirm.unavailable')}</p> : mine.length === 0 ? <p className="home-empty">{t('confirm.empty')}</p> : mine.map((item, index) => {
+          {online && draftCount > 0 && <DraftInbox />}
+          {!online ? <p className="home-empty">{t('confirm.unavailable')}</p> : count === 0 ? <p className="home-empty">{t('confirm.empty')}</p> : mine.map((item, index) => {
             const notes = item.pending.flatMap(pending => {
               const label = pendingLabel(pending, item.title)
               return label || pending.at ? [{ id: pending.id, label, at: pending.at }] : []

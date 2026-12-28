@@ -1343,6 +1343,7 @@ async fn bound_resume_without_fresh_authority_cancels_before_running() {
             workspace_id: Some(workspace_id.clone()),
             created_at: now.clone(),
             updated_at: now.clone(),
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -1417,7 +1418,7 @@ async fn bound_settle_authority_loss_after_running_cancels_recovery() {
     const WS:&str="ws_01J5M4Q2Y7N8P9R0S1T2V3W4X5"; const LEASE:&str="wl_01J5M4Q2Y7N8P9R0S1T2V3W4X6";
     let dir=tempfile::tempdir().unwrap(); let h=resume_harness(dir.path().to_path_buf()).await; let workspace_id=agent24_protocol::WorkspaceId::parse(WS).unwrap(); let now=workspace_timestamp(now_iso8601()); let expires=WorkspaceInstant::parse(&now).unwrap().checked_add_workspace_ttl(agent24_store::WorkspaceTtl::new(60_000).unwrap()).unwrap();
     sqlx::query("INSERT INTO workspaces (id,kind,state,provenance_source,writeback_policy,lifecycle_owner_kind,lifecycle_owner_ref,concurrency_policy,created_at,expires_at,revision,canonical_root,root_generation,root_identity_kind,unix_device,unix_inode) VALUES (?,'orchestrator_scratch','active','test','external','orchestrator','owner','serial',?,?,1,'/scratch','g1','unix',X'0101010101010101',X'0202020202020202')").bind(WS).bind(&now).bind(expires.as_str()).execute(agent24_store::test_hooks::pool(&h.store)).await.unwrap();
-    h.store.insert_session(&agent24_protocol::Session{id:"sess_1".into(),title:"session".into(),channel:"desktop".into(),workspace_id:Some(workspace_id.clone()),created_at:now.clone(),updated_at:now.clone()}).await.unwrap();
+    h.store.insert_session(&agent24_protocol::Session{id:"sess_1".into(),title:"session".into(),channel:"desktop".into(),workspace_id:Some(workspace_id.clone()),created_at:now.clone(),updated_at:now.clone(),archived_at:None}).await.unwrap();
     let input=RunInput{prompt:"run echo".into(),workspace_id:Some(workspace_id),model_override:None,mode:RunMode::Normal,knowledge_binding_id:None};
     sqlx::query("INSERT INTO runs (id,session_id,workspace_id,status,input,usage,created_at,started_at) VALUES ('run_1','sess_1',?,'running',?,?,?,?)").bind(WS).bind(serde_json::to_string(&input).unwrap()).bind(serde_json::to_string(&zero_usage()).unwrap()).bind(&now).bind(&now).execute(agent24_store::test_hooks::pool(&h.store)).await.unwrap();
     sqlx::query("INSERT INTO workspace_leases (lease_id,workspace_id,root_generation,owner_id,kind,acquired_at) VALUES (?,?,'g1','run_1','run',?)").bind(LEASE).bind(WS).bind(&now).execute(agent24_store::test_hooks::pool(&h.store)).await.unwrap();
@@ -1438,7 +1439,7 @@ async fn bound_resume_later_call_authority_loss_stops_once_without_persistence()
     let now=workspace_timestamp(now_iso8601()); let expires=WorkspaceInstant::parse(&now).unwrap().checked_add_workspace_ttl(agent24_store::WorkspaceTtl::new(60_000).unwrap()).unwrap(); let locator=format!("{WS}.g1"); let parent=state.path().join("workspace-roots"); let root=parent.join(&locator); std::fs::create_dir(&root).unwrap(); std::fs::set_permissions(&root,std::fs::Permissions::from_mode(0o700)).unwrap(); let pm=std::fs::metadata(&parent).unwrap(); let rm=std::fs::metadata(&root).unwrap();
     sqlx::query("INSERT INTO workspaces (id,kind,state,provenance_source,writeback_policy,lifecycle_owner_kind,lifecycle_owner_ref,concurrency_policy,created_at,expires_at,revision,canonical_root,root_generation,root_identity_kind,unix_device,unix_inode) VALUES (?,'orchestrator_scratch','active','test','external','orchestrator','owner','serial',?,?,1,?,'g1','unix',?,?)").bind(WS).bind(&now).bind(expires.as_str()).bind(root.to_str().unwrap()).bind(rm.dev().to_le_bytes().to_vec()).bind(rm.ino().to_le_bytes().to_vec()).execute(agent24_store::test_hooks::pool(&h.store)).await.unwrap();
     sqlx::query("INSERT INTO workspace_allocations (allocation_id,workspace_id,root_generation,relative_name,parent_identity_kind,parent_unix_device,parent_unix_inode,root_identity_kind,root_unix_device,root_unix_inode,phase,created_at) VALUES ('wa_01J5M4Q2Y7N8P9R0S1T2V3W4X5',?,'g1',?,'unix',?,?,'unix',?,?,'committed',?)").bind(WS).bind(&locator).bind(pm.dev().to_le_bytes().to_vec()).bind(pm.ino().to_le_bytes().to_vec()).bind(rm.dev().to_le_bytes().to_vec()).bind(rm.ino().to_le_bytes().to_vec()).bind(&now).execute(agent24_store::test_hooks::pool(&h.store)).await.unwrap();
-    let wid=agent24_protocol::WorkspaceId::parse(WS).unwrap(); h.store.insert_session(&agent24_protocol::Session{id:"sess_1".into(),title:"s".into(),channel:"desktop".into(),workspace_id:Some(wid.clone()),created_at:now.clone(),updated_at:now.clone()}).await.unwrap(); let input=RunInput{prompt:"two".into(),workspace_id:Some(wid),model_override:None,mode:RunMode::Normal,knowledge_binding_id:None}; sqlx::query("INSERT INTO runs (id,session_id,workspace_id,status,input,usage,created_at,started_at) VALUES ('run_1','sess_1',?,'awaiting_approval',?,?,?,?)").bind(WS).bind(serde_json::to_string(&input).unwrap()).bind(serde_json::to_string(&zero_usage()).unwrap()).bind(&now).bind(&now).execute(agent24_store::test_hooks::pool(&h.store)).await.unwrap(); sqlx::query("INSERT INTO workspace_leases (lease_id,workspace_id,root_generation,owner_id,kind,acquired_at) VALUES (?,?,'g1','run_1','run',?)").bind(LEASE).bind(WS).bind(&now).execute(agent24_store::test_hooks::pool(&h.store)).await.unwrap();
+    let wid=agent24_protocol::WorkspaceId::parse(WS).unwrap(); h.store.insert_session(&agent24_protocol::Session{id:"sess_1".into(),title:"s".into(),channel:"desktop".into(),workspace_id:Some(wid.clone()),created_at:now.clone(),updated_at:now.clone(),archived_at:None}).await.unwrap(); let input=RunInput{prompt:"two".into(),workspace_id:Some(wid),model_override:None,mode:RunMode::Normal,knowledge_binding_id:None}; sqlx::query("INSERT INTO runs (id,session_id,workspace_id,status,input,usage,created_at,started_at) VALUES ('run_1','sess_1',?,'awaiting_approval',?,?,?,?)").bind(WS).bind(serde_json::to_string(&input).unwrap()).bind(serde_json::to_string(&zero_usage()).unwrap()).bind(&now).bind(&now).execute(agent24_store::test_hooks::pool(&h.store)).await.unwrap(); sqlx::query("INSERT INTO workspace_leases (lease_id,workspace_id,root_generation,owner_id,kind,acquired_at) VALUES (?,?,'g1','run_1','run',?)").bind(LEASE).bind(WS).bind(&now).execute(agent24_store::test_hooks::pool(&h.store)).await.unwrap();
     let a1=serde_json::json!({"argv":["/bin/echo","first"]}); let a2=serde_json::json!({"argv":["/bin/echo","must-not-run"]}); let calls=serde_json::json!([{"id":"call_provider_1","name":"shell_exec","arguments":a1.to_string()},{"id":"call_provider_2","name":"shell_exec","arguments":a2.to_string()}]); seed_proven_parked_thread(&h.store,"run_1","two",calls).await; let approval=seed_approval("apr_1","run_1","tc_internal_1",a1.as_object().unwrap().clone()); insert_parked(&h.store, &approval, "shell_exec").await; h.broker.resolve("apr_1",decision("approve",None)).await.unwrap();
     let run=h.store.get_run("run_1").await.unwrap().unwrap(); assert!(h.manager.tool_context_for(&run,"preflight").await.is_ok()); sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE TRIGGER lose_resume_authority AFTER INSERT ON run_messages WHEN NEW.run_id='run_1' AND NEW.role='tool' AND NEW.tool_call_id='call_provider_1' BEGIN UPDATE workspace_leases SET released_at='{now}' WHERE lease_id='{LEASE}'; END;"))).execute(agent24_store::test_hooks::pool(&h.store)).await.unwrap(); h.manager.resume_run("run_1".into(),"apr_1".into()).await.unwrap(); assert_eq!(wait_terminal(&h.store,"run_1").await.status,RunStatus::Cancelled);
     assert_eq!(h.store.list_tool_calls("run_1").await.unwrap().iter().map(|c|c.id.as_str()).collect::<Vec<_>>(),["tc_internal_1"]); let thread=h.store.list_run_messages("run_1").await.unwrap(); assert!(thread.iter().any(|m|m.role=="tool"&&m.tool_call_id.as_deref()==Some("call_provider_1"))); assert!(!thread.iter().any(|m|m.role=="tool"&&m.tool_call_id.as_deref()==Some("call_provider_2"))); assert_eq!(h.events.lock().unwrap().iter().filter(|e|e.as_str()=="run.cancelled").count(),1);
@@ -1457,6 +1458,7 @@ async fn restored_exec_session_approval_does_not_mint_a_grant() {
             workspace_id: None,
             created_at: now.clone(),
             updated_at: now,
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -2122,6 +2124,7 @@ async fn restore_sweep_aborts_bound_approval_without_fresh_authority() {
             workspace_id: Some(workspace_id.clone()),
             created_at: now.clone(),
             updated_at: now.clone(),
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -2340,4 +2343,158 @@ async fn cancelling_the_run_aborts_its_pending_approval() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("approval never left pending after run cancel");
+}
+
+mod drafts {
+    use super::*;
+
+    #[derive(Default)]
+    struct Send(StdMutex<Vec<serde_json::Value>>);
+
+    #[async_trait::async_trait]
+    impl agent24_tools::Tool for Send {
+        fn external_effect(&self) -> bool {
+            true
+        }
+        fn info(&self) -> agent24_protocol::ToolInfo {
+            agent24_protocol::ToolInfo::new("mail.send", "module", "send", RiskClass::External)
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type":"object"})
+        }
+        async fn call(
+            &self,
+            _: &ToolContext,
+            input: &serde_json::Map<String, serde_json::Value>,
+            _: &CancellationToken,
+        ) -> Result<String, ToolError> {
+            self.0.lock().unwrap().push(input["body"].clone());
+            Ok("sent".into())
+        }
+    }
+
+    async fn start(scheduled: bool) -> (Harness, Arc<Send>, Approval) {
+        let tool = Arc::new(Send::default());
+        let call = agent24_models::ToolCallRequest {
+            id: "send".into(),
+            name: "mail.send".into(),
+            arguments: r#"{"body":"draft"}"#.into(),
+        };
+        let h = scripted_plan_harness(".".into(), vec![Msg::assistant(None, vec![call])]).await;
+        h.manager
+            .tools
+            .register_shared_module_tool(tool.clone())
+            .unwrap();
+        h.manager
+            .start_run_with_schedule(create(), scheduled.then(|| "schedule".into()), None)
+            .await
+            .unwrap();
+        let id = wait_pending(&h.store).await;
+        let approval = h.store.get_approval(&id).await.unwrap().unwrap();
+        (h, tool, approval)
+    }
+
+    const LATER: &str = "2099-01-01T00:00:00Z";
+
+    #[tokio::test]
+    async fn a_scheduled_external_send_becomes_a_draft_not_a_timeout() {
+        let (h, tool, a) = start(true).await;
+        let done = wait_terminal(&h.store, &a.run_id).await;
+        assert_eq!(done.output.unwrap().text, "等待确认");
+        assert_eq!(a.payload["body"], "draft");
+        assert!(tool.0.lock().unwrap().is_empty());
+        assert_eq!(h.broker.timeout_expired(LATER).await.unwrap(), 0);
+
+        let (h, _, _) = start(false).await;
+        assert_eq!(h.broker.timeout_expired(LATER).await.unwrap(), 1);
+        let h = harness(".".into()).await;
+        h.manager
+            .start_run_with_schedule(create(), Some("schedule".into()), None)
+            .await
+            .unwrap();
+        wait_pending(&h.store).await;
+        assert_eq!(h.broker.timeout_expired(LATER).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn two_reminders_then_dormant() {
+        let (h, _, a) = start(true).await;
+        wait_terminal(&h.store, &a.run_id).await;
+        let pool = agent24_store::test_hooks::pool(&h.store);
+        sqlx::query("UPDATE approvals SET created_at='2026-01-01T00:00:00Z', expires_at='2026-01-01T00:05:00Z'")
+            .execute(pool).await.unwrap();
+        let due = "2026-01-01T00:30:00Z";
+        for (now, expected) in [("2026-01-01T00:29:59Z", 1), (due, 2), (LATER, 2)] {
+            assert_eq!(h.broker.timeout_expired(now).await.unwrap(), 0);
+            h.manager.restore_pending_approvals().await.unwrap();
+            let events = h.events.lock().unwrap();
+            assert_eq!(
+                events.iter().filter(|e| *e == "approval.required").count(),
+                expected
+            );
+        }
+        let state: (i64, String) = sqlx::query_as(
+            "SELECT reminders_sent,dormant_at FROM approvals WHERE status='pending'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(state, (2, due.into()));
+        h.broker
+            .resolve(&a.id, decision("deny", Some("no")))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn approving_a_dormant_draft_executes_the_stored_call_once() {
+        let (h, tool, a) = start(true).await;
+        wait_terminal(&h.store, &a.run_id).await;
+        h.broker.timeout_expired(LATER).await.unwrap();
+        let mut other = run_in("other", RunStatus::Completed);
+        other.schedule_id = Some("other".into());
+        h.store.insert_run(&other).await.unwrap();
+        let resume = || h.manager.resume_run(a.run_id.clone(), a.id.clone());
+        resume().await.unwrap();
+        assert!(tool.0.lock().unwrap().is_empty());
+        h.broker
+            .resolve(&a.id, decision("approve", None))
+            .await
+            .unwrap();
+        h.manager.resume_run(other.id, a.id.clone()).await.unwrap();
+        resume().await.unwrap();
+        resume().await.unwrap();
+        assert_eq!(*tool.0.lock().unwrap(), vec!["draft"]);
+        let outcome = h.store.get_run_outcome(&a.run_id).await.unwrap().unwrap();
+        let receipt = outcome.delivery.unwrap();
+        assert_eq!(receipt["tool"], "mail.send");
+        assert_eq!(receipt["status"], "completed");
+        assert!(!h.events.lock().unwrap().iter().any(|e| e == "model.delta"));
+    }
+
+    #[tokio::test]
+    async fn settled_or_unproven_drafts_cannot_send() {
+        for kind in ["deny", "approve"] {
+            let (h, tool, a) = start(true).await;
+            wait_terminal(&h.store, &a.run_id).await;
+            h.broker
+                .resolve(&a.id, decision(kind, Some("test")))
+                .await
+                .unwrap();
+            if kind == "approve" {
+                sqlx::query("DELETE FROM run_message_origins")
+                    .execute(agent24_store::test_hooks::pool(&h.store))
+                    .await
+                    .unwrap();
+            }
+            h.manager.resume_run(a.run_id.clone(), a.id).await.unwrap();
+            assert!(tool.0.lock().unwrap().is_empty());
+            h.broker.timeout_expired(LATER).await.unwrap();
+            let events = h.events.lock().unwrap();
+            assert_eq!(
+                events.iter().filter(|e| *e == "approval.required").count(),
+                1
+            );
+        }
+    }
 }

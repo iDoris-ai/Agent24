@@ -14,8 +14,8 @@
 //! cancelled or timed-out call, a plan, or a call made before 6b.5f.
 //!
 //! What a tool returned also travels on past its run: through a session's
-//! memory of earlier turns (including `/chat` turns, which are not stored as
-//! runs), through a remembered fact recalled elsewhere, through a self-wake
+//! memory of earlier turns (including `/chat` turns), through a remembered
+//! fact recalled elsewhere, through a self-wake
 //! prompt. So a run is relayed only with no recalled memory, not started by a
 //! kernel-created schedule, and no session context — no session, or it ran,
 //! and the daemon runs, without session memory (David 2026-10-26, option A).
@@ -625,6 +625,7 @@ mod tests {
                 workspace_id: None,
                 created_at: now_iso8601(),
                 updated_at: now_iso8601(),
+                archived_at: None,
             })
             .await
             .unwrap();

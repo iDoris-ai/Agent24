@@ -89,6 +89,8 @@ pub struct CallbackDeps {
     /// (invariant #134).
     pub models: Option<crate::model_callback::ModelCallbackDeps>,
     pub assistant: Option<crate::assistant_callback::AssistantCallbackDeps>,
+    /// Audit store for `_a24/net/fetch`. `None` grants no `net`.
+    pub net_audit: Option<agent24_store::Store>,
 }
 
 // Single definition lives in `attached` so attach validation and mount
@@ -1334,9 +1336,8 @@ pub async fn mount_all_with_refusals(
     // call below as `&deps`; dropped when this function returns.
     deps: CallbackDeps,
     // `None` leaves today's grant (tests and `mount_all`). `serve` passes the
-    // store so a package that needs a card does not receive kernel handles
-    // until a record exists.
-    kernel_store: Option<&agent24_store::Store>,
+    // store and installer catalog to gate kernel handles on consent.
+    kernel_consent: Option<(&agent24_store::Store, &crate::late_adopt::BundledCatalog)>,
 ) -> (Router, Vec<MountReport>, crate::os_memory::OsMemoryCatalog) {
     let mut app = Router::new();
     let mut reports = Vec::new();
@@ -1602,7 +1603,7 @@ pub async fn mount_all_with_refusals(
                     .collect();
                 let operations = crate::component_routes::kernel_consent_operations(&name);
                 let narrowed = crate::kernel_consent::narrow_for_mount(
-                    kernel_store,
+                    kernel_consent,
                     &name,
                     package.signing_team.as_deref(),
                     &kernel_names,
@@ -1630,6 +1631,12 @@ pub async fn mount_all_with_refusals(
                     None,
                 )
                 .await;
+                if report.outcome == MountOutcome::Mounted
+                    && let Some((store, _)) = kernel_consent
+                {
+                    crate::skill_routes::scan_package_skills(store, &report.name, &package.dir)
+                        .await;
+                }
                 app = next;
                 reports.push(report);
                 continue;
@@ -1891,6 +1898,8 @@ pub(crate) fn build_methods_for(
     // methods above — capability gating lives inside `call()`).
     model_grant: Option<crate::model_callback::ModelGrant>,
     assistant_grant: Option<crate::assistant_callback::AssistantGrant>,
+    net_access: Option<crate::net_callback::NetAccess>,
+    net_audit: Option<agent24_store::Store>,
 ) -> agent24_os_proto::supervisor::MethodsFor {
     // ME4-1.4.1 (design §6.4, v2 M3): ONE token bucket per MOUNT — built
     // here, outside the closure below, exactly like `memory_entitlement`
@@ -1942,6 +1951,8 @@ pub(crate) fn build_methods_for(
             // SAME rate limiter and per-module health table, never a fresh one
             // (design §5: "限流桶不能被崩溃重置").
             let model_grant = model_grant.clone();
+            let net_access = net_access.clone();
+            let net_audit = net_audit.clone();
             let name = name.clone();
             let granted = granted.clone();
             let event_sink = event_sink.clone();
@@ -2068,6 +2079,16 @@ pub(crate) fn build_methods_for(
                     Arc::new(crate::model_callback::ModelCompleteHandler {
                         generation: generation.clone(),
                         grant: model_grant.clone(),
+                    }),
+                )
+                // R-18: registered even without `net`; the handler refuses.
+                .with(
+                    crate::net_callback::NET_FETCH,
+                    Arc::new(crate::net_callback::NetFetchHandler {
+                        generation: generation.clone(),
+                        module: name.clone(),
+                        access: net_access,
+                        audit: net_audit,
                     }),
                 )
         },
@@ -2260,12 +2281,19 @@ async fn mount_package(
     // `scoped.is_some()`. Same rule for `models` via `model_grant.is_some()`.
     let assistant_grant =
         crate::assistant_callback::assistant_grant(&name, &granted, deps.assistant.as_ref());
+    let net_access = crate::net_callback::net_access(
+        &name,
+        manifest.requires_apis(),
+        &granted,
+        deps.net_audit.as_ref(),
+    );
     let granted_names: Vec<String> = granted
         .iter()
         .map(|c| c.as_str().to_owned())
         .filter(|c| c != Capability::Memory.as_str() || memory_grant.is_some())
         .filter(|c| c != Capability::Models.as_str() || model_grant.is_some())
         .filter(|c| c != Capability::Assistant.as_str() || assistant_grant.is_some())
+        .filter(|c| c != Capability::Net.as_str() || net_access.is_some())
         .collect();
     // T7b/ME-3e: additive, not if/else (design doc §"现状" 1) — a module
     // granted ONLY `approval` (not `events`) must still get a non-empty
@@ -2294,6 +2322,9 @@ async fn mount_package(
     if assistant_grant.is_some() {
         provides.push("_a24/assistant/".into());
     }
+    if net_access.is_some() {
+        provides.push(crate::net_callback::NET_OFFER_PREFIX.into());
+    }
     let offer = agent24_os_proto::initialize::Offer { provides };
     let methods_for: agent24_os_proto::supervisor::MethodsFor = build_methods_for(
         name.clone(),
@@ -2304,6 +2335,8 @@ async fn mount_package(
         deps.scheduler.clone(),
         model_grant,
         assistant_grant,
+        net_access,
+        deps.net_audit.clone(),
     );
 
     let (current, prebound) = match bound {
@@ -2593,7 +2626,7 @@ pub(crate) async fn admit_late_package(
     host: &ProcessHost,
     approval_broker: &Arc<crate::module_approval_broker::ModuleApprovalBroker>,
     deps: &CallbackDeps,
-    kernel_store: Option<&agent24_store::Store>,
+    kernel_consent: Option<(&agent24_store::Store, &crate::late_adopt::BundledCatalog)>,
     current: Arc<agent24_os_proto::drain::Current>,
     prior: &[MountReport],
 ) -> MountReport {
@@ -2647,7 +2680,7 @@ pub(crate) async fn admit_late_package(
         .collect();
     let operations = crate::component_routes::kernel_consent_operations(&name);
     let narrowed = crate::kernel_consent::narrow_for_mount(
-        kernel_store,
+        kernel_consent,
         &name,
         package.signing_team.as_deref(),
         &kernel_names,
@@ -2746,6 +2779,7 @@ pub(crate) mod tests {
             ),
             models: None,
             assistant: None,
+            net_audit: None,
         }
     }
 
@@ -3162,6 +3196,71 @@ while f.readline():
             })),
         })
         .collect()
+    }
+
+    #[tokio::test]
+    async fn failed_package_mount_skips_skill_scan() {
+        let state = crate::server::tests::state().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let packages = tmp.path().join("packages");
+        crate::skill_routes::module_skills::write_skill(
+            &packages.join("remote"),
+            "pkg-note",
+            "hello",
+        );
+        write_package(&packages, "remote");
+        let (_, reports, _) = mount_all_with_refusals(
+            &discovered(&packages),
+            &tmp.path().join("os"),
+            &state.events,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Err("no process host"),
+            &state.module_approval_broker,
+            &[],
+            test_callback_deps().await,
+            Some((&state.store, &state.late_board.catalog())),
+        )
+        .await;
+        assert!(matches!(reports[0].outcome, MountOutcome::Degraded(_)));
+        assert!(state.store.list_skill_revisions().await.unwrap().is_empty());
+    }
+
+    pub(crate) async fn mount_skill_packages(
+        state: &mut crate::server::AppState,
+        root: &Path,
+        names: &[&str],
+    ) {
+        let packages = root.join("packages");
+        for name in names {
+            write_package(&packages, name);
+        }
+        let mut host = test_host(root);
+        host.activation = Some(crate::component_activation::ComponentActivation::new(
+            host.shutdown.clone(),
+        ));
+        let (_, reports, _) = mount_all_with_refusals(
+            &discovered(&packages),
+            &root.join("os"),
+            &state.events,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Ok(&host),
+            &state.module_approval_broker,
+            &[],
+            test_callback_deps().await,
+            Some((&state.store, &state.late_board.catalog())),
+        )
+        .await;
+        assert_eq!(reports.len(), names.len());
+        for report in &reports {
+            assert_eq!(report.outcome, MountOutcome::Mounted);
+        }
+        state.os_reports = Arc::new(reports);
+        state.activation = host.activation;
+        state.supervisors = Some(host.supervisors);
     }
 
     /// A process host for tests: a callback directory under a short path, and
@@ -3723,7 +3822,7 @@ while f.readline():
             &test_approval_broker(&hub).await,
             &[],
             test_callback_deps().await,
-            Some(&store),
+            Some((&store, &Default::default())),
         )
         .await;
         assert_eq!(
@@ -7914,6 +8013,8 @@ while f.readline():
             deps.scheduler.clone(),
             None,
             None,
+            None,
+            None,
         );
 
         async fn call_list(
@@ -8053,6 +8154,8 @@ while f.readline():
             deps.scheduler.clone(),
             Some(model_grant),
             None,
+            None,
+            None,
         );
 
         // Generation 1: exhaust the 30-call burst. No provider is configured
@@ -8128,6 +8231,8 @@ while f.readline():
             deps.scheduler.clone(),
             model_grant_other,
             None,
+            None,
+            None,
         );
         let gen_other = agent24_os_proto::drain::Generation::serving_at(
             "/tmp/me4s2b2-does-not-need-to-exist".into(),
@@ -8191,20 +8296,22 @@ while f.readline():
             .unwrap();
         let packages = tmp.path().join("packages");
         let log = tmp.path().join("launch.log");
-        for name in [
-            "sin90",
-            "documents",
-            "forms",
-            "other",
-            "listener",
-            "pager",
-            "duebox",
-            "tooled",
-        ] {
+        for name in ["sin90", "documents", "forms"] {
             write_logged(&packages, name, &log, false);
         }
         write_logged(&packages, "email", &log, true);
-        amend_manifest(&packages, "sin90", "requires_models:\n  - missing-model\n");
+        amend_manifest(
+            &packages,
+            "sin90",
+            "warmup_priority: -1\nrequires_models:\n  - missing-model\n",
+        );
+        let bundled = crate::late_adopt::BundledCatalog::scan(
+            &packages,
+            &agent24_os_packages::test_support::signature_policy(),
+        );
+        for name in ["other", "listener", "pager", "duebox", "tooled"] {
+            write_logged(&packages, name, &log, false);
+        }
         let sin90_yaml =
             std::fs::read_to_string(packages.join("sin90").join("domain-os.yml")).unwrap();
         assert!(DomainOsManifest::from_yaml(&sin90_yaml).is_ok());
@@ -8213,6 +8320,7 @@ while f.readline():
         let mut host = test_host(tmp.path());
         let activation =
             crate::component_activation::ComponentActivation::new(host.shutdown.clone());
+        activation.set_warmup(bundled.warmup_order());
         host.activation = Some(std::sync::Arc::clone(&activation));
         let hub = crate::events::EventsHub::default();
         let (app, reports, _) = mount_all(

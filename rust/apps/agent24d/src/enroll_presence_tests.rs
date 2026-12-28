@@ -4,8 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
-use crate::capabilities::CapabilityStore;
 use crate::capabilities::first_party::{FirstPartyAuthority, body_digest};
+use crate::capabilities::{CapabilityClaims, CapabilityStore, unix_now};
 use crate::presence_service::ServicePresence;
 use async_trait::async_trait;
 use std::sync::Mutex;
@@ -73,6 +73,7 @@ impl EnrollAuthority for Recording {
 }
 
 struct Daemon {
+    store: CapabilityStore,
     _dir: tempfile::TempDir,
     endpoint: EnrollEndpoint,
     stop: CancellationToken,
@@ -112,7 +113,8 @@ fn daemon_with(verifier: Arc<dyn IdentityVerifier>, with_presence: bool) -> Daem
     let dir = tempfile::tempdir().unwrap();
     let mut endpoint = bind(dir.path()).unwrap();
     let presence = Arc::new(ServicePresence::new());
-    let inner = Arc::new(FirstPartyAuthority::new(CapabilityStore::new(GENERATION)));
+    let store = CapabilityStore::new(GENERATION);
+    let inner = Arc::new(FirstPartyAuthority::new(store.clone()));
     if with_presence {
         inner.set_provider(Some(presence.clone()));
         inner.set_presence_connection(Some(presence.clone()));
@@ -124,6 +126,7 @@ fn daemon_with(verifier: Arc<dyn IdentityVerifier>, with_presence: bool) -> Daem
     let stop = CancellationToken::new();
     endpoint.serve_with_identity(stop.clone(), GENERATION.into(), authority.clone(), verifier);
     Daemon {
+        store,
         _dir: dir,
         endpoint,
         stop,
@@ -190,7 +193,11 @@ fn attached_body() -> Vec<u8> {
 /// Enrol a token connection and ask to elevate a remembered request; returns
 /// the connection after `elevation_pending` (or the error frame instead).
 async fn elevate(daemon: &Daemon) -> (Client, serde_json::Value) {
-    let (mut client, enrolled) = open(daemon, None).await;
+    elevate_as(daemon, None).await
+}
+
+async fn elevate_as(daemon: &Daemon, role: Option<&str>) -> (Client, serde_json::Value) {
+    let (mut client, enrolled) = open(daemon, role).await;
     assert_eq!(enrolled["op"], "enrolled", "{enrolled}");
     let token_id = daemon.authority.last.lock().unwrap().clone().unwrap();
     daemon
@@ -204,6 +211,72 @@ async fn elevate(daemon: &Daemon) -> (Client, serde_json::Value) {
     .await;
     let reply = line(&mut client).await;
     (client, reply)
+}
+
+#[tokio::test]
+async fn a_bridge_cannot_elevate() {
+    let daemon = daemon("agent24", true);
+    for role in ["acp-bridge", "mcp-bridge"] {
+        let (_client, reply) = elevate_as(&daemon, Some(role)).await;
+        assert_eq!(reply["code"], "wrong_role", "{reply}");
+    }
+}
+
+fn claims(daemon: &Daemon, reply: &serde_json::Value) -> CapabilityClaims {
+    assert_eq!(reply["op"], "enrolled", "{reply}");
+    let bearer = reply["token"].as_str().unwrap();
+    daemon
+        .store
+        .authenticate_bearer(bearer, unix_now())
+        .unwrap()
+        .claims
+}
+
+#[tokio::test]
+async fn a_bridge_role_survives_renewal() {
+    use crate::capabilities::Operation::*;
+    let daemon = daemon("agent24", false);
+    for (role, other, expected) in [
+        (
+            "acp-bridge",
+            "mcp-bridge",
+            vec![SessionCreate, EventsRead, RunCreate, RunRead],
+        ),
+        (
+            "mcp-bridge",
+            "acp-bridge",
+            vec![ConfigRead, RunCreate, RunRead],
+        ),
+    ] {
+        let (mut client, reply) = open(&daemon, Some(role)).await;
+        let old = claims(&daemon, &reply);
+        assert_eq!(old.allowed_operations, expected.into_iter().collect());
+        write(
+            &mut client,
+            serde_json::json!({"v":1,"op":"renew","role":other}),
+        )
+        .await;
+        let new = claims(&daemon, &line(&mut client).await);
+        assert_eq!(new.allowed_operations, old.allowed_operations);
+        assert_eq!(new.first_party.unwrap().peer, old.first_party.unwrap().peer);
+    }
+}
+
+#[tokio::test]
+async fn a_shell_without_a_role_keeps_todays_permissions() {
+    use crate::capabilities::Operation::*;
+    let daemon = daemon("agent24", false);
+    let (_client, reply) = open(&daemon, None).await;
+    let ops = claims(&daemon, &reply).allowed_operations;
+    for op in [
+        RunTrajectoryRead,
+        SkillsRead,
+        ApprovalStatusRead,
+        ModuleRoute,
+    ] {
+        assert!(ops.contains(&op));
+    }
+    assert!(!ops.iter().any(|op| op.is_presence_channel()));
 }
 
 async fn answer(

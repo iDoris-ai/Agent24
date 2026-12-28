@@ -306,7 +306,10 @@ impl SourceRef {
         created_at: impl Into<String>,
     ) -> Self {
         let classification = match origin {
-            crate::SkillOrigin::Imported => SourceClassification::Unknown,
+            // Package text is not something the user wrote.
+            crate::SkillOrigin::Imported | crate::SkillOrigin::Module => {
+                SourceClassification::Unknown
+            }
             crate::SkillOrigin::User => SourceClassification::Ordinary,
         };
         SourceRef {

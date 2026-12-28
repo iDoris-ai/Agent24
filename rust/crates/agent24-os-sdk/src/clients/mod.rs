@@ -1,5 +1,5 @@
-//! ME4-S3 §2.4/§3.5 — the five typed clients (Events/Memory/Approval/
-//! Scheduler/Model) and the machinery shared by all of them: [`Core`] (the
+//! ME4-S3 §2.4/§3.5 — the typed clients (Events/Memory/Approval/
+//! Scheduler/Model, and R-18's Net) and the machinery shared by all of them: [`Core`] (the
 //! "no `Offer`, no client" construction rule, §2.4's common rules) and
 //! [`set_opt`] ("omit, don't null" — §1.2 row 10).
 
@@ -7,6 +7,7 @@ mod approval;
 mod events;
 mod memory;
 mod model;
+mod net;
 mod scheduler;
 
 pub use approval::{
@@ -21,6 +22,7 @@ pub use model::{
     CompleteRequest, CompleteResult, Complexity, JsonSchemaFormat, MODEL_NO_PROVIDER_WAIT,
     MODEL_RESPONSE_TIMEOUT, ModelClient, ModelMessage, ModelRole, ServedTier, Usage,
 };
+pub use net::{NetClient, NetMethod, NetRequest, NetResponse};
 pub use scheduler::{
     DeleteOutcome, DeleteResult, LastFire, LastFires, ListResult, ScheduleSpec, ScheduleState,
     SchedulerClient, UpsertOutcome, UpsertRequest, UpsertResult,
@@ -36,12 +38,13 @@ use crate::error::ClientError;
 
 /// Every `_a24/*` method the SDK can send, per client (J-S15's source: the
 /// wire-doc-alignment judgement scans this shape).
-pub const METHODS: [&[&str]; 5] = [
+pub const METHODS: [&[&str]; 6] = [
     &events::METHODS,
     &memory::METHODS,
     &approval::METHODS,
     &scheduler::METHODS,
     &model::METHODS,
+    &net::METHODS,
 ];
 
 /// Shared by every client: "no `Offer` prefix, no client" (§2.4 — there is

@@ -38,7 +38,7 @@ pub(crate) enum Source {
 impl Source {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            Self::Hyphae => "hyphae",
+            Self::Hyphae => agent24_comm::HYPHAE_COMPONENT_ID,
             Self::Wechat => "wechat",
             Self::Remote => "remote",
             Self::Scheduler => "scheduler",
@@ -48,7 +48,7 @@ impl Source {
 
     pub(crate) fn from_wire(value: &str) -> Option<Self> {
         Some(match value {
-            "hyphae" => Self::Hyphae,
+            agent24_comm::HYPHAE_COMPONENT_ID => Self::Hyphae,
             "wechat" => Self::Wechat,
             "remote" => Self::Remote,
             "scheduler" => Self::Scheduler,

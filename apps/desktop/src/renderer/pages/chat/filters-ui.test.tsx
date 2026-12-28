@@ -8,6 +8,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { createChatHistoryStore } from '../../../main/chat-history'
 import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, type ChatHistoryRecord } from '../../../shared/chat-history'
 import type { RunEvent } from '../../../shared/ipc-types'
+import { DraftProvider } from './DraftInbox'
 import { ChatHistoryList } from './ChatHistoryList'
 import { refreshGroups, refreshHistory, resetHistoryStore } from './history'
 import { resetRunStatusesForTests } from './run-status'
@@ -73,7 +74,7 @@ const pick = (name: RegExp) => fireEvent.change(filters(), { target: { value: fi
 const shownTitles = () => within(list()).queryAllByRole('button').map(b => b.textContent).filter(t => ['周报', '日报', '闲聊', '旧事'].includes(t ?? ''))
 const showList = async () => {
   await refreshHistory()
-  render(<ChatHistoryList showChat={() => {}} />)
+  render(<DraftProvider ready><ChatHistoryList showChat={() => {}} /></DraftProvider>)
   await screen.findByRole('region', { name: '历史对话' })
 }
 
@@ -242,4 +243,35 @@ describe('deleting asks first, naming the tasks it stops (M4 A6)', () => {
     await told()
     expect(store.list()).toHaveLength(1)
   })
+})
+
+it('shows dormant drafts under Needs you and decides the displayed approval through the native dialog', async () => {
+  const decide = vi.fn().mockResolvedValueOnce({ ok: false, data: { error: { code: 'cancelled' } } }).mockResolvedValue({ ok: true })
+  store.save(record('chat_a', '周报', 1))
+  Object.assign(window.agent24, { approvalDecide: decide })
+  const draft = { kind: 'scheduled_draft', status: 'pending', summary: 'mail.send: ...', run_id: 'run_a',
+    payload: { skill_name: '周报助手', to: '运营组', body: '周报正文' }, available_decisions: ['approve', 'deny'] }
+  proxy.mockResolvedValue({ ok: true, data: { approvals: [] } })
+  await showList()
+  proxy.mockResolvedValue({ ok: true, data: { approvals: [
+    { ...draft, id: 'ordinary', kind: 'exec' }, { ...draft, id: 'resolved', status: 'denied' },
+    { ...draft, id: 'apr_a', available_decisions: ['approve'] }, { ...draft, id: 'apr_b', summary: 'daily.send: ...', payload: { target: '研发组', text: '日报正文' }, available_decisions: ['deny'] },
+  ] } })
+  act(() => emit({ type: 'approval.required', run_id: 'run_a' }))
+  await screen.findByRole('option', { name: '待我处理 (2)' })
+  expect(proxy).toHaveBeenCalledWith({ method: 'GET', path: '/api/v1/approvals?dormant=true' })
+  pick(/^待我处理/)
+  fireEvent.click(screen.getByRole('button', { name: /等你确认的草稿/ }))
+  const dialog = screen.getByRole('dialog')
+  for (const text of ['周报助手', '运营组', '周报正文', 'daily.send', '研发组', '日报正文']) expect(dialog).toHaveTextContent(text)
+  const approve = within(dialog).getByRole('button', { name: '批准' })
+  expect(within(dialog).getAllByRole('button', { name: '退回' })).toHaveLength(1)
+  await act(async () => { fireEvent.click(approve) })
+  expect(decide).toHaveBeenCalledWith('apr_a', { type: 'approve' })
+  expect(dialog).toHaveTextContent('周报正文')
+  await act(async () => { fireEvent.click(approve) })
+  expect(dialog).not.toHaveTextContent('周报正文')
+  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '退回' })) })
+  expect(decide).toHaveBeenLastCalledWith('apr_b', { type: 'deny', reason: expect.stringMatching(/\S/) })
+  expect(screen.queryByRole('dialog')).toBeNull()
 })

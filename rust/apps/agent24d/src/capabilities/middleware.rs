@@ -382,6 +382,15 @@ async fn authorize(
         crate::capabilities::unix_now(),
     ) {
         Ok(authorization) => {
+            if let Some(role) = authorization
+                .claims
+                .first_party
+                .as_ref()
+                .and_then(|c| c.peer.bridge)
+                && !role.permits(method.as_str(), template)
+            {
+                return error_response(StatusCode::FORBIDDEN, "forbidden", "Operation not allowed");
+            }
             if host_only_route(method, req.uri().path())
                 && authorization.claims.audience != crate::capabilities::Audience::ProductHost
             {

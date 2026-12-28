@@ -184,8 +184,22 @@ pub async fn serve(
         &module_tool_supervisors,
         &module_tool_activation,
     );
-    let (attach_registry_cell, comm_daemon_slot, stopping) =
-        serve_steps::spawn_ordered_shutdown(&shutdown, &host, ephemeral, idoris_stopping, marker);
+    if let Ok(host) = &host
+        && let Some(activation) = &host.activation
+    {
+        activation.set_warmup(state.late_board.catalog().warmup_order());
+    }
+    // Built before the shutdown task so that task owns stopping them from the start.
+    let resident_components = Arc::new(crate::component_lifecycle::registry(&state_dir));
+    state.resident_components = Arc::clone(&resident_components);
+    let (attach_registry_cell, comm_daemon_slot, stopping) = serve_steps::spawn_ordered_shutdown(
+        &shutdown,
+        &host,
+        ephemeral,
+        idoris_stopping,
+        marker,
+        resident_components,
+    );
     let (usage_recorder, usage_writer, model_deps) =
         serve_steps::start_usage_and_model_deps(&shutdown, &state);
     let (module_routes, reports, partitions, package_dirs) = serve_steps::mount_domain_os(
@@ -200,7 +214,13 @@ pub async fn serve(
         &model_deps,
     )
     .await;
-    serve_steps::arm_scheduler_after_mount(&mut state, &catalogue, &host, &cancel);
+    // Reconcile offline uninstalls before runs can use an old pointer.
+    let installed: Vec<_> = package_dirs.keys().map(String::as_str).collect();
+    state
+        .store
+        .deactivate_skills_of_missing_packages(&installed)
+        .await
+        .map_err(std::io::Error::other)?;
     serve_steps::publish_mount_and_attach(
         &mut state,
         &partitions,
@@ -218,12 +238,15 @@ pub async fn serve(
         &shutdown,
     )
     .await;
-    // UI-76: after `publish_mount_and_attach`, which is where
-    // `state.attach_registry` becomes the real registry.
-    crate::reminder_alert::start(
+    // After `publish_mount_and_attach`, which is where
+    // `state.attach_registry` becomes the real registry. The startup
+    // catalogue seeds `state.notify_table`; late activation updates it.
+    crate::module_notify::start(
         &state.events,
         Arc::clone(&state.attach_registry),
         cancel.clone(),
+        &state.notify_table,
+        &catalogue,
     );
     // COMM-2a: `/api/v1/comm/*` — merged into `module_routes` (not a literal
     // route inside `build_router_with_modules` itself) so this stays behind
@@ -251,6 +274,8 @@ pub async fn serve(
     .await;
 
     serve_steps::fill_module_surfaces(&mut state, &catalogue);
+    let _schedule_components = state.bind_schedule_components();
+    serve_steps::arm_scheduler_after_mount(&mut state, &catalogue, &host, &cancel);
     let enroll_authority = state.first_party.clone();
     // The user-directory scan runs after the listener is accepting. It must
     // not sit on the path that publishes the ready line.

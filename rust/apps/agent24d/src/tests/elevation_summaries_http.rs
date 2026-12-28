@@ -234,6 +234,7 @@ impl Daemon {
                 workspace_id: None,
                 created_at: now.clone(),
                 updated_at: now.clone(),
+                archived_at: None,
             })
             .await
             .unwrap();
@@ -716,6 +717,7 @@ async fn schedule_changes_name_the_schedule_and_never_its_prompt() {
                     prompt: PROMPT_MARK.into(),
                     session_id: None,
                     model_override: None,
+                    skill_id: None,
                 },
                 delivery: vec![],
             },

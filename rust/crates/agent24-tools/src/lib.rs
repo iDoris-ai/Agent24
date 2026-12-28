@@ -543,6 +543,8 @@ pub enum ToolError {
         "the approval no longer matches the current grant; call the tool again to be asked anew"
     )]
     ApprovalStale,
+    #[error("scheduled send needs confirmation")]
+    DraftRequired(Option<String>),
 }
 
 /// How many times `dispatch` asks for one call whose grant keeps changing
@@ -673,6 +675,10 @@ impl ToolResultSource {
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn info(&self) -> ToolInfo;
+
+    fn external_effect(&self) -> bool {
+        false
+    }
 
     /// How the host classifies what this tool returns (David 2026-10-26):
     /// Unknown unless the host can trace it, which only the builtin file
@@ -997,6 +1003,7 @@ pub struct ModuleTool {
     /// that misstates it gains nothing it did not already hold. True until
     /// the host says otherwise.
     declared_outbound: bool,
+    external_effect: bool,
 }
 
 impl ModuleTool {
@@ -1190,7 +1197,14 @@ impl ModuleTool {
             audit_store,
             audit_actor: audit_actor.into(),
             declared_outbound: true,
+            external_effect: false,
         })
+    }
+
+    #[must_use]
+    pub fn with_external_effect(mut self, external: bool) -> Self {
+        self.external_effect = external;
+        self
     }
 
     /// Record what the manifest declares (K1-6b.5f): `false` only for an
@@ -1212,6 +1226,10 @@ impl ModuleTool {
 
 #[async_trait]
 impl Tool for ModuleTool {
+    fn external_effect(&self) -> bool {
+        self.external_effect
+    }
+
     fn result_source(&self) -> ToolResultSource {
         ToolResultSource {
             origin: format!("module:{}", self.module),
@@ -2305,6 +2323,10 @@ impl ToolRegistry {
             declared.description,
             effective,
         );
+        if ctx.schedule_id().is_some() && tool.external_effect() {
+            let binding = tool.approval_binding(ctx, cancel).await?;
+            return Err(ToolError::DraftRequired(binding));
+        }
         // Resolve the standing-grant target BEFORE the gate: eligibility is a
         // property of this call (tool declares a target arg AND the call filled
         // it), and the gate must not have to reach back into the registry to
@@ -2399,6 +2421,17 @@ impl ToolRegistry {
         input: &Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<String, ToolError> {
+        self.execute_bound(name, ctx, input, cancel, None).await
+    }
+
+    pub async fn execute_bound(
+        &self,
+        name: &str,
+        ctx: &ToolContext,
+        input: &Map<String, Value>,
+        cancel: &CancellationToken,
+        draft: Option<agent24_store::DraftBinding>,
+    ) -> Result<String, ToolError> {
         let name = name.trim();
         let tool = self
             .tool_of(name)
@@ -2420,7 +2453,10 @@ impl ToolRegistry {
             || ctx.clone(),
             |gate| ctx.clone().with_egress_gate(Arc::clone(gate)),
         );
-        Self::run_budgeted(&tool, &call_ctx, input, cancel, ApprovalBinding::Unbound).await
+        let binding = draft
+            .and_then(agent24_store::DraftBinding::into_authorization_ref)
+            .map_or(ApprovalBinding::Unbound, ApprovalBinding::Bound);
+        Self::run_budgeted(&tool, &call_ctx, input, cancel, binding).await
     }
 
     /// Restore grant side-effects for a durable approval without asking again.

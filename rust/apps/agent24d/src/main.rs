@@ -24,6 +24,7 @@ mod bundled_install;
 mod capabilities;
 mod comm_routes;
 mod component_activation;
+mod component_lifecycle;
 mod component_manifest;
 mod component_routes;
 mod consent_routes;
@@ -107,8 +108,10 @@ mod migration_guard;
 mod model_callback;
 mod module_approval_broker;
 mod module_approvals;
+mod module_notify;
 mod module_read_dir;
 mod module_tool_runtime;
+mod net_callback;
 mod os_config;
 mod os_memory;
 mod os_memory_page;
@@ -117,7 +120,6 @@ mod overrides;
 mod peer_runs;
 mod presence_desktop;
 mod presence_service;
-mod reminder_alert;
 mod request_timing;
 mod routes;
 mod runs;
@@ -125,11 +127,13 @@ mod scheduler_callback;
 mod scheduler_deliver;
 mod schedules;
 mod server;
+mod session_import;
 mod skill_routes;
 mod source_floor;
 
 const _: () = assert!(!migration_coordinator::ENABLED);
 mod timing_recorder;
+mod trajectory;
 mod usage_recorder;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -214,6 +218,9 @@ fn main() -> std::process::ExitCode {
     // An ordinary daemon start returns at once.
     if std::env::args().nth(1).as_deref() == Some("__idoris-install-child") {
         return agent24_idoris::install::run_install_child();
+    }
+    if std::env::args().nth(1).as_deref() == Some(component_lifecycle::INSTALL_CHILD_ARG) {
+        return agent24_components::run_install_child();
     }
     agent24_os_proto::launch::run_as_trampoline_if_asked();
     tracing_subscriber::fmt()

@@ -11,6 +11,7 @@ import { parse } from 'yaml'
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 let sample: unknown
 let attachedSample: unknown
+const moduleNames = new Map<string, (name: string) => boolean>()
 let validate: ((doc: unknown) => boolean) & { errors?: unknown } = Object.assign(() => false, {})
 let validateAttached: ((doc: unknown) => boolean) & { errors?: unknown } = Object.assign(() => false, {})
 
@@ -19,8 +20,21 @@ beforeAll(() => {
   sample = JSON.parse(readFileSync(join(repoRoot, 'protocol', 'fixtures', 'os', 'list.json'), 'utf8')) as unknown
   attachedSample = JSON.parse(readFileSync(join(repoRoot, 'protocol', 'fixtures', 'attached', 'list.json'), 'utf8')) as unknown
   const ajv = new Ajv2020.default({ strict: false, allErrors: true })
+  for (const action of ['adopt', 'bundled-install']) {
+    const parameters = openapi.paths[`/os/{name}/${action}`].post.parameters
+    const name = parameters.find((p: { name: string }) => p.name === 'name')
+    moduleNames.set(action, ajv.compile(name.schema))
+  }
   validate = ajv.compile({ ...openapi, $ref: '#/components/schemas/DomainOsList' }) as typeof validate
   validateAttached = ajv.compile({ ...openapi, $ref: '#/components/schemas/AttachedList' }) as typeof validateAttached
+})
+
+describe('Bundled OS module path parameters', () => {
+  it.each(['adopt', 'bundled-install'])('%s accepts new module names within the manifest format', (action) => {
+    const valid = moduleNames.get(action)!
+    for (const name of ['widget-2_beta', '0', 'a'.repeat(64)]) expect(valid(name)).toBe(true)
+    for (const name of ['', '-widget', 'A', 'a/b', 'a'.repeat(65)]) expect(valid(name)).toBe(false)
+  })
 })
 
 describe('DomainOsList OpenAPI schema', () => {

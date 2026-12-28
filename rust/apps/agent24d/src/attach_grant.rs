@@ -84,6 +84,8 @@ impl AttachGrantBuilder for DaemonAttachGrantBuilder {
             self.scheduler.clone(),
             model_grant,
             assistant_grant,
+            None,
+            None,
         );
         AttachGrant {
             provides,
@@ -134,6 +136,7 @@ mod tests {
         "_a24/memory/private/recent",
         "_a24/memory/private/remember",
         "_a24/model/complete",
+        "_a24/net/fetch",
         "_a24/scheduler/delete",
         "_a24/scheduler/list",
         "_a24/scheduler/upsert",

@@ -77,6 +77,7 @@ pub(crate) const KERNEL_OOP_GRANTS: &[Capability] = &[
     Capability::Scheduler,
     Capability::Models,
     Capability::Assistant,
+    Capability::Net,
 ];
 
 /// Attached modules may hold events, models and the kernel assistant.
@@ -273,9 +274,7 @@ pub(crate) fn operation_token_ok(name: &str) -> bool {
 }
 
 fn is_registry_capability_id(name: &str) -> bool {
-    crate::component_manifest::REGISTERED_PROVIDERS
-        .iter()
-        .any(|(id, _)| *id == name)
+    crate::component_manifest::registered_provider_name(name).is_some()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -432,6 +431,7 @@ mod tests {
                 Capability::Scheduler,
                 Capability::Models,
                 Capability::Assistant,
+                Capability::Net,
             ]
         );
         assert_eq!(
