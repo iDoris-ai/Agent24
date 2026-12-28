@@ -442,13 +442,6 @@ impl FirstPartyAuthority {
             return None;
         }
         match target.template.as_str() {
-            "/api/v1/components/ark/packs/{pack}" => {
-                let pack = target.path.strip_prefix("/api/v1/components/ark/packs/")?;
-                if pack.is_empty() || !pack.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
-                    return None;
-                }
-                return Some(format!("remove Ark pack {pack}"));
-            }
             "/api/v1/components/{id}/content/{item}" => {
                 return crate::component_routes::content::elevation_summary(&target.path);
             }
@@ -846,7 +839,6 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
             && matches!(
                 (method.as_str(), policy.template),
                 ("POST", "/api/v1/comm/install")
-                    | ("DELETE", "/api/v1/components/ark/packs/{pack}")
                     | ("DELETE", "/api/v1/components/{id}/content/{item}")
                     | ("POST", "/api/v1/components/{id}/install")
                     | ("POST", "/api/v1/components/{id}/start")
@@ -2181,21 +2173,6 @@ mod tests {
         let other =
             resolve_target(&idoris("POST", "/api/v1/os/other/bundled-install", b"{}")).unwrap();
         assert!(authority.target_summary("id", &other).is_none());
-    }
-
-    #[test]
-    fn ark_pack_only_removal_is_elevatable() {
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
-        let path = "/api/v1/components/ark/packs/water";
-        for action in ["download", "cancel"] {
-            assert!(resolve_target(&idoris("POST", &format!("{path}/{action}"), b"")).is_err());
-        }
-        let target = resolve_target(&idoris("DELETE", path, b"")).unwrap();
-        assert_eq!(target.operation, Operation::ComponentInstall);
-        assert_eq!(
-            authority.target_summary("id", &target).as_deref(),
-            Some("remove Ark pack water")
-        );
     }
 
     #[test]

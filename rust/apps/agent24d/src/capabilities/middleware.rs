@@ -926,11 +926,11 @@ mod legacy_tests {
                 .iter()
                 .filter(|p| p.level == AssuranceLevel::Elevated)
                 .count(),
-            73
+            72
         );
         let historical = with_legacy(|l| l == LegacyElevation::Historical);
         let exempt = with_legacy(|l| l == LegacyElevation::Exempt);
-        assert_eq!(historical.len(), 46);
+        assert_eq!(historical.len(), 45);
         assert_eq!(exempt.len(), 4);
         let state = crate::server::tests::state().await;
         // Exercise the original bearer contract without running any business handler.
