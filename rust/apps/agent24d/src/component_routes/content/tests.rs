@@ -179,6 +179,20 @@ async fn generic_content_routes_serve_a_fixture_component_by_role() {
     assert_eq!(removed["needs_restart"], true);
     assert!(!file.exists());
 
+    // The routes that predate these are gone, even for the host; the generic
+    // collection next to them still answers.
+    for (method, path) in [
+        ("GET", "demo/packs"),
+        ("POST", "demo/packs/item-1/download"),
+        ("POST", "demo/packs/item-1/cancel"),
+        ("DELETE", "demo/packs/item-1"),
+    ] {
+        let res = call(&host, method, path).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    let still = call(&host, "GET", "demo/content").await.unwrap();
+    assert_eq!(still.status(), StatusCode::OK);
+
     // None of it installed or started the component.
     assert_eq!(
         registry.get("demo").unwrap().status().state,

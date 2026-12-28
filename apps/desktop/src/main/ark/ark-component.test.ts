@@ -5,7 +5,7 @@ import { ArkComponent, classifyArkUrl } from './ark-component'
 
 const endpoint = { port: 1234, authHeaders: {} }
 const ok = (data: unknown) => ({ ok: true, status: 200, data })
-const collection = '/api/v1/components/ark/packs'
+const collection = '/api/v1/components/ark/content'
 const defaults = ['zh-medicine', 'post-disaster', 'medicine', 'water', 'survivors']
 
 function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; active?: string } = {}) {
@@ -19,11 +19,14 @@ function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; act
   let port = 52810
   let changed = false
   const catalog = () => ({
-    packs: [...defaults, 'extra'].map(id => ({
-      id, default: defaults.includes(id), bytes: 123, installed: installed.has(id),
+    items: [...defaults, 'extra'].map(id => ({
+      id, file: `${id}.zim`, default: defaults.includes(id), bytes: 123, installed: installed.has(id),
+      name: { zh: `${id}-名`, en: `${id}-name`, th: `${id}-th` },
+      summary: { zh: `${id}-说明`, en: `${id}-summary`, th: `${id}-th` },
+      ...(id === 'water' ? { lang: 'en' } : {}),
     })),
     needs_restart: changed,
-    download: active ? { pack: active, received_bytes: 42, total_bytes: 123 } : undefined,
+    download: active ? { item: active, received_bytes: 42, total_bytes: 123 } : undefined,
   })
   const send = vi.fn(async (_conn: typeof endpoint, req: BackendProxyRequest) => {
     if (req.path === collection && req.method === 'GET') return ok(catalog())
@@ -33,7 +36,7 @@ function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; act
         calls.push(id)
         if (fail) {
           fail = false
-          return ok({ ...catalog(), last_error: { pack: id, message: 'HTTP 500' } })
+          return ok({ ...catalog(), last_error: { item: id, message: 'HTTP 500' } })
         }
         if (opts.hold) active = id
         else { installed.add(id); changed = true }
@@ -99,6 +102,18 @@ describe('ArkComponent', () => {
       expect((await settled(comp)).error).toBe('refused')
     }
     expect(turn).not.toHaveBeenCalled()
+  })
+
+  it('maps the kernel content items to the pack view the page reads', async () => {
+    const { comp, send } = harness({ state: 'installed' })
+    const packs = (await comp.status()).packs
+    expect(packs.find(pack => pack.id === 'water')).toEqual({
+      id: 'water', lang: 'en', bytes: 123, default: true, installed: false,
+      title: { zh: 'water-名', en: 'water-name', th: 'water-th' },
+      summary: { zh: 'water-说明', en: 'water-summary', th: 'water-th' },
+    })
+    expect(packs.find(pack => pack.id === 'extra')?.lang).toBe('')
+    expect(send.mock.calls.map(([, req]) => req.path)).toEqual(['/api/v1/components', collection])
   })
 
   it('U-6 opens a desktop library adopted by the kernel without reinstalling or downloading', async () => {

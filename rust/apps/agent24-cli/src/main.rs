@@ -24,7 +24,6 @@ use zeroize::{Zeroize, Zeroizing};
 compile_error!("test-support must not be enabled in release builds");
 
 mod acp;
-mod ark;
 mod bridge_token;
 mod comm_groups;
 mod component_content;
@@ -77,11 +76,6 @@ enum Command {
     Models {
         #[command(subcommand)]
         action: Option<ModelsAction>,
-    },
-    /// Manage offline Ark knowledge packs
-    Ark {
-        #[command(subcommand)]
-        action: ark::Action,
     },
     /// Lifecycle state of every component: iDoris, Hyphae, attached modules, Documents,
     /// Knowledge, Open Design (ADR-038 D5)
@@ -4512,7 +4506,6 @@ async fn main() -> std::process::ExitCode {
         Command::Tui => cmd_tui().await,
         Command::Os { action } => cmd_os(action).await,
         Command::Components { action } => cmd_components(action).await,
-        Command::Ark { action } => ark::run(action).await,
         Command::Documents { action } => documents::cmd_documents(action).await,
         Command::Comm { action, json } => cmd_comm(action, json).await,
         Command::ModuleConsents { action } => module_tools::run(action).await,
