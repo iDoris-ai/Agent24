@@ -300,6 +300,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/components/{id}/ensure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make sure an installed component is running, and hold, renew or release a use lease on it
+         * @description For a component the daemon runs by lock. Returns at once, never waits for the
+         *     component and never installs it:
+         *     `not_installed` (nothing to start; installing stays the elevated
+         *     `installComponent`), `starting` (the process is coming up; `started` is true only
+         *     in the one answer whose call triggered that start), or `ready`.
+         *     A component whose lock declares `start: on_demand` (the default) is started this
+         *     way and stopped again by the daemon once nothing has used it for 10 minutes
+         *     (state `stopped`, reason `idle_stopped`); the next call starts it again. "In use"
+         *     is an unexpired lease, a call the daemon is forwarding to it, or a content download
+         *     in progress. A component that declares `start: background` is started by the
+         *     daemon after it is ready and is never stopped for being idle.
+         *     Every answer other than `not_installed` carries a `lease`. Send it back as
+         *     `lease` about every 60 seconds while the component's interface is open; it
+         *     expires `lease_ttl_seconds` after the last renewal. Send `release: true` with
+         *     the lease when done; that starts and stops nothing and may answer
+         *     `not_running`. A released lease cannot be renewed: a renewal that arrives after
+         *     the release gets the current state without a lease and starts nothing. `ui.url` is present only in a `ready` answer for a component
+         *     whose lock declares `ui`. Everyday, operation `component.ensure`; bridge and
+         *     component tokens get 403.
+         */
+        post: operations["ensureComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/components/{id}/content": {
         parameters: {
             query?: never;
@@ -3364,6 +3402,7 @@ export interface components {
             /** @description Host only. Closed reasons an item is not in `kernel_grants`. */
             denied: components["schemas"]["ComponentDenial"][];
             isolation: components["schemas"]["ComponentIsolation"];
+            ui?: components["schemas"]["ComponentUi"];
             /**
              * @description Host only, and only on an OS package. `exempt`: the module name is on the bundled list (`documents`, `sin90`) and, on macOS, the package team is the built-in team; `kernel_grants` stays the mount list. `missing`: the card applies and there is no usable record, so `kernel_grants` is empty. `granted`: an unexpired record still matches the declaration; `kernel_grants` is the declaration, the ceiling, and the consented set. Absent on every other row and on the redacted view.
              * @enum {string}
@@ -3401,6 +3440,8 @@ export interface components {
             state: components["schemas"]["ComponentState"];
             provides: components["schemas"]["ComponentProvide"][];
             isolation: components["schemas"]["ComponentIsolation"];
+            /** @description Only for a caller that may `ensureComponent` (first-party shells), and only while the component is ready. */
+            ui?: components["schemas"]["ComponentUi"];
         };
         ComponentList: {
             components: (components["schemas"]["ComponentView"] | components["schemas"]["ComponentRedactedView"])[];
@@ -3442,10 +3483,35 @@ export interface components {
             /** @description The lock's release tag */
             version: string;
             state: components["schemas"]["ComponentState"];
-            /** @description Why the component is `failed` */
+            /** @description Why the component is `failed`; `idle_stopped` on a `stopped` component the daemon stopped because nothing was using it */
             reason?: string;
             /** @description Loopback port while the component is running */
             port?: number;
+            ui?: components["schemas"]["ComponentUi"];
+        };
+        /** @description Where a component serves its own interface. Built by the daemon from the lock's `ui.path` and the port it gave the process; present only while the component is ready. */
+        ComponentUi: {
+            /** Format: uri */
+            url: string;
+        };
+        ComponentEnsureRequest: {
+            /** @description A lease from an earlier answer; renews it instead of taking a new one */
+            lease?: string;
+            /** @description Give `lease` back. Needs `lease`. Starts nothing */
+            release?: boolean;
+        };
+        ComponentEnsureResult: {
+            id: string;
+            /**
+             * @description `not_running` only answers a release, or a renewal of a released lease
+             * @enum {string}
+             */
+            state: "not_installed" | "not_running" | "starting" | "ready";
+            /** @description This call triggered the start */
+            started: boolean;
+            lease?: string;
+            lease_ttl_seconds?: number;
+            ui?: components["schemas"]["ComponentUi"];
         };
         ComponentReport: {
             state: components["schemas"]["ComponentState"];
@@ -6314,6 +6380,45 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    ensureComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ComponentEnsureRequest"];
+            };
+        };
+        responses: {
+            /** @description The component's state right now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentEnsureResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description shutting_down (the daemon is stopping; nothing is started any more) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     listComponentContent: {

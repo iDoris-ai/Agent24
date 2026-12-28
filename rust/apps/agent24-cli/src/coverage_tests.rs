@@ -675,6 +675,69 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn components_ensure_cli_posts_the_lease_and_release() {
+        let (base, hits) = stub_sequence(vec![
+            (
+                "200 OK",
+                r#"{"id":"demo","state":"starting","started":true,"lease":"l1","lease_ttl_seconds":150}"#,
+            ),
+            ("200 OK", r#"{"id":"demo","state":"ready","started":false}"#),
+        ]);
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: None,
+        };
+        for args in ["demo --json", "demo --lease l1 --release"] {
+            let cli = Cli::try_parse_from(
+                ["agent24", "components", "ensure"]
+                    .into_iter()
+                    .chain(args.split_whitespace()),
+            )
+            .unwrap();
+            let Command::Components {
+                action:
+                    ComponentsAction::Ensure {
+                        id,
+                        lease,
+                        release,
+                        json,
+                    },
+            } = cli.command
+            else {
+                panic!()
+            };
+            component_content::ensure(&ep, &id, lease.as_deref(), release, json)
+                .await
+                .unwrap();
+        }
+        let requests = hits.join().unwrap();
+        assert!(requests[0].starts_with("POST /api/v1/components/demo/ensure "));
+        assert!(requests[1].starts_with("POST /api/v1/components/demo/ensure "));
+        // The stub keeps only the request head: the body is told by its length, `{}`
+        // and `{"lease":"l1","release":true}`.
+        for (request, length) in requests.iter().zip([2, 29]) {
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains(&format!("content-length: {length}\r\n")),
+                "{request}"
+            );
+        }
+        for bad in [
+            vec!["Demo"],
+            vec!["demo", "--release"],
+            vec!["demo", "--lease", "Not A Lease"],
+        ] {
+            let args = ["agent24", "components", "ensure"]
+                .into_iter()
+                .chain(bad.clone());
+            assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
+        }
+    }
+
     /// R-43 review 1: in service mode the daemon answers `presence_required`; the
     /// component commands must ask for approval and retry with the grant.
     #[tokio::test]

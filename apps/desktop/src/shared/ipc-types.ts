@@ -152,6 +152,8 @@ export const IpcChannels = {
   ArkRemovePack: 'ark:remove-pack',
   ArkCancel: 'ark:cancel',
   ArkOpen: 'ark:open',
+  ArkEnter: 'ark:enter',
+  ArkLeave: 'ark:leave',
   ArkProgress: 'ark:progress',
   // A3-4: push channel only (main -> renderer via webContents.send). Not an
   // ipcMain.handle() target — see main/agentear-events.ts.

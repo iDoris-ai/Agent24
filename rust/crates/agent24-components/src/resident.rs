@@ -15,17 +15,22 @@
 
 mod ark;
 mod content;
+mod usage;
 
 pub use content::{
     ContentCatalog, ContentDownload, ContentError, ContentFailure, ContentItem, ContentItemView,
     ContentStatus,
+};
+pub use usage::{
+    CallGuard, CallRefused, EnsureState, Ensured, IDLE_STOP_AFTER, IDLE_STOPPED, LEASE_TTL,
+    UiAddress, UsageTiming, lease_id_ok,
 };
 
 use crate::{
     ComponentLock, ComponentState, DownloadError, DownloadOptions, Form, SignatureVerifier,
     SigningRequirement, VerifiedLock, VerifyMode, download_verified_asset,
     install::{InstallError, InstallOptions, InstalledVersion, install_verified_asset},
-    lock::{Run, RunForm},
+    lock::{Run, RunForm, Start, Ui},
 };
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, kill_process_group, test_kill_process_group, waitid,
@@ -77,6 +82,10 @@ pub struct ResidentStatus {
     /// Loopback port while the component is running.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Where the component's own interface is, while it is ready and its lock
+    /// declares one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<UiAddress>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +125,12 @@ enum ResidentLock {
 pub struct ResidentComponent {
     lock: ResidentLock,
     run: Run,
+    /// When the kernel starts it; what the lock declares, `on_demand` otherwise.
+    start: Start,
+    /// The interface the lock declares, if any.
+    ui: Option<Ui>,
+    timing: UsageTiming,
+    usage: Mutex<usage::Usage>,
     opts: ResidentOptions,
     shared: Arc<Mutex<Shared>>,
     /// Set by [`ResidentRegistry::shutdown`]: nothing is installed or started any more.
@@ -163,9 +178,17 @@ impl ResidentComponent {
         if run.form != RunForm::Resident {
             return None;
         }
+        let (start, ui) = match &lock {
+            ResidentLock::Release(lock) => (lock.start, lock.ui.clone()),
+            _ => (Start::default(), None),
+        };
         let this = Self {
             lock,
             run,
+            start,
+            ui,
+            timing: UsageTiming::default(),
+            usage: Mutex::default(),
             opts,
             shared: Arc::new(Mutex::new(Shared {
                 state: ComponentState::Absent,
@@ -177,14 +200,17 @@ impl ResidentComponent {
             downloads: Mutex::default(),
             op: tokio::sync::Mutex::new(None),
         };
-        let installed = match &this.lock {
-            ResidentLock::Release(lock) => this.version_dir(lock).is_dir(),
-            ResidentLock::Ark(ark) => ark.installed(&this.base()),
-        };
-        if installed {
+        if this.installed_on_disk() {
             this.shared().state = ComponentState::Installed;
         }
         Some(Arc::new(this))
+    }
+
+    fn installed_on_disk(&self) -> bool {
+        match &self.lock {
+            ResidentLock::Release(lock) => self.version_dir(lock).is_dir(),
+            ResidentLock::Ark(ark) => ark.installed(&self.base()),
+        }
     }
 
     pub fn release_lock(&self) -> Option<&ComponentLock> {
@@ -209,6 +235,7 @@ impl ResidentComponent {
             state: shared.state,
             reason: shared.reason.clone(),
             port: shared.port,
+            ui: self.ui_address(shared.state, shared.port),
         }
     }
 
@@ -335,6 +362,8 @@ impl ResidentComponent {
             Ok((running, port)) => {
                 *op = Some(running);
                 self.set(ComponentState::Ready, None, Some(port));
+                // The idle time counts from ready, not from the request to start.
+                self.touch_usage();
                 Ok(self.status())
             }
             Err(e) => {
@@ -347,6 +376,17 @@ impl ResidentComponent {
     async fn stop_inner(&self, kill_by: Option<Instant>) -> Result<ResidentStatus, ResidentError> {
         let mut op = self.op.lock().await;
         self.transition(ComponentState::Stopping)?;
+        self.finish_stop(&mut op, kill_by, None).await
+    }
+
+    /// The rest of a stop, for a caller that holds the lifecycle lock and has moved the
+    /// state to `stopping`.
+    async fn finish_stop(
+        &self,
+        op: &mut Option<Running>,
+        kill_by: Option<Instant>,
+        reason: Option<&str>,
+    ) -> Result<ResidentStatus, ResidentError> {
         let gone = match op.take() {
             Some(running) => {
                 let _ = running.stop.send(kill_by);
@@ -359,7 +399,7 @@ impl ResidentComponent {
             self.set(ComponentState::Failed, Some(error.to_string()), None);
             return Err(error);
         }
-        self.set(ComponentState::Stopped, None, None);
+        self.set(ComponentState::Stopped, reason.map(str::to_owned), None);
         Ok(self.status())
     }
 
@@ -563,6 +603,7 @@ async fn detached<T: Send + 'static>(
 pub struct ResidentRegistry {
     components: BTreeMap<String, Arc<ResidentComponent>>,
     closing: Arc<AtomicBool>,
+    timing: UsageTiming,
 }
 
 impl ResidentRegistry {
@@ -583,6 +624,7 @@ impl ResidentRegistry {
                 .map(|c| (c.identity().0.to_owned(), c))
                 .collect(),
             closing,
+            timing: UsageTiming::default(),
         }
     }
 
@@ -590,7 +632,7 @@ impl ResidentRegistry {
         if let Some(ark) = ark::Ark::embedded(&opts.platform)? {
             let mut opts = opts.clone();
             opts.ready_timeout = Duration::from_secs(15);
-            let catalog = ark.catalog();
+            let (catalog, ui) = ark.declared();
             if let Some(component) = ResidentComponent::with_closing(
                 ResidentLock::Ark(Box::new(ark)),
                 opts,
@@ -600,6 +642,7 @@ impl ResidentRegistry {
                 self.components.insert(id.clone(), component);
                 self.declare_content(&id, catalog)
                     .map_err(serde::de::Error::custom)?;
+                self.declare_ui(&id, ui);
             }
         }
         Ok(())

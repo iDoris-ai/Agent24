@@ -240,6 +240,10 @@ impl ResidentComponent {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub(super) fn content_download_active(&self) -> bool {
+        self.downloads().active.is_some()
+    }
+
     pub(super) fn cancel_active_content(&self) {
         if let Some(active) = &self.downloads().active {
             active.cancel.cancel();
@@ -324,6 +328,8 @@ impl ResidentComponent {
         let status = self.status_of(catalog);
         tokio::spawn(async move {
             let result = download_item(&base, &dir, &item, &received, &cancel).await;
+            // The component was in use until the download ended.
+            this.touch_usage();
             let mut state = this.downloads();
             state.active = None;
             match result {

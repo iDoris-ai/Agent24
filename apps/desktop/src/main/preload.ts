@@ -288,6 +288,8 @@ const api = {
   arkRemovePack: (id: string): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkRemovePack, id),
   arkCancel: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkCancel),
   arkOpen: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkOpen),
+  arkEnter: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkEnter),
+  arkLeave: (): Promise<void> => ipcRenderer.invoke(IpcChannels.ArkLeave),
   onArkProgress: (cb: (status: ArkStatus) => void): (() => void) => {
     const listener = (_event: unknown, status: ArkStatus): void => cb(status)
     ipcRenderer.on(IpcChannels.ArkProgress, listener)
