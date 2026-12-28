@@ -1107,6 +1107,10 @@ export interface paths {
          * @description Idempotent: cancelling an already-terminal run returns 202 with the
          *     current (unchanged) run. Cancellation of a streaming run must take
          *     effect within 1s (see TASKS C2 acceptance).
+         *     An MCP or ACP bridge token may cancel only a run it started (any other
+         *     id answers 404), and its 202 body carries `id` and `status` only: a
+         *     bridge reads run content through `/peer/runs/{id}`, which withholds it
+         *     by source.
          */
         post: operations["cancelRun"];
         delete?: never;

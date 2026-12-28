@@ -1421,12 +1421,22 @@ pub async fn cancel_run(
     Path(id): Path<String>,
     auth: Option<Extension<Authorization>>,
 ) -> Response {
-    if auth.is_some()
-        && crate::peer_runs::bridge_scope(&state, auth).is_some_and(|owned| !owned.contains(&id))
-    {
+    // A bridge sees a run only through the peer view, which withholds content
+    // by source (ADR-K1-02 §2.4). Its cancel answer therefore carries the id
+    // and status and nothing else, also for a run that had already finished.
+    let bridge = auth
+        .is_some()
+        .then(|| crate::peer_runs::bridge_scope(&state, auth))
+        .flatten();
+    if bridge.as_ref().is_some_and(|owned| !owned.contains(&id)) {
         return error_response(StatusCode::NOT_FOUND, "not_found", &format!("run {id}"));
     }
     match state.runs.cancel_run(&id).await {
+        Ok(run) if bridge.is_some() => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "id": run.id, "status": run.status })),
+        )
+            .into_response(),
         Ok(run) => (StatusCode::ACCEPTED, Json(run)).into_response(),
         Err(err) => map_agent_error(err),
     }

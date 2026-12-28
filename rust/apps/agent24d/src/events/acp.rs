@@ -333,6 +333,50 @@ async fn ends_cancelled(f: &Fixture, id: &str) {
     panic!("run {id} is {}, not cancelled", status(f, id).await);
 }
 
+/// The body of a cancel answer.
+async fn cancel_body(f: &Fixture, token: &IssuedToken, id: &str) -> Value {
+    reqwest::Client::new()
+        .post(format!("http://{}/api/v1/runs/{id}/cancel", f.addr))
+        .bearer_auth(token.secret.as_str())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// A bridge reads runs only through the peer view, which withholds content.
+/// Its cancel answer carries the id and status and nothing else, also when the
+/// run had already ended; the host shell still gets the whole run.
+#[tokio::test]
+async fn a_bridge_cancel_answer_carries_no_run_content() {
+    let f = Fixture::new().await;
+    let own = f.held_run().await;
+
+    let first = cancel_body(&f, &f.bridge, &own).await;
+    ends_cancelled(&f, &own).await;
+    let again = cancel_body(&f, &f.bridge, &own).await; // already ended
+    for body in [&first, &again] {
+        let mut keys: Vec<_> = body
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["id", "status"], "{body}");
+        assert_eq!(body["id"], own.as_str());
+    }
+    assert_eq!(again["status"], "cancelled");
+
+    let host = cancel_body(&f, &f.shell, &own).await;
+    assert!(
+        host.get("input").is_some(),
+        "the host shell reads the whole run: {host}"
+    );
+}
+
 /// A bridge may cancel a run it started and nothing else: another bridge's
 /// run, the host's run and an unknown id all answer 404 and stay untouched.
 #[tokio::test]
