@@ -19,7 +19,7 @@ import { TurnRail } from './chat/TurnRail'
 import { Markdown } from '../components/Markdown'
 import { activeTurn, buildTurns } from './chat/turns'
 import { promptTitle } from './chat/title'
-import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, promotionDue, type ChatHistoryRecord } from '../../shared/chat-history'
+import { CHAT_HISTORY_FORMAT, CHAT_HISTORY_VERSION, isLegacyNotice, promotionDue, type ChatHistoryRecord } from '../../shared/chat-history'
 import { classifyPublicWeb, confirmExplicitWeb, FRESH_QUOTE_RULE, isLiveQuote, publicWebMessages, type PublicWebDecision, type PublicWebItem, type PublicWebSearchResult } from '../../shared/public-web-answer'
 import { DraftAttachments, useKnowledgeDraft } from './chat/knowledge-draft'
 import { namedDocument, runDocIntent } from './chat/doc-intent-run'
@@ -156,9 +156,10 @@ function toRecord(id: string, messages: Message[], stamps: readonly string[]): C
 /** A saved conversation back on the page. A prompt that never reached the
  *  model comes back "not sent", so it is not sent again as context. */
 function fromRecord(record: ChatHistoryRecord): Message[] {
-  return record.messages.map((m): Message => {
+  return record.messages.map((m, i): Message => {
     if (m.role === 'user') return { role: 'user', content: m.content, delivery: { kind: m.delivered ? 'sent' : 'notSent' } }
     const reply: AssistantMessage = { role: 'assistant', content: m.content, persisted: 'turn' }
+    if (isLegacyNotice(m, record.messages[i - 1])) reply.warning = true
     if (m.web_sources) reply.webSources = m.web_sources.map(source => ({ ...source, text: '' }))
     if (m.latency) reply.suffix = { ...m.latency, tier: m.latency.tier === 'local' || m.latency.tier === 'remote' ? m.latency.tier : null }
     if (m.run_id) reply.runId = m.run_id
@@ -437,7 +438,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
     if (!text.trim() || requestInFlight.current || awaitingConfirmation || readOnlyRef.current) return
     const userMsg: Message = { role: 'user', content: text.trim(), delivery: { kind: 'sending' } }
     const request: ChatRequest = {
-      messages: [...messages.filter(m => m.role === 'assistant' || m.delivery.kind === 'sent'), userMsg]
+      messages: [...messages.filter(m => m.role === 'assistant' ? !m.warning : m.delivery.kind === 'sent'), userMsg]
         .map(m => ({ role: m.role, content: m.content })),
       session_id: sessionId,
       thinking,

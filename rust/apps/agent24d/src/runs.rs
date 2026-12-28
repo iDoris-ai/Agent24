@@ -307,9 +307,19 @@ pub async fn patch_session(
             "title or archived is required",
         );
     }
+    if let Some(at) = &patch.archived_at
+        && (patch.archived != Some(true) || chrono::DateTime::parse_from_rfc3339(at).is_err())
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "archived_at requires archived true and an RFC 3339 timestamp",
+        );
+    }
+    let at = patch.archived_at.unwrap_or_else(now_iso8601);
     match state
         .store
-        .patch_session(&id, patch.title.as_deref(), patch.archived, &now_iso8601())
+        .patch_session(&id, patch.title.as_deref(), patch.archived, &at)
         .await
     {
         Ok(session) => Json(session).into_response(),
@@ -664,17 +674,19 @@ mod session_tests {
         assert_eq!(renamed["title"], "after");
         assert!(renamed["archived_at"].is_null(), "{renamed}");
 
+        let original = "2026-07-24T00:01:02.345Z";
         let (status, archived) = call(
             &state,
             "PATCH",
             &format!("/api/v1/sessions/{id}"),
-            Some(json!({"archived": true})),
+            Some(json!({"archived": true, "archived_at": original})),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{archived}");
         assert_eq!(archived["title"], "after");
         let archived_at = archived["archived_at"].as_str().unwrap();
-        assert!(!archived_at.is_empty(), "{archived}");
+        assert_eq!(archived_at, original);
+        assert_eq!(archived["updated_at"], created["updated_at"]);
 
         let (status, again) = call(
             &state,

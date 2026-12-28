@@ -7645,6 +7645,10 @@ components:
         archived:
           type: boolean
           description: true archives; false clears archived_at.
+        archived_at:
+          type: string
+          format: date-time
+          description: Original archive time during migration. Only valid with archived true. An existing archive time is preserved.
 
     RunStatus:
       type: string

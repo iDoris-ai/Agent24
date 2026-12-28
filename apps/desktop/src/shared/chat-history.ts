@@ -16,6 +16,8 @@ export interface ChatDisplayState {
     web_sources?: Extract<ChatHistoryMessage, { role: 'assistant' }>['web_sources']
     delivered?: boolean
     legacy_run_id?: string
+    legacy_chat_run_id?: string
+    notice?: { content: string; at: string }
   }>
 }
 
@@ -53,6 +55,25 @@ export type ChatHistoryMessage =
     web_sources?: Array<{ title: string; url: string; published_at: string | null }>
     latency: ChatHistoryLatency | null
   }
+
+// v3 dropped the renderer's warning flag. A failed run could still have a
+// delivered prompt, so retain the exact 0.7.15 failure strings for that case.
+const legacyFailures = new Set([
+  'This reply was stopped.', 'The reply took too long and was stopped. Please try again.',
+  'The reply could not start. Please try again in a moment.',
+  'The local model is not available right now. Please try again in a moment.',
+  'Something went wrong with this reply. Please try again.',
+  '已停止这次回答。', '这次回答等太久，已停止，请再试一次。', '这次回答没能开始，请稍后再试。',
+  '本地模型暂时不可用，请稍后再试。', '这次回答出了问题，请再试一次。',
+  'หยุดการตอบครั้งนี้แล้ว', 'การตอบใช้เวลานานเกินไปจึงหยุดไว้ กรุณาลองอีกครั้ง',
+  'เริ่มการตอบไม่ได้ กรุณาลองใหม่อีกครู่', 'โมเดลในเครื่องยังไม่พร้อม กรุณาลองใหม่อีกครู่',
+  'การตอบครั้งนี้มีปัญหา กรุณาลองอีกครั้ง',
+])
+
+export function isLegacyNotice(message: ChatHistoryMessage, previous?: ChatHistoryMessage): boolean {
+  return message.role === 'assistant' && message.run_id === null && !message.latency && !message.web_sources
+    && previous?.role === 'user' && (!previous.delivered || legacyFailures.has(message.content))
+}
 
 /** Where a conversation's title came from, strongest first: the user's
  *  rename; main's own name for a conversation it started, after the

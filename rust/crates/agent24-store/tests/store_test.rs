@@ -78,6 +78,39 @@ async fn session_roundtrip() {
 }
 
 #[tokio::test]
+async fn session_order_tracks_messages_only() {
+    let store = Store::open_memory().await.unwrap();
+    let later = "2026-07-25T00:00:00Z";
+    let now = "2026-07-26T00:00:00Z";
+    for (id, at) in [("old", TS), ("new", later)] {
+        let session = Session {
+            id: id.into(),
+            title: id.into(),
+            channel: "desktop".into(),
+            workspace_id: None,
+            created_at: at.into(),
+            updated_at: at.into(),
+            archived_at: None,
+        };
+        assert!(store.import_chat_session(&session, &[]).await.unwrap());
+    }
+    assert_eq!(store.list_sessions().await.unwrap()[0].id, "new");
+    for archived in [None, Some(true), Some(false)] {
+        let row = store
+            .patch_session("old", Some("renamed"), archived, now)
+            .await
+            .unwrap();
+        assert_eq!(row.updated_at, TS);
+        assert_eq!(store.list_sessions().await.unwrap()[0].id, "new");
+    }
+    store
+        .append_desktop_message("old", None, "user", "hello", now)
+        .await
+        .unwrap();
+    assert_eq!(store.list_sessions().await.unwrap()[0].id, "old");
+}
+
+#[tokio::test]
 async fn assistant_session_mapping_is_scoped_to_module_and_unique() {
     let store = Store::open_memory().await.unwrap();
     for id in ["sess_a", "sess_b"] {

@@ -394,16 +394,13 @@ impl Store {
             Some(false) => session.archived_at = None,
             _ => {}
         }
-        session.updated_at = now.to_owned();
-        let updated = sqlx::query(
-            "UPDATE sessions SET title = ?, archived_at = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(&session.title)
-        .bind(&session.archived_at)
-        .bind(&session.updated_at)
-        .bind(id)
-        .execute(self.pool())
-        .await?;
+        // updated_at tracks message activity, including across desktop migration.
+        let updated = sqlx::query("UPDATE sessions SET title = ?, archived_at = ? WHERE id = ?")
+            .bind(&session.title)
+            .bind(&session.archived_at)
+            .bind(id)
+            .execute(self.pool())
+            .await?;
         if updated.rows_affected() == 0 {
             return Err(StoreError::NotFound(format!("session {id}")));
         }
@@ -427,9 +424,10 @@ impl Store {
     /// regression test; this file did not. Recorded in `improvement/` as the second
     /// half of the same hazard that produced a flaky memory test (#130).
     pub async fn list_sessions(&self) -> Result<Vec<Session>> {
-        let rows = sqlx::query("SELECT * FROM sessions ORDER BY created_at DESC, id DESC")
-            .fetch_all(self.pool())
-            .await?;
+        let rows =
+            sqlx::query("SELECT * FROM sessions ORDER BY julianday(updated_at) DESC, id DESC")
+                .fetch_all(self.pool())
+                .await?;
         rows.iter().map(row_to_session).collect()
     }
 

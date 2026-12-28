@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { components, Session } from '@agent24/api-client'
 import {
-  CHAT_HISTORY_ID, chatHistorySummary, type ChatHistoryMessage, type ChatHistoryRecord, type ChatHistorySummary,
+  CHAT_HISTORY_ID, chatHistorySummary, isLegacyNotice, type ChatDisplayState, type ChatHistoryMessage, type ChatHistoryRecord, type ChatHistorySummary,
 } from '../shared/chat-history'
 import { searchWords, type ChatHistoryHit } from '../shared/chat-search'
 import type { BackendProxyRequest } from '../shared/ipc-types'
@@ -112,21 +112,35 @@ export function createDesktopHistory(dir: string, request: Request) {
   }
 
   async function align(record: ChatHistoryRecord) {
-    const { id, messages: local } = record
+    const { id } = record
     const row = sessions.get(id)
     if (!row) return false
     const remote = await messages(id)
     const same = (a: ChatHistoryMessage, b?: ChatHistoryMessage) => a.role === b?.role && a.content === b.content
+    const details: NonNullable<ChatDisplayState['details']> = {}
+    const local: ChatHistoryMessage[] = []
     const missing: number[] = []
     let cursor = 0
-    for (const [i, message] of local.entries()) {
+    for (const [i, message] of record.messages.entries()) {
       if (same(message, remote[cursor])) cursor++
-      else missing.push(i)
+      else if (isLegacyNotice(message, record.messages[i - 1])) {
+        details[local.length - 1] = { notice: { content: message.content, at: message.at } }
+        continue
+      } else missing.push(local.length)
+      local.push(message)
     }
     if (cursor !== remote.length) return false
     for (const i of missing) await insert(id, local[i], i)
     const checked = missing.length ? await messages(id) : remote
     if (local.length !== checked.length || !local.every((m, i) => same(m, checked[i]))) return false
+    // Only a v3 reply aligned with this specific kernel run can override it.
+    local.forEach((m, i) => {
+      const saved = checked[i]
+      if (m.role === 'assistant' && m.run_id === null && saved.role === 'assistant' && saved.run_id) {
+        details[i] = { legacy_chat_run_id: saved.run_id }
+      }
+    })
+    record.messages = local
 
     const source = display.get(id)!.title_source
     if (row.title && row.title !== record.title && TITLE_RANK[source] > TITLE_RANK[record.title_source]) {
@@ -134,18 +148,25 @@ export function createDesktopHistory(dir: string, request: Request) {
       record.title_source = source
     }
     const archived = record.archived_at !== null
-    if (row.title !== record.title || (row.archived_at !== null) !== archived) {
-      await patch(id, { title: record.title, archived })
+    const changes: components['schemas']['SessionPatch'] = {}
+    if (row.title !== record.title) changes.title = record.title
+    if ((row.archived_at !== null) !== archived) {
+      changes.archived = archived
+      if (record.archived_at) changes.archived_at = record.archived_at
     }
+    if (Object.keys(changes).length) await patch(id, changes)
     const saved = sessions.get(id)!
-    return saved.title === record.title && (saved.archived_at !== null) === archived
+    return saved.title === record.title && (saved.archived_at !== null) === archived ? details : false
   }
 
   async function initialize() {
     // Legacy knowledge runs already belong to separate sessions. Copy their
     // visible text during alignment without moving or reassigning those runs.
-    const result = await uploadChatHistory(dir, record =>
-      send(record.messages.some(m => m.role === 'assistant' && m.run_id) ? { ...record, messages: [] } : record))
+    const result = await uploadChatHistory(dir, record => send({
+      ...record,
+      messages: record.messages.some(m => m.role === 'assistant' && m.run_id)
+        ? [] : record.messages.filter((m, i, all) => !isLegacyNotice(m, all[i - 1])),
+    }))
     const old = legacy.list()
     const root = path.join(dir, 'chat-history')
     const file = (id: string) => path.join(root, id + '.json')
@@ -174,12 +195,13 @@ export function createDesktopHistory(dir: string, request: Request) {
       } catch { /* Keep the marker for the next startup. */ }
     }
     await refresh()
-    const records: ChatHistoryRecord[] = []
+    const records: { record: ChatHistoryRecord; details: NonNullable<ChatDisplayState['details']> }[] = []
     for (const summary of old) {
       const { id } = summary
       const record = legacy.get(id)!
-      if (fs.existsSync(file(id) + '.imported') && await align(record).catch(() => false)) {
-        records.push(record)
+      const details = fs.existsSync(file(id) + '.imported') && await align(record).catch(() => false as const)
+      if (details) {
+        records.push({ record, details })
       } else {
         legacyOnly.set(id, { ...summary, legacy_readonly: true })
         sessions.delete(id)
@@ -187,13 +209,13 @@ export function createDesktopHistory(dir: string, request: Request) {
     }
     const moved = new Map<string, string>()
     try {
-      for (const record of records) {
+      for (const { record, details } of records) {
         const original = file(record.id)
         const marker = original + '.imported'
         const backup = fs.statSync(marker).size ? original + '.' + Date.now() + '.imported' : marker
         fs.renameSync(original, backup)
         moved.set(original, backup)
-        display.keepDisplay(record, true)
+        display.keepDisplay(record, details)
       }
       // Restore snapshots for sessions known only through migration backups.
       for (const session of sessions.values()) display.cacheSession(session)
@@ -262,7 +284,7 @@ export function createDesktopHistory(dir: string, request: Request) {
     }
     return hits
   }
-  async function patch(id: string, body: { title?: string; archived?: boolean }) {
+  async function patch(id: string, body: components['schemas']['SessionPatch']) {
     const row = await read({ method: 'PATCH', path: `${base}/${id}`, body }) as Session
     if (row.id !== id) throw new Error('Invalid session')
     sessions.set(id, row)

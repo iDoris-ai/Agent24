@@ -1066,9 +1066,9 @@ describe('R-31b', () => {
       if (path.endsWith('/messages')) return { ok: true, data: { messages: row.messages.map(m =>
         ({ role: m.role, created_at: m.at, content: m.content, run_id: m.role === 'assistant' ? m.run_id ?? null : null })) } }
       if (method === 'PATCH') {
-        const patch = body as { title?: string; archived?: boolean }
+        const patch = body as { title?: string; archived?: boolean; archived_at?: string }
         if (patch.title) row.title = patch.title
-        if (patch.archived !== undefined) row.archived_at = patch.archived ? row.updated_at : null
+        if (patch.archived !== undefined) row.archived_at = patch.archived ? patch.archived_at ?? row.updated_at : null
       }
       return { ok: true, data: session(row) }
     })
@@ -1099,6 +1099,46 @@ describe('R-31b', () => {
     expect((await next.get(chat.id))?.messages.slice(-2)).toMatchObject([user(question), { ...reply('公开答复'), web_sources: [source] }])
   })
 
+  it.each([null, 'run_task', 'run_schedule'])('uses v3 reply ownership after restart (%s)', async run_id => {
+    const old = seed('chat_a')
+    const backend = daemon()
+    const reply = { ...old.messages[1], run_id }
+    createChatHistoryStore(dir).save({ ...old, messages: [old.messages[0], reply] })
+    backend.records.set(old.id, { ...old, messages: [old.messages[0], { ...reply, run_id: run_id ?? 'run_old' }] })
+    await backend.launch().start()
+    const again = backend.launch()
+    await again.start()
+    const read = vi.fn(async (_: string, ids: readonly string[]) => ids.length ? 'unknown' as const : 'ordinary' as const)
+    const execFile = vi.fn(async () => ({ stdout: '{"ok":true,"items":[{"title":"公告","url":"https://example.org/news","text":"你好"}]}', stderr: '' }))
+    const result = await searchPublicWeb({ query: '你好', sessionId: old.id, runIds: [] },
+      { executable: 'mock', history: again.get, reader: { read }, execFile })
+    expect(read).toHaveBeenCalledWith(old.id, run_id ? [run_id] : [])
+    expect(result.ok).toBe(run_id === null)
+    expect(execFile).toHaveBeenCalledTimes(run_id ? 0 : 1)
+    backend.records.get(old.id)!.messages.push({ ...reply, run_id: 'run_new' })
+    expect((await again.get(old.id))?.messages.at(-1)).toMatchObject({ run_id: 'run_new' })
+  })
+
+  it('keeps failed model notices on the desktop across import, gap filling and restart', async () => {
+    const backend = daemon()
+    for (const delivered of [true, false]) {
+      const old = seed(delivered ? 'chat_sent' : 'chat_failed')
+      const question = { ...old.messages[0], delivered }
+      const notice = { ...old.messages[1], content: 'The local model is not available right now. Please try again in a moment.', latency: null }
+      createChatHistoryStore(dir).save({ ...old, messages: [question, notice, ...old.messages] })
+      if (!delivered) backend.records.set(old.id, { ...old, messages: [question, ...old.messages] })
+    }
+    await backend.launch().start()
+    const again = backend.launch()
+    await again.start()
+    for (const [id, row] of backend.records) {
+      expect(row.messages.map(m => m.content)).toEqual(['你好', '你好', 'hi'])
+      const messages = (await again.get(id))!.messages
+      expect(messages[1].content).toContain('The local model')
+      expect(messages[3]).toMatchObject({ content: 'hi', latency: { totalMs: 12 } })
+    }
+  })
+
   it('repairs a chat-created session with a blank title, a middle gap and archive state', async () => {
     const old = seed('chat_a')
     const backend = daemon()
@@ -1108,11 +1148,14 @@ describe('R-31b', () => {
     const transcript = [...old.messages, ...old.messages.map(m => ({ ...m, content: '联网' })), ...later]
     legacy.save({ ...old, messages: transcript })
     legacy.setTitle(old.id, '手动改名', 'user')
-    legacy.organize(old.id, { archived: true })
+    const archived_at = legacy.organize(old.id, { archived: true })!.archived_at
+    seed('chat_new', '2026-11-09T00:00:00Z')
+    const order = legacy.list().map(r => r.id)
     const history = backend.launch()
     await history.start()
     expect(await history.kernel()).toBe(true)
-    expect(backend.records.get(old.id)).toMatchObject({ title: '手动改名', archived_at: old.updated_at })
+    expect(backend.records.get(old.id)).toMatchObject({ title: '手动改名', archived_at })
+    expect((await history.list()).map(r => r.id)).toEqual(order)
     const again = backend.launch()
     await again.start()
     expect(await again.setTitle(old.id, '覆盖', 'prompt')).toMatchObject({ title: '手动改名', title_source: 'user' })

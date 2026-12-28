@@ -273,14 +273,14 @@ export function newConversation(input: Pick<ChatHistoryRecord, 'title' | 'title_
   }
 }
 
-function displayState(record: ChatHistoryRecord, prior?: ChatDisplayState, migrating = false): ChatDisplayState {
-  const details = prior?.details ?? {}
+function displayState(record: ChatHistoryRecord, prior?: ChatDisplayState, migrating?: ChatDisplayState['details']): ChatDisplayState {
+  const details = migrating ?? prior?.details ?? {}
   record.messages.forEach((m, i) => {
     if (m.role === 'assistant' && (m.latency || m.web_sources || (migrating && m.run_id))) {
       details[i] = { ...details[i], latency: m.latency ?? undefined, web_sources: m.web_sources }
       if (migrating && m.run_id) details[i].legacy_run_id = m.run_id
     }
-    if (m.role === 'user' && !m.delivered) details[i] = { delivered: false }
+    if (m.role === 'user' && !m.delivered) details[i] = { ...details[i], delivered: false }
   })
   const { group_id, pending, title_source, initiator, unseen } = record
   const { id, title, created_at, updated_at, archived_at } = record
@@ -379,7 +379,7 @@ export function createChatHistoryStore(dir: string, sessions?: Map<string, Sessi
       if (!renamed) fs.rmSync(temp, { force: true })
     }
   }
-  const write = (record: ChatHistoryRecord, migrating = false): void => {
+  const write = (record: ChatHistoryRecord, migrating?: ChatDisplayState['details']): void => {
     const body = JSON.stringify(sessions ? displayState(record, readDisplay(record.id), migrating) : record)
     if (Buffer.byteLength(body) > MAX_RECORD_BYTES) throw new Error('Chat history record too large')
     replace(fileOf(record.id), tempOf(record.id), body)
@@ -488,14 +488,18 @@ export function createChatHistoryStore(dir: string, sessions?: Map<string, Sessi
     },
     decorate(id: string, messages: ChatHistoryMessage[]) {
       const details = readDisplay(id)?.details
-      return messages.map((m, i) => {
+      return messages.flatMap((m, i): ChatHistoryMessage[] => {
         const d = details?.[i]
-        if (!d) return m
-        return m.role === 'user' ? { ...m, delivered: d.delivered ?? m.delivered }
-          : parseMessage({ ...m, run_id: m.run_id ?? d.legacy_run_id ?? null, latency: d.latency ?? null, web_sources: d.web_sources })
+        if (!d) return [m]
+        if (m.role === 'user') {
+          const user = { ...m, delivered: d.delivered ?? m.delivered }
+          return d.notice ? [user, { role: 'assistant', ...d.notice, run_id: null, latency: null }] : [user]
+        }
+        const run_id = m.run_id === d.legacy_chat_run_id ? null : m.run_id ?? d.legacy_run_id ?? null
+        return [parseMessage({ ...m, run_id, latency: d.latency ?? null, web_sources: d.web_sources })]
       })
     },
-    keepDisplay(record: ChatHistoryRecord, migrating = false): void {
+    keepDisplay(record: ChatHistoryRecord, migrating?: ChatDisplayState['details']): void {
       if (!sessions) throw new Error('Expected display store')
       write(record, migrating)
     },

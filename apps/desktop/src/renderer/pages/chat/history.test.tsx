@@ -148,12 +148,15 @@ describe('chat history', () => {
   })
 
   it('opens a saved conversation and continues it under the same session_id', async () => {
-    saved.set('chat_old_1', stored('chat_old_1', '旧话题', '2026-11-07T10:00:02.000Z'))
+    const old = stored('chat_old_1', '旧话题', '2026-11-07T10:00:02.000Z')
+    old.messages.push({ role: 'assistant', content: '本地模型暂时不可用，请稍后再试。', at: old.updated_at, run_id: null, latency: null })
+    saved.set(old.id, old)
     renderBoth()
     fireEvent.click(await within(await findHistoryList()).findByRole('button', { name: '旧话题' }))
     expect(showChat).toHaveBeenCalled()
     await waitFor(() => expect(screen.getByText('答：旧话题')).toBeInTheDocument())
     expect(screen.getByText('未发送')).toBeInTheDocument()
+    expect(screen.getByText('本地模型暂时不可用，请稍后再试。')).toBeInTheDocument()
     // Opening alone writes nothing.
     expect(chatHistory.save).not.toHaveBeenCalled()
 
@@ -167,7 +170,7 @@ describe('chat history', () => {
       { role: 'assistant', content: '答：旧话题' },
       { role: 'user', content: '接着问' },
     ])
-    await waitFor(() => expect(saved.get('chat_old_1')?.messages).toHaveLength(5))
+    await waitFor(() => expect(saved.get('chat_old_1')?.messages).toHaveLength(6))
   })
 
   it('deleting the open conversation starts a new chat; deleting another keeps it', async () => {

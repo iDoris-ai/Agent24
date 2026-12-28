@@ -3539,6 +3539,11 @@ export interface components {
             title?: string;
             /** @description true archives; false clears archived_at. */
             archived?: boolean;
+            /**
+             * Format: date-time
+             * @description Original archive time during migration. Only valid with archived true. An existing archive time is preserved.
+             */
+            archived_at?: string;
         };
         /**
          * @description State machine (only legal transitions):
