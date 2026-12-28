@@ -534,12 +534,13 @@ mod tests {
     }
 
     #[test]
-    fn os_command_is_unavailable_without_daemon_elevation_support() {
-        let result = Cli::try_parse_from(["agent24", "os", "command", "agentear", "speak"]);
-        assert_eq!(
-            result.err().map(|e| e.kind()),
-            Some(clap::error::ErrorKind::InvalidSubcommand)
-        );
+    fn os_command_defaults_to_an_empty_object() {
+        assert!(matches!(
+            parsed_os(&["command", "agentear", "speak"]),
+            OsAction::Command { name, command, body }
+                if name == "agentear" && command == "speak" && body == "{}"
+        ));
+        assert!(Cli::try_parse_from(["agent24", "os", "command", "agentear"]).is_err());
     }
 
     #[test]
