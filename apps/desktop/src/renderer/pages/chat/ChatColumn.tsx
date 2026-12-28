@@ -58,6 +58,7 @@ export function ChatColumn({ conversation, model, document, facts, documents }: 
       onConfirm: () => {
         deleteConversation(id).catch((err: unknown) => {
           if (err instanceof Error && err.message === TASKS_NOT_STOPPED) setTold(t('history.tasksNotStopped'))
+          else setTold(t(String(err).includes('session_conflict') ? 'history.deleteConflict' : 'history.deleteFailed'))
         })
       },
     })

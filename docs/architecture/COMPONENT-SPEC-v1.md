@@ -112,7 +112,12 @@
 
 | 编号 | 日期 | 模块 | 卡点（引乙的卡点编号） | 裁决：改标准 / 改模块 | 具体改动（改了甲的哪一节，或模块方改什么） | 影响到的其他模块 |
 |---|---|---|---|---|---|---|
-| — | — | — | — | — | — | — |
+| J-1 | 2026-12-28 | 全部模块 | 甲.9 启动时机 | 改标准（已写入甲.9） | 启动时机只设 `on_demand`、`background` 两档，是作者提出的懒加载要求：打开应用只有内核和基础对话，其他用到才加载 | 全部模块 |
+| J-2 | 2026-12-28 | Sin90、Hyphae | 丁问题 4 | 按现标准，模块声明档位 | Sin90 提醒与 Hyphae 消息未点开页面也照常工作：两者声明 `start: background` | 乙.6、乙.10 |
+| J-3 | 2026-12-28 | 用户 MCP | M-1（丁问题 5） | 按现标准，不改 | 远程 MCP 属形态 5「MCP」的另一种传输，不归形态 4 | 乙.1 |
+| J-4 | 2026-12-28 | 方舟 | A-1（丁问题 1） | 改模块侧处理，内核不加认领特例 | 升级时运行时重下一次（约 10 MB），资料包经 `content_dir: library` 原地沿用、不重下。作者：「自己安排」 | 无 |
+| J-5 | 2026-12-28 | 知识库 | K-1（丁问题 2） | 待定（按下面的理解写 ADR） | 作者：「lite 版可以」。理解为：轻量的本地知识库能力可算内核职责，完整版 WeKnora 为外部模块。**此为理解，待作者纠正** | 乙.2、乙.7 |
+| J-6 | 2026-12-28 | 外部团队签名的模块包 | 丁问题 3 | 按现标准（甲.3），不改 | 外部团队不能声明常驻服务，只能做领域包 | 无 |
 
 ## 甲.8 检查脚本（棘轮）
 
@@ -161,10 +166,10 @@
 |---|---|
 | 形态 | 5 MCP server。建议档位：`on_demand` |
 | 今天的专用代码 | 没有按某个 server 名写的分支（`d/mcp.rs`、`cr/agent24-mcp` 按 `mcp.json` 通用发现），这部分合规。功能差距（已核实）：`cr/agent24-mcp` 只有 stdio 子进程一种传输（rmcp 3.12.1，features `client`/`server`/`transport-child-process`/`transport-io`）；只接了 tools，没有 resources、prompts、服务端通知；`protocolVersion` 只记录不比较。启动时同步挂载（甲.9 现状） |
-| 按标准要改什么 | 作者要求支持 2026-07-28 版协议与服务端事件通知，分三片：**MCP-1** 调研核实——读 modelcontextprotocol.io 上 2026-07-28 规范与变更记录原文、rmcp 当前版本对该版的支持情况，产出差距表（传输、生命周期与版本协商、通知、resources/prompts、鉴权），本文凡涉及协议细节的地方待 MCP-1 核实后再写。**MCP-2** 升级协议版本并加远程传输（Streamable HTTP，具体要求待 MCP-1 核实）；版本协商不再只记录；连接改按需（甲.9）。**MCP-3** 事件通知——服务端通知（如工具列表变化、资源更新，清单待 MCP-1 核实）进入内核事件流；工具列表变化后重新生成工具并照常走统一审批，任何通知都不能绕过工具流水线直接执行 |
-| `mcp.json` 扩展 | 每个 server 二选一：`{command, args, env}`（stdio，现状）或 `{url, auth?}`（远程）。`auth` 只存钥匙串引用（如 `{"type": "bearer", "keychain": "<条目名>"}`），凭据存 macOS 钥匙串，不落明文；OAuth 等方式待 MCP-1 核实 |
-| 已知卡点 | **M-1** 远程 MCP 服务在五种形态里算「MCP」的另一种传输，还是算「远端服务」：见丁问题 5 |
-| 验收 | MCP-1：差距表每行有规范原文出处。MCP-2：夹具远程 MCP server 写进 `mcp.json`，不改代码即可列出工具并经审批调用；stdio 现有测试不变；内核启动不再等待 MCP 挂载。MCP-3：夹具 server 发出工具列表变化通知后，新工具出现在下一次运行里且调用仍需审批；CS-1 不新增基线 |
+| 按标准要改什么 | 作者要求支持 2026-07-28 版协议与服务端事件通知。**MCP-1** 调研已完成（`MCP-1-GAP-2026-12-28.md`，勘误见文首）。分片与顺序以 [MCP-DECISIONS-2026-12-28](MCP-DECISIONS-2026-12-28.md) 第⑥节为准：**D①** 对外接口（`agent24 mcp` / `agent24 acp` 两个转接程序）只能看自己发起的运行 + 禁止 SDK 自动重发（安全修复，进行中，`ab/ui-peerscope`）；**D②** rmcp 升级、保持现有行为，取消语义，服务端身份字段；**D③** 连接改按需（甲.9）：冷启动发现入口、工具快照、授权绑定工具定义指纹；**D④** 新版探测 + 旧版回退 + 缓存 + 个别服务手动指定旧版。重构之后再排：调用期间的进度通知、工具列表订阅与动态替换、远程客户端（令牌）、补输入交互。任何通知都不能绕过工具流水线直接执行 |
+| `mcp.json` 扩展 | 现在只加 D④ 需要的「手动指定旧版」。远程客户端（重构之后）时每个 server 二选一：`{command, args, env}`（stdio，现状）或 `{url, auth?}`；`auth` 只存钥匙串引用（如 `{"type": "bearer", "keychain": "<条目名>"}`），不落明文。作者裁决只用令牌，不接 OAuth |
+| 已知卡点 | **M-1** 已裁决（甲.7 J-3）：远程 MCP 属「MCP」形态的另一种传输 |
+| 验收 | D①：两个独立客户端互相看不到对方的运行；返回只带 `requestState` 的 `input_required` 时只发一次业务请求。D②：stdio 现有测试不变；取消后代理及时停止轮询。D③：内核启动不再等待 MCP 挂载；空缓存、过期缓存、慢服务三场景下基础对话立即可用；工具定义指纹变化后旧长期授权与风险覆盖不再生效。D④：纯新版、旧版明确拒绝、忽略 discover、无共同版本、迟到响应五类夹具版本判定正确、不重复执行工具。各片 CS-1 不新增基线 |
 
 ## 乙.2 知识库远端
 
@@ -235,7 +240,7 @@
 
 | 行 | 内容 |
 |---|---|
-| 形态 | 1 领域包。建议档位：`background`（待作者确认，丁问题 4） |
+| 形态 | 1 领域包。建议档位：`background`（作者 2026-12-28 已裁决，见甲.7 J-2） |
 | 今天的专用代码 | `d/briefing.rs`（579，简报，R-20）、`d/module_notify.rs:39`（`LEGACY_MODULE`，R-19）；`openapi.yaml` 7 个 `/sin90/*` 路径与 schema；`cli/main.rs:3592` `BUNDLED_OS_NAMES`；外壳 `desk/sin90-key.ts:26-73`（读模块私钥）、`desk/sin90-write.ts`（写操作表）、`desk/backend-proxy.ts:74-82,131-189`（操作白名单） |
 | 按标准要改什么 | 待裁决后定。方向：模块声明操作（甲.6 第 8 条），内核与外壳删写死的表；写授权改用内核令牌与委托 |
 | 已知卡点 | **S-1**（N1）操作访问要求怎样表达现有权限边界：风险枚举是 `Read/WriteLocal/Exec/External`（`cr/agent24-protocol/src/types.rs:1193-1218`），没有「不可逆」；现有路由另有提权 GET、仅 ProductHost、需模块委托等区别（`d/capabilities/route_policy.rs:83,201`、`middleware.rs:42-65,394-407,432-459`）。**S-2**（N2）`{name, method, path, risk}` 不足以描述复合写操作与授权信息（`desk/sin90-write.ts:72-108`）。**S-3**（N6）旧版 Sin90 没有操作声明时桌面如何兼容。**S-4** 写授权依赖桌面读出的 actor key（`x-sin90-actor-key`，`d/briefing.rs:35`） |
@@ -275,7 +280,7 @@
 
 | 行 | 内容 |
 |---|---|
-| 形态 | 2 常驻服务。建议档位：`background`（待作者确认，丁问题 4） |
+| 形态 | 2 常驻服务。建议档位：`background`（作者 2026-12-28 已裁决，见甲.7 J-2） |
 | 今天的专用代码 | 约 1.15 万行：`d/hyphae_install.rs`（238）、`cr/agent24-comm`（约 9000）、`d/comm_routes.rs`（1151）、`d/inbound/hyphae_source.rs`（998）、`d/inbound/service.rs:545-551`、`admit.rs:31,41,51`、`inbound/routes.rs:48-49`、`cr/agent24-agent/src/run_manager/session.rs:372`（`INBOUND_SOURCE_CHANNELS = ["hyphae","wechat","remote"]`）、`d/server/serve.rs:261-274`、`serve_steps.rs:1222-1227`、`elevation_summaries.rs:636-640`、`cli/service.rs:321`；`openapi.yaml` 28 个 `/comm/*`；`cli/comm_groups.rs`；`d/component_routes.rs:673` `hyphae_item` |
 | 按标准要改什么 | 待裁决后定 |
 | 已知卡点 | **H-1**（N5）发布物是裸二进制（`d/hyphae_install.rs:19,54-67,186-212`、`cr/agent24-comm/hyphae.lock.json:2-22`），通用安装器只解 tar.gz（`comp/src/install.rs:621-624`）；复核建议 Hyphae 改发 tar.gz。**H-2** 专属 HOME、密码、启动偏好（`d/comm_routes.rs:796-802`、`cr/agent24-comm/src/daemon.rs:748-786`）。**H-3** 自动启动前契约握手（`comm_routes.rs:529-554`）。**H-4**（N3）入站来源要绑定已验证模块身份并签发受限回调能力（`d/capabilities/bridge.rs:1-3`、`d/inbound/routes.rs:179-198`）。**H-5**（N1）身份导出导入仅 ProductHost（`middleware.rs:42-65,394-407`）、发消息需提权（`route_policy.rs:201`）。**H-6**（N6）`/comm/*` 的桌面与 CLI 调用方需要同片切换（`desk/backend-proxy.ts:74-82,131-149`、`cli/comm_groups.rs:91-215`） |
@@ -295,23 +300,23 @@
 | **CS-3** | 身份目录 | 新 `comp/src/identity.rs`（甲.4 三种记录，来源：内嵌锁 + 现有内置名）；`cr/agent24-attach/src/attached.rs:165-173,772`、`d/domain.rs:502-506,606`、`d/component_manifest.rs:133-148`、`d/component_routes.rs:763,1069,1156` 改查身份目录 | 现有受保护名的附着登记仍被拒；Documents 合法来源登记仍成功（认领）；同 id 第二个实例被拒；`mcp-*` 保护不变 | M |
 | **CS-4** | 通用内容接口 + 界面地址投影 + 启动时机调度（端到端同片切桌面） | `comp/src/resident/ark/packs.rs` → `comp/src/resident/content.rs`（按锁的 `content`）；`d/component_routes/ark_packs.rs` → `content.rs`（`GET /components/{id}/content`、`POST …/content/{item}/download\|cancel`、`DELETE …/content/{item}`）；`operations.rs`（`ComponentContentDownload` 取代 `ArkPackDownload`）、`route_policy.rs`、`first_party.rs:445-450,846`（删除改通用提权摘要）、`server.rs`；`d/component_routes.rs` 组件状态按甲.5 加 `ui.url` 投影；常驻服务按 `start` 调度（`on_demand` 不在内核启动时起，第一次 `start`、内容接口或界面打开时起；`background` 在内核就绪后另起任务），未就绪时调用方立即得到 `starting`；`protocol/openapi.yaml` 删方舟路径加通用路径 + 重新生成 `packages/api-client`；`cli` 加 `components content`，删 `cli/ark.rs`；桌面 `desk/ark/ark-component.ts` 改调通用接口、从 `ui.url` 取地址 | 现有 `packs/tests.rs` 对通用路由全过；桥与模块令牌调用写操作 403；`node scripts/tui-coverage.mjs` 无未登记；服务模式下桌面方舟页列表、下载、取消、删除、打开阅读器可用（截图）；内核就绪时方舟未启动，打开方舟页后才启动；方舟启动中调用返回 `starting` 而非超时。方舟资料包路由与 `agent24 ark` 尚未发布，直接删 | M |
 
-顺序：CS-0 → CS-1 → CS-2 → CS-3、CS-4（可并行）→ 乙.3 的 ARK-1。乙.1 的 MCP-1 可立即开始（只读调研），MCP-2、MCP-3 在 CS-1 之后；乙.2 的 KR-1、KR-2 可在 CS-1 之后随时做。
+顺序：CS-0 → CS-1 → CS-2 → CS-3、CS-4（可并行）→ 乙.3 的 ARK-1。乙.1 的 MCP-1 已完成；D① 是安全修复，不受 CS-1 约束；D②–D④ 在 CS-1 之后（见 MCP-DECISIONS 第⑥节）；乙.2 的 KR-1、KR-2 可在 CS-1 之后随时做。
 
 ---
 
 # 丁、需要作者拍板的问题（核心标准、前三个模块与启动时机）
 
-**问题 1：方舟升级时，旧版下载的运行时怎么办？**
+**问题 1：方舟升级时，旧版下载的运行时怎么办？**　【已裁决 2026-12-28，甲.7 J-4：甲，作者「自己安排」】
 0.7.15 把方舟运行时装在旧目录，新标准的通用安装器认不出来。甲：升级后重新下载一次运行时（约 10 MB，需要联网一次），已下载的资料包原地保留不用重下。乙：内核加一段「认领旧安装」的逻辑，断网也能直接用。**推荐甲**：乙要为一个模块写迁移特例，违背「内核不适配模块」；资料包才是大文件，已经保住了。
 
-**问题 2：知识库算不算内核的事？**
+**问题 2：知识库算不算内核的事？**　【已裁决 2026-12-28，甲.7 J-5：「lite 版可以」，理解待作者纠正】
 标准里内核负责六件事，没有知识库，但现在知识库宿主是内核里最大的子系统之一。甲：写 ADR，把「知识检索」定为内核第七件事，协议客户端和绑定留在内核。乙：按标准当差距，将来把知识库宿主做成模块。**推荐甲**：每次运行都要用，是产品主线。无论选哪个，「先查知识库」那段提示词都改成技能（KR-1）。
 
-**问题 3：外部团队签名的模块包，能不能声明「常驻服务」？**
+**问题 3：外部团队签名的模块包，能不能声明「常驻服务」？**　【已裁决 2026-12-28，甲.7 J-6：甲】
 常驻服务没有沙箱。甲：只有我们自己随内核编译的锁能声明，外部团队只做领域包（macOS 上在沙箱里跑）。乙：信任名单里的团队也可以。**推荐甲**（已按甲写进甲.3）：放开就等于让外部团队在用户机器上不受限地跑程序。
 
-**问题 4：Sin90 的提醒和 Hyphae 的消息，用户没点开它们页面时要不要照常工作？**
+**问题 4：Sin90 的提醒和 Hyphae 的消息，用户没点开它们页面时要不要照常工作？**　【已裁决 2026-12-28，甲.7 J-2：甲】
 按新的懒加载规则，不点开就不加载。甲：要，这两个设为后台启动（`background`），内核就绪后空闲时慢慢起来，到点提醒、收消息照常。乙：不要，点开页面才起，期间提醒和消息都收不到。**推荐甲**：它们本来就是后台职责，点开才工作就失去了意义。
 
-**问题 5：远程 MCP 服务算哪一种形态？**
+**问题 5：远程 MCP 服务算哪一种形态？**　【已裁决 2026-12-28，甲.7 J-3：甲】
 甲：仍算「MCP」形态，只是换了一种传输（HTTP 代替子进程）。乙：算「远端服务」。**推荐甲**：发现工具、按外部风险审批、在 `mcp.json` 里配置，这些和本机 MCP 完全一样，只是连接方式不同；「远端服务」是内核按固定能力协议（如 `knowledge/v1`）调用的服务，管理方式不同，混在一起反而要加分支。
