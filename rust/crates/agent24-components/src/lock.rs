@@ -180,7 +180,7 @@ pub struct Reproducible {
     pub unsigned_sha256: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Localized {
     pub zh: String,

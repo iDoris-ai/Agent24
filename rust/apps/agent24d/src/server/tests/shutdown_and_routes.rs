@@ -87,7 +87,12 @@
     /// `domain.rs` can merge a module into the REAL kernel router — testing the
     /// degraded 503 against a stub router would not show which fallback wins.
     pub(crate) async fn state() -> AppState {
-        state_with_guardian(None).await
+        let mut state = state_with_guardian(None).await;
+        // As the daemon builds it from the embedded locks, on a platform none of them
+        // has an asset for: every such component is listed and none can be run.
+        state.resident_components =
+            Arc::new(crate::component_lifecycle::registry_without_assets());
+        state
     }
 
     pub(crate) async fn state_with_router(router: Arc<ModelRouter>) -> AppState {

@@ -23,13 +23,13 @@ use std::{
     time::Duration,
 };
 
-use serde::{Serialize, Serializer, ser::SerializeStruct};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 use super::{ResidentComponent, ResidentRegistry};
-use crate::lock::Localized;
+use crate::lock::{ComponentLock, Localized};
 
 /// How long a body read may stall before the download fails.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -70,6 +70,29 @@ fn item_id(id: &str) -> bool {
 }
 
 impl ContentCatalog {
+    /// What the lock declares in `content` and `content_dir`; `None` for no content.
+    pub(super) fn from_lock(lock: &ComponentLock) -> Option<Self> {
+        let catalog = Self {
+            dir: lock.content_dir().to_owned(),
+            items: lock
+                .content
+                .iter()
+                .map(|item| ContentItem {
+                    id: item.id.clone(),
+                    file: item.file.clone(),
+                    lang: item.lang.clone(),
+                    default: item.default,
+                    name: item.name.clone(),
+                    summary: item.summary.clone(),
+                    bytes: item.bytes,
+                    url: item.url.clone(),
+                    sha256: item.sha256.clone(),
+                })
+                .collect(),
+        };
+        (!catalog.items.is_empty() && catalog.validate().is_ok()).then_some(catalog)
+    }
+
     fn validate(&self) -> Result<(), String> {
         if !single_segment(&self.dir) || self.dir == ".dl" {
             return Err(format!("content dir is not a single name: {}", self.dir));
@@ -96,14 +119,6 @@ impl ContentCatalog {
     }
 }
 
-fn localized<S: Serializer>(text: &Localized, serializer: S) -> Result<S::Ok, S::Error> {
-    let mut out = serializer.serialize_struct("Localized", 3)?;
-    out.serialize_field("zh", &text.zh)?;
-    out.serialize_field("en", &text.en)?;
-    out.serialize_field("th", &text.th)?;
-    out.end()
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct ContentItemView {
     pub id: String,
@@ -111,9 +126,7 @@ pub struct ContentItemView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
     pub default: bool,
-    #[serde(serialize_with = "localized")]
     pub name: Localized,
-    #[serde(serialize_with = "localized")]
     pub summary: Localized,
     pub bytes: u64,
     pub installed: bool,
@@ -218,9 +231,10 @@ pub(super) fn https_client() -> reqwest::ClientBuilder {
 }
 
 impl ResidentRegistry {
-    /// Give the registered component `id` its content catalog. Until the lock
-    /// schema carries the declaration, this is how a catalog reaches the
-    /// registry; it must be called while the registry is being built.
+    /// Replace the content catalog of the registered component `id`. A catalog
+    /// normally comes from the lock; fixtures need this because a lock only takes
+    /// https content addresses. It must be called while the registry is being built.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn declare_content(&mut self, id: &str, catalog: ContentCatalog) -> Result<(), String> {
         catalog.validate()?;
         let component = self
@@ -248,6 +262,23 @@ impl ResidentComponent {
         if let Some(active) = &self.downloads().active {
             active.cancel.cancel();
         }
+    }
+
+    /// Every content file that is installed now, in the catalog's order.
+    pub(super) fn installed_content_files(&self) -> Vec<PathBuf> {
+        let base = self.base();
+        self.content
+            .iter()
+            .flat_map(|catalog| {
+                let dir = base.join(&catalog.dir);
+                let base = &base;
+                catalog
+                    .items
+                    .iter()
+                    .filter(move |item| item.installed(base, &catalog.dir))
+                    .map(move |item| dir.join(&item.file))
+            })
+            .collect()
     }
 
     fn catalog(&self) -> Result<&ContentCatalog, ContentError> {
