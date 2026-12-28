@@ -412,17 +412,14 @@ pub async fn session(action: SessionAction) -> Result<(), String> {
             Ok(())
         }
         SessionAction::Delete { id, yes } => {
-            reject_blank(&id)?;
-            confirm_delete(
+            delete_flow(
                 &id,
                 yes,
                 std::io::IsTerminal::is_terminal(&std::io::stdin()),
                 &mut std::io::stdin().lock(),
-            )?;
-            let ep = super::connect().await?;
-            let result = delete_session(&ep, &id).await;
-            super::finish(ep).await;
-            result?;
+                super::connect,
+            )
+            .await?;
             println!("已删除会话 {id}");
             Ok(())
         }
@@ -463,6 +460,36 @@ fn confirm_delete(
     } else {
         Err("未确认，已取消，未删除任何内容".to_owned())
     }
+}
+
+/// 删除前的门：空 id 与确认都在这里，先于任何连接或请求。
+fn gate_delete(
+    id: &str,
+    yes: bool,
+    interactive: bool,
+    input: &mut impl std::io::BufRead,
+) -> Result<(), String> {
+    reject_blank(id)?;
+    confirm_delete(id, yes, interactive, input)
+}
+
+/// `session delete` 的完整流程；`connect` 由调用方注入，门没过就不会被调用。
+async fn delete_flow<F, Fut>(
+    id: &str,
+    yes: bool,
+    interactive: bool,
+    input: &mut impl std::io::BufRead,
+    connect: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<crate::Endpoint, String>>,
+{
+    gate_delete(id, yes, interactive, input)?;
+    let ep = connect().await?;
+    let result = delete_session(&ep, id).await;
+    super::finish(ep).await;
+    result
 }
 
 async fn delete_session(ep: &crate::Endpoint, id: &str) -> Result<(), String> {
@@ -1333,7 +1360,58 @@ mod tests {
 
     #[test]
     fn session_delete_parses() {
-        crate::Cli::try_parse_from(["agent24", "session", "delete", "chat_x"]).unwrap();
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["agent24", "session", "delete", "chat_x"];
+            argv.extend_from_slice(args);
+            match crate::Cli::try_parse_from(argv).unwrap().command {
+                crate::Command::Session {
+                    action: SessionAction::Delete { yes, .. },
+                } => yes,
+                _ => panic!("not session delete"),
+            }
+        };
+        assert!(!parse(&[]));
+        assert!(parse(&["--yes"]));
+    }
+
+    #[test]
+    fn gate_delete_refuses_non_interactive_without_yes() {
+        let mut empty = std::io::Cursor::new(Vec::new());
+        assert!(gate_delete("s1", false, false, &mut empty).is_err());
+        assert!(gate_delete("s1", true, false, &mut empty).is_ok());
+        assert!(gate_delete("  ", true, false, &mut empty).is_err());
+    }
+
+    #[tokio::test]
+    async fn delete_flow_sends_no_request_without_confirmation() {
+        let (port, hit) = stub("204 No Content", "");
+        let mut empty = std::io::Cursor::new(Vec::new());
+        let err = delete_flow("chat_x", false, false, &mut empty, || async move {
+            Ok(endpoint(port))
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("--yes"), "{err}");
+        assert!(hit.lock().unwrap().is_empty(), "request was sent");
+        let mut no = std::io::Cursor::new(b"n\n".to_vec());
+        assert!(
+            delete_flow("chat_x", false, true, &mut no, || async move {
+                Ok(endpoint(port))
+            })
+            .await
+            .is_err()
+        );
+        assert!(hit.lock().unwrap().is_empty(), "request was sent");
+        delete_flow("chat_x", true, false, &mut empty, || async move {
+            Ok(endpoint(port))
+        })
+        .await
+        .unwrap();
+        assert!(
+            hit.lock()
+                .unwrap()
+                .starts_with("DELETE /api/v1/sessions/chat_x HTTP/1.1")
+        );
     }
 
     #[test]

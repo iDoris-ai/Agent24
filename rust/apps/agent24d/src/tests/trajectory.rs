@@ -223,6 +223,7 @@ async fn session_exists(router: &Router, token: &str, id: &str) -> StatusCode {
 async fn session_delete_is_everyday_for_host_and_denied_to_bridges_and_modules() {
     let mut state = tests::state_with_session_memory().await;
     state.enable_capability_auth(crate::capabilities::CapabilityStore::new("daemon-test"));
+    state.dev_wechat_events = true;
     let store = state.capabilities.as_ref().unwrap();
     let shell_auth = enrolled_shell(&state);
     let (component, _, _) =
@@ -285,6 +286,20 @@ async fn session_delete_is_everyday_for_host_and_denied_to_bridges_and_modules()
             "{who}"
         );
     }
+    // 对照：同一个组件令牌对它被允许的请求不是 403，说明上面的 403 不是笼统拒绝。
+    let ingest = Request::post("/api/v1/inbound/events")
+        .header(header::AUTHORIZATION, format!("Bearer {component}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"id": "wechat:1", "actor": "nobody", "at": "2026-12-28T00:00:00Z", "text": "hi"})
+                .to_string(),
+        ))
+        .unwrap();
+    let ingest_status = router.clone().oneshot(ingest).await.unwrap().status();
+    assert!(
+        ingest_status.is_success(),
+        "component ingest: {ingest_status}"
+    );
     let status = router
         .clone()
         .oneshot(delete(&shell.secret))
