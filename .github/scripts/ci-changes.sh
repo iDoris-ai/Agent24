@@ -41,6 +41,9 @@ while IFS= read -r f; do
   case "$f" in
     rust/*)
       rust=true contract_rust=true ;;
+    # Module id discovery also reads locks and legacy pins outside rust/.
+    *.lock.json | locks/expected/* | */locks/expected/* | apps/desktop/*[.-]pin.json | apps/desktop/*[.-]pin.ts)
+      rust=true ;;
   esac
   case "$f" in
     rust/apps/agent24-cli/*)
