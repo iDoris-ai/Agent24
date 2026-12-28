@@ -457,7 +457,7 @@ async fn verify(ep: &Endpoint) -> Result<Value, Failure> {
 async fn execute(action: IdorisAction, json_output: bool) -> Result<Value, Failure> {
     let (method, path, body) = match action {
         IdorisAction::Status(_) => (Method::GET, "/api/v1/idoris/status", None),
-        IdorisAction::Engines(_) => (Method::GET, ENGINES_PATH, None),
+        IdorisAction::Engines(_) => (Method::GET, "/api/v1/idoris/engines", None),
         IdorisAction::Candidates(_) => (Method::GET, "/api/v1/idoris/omlx/candidates", None),
         IdorisAction::Install { yes, .. } => {
             consent(
@@ -522,8 +522,7 @@ async fn execute(action: IdorisAction, json_output: bool) -> Result<Value, Failu
                 serde_json::to_value(status).map_err(|_| Failure::local("invalid_response"))?;
             // Engine health is optional. A failed lookup must not hide lifecycle status.
             if show_reasons
-                && let Ok(response) =
-                    request(&ep, Method::GET, ENGINES_PATH, None, None).await
+                && let Ok(response) = request(&ep, Method::GET, ENGINES_PATH, None, None).await
                 && let Ok(health) = decode::<Engines>(response).await
             {
                 value["engines"] = json!(health.engines);
