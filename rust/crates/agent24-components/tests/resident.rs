@@ -14,18 +14,33 @@ use flate2::{Compression, write::GzEncoder};
 use sha2::{Digest, Sha256};
 use std::{fs, os::unix::fs::DirBuilderExt, path::Path, sync::Arc, time::Duration};
 
+#[path = "support/python.rs"]
+mod python;
+
 const ASSET: &str = "fake-v1.0.0.tar.gz";
+
 // `exec` keeps the server as the group leader the kernel signals.
-const SERVER: &[u8] = b"#!/bin/sh\nexec python3 -m http.server \"$2\" --bind 127.0.0.1\n";
+fn server() -> Vec<u8> {
+    python::script("#!/bin/sh\nexec @HTTP_SERVER@ \"$2\"\n")
+}
 
 // The leader starts the server as a helper that ignores SIGTERM, then leaves at once
 // on SIGTERM itself (or on its own after `$3` seconds, when given).
-const FORKING: &[u8] =
-    b"#!/bin/sh\ntrap '' TERM\npython3 -m http.server \"$2\" --bind 127.0.0.1 &\n\
-echo $! > helper.pid\ntrap 'exit 0' TERM\nif [ -n \"$3\" ]; then sleep \"$3\"; exit 0; fi\nwait\n";
+fn forking() -> Vec<u8> {
+    python::script(
+        r#"#!/bin/sh
+trap '' TERM
+@HTTP_SERVER@ "$2" &
+echo $! > helper.pid
+trap 'exit 0' TERM
+if [ -n "$3" ]; then sleep "$3"; exit 0; fi
+wait
+"#,
+    )
+}
 
 fn archive() -> Vec<u8> {
-    archive_of(SERVER)
+    archive_of(&server())
 }
 
 fn archive_of(script: &[u8]) -> Vec<u8> {
@@ -122,7 +137,7 @@ async fn fake_component_installs_starts_is_ready_and_stops() {
     );
     assert_eq!(
         fs::read(root.join("fake/releases/1.0.0/fake-server")).unwrap(),
-        SERVER
+        server()
     );
     assert!(matches!(
         fake.stop().await,
@@ -230,7 +245,7 @@ async fn installed(script: &[u8], extra: &[&str]) -> (tempfile::TempDir, Residen
 
 #[tokio::test(flavor = "multi_thread")]
 async fn restart_rejects_a_modified_executable() {
-    let (dir, registry) = installed(SERVER, &[]).await;
+    let (dir, registry) = installed(&server(), &[]).await;
     let fake = registry.get("fake").unwrap();
     fake.start().await.unwrap();
     fake.stop().await.unwrap();
@@ -270,11 +285,13 @@ async fn start_clears_parent_environment() {
         assert!(status.success());
         return;
     }
-    let script = br#"#!/bin/sh
+    let script = python::script(
+        r#"#!/bin/sh
 echo "${AGENT24_TEST_PARENT_ONLY+inherited}" > env-check
-exec python3 -m http.server "$2" --bind 127.0.0.1
-"#;
-    let (dir, registry) = installed(script, &[]).await;
+exec @HTTP_SERVER@ "$2"
+"#,
+    );
+    let (dir, registry) = installed(&script, &[]).await;
     let fake = registry.get("fake").unwrap();
     fake.start().await.unwrap();
     fake.stop().await.unwrap();
@@ -284,7 +301,7 @@ exec python3 -m http.server "$2" --bind 127.0.0.1
 
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_starts_reject_the_second_start_while_ready() {
-    let (_dir, registry) = installed(SERVER, &[]).await;
+    let (_dir, registry) = installed(&server(), &[]).await;
     let fake = registry.get("fake").unwrap();
     let (a, b) = tokio::join!(fake.start(), fake.start());
     let current = fake.status();
@@ -310,7 +327,7 @@ fn helper_alive(dir: &Path) -> bool {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_takes_the_helper_the_leader_left_behind() {
-    let (dir, registry) = installed(FORKING, &[]).await;
+    let (dir, registry) = installed(&forking(), &[]).await;
     let fake = registry.get("fake").unwrap();
     let port = fake.start().await.unwrap().port.unwrap();
     assert!(helper_alive(dir.path()));
@@ -322,7 +339,7 @@ async fn stop_takes_the_helper_the_leader_left_behind() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_leader_that_exits_on_its_own_takes_its_helper_with_it() {
-    let (dir, registry) = installed(FORKING, &["2"]).await;
+    let (dir, registry) = installed(&forking(), &["2"]).await;
     let fake = registry.get("fake").unwrap();
     let port = fake.start().await.unwrap().port.unwrap();
     assert!(helper_alive(dir.path()));
