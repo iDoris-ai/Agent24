@@ -152,9 +152,26 @@ export function createDesktopHistory(dir: string, request: Request) {
     known.clear()
     legacyOnly.clear()
     for (const { id } of [...old, ...display.cachedSummaries()]) known.add(id)
+    const emptyMarkers = new Map<string, string[]>()
     for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
       const id = /^(.+)\.json\.(?:[0-9]+\.)?imported$/.exec(name)?.[1]
-      if (id && CHAT_HISTORY_ID.test(id)) known.add(id)
+      if (!id || !CHAT_HISTORY_ID.test(id) || known.has(id)) continue
+      const marker = path.join(root, name)
+      const stat = fs.statSync(marker)
+      if (!stat.isFile()) continue
+      if (stat.size > 0) known.add(id)
+      else emptyMarkers.set(id, [...(emptyMarkers.get(id) ?? []), marker])
+    }
+    // 0.7.15 left empty upload markers after delete/clear. Check all backups
+    // first, and never infer deletion from an unreadable JSON file.
+    for (const [id, markers] of emptyMarkers) {
+      if (known.has(id) || fs.existsSync(file(id))) continue
+      try {
+        const response = await request({ method: 'DELETE', path: `${base}/${id}` })
+        if (response.ok || response.status === 404) {
+          for (const marker of markers) fs.unlinkSync(marker)
+        }
+      } catch { /* Keep the marker for the next startup. */ }
     }
     await refresh()
     const records: ChatHistoryRecord[] = []
@@ -178,7 +195,7 @@ export function createDesktopHistory(dir: string, request: Request) {
         moved.set(original, backup)
         display.keepDisplay(record, true)
       }
-      // Include marker-only imports and upgrade older v4 state with a snapshot.
+      // Restore snapshots for sessions known only through migration backups.
       for (const session of sessions.values()) display.cacheSession(session)
     } catch (error) {
       for (const [original, backup] of moved) fs.renameSync(backup, original)

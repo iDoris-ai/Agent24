@@ -1195,22 +1195,96 @@ describe('R-31b', () => {
     expect(backend.records.size).toBe(0)
   })
 
-  it('F1 only lists and clears v3, marked and newly created desktop chats across restarts', async () => {
+  it('F1 excludes empty markers and keeps migrated and new desktop chats across restarts', async () => {
     const backend = daemon()
     const old = seed('chat_keep')
     for (const id of ['chat_gone', 'chat_cli', 'chat_marked']) backend.records.set(id, { ...old, id })
     fs.writeFileSync(path.join(root(), 'chat_marked.json.imported'), '')
     const history = backend.launch()
     await history.start()
-    expect((await history.list()).map(r => r.id).sort()).toEqual(['chat_keep', 'chat_marked'])
+    expect((await history.list()).map(r => r.id)).toEqual(['chat_keep'])
+    expect(fs.existsSync(path.join(root(), 'chat_marked.json.imported'))).toBe(false)
+    expect(fs.existsSync(path.join(root(), 'chat_marked.json'))).toBe(false)
     expect(await history.get('chat_gone')).toBeNull()
     await history.append({ ...old, id: 'chat_new', messages: [] })
-    fs.unlinkSync(path.join(root(), 'chat_marked.json.imported'))
     const next = backend.launch()
     await next.start()
-    expect((await next.list()).map(r => r.id).sort()).toEqual(['chat_keep', 'chat_marked', 'chat_new'])
+    expect((await next.list()).map(r => r.id).sort()).toEqual(['chat_keep', 'chat_new'])
     await next.clear()
     expect([...backend.records.keys()].sort()).toEqual(['chat_cli', 'chat_gone'])
+  })
+
+  async function uploadedV3() {
+    const backend = daemon()
+    const ids = ['chat_keep', 'chat_deleted', 'chat_cleared']
+    for (const id of ids) seed(id)
+    await uploadChatHistory(dir, body => backend.request({ method: 'POST', path: '/api/v1/sessions/import', body }))
+    for (const id of ids) expect(fs.statSync(path.join(root(), id + '.json.imported')).size).toBe(0)
+    return { backend, ids }
+  }
+
+  it('B1 finishes deleting every uploaded session after 0.7.15 clear', async () => {
+    const { backend, ids } = await uploadedV3()
+    createChatHistoryStore(dir).clear()
+    const history = backend.launch()
+    await history.start()
+    expect(await history.list()).toEqual([])
+    for (const id of ids) expect(backend.request).toHaveBeenCalledWith({ method: 'DELETE', path: '/api/v1/sessions/' + id })
+    expect(backend.records.size).toBe(0)
+    expect(fs.readdirSync(root())).toEqual([])
+  })
+
+  it('B1 migrates only the two uploaded chats still on disk after a 0.7.15 delete', async () => {
+    const { backend } = await uploadedV3()
+    // 0.7.15 removed the JSON file but left the upload marker.
+    fs.unlinkSync(path.join(root(), 'chat_deleted.json'))
+    const history = backend.launch()
+    await history.start()
+    expect((await history.list()).map(r => r.id).sort()).toEqual(['chat_cleared', 'chat_keep'])
+    expect([...backend.records.keys()].sort()).toEqual(['chat_cleared', 'chat_keep'])
+    expect(backend.uploads).toHaveLength(3)
+    for (const id of ['chat_cleared', 'chat_keep']) {
+      expect(JSON.parse(fs.readFileSync(path.join(root(), id + '.json'), 'utf8'))).toMatchObject({ version: 4, session: { id } })
+    }
+  })
+
+  it('B1 hides failed deletes, retries on restart and removes markers on 404', async () => {
+    const { backend } = await uploadedV3()
+    createChatHistoryStore(dir).clear()
+    backend.records.delete('chat_cleared')
+    backend.fail.add('chat_deleted')
+    const request = backend.request.getMockImplementation()!
+    backend.request.mockImplementation(async req => {
+      if (req.method === 'DELETE' && req.path.endsWith('/chat_keep')) throw new Error('offline')
+      return request(req)
+    })
+    const history = backend.launch()
+    await history.start()
+    expect(await history.list()).toEqual([])
+    expect(await history.get('chat_deleted')).toBeNull()
+    expect(fs.readdirSync(root()).sort()).toEqual(['chat_deleted.json.imported', 'chat_keep.json.imported'])
+    backend.fail.clear()
+    backend.request.mockImplementation(request)
+    const next = backend.launch()
+    await next.start()
+    expect(await next.list()).toEqual([])
+    expect(backend.records.size).toBe(0)
+    expect(fs.readdirSync(root())).toEqual([])
+  })
+
+  it('B1 preserves nonempty migration backups and v4 snapshots alongside empty upload markers', async () => {
+    const { backend } = await uploadedV3()
+    const first = backend.launch()
+    await first.start()
+    const file = (id: string) => path.join(root(), id + '.json')
+    fs.unlinkSync(file('chat_keep'))
+    fs.unlinkSync(file('chat_deleted'))
+    fs.renameSync(file('chat_deleted') + '.imported', file('chat_deleted') + '.123.imported')
+    for (const id of ['chat_deleted', 'chat_cleared']) fs.writeFileSync(file(id) + '.imported', '')
+    const next = backend.launch()
+    await next.start()
+    expect(await next.list()).toHaveLength(3)
+    expect(backend.request.mock.calls.some(([r]) => r.method === 'DELETE')).toBe(false)
   })
 
   it('N5 lists migrated summaries without the daemon, never presenting an empty transcript', async () => {
