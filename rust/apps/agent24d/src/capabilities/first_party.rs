@@ -20,6 +20,19 @@ use zeroize::Zeroizing;
 pub const TOKEN_TTL: u64 = 3600;
 const GRANT_TTL: u64 = 60;
 
+impl BridgeRole {
+    pub(super) fn permits(self, method: &str, template: &str) -> bool {
+        matches!(
+            (self, method, template),
+            (_, "POST", "/api/v1/runs")
+                | (_, "GET", "/api/v1/peer/runs/{id}")
+                | (Self::Acp, "POST", "/api/v1/sessions")
+                | (Self::Acp, "GET", "/api/v1/events")
+                | (Self::Mcp, "GET", "/api/v1/tools" | "/api/v1/peer/runs")
+        )
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Target {
     pub operation: Operation,
@@ -58,6 +71,7 @@ pub struct FirstPartyAuthority {
     grants: Mutex<HashMap<[u8; 32], Grant>>,
     request_summaries: Mutex<HashMap<String, RequestSummary>>,
     module_surfaces: Mutex<Arc<Vec<super::delegation::ModuleSurface>>>,
+    bundled: Arc<crate::late_adopt::BundledCatalog>,
     /// Docked daemon (CORE-5 Q3): tokens carry only `HealthRead` and
     /// `DiagnosticRead`, whatever else the route policy lists.
     docked: bool,
@@ -72,6 +86,13 @@ impl FirstPartyAuthority {
         }
     }
     pub fn new(store: CapabilityStore) -> Self {
+        Self::with_bundled(store, Arc::default())
+    }
+
+    pub(crate) fn with_bundled(
+        store: CapabilityStore,
+        bundled: Arc<crate::late_adopt::BundledCatalog>,
+    ) -> Self {
         Self {
             docked: false,
             store,
@@ -80,8 +101,10 @@ impl FirstPartyAuthority {
             grants: Mutex::new(HashMap::new()),
             request_summaries: Mutex::new(HashMap::new()),
             module_surfaces: Mutex::new(Arc::new(Vec::new())),
+            bundled,
         }
     }
+
     /// Derive display context from the rejected HTTP request itself. The
     /// frozen UDS frame carries only a hash, never the body or a trusted name.
     pub fn remember_attached_request(
@@ -393,7 +416,7 @@ impl FirstPartyAuthority {
                 .path
                 .strip_prefix("/api/v1/os/")?
                 .strip_suffix("/adopt")?;
-            if !crate::late_adopt::BUNDLED_NAMES.contains(&name)
+            if !self.bundled.contains(name)
                 || (target.body_sha256 != body_digest(b"")
                     && target.body_sha256 != body_digest(b"{}"))
             {
@@ -402,16 +425,24 @@ impl FirstPartyAuthority {
             return Some(format!("activate the verified bundled {name} package"));
         }
         if target.template == "/api/v1/os/{name}/bundled-install" {
-            let name = crate::bundled_install::name_from_install_path(&target.path)?;
+            let name = crate::bundled_install::name_from_install_path(&target.path, &self.bundled)?;
             if target.body_sha256 != body_digest(b"") && target.body_sha256 != body_digest(b"{}") {
                 return None;
             }
-            return crate::bundled_install::elevation_summary(name);
+            return crate::bundled_install::elevation_summary(name, &self.bundled);
         }
         if target.body_sha256 != body_digest(b"") {
             return None;
         }
         match target.template.as_str() {
+            "/api/v1/components/{id}/install"
+            | "/api/v1/components/{id}/start"
+            | "/api/v1/components/{id}/stop" => {
+                return crate::component_lifecycle::elevation_summary(
+                    &target.template,
+                    &target.path,
+                );
+            }
             "/api/v1/idoris/start" => return Some("start managed iDoris".to_owned()),
             "/api/v1/idoris/stop" => return Some("stop managed iDoris".to_owned()),
             "/api/v1/comm/install" => {
@@ -601,7 +632,13 @@ impl FirstPartyAuthority {
                     // forgets its gate still stays closed to a shell.
                     // `ModelsAdmin` stays: saving the default chat model is
                     // Elevated, so a shell reaches it only after presence.
-                    allowed_operations: if self.docked {
+                    allowed_operations: if let Some(role) = peer.bridge {
+                        policies()
+                            .iter()
+                            .filter(|p| !self.docked && role.permits(p.method, p.template))
+                            .map(|p| p.operation)
+                            .collect()
+                    } else if self.docked {
                         [Operation::HealthRead, Operation::DiagnosticRead].into()
                     } else {
                         policies()
@@ -621,7 +658,12 @@ impl FirstPartyAuthority {
         if let Some(id) = old
             && let Some(digest) = state.ids.remove(id)
         {
-            state.records.remove(&digest);
+            // The same enrolled peer keeps its runs across token rotation.
+            if let Some(previous) = state.records.remove(&digest)
+                && let Some(current) = state.records.get_mut(&super::token::digest(minted.token()))
+            {
+                current.acp_runs = previous.acp_runs;
+            }
             state.epoch = state.epoch.wrapping_add(1);
             let _ = self.store.shared.changed.send(state.epoch);
         }
@@ -775,6 +817,9 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
             && matches!(
                 (method.as_str(), policy.template),
                 ("POST", "/api/v1/comm/install")
+                    | ("POST", "/api/v1/components/{id}/install")
+                    | ("POST", "/api/v1/components/{id}/start")
+                    | ("POST", "/api/v1/components/{id}/stop")
             ))
         || (policy.operation == Operation::CapabilityMint
             && matches!(
@@ -865,6 +910,9 @@ impl EnrollAuthority for FirstPartyAuthority {
         cancel: CancellationToken,
     ) -> Result<ElevationGrant, EnrollErrorCode> {
         self.live_peer(peer, id)?;
+        if peer.bridge.is_some() {
+            return Err(EnrollErrorCode::WrongRole);
+        }
         let target = resolve_target(&request)?;
         let challenge_id = random_capability_id()[..16].to_owned();
         let expires_at = unix_now() + GRANT_TTL;
@@ -1206,6 +1254,7 @@ pub(crate) fn test_peer_as(generation: &str, identifier: &str) -> EnrolledPeer {
     let start =
         agent24_os_proc::start_time(pid).unwrap_or(agent24_os_proc::ProcStart { sec: 0, usec: 0 });
     EnrolledPeer {
+        bridge: None,
         conn_id: "original-connection".into(),
         uid: 0,
         pid,
@@ -1273,6 +1322,13 @@ mod tests {
     #[test]
     fn docked_tokens_reach_only_health_and_diagnostics() {
         let store = CapabilityStore::new("g");
+        let mut peer = test_peer("g");
+        peer.bridge = Some(BridgeRole::Acp);
+        let bridge = FirstPartyAuthority::new_docked(store.clone())
+            .issue(&peer)
+            .unwrap();
+        let claims = store.claims_by_id(&bridge.token_id).unwrap();
+        assert!(claims.allowed_operations.is_empty());
         let token = FirstPartyAuthority::new_docked(store.clone())
             .issue(&test_peer("g"))
             .unwrap();
@@ -1987,7 +2043,10 @@ mod tests {
 
     #[test]
     fn first_party_shell_can_elevate_a_named_bundled_adoption() {
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
+        let authority = FirstPartyAuthority::with_bundled(
+            CapabilityStore::new("g"),
+            Arc::new(crate::late_adopt::BundledCatalog::from_names(["documents"])),
+        );
         for (path, body, allowed) in [
             ("/api/v1/os/documents/adopt", b"{}".as_slice(), true),
             (
@@ -2006,7 +2065,10 @@ mod tests {
 
     #[test]
     fn bundled_install_is_elevatable_only_for_an_empty_allowlisted_body() {
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
+        let authority = FirstPartyAuthority::with_bundled(
+            CapabilityStore::new("g"),
+            Arc::new(crate::late_adopt::BundledCatalog::from_names(["sin90"])),
+        );
         for body in [b"".as_slice(), b"{}".as_slice()] {
             let target =
                 resolve_target(&idoris("POST", "/api/v1/os/sin90/bundled-install", body)).unwrap();

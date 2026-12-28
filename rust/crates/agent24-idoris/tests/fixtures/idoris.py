@@ -14,6 +14,24 @@ import uuid
 from pathlib import Path
 
 root = Path(os.environ['IDORIS_COMPONENTS_DIR'])
+state = Path(os.environ['IDORIS_STATE_DIR'])
+with (state / 'launcher.pids').open('a') as output:
+    print(os.getpid(), file=output)
+
+# EOF completes the launcher frame. The test process owns the lifetime.
+parent = os.getppid()
+
+def watch_parent():
+    while parent != 1 and state.is_dir():
+        try:
+            os.kill(parent, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.2)
+    os._exit(0)
+
+threading.Thread(target=watch_parent, daemon=True).start()
+
 scenario = json.loads((root / 'scenario.json').read_text()) if (root / 'scenario.json').exists() else {}
 mode = scenario.get('mode', 'healthy')
 
@@ -46,7 +64,6 @@ report = {
     'budget': os.environ['IDORIS_ALLOCATED_BUDGET_BYTES'],
     'db': os.environ['IDORIS_DB_PATH'],
 }
-state = Path(os.environ['IDORIS_STATE_DIR'])
 with (state / 'attempts.jsonl').open('a') as output:
     output.write(json.dumps(report) + '\n')
 # The supervisor must discard child output, even when it contains a secret.
@@ -68,8 +85,7 @@ if mode == 'stubborn_descendant':
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         os.write(write_fd, b'1')
         os.close(write_fd)
-        while True:
-            time.sleep(1)
+        watch_parent()
     os.close(write_fd)
     os.read(read_fd, 1)
     os.close(read_fd)
@@ -89,8 +105,7 @@ def fork_worker():
             os.dup2(null, fd)
         os.write(write_fd, b'1')
         os.close(write_fd)
-        while True:
-            time.sleep(1)
+        watch_parent()
     os.close(write_fd)
     os.read(read_fd, 1)
     os.close(read_fd)

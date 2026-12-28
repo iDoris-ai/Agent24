@@ -296,6 +296,16 @@ impl Store {
         Ok(())
     }
 
+    /// Message sequence numbers for injected skill segments in this run.
+    pub async fn skill_text_message_seqs(&self, run_id: &str) -> Result<Vec<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT seq FROM run_message_origins WHERE run_id = ? AND kind = 'SkillText'",
+        )
+        .bind(run_id)
+        .fetch_all(self.pool())
+        .await?)
+    }
+
     pub async fn read_run_message_origin(
         &self,
         run_id: &str,

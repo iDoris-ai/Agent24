@@ -5,13 +5,18 @@
 
 use agent24_protocol::{Schedule, ScheduleAction, ScheduleCreate, ScheduleSpec, ScheduleUpdate};
 use clap::{Args, Subcommand};
+use reqwest::Method;
 
 use super::runs::{decode, resident, segment, send, short};
-use super::{Endpoint, bearer, client, finish};
+use super::{
+    Endpoint, attach_only_with_enrollment, bearer, client, daemon_error_line, finish,
+    send_elevating,
+};
 
 #[derive(Subcommand)]
 pub enum SchedulesAction {
     /// Create a schedule that starts an agent run
+    #[command(visible_alias = "add")]
     Create(New),
     /// Change a schedule; only what is given changes
     Update {
@@ -23,6 +28,10 @@ pub enum SchedulesAction {
     Delete { id: String },
     /// Fire a schedule now
     RunNow { id: String },
+    /// Suspend a module-owned schedule
+    Suspend { id: String },
+    #[command(about = "恢复已暂停的模块定时任务")]
+    Resume { id: String },
 }
 
 #[derive(Args)]
@@ -38,6 +47,9 @@ pub struct New {
     session: Option<String>,
     #[arg(long)]
     model: Option<String>,
+    /// Resolve the active skill revision at each firing
+    #[arg(long)]
+    skill: Option<String>,
     /// Create it turned off
     #[arg(long)]
     disabled: bool,
@@ -102,6 +114,7 @@ impl New {
             prompt: self.prompt,
             session_id: self.session,
             model_override: self.model,
+            skill_id: self.skill,
         };
         let (name, enabled, delivery) = (self.name, !self.disabled, Vec::new());
         Ok(ScheduleCreate {
@@ -136,6 +149,7 @@ impl Change {
                 prompt,
                 session_id,
                 model_override,
+                skill_id,
             }) = current
             else {
                 return Err("a module's schedule has no prompt to change".into());
@@ -144,6 +158,7 @@ impl Change {
                 prompt: self.prompt.unwrap_or(prompt),
                 session_id: self.session.or(session_id),
                 model_override: self.model.or(model_override),
+                skill_id,
             })
         } else {
             None
@@ -198,17 +213,57 @@ fn schedule_lines(schedule: &Schedule) -> Vec<String> {
 }
 
 pub(crate) async fn cmd_schedules(action: SchedulesAction) -> Result<(), String> {
-    let ep = resident().await?;
+    let ep = match &action {
+        SchedulesAction::Create(_) => resident().await?,
+        _ => attach_only_with_enrollment(true)
+            .await?
+            .ok_or_else(|| "daemon not running; start it with `agent24 daemon start`".to_owned())?,
+    };
     let out = schedules(&ep, action).await;
     finish(ep).await;
     println!("{}", out?);
     Ok(())
 }
 
+async fn write_schedule(
+    ep: &Endpoint,
+    method: Method,
+    path: &str,
+    body: Option<Vec<u8>>,
+) -> Result<serde_json::Value, String> {
+    let reply = send_elevating(
+        ep,
+        method,
+        path,
+        body,
+        std::time::Duration::from_secs(10),
+        true,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    if status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(serde_json::Value::Null);
+    }
+    if status.is_success() {
+        return reply
+            .json()
+            .await
+            .map_err(|e| format!("unreadable answer from the daemon: {e}"));
+    }
+    let body = reply.json_value().await;
+    if body["error"]["code"] == "not_found" {
+        Err(format!("not found: {}", daemon_error_line(&body)))
+    } else if body["error"]["message"].as_str().is_some() {
+        Err(daemon_error_line(&body))
+    } else {
+        Err(format!("daemon returned {status}"))
+    }
+}
+
 /// What to print for `action`.
 async fn schedules(ep: &Endpoint, action: SchedulesAction) -> Result<String, String> {
     let base = &ep.base;
-    let one = |id: &str| Ok::<_, String>(format!("{base}/api/v1/schedules/{}", segment(id)?));
     let schedule = match action {
         SchedulesAction::Create(new) => {
             let req = client()
@@ -217,26 +272,66 @@ async fn schedules(ep: &Endpoint, action: SchedulesAction) -> Result<String, Str
             send(bearer(ep, req)).await?
         }
         SchedulesAction::Update { id, change } => {
-            let url = one(&id)?;
+            let id = segment(&id)?;
             let current = match change.needs_current() {
-                true => Some(decode(send(bearer(ep, client().get(&url))).await?)?),
+                true => Some(decode(
+                    send(bearer(
+                        ep,
+                        client().get(format!("{base}/api/v1/schedules/{id}")),
+                    ))
+                    .await?,
+                )?),
                 false => None,
             };
             let patch = change.patch(current)?;
-            send(bearer(ep, client().patch(&url).json(&patch))).await?
+            write_schedule(
+                ep,
+                Method::PATCH,
+                &format!("/api/v1/schedules/{id}"),
+                Some(serde_json::to_vec(&patch).map_err(|e| e.to_string())?),
+            )
+            .await?
         }
         SchedulesAction::Delete { id } => {
-            send(bearer(ep, client().delete(one(&id)?))).await?;
+            let id = segment(&id)?;
+            write_schedule(ep, Method::DELETE, &format!("/api/v1/schedules/{id}"), None).await?;
             return Ok(format!("deleted {id}"));
         }
         SchedulesAction::RunNow { id } => {
-            let body = send(bearer(ep, client().post(format!("{}/run_now", one(&id)?)))).await?;
+            let id = segment(&id)?;
+            let body = write_schedule(
+                ep,
+                Method::POST,
+                &format!("/api/v1/schedules/{id}/run_now"),
+                None,
+            )
+            .await?;
             // A module's schedule answers with a fire id, not a run (design §8.2).
             return match (body["run_id"].as_str(), body["fire_id"].as_str()) {
                 (Some(run), _) => Ok(format!("started {run}")),
                 (None, Some(fire)) => Ok(format!("fired {fire} (a module's schedule)")),
                 _ => Err("unexpected answer from the daemon: no run_id or fire_id".to_owned()),
             };
+        }
+        SchedulesAction::Suspend { id } => {
+            let id = segment(&id)?;
+            write_schedule(
+                ep,
+                Method::POST,
+                &format!("/api/v1/schedules/{id}/suspend"),
+                None,
+            )
+            .await?
+        }
+        SchedulesAction::Resume { id } => {
+            let id = segment(&id)?;
+            write_schedule(
+                ep,
+                Method::POST,
+                &format!("/api/v1/schedules/{id}/resume"),
+                None,
+            )
+            .await?
         }
     };
     Ok(schedule_lines(&decode(schedule)?).join("\n"))
@@ -288,7 +383,25 @@ mod tests {
             prompt: prompt.to_owned(),
             session_id: session.map(str::to_owned),
             model_override: model.map(str::to_owned),
+            skill_id: None,
         }
+    }
+
+    #[test]
+    fn schedule_add_keeps_the_skill_when_the_prompt_changes() {
+        let Command::Schedule {
+            action: Cmd::Ops(SchedulesAction::Create(new)),
+        } = parse(&[
+            "schedule", "add", "--name", "n", "--prompt", "p", "--every", "60", "--skill", "demo",
+        ])
+        .unwrap()
+        else {
+            panic!("not a schedule create");
+        };
+        let body = new.body().unwrap();
+        assert_eq!(serde_json::json!(body.action)["skill_id"], "demo");
+        let patch = update(&["--prompt", "new"], Some(schedule(body.action, body.spec))).unwrap();
+        assert_eq!(serde_json::json!(patch.action)["skill_id"], "demo");
     }
 
     #[test]
@@ -575,6 +688,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn suspend_posts_the_module_schedule_route() {
+        let body = schedule_json(agent_run("p", None, None), every());
+        let (ep, seen) = answer_each(vec![("200 OK", body)]);
+        let out = run(&["suspend", "sch_1"], &ep).await.unwrap();
+        assert!(out.contains("sch_1"), "{out}");
+        let seen = seen.join().unwrap();
+        assert!(
+            seen[0].starts_with("POST /api/v1/schedules/sch_1/suspend HTTP/1.1"),
+            "{}",
+            seen[0]
+        );
+    }
+
+    #[tokio::test]
     async fn a_bad_id_sends_nothing() {
         let ep = Endpoint {
             base: "http://127.0.0.1:9".to_owned(),
@@ -586,6 +713,7 @@ mod tests {
             ["delete", "../shutdown#"],
             ["run-now", "a/b"],
             ["update", "a?b"],
+            ["suspend", "a/b"],
         ] {
             let mut all = args.to_vec();
             all.extend_from_slice(&["--name", "x"][..if args[0] == "update" { 2 } else { 0 }]);

@@ -199,8 +199,7 @@ struct Frame {
     path: Option<String>,
     body_sha256: Option<String>,
     summary: Option<String>,
-    /// `hello` only: absent for a token connection, `"presence"` for the
-    /// presence connection (#1715 §1).
+    /// Only hello selects a role. Renewal reuses the original peer.
     role: Option<String>,
     challenge_id: Option<String>,
     decision: Option<String>,
@@ -494,9 +493,11 @@ async fn serve_connection(
         send_error(&mut write, EnrollErrorCode::GenerationMismatch).await;
         return;
     }
-    let presence_role = match hello.role.as_deref() {
-        None => false,
-        Some("presence") => true,
+    let bridge = match hello.role.as_deref() {
+        // FU: older bridges omit the role and retain shell permissions.
+        None | Some("presence") => None,
+        Some("acp-bridge") => Some(BridgeRole::Acp),
+        Some("mcp-bridge") => Some(BridgeRole::Mcp),
         Some(_) => {
             send_error(&mut write, EnrollErrorCode::BadFrame).await;
             return;
@@ -527,7 +528,7 @@ async fn serve_connection(
         send_error(&mut write, code).await;
         return;
     }
-    if presence_role {
+    if hello.role.as_deref() == Some("presence") {
         serve_presence(
             reader,
             write,
@@ -545,6 +546,7 @@ async fn serve_connection(
         return;
     }
     let peer = EnrolledPeer {
+        bridge,
         conn_id,
         uid: cred.uid(),
         pid,

@@ -202,7 +202,11 @@ fn recording() -> Arc<RecordingProvider> {
 /// in the body is only text: the label comes from the stored revision.
 #[tokio::test]
 async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
-    for origin in [StoredOrigin::Imported, StoredOrigin::User] {
+    for origin in [
+        StoredOrigin::Imported,
+        StoredOrigin::Module,
+        StoredOrigin::User,
+    ] {
         let provider = recording();
         let (manager, _sink, store) = manager_with(provider.clone()).await;
         activate(
@@ -221,12 +225,9 @@ async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
         assert_eq!(run.status, RunStatus::Completed, "{origin:?}: {run:?}");
 
         let tags = store.list_run_source_tags(&run.id).await.unwrap();
-        let [tag] = skill_tags(&tags)
-            .to_vec()
-            .try_into()
-            .unwrap_or_else(|_| {
-                panic!("exactly one skill tag: {tags:?}");
-            });
+        let [tag] = skill_tags(&tags).to_vec().try_into().unwrap_or_else(|_| {
+            panic!("exactly one skill tag: {tags:?}");
+        });
         assert_eq!(tag.source.source_id, "skill_text:weekly-report");
         assert_eq!(tag.source.mode, SourceMode::LocalOnly);
         let pin = store.get_run_skill_pin(&run.id).await.unwrap().unwrap();
@@ -236,7 +237,7 @@ async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
             "the label carries the pinned digest"
         );
         let expected = match origin {
-            StoredOrigin::Imported => SourceClassification::Unknown,
+            StoredOrigin::Imported | StoredOrigin::Module => SourceClassification::Unknown,
             StoredOrigin::User => SourceClassification::Ordinary,
         };
         assert_eq!(tag.source.classification, expected, "{origin:?}");
@@ -251,13 +252,14 @@ async fn an_imported_skill_run_is_unknown_local_only_and_cannot_egress() {
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].len(), 2, "{:?}", seen[0]);
         let segment = seen[0][0].content.clone().unwrap();
-        // Only an imported segment carries the host's third-party notice, and
+        // Third-party text carries the host's third-party notice, and
         // the skill's own text cannot add it to a user segment or hide it.
         match origin {
-            StoredOrigin::Imported => assert!(
+            StoredOrigin::Imported | StoredOrigin::Module => assert!(
                 segment.starts_with(&format!(
-                    "{}\n<<<agent24-skill>>>\norigin: imported\n",
-                    agent24_skill::IMPORTED_NOTICE
+                    "{}\n<<<agent24-skill>>>\norigin: {}\n",
+                    agent24_skill::IMPORTED_NOTICE,
+                    origin.as_str()
                 )),
                 "{segment}"
             ),
@@ -352,12 +354,9 @@ async fn the_skill_label_commits_with_the_segment_before_the_user_input_label() 
     let run = wait_terminal(&store, &run.id).await;
     assert_eq!(run.status, RunStatus::Failed);
     let tags = store.list_run_source_tags(&run.id).await.unwrap();
-    let [tag] = skill_tags(&tags)
-        .to_vec()
-        .try_into()
-        .unwrap_or_else(|_| {
-            panic!("the skill label is stored first: {tags:?}");
-        });
+    let [tag] = skill_tags(&tags).to_vec().try_into().unwrap_or_else(|_| {
+        panic!("the skill label is stored first: {tags:?}");
+    });
     assert_eq!(tag.source.classification, SourceClassification::Unknown);
     assert_eq!(tags.len(), 1, "no user-input label was written: {tags:?}");
 }
@@ -449,6 +448,7 @@ async fn a_workspace_bound_session_with_a_skill_id_is_refused_at_admission() {
             workspace_id: Some(agent24_protocol::WorkspaceId::parse(WORKSPACE_ID).unwrap()),
             created_at: "2026-09-19T00:00:00.000Z".into(),
             updated_at: "2026-09-19T00:00:00.000Z".into(),
+            archived_at: None,
         })
         .await
         .unwrap();
@@ -524,10 +524,68 @@ async fn a_pin_whose_digest_does_not_match_its_revision_is_refused() {
     assert_eq!(count(&store, "run_source_tags").await, 0);
 }
 
-/// Inbound runs and scheduled self-wake runs cannot carry a skill. Nothing is
-/// written, even though the same id is admitted for an ordinary start.
 #[tokio::test]
-async fn inbound_and_scheduled_runs_with_a_skill_id_start_nothing() {
+async fn a_scheduled_run_carries_and_pins_its_skill() {
+    let (manager, _sink, store) = manager_with(recording()).await;
+    activate(
+        &store,
+        "weekly-report",
+        StoredOrigin::User,
+        &["documents"],
+        SKILL_BODY,
+    )
+    .await;
+    let run = manager
+        .start_run_with_schedule(
+            with_skill("weekly-report"),
+            Some("sched_1".to_owned()),
+            Some(&Providers(vec![("documents", vec!["documents"])])),
+        )
+        .await
+        .unwrap();
+    let run = wait_terminal(&store, &run.id).await;
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(run.schedule_id.as_deref(), Some("sched_1"));
+    let pinned = store.get_run_skill_pin(&run.id).await.unwrap().unwrap();
+    assert_eq!(pinned.pin.skill_id, "weekly-report");
+    assert_eq!(pinned.pin.body_revision_id, "rev_weekly-report_1.0.0_b");
+    assert_eq!(
+        pinned.pin.providers_json,
+        r#"{"documents":"documents@1.0"}"#
+    );
+}
+
+#[tokio::test]
+async fn a_scheduled_run_with_a_missing_capability_fails_with_the_reason() {
+    let (manager, _sink, store) = manager_with(recording()).await;
+    activate(
+        &store,
+        "weekly-report",
+        StoredOrigin::User,
+        &["documents"],
+        SKILL_BODY,
+    )
+    .await;
+    let err = manager
+        .start_run_with_schedule(
+            with_skill("weekly-report"),
+            Some("sched_1".to_owned()),
+            Some(&Providers(vec![])),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            AgentError::Skill(SkillAdmissionError::CapabilityMissing { capability, .. }) if capability == "documents"
+        ),
+        "{err:?}"
+    );
+    nothing_started(&store).await;
+}
+
+#[tokio::test]
+async fn inbound_runs_with_a_skill_id_start_nothing() {
     let provider = recording();
     let (manager, _sink, store) = manager_with(provider.clone()).await;
     activate(&store, "weekly-report", StoredOrigin::User, &[], SKILL_BODY).await;
@@ -545,18 +603,9 @@ async fn inbound_and_scheduled_runs_with_a_skill_id_start_nothing() {
     assert!(
         matches!(
             &err,
-            AgentError::Skill(SkillAdmissionError::NotAdmitted { .. })
-        ),
-        "{err:?}"
-    );
-    let err = manager
-        .start_run_with_schedule(with_skill("weekly-report"), Some("sched_1".to_owned()))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            AgentError::Skill(SkillAdmissionError::NotAdmitted { .. })
+            AgentError::Skill(SkillAdmissionError::NotAdmitted {
+                reason: "inbound runs cannot carry skill_id"
+            })
         ),
         "{err:?}"
     );
@@ -932,16 +981,13 @@ async fn cold_restart(delete_label: bool) {
         );
         assert!(!segment.contains("MOVED-SECOND-TEXT"));
         let tags = store.list_run_source_tags(&run.id).await.unwrap();
-        let [tag] = skill_tags(&tags)
-            .to_vec()
-            .try_into()
-            .unwrap_or_else(|_| {
-                panic!("one skill tag: {tags:?}");
-            });
+        let [tag] = skill_tags(&tags).to_vec().try_into().unwrap_or_else(|_| {
+            panic!("one skill tag: {tags:?}");
+        });
         assert_eq!(
             tag.source.classification,
             match origin {
-                StoredOrigin::Imported => SourceClassification::Unknown,
+                StoredOrigin::Imported | StoredOrigin::Module => SourceClassification::Unknown,
                 StoredOrigin::User => SourceClassification::Ordinary,
             }
         );
@@ -1082,6 +1128,23 @@ async fn a_tool_approved_after_the_skill_label_vanished_is_not_executed() {
     assert!(!marker.exists(), "the tool was not executed");
     assert_eq!(done.status, RunStatus::Failed, "{done:?}");
     assert_eq!(done.error.unwrap().code, "source_policy_unavailable");
+}
+
+#[tokio::test]
+async fn module_skill_rejects_an_ordinary_label() {
+    let (manager, _sink, store) = manager_with(recording()).await;
+    activate(&store, "weekly-report", StoredOrigin::Module, &[], SKILL_BODY).await;
+    let run = manager.start_run(with_skill("weekly-report")).await.unwrap();
+    let run = wait_terminal(&store, &run.id).await;
+    assert!(!skill_inject::label_missing(&store, &run.id).await);
+    sqlx::query(
+        "UPDATE run_source_tags SET tag_json = json_set(tag_json, '$.classification', 'ordinary') WHERE source_id LIKE 'skill_text:%'",
+    )
+    .execute(agent24_store::test_hooks::pool(&store))
+    .await
+    .unwrap();
+    assert!(skill_inject::label_missing(&store, &run.id).await);
+    assert!(!process_egress_allowed_in(&manager, &run).await);
 }
 
 /// An imported skill's label changed to Ordinary, or one carrying another

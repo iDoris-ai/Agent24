@@ -280,6 +280,7 @@ impl Handler for AssistantChatHandler {
                         create,
                         Some(binding),
                         Some(system),
+                        None,
                     )
                     .await
                     .map_err(|_| internal())?;
@@ -387,6 +388,7 @@ impl Handler for AssistantChatHandler {
                                 content: p.text.clone(),
                             }],
                             session_id: Some(session_id.clone()),
+                            persist: false,
                             model: None,
                             idoris_headroom_confirmed: false,
                             stream: false,

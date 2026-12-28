@@ -55,6 +55,7 @@ export interface AssistantApprovalsDeps {
   /** The chat history store's calls this module uses. */
   history: {
     get(id: unknown): unknown
+    markDraftUnseen(runId: string): void
     create(input: { title: string; title_source: ChatHistoryTitleSource; initiator: ChatHistoryInitiator }): ChatHistorySummary
     appendRun(id: unknown, runId: unknown, kind: unknown): ChatHistorySummary | null
   }
@@ -73,7 +74,7 @@ export interface AssistantApprovals {
   /** Routes the run of an approval just required: records it in the
    *  assistant's conversation when no other one has its card. Runs one at
    *  a time, in the order given. */
-  route(runId: string): Promise<ChatHistorySummary | null>
+  route(runId: string, draft?: boolean): Promise<ChatHistorySummary | null>
   /** Routes the runs of `approvals` (the daemon's pending ones) not handled
    *  yet; one that fails does not stop the others. */
   catchUp(approvals: () => Promise<readonly unknown[]>): Promise<void>
@@ -187,9 +188,13 @@ export function createAssistantApprovals(deps: AssistantApprovalsDeps): Assistan
     return done
   }
   return {
-    route(runId) {
+    route(runId, draft) {
       if (!ID.test(runId)) return Promise.reject(new Error('Invalid run'))
-      return enqueue(() => routeNow(runId))
+      return enqueue(async () => {
+        const result = await routeNow(runId)
+        if (draft) deps.history.markDraftUnseen(runId)
+        return result
+      })
     },
     catchUp(approvals) {
       return enqueue(() => catchUpNow(approvals))

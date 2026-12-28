@@ -420,6 +420,16 @@ describe('Settings sidebar prefs', () => {
 })
 
 describe('Settings activity', () => {
+  it('R-31a displays the mismatch count independently of the run list', async () => {
+    installAgent({
+      backendProxy: vi.fn().mockResolvedValue({ ok: false, status: 503, data: {} }),
+      chatHistory: { mismatchCount: async () => 7 },
+    })
+    await renderPage()
+    await openTab('Activity')
+    await waitFor(() => expect(cardValue('Chat message mismatches since launch')).toBe('7'))
+  })
+
   const today = localNoon(0)
   const yesterday = localNoon(-1)
 

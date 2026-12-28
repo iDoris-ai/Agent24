@@ -984,6 +984,7 @@
                 scheduler: st.scheduler.clone(),
                 models: None,
                 assistant: None,
+                net_audit: None,
             },
         )
         .await;

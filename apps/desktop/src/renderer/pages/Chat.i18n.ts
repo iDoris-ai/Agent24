@@ -47,6 +47,7 @@ export const chatMessages = defineMessages({
 
     'history.renameInput': 'Conversation title',
     'history.filter.label': 'Show', 'history.filter.all': 'All', 'history.filter.active': 'In progress',
+    'draft.title': 'Drafts awaiting your confirmation', 'draft.target': 'To {name}', 'draft.tool': 'Tool · {name}', 'draft.approve': 'Approve', 'draft.return': 'Send back',
     'history.filter.mine': 'Needs you', 'history.filter.done': 'Done', 'history.filter.empty': 'No conversations here',
     // M6 C2: the banner on top of the main chat; its label keeps the exact number.
     'proactive.banner': 'The assistant has something to say ({n})', 'proactive.view': 'View',
@@ -83,6 +84,7 @@ export const chatMessages = defineMessages({
     'task.saveSentBack': 'NOT DONE: nothing was saved. The user did not ask to save into the original file. Call the same tool once more WITHOUT save_to, so the result is saved as a new document.',
     'task.saveNote': 'You did not ask to save into the original file; the assistant was asked to save it as a new document instead.',
     'task.saveUnread': 'Could not check whether you asked to save into the original file; deny it and say again if you want that.',
+    'task.adopted': 'Accept', 'task.modified': 'Modify', 'task.returned': 'Return', 'task.outcomeFailed': 'Could not save the outcome. Try again.',
     'task.status.completed': 'Done', 'task.status.failed': 'Failed', 'task.status.cancelled': 'Stopped',
     'task.status.missing': 'Not found', 'task.status.unknown': 'Checking…',
     'task.confirm': 'Confirm', 'task.stop': 'Stop', 'task.noApproval': 'Nothing to confirm right now', 'task.alreadyDecided': 'This one was already handled', 'task.decideInTui': 'This step cannot be confirmed here. Choose Stop to end the task.', 'task.deny': 'Deny', 'task.denyReason': 'Why deny? (optional; the assistant is told)', 'task.denyDefault': 'The user declined this step.', 'task.denySend': 'Deny', 'task.denyCancel': 'Cancel',
@@ -198,6 +200,7 @@ export const chatMessages = defineMessages({
 
     'history.renameInput': '对话标题',
     'history.filter.label': '筛选', 'history.filter.all': '全部', 'history.filter.active': '进行中',
+    'draft.title': '等你确认的草稿', 'draft.target': '发送给 {name}', 'draft.tool': '工具 · {name}', 'draft.approve': '批准', 'draft.return': '退回',
     'history.filter.mine': '待我处理', 'history.filter.done': '已完成', 'history.filter.empty': '这里没有对话',
     'proactive.banner': '助理有话说 ({n})', 'proactive.view': '查看',
     'proactive.bannerLabel': '助理有 {n} 件事你还没看，打开最早的一件',
@@ -233,6 +236,7 @@ export const chatMessages = defineMessages({
     'task.saveSentBack': '【未完成】这次什么都没保存：用户没有要求存到原文件。请去掉 save_to，重新调用一次同一个工具，另存为新文档。',
     'task.saveNote': '你没有要求存到原文件，已让助手改为另存为新文档。',
     'task.saveUnread': '没能确认你是否要求存到原文件；如需存到原文件，请拒绝后再说一次。',
+    'task.adopted': '采纳', 'task.modified': '修改', 'task.returned': '退回', 'task.outcomeFailed': '结果标签保存失败，请重试。',
     'task.status.completed': '已完成', 'task.status.failed': '失败', 'task.status.cancelled': '已停止',
     'task.status.missing': '找不到', 'task.status.unknown': '查询中…',
     'task.confirm': '确认', 'task.stop': '停止', 'task.noApproval': '现在没有要确认的事', 'task.alreadyDecided': '这条已处理', 'task.decideInTui': '这一步不能在这里确认，可以点「停止」结束这个任务。', 'task.deny': '拒绝', 'task.denyReason': '拒绝的理由（可不填，会告诉助理）', 'task.denyDefault': '用户拒绝了这一步。', 'task.denySend': '拒绝', 'task.denyCancel': '取消',
@@ -348,6 +352,7 @@ export const chatMessages = defineMessages({
 
     'history.renameInput': 'ชื่อบทสนทนา',
     'history.filter.label': 'แสดง', 'history.filter.all': 'ทั้งหมด', 'history.filter.active': 'กำลังดำเนินการ',
+    'draft.title': 'ฉบับร่างที่รอคุณยืนยัน', 'draft.target': 'ส่งถึง {name}', 'draft.tool': 'เครื่องมือ · {name}', 'draft.approve': 'อนุมัติ', 'draft.return': 'ส่งกลับ',
     'history.filter.mine': 'รอคุณ', 'history.filter.done': 'เสร็จแล้ว', 'history.filter.empty': 'ไม่มีบทสนทนาในส่วนนี้',
     'proactive.banner': 'ผู้ช่วยมีเรื่องจะบอก ({n})', 'proactive.view': 'ดู',
     'proactive.bannerLabel': 'ผู้ช่วยมี {n} เรื่องที่คุณยังไม่ได้ดู เปิดเรื่องแรกสุด',
@@ -383,6 +388,7 @@ export const chatMessages = defineMessages({
     'task.saveSentBack': 'ยังไม่เสร็จ: ไม่ได้บันทึกอะไร ผู้ใช้ไม่ได้ขอให้บันทึกลงไฟล์เดิม เรียกเครื่องมือเดิมอีกครั้งโดยไม่ใส่ save_to เพื่อบันทึกเป็นเอกสารใหม่',
     'task.saveNote': 'คุณไม่ได้ขอให้บันทึกลงไฟล์เดิม จึงให้ผู้ช่วยบันทึกเป็นเอกสารใหม่แทน',
     'task.saveUnread': 'ตรวจไม่ได้ว่าคุณขอให้บันทึกลงไฟล์เดิมหรือไม่ หากต้องการ ให้ปฏิเสธแล้วพูดอีกครั้ง',
+    'task.adopted': 'ยอมรับ', 'task.modified': 'แก้ไข', 'task.returned': 'ส่งกลับ', 'task.outcomeFailed': 'บันทึกผลไม่สำเร็จ โปรดลองอีกครั้ง',
     'task.status.completed': 'เสร็จแล้ว', 'task.status.failed': 'ล้มเหลว', 'task.status.cancelled': 'หยุดแล้ว',
     'task.status.missing': 'ไม่พบ', 'task.status.unknown': 'กำลังตรวจสอบ…',
     'task.confirm': 'ยืนยัน', 'task.stop': 'หยุด', 'task.noApproval': 'ตอนนี้ไม่มีอะไรให้ยืนยัน', 'task.alreadyDecided': 'รายการนี้ดำเนินการไปแล้ว', 'task.decideInTui': 'ยืนยันขั้นตอนนี้ที่นี่ไม่ได้ กด「หยุด」เพื่อจบงานนี้', 'task.deny': 'ปฏิเสธ', 'task.denyReason': 'เหตุผลที่ปฏิเสธ (ไม่บังคับ จะแจ้งให้ผู้ช่วยทราบ)', 'task.denyDefault': 'ผู้ใช้ปฏิเสธขั้นตอนนี้', 'task.denySend': 'ปฏิเสธ', 'task.denyCancel': 'ยกเลิก',

@@ -1,19 +1,26 @@
-//! UI-76: when a Sin90 reminder comes due, the daemon itself raises a system
-//! notification, rings, and (if AgentEar is attached) speaks it — so the
-//! reminder still reaches the user with the desktop window closed.
+//! When a module event should reach the user, the daemon raises a system
+//! notification, rings, and (if a speech provider is attached) speaks it — so it still
+//! arrives with the desktop window closed.
 //!
-//! Sin90 reports the fire through the ordinary module event channel
-//! (`_a24/events/emit`), which lands on the [`EventsHub`] as
-//! `type = "module"`, `module = "sin90"`, `kind = "reminder.due"`. This task
-//! is one more subscriber of that hub; it adds no route and no protocol type.
+//! Which kinds notify is the module manifest's `notifies` list. This task
+//! subscribes to every module event on the [`EventsHub`] and handles one only
+//! when the emitting module declared that kind. It adds no route and no
+//! protocol type.
+//!
+//! The payload is `fire_id`, `title`, `note` (nullable), and `scheduled_for`.
+//! Any other field is ignored.
+//!
+//! A manifest that omits `notifies` still notifies for `sin90` /
+//! `reminder.due`, so bundled Sin90 0.11 keeps working. See
+//! [`NotifyTable::allows`].
 //!
 //! The three actions run concurrently and independently: a failure in one is
 //! logged and never stops the other two. `A24_REMINDER_ALERT=off` keeps the
 //! task from starting at all.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use agent24_attach::attach_registry::{AttachRegistry, CommandRefusal};
 use agent24_protocol::EventBody;
@@ -28,54 +35,123 @@ use crate::events::EventsHub;
 /// `A24_REMINDER_ALERT=off` disables the whole task (tests, CI).
 pub(crate) const ENV_SWITCH: &str = "A24_REMINDER_ALERT";
 
-const SIN90_MODULE: &str = "sin90";
-const REMINDER_DUE_KIND: &str = "reminder.due";
+/// Bundled Sin90 0.11 has no `notifies` field.
+const LEGACY_MODULE: &str = "sin90";
+const LEGACY_KIND: &str = "reminder.due";
 /// How many recent `fire_id`s are remembered for de-duplication.
 const DEDUP_CAPACITY: usize = 256;
 
 const NOTIFICATION_TITLE: &str = "Agent24 提醒";
-const AGENTEAR_MODULE: &str = "agentear";
+const SPEECH_OUT: &str = "speech-out";
 const SPEAK_COMMAND: &str = "speak";
 const AGENTEAR_COMMAND_SCHEMA: &str = "agentear.command/1";
 
-/// The inner `payload` of a `sin90` / `reminder.due` module event. The shape
-/// is a fixed contract with Sin90; unknown extra fields are ignored.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(crate) struct ReminderDue {
-    pub reminder_id: String,
-    pub title: String,
-    pub note: Option<String>,
-    pub repeat: String,
-    pub scheduled_for: String,
-    pub fired_at: String,
-    pub fire_id: String,
+/// Kinds each module declared in `notifies`. A module absent from the map
+/// omitted the field. The legacy sin90 fallback then still applies.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct NotifyTable {
+    declared: HashMap<String, HashSet<String>>,
 }
 
-/// Why an event was not turned into a [`ReminderDue`].
+impl NotifyTable {
+    pub(crate) fn from_catalogue(catalogue: &[crate::domain::Installed]) -> Self {
+        let mut table = Self::default();
+        for entry in catalogue {
+            let crate::domain::Build::Package(package) = &entry.build else {
+                continue;
+            };
+            table.set_declaration(package.manifest.name(), package.manifest.notifies());
+        }
+        table
+    }
+
+    /// `Some` records that list, including an empty one, so the legacy
+    /// fallback does not apply. `None` means the manifest omitted `notifies`.
+    fn set_declaration(&mut self, module: &str, notifies: Option<&[String]>) {
+        match notifies {
+            Some(kinds) => {
+                self.declared
+                    .insert(module.to_owned(), kinds.iter().cloned().collect());
+            }
+            None => {
+                self.declared.remove(module);
+            }
+        }
+    }
+
+    fn allows(&self, module: &str, kind: &str) -> bool {
+        if let Some(kinds) = self.declared.get(module) {
+            return kinds.contains(kind);
+        }
+        // TODO(R-19) 删除: bundled Sin90 0.11 omits `notifies`.
+        module == LEGACY_MODULE && kind == LEGACY_KIND
+    }
+
+    #[cfg(test)]
+    fn only(module: &str, kinds: &[&str]) -> Self {
+        let mut declared = HashMap::new();
+        declared.insert(
+            module.to_owned(),
+            kinds.iter().map(|kind| (*kind).to_owned()).collect(),
+        );
+        Self { declared }
+    }
+}
+
+/// Fields read from a notifying module event. Extra payload fields are ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct NoticePayload {
+    fire_id: String,
+    title: String,
+    note: Option<String>,
+    scheduled_for: String,
+}
+
+/// One module event the kernel will notify for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub module: String,
+    pub kind: String,
+    pub fire_id: String,
+    pub title: String,
+    pub note: Option<String>,
+    pub scheduled_for: String,
+}
+
+/// Why an event was not turned into a [`Notice`].
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum NotAReminder {
+pub(crate) enum NotANotice {
     /// Some other event — not ours, nothing to log.
     Unrelated,
-    /// A `reminder.due` whose payload does not match the contract.
+    /// A declared kind whose payload does not match the contract.
     Malformed(String),
 }
 
-pub(crate) fn parse_reminder_due(body: &EventBody) -> Result<ReminderDue, NotAReminder> {
+pub(crate) fn parse_notice(body: &EventBody, table: &NotifyTable) -> Result<Notice, NotANotice> {
     let EventBody::Module(event) = body else {
-        return Err(NotAReminder::Unrelated);
+        return Err(NotANotice::Unrelated);
     };
-    if event.module != SIN90_MODULE || event.kind != REMINDER_DUE_KIND {
-        return Err(NotAReminder::Unrelated);
+    if !table.allows(&event.module, &event.kind) {
+        return Err(NotANotice::Unrelated);
     }
-    ReminderDue::deserialize(&event.payload).map_err(|e| NotAReminder::Malformed(e.to_string()))
+    let payload = NoticePayload::deserialize(&event.payload)
+        .map_err(|e| NotANotice::Malformed(e.to_string()))?;
+    Ok(Notice {
+        module: event.module.clone(),
+        kind: event.kind.clone(),
+        fire_id: payload.fire_id,
+        title: payload.title,
+        note: payload.note,
+        scheduled_for: payload.scheduled_for,
+    })
 }
 
-/// Bounded memory of recent `fire_id`s; the oldest is forgotten first.
+/// Bounded memory of recent `(module, fire_id)` pairs; the oldest is forgotten first.
 #[derive(Debug)]
 pub(crate) struct RecentFires {
     capacity: usize,
-    order: VecDeque<String>,
-    seen: HashSet<String>,
+    order: VecDeque<(String, String)>,
+    seen: HashSet<(String, String)>,
 }
 
 impl RecentFires {
@@ -87,9 +163,11 @@ impl RecentFires {
         }
     }
 
-    /// `true` the first time a `fire_id` is seen, `false` for a repeat.
-    pub(crate) fn first_time(&mut self, fire_id: &str) -> bool {
-        if self.seen.contains(fire_id) {
+    /// `true` the first time this module's `fire_id` is seen, `false` for a repeat.
+    /// The same id from another module is a different fire.
+    pub(crate) fn first_time(&mut self, module: &str, fire_id: &str) -> bool {
+        let key = (module.to_owned(), fire_id.to_owned());
+        if self.seen.contains(&key) {
             return false;
         }
         if self.order.len() >= self.capacity
@@ -97,8 +175,8 @@ impl RecentFires {
         {
             self.seen.remove(&oldest);
         }
-        self.order.push_back(fire_id.to_owned());
-        self.seen.insert(fire_id.to_owned());
+        self.order.push_back(key.clone());
+        self.seen.insert(key);
         true
     }
 }
@@ -111,7 +189,7 @@ pub(crate) struct Notification {
     pub body: String,
 }
 
-/// What AgentEar is asked to say.
+/// What the speech provider is asked to say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Speech {
     pub text: String,
@@ -127,12 +205,11 @@ pub(crate) trait AlertActions: Send + Sync + 'static {
     fn speak(&self, speech: Speech) -> impl Future<Output = Result<(), String>> + Send;
 }
 
-fn notification_for(due: &ReminderDue) -> Notification {
+fn notification_for(due: &Notice) -> Notification {
     let note = due.note.as_deref().map(str::trim).filter(|n| !n.is_empty());
     let body = match note {
         Some(note) => note.to_owned(),
         None => local_clock(&due.scheduled_for, &chrono::Local)
-            .or_else(|| local_clock(&due.fired_at, &chrono::Local))
             .unwrap_or_else(|| due.scheduled_for.clone()),
     };
     Notification {
@@ -154,7 +231,7 @@ where
 
 /// The `lang` values are the ones the desktop's `sendSpeak` already sends
 /// (`zh-CN` / `en-US`).
-fn speech_for(due: &ReminderDue) -> Speech {
+fn speech_for(due: &Notice) -> Speech {
     if due.title.chars().any(is_cjk) {
         Speech {
             text: format!("提醒：{}", due.title),
@@ -180,12 +257,12 @@ fn is_cjk(c: char) -> bool {
 
 /// Run the three actions for one fire. They run concurrently; each failure is
 /// logged and none affects the others.
-pub(crate) async fn alert<A: AlertActions>(actions: &A, due: &ReminderDue) {
+pub(crate) async fn alert<A: AlertActions>(actions: &A, due: &Notice) {
     tracing::info!(
-        reminder_id = %due.reminder_id,
+        module = %due.module,
+        kind = %due.kind,
         fire_id = %due.fire_id,
-        repeat = %due.repeat,
-        "reminder due — alerting"
+        "module event — notifying"
     );
     let (notified, rang, spoke) = tokio::join!(
         actions.notify(notification_for(due)),
@@ -194,26 +271,49 @@ pub(crate) async fn alert<A: AlertActions>(actions: &A, due: &ReminderDue) {
     );
     for (action, outcome) in [("notify", notified), ("ring", rang), ("speak", spoke)] {
         if let Err(e) = outcome {
-            tracing::warn!(fire_id = %due.fire_id, action, "reminder alert action failed: {e}");
+            tracing::warn!(fire_id = %due.fire_id, action, "module notify action failed: {e}");
         }
     }
 }
 
 /// Decide what to do with one hub event: `Some` exactly when it is a
-/// well-formed reminder fire not seen before.
-fn accept(recent: &mut RecentFires, body: &EventBody) -> Option<ReminderDue> {
-    match parse_reminder_due(body) {
+/// well-formed declared fire not seen before.
+fn accept_shared(
+    recent: &mut RecentFires,
+    body: &EventBody,
+    table: &RwLock<NotifyTable>,
+) -> Option<Notice> {
+    let guard = table.read().unwrap_or_else(PoisonError::into_inner);
+    accept(recent, body, &guard)
+}
+
+/// Write one activated package's `notifies` into the live table `start` shares
+/// with the background task. An explicit empty list is stored, so sin90 does
+/// not fall through to the legacy kind.
+pub(crate) fn record_activated(
+    table: &RwLock<NotifyTable>,
+    module: &str,
+    notifies: Option<&[String]>,
+) {
+    table
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .set_declaration(module, notifies);
+}
+
+fn accept(recent: &mut RecentFires, body: &EventBody, table: &NotifyTable) -> Option<Notice> {
+    match parse_notice(body, table) {
         Ok(due) => {
-            if recent.first_time(&due.fire_id) {
+            if recent.first_time(&due.module, &due.fire_id) {
                 Some(due)
             } else {
-                tracing::debug!(fire_id = %due.fire_id, "duplicate reminder fire ignored");
+                tracing::debug!(fire_id = %due.fire_id, "duplicate module notify fire ignored");
                 None
             }
         }
-        Err(NotAReminder::Unrelated) => None,
-        Err(NotAReminder::Malformed(why)) => {
-            tracing::warn!("dropping a sin90 reminder.due event with a bad payload: {why}");
+        Err(NotANotice::Unrelated) => None,
+        Err(NotANotice::Malformed(why)) => {
+            tracing::warn!("dropping a module notify event with a bad payload: {why}");
             None
         }
     }
@@ -223,6 +323,7 @@ async fn run<A: AlertActions>(
     mut events: tokio::sync::broadcast::Receiver<(String, EventBody)>,
     actions: Arc<A>,
     cancel: CancellationToken,
+    table: Arc<RwLock<NotifyTable>>,
 ) {
     let mut recent = RecentFires::new(DEDUP_CAPACITY);
     loop {
@@ -232,7 +333,7 @@ async fn run<A: AlertActions>(
         };
         match received {
             Ok((_ts, body)) => {
-                if let Some(due) = accept(&mut recent, &body) {
+                if let Some(due) = accept_shared(&mut recent, &body, &table) {
                     // Its own task, so a slow action (three chimes, a 5s
                     // speak deadline) never delays the next fire.
                     let actions = Arc::clone(&actions);
@@ -241,7 +342,7 @@ async fn run<A: AlertActions>(
             }
             Err(RecvError::Lagged(missed)) => {
                 tracing::warn!(
-                    "reminder alert fell behind the event bus; {missed} events were skipped"
+                    "module notify fell behind the event bus; {missed} events were skipped"
                 );
             }
             Err(RecvError::Closed) => return,
@@ -255,20 +356,29 @@ fn disabled_by(value: Option<&str>) -> bool {
 
 /// Start the background task, unless `A24_REMINDER_ALERT=off`. It ends with
 /// `cancel`, the same token the scheduler's loops stop on.
+///
+/// `catalogue` seeds `table`. A package activated later updates that same
+/// table through [`record_activated`]; the task reads it on each event.
 pub(crate) fn start(
     events: &EventsHub,
     attach_registry: Arc<AttachRegistry>,
     cancel: CancellationToken,
+    table: &Arc<RwLock<NotifyTable>>,
+    catalogue: &[crate::domain::Installed],
 ) {
     if disabled_by(std::env::var(ENV_SWITCH).ok().as_deref()) {
-        tracing::info!("reminder alerts are off ({ENV_SWITCH}=off)");
+        tracing::info!("module notify is off ({ENV_SWITCH}=off)");
         return;
     }
+    {
+        let mut guard = table.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = NotifyTable::from_catalogue(catalogue);
+    }
     let actions = Arc::new(SystemActions { attach_registry });
-    tokio::spawn(run(events.subscribe(), actions, cancel));
+    tokio::spawn(run(events.subscribe(), actions, cancel, Arc::clone(table)));
 }
 
-/// The real thing: `osascript`, `afplay`, and AgentEar's `speak`.
+/// The real thing: `osascript`, `afplay`, and an attached module's `speak`.
 struct SystemActions {
     attach_registry: Arc<AttachRegistry>,
 }
@@ -283,21 +393,31 @@ impl AlertActions for SystemActions {
     }
 
     async fn speak(&self, speech: Speech) -> Result<(), String> {
+        // Registration is the trust boundary: a registered, authenticated module
+        // declaring speech-out and speak may receive plaintext reminders.
+        // The kernel's offer lists callbacks the module can call on the kernel.
+        let provider = self
+            .attach_registry
+            .ready_command_provider(SPEECH_OUT, SPEAK_COMMAND);
+        // TODO: Remove this fallback before R-26 once the oldest supported AgentEar
+        // manifest declares both speech-out and the speak host command.
+        let module = provider.as_deref().unwrap_or("agentear");
+        if provider.is_some() {
+            tracing::info!(provider = %module, "speech provider selected");
+        }
         let body = speak_command_body(&speech, &format!("cmd_{}", uuid::Uuid::new_v4().simple()));
-        match send_host_command(&self.attach_registry, AGENTEAR_MODULE, SPEAK_COMMAND, body).await {
+        match send_host_command(&self.attach_registry, module, SPEAK_COMMAND, body).await {
             Ok(_accepted) => Ok(()),
-            // AgentEar is not registered, or not attached right now: there is
-            // simply nobody to speak. Not a failure.
             Err(HostCommandError::Refused(
                 CommandRefusal::NotDeclared | CommandRefusal::NotReady,
             )) => {
-                tracing::debug!("AgentEar is not attached; reminder not spoken");
+                tracing::debug!(%module, "speech skipped: module not attached or speak unavailable");
                 Ok(())
             }
-            Err(HostCommandError::Refused(CommandRefusal::Busy)) => {
-                Err("AgentEar already has the maximum number of commands in flight".to_owned())
-            }
-            Err(HostCommandError::Call(e)) => Err(format!("AgentEar speak failed: {e:?}")),
+            Err(HostCommandError::Refused(CommandRefusal::Busy)) => Err(format!(
+                "{module} already has the maximum number of commands in flight"
+            )),
+            Err(HostCommandError::Call(e)) => Err(format!("{module} speak failed: {e:?}")),
         }
     }
 }
@@ -450,16 +570,19 @@ mod tests {
         })
     }
 
-    fn due(title: &str, note: Option<&str>) -> ReminderDue {
-        ReminderDue {
-            reminder_id: "rem_1".to_owned(),
+    fn due(title: &str, note: Option<&str>) -> Notice {
+        Notice {
+            module: "sin90".to_owned(),
+            kind: "reminder.due".to_owned(),
             title: title.to_owned(),
             note: note.map(str::to_owned),
-            repeat: "none".to_owned(),
             scheduled_for: "2026-12-14T09:00:00+08:00".to_owned(),
-            fired_at: "2026-12-14T09:00:02+08:00".to_owned(),
             fire_id: "fire_1".to_owned(),
         }
+    }
+
+    fn legacy() -> NotifyTable {
+        NotifyTable::default()
     }
 
     #[derive(Default)]
@@ -503,12 +626,16 @@ mod tests {
 
     #[test]
     fn a_well_formed_reminder_due_event_parses() {
-        let parsed =
-            parse_reminder_due(&module_event("sin90", "reminder.due", payload("fire_1"))).unwrap();
-        assert_eq!(parsed.reminder_id, "rem_1");
+        let parsed = parse_notice(
+            &module_event("sin90", "reminder.due", payload("fire_1")),
+            &legacy(),
+        )
+        .unwrap();
+        assert_eq!(parsed.module, "sin90");
+        assert_eq!(parsed.kind, "reminder.due");
         assert_eq!(parsed.title, "喝水");
         assert_eq!(parsed.note.as_deref(), Some("站起来走两步"));
-        assert_eq!(parsed.repeat, "daily");
+        assert_eq!(parsed.scheduled_for, "2026-12-14T09:00:00+08:00");
         assert_eq!(parsed.fire_id, "fire_1");
     }
 
@@ -516,7 +643,7 @@ mod tests {
     fn a_null_note_parses_as_none() {
         let mut p = payload("fire_1");
         p["note"] = Value::Null;
-        let parsed = parse_reminder_due(&module_event("sin90", "reminder.due", p)).unwrap();
+        let parsed = parse_notice(&module_event("sin90", "reminder.due", p), &legacy()).unwrap();
         assert_eq!(parsed.note, None);
     }
 
@@ -525,54 +652,178 @@ mod tests {
         let mut missing = payload("fire_1");
         missing.as_object_mut().unwrap().remove("fire_id");
         assert!(matches!(
-            parse_reminder_due(&module_event("sin90", "reminder.due", missing)),
-            Err(NotAReminder::Malformed(_))
+            parse_notice(&module_event("sin90", "reminder.due", missing), &legacy()),
+            Err(NotANotice::Malformed(_))
         ));
 
         let mut mistyped = payload("fire_1");
         mistyped["title"] = json!(42);
         assert!(matches!(
-            parse_reminder_due(&module_event("sin90", "reminder.due", mistyped)),
-            Err(NotAReminder::Malformed(_))
+            parse_notice(&module_event("sin90", "reminder.due", mistyped), &legacy()),
+            Err(NotANotice::Malformed(_))
         ));
     }
 
     #[test]
     fn another_module_or_kind_is_unrelated() {
         assert_eq!(
-            parse_reminder_due(&module_event("agentear", "reminder.due", payload("f"))),
-            Err(NotAReminder::Unrelated)
+            parse_notice(
+                &module_event("agentear", "reminder.due", payload("f")),
+                &legacy()
+            ),
+            Err(NotANotice::Unrelated)
         );
         assert_eq!(
-            parse_reminder_due(&module_event("sin90", "task.transitioned", payload("f"))),
-            Err(NotAReminder::Unrelated)
+            parse_notice(
+                &module_event("sin90", "task.transitioned", payload("f")),
+                &legacy()
+            ),
+            Err(NotANotice::Unrelated)
+        );
+    }
+
+    #[test]
+    fn a_declared_kind_from_any_module_notifies() {
+        let table = NotifyTable::only("widgets", &["shift.ended"]);
+        let mut body = json!({
+            "fire_id": "fire_9",
+            "title": "换班",
+            "note": null,
+            "scheduled_for": "2026-12-14T18:00:00+08:00",
+            "ignored": true,
+        });
+        let parsed = parse_notice(
+            &module_event("widgets", "shift.ended", body.clone()),
+            &table,
+        )
+        .unwrap();
+        assert_eq!(parsed.module, "widgets");
+        assert_eq!(parsed.kind, "shift.ended");
+        assert_eq!(parsed.fire_id, "fire_9");
+        assert_eq!(parsed.title, "换班");
+        assert_eq!(parsed.note, None);
+        assert_eq!(parsed.scheduled_for, "2026-12-14T18:00:00+08:00");
+
+        body["note"] = json!("带上钥匙");
+        let mut recent = RecentFires::new(DEDUP_CAPACITY);
+        let accepted = accept(
+            &mut recent,
+            &module_event("widgets", "shift.ended", body),
+            &table,
+        )
+        .unwrap();
+        assert_eq!(accepted.note.as_deref(), Some("带上钥匙"));
+    }
+
+    #[test]
+    fn an_undeclared_kind_is_ignored() {
+        let table = NotifyTable::only("widgets", &["shift.ended"]);
+        assert_eq!(
+            parse_notice(
+                &module_event("widgets", "reminder.due", payload("f")),
+                &table
+            ),
+            Err(NotANotice::Unrelated)
+        );
+        // An explicit list replaces the legacy sin90 / reminder.due pair.
+        let sin90 = NotifyTable::only("sin90", &["shift.ended"]);
+        assert_eq!(
+            parse_notice(&module_event("sin90", "reminder.due", payload("f")), &sin90),
+            Err(NotANotice::Unrelated)
+        );
+        let mut recent = RecentFires::new(DEDUP_CAPACITY);
+        assert!(
+            accept(
+                &mut recent,
+                &module_event("widgets", "other.kind", payload("other")),
+                &table
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_hot_activated_declaration_updates_the_shared_table() {
+        let table = Arc::new(RwLock::new(NotifyTable::default()));
+        let mut recent = RecentFires::new(DEDUP_CAPACITY);
+        assert!(
+            accept_shared(
+                &mut recent,
+                &module_event("sin90", "reminder.due", payload("fire_legacy")),
+                &table,
+            )
+            .is_some()
+        );
+        record_activated(&table, "sin90", Some(&[]));
+        assert!(
+            accept_shared(
+                &mut recent,
+                &module_event("sin90", "reminder.due", payload("fire_empty")),
+                &table,
+            )
+            .is_none()
+        );
+        let activated = module_event("widgets", "shift.ended", payload("fire_hot"));
+        assert!(accept_shared(&mut recent, &activated, &table).is_none());
+        record_activated(&table, "widgets", Some(&["shift.ended".to_owned()]));
+        let accepted = accept_shared(&mut recent, &activated, &table).unwrap();
+        assert_eq!(accepted.module, "widgets");
+        assert_eq!(accepted.kind, "shift.ended");
+        assert_eq!(accepted.fire_id, "fire_hot");
+    }
+
+    #[test]
+    fn the_same_fire_id_from_another_module_is_accepted() {
+        let mut table = NotifyTable::default();
+        for module in ["alpha", "beta"] {
+            table
+                .declared
+                .insert(module.to_owned(), HashSet::from(["ping".to_owned()]));
+        }
+        let mut recent = RecentFires::new(DEDUP_CAPACITY);
+        let body = payload("fire_same");
+        assert!(
+            accept(
+                &mut recent,
+                &module_event("alpha", "ping", body.clone()),
+                &table,
+            )
+            .is_some()
+        );
+        assert!(
+            accept(&mut recent, &module_event("beta", "ping", body), &table,).is_some(),
+            "another module's fire with the same id is not a duplicate"
         );
     }
 
     #[test]
     fn the_same_fire_id_is_accepted_only_once() {
         let mut recent = RecentFires::new(DEDUP_CAPACITY);
+        let table = legacy();
         let event = module_event("sin90", "reminder.due", payload("fire_1"));
-        assert!(accept(&mut recent, &event).is_some());
-        assert!(accept(&mut recent, &event).is_none());
+        assert!(accept(&mut recent, &event, &table).is_some());
+        assert!(accept(&mut recent, &event, &table).is_none());
         let other = module_event("sin90", "reminder.due", payload("fire_2"));
-        assert!(accept(&mut recent, &other).is_some());
+        assert!(accept(&mut recent, &other, &table).is_some());
     }
 
     #[test]
     fn a_malformed_or_unrelated_event_is_not_accepted() {
         let mut recent = RecentFires::new(DEDUP_CAPACITY);
+        let table = legacy();
         assert!(
             accept(
                 &mut recent,
-                &module_event("sin90", "reminder.due", json!({}))
+                &module_event("sin90", "reminder.due", json!({})),
+                &table,
             )
             .is_none()
         );
         assert!(
             accept(
                 &mut recent,
-                &module_event("sin90", "task.transitioned", payload("fire_1"))
+                &module_event("sin90", "task.transitioned", payload("fire_1")),
+                &table,
             )
             .is_none()
         );
@@ -581,13 +832,13 @@ mod tests {
     #[test]
     fn the_fire_id_memory_is_bounded_and_forgets_the_oldest() {
         let mut recent = RecentFires::new(2);
-        assert!(recent.first_time("a"));
-        assert!(recent.first_time("b"));
-        assert!(recent.first_time("c"));
+        assert!(recent.first_time("m", "a"));
+        assert!(recent.first_time("m", "b"));
+        assert!(recent.first_time("m", "c"));
         assert_eq!(recent.order.len(), 2);
         assert_eq!(recent.seen.len(), 2);
-        assert!(!recent.first_time("c"));
-        assert!(recent.first_time("a"), "the oldest id was forgotten");
+        assert!(!recent.first_time("m", "c"));
+        assert!(recent.first_time("m", "a"), "the oldest id was forgotten");
     }
 
     #[tokio::test]
@@ -649,7 +900,6 @@ mod tests {
     fn an_unparseable_time_falls_back_to_the_raw_text() {
         let mut d = due("喝水", None);
         d.scheduled_for = "soon".to_owned();
-        d.fired_at = "now".to_owned();
         assert_eq!(notification_for(&d).body, "soon");
     }
 
@@ -732,7 +982,12 @@ mod tests {
         let hub = EventsHub::default();
         let actions = Arc::new(FakeActions::default());
         let cancel = CancellationToken::new();
-        let task = tokio::spawn(run(hub.subscribe(), Arc::clone(&actions), cancel.clone()));
+        let task = tokio::spawn(run(
+            hub.subscribe(),
+            Arc::clone(&actions),
+            cancel.clone(),
+            Arc::new(RwLock::new(legacy())),
+        ));
 
         hub.broadcast(module_event("sin90", "reminder.due", payload("fire_1")));
         hub.broadcast(module_event("sin90", "reminder.due", payload("fire_1")));
@@ -756,12 +1011,155 @@ mod tests {
             .unwrap();
     }
 
+    fn attach_speaker(
+        registry: &AttachRegistry,
+        name: &str,
+        provides: &str,
+    ) -> tokio::sync::oneshot::Receiver<Value> {
+        use agent24_os_proto::initialize::{Accepted, AttachedAccepted, InitializeResult, Offer};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let manifest = agent24_domain::DomainOsManifest::from_yaml(&format!(
+            "name: {name}\nversion: \"1\"\nroute_namespace: /api/v1/{name}\n\
+             event_module: {name}\ndata_dir: ~/.agent24/os/{name}/\n\
+             impl_kind: attached_process\nhost_commands: [speak]\nprovides: [{provides}]\n"
+        ))
+        .unwrap();
+        registry.on_change(&agent24_attach::attached::Change::Registered {
+            name,
+            rotated: false,
+            manifest: &manifest,
+            manifest_digest: "sha256:deadbeef",
+            token_sha256_hex: &"ab".repeat(32),
+            token_id: "tok_1",
+            disabled: false,
+        });
+        let (_, generation, methods) = registry
+            .commit(&AttachedAccepted {
+                module: name.to_owned(),
+                token_id: "tok_1".to_owned(),
+                accepted: Accepted {
+                    id: "1".to_owned(),
+                    result: InitializeResult {
+                        protocol_version: 1,
+                        offer: Offer::none(),
+                    },
+                },
+            })
+            .unwrap();
+        let (kernel, module) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(kernel);
+        let (calls, serve) = agent24_os_proto::attach_mux::serve_attached(
+            BufReader::new(reader),
+            writer,
+            methods,
+            Default::default(),
+            std::future::pending(),
+        );
+        tokio::spawn(serve);
+        registry
+            .attach_kernel_calls(name, &generation, calls, b"ok\n".to_vec())
+            .unwrap();
+        let (sent, received) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut module = BufReader::new(module);
+            let mut line = String::new();
+            module.read_line(&mut line).await.unwrap();
+            line.clear();
+            if module.read_line(&mut line).await.unwrap() > 0 {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let reply = json!({"jsonrpc": "2.0", "id": request["id"], "result": {}});
+                sent.send(request).unwrap();
+                module
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        received
+    }
+
+    #[derive(Clone, Default)]
+    struct SpeechLog(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SpeechLog {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SpeechLog {
+        fn capture(&self) -> tracing::subscriber::DefaultGuard {
+            let log = self.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || log.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::DEBUG)
+                .finish();
+            tracing::subscriber::set_default(subscriber)
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
     #[tokio::test]
-    async fn speaking_with_agentear_absent_is_a_silent_skip() {
+    async fn speaking_logs_the_selected_provider_without_reminder_text() {
         let state = crate::server::tests::state().await;
         let actions = SystemActions {
             attach_registry: Arc::clone(&state.attach_registry),
         };
+        let mut speaker = attach_speaker(&state.attach_registry, "voice", "{id: speech-out}");
+        let log = SpeechLog::default();
+        let _guard = log.capture();
+        actions.speak(speech_for(&due("喝水", None))).await.unwrap();
+        speaker.try_recv().expect("voice must receive the command");
+        let output = log.text();
+        assert!(output.contains("provider=voice"));
+        assert!(!output.contains("喝水"));
+    }
+
+    #[tokio::test]
+    async fn speak_goes_to_whichever_attached_module_provides_speech_out() {
+        let state = crate::server::tests::state().await;
+        let actions = SystemActions {
+            attach_registry: Arc::clone(&state.attach_registry),
+        };
+        let mut legacy = attach_speaker(&state.attach_registry, "agentear", "");
+        let mut speaker = attach_speaker(&state.attach_registry, "voice", "{id: speech-out}");
+        actions.speak(speech_for(&due("喝水", None))).await.unwrap();
+        let request = speaker.try_recv().expect("voice must receive the command");
+        assert_eq!(request["params"]["name"], "speak");
+        assert_eq!(request["params"]["body"]["schema"], "agentear.command/1");
+        assert_eq!(request["params"]["body"]["payload"]["text"], "提醒：喝水");
+        assert!(legacy.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn speaking_falls_back_to_legacy_agentear_without_speech_out() {
+        let state = crate::server::tests::state().await;
+        let actions = SystemActions {
+            attach_registry: Arc::clone(&state.attach_registry),
+        };
+        let mut legacy = attach_speaker(&state.attach_registry, "agentear", "");
+        actions.speak(speech_for(&due("喝水", None))).await.unwrap();
+        assert_eq!(legacy.try_recv().unwrap()["params"]["name"], "speak");
+    }
+
+    #[tokio::test]
+    async fn speaking_with_agentear_absent_logs_a_debug_skip() {
+        let state = crate::server::tests::state().await;
+        let actions = SystemActions {
+            attach_registry: Arc::clone(&state.attach_registry),
+        };
+        let log = SpeechLog::default();
+        let _guard = log.capture();
         let outcome = actions
             .speak(Speech {
                 text: "提醒：喝水".to_owned(),
@@ -769,5 +1167,6 @@ mod tests {
             })
             .await;
         assert_eq!(outcome, Ok(()));
+        assert!(log.text().contains("speech skipped"));
     }
 }

@@ -567,6 +567,24 @@ describe('ChatPage', () => {
     expect(document.querySelector('.message-detail')).toHaveTextContent('idoris_unavailable: failed')
   })
 
+  it('R-31a displays local history without waiting and only checks a newly opened conversation', async () => {
+    resetHistoryStore()
+    const record = {
+      id: 'chat_check',
+      messages: [{ role: 'user', content: '本地问题', delivered: true, at: '2026-11-07T10:00:00.000Z' }],
+    }
+    const reconcile = vi.fn(() => new Promise<void>(() => {}))
+    Object.assign(window.agent24, {
+      chatHistory: { get: async (id: string) => id === record.id ? record : null, reconcile, list: async () => [] },
+    })
+    render(<ChatPage />)
+    await act(async () => { openConversation(record.id) })
+    expect(await screen.findByText('本地问题')).toBeInTheDocument()
+    await act(async () => { openConversation(record.id) })
+    await act(async () => { openConversation('chat_missing') })
+    expect(reconcile.mock.calls).toEqual([[record]])
+  })
+
   it('drops a late delta after the conversation changes', async () => {
     resetHistoryStore()
     const other: ChatHistoryRecord = {

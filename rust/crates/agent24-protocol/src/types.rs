@@ -327,14 +327,12 @@ pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,
     #[serde(default)]
     pub model: Option<String>,
-    /// M1-T12: opt-in session id for D1 personal memory on the stateless chat
-    /// surface. `None` (the default) keeps `/api/v1/chat` byte-for-byte
-    /// unchanged — no recall, no write. When set, the daemon reuses the SAME
-    /// `SessionMemory` recall/retain machinery the agent loop (`/api/v1/runs`)
-    /// uses, keyed by this id. The owner is always the daemon-injected
-    /// personal-memory owner — never taken from the request.
+    /// Identifies the conversation and enables daemon-owned personal memory.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Store this turn as a run when a session is present. Independent of memory.
+    #[serde(default = "default_true")]
+    pub persist: bool,
     /// When true, `POST /api/v1/chat` answers `text/event-stream` instead of one
     /// JSON body. Omitted and false keep the JSON response byte-for-byte.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -415,6 +413,11 @@ pub struct Session {
     pub workspace_id: Option<crate::WorkspaceId>,
     pub created_at: String,
     pub updated_at: String,
+    /// When this session was archived. Null while it is active.
+    /// Absent on an older payload reads as not archived.
+    #[serde(default)]
+    #[schemars(required)]
+    pub archived_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -430,6 +433,16 @@ pub struct SessionCreate {
 
 fn default_channel() -> String {
     "desktop".to_owned()
+}
+
+/// `PATCH /api/v1/sessions/{id}`. At least one field is set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionPatch {
+    #[serde(default)]
+    pub title: Option<String>,
+    /// `true` archives; `false` clears `archived_at`.
+    #[serde(default)]
+    pub archived: Option<bool>,
 }
 
 // ── Run ──────────────────────────────────────────────────────────────────────
@@ -643,7 +656,7 @@ pub struct Approval {
     pub id: String,
     pub run_id: String,
     pub tool_call_id: String,
-    /// Open enum: exec | fs_write | network | module
+    /// Open enum: exec | fs_write | network | module | scheduled_draft
     pub kind: String,
     pub summary: String,
     /// Kind-specific detail (e.g. command argv, cwd, reason)
@@ -660,10 +673,14 @@ pub struct Approval {
     pub status: ApprovalStatus,
     /// Set once resolved
     pub decision: Option<Decision>,
-    /// After this instant the approval resolves to timed_out
+    /// Ordinary approvals time out here. Scheduled drafts stay pending.
     pub expires_at: String,
     pub created_at: String,
     pub decided_at: Option<String>,
+}
+
+impl Approval {
+    pub const SCHEDULED_DRAFT: &str = "scheduled_draft";
 }
 
 // ── Module approval (T7b/ME-3e, `docs/design/T7b-ME3e-approvals.md`) ─────────
@@ -934,6 +951,8 @@ pub enum ScheduleAction {
         session_id: Option<String>,
         #[serde(default)]
         model_override: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skill_id: Option<String>,
     },
 }
 
@@ -1069,6 +1088,7 @@ mod schedule_view_tests {
                 prompt: "digest".to_owned(),
                 session_id: None,
                 model_override: None,
+                skill_id: None,
             }),
             delivery: vec![],
             last_run_at: None,

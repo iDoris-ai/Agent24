@@ -1,43 +1,28 @@
-// 方舟主进程：按清单下载 kiwix-serve 和 ZIM，在 127.0.0.1 上拉起阅读器。
-// 下载校验在 ark-download.ts；这里只编排任务、解压和进程。
-
-import { spawn as nodeSpawn } from 'node:child_process'
-import crypto from 'node:crypto'
-import { once } from 'node:events'
 import fs from 'node:fs'
-import net from 'node:net'
 import path from 'node:path'
-import readline from 'node:readline'
+import type { components } from '@agent24/api-client'
 import type { ArkPackView, ArkProgress, ArkState, ArkStatus } from '../../shared/ark-types'
+import type { DaemonConnection } from '../backend-manager'
+import { proxyRequest } from '../backend-proxy'
 import { ArkDownloadError, downloadVerified, type DownloadVerifiedOptions } from './ark-download'
-import { ARK_PACKS, ARK_RUNTIMES, type ArkPackEntry, type ArkRuntimeEntry } from './ark-manifest'
-
-export interface ArkChild {
-  kill(): boolean
-  on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown
-  on(event: 'error', listener: (err: Error) => void): unknown
-}
-
-export type ArkSpawn = (command: string, args: readonly string[], options?: { stdio?: 'ignore' }) => ArkChild
+import { ARK_PACKS, type ArkPackEntry } from './ark-manifest'
 
 export interface ArkComponentDeps {
   root: string
-  arch?: 'arm64' | 'x64'
+  connection: () => DaemonConnection | null
   download?: (opts: DownloadVerifiedOptions) => Promise<void>
-  spawn?: ArkSpawn
   openWindow: (url: string) => void
-  /** 阅读器多久没回 200 就杀掉。默认 15 秒。测试可缩短。 */
-  readyTimeoutMs?: number
-  fetchImpl?: typeof fetch
 }
 
 type WorkItem = { kind: 'runtime' } | { kind: 'pack'; pack: ArkPackEntry }
 
-const READY_TIMEOUT_MS = 15_000
-const POLL_MS = 100
+const lifecycle = { install: 'installed', start: 'ready', stop: 'stopped' } as const
 
-function defaultSpawn(command: string, args: readonly string[], options?: { stdio?: 'ignore' }): ArkChild {
-  return nodeSpawn(command, [...args], { stdio: options?.stdio ?? 'ignore' }) as unknown as ArkChild
+function readerUrl(port: unknown): string {
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Invalid Ark reader port')
+  }
+  return `http://127.0.0.1:${port}/`
 }
 
 function packView(pack: ArkPackEntry, installed: boolean): ArkPackView {
@@ -83,98 +68,50 @@ export function classifyArkUrl(serverUrl: string, target: string): 'in-app' | 'e
   return 'drop'
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address()
-      const port = typeof addr === 'object' && addr ? addr.port : 0
-      server.close((err) => (err ? reject(err) : resolve(port)))
-    })
-  })
-}
-
-/** 先看 `tar -tzf` 的名单。绝对路径或 `..` 整包拒绝，不解压。 */
-async function assertSafeTarMembers(tarball: string, signal: AbortSignal): Promise<void> {
-  const child = nodeSpawn('tar', ['-tzf', tarball], { stdio: ['ignore', 'pipe', 'pipe'], signal })
-  const exitPromise = once(child, 'exit') as Promise<[number | null, NodeJS.Signals | null]>
-  exitPromise.catch(() => {})
-  const lines = readline.createInterface({ input: child.stdout, crlfDelay: Infinity })
-  let stderr = ''
-  child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-4_000) })
-  let unsafe: string | null = null
-  try {
-    for await (const raw of lines) {
-      const line = raw.trim()
-      if (!line) continue
-      const name = line.endsWith('/') ? line.slice(0, -1) : line
-      if (name.startsWith('/') || name.split('/').includes('..')) {
-        unsafe = line
-        break
-      }
-    }
-  } finally {
-    lines.close()
-  }
-  if (unsafe) {
-    child.kill()
-    throw new Error(`Ark runtime tarball contains an unsafe path entry: ${unsafe}`)
-  }
-  const [code] = await exitPromise
-  if (code !== 0) throw new Error(`Ark runtime tarball listing failed (tar -tzf exit ${code}): ${stderr.trim()}`)
-}
-
-function extractTar(tarball: string, dest: string, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = nodeSpawn('tar', ['-xzf', tarball, '-C', dest], { stdio: 'ignore', signal })
-    let settled = false
-    const fail = (err: Error): void => {
-      if (settled) return
-      settled = true
-      reject(err)
-    }
-    child.on('error', fail)
-    child.on('exit', (code) => {
-      if (settled) return
-      settled = true
-      if (code === 0) resolve()
-      else reject(new Error(`tar extract failed (exit ${code})`))
-    })
-  })
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
 export class ArkComponent {
   private readonly root: string
-  private readonly arch: 'arm64' | 'x64'
   private readonly download: (opts: DownloadVerifiedOptions) => Promise<void>
-  private readonly spawn: ArkSpawn
-  private readonly openWindow: (url: string) => void
-  private readonly readyTimeoutMs: number
-  private readonly fetchImpl: typeof fetch
   private readonly listeners = new Set<(status: ArkStatus) => void>()
-
   private task: AbortController | null = null
   private finished: Promise<void> = Promise.resolve()
   private progress: ArkProgress | null = null
   private lastError: string | null = null
-  private child: ArkChild | null = null
+  private runtimeInstalled = false
   private serverUrl: string | null = null
-  private servedKey: string | null = null
+  private packsChanged = false
   private openTail: Promise<void> = Promise.resolve()
 
-  constructor(deps: ArkComponentDeps) {
+  constructor(private readonly deps: ArkComponentDeps) {
     this.root = deps.root
-    this.arch = deps.arch ?? (process.arch === 'arm64' ? 'arm64' : 'x64')
     this.download = deps.download ?? downloadVerified
-    this.spawn = deps.spawn ?? defaultSpawn
-    this.openWindow = deps.openWindow
-    this.readyTimeoutMs = deps.readyTimeoutMs ?? READY_TIMEOUT_MS
-    this.fetchImpl = deps.fetchImpl ?? fetch
+  }
+
+  private async request(action?: keyof typeof lifecycle): Promise<unknown> {
+    const connection = this.deps.connection()
+    if (!connection) throw new Error('Ark is unavailable')
+    const result = action
+      ? await proxyRequest(connection, { method: 'POST', path: `/api/v1/components/ark/${action}` }, { timeoutMs: 300_000 })
+      : await proxyRequest(connection, { method: 'GET', path: '/api/v1/components' })
+    if (!result.ok) {
+      const body = result.data as components['schemas']['Error'] | null
+      throw new Error(body?.error?.message ?? `Ark HTTP ${result.status}`)
+    }
+    return result.data
+  }
+
+  private async refresh(): Promise<void> {
+    const list = await this.request() as components['schemas']['ComponentList']
+    const ark = list.components.find((item) => item.id === 'ark')
+    if (!ark || !('form' in ark) || ark.form !== 'resident') throw new Error('Ark is unavailable')
+    this.serverUrl = ark.state === 'ready' ? readerUrl(ark.detail?.port) : null
+    this.runtimeInstalled = ['installed', 'ready', 'stopped'].includes(ark.state)
+  }
+
+  private async changeRuntime(action: keyof typeof lifecycle): Promise<void> {
+    const result = await this.request(action) as components['schemas']['ComponentLifecycleResult']
+    if (result.id !== 'ark' || result.state !== lifecycle[action]) throw new Error('Unexpected Ark response')
+    this.serverUrl = action === 'start' ? readerUrl(result.port) : null
+    this.runtimeInstalled = true
   }
 
   onProgress(cb: (status: ArkStatus) => void): () => void {
@@ -182,8 +119,19 @@ export class ArkComponent {
     return () => { this.listeners.delete(cb) }
   }
 
-  status(): ArkStatus {
-    const runtimeInstalled = this.runtimeInstalled()
+  async status(): Promise<ArkStatus> {
+    if (!this.task) {
+      try {
+        await this.refresh()
+      } catch (error) {
+        return unavailableArkStatus((error as Error).message)
+      }
+    }
+    return this.snapshot()
+  }
+
+  private snapshot(): ArkStatus {
+    const runtimeInstalled = this.runtimeInstalled
     const packs = ARK_PACKS.map((pack) => packView(pack, this.packInstalled(pack)))
     let state: ArkState
     if (this.task) state = 'downloading'
@@ -200,61 +148,48 @@ export class ArkComponent {
     }
   }
 
-  /** 阅读器（若缺）然后所有未装的 default 资料。已有任务时不另起。立即返回。 */
-  installDefault(): ArkStatus {
-    if (this.task) return this.status()
-    const items: WorkItem[] = []
-    if (!this.runtimeInstalled()) items.push({ kind: 'runtime' })
-    for (const pack of ARK_PACKS) {
-      if (pack.default && !this.packInstalled(pack)) items.push({ kind: 'pack', pack })
-    }
-    if (items.length === 0) {
-      // 都装好了：界面上的「重试」走到这里，清掉上次的错误，回到可打开状态。
-      if (this.lastError) {
-        this.lastError = null
-        this.emit()
-      }
-      return this.status()
-    }
-    this.start(items)
-    return this.status()
+  installDefault(): Promise<ArkStatus> {
+    return this.install(ARK_PACKS.filter((pack) => pack.default))
   }
 
-  /** 阅读器（若缺）然后这一个资料包。未知 id 记成错误，不开始下载。 */
-  installPack(id: string): ArkStatus {
-    if (this.task) return this.status()
+  async installPack(id: string): Promise<ArkStatus> {
     const pack = ARK_PACKS.find((item) => item.id === id)
-    if (!pack) {
-      this.lastError = `unknown ark pack: ${id}`
-      this.emit()
-      return this.status()
-    }
-    const items: WorkItem[] = []
-    if (!this.runtimeInstalled()) items.push({ kind: 'runtime' })
-    if (!this.packInstalled(pack)) items.push({ kind: 'pack', pack })
-    if (items.length === 0) return this.status()
-    this.start(items)
-    return this.status()
+    if (!pack) return unavailableArkStatus(`unknown ark pack: ${id}`)
+    return this.install([pack])
   }
 
-  /** 中止当前下载。中止不是失败；.part 留给下载原语，这里不删。 */
+  private async install(packs: ArkPackEntry[]): Promise<ArkStatus> {
+    if (this.task) return this.snapshot()
+    try {
+      await this.refresh()
+    } catch (error) {
+      return unavailableArkStatus((error as Error).message)
+    }
+    if (this.task) return this.snapshot()
+    this.lastError = null
+    const items: WorkItem[] = []
+    if (!this.runtimeInstalled) items.push({ kind: 'runtime' })
+    for (const pack of packs) {
+      if (!this.packInstalled(pack)) items.push({ kind: 'pack', pack })
+    }
+    if (items.length) this.start(items)
+    return this.snapshot()
+  }
+
   async cancel(): Promise<ArkStatus> {
     this.task?.abort()
     await this.finished
-    return this.status()
+    return this.snapshot()
   }
 
-  /** 没在跑，或已装资料变了，就重启 kiwix-serve，然后打开窗口。 */
   open(): Promise<ArkStatus> {
     const run = this.openTail.then(() => this.openNow())
     this.openTail = run.then(() => undefined, () => undefined)
     return run
   }
 
-  /** 中止下载，并只杀掉我们自己拉起的阅读器进程。 */
   shutdown(): void {
     this.task?.abort()
-    this.stopChild()
   }
 
   private start(items: WorkItem[]): void {
@@ -274,7 +209,7 @@ export class ArkComponent {
         this.progress = this.progressFor(item, i + 1, items.length, 0)
         this.emit()
         try {
-          if (item.kind === 'runtime') await this.installRuntime(ctrl.signal)
+          if (item.kind === 'runtime') await this.changeRuntime('install')
           else await this.installPackFile(item.pack, ctrl.signal)
         } catch (err) {
           this.noteFailure(err, ctrl.signal)
@@ -289,11 +224,10 @@ export class ArkComponent {
   }
 
   private progressFor(item: WorkItem, index: number, count: number, receivedBytes: number): ArkProgress {
-    const entry = item.kind === 'runtime' ? this.runtimeEntry() : item.pack
     return {
       item: item.kind === 'runtime' ? 'runtime' : item.pack.id,
       receivedBytes,
-      totalBytes: entry?.bytes ?? 0,
+      totalBytes: item.kind === 'runtime' ? 0 : item.pack.bytes,
       index,
       count,
     }
@@ -311,72 +245,11 @@ export class ArkComponent {
     this.lastError = err instanceof Error ? err.message : 'Ark download failed'
   }
 
-  private runtimeEntry(): ArkRuntimeEntry | undefined {
-    return ARK_RUNTIMES.find((entry) => entry.arch === this.arch)
-  }
-
-  private runtimeInstalled(): boolean {
-    const entry = this.runtimeEntry()
-    if (!entry) return false
-    try {
-      const marker = JSON.parse(fs.readFileSync(path.join(this.root, 'runtime', '.installed.json'), 'utf8')) as { sha256?: unknown }
-      if (marker.sha256 !== entry.sha256) return false
-      return fs.statSync(path.join(this.root, 'runtime', entry.serveBinary)).isFile()
-    } catch {
-      return false
-    }
-  }
-
   private packInstalled(pack: ArkPackEntry): boolean {
     try {
       return fs.statSync(path.join(this.root, 'library', pack.file)).size === pack.bytes
     } catch {
       return false
-    }
-  }
-
-  private currentKey(): string | null {
-    const entry = this.runtimeEntry()
-    if (!entry || !this.runtimeInstalled()) return null
-    const ids = ARK_PACKS.filter((pack) => this.packInstalled(pack)).map((pack) => pack.id)
-    if (ids.length === 0) return null
-    return `${entry.sha256}:${ids.join(',')}`
-  }
-
-  private async installRuntime(signal: AbortSignal): Promise<void> {
-    const entry = this.runtimeEntry()
-    if (!entry) throw new Error(`no Ark runtime for arch ${this.arch}`)
-    const dest = path.join(this.root, '.dl', `kiwix-tools-${entry.arch}.tar.gz`)
-    fs.mkdirSync(path.dirname(dest), { recursive: true })
-    await this.download({
-      url: entry.url,
-      dest,
-      sha256: entry.sha256,
-      bytes: entry.bytes,
-      signal,
-      onProgress: (received, total) => this.noteProgress(received, total),
-    })
-    if (signal.aborted) throw new ArkDownloadError('aborted', 'download aborted')
-    await assertSafeTarMembers(dest, signal)
-    if (signal.aborted) throw new ArkDownloadError('aborted', 'download aborted')
-    const tmp = path.join(this.root, `.extract-${crypto.randomBytes(4).toString('hex')}`)
-    fs.mkdirSync(tmp, { recursive: true })
-    try {
-      await extractTar(dest, tmp, signal)
-      const binary = path.join(tmp, entry.serveBinary)
-      const relative = path.relative(tmp, binary)
-      if (relative.startsWith('..') || path.isAbsolute(relative) || !fs.statSync(binary, { throwIfNoEntry: false })?.isFile()) {
-        throw new Error('Ark runtime archive is missing kiwix-serve')
-      }
-      fs.chmodSync(binary, 0o755)
-      const runtime = path.join(this.root, 'runtime')
-      fs.rmSync(runtime, { recursive: true, force: true })
-      fs.renameSync(tmp, runtime)
-      fs.writeFileSync(path.join(runtime, '.installed.json'), JSON.stringify({ sha256: entry.sha256 }))
-      fs.rmSync(dest, { force: true })
-    } catch (err) {
-      fs.rmSync(tmp, { recursive: true, force: true })
-      throw err
     }
   }
 
@@ -395,82 +268,30 @@ export class ArkComponent {
     const library = path.join(this.root, 'library')
     fs.mkdirSync(library, { recursive: true })
     fs.renameSync(dest, path.join(library, pack.file))
+    this.packsChanged = true
   }
 
   private async openNow(): Promise<ArkStatus> {
     try {
-      const key = this.currentKey()
-      if (!key) {
-        this.lastError = 'Ark is not ready'
-        this.emit()
-        return this.status()
+      await this.refresh()
+      if (!this.runtimeInstalled || !ARK_PACKS.some((pack) => this.packInstalled(pack))) {
+        throw new Error('Ark is not ready')
       }
-      if (this.child && this.serverUrl && this.servedKey === key) {
-        this.openWindow(this.serverUrl)
-        return this.status()
-      }
-      this.stopChild()
-      const entry = this.runtimeEntry()
-      if (!entry) throw new Error(`no Ark runtime for arch ${this.arch}`)
-      const port = await freePort()
-      const binary = path.join(this.root, 'runtime', entry.serveBinary)
-      const zims = ARK_PACKS.filter((pack) => this.packInstalled(pack)).map((pack) => path.join(this.root, 'library', pack.file))
-      const child = this.spawn(binary, ['--address=127.0.0.1', `--port=${port}`, ...zims], { stdio: 'ignore' })
-      this.child = child
-      let exited = false
-      child.on('error', () => { exited = true })
-      child.on('exit', () => {
-        exited = true
-        if (this.child === child) {
-          this.child = null
-          this.serverUrl = null
-          this.servedKey = null
-        }
-      })
-      const url = `http://127.0.0.1:${port}/`
-      await this.waitReady(url, () => exited)
-      if (this.child !== child) throw new Error('kiwix-serve stopped before it was ready')
-      this.serverUrl = url
-      this.servedKey = key
+      // Kiwix reads its list of ZIM files only at startup.
+      if (this.serverUrl && this.packsChanged) await this.changeRuntime('stop')
+      if (!this.serverUrl) await this.changeRuntime('start')
+      this.packsChanged = false
       this.lastError = null
-      this.openWindow(url)
-      this.emit()
-    } catch (err) {
-      this.stopChild()
-      this.lastError = err instanceof Error ? err.message : 'failed to open Ark'
-      this.emit()
+      this.deps.openWindow(this.serverUrl!)
+    } catch (error) {
+      this.lastError = (error as Error).message
     }
-    return this.status()
-  }
-
-  private async waitReady(url: string, exited: () => boolean): Promise<void> {
-    const deadline = Date.now() + this.readyTimeoutMs
-    while (Date.now() < deadline) {
-      if (exited()) throw new Error('kiwix-serve exited before it was ready')
-      try {
-        const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(1000) })
-        await res.body?.cancel().catch(() => {})
-        if (res.status === 200) return
-      } catch {
-        // 端口还没听。
-      }
-      if (exited()) throw new Error('kiwix-serve exited before it was ready')
-      await delay(POLL_MS)
-    }
-    throw new Error('kiwix-serve did not respond')
-  }
-
-  private stopChild(): void {
-    const child = this.child
-    if (!child) return
-    this.child = null
-    this.serverUrl = null
-    this.servedKey = null
-    try { child.kill() } catch { /* 进程已经没了 */ }
+    this.emit()
+    return this.snapshot()
   }
 
   private emit(): void {
-    const status = this.status()
+    const status = this.snapshot()
     for (const cb of this.listeners) cb(status)
   }
 }

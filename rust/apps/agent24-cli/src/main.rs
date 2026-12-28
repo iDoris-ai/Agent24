@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use agent24_protocol::state_file::{self, DaemonState};
 use agent24_protocol::{
-    AttachedAddRequest, AttachedAddResponse, AttachedList, ChatMessage, ChatRequest, ChatResponse,
+    AttachedAddRequest, AttachedAddResponse, AttachedList, AttachedUpdate, ChatMessage,
+    ChatRequest, ChatResponse,
 };
 use clap::{Parser, Subcommand};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -58,16 +59,9 @@ enum Command {
         /// Model id override
         #[arg(long)]
         model: Option<String>,
-        /// Chat with the daemon's personal memory, as the desktop's chat page
-        /// does for each conversation: what you remember is recalled for the
-        /// reply, and an explicit "记住…" is kept unless memory is paused, with
-        /// the daemon's receipt printed, a failed save included (none when the
-        /// message is not an explicit remember, or the daemon has no personal
-        /// memory). Memory is
-        /// shared by all your conversations; this id files the turn under one
-        /// of them, whose source floor (the strictest source it has recalled) a
-        /// new memory takes. Only this one message is sent, not the turns
-        /// before it
+        /// Save this turn in the given session. Omit to create a new chat and
+        /// print its ID. Only this message is sent. The daemon recalls shared
+        /// personal memory and reports the result of explicit "记住…" requests.
         #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         session: Option<String>,
         /// Confirm using iDoris's reserved memory headroom for this request
@@ -77,7 +71,7 @@ enum Command {
         #[arg(long)]
         stream: bool,
     },
-    /// List or inspect models known to the daemon
+    /// List models, inspect them or set the default chat model
     Models {
         #[command(subcommand)]
         action: Option<ModelsAction>,
@@ -151,7 +145,7 @@ enum Command {
         #[command(subcommand)]
         action: package_integrity::Action,
     },
-    /// 会话：列出或读取一条（只读）
+    /// 会话：列出、读取、改名、归档
     Session {
         #[command(subcommand)]
         action: query::SessionAction,
@@ -162,7 +156,26 @@ enum Command {
         #[command(subcommand)]
         action: query::RunAction,
     },
-    /// 个人记忆：列出断言或读取暂停开关（只读）
+    #[command(about = "查看入站名单、策略和事件")]
+    Inbound {
+        #[command(subcommand)]
+        action: query::InboundAction,
+        #[arg(long, global = true, help = "原样输出 JSON 响应")]
+        json: bool,
+    },
+    #[command(about = "查看停靠态 daemon 的迁移诊断")]
+    Migration {
+        #[command(subcommand)]
+        action: query::MigrationAction,
+        #[arg(long, global = true, help = "原样输出 JSON 响应")]
+        json: bool,
+    },
+    #[command(about = "查看今日简报生成进度")]
+    Briefing {
+        #[command(subcommand)]
+        action: query::BriefingAction,
+    },
+    #[command(about = "列出或遗忘个人记忆断言、读取暂停开关")]
     Memory {
         #[command(subcommand)]
         action: query::MemoryAction,
@@ -205,7 +218,7 @@ enum Command {
         #[command(subcommand)]
         action: module_tools::Action,
     },
-    /// 模块审批（只读）
+    #[command(about = "查询和处理运行审批、草稿与模块审批")]
     Approval {
         #[command(subcommand)]
         action: query::ApprovalAction,
@@ -232,6 +245,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ModelsAction {
+    /// Set the resident daemon's default chat model after approval in the app
+    SetDefault {
+        model: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Ask iDoris which local chat model fits this machine
     Recommend {
         #[arg(long)]
@@ -474,6 +493,18 @@ enum OsAttachAction {
     /// `revoke`; this project's task brief spelled it `remove`. Both work.
     #[command(alias = "revoke")]
     Remove {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable an attached module
+    Enable {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disable an attached module
+    Disable {
         name: String,
         #[arg(long)]
         json: bool,
@@ -1048,7 +1079,14 @@ async fn attach_discovered(state: &DaemonState) -> DiscoveredAttach {
 /// (`host authority unavailable`): best-effort callers such as the uninstall
 /// hot-stop must not pop an approval prompt or enrol just to probe.
 async fn attach_discovered_with(state: &DaemonState, enroll_if_possible: bool) -> DiscoveredAttach {
-    let client_version = agent24_protocol::PROTOCOL_VERSION;
+    attach_as(state, enroll_if_possible, None).await
+}
+
+async fn attach_as(
+    state: &DaemonState,
+    enroll_if_possible: bool,
+    role: Option<&str>,
+) -> DiscoveredAttach {
     // Probe first. A leftover daemon.json with no protocol_version, or a
     // record that names another version, must not refuse a port that is
     // down or a live daemon that actually speaks this protocol. The record
@@ -1065,6 +1103,17 @@ async fn attach_discovered_with(state: &DaemonState, enroll_if_possible: bool) -
             return DiscoveredAttach::Unreachable;
         }
     };
+    attach_probed(state, base, daemon_protocol, enroll_if_possible, role).await
+}
+
+async fn attach_probed(
+    state: &DaemonState,
+    base: String,
+    daemon_protocol: Option<u32>,
+    enroll_if_possible: bool,
+    role: Option<&str>,
+) -> DiscoveredAttach {
+    let client_version = agent24_protocol::PROTOCOL_VERSION;
     if agent24_protocol::protocol_compatibility(daemon_protocol, client_version).is_err() {
         return DiscoveredAttach::Incompatible(incompatible_daemon_error(
             daemon_protocol,
@@ -1076,8 +1125,13 @@ async fn attach_discovered_with(state: &DaemonState, enroll_if_possible: bool) -
         if let (true, Some(socket)) = (enroll_if_possible, state.enroll_endpoint.as_deref()) {
             // The session's `enrolled` frame must name `state.port`, or the
             // token would go to whoever listens there (#1446 F1).
-            let enrolled =
-                enroll::enroll(std::path::Path::new(socket), &state.generation, state.port).await;
+            let enrolled = enroll::enroll(
+                std::path::Path::new(socket),
+                &state.generation,
+                state.port,
+                role,
+            )
+            .await;
             return match enrolled {
                 Ok(session) => DiscoveredAttach::Ready(Endpoint {
                     base,
@@ -1106,12 +1160,16 @@ async fn connect() -> Result<Endpoint, String> {
 /// Like [`connect`], but keeps the machine-readable error code for `--json`
 /// callers (`daemon_unavailable` unless enrolment itself said otherwise).
 async fn connect_detailed() -> Result<Endpoint, enroll::EnrollError> {
+    connect_as(None).await
+}
+
+async fn connect_as(role: Option<&str>) -> Result<Endpoint, enroll::EnrollError> {
     let unavailable = |message: String| enroll::EnrollError {
         code: "daemon_unavailable".to_owned(),
         message,
     };
     if let Some(state) = state_file::read_live() {
-        match attach_discovered(&state).await {
+        match attach_as(&state, true, role).await {
             DiscoveredAttach::Ready(endpoint) => return Ok(endpoint),
             DiscoveredAttach::Incompatible(err) => return Err(unavailable(err)),
             DiscoveredAttach::EnrollFailed(err) => return Err(err),
@@ -1173,7 +1231,9 @@ async fn attach_only_from(state: &DaemonState, enroll: bool) -> Result<Option<En
 /// daemon (or a private ephemeral one) and proxies a curated, host-gated surface
 /// to it. Runs until the MCP client closes stdin.
 async fn cmd_mcp() -> Result<(), String> {
-    let ep = connect().await?;
+    let ep = connect_as(Some("mcp-bridge"))
+        .await
+        .map_err(|e| e.message)?;
     // C-04: `agent24_run` gets a total time limit (default 600s).
     let run_timeout = agent24_mcp::server::parse_run_timeout(
         std::env::var(agent24_mcp::server::RUN_TIMEOUT_ENV)
@@ -1193,7 +1253,9 @@ async fn cmd_mcp() -> Result<(), String> {
 /// Prototype-first: the bridge reuses the daemon's existing run/session/event
 /// APIs; richer ACP capabilities are added only after the M4 product path runs.
 async fn cmd_acp() -> Result<(), String> {
-    let ep = connect().await?;
+    let ep = connect_as(Some("acp-bridge"))
+        .await
+        .map_err(|e| e.message)?;
     let result = acp::serve(&ep).await;
     finish(ep).await;
     result
@@ -1542,6 +1604,40 @@ async fn send_elevating(
         .map_err(SendError::Http)
 }
 
+async fn send_elevating_json(
+    ep: &Endpoint,
+    method: reqwest::Method,
+    path: &str,
+    body: serde_json::Value,
+    raw: bool,
+) -> Result<String, String> {
+    let reply = send_elevating(
+        ep,
+        method,
+        path,
+        Some(body.to_string().into_bytes()),
+        Duration::from_secs(15),
+        true,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    let text = match reply.body {
+        ReplyBody::Legacy(res) => res.text().await.map_err(|e| e.to_string())?,
+        ReplyBody::Buffered(bytes) => String::from_utf8(bytes).map_err(|e| e.to_string())?,
+    };
+    if !status.is_success() {
+        return Err(format!("daemon returned {status}: {text}"));
+    }
+    let body: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("daemon returned {status} but the body is not JSON: {e}"))?;
+    if raw {
+        Ok(text)
+    } else {
+        serde_json::to_string_pretty(&body).map_err(|e| e.to_string())
+    }
+}
+
 async fn read_reply(
     sent: Result<reqwest::Response, reqwest::Error>,
 ) -> Result<Reply, reqwest::Error> {
@@ -1569,7 +1665,10 @@ fn chat_request(
             content: message,
         }],
         model,
-        session_id: session,
+        session_id: Some(
+            session.unwrap_or_else(|| format!("chat_{}", uuid::Uuid::new_v4().simple())),
+        ),
+        persist: true,
         stream,
     }
 }
@@ -1704,10 +1803,11 @@ async fn render_chat_stream(mut res: reqwest::Response) -> Result<(), String> {
     Ok(())
 }
 
-async fn cmd_chat(req: ChatRequest) -> Result<(), String> {
+async fn cmd_chat(req: ChatRequest, print_session: bool) -> Result<(), String> {
     let ep = connect().await?;
     let streaming = req.stream;
     let result = bearer(&ep, client().post(format!("{}/api/v1/chat", ep.base)))
+        .header(reqwest::header::USER_AGENT, "agent24-cli")
         // A streamed answer may run to the gateway's 600s deadline.
         .timeout(Duration::from_secs(if streaming { 610 } else { 180 }))
         .json(&req)
@@ -1734,6 +1834,12 @@ async fn cmd_chat(req: ChatRequest) -> Result<(), String> {
         Err(e) => Err(e.to_string()),
     };
     finish(ep).await;
+    if out.is_ok()
+        && print_session
+        && let Some(id) = req.session_id
+    {
+        println!("· session {id}");
+    }
     out
 }
 
@@ -1743,6 +1849,27 @@ enum ComponentsAction {
     /// capability token the daemon returns the redacted view (no reasons, ports or paths); in
     /// legacy auth mode it returns the full view, which `--json` prints whole.
     List {
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download, verify and unpack a component the daemon manages by lock
+    Install {
+        id: String,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start an installed component and wait until it is ready
+    Start {
+        id: String,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop a running component
+    Stop {
+        id: String,
         /// 原样输出完整 JSON 响应
         #[arg(long)]
         json: bool,
@@ -1773,8 +1900,95 @@ fn component_lines(body: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The route of a lifecycle action and whether `--json` was given. `None` for `list`.
+fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, String, bool)> {
+    Some(match action {
+        ComponentsAction::Install { id, json } => (
+            reqwest::Method::POST,
+            format!("/api/v1/components/{id}/install"),
+            *json,
+        ),
+        ComponentsAction::Start { id, json } => (
+            reqwest::Method::POST,
+            format!("/api/v1/components/{id}/start"),
+            *json,
+        ),
+        ComponentsAction::Stop { id, json } => (
+            reqwest::Method::POST,
+            format!("/api/v1/components/{id}/stop"),
+            *json,
+        ),
+        ComponentsAction::List { .. } => return None,
+    })
+}
+
+/// A component started here must outlive this command, so only a resident daemon will
+/// do: a private one would be killed, and the component orphaned, when the command ends.
+fn resident_daemon(attached: Option<Endpoint>) -> Result<Endpoint, String> {
+    attached.ok_or_else(|| {
+        "daemon not running; components are run by the resident daemon. Start it with \
+         `agent24 daemon start`"
+            .to_owned()
+    })
+}
+
+/// One lifecycle call. Elevated: in service mode the daemon answers
+/// `presence_required` and the call is retried once with the grant.
+async fn execute_component(
+    ep: &Endpoint,
+    method: reqwest::Method,
+    path: &str,
+) -> Result<serde_json::Value, String> {
+    // An install downloads; a start waits for the component to answer ready.
+    let reply = send_elevating(ep, method, path, None, Duration::from_secs(360), false)
+        .await
+        .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    let body = reply.json_value().await;
+    if status.is_success() {
+        Ok(body)
+    } else {
+        Err(format!(
+            "daemon returned {status}: {}",
+            body["error"]["message"].as_str().unwrap_or("no message")
+        ))
+    }
+}
+
+/// `install`, `start` and `stop`: one line `id state version [port]`, or the JSON body.
+async fn component_lifecycle(
+    method: reqwest::Method,
+    path: String,
+    json: bool,
+) -> Result<(), String> {
+    let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
+    let out = execute_component(&ep, method, &path).await.map(|body| {
+        if json {
+            println!("{body}");
+        } else {
+            let port = body["port"]
+                .as_u64()
+                .map(|p| format!(" port={p}"))
+                .unwrap_or_default();
+            println!(
+                "{} {} {}{port}",
+                body["id"].as_str().unwrap_or("?"),
+                body["state"].as_str().unwrap_or("?"),
+                body["version"].as_str().unwrap_or("-"),
+            );
+        }
+    });
+    finish(ep).await;
+    out
+}
+
 async fn cmd_components(action: ComponentsAction) -> Result<(), String> {
-    let ComponentsAction::List { json } = action;
+    if let Some((method, path, json)) = component_request(&action) {
+        return component_lifecycle(method, path, json).await;
+    }
+    let ComponentsAction::List { json } = action else {
+        return Err("not a components action".to_owned());
+    };
     let ep = connect().await?;
     let result = bearer(&ep, client().get(format!("{}/api/v1/components", ep.base)))
         .timeout(Duration::from_secs(10))
@@ -1832,6 +2046,35 @@ async fn cmd_models() -> Result<(), String> {
     };
     finish(ep).await;
     out
+}
+
+async fn cmd_model_set_default(model: String, json: bool) -> Result<(), String> {
+    let ep = attach_only_with_enrollment(true)
+        .await?
+        .ok_or_else(|| "daemon not running; start it with `agent24 daemon start`".to_owned())?;
+    let body = serde_json::json!({ "model": model });
+    let reply = send_elevating(
+        &ep,
+        reqwest::Method::PUT,
+        "/api/v1/models/default",
+        Some(body.to_string().into_bytes()),
+        // The daemon may need to load the model before saving the binding.
+        Duration::from_secs(360),
+        true,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    let result: serde_json::Value = reply.json().await?;
+    if !status.is_success() {
+        return Err(format!("daemon returned {status}: {result}"));
+    }
+    if json {
+        println!("{result}");
+    } else {
+        println!("{}", result["model"].as_str().ok_or("missing model")?);
+    }
+    Ok(())
 }
 
 async fn cmd_model_read(json: bool, chat_role: bool) -> Result<(), String> {
@@ -2194,6 +2437,7 @@ fn kernel_phrase(capability: &str) -> &'static str {
         "scheduler" => "登记和查看定时任务",
         "memory" => "使用只属于它自己的那一份记忆",
         "approval" => "发起审批、查询审批结果",
+        "net" => "替它访问清单里声明的网站",
         _ => "一项没有对应说明的内核能力",
     }
 }
@@ -3398,6 +3642,8 @@ async fn cmd_os_attach(action: OsAttachAction) -> Result<(), String> {
         } => cmd_attach_add(&manifest, allow_remote, json).await,
         OsAttachAction::List { json } => cmd_attach_list(json).await,
         OsAttachAction::Remove { name, json } => cmd_attach_remove(&name, json).await,
+        OsAttachAction::Enable { name, json } => cmd_attach_set_enabled(&name, true, json).await,
+        OsAttachAction::Disable { name, json } => cmd_attach_set_enabled(&name, false, json).await,
     }
 }
 
@@ -3646,6 +3892,69 @@ async fn cmd_attach_remove(name: &str, json: bool) -> Result<(), String> {
     };
     finish(ep).await;
     out
+}
+
+async fn cmd_attach_set_enabled(name: &str, enabled: bool, json: bool) -> Result<(), String> {
+    let ep = match connect_detailed().await {
+        Ok(ep) => ep,
+        Err(e) => {
+            if json {
+                println!("{}", error_envelope(&e.code, &e.message));
+            }
+            return Err(e.message);
+        }
+    };
+    let out = match execute_attached_update(&ep, name, enabled, json).await {
+        Ok(text) => {
+            println!("{text}");
+            Ok(())
+        }
+        Err(message) => {
+            if json {
+                println!("{}", error_envelope("daemon_error", &message));
+            }
+            Err(message)
+        }
+    };
+    finish(ep).await;
+    out
+}
+
+async fn execute_attached_update(
+    ep: &Endpoint,
+    name: &str,
+    enabled: bool,
+    json: bool,
+) -> Result<String, String> {
+    let body = serde_json::to_vec(&AttachedUpdate { enabled }).map_err(|e| e.to_string())?;
+    let sent = send_elevating(
+        ep,
+        reqwest::Method::PATCH,
+        &format!("/api/v1/attached/{name}"),
+        Some(body),
+        Duration::from_secs(10),
+        true,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    if !sent.status.is_success() {
+        let status = sent.status;
+        let body = sent.json_value().await;
+        return Err(if body["error"]["message"].as_str().is_some() {
+            daemon_error_line(&body)
+        } else {
+            format!("daemon returned {status}")
+        });
+    }
+    let list: AttachedList = sent.json().await?;
+    if json {
+        serde_json::to_string(&list).map_err(|e| e.to_string())
+    } else {
+        Ok(format!(
+            "{} {name}",
+            if enabled { "enabled" } else { "disabled" }
+        ))
+    }
 }
 
 /// What to tell a user who cannot reach the daemon.
@@ -4081,16 +4390,14 @@ async fn main() -> std::process::ExitCode {
             confirm_headroom,
             stream,
         } => {
-            cmd_chat(chat_request(
-                message,
-                model,
-                session,
-                confirm_headroom,
-                stream,
-            ))
-            .await
+            let print_session = session.is_none();
+            let req = chat_request(message, model, session, confirm_headroom, stream);
+            cmd_chat(req, print_session).await
         }
         Command::Models { action: None } => cmd_models().await,
+        Command::Models {
+            action: Some(ModelsAction::SetDefault { model, json }),
+        } => cmd_model_set_default(model, json).await,
         Command::Models {
             action: Some(ModelsAction::Recommend { json }),
         } => cmd_model_read(json, true).await,
@@ -4113,6 +4420,11 @@ async fn main() -> std::process::ExitCode {
         Command::PackageIntegrity { action } => package_integrity::run(action),
         Command::Session { action } => query::session(action).await,
         Command::Run { action } => query::run_cmd(action).await,
+        Command::Inbound { action, json } => query::inbound(action, json).await,
+        Command::Migration { action, json } => query::migration(action, json).await,
+        Command::Briefing {
+            action: query::BriefingAction::Progress { json },
+        } => query::briefing_progress(json).await,
         Command::Memory { action } => query::memory(action).await,
         Command::Schedule { action } => query::schedule(action).await,
         Command::Usage { json } => query::usage(json).await,
@@ -5127,10 +5439,8 @@ mod tests {
         ));
     }
 
-    /// `--session` reaches the request as the desktop's chat page sends it;
-    /// without it the chat stays session-less.
     #[test]
-    fn chat_sends_the_session_it_was_given() {
+    fn chat_uses_the_supplied_session_or_creates_a_fresh_one() {
         let request = |args: &[&str]| {
             let cli = Cli::try_parse_from(args).unwrap();
             let Command::Chat {
@@ -5157,8 +5467,13 @@ mod tests {
         assert_eq!(body["messages"][0]["content"], "hi", "{body}");
         assert!(body.get("stream").is_none(), "{body}");
         let body = request(&["agent24", "chat", "hi"]);
-        assert_eq!(body.get("session_id"), Some(&serde_json::Value::Null));
+        let id = body["session_id"].as_str().unwrap();
+        assert!(id.starts_with("chat_"), "{body}");
+        assert_eq!(body["persist"], true);
         let body = request(&["agent24", "chat", "hi", "--stream"]);
+        let stream_id = body["session_id"].as_str().unwrap();
+        assert!(stream_id.starts_with("chat_"), "{body}");
+        assert_ne!(id, stream_id);
         assert_eq!(body["stream"], true, "{body}");
     }
 

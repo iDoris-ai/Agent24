@@ -66,7 +66,6 @@ import {
 import { dataDir, joinLiteral, tryDataDir } from './data-dir'
 import { ArkComponent, classifyArkUrl, unavailableArkStatus, unsupportedArkStatus } from './ark/ark-component'
 import { ARK_PACKS } from './ark/ark-manifest'
-import { ArkStatusReporter, arkRuntimeVersion, mapArkReport, postArkReport } from './ark/ark-report'
 import { AgentEarEventLog } from './agentear-log'
 import { ModelCallLog } from './model-call-log'
 import { IpcChannels } from '../shared/ipc-types'
@@ -106,6 +105,7 @@ import { KNOWLEDGE_UI_ROUTES } from './knowledge-ui-routes'
 import { KnowledgeViewHost, registerKnowledgeViewIpc, resolveKnowledgeViewTarget, settingsKnowledgeViewTarget } from './knowledge-view'
 // KB-SOP-01a (#1669): the knowledge entry admission, additions only.
 import { createChatHistoryStore } from './chat-history'
+import { uploadChatHistory } from './chat-history-upload'
 import { daemonFloorReader } from './knowledge-entry-floor'
 import { registerKnowledgeEntryIpc } from './knowledge-entry-ipc'
 import { knowledgePending } from './knowledge-pending'
@@ -281,11 +281,11 @@ const agentEarBridge = new AgentEarEventBridge(
     if (sin && mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.Sin90Event, sin)
   },
   // M4 A3: runs' changes, for the history list's filters.
-  (event) => {
+  ({ draft, ...event }) => {
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.RunEvent, event)
     // M4 A6: an approval of a run no conversation has, to the assistant's.
     if (event.type === 'approval.required') {
-      assistantApprovals().route(event.run_id)
+      assistantApprovals().route(event.run_id, draft)
         .catch((err) => console.error('[main] approval run not routed', event.run_id, err))
     }
   },
@@ -467,7 +467,6 @@ let weknoraLite: WeknoraLiteHost | null = null
 // Loop 9 3c: install-then-launch of that Lite, driven by the Knowledge settings.
 let knowledgeLite: LiteKnowledge | null = null
 let openDesignReporter: OpenDesignStatusReporter | null = null
-let arkReporter: ArkStatusReporter | null = null
 let stopDaemonReady: (() => void) | null = null
 let creativeView: WebContentsView | null = null
 let creativeOrigin: string | null = null
@@ -841,6 +840,7 @@ app.whenReady().then(async () => {
     try {
       ark = new ArkComponent({
         root: joinLiteral(dataDir(), 'components', 'ark'),
+        connection: daemonConnection,
         openWindow: openArkWindow,
       })
     } catch (error) {
@@ -896,27 +896,26 @@ app.whenReady().then(async () => {
   })
   creativeServeWeb.onStatus(() => openDesignReporter?.notify())
   openDesignReporter.start()
-  // Ark is desktop-owned too. Same report path: snapshot now, again on each
-  // status change, and again when a new daemon is ready.
-  const arkComponent = ark
-  if (arkComponent) {
-    const runtimeVersion = arkRuntimeVersion(process.arch)
-    arkReporter = new ArkStatusReporter({
-      snapshot: () => mapArkReport(arkComponent.status(), runtimeVersion),
-      connection: daemonConnection,
-      authMode: daemonAuthMode,
-      send: postArkReport,
-    })
-    arkComponent.onProgress(() => arkReporter?.notify())
-    arkReporter.start()
-  }
   // Ready lands after start(), and a restarted daemon has not seen the last
   // payload. reportNow skips dedupe and ends a 403/404 suspension.
+  let historyUploadStarted = false
   stopDaemonReady = onDaemonReady(() => {
+    const connection = daemonConnection()
+    if (connection && !historyUploadStarted) {
+      historyUploadStarted = true
+      void uploadChatHistory(app.getPath('userData'), body =>
+        proxyRequest(connection, { method: 'POST', path: '/api/v1/sessions/import', body }, { host: '127.0.0.1' }),
+      ).then(({ imported, existing, failed }) => {
+        if (imported + existing + failed === 0) return
+        return dialog.showMessageBox({
+          type: failed ? 'warning' : 'info',
+          message: mt('chatHistory.importResult', { imported, existing, failed }),
+        })
+      }).catch(() => dialog.showMessageBox({ type: 'warning', message: mt('chatHistory.importError') }))
+    }
     startupTiming.mark('backend-ready')
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.BackendReady)
     openDesignReporter?.reportNow()
-    arkReporter?.reportNow()
   })
   // Dev-only: show the real app icon in the dock immediately, without
   // waiting for an electron-builder packaged build (which is where mac.icon
@@ -1564,7 +1563,6 @@ const shutdown = createCreativeShutdown({
     stopDaemonReady?.()
     stopDaemonReady = null
     openDesignReporter?.stop()
-    arkReporter?.stop()
     agentEarBridge.stop()
     agentEarLog.stop()
     backendManager.stop()

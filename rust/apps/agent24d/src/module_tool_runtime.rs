@@ -489,7 +489,8 @@ pub(crate) fn assemble_module_tool(
         "agent24d",
     )
     .map(|tool| {
-        tool.with_declared_outbound(agent24_policy::tool_summary::declares_outbound(declaration))
+        tool.with_external_effect(declaration.external_effect())
+            .with_declared_outbound(agent24_policy::tool_summary::declares_outbound(declaration))
     })
 }
 
@@ -3197,6 +3198,10 @@ mod tests {
                 })
                 .concat()
         );
+        let yaml = yaml.replace(
+            "risk: external",
+            "risk: external\n    external_effect: true",
+        );
         let manifest = agent24_domain::DomainOsManifest::from_yaml(&yaml).unwrap();
         let mut modules = agent24_domain::tool::ModuleToolRegistry::new();
         modules
@@ -3248,6 +3253,18 @@ mod tests {
             }
         };
 
+        let scheduled = ToolContext::legacy("run", None, Some("schedule".into()), "tc");
+        let draft = tools
+            .dispatch(
+                "documents.handoff",
+                &scheduled,
+                &Map::new(),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(draft, Err(ToolError::DraftRequired(Some(ref grant))) if grant == "grant:test")
+        );
         call("documents.find").await.unwrap();
         assert_eq!(runtime.calls.load(Ordering::SeqCst), 1);
         let Err(error) = call("documents.handoff").await else {
@@ -4371,6 +4388,47 @@ mod tests {
             .with_gate(approvals.clone());
         registry.register_module_tool(tool).unwrap();
         (registry, runtime, approvals, store)
+    }
+
+    #[tokio::test]
+    async fn draft_executes_only_under_the_grant_shown_at_creation() {
+        for epoch in [0, 1] {
+            let (registry, runtime, approvals, store) = rebinding_fixture(0).await;
+            let pool = agent24_store::test_hooks::pool(&store);
+            sqlx::raw_sql(
+                "INSERT INTO runs (id,status,input,usage,created_at,schedule_id)
+                 VALUES ('run','completed','{}','{}','now','schedule');
+                 INSERT INTO approvals (id,run_id,tool_call_id,kind,summary,payload,
+                    available_decisions,status,expires_at,created_at,reminders_sent)
+                 VALUES ('draft','run','tool-call','scheduled_draft','send','{}',
+                    '[]','approved','later','now',2);
+                 INSERT INTO draft_bindings VALUES ('draft','grant:0');",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+            approvals.epoch.store(epoch, Ordering::SeqCst);
+            let grant = store.take_draft_binding("draft").await.unwrap();
+            let result = registry
+                .execute_bound(
+                    "fake_module.write_local",
+                    &ToolContext::legacy("run", None, Some("schedule".into()), "tool-call"),
+                    &Map::new(),
+                    &CancellationToken::new(),
+                    grant,
+                )
+                .await;
+            if epoch == 0 {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(ToolError::ApprovalStale)));
+            }
+            assert_eq!(
+                runtime.calls.load(Ordering::SeqCst),
+                usize::from(epoch == 0)
+            );
+            assert_eq!(approvals.calls.load(Ordering::SeqCst), 0);
+        }
     }
 
     async fn dispatch_write_local(registry: &ToolRegistry) -> Result<String, ToolError> {

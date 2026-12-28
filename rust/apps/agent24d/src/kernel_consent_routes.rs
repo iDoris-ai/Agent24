@@ -329,7 +329,7 @@ async fn view_json(
         };
         (class, consented)
     };
-    let origin = if kernel_consent::BUNDLED_OS_MODULES.contains(&name) {
+    let origin = if state.late_board.is_bundled(name) {
         "bundled"
     } else {
         "local"

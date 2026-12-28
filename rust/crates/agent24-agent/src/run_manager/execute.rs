@@ -22,6 +22,27 @@ use crate::{
 };
 
 impl RunManager {
+    pub(super) async fn record_skill_outcome(
+        &self,
+        run_id: &str,
+        ended_at: &str,
+    ) -> agent24_store::Result<()> {
+        let Some(pinned) = self.store.get_run_skill_pin(run_id).await? else {
+            return Ok(());
+        };
+        let text = std::str::from_utf8(&pinned.content)
+            .map_err(|err| agent24_store::StoreError::SkillStateCorrupt(err.to_string()))?;
+        let manifest = skill_inject::parse_for_origin(pinned.pin.origin, text)
+            .map_err(|err| agent24_store::StoreError::SkillStateCorrupt(err.to_string()))?;
+        let tool = manifest
+            .delivery
+            .as_ref()
+            .map(|delivery| delivery.tool.as_str());
+        self.store
+            .record_implicit_run_outcome(run_id, tool, ended_at)
+            .await
+    }
+
     #[cfg(test)]
     pub(crate) async fn execute(
         &self,
@@ -865,7 +886,7 @@ impl RunManager {
 
     pub(crate) async fn run_loop(
         &self,
-        run: Run,
+        mut run: Run,
         mut messages: Vec<Msg>,
         mut plan_mode: bool,
         cancel: CancellationToken,
@@ -1020,6 +1041,7 @@ impl RunManager {
                 "model call"
             );
             usage_total = add_usage(usage_total, &res.usage);
+            run.usage = usage_total.clone();
 
             if res.message.role != "assistant" {
                 self.finish_failed(&run_id, "provider_error", PROVIDER_ROLE_MESSAGE)
@@ -1349,4 +1371,164 @@ fn cut_to_cost(text: &str, allowed: usize) -> String {
 #[doc(hidden)]
 pub fn compact_evidence_for_tests(content: &str) -> Option<String> {
     compact_evidence(content)
+}
+
+#[cfg(test)]
+mod implicit_outcome_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::{EventSink, ModelRouter, Store, ToolRegistry};
+    use agent24_store::{RunOutcome, RunVerdict, VerdictSource, test_hooks::pool};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    struct Sink;
+    impl EventSink for Sink {
+        fn emit(&self, _: EventBody) {}
+    }
+
+    async fn running(skill: bool) -> Arc<RunManager> {
+        let store = Store::open_memory().await.unwrap();
+        sqlx::query(
+            "INSERT INTO runs (id, status, input, usage, created_at)
+             VALUES ('r', 'running', '{\"prompt\":\"report\"}', ?, '2026-12-27T00:00:00Z')",
+        )
+        .bind(json!(zero_usage()).to_string())
+        .execute(pool(&store))
+        .await
+        .unwrap();
+        if skill {
+            let body = "---
+name: report
+version: 1.0.0
+description: { zh: 周报 }
+requires: []
+evals: evals/check.jsonl
+metadata:
+  agent24:
+    delivery:
+      capability: documents
+      tool: report.send
+      done_when: tool_succeeded
+---
+Send the report.";
+            let digest = agent24_skill::parse_skill_markdown(body)
+                .unwrap()
+                .content_digest();
+            sqlx::query(
+                "INSERT INTO skill_revision
+                 (revision_id, skill_id, origin, semver, kind, content_digest, content, created_at)
+                 VALUES ('rev', 'report', 'user', '1.0.0', 'body', ?, ?, '2026-12-27T00:00:00Z')",
+            )
+            .bind(&digest)
+            .bind(body.as_bytes())
+            .execute(pool(&store))
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO run_skill_pin (run_id, skill_id, body_revision_id, content_digest, providers_json)
+                 VALUES ('r', 'report', 'rev', ?, '{}')",
+            )
+            .bind(digest)
+            .execute(pool(&store))
+            .await
+            .unwrap();
+        }
+        RunManager::new(
+            store,
+            Arc::new(ModelRouter::with_defaults(vec![])),
+            Arc::new(ToolRegistry::new()),
+            Arc::new(Sink),
+            CancellationToken::new(),
+        )
+    }
+
+    async fn finish(manager: &RunManager) -> Option<RunOutcome> {
+        manager.finish_completed("r", "done", zero_usage()).await;
+        let run = manager.store.get_run("r").await.unwrap().unwrap();
+        assert_eq!(run.status, RunStatus::Completed);
+        manager.store.get_run_outcome("r").await.unwrap()
+    }
+
+    async fn approval(manager: &RunManager, status: &str, decision: Option<&str>) {
+        sqlx::query(
+            "INSERT INTO approvals (id, run_id, tool_call_id, kind, summary, payload,
+                available_decisions, status, decision, expires_at, created_at)
+             VALUES ('a', 'r', 'tc', 'module', 'send', '{}', '[\"approve\",\"deny\"]', ?, ?, 'later', 'now')",
+        )
+        .bind(status)
+        .bind(decision)
+        .execute(pool(&manager.store))
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_successful_delivery_tool_call_is_recorded_on_the_outcome() {
+        let manager = running(true).await;
+        sqlx::query(
+            "INSERT INTO tool_calls (id, run_id, tool, input, status, started_at, ended_at)
+             VALUES ('tc', 'r', 'report.send', '{}', 'completed', 'start', '2026-12-27T01:00:00Z')",
+        )
+        .execute(pool(&manager.store))
+        .await
+        .unwrap();
+        let outcome = finish(&manager).await.unwrap();
+        assert_eq!(
+            outcome.delivery,
+            Some(json!({"tool_call_id": "tc", "completed_at": "2026-12-27T01:00:00Z"}))
+        );
+        assert_eq!(outcome.verdict, None);
+        assert_eq!(outcome.verdict_source, VerdictSource::Implicit);
+    }
+
+    const DENY: &str = r#"{"type":"deny","reason":"revise"}"#;
+
+    #[tokio::test]
+    async fn a_denied_approval_marks_the_run_returned_implicitly() {
+        let manager = running(true).await;
+        approval(&manager, "denied", Some(DENY)).await;
+        let outcome = finish(&manager).await.unwrap();
+        assert_eq!(outcome.verdict, Some(RunVerdict::Returned));
+        assert_eq!(outcome.verdict_source, VerdictSource::Implicit);
+        assert_eq!(outcome.delivery, None);
+    }
+
+    #[tokio::test]
+    async fn only_a_completed_call_of_the_declared_tool_counts() {
+        let manager = running(true).await;
+        sqlx::query(
+            "INSERT INTO tool_calls (id, run_id, tool, input, status, started_at, ended_at)
+             VALUES ('one', 'r', 'report.read', '{}', 'completed', 'start', 'end'),
+                    ('two', 'r', 'report.send', '{}', 'denied', 'start', 'end')",
+        )
+        .execute(pool(&manager.store))
+        .await
+        .unwrap();
+        assert!(finish(&manager).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_denial_without_a_skill_is_not_a_skill_outcome() {
+        let manager = running(false).await;
+        approval(&manager, "denied", Some(DENY)).await;
+        assert!(finish(&manager).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_deny_decision_requires_a_denied_approval() {
+        let manager = running(true).await;
+        approval(&manager, "aborted", Some(DENY)).await;
+        assert!(finish(&manager).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_timeout_or_denial_without_a_human_decision_is_not_a_return() {
+        for status in ["timed_out", "denied"] {
+            let manager = running(true).await;
+            approval(&manager, status, None).await;
+            assert!(finish(&manager).await.is_none());
+        }
+    }
 }

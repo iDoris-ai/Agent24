@@ -73,6 +73,8 @@ const api = {
   chatHistory: {
     list: (): Promise<ChatHistorySummary[]> => ipcRenderer.invoke(IpcChannels.ChatHistoryList),
     get: (id: string): Promise<ChatHistoryRecord | null> => ipcRenderer.invoke(IpcChannels.ChatHistoryGet, id),
+    reconcile: (record: ChatHistoryRecord): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryReconcile, record),
+    mismatchCount: (): Promise<number> => ipcRenderer.invoke(IpcChannels.ChatHistoryMismatchCount),
     search: (query: string): Promise<ChatHistoryHit[]> => ipcRenderer.invoke(IpcChannels.ChatHistorySearch, query),
     save: (record: ChatHistoryRecord): Promise<ChatHistorySummary> => ipcRenderer.invoke(IpcChannels.ChatHistorySave, record),
     delete: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryDelete, id),

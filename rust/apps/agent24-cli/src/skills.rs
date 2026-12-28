@@ -38,7 +38,7 @@ pub(crate) enum SkillAction {
     /// 激活一对修订，或回滚到一条历史。指针真会移动时才请求桌面确认。
     /// 省略 --body / --evals 时，有指针就只换比指针新的一侧；两侧都新则拒绝。
     /// 没有指针时，该来源恰好一条正文和一条评测才直接用。
-    /// 两个来源都有修订时，用 --origin user|imported，或同时给出 --body 与 --evals
+    /// 多个来源都有修订时，用 --origin user|imported|module，或同时给出 --body 与 --evals
     Activate {
         /// 技能 id
         id: String,
@@ -54,8 +54,8 @@ pub(crate) enum SkillAction {
         /// 回滚到这条激活历史。不能和 --body / --evals / --accept / --origin 一起用
         #[arg(long)]
         rollback: Option<String>,
-        /// 省略修订 id 时只在这个来源里选择。取值 user 或 imported
-        #[arg(long, value_parser = ["user", "imported"])]
+        /// 省略修订 id 时只在这个来源里选择。取值 user、imported 或 module
+        #[arg(long, value_parser = ["user", "imported", "module"])]
         origin: Option<String>,
     },
     /// 用已激活的技能跑一句提示。与桌面相同，只 POST /api/v1/runs 的 prompt 与 skill_id
@@ -126,10 +126,9 @@ fn activate_flags(
         return Some("invalid_request: --origin 不能和 --body / --evals 一起用".to_owned());
     }
     if let Some(origin) = origin
-        && origin != "user"
-        && origin != "imported"
+        && !known_skill_origin(origin)
     {
-        return Some("invalid_request: --origin 只能是 user 或 imported".to_owned());
+        return Some("invalid_request: --origin 只能是 user、imported 或 module".to_owned());
     }
     None
 }
@@ -257,18 +256,21 @@ async fn list(ep: &super::Endpoint, json_output: bool) -> Result<(), String> {
     println!("名称  semver  来源  指针  文本一致性");
     for skill in skills {
         let id = skill["skill_id"].as_str().unwrap_or("");
-        let origin = skill["origin"].as_str().unwrap_or("");
-        let detail = details.get(id);
-        println!(
-            "{}  {}  {}  {}  {}",
-            id,
-            skill["semver"].as_str().unwrap_or(""),
-            origin,
-            pointer_cell(detail, origin),
-            consistency_cell(detail, origin)
-        );
+        println!("{}", list_row(skill, details.get(id)));
     }
     Ok(())
+}
+
+fn list_row(skill: &Value, detail: Option<&Value>) -> String {
+    let origin = skill["origin"].as_str().unwrap_or("");
+    format!(
+        "{}  {}  {}  {}  {}",
+        skill["skill_id"].as_str().unwrap_or(""),
+        skill["semver"].as_str().unwrap_or(""),
+        origin,
+        pointer_cell(detail, origin),
+        consistency_cell(detail, origin)
+    )
 }
 
 async fn show(ep: &super::Endpoint, id: &str, json_output: bool) -> Result<(), String> {
@@ -448,14 +450,14 @@ fn default_pair(detail: &Value, origin: Option<&str>) -> Result<(String, String)
             let mut seen = BTreeSet::new();
             for row in rows {
                 if let Some(origin) = row["origin"].as_str()
-                    && (origin == "user" || origin == "imported")
+                    && known_skill_origin(origin)
                 {
                     seen.insert(origin);
                 }
             }
             if seen.len() > 1 {
                 return Err(
-                    "invalid_request: 这个技能在 user 和 imported 都有修订。请用 --origin user 或 --origin imported，或同时给出 --body 与 --evals"
+                    "invalid_request: 这个技能在多个来源都有修订。请用 --origin user、imported 或 module，或同时给出 --body 与 --evals"
                         .to_owned(),
                 );
             }
@@ -579,6 +581,10 @@ fn revision_brief(detail: &Value, id: &str) -> (String, String) {
     ("—".to_owned(), String::new())
 }
 
+fn known_skill_origin(origin: &str) -> bool {
+    matches!(origin, "user" | "imported" | "module")
+}
+
 fn latest_body_origin(rows: &[Value]) -> Result<String, String> {
     let mut best: Option<(&str, &str, &str)> = None;
     for row in rows {
@@ -594,7 +600,7 @@ fn latest_body_origin(rows: &[Value]) -> Result<String, String> {
         }
     }
     match best {
-        Some((_, _, origin)) if origin == "user" || origin == "imported" => Ok(origin.to_owned()),
+        Some((_, _, origin)) if known_skill_origin(origin) => Ok(origin.to_owned()),
         Some(_) => Err("invalid_response: 最新正文没有来源".to_owned()),
         None => Err("invalid_request: 详情里没有正文修订".to_owned()),
     }
@@ -917,6 +923,7 @@ mod tests {
         assert!(activate_flags(None, None, &[], Some("act"), None).is_none());
         assert!(activate_flags(Some("b"), Some("e"), &[], None, None).is_none());
         assert!(activate_flags(None, None, &[], None, Some("user")).is_none());
+        assert!(activate_flags(None, None, &[], None, Some("module")).is_none());
         assert!(
             activate_flags(Some("b"), None, &[], None, None)
                 .unwrap()
@@ -1128,6 +1135,25 @@ mod tests {
         std::fs::write(&binary, [0xff, 0xfe]).unwrap();
         let err = read_text(&binary).unwrap_err();
         assert!(err.contains("UTF-8"), "{err}");
+    }
+
+    #[test]
+    fn list_treats_module_as_an_origin() {
+        let detail = json!({
+            "revisions": [
+                {"kind": "body", "origin": "module", "created_at": "t1", "revision_id": "body-1"},
+                {"kind": "evals", "origin": "module", "created_at": "t1", "revision_id": "evals-1"}
+            ]
+        });
+        assert_eq!(
+            default_pair(&detail, None).unwrap(),
+            ("body-1".to_owned(), "evals-1".to_owned())
+        );
+        let skill = json!({"skill_id": "pkg-note", "semver": "0.1.0", "origin": "module"});
+        assert_eq!(
+            list_row(&skill, Some(&detail)),
+            "pkg-note  0.1.0  module  未激活  —"
+        );
     }
 
     #[test]

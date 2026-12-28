@@ -9,6 +9,8 @@
 //! stop delivery and close the socket. The legacy shared token has no revoke
 //! or expiry record, so those sockets stay up.
 
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent24_protocol::state_file::AuthMode;
@@ -37,6 +39,30 @@ const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// slow client survives a turn's burst; laggards get RecvError::Lagged and are
 /// disconnected to reconcile via REST (v1 has no replay).
 const BUS_CAPACITY: usize = 4096;
+
+#[derive(Clone, Default)]
+pub(crate) struct AcpRuns(Arc<Mutex<HashSet<String>>>);
+
+impl AcpRuns {
+    pub(crate) fn insert(&self, id: &str) {
+        if let Ok(mut runs) = self.0.lock() {
+            runs.insert(id.to_owned());
+        }
+    }
+
+    fn permits(&self, body: &EventBody) -> bool {
+        // Only relay_run's inputs. Never infer ownership from a session or module payload.
+        let id = match body {
+            EventBody::ToolStarted(p) => &p.run_id,
+            EventBody::ModelDelta(p) => &p.run_id,
+            EventBody::RunCompleted(p) => &p.run_id,
+            EventBody::RunFailed(p) => &p.run_id,
+            EventBody::RunCancelled(p) => &p.run_id,
+            _ => return false,
+        };
+        self.0.lock().is_ok_and(|runs| runs.contains(id))
+    }
+}
 
 #[derive(Clone)]
 pub struct EventsHub {
@@ -116,6 +142,7 @@ enum HeldAuth {
         store: CapabilityStore,
         token: CapabilityToken,
         watch: CapabilityWatch,
+        acp_runs: Option<AcpRuns>,
         last_process_scan: tokio::time::Instant,
     },
 }
@@ -125,12 +152,14 @@ impl HeldAuth {
         store: CapabilityStore,
         token: CapabilityToken,
     ) -> Result<Self, crate::capabilities::CapabilityError> {
-        store.events_subscription_open(&token, crate::capabilities::unix_now(), true)?;
+        let acp_runs =
+            store.events_subscription_open(&token, crate::capabilities::unix_now(), true)?;
         let watch = store.watch();
         Ok(Self::Capability {
             store,
             token,
             watch,
+            acp_runs,
             last_process_scan: tokio::time::Instant::now(),
         })
     }
@@ -264,6 +293,11 @@ async fn client_loop(
                         if !gate.permit(false) {
                             close_unauthorized(&mut socket).await;
                             break;
+                        }
+                        if let HeldAuth::Capability { acp_runs: Some(runs), .. } = &gate
+                            && !runs.permits(&body)
+                        {
+                            continue;
                         }
                         let event = Event { v: 1, seq, ts, body };
                         let Ok(text) = serde_json::to_string(&event) else { continue };
@@ -648,3 +682,6 @@ mod tests {
         assert!(!gate.permit(false));
     }
 }
+
+#[cfg(test)]
+mod acp;

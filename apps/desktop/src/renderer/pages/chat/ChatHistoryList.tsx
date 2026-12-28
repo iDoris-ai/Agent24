@@ -28,6 +28,7 @@ import { HISTORY_FILTERS, filtersOf, type HistoryFilter } from './filters'
 import { useRunStatuses } from './run-status'
 import { Icon } from '../../components/Icon'
 import { ConfirmDialog, TellDialog, type ConfirmAsk } from './ConfirmDialog'
+import { DraftInbox, useDraftCount } from './DraftInbox'
 import './chat.css'
 
 /** Local time as `MM-DD HH:mm`, short enough for the sidebar. */
@@ -141,10 +142,11 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
   const taskIds = useMemo(() => live.flatMap(item => item.tasks.map(task => task.run_id)), [live])
   const statuses = useRunStatuses(taskIds)
   const under = useMemo(() => new Map(live.map(item => [item.id, filtersOf(item, id => statuses.get(id))])), [live, statuses])
-  const count = (f: HistoryFilter) => live.filter(item => under.get(item.id)?.has(f)).length
+  const draftCount = useDraftCount()
+  const count = (f: HistoryFilter) => live.filter(item => under.get(item.id)?.has(f)).length + (f === 'mine' ? draftCount : 0)
   // Shown only once some conversation has a task or waits on the user:
   // before that every filter but "all" is empty. Gone, it leaves "all".
-  const hasWork = live.some(item => item.tasks.length > 0 || item.pending.length > 0)
+  const hasWork = draftCount > 0 || live.some(item => item.tasks.length > 0 || item.pending.length > 0)
   useEffect(() => { if (!hasWork) setFilter('all') }, [hasWork])
   // 搜索里打开的会话：展开它所在的分组（或归档、整个列表），再滚到它那一行。
   useEffect(() => registerReveal(id => {
@@ -364,7 +366,7 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
     }
   }
 
-  if (items.length === 0 && groups.length === 0) return null
+  if (draftCount === 0 && items.length === 0 && groups.length === 0) return null
   const folded = groupState.assistant_collapsed
   const archiveFolded = groupState.archive_collapsed
 
@@ -454,9 +456,10 @@ export function ChatHistoryList({ showChat }: { showChat: () => void }) {
             <NameBox label={t('history.group.nameInput')} initial="" onDone={(name, keyboard) => void nameDone(name, keyboard)} />
           </div>
         )}
+        {draftCount > 0 && (filter === 'all' || filter === 'mine') && <DraftInbox />}
         {filtering
           ? <>
-            {filtered.length === 0 && <p className="chat-history-empty" role="status">
+            {filtered.length === 0 && !(filter === 'mine' && draftCount > 0) && <p className="chat-history-empty" role="status">
               {t('history.filter.empty')}</p>}
             <ul className="chat-history-list">{filtered.map(renderRow)}</ul>
           </>

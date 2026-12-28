@@ -20,6 +20,7 @@ pub enum Operation {
     ModelsRead,
     WorkspaceResolve,
     SessionCreate,
+    SessionDelete,
     SessionRead,
     SessionTranscript,
     RunCreate,
@@ -73,6 +74,8 @@ pub enum Operation {
     /// Today's briefing: the daemon fetches the feed and asks Sin90 to distill it.
     /// Everyday, so a service-mode shell calls it without a presence prompt.
     BriefingGenerate,
+    RunTrajectoryRead,
+    RunOutcomeWrite,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,10 +137,13 @@ impl Operation {
             Self::ModelsRead => "models.read",
             Self::WorkspaceResolve => "workspace.resolve",
             Self::SessionCreate => "session.create",
+            Self::SessionDelete => "session.delete",
             Self::SessionRead => "session.read",
             Self::SessionTranscript => "session.transcript",
             Self::RunCreate => "run.create",
             Self::RunRead => "run.read",
+            Self::RunOutcomeWrite => "run.outcome.write",
+            Self::RunTrajectoryRead => "run.trajectory.read",
             Self::RunCancel => "run.cancel",
             Self::EventsRead => "events.read",
             Self::ApprovalStatusRead => "approval.status",
@@ -212,10 +218,13 @@ impl Operation {
             "models.read" | "models/read" => Self::ModelsRead,
             "workspace.resolve" | "workspace/resolve" => Self::WorkspaceResolve,
             "session.create" | "session/new" => Self::SessionCreate,
+            "session.delete" => Self::SessionDelete,
             "session.read" | "session/load" | "session/get" => Self::SessionRead,
             "session.transcript" | "session/transcript" => Self::SessionTranscript,
             "run.create" | "run/new" => Self::RunCreate,
             "run.read" | "run/get" => Self::RunRead,
+            "run.outcome.write" => Self::RunOutcomeWrite,
+            "run.trajectory.read" => Self::RunTrajectoryRead,
             "run.cancel" | "run/cancel" => Self::RunCancel,
             "events.read" | "events/subscribe" => Self::EventsRead,
             "approval.status" | "approval/read" => Self::ApprovalStatusRead,

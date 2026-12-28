@@ -79,6 +79,8 @@ pub struct AppState {
     pub comm_slot: Option<Arc<crate::comm_routes::CommDaemonSlot>>,
     /// What the desktop reported about the components it owns (ADR-038 D5).
     pub component_reports: Arc<crate::component_routes::ComponentReports>,
+    /// Components the kernel installs, starts and stops by lock (R-43).
+    pub resident_components: Arc<agent24_components::ResidentRegistry>,
     pub managed_idoris: Option<Arc<agent24_idoris::managed_idoris::ManagedIdoris>>,
     pub tools: Arc<agent24_tools::ToolRegistry>,
     /// H2: the user's risk overrides. Held here as well as inside the registry
@@ -121,6 +123,9 @@ pub struct AppState {
     /// Allowlisted bundled proxies nested at startup. The namespace stays
     /// unpublished until the verified component has completed its handshake. Every clone shares this board.
     pub late_board: Arc<crate::late_adopt::LateBoard>,
+    /// Live `notifies` declarations. `module_notify::start` fills this from
+    /// the startup catalogue; late activation updates the same map.
+    pub notify_table: Arc<std::sync::RwLock<crate::module_notify::NotifyTable>>,
     /// Callback directory and trampoline captured at startup. `None` until
     /// `serve` publishes the process host. Late adopt does not build a second
     /// host: activation and supervisors stay the fields below.
@@ -191,6 +196,7 @@ pub struct AppState {
     pub shutdown_report: Arc<agent24_protocol::ShutdownReport>,
     pub runs: Arc<agent24_agent::RunManager>,
     pub scheduler: Arc<agent24_scheduler::Scheduler>,
+    pub(super) schedule_components: super::ScheduleComponents,
     /// ME4-1.3.1: the module deliverer `KernelTrigger`'s `Module` arm calls.
     /// Kept here (not only inside `KernelTrigger`, which `AppState` cannot
     /// see through its type-erased `Arc<dyn RunTrigger>`) so `serve` can call
@@ -261,6 +267,13 @@ pub struct AppDeps {
 }
 
 impl AppState {
+    // Bind after mounting. The trigger must not keep its own scheduler alive.
+    pub(crate) fn bind_schedule_components(&self) -> Arc<Self> {
+        let state = Arc::new(self.clone());
+        let _ = self.schedule_components.set(Arc::downgrade(&state));
+        state
+    }
+
     pub fn live_module_status(
         &self,
         name: &str,
@@ -354,10 +367,12 @@ impl AppState {
         let deliverer = StdArc::new(crate::scheduler_deliver::ModuleDeliverer::new(
             crate::scheduler_deliver::PRODUCTION_LIMITS,
         ));
+        let schedule_components = super::ScheduleComponents::default();
         let scheduler = agent24_scheduler::Scheduler::new(
             store.clone(),
             StdArc::new(KernelTrigger {
                 runs: Arc::clone(&runs),
+                components: Arc::clone(&schedule_components),
                 deliverer: StdArc::clone(&deliverer),
             }),
             StdArc::new(move |body| sched_hub.broadcast(body)),
@@ -383,9 +398,13 @@ impl AppState {
                 }),
             },
         ));
+        let os_signature = os_signature_policy();
+        let bundled = Arc::new(crate::late_adopt::BundledCatalog::from_installer(
+            &os_signature,
+        ));
         Self {
             assistant_admission: crate::model_callback::ModelAdmission::new(usize::MAX, 1),
-            os_signature: os_signature_policy(),
+            os_signature,
             risk_overrides,
             token: Arc::new(token),
             auth_mode: AuthMode::LegacySingleToken,
@@ -406,6 +425,7 @@ impl AppState {
             idoris_unavailable: false,
             comm_slot: None,
             component_reports: Arc::default(),
+            resident_components: Arc::default(),
             tools,
             broker,
             module_approval_broker,
@@ -422,7 +442,10 @@ impl AppState {
             os_reports: Arc::new(Vec::new()),
             os_outcome_overrides: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             module_namespaces: Arc::new(BTreeSet::new()),
-            late_board: Arc::new(crate::late_adopt::LateBoard::new()),
+            late_board: Arc::new(crate::late_adopt::LateBoard::new(bundled)),
+            notify_table: Arc::new(std::sync::RwLock::new(
+                crate::module_notify::NotifyTable::default(),
+            )),
             os_spawn: None,
             os_data_root: Arc::new(std::path::PathBuf::new()),
             model_inventory: Arc::new(crate::domain::FixedInventory::default()),
@@ -447,6 +470,7 @@ impl AppState {
             )),
             runs,
             scheduler,
+            schedule_components,
             deliverer,
             shutdown,
             attach_registry,
@@ -491,9 +515,11 @@ impl AppState {
     pub(crate) fn enable_capability_auth(&mut self, store: crate::capabilities::CapabilityStore) {
         self.token = Arc::new(String::new());
         self.auth_mode = AuthMode::Capabilities;
-        self.first_party = Some(Arc::new(
-            crate::capabilities::first_party::FirstPartyAuthority::new(store.clone()),
-        ));
+        let authority = crate::capabilities::first_party::FirstPartyAuthority::with_bundled(
+            store.clone(),
+            self.late_board.catalog(),
+        );
+        self.first_party = Some(Arc::new(authority));
         self.capabilities = Some(store);
     }
 

@@ -39,6 +39,29 @@ pub struct ComponentLock {
     /// Assurance levels with provenance (iDoris L1-L6); not capabilities.
     #[serde(default)]
     pub assurance: Vec<Assurance>,
+    /// How the kernel starts the component after install (R-43). A lock without it is
+    /// never started by the generic lifecycle (iDoris and Hyphae have their own paths).
+    #[serde(default)]
+    pub run: Option<Run>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Run {
+    pub form: RunForm,
+    /// Arguments for the first listed executable. `{port}` is the loopback port the
+    /// kernel picked, `{data_dir}` the component's own data directory.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// `GET http://127.0.0.1:{port}<path>` answering 2xx means ready.
+    pub ready_http_path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunForm {
+    /// A long-running process the kernel starts and stops.
+    Resident,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -290,6 +313,15 @@ impl ComponentLock {
                     .contains(|c: char| c.is_whitespace() || c == '\\'),
             "release_url_base",
         )?;
+        if let Some(run) = &self.run {
+            require(
+                run.ready_http_path.starts_with('/')
+                    && !run
+                        .ready_http_path
+                        .contains(|c: char| c.is_whitespace() || c.is_control()),
+                "run.ready_http_path",
+            )?;
+        }
         let mut ids = BTreeSet::new();
         for p in &self.provides {
             // Registered-id check lives in docs/capabilities/REGISTRY.md. The drift

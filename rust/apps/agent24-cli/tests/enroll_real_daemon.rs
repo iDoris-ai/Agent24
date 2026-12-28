@@ -76,13 +76,17 @@ impl Host {
     }
 
     fn start_with(decision: &str, extra: &[(&str, &str)]) -> Self {
+        Self::start_binary(daemon_binary(), decision, extra)
+    }
+
+    fn start_binary(binary: &Path, decision: &str, extra: &[(&str, &str)]) -> Self {
         let home = tempfile::Builder::new()
             .prefix("a24real")
             .tempdir_in("/tmp")
             .unwrap();
         let stderr_path = home.path().join("daemon-stderr.log");
         let stderr = std::fs::File::create(&stderr_path).unwrap();
-        let mut cmd = signature_command::clear_command(daemon_binary());
+        let mut cmd = signature_command::clear_command(binary);
         cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", home.path())
             .env("AGENT24_TEST_PRESENCE", decision);
@@ -286,6 +290,30 @@ fn real_capabilities_attach_deny_has_no_registration() {
     assert!(list["modules"].as_array().unwrap().is_empty());
 }
 
+#[test]
+fn real_capabilities_run_export_enrolls_without_elevation() {
+    let host = Host::start("deny");
+    sqlite(
+        host.home(),
+        r#"INSERT INTO runs (id, status, input, usage, created_at)
+        VALUES ('run_export', 'completed', '{"prompt":"hello","mode":"normal"}',
+        '{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"cost_usd":0}',
+        '2026-12-01T00:00:00Z');"#,
+    );
+    let set = host.cli(&["run", "outcome", "run_export", "--set", "adopted"]);
+    assert!(set.status.success(), "{:?}", cli_text(&set));
+    let get = host.cli(&["run", "outcome", "run_export"]);
+    assert!(get.status.success(), "{:?}", cli_text(&get));
+    let label: Value = serde_json::from_slice(&get.stdout).unwrap();
+    assert_eq!(label["verdict"], "adopted");
+    let out = host.cli(&["run", "export", "run_export"]);
+    assert!(out.status.success(), "{:?}", cli_text(&out));
+    let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(body["run"]["id"], "run_export");
+    assert_eq!(body["outcome"], label);
+    assert_eq!(body["omitted"], json!([]));
+}
+
 /// I-1: `idoris status` enrols with the real daemon and reads the everyday
 /// status route with the first-party token, without an approval.
 #[test]
@@ -304,8 +332,34 @@ fn real_capabilities_idoris_status_json() {
 }
 
 #[test]
-fn bundled_package_commands_reach_the_verified_handler_after_elevation() {
+fn unpackaged_daemon_cannot_elevate_workspace_packages() {
     let host = Host::start("allow");
+    for command in ["bundled-install", "adopt"] {
+        let output = host.cli(&["os", command, "documents"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(
+            stderr.contains("This action can't be approved from the CLI yet"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn bundled_package_commands_reach_the_verified_handler_after_elevation() {
+    let app = tempfile::tempdir().unwrap();
+    let resources = app.path().join("Contents/Resources");
+    let binary = resources.join("backend/agent24d");
+    std::fs::create_dir_all(resources.join("backend")).unwrap();
+    std::fs::copy(daemon_binary(), &binary).unwrap();
+    let documents = resources.join("documents-module");
+    agent24_os_packages::test_support::native_exit(&documents, "bin/agent24-documents").unwrap();
+    std::fs::write(
+        documents.join("domain-os.yml"),
+        include_str!("../../agent24-documents/domain-os.yml"),
+    )
+    .unwrap();
+    let host = Host::start_binary(&binary, "allow", &[]);
     for (command, message) in [
         ("bundled-install", "staged package is missing"),
         ("adopt", "No v1 route"),

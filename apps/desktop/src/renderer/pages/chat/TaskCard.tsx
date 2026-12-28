@@ -7,6 +7,7 @@
 // events, and again when the window comes back (the tasks are in the
 // conversation's file, docs/ui/ASSISTANT-A.md). Answers get no card.
 
+import type { components } from '@agent24/api-client'
 import { withoutToolNames } from './user-facing'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useT } from '../../i18n'
@@ -252,9 +253,56 @@ export async function patchOriginals(api: Window['agent24']['documents'] | undef
   return new Map(res.data.paragraphs.map((p) => [p.index, p.text]))
 }
 
+type RunOutcome = components['schemas']['RunOutcome']
+type Verdict = NonNullable<RunOutcome['verdict']>
+type OutcomeActions = { onModify?: () => void; readOnly?: boolean }
+
+function VerdictButtons({ runId, onModify, readOnly }: OutcomeActions & { runId: string }) {
+  const t = useT(chatMessages)
+  const path = `/api/v1/runs/${encodeURIComponent(runId)}/outcome`
+  const [outcome, setOutcome] = useState<RunOutcome | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let live = true
+    void window.agent24.backendProxy({ method: 'GET', path }).then(res => {
+      if (live && res.ok) setOutcome(res.data as RunOutcome)
+    }, () => {})
+    return () => { live = false }
+  }, [path])
+
+  if (!outcome) return null
+  const { verdict: selected, note } = outcome
+  const save = async (verdict: Verdict) => {
+    setSaving(true)
+    setFailed(false)
+    try {
+      // Omitting a note clears it, including notes written by the CLI.
+      const body = note == null ? { verdict } : { verdict, note }
+      const res = await window.agent24.backendProxy({ method: 'PUT', path, body })
+      if (!res.ok) { setFailed(true); return }
+      setOutcome(res.data as RunOutcome)
+      if (verdict === 'modified') onModify?.()
+    } catch {
+      setFailed(true)
+    } finally {
+      setSaving(false)
+    }
+  }
+  return <>
+    {(['adopted', 'modified', 'returned'] as const).map(verdict => (
+      <Button key={verdict} type="button" size="sm" className="task-card-button" aria-pressed={selected === verdict}
+        disabled={readOnly || saving} onClick={() => void save(verdict)}>
+        {selected === verdict && <Icon name="check" size={14} />}{t(`task.${verdict}`)}
+      </Button>
+    ))}
+    {failed && <Note role="alert" tone="danger">{t('task.outcomeFailed')}</Note>}
+  </>
+}
+
 /** The tasks of the conversation the page shows. `answered`: runs whose answer the conversation already shows (UI polish
  *  07): their cards say only where they stand, not the answer again. */
-export function TaskCards({ conversation, answered }: { conversation: string; answered?: ReadonlySet<string> }) {
+export function TaskCards({ conversation, answered, onModify, readOnly }: OutcomeActions & { conversation: string; answered?: ReadonlySet<string> }) {
   const t = useT(chatMessages)
   const { items } = useSyncExternalStore(subscribeHistory, getHistoryState)
   const tasks = items.find(item => item.id === conversation)?.tasks
@@ -263,12 +311,12 @@ export function TaskCards({ conversation, answered }: { conversation: string; an
   if (!tasks || tasks.length === 0) return null
   return (
     <div className="task-cards" role="list" aria-label={t('task.list')}>
-      {tasks.map(task => <TaskCard key={task.run_id} task={task} view={views.get(task.run_id)} answered={answered?.has(task.run_id) === true} />)}
+      {tasks.map(task => <TaskCard key={task.run_id} task={task} onModify={onModify} readOnly={readOnly} view={views.get(task.run_id)} answered={answered?.has(task.run_id) === true} />)}
     </div>
   )
 }
 
-function TaskCard({ task, view, answered }: { task: ChatHistoryRun; view: RunView | undefined; answered: boolean }) {
+function TaskCard({ task, view, answered, onModify, readOnly }: OutcomeActions & { task: ChatHistoryRun; view: RunView | undefined; answered: boolean }) {
   const t = useT(chatMessages)
   const status = view?.status
   const active = status !== undefined && ACTIVE.has(status)
@@ -491,6 +539,10 @@ function TaskCard({ task, view, answered }: { task: ChatHistoryRun; view: RunVie
         </div>
       )}
       <div className="task-card-actions">
+        {(task.kind === 'task' || task.kind === 'schedule') &&
+          (status === 'completed' || status === 'failed' || status === 'cancelled') && (
+          <VerdictButtons runId={task.run_id} onModify={onModify} readOnly={readOnly} />
+        )}
         {waiting && offers?.approve && !denying && !sentBack && !askingIncomplete && saveCheck === null && (
           <Button type="button" variant="primary" className="task-card-button" disabled={busy || reading} onClick={() => void decide({ type: 'approve' })}>{t('task.confirm')}</Button>
         )}

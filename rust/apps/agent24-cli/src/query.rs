@@ -9,12 +9,14 @@
 
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const JSON_HELP: &str = "原样输出 JSON 响应";
 
 #[derive(clap::Subcommand)]
 pub enum SessionAction {
+    #[command(about = "导入一份桌面版 v3 对话记录")]
+    Import { file: std::path::PathBuf },
     /// 列出会话
     List {
         #[arg(long, help = JSON_HELP)]
@@ -23,6 +25,35 @@ pub enum SessionAction {
     /// 读取一条会话
     Get {
         id: String,
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
+    #[command(about = "查看会话及指定运行的最严格来源分级")]
+    SourceFloor {
+        id: String,
+        #[arg(long = "run-id", help = "可重复指定运行 ID")]
+        runs: Vec<String>,
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
+    #[command(about = "永久删除主对话会话及其消息和运行记录")]
+    Delete { id: String },
+    /// 改标题
+    Rename { id: String, title: String },
+    /// 归档；`--undo` 取消归档
+    Archive {
+        id: String,
+        /// 取消归档
+        #[arg(long)]
+        undo: bool,
+    },
+    #[command(about = "按时间顺序读取会话消息")]
+    Messages {
+        id: String,
+        #[arg(long, help = "只读取指定消息 ID 之前的消息")]
+        before: Option<String>,
+        #[arg(long, help = "最多返回最近的指定条数")]
+        limit: Option<u32>,
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
@@ -59,6 +90,8 @@ pub enum MemoryAction {
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
+    #[command(about = "遗忘一条个人记忆断言，保留原始对话")]
+    Forget { id: String },
     /// 读取个人记忆暂停开关
     Settings {
         #[arg(long, help = JSON_HELP)]
@@ -79,7 +112,7 @@ pub enum ScheduleAction {
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
-    /// create、update、delete、run-now：桌面端 Schedules 页的写操作（`crate::schedules`）
+    /// create、update、delete、run-now、suspend：桌面端 Schedules 页的写操作（`crate::schedules`）
     #[command(flatten)]
     Ops(crate::schedules::SchedulesAction),
 }
@@ -98,6 +131,21 @@ pub enum ConsentAction {
 
 #[derive(clap::Subcommand)]
 pub enum ApprovalAction {
+    #[command(about = "列出待处理的运行审批")]
+    List {
+        #[arg(long, help = "只显示已休眠的待确认草稿")]
+        dormant: bool,
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
+    #[command(about = "批准或退回待处理的审批")]
+    Decide {
+        id: String,
+        #[arg(value_parser = ["approve", "deny"])]
+        decision: String,
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
     /// 读取一条 run 审批（run 审批队列，非模块审批）
     Get {
         id: String,
@@ -127,6 +175,20 @@ pub enum ModuleApprovalAction {
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
+    /// Approve or deny a pending module approval
+    Decide {
+        id: String,
+        #[arg(value_enum)]
+        decision: ModuleApprovalDecision,
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum ModuleApprovalDecision {
+    Approved,
+    Denied,
 }
 
 #[derive(clap::Subcommand)]
@@ -148,12 +210,60 @@ pub enum ToolsAction {
     },
 }
 
+#[derive(Debug, clap::Subcommand)]
+pub enum InboundAction {
+    #[command(about = "查看入站允许名单")]
+    Allowlist,
+    #[command(about = "查看入站接受模式")]
+    Policy,
+    #[command(about = "查看入站事件摘要，使用 --json 获取下一页游标")]
+    Events {
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        before_at: Option<String>,
+        #[arg(long)]
+        before_id: Option<String>,
+    },
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum MigrationAction {
+    #[command(about = "查看迁移失败详情")]
+    Diagnostics,
+    #[command(about = "查看快照元数据和恢复进度")]
+    Snapshots,
+    #[command(about = "查看迁移时的磁盘空间检查结果")]
+    Space,
+}
+
+#[derive(clap::Subcommand)]
+pub enum BriefingAction {
+    #[command(about = "查看最近一次简报生成进度")]
+    Progress {
+        #[arg(long, help = JSON_HELP)]
+        json: bool,
+    },
+}
+
 #[derive(Debug)]
 enum Read {
+    Inbound(InboundAction),
+    Migration(MigrationAction),
+    BriefingProgress,
+    SourceFloor {
+        id: String,
+        runs: Vec<String>,
+    },
     PeerRuns,
     Sessions,
     Session {
         id: String,
+    },
+    SessionMessages {
+        id: String,
+        before: Option<String>,
+        limit: Option<u32>,
     },
     Run {
         id: String,
@@ -176,6 +286,9 @@ enum Read {
     },
     Consents,
     ConsentExport,
+    Approvals {
+        dormant: bool,
+    },
     Approval {
         id: String,
     },
@@ -213,11 +326,105 @@ impl View {
 }
 
 pub async fn session(action: SessionAction) -> Result<(), String> {
-    let (read, json) = match action {
-        SessionAction::List { json } => (Read::Sessions, json),
-        SessionAction::Get { id, json } => (Read::Session { id }, json),
-    };
-    run(read, json).await
+    match action {
+        SessionAction::Import { file } => {
+            let bytes = std::fs::read(&file).map_err(|e| format!("读取对话文件失败：{e}"))?;
+            let body = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("对话文件不是有效的 JSON：{e}"))?;
+            let ep = super::connect().await?;
+            let result = super::send_elevating_json(
+                &ep,
+                reqwest::Method::POST,
+                "/api/v1/sessions/import",
+                body,
+                false,
+            )
+            .await;
+            super::finish(ep).await;
+            println!("{}", result?);
+            Ok(())
+        }
+        SessionAction::List { json } => run(Read::Sessions, json).await,
+        SessionAction::Get { id, json } => run(Read::Session { id }, json).await,
+        SessionAction::Messages {
+            id,
+            before,
+            limit,
+            json,
+        } => run(Read::SessionMessages { id, before, limit }, json).await,
+        SessionAction::SourceFloor { id, runs, json } => {
+            run(Read::SourceFloor { id, runs }, json).await
+        }
+        SessionAction::Delete { id } => {
+            let ep = super::connect().await?;
+            let result = delete_session(&ep, &id).await;
+            super::finish(ep).await;
+            result?;
+            println!("已删除会话 {id}");
+            Ok(())
+        }
+        SessionAction::Rename { id, title } => {
+            patch_session(&id, serde_json::json!({ "title": title })).await
+        }
+        SessionAction::Archive { id, undo } => {
+            patch_session(&id, serde_json::json!({ "archived": !undo })).await
+        }
+    }
+}
+
+async fn delete_session(ep: &crate::Endpoint, id: &str) -> Result<(), String> {
+    reject_blank(id)?;
+    let request = super::client().delete(format!(
+        "{}/api/v1/sessions/{}",
+        ep.base,
+        super::qs_encode(id)
+    ));
+    super::runs::send(super::bearer(ep, request)).await?;
+    Ok(())
+}
+
+async fn patch_session(id: &str, body: Value) -> Result<(), String> {
+    reject_blank(id)?;
+    let ep = super::connect().await?;
+    let result = async {
+        let response = super::bearer(
+            &ep,
+            super::client()
+                .patch(format!(
+                    "{}/api/v1/sessions/{}",
+                    ep.base,
+                    super::qs_encode(id)
+                ))
+                .json(&body),
+        )
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+        let status = response.status();
+        let text = response.text().await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(format!("daemon returned {status}: {text}"));
+        }
+        let parsed: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("daemon returned {status} but the body is not JSON: {e}"))?;
+        render(
+            &parsed,
+            View::one(&[
+                "id",
+                "title",
+                "channel",
+                "workspace_id",
+                "created_at",
+                "updated_at",
+                "archived_at",
+            ]),
+        )
+    }
+    .await;
+    super::finish(ep).await;
+    println!("{}", result?);
+    Ok(())
 }
 
 pub async fn run_cmd(action: RunAction) -> Result<(), String> {
@@ -232,6 +439,14 @@ pub async fn memory(action: MemoryAction) -> Result<(), String> {
     let (read, json) = match action {
         MemoryAction::List { q, limit, json } => (Read::Memory { q, limit }, json),
         MemoryAction::Settings { json } => (Read::MemorySettings, json),
+        MemoryAction::Forget { id } => {
+            let id = crate::runs::segment(&id)?;
+            let ep = resident(false).await?;
+            let req = super::client().delete(format!("{}/api/v1/memory/assertions/{id}", ep.base));
+            crate::runs::send(super::bearer(&ep, req)).await?;
+            println!("已遗忘记忆断言 {id}");
+            return Ok(());
+        }
     };
     run(read, json).await
 }
@@ -277,16 +492,72 @@ pub async fn consent(action: ConsentAction) -> Result<(), String> {
 }
 
 pub async fn approval(action: ApprovalAction) -> Result<(), String> {
-    let (read, json) = match action {
-        ApprovalAction::Get { id, json } => (Read::Approval { id }, json),
+    match action {
+        ApprovalAction::List { dormant, json } => run(Read::Approvals { dormant }, json).await,
+        ApprovalAction::Decide { id, decision, json } => {
+            reject_blank(&id)?;
+            let ep = super::connect().await?;
+            let result = decide_approval(&ep, &id, &decision, json).await;
+            super::finish(ep).await;
+            println!("{}", result?);
+            Ok(())
+        }
+        ApprovalAction::Get { id, json } => run(Read::Approval { id }, json).await,
         ApprovalAction::Module { action } => match action {
             ModuleApprovalAction::List { decision, json } => {
-                (Read::ModuleApprovals { decision }, json)
+                run(Read::ModuleApprovals { decision }, json).await
             }
-            ModuleApprovalAction::Get { id, json } => (Read::ModuleApproval { id }, json),
+            ModuleApprovalAction::Get { id, json } => run(Read::ModuleApproval { id }, json).await,
+            ModuleApprovalAction::Decide { id, decision, json } => {
+                let ep = super::connect().await?;
+                let result = decide_module_approval(&ep, &id, decision, json).await;
+                super::finish(ep).await;
+                println!("{}", result?);
+                Ok(())
+            }
         },
+    }
+}
+
+async fn decide_approval(
+    ep: &crate::Endpoint,
+    id: &str,
+    decision: &str,
+    json: bool,
+) -> Result<String, String> {
+    let mut body = json!({ "type": decision });
+    if decision == "deny" {
+        body["reason"] = json!("用户退回了这项审批。");
+    }
+    super::send_elevating_json(
+        ep,
+        reqwest::Method::POST,
+        &format!("/api/v1/approvals/{}", super::qs_encode(id)),
+        body,
+        json,
+    )
+    .await
+}
+
+pub(crate) async fn decide_module_approval(
+    ep: &crate::Endpoint,
+    id: &str,
+    decision: ModuleApprovalDecision,
+    json: bool,
+) -> Result<String, String> {
+    reject_blank(id)?;
+    let decision = match decision {
+        ModuleApprovalDecision::Approved => "approved",
+        ModuleApprovalDecision::Denied => "denied",
     };
-    run(read, json).await
+    super::send_elevating_json(
+        ep,
+        reqwest::Method::POST,
+        &format!("/api/v1/module-approvals/{}", super::qs_encode(id)),
+        json!({ "decision": decision }),
+        json,
+    )
+    .await
 }
 
 pub async fn tools(action: ToolsAction) -> Result<(), String> {
@@ -302,8 +573,60 @@ pub async fn decide_profile(json: bool) -> Result<(), String> {
     run(Read::DecideProfile, json).await
 }
 
+pub async fn inbound(action: InboundAction, json: bool) -> Result<(), String> {
+    run(Read::Inbound(action), json).await
+}
+
+pub async fn migration(action: MigrationAction, json: bool) -> Result<(), String> {
+    run(Read::Migration(action), json).await
+}
+
+pub async fn briefing_progress(json: bool) -> Result<(), String> {
+    run(Read::BriefingProgress, json).await
+}
+
+async fn resident(diagnostics: bool) -> Result<crate::Endpoint, String> {
+    if let Some(ep) = super::attach_only_with_enrollment(true).await? {
+        return Ok(ep);
+    }
+    let unavailable = "daemon not running; start it with `agent24 daemon start`";
+    if !diagnostics {
+        return Err(unavailable.into());
+    }
+    // Only migration diagnostics can use a docked daemon's 503 health response.
+    let state = super::state_file::read_live().ok_or(unavailable)?;
+    let base = format!("http://127.0.0.1:{}", state.port);
+    let res = super::client()
+        .get(format!("{base}/api/v1/health"))
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = res.status();
+    let health: Value = res.json().await.map_err(|e| e.to_string())?;
+    if status != reqwest::StatusCode::SERVICE_UNAVAILABLE
+        || health["status"] != "migration_failed"
+        || health["startup_state"] != "docked"
+    {
+        return Err("daemon 未进入迁移停靠状态".into());
+    }
+    let version = serde_json::from_value(health["protocol_version"].clone()).ok();
+    match super::attach_probed(&state, base, version, true, None).await {
+        super::DiscoveredAttach::Ready(ep) => Ok(ep),
+        super::DiscoveredAttach::Incompatible(err) => Err(err),
+        super::DiscoveredAttach::EnrollFailed(err) => Err(err.message),
+        super::DiscoveredAttach::Unreachable => Err(unavailable.into()),
+    }
+}
+
 async fn run(read: Read, json: bool) -> Result<(), String> {
-    let ep = super::connect().await?;
+    let ep = match read {
+        Read::Migration(_) => resident(true).await?,
+        Read::Inbound(_) | Read::SourceFloor { .. } | Read::BriefingProgress => {
+            resident(false).await?
+        }
+        _ => super::connect().await?,
+    };
     let result = execute(&ep, &read, json).await;
     super::finish(ep).await;
     println!("{}", result?);
@@ -334,6 +657,7 @@ fn with_query(path: &str, pairs: &[(&str, Option<&str>)]) -> String {
 
 fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
     if let Read::Session { id }
+    | Read::SessionMessages { id, .. }
     | Read::Run { id }
     | Read::Schedule { id }
     | Read::Approval { id }
@@ -342,6 +666,72 @@ fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
         reject_blank(id)?;
     }
     Ok(match read {
+        Read::Inbound(InboundAction::Allowlist) => (
+            reqwest::Method::GET,
+            "/api/v1/inbound/allowlist".into(),
+            View::rows("entries", &["source", "actor", "added_at"]),
+        ),
+        Read::Inbound(InboundAction::Policy) => (
+            reqwest::Method::GET,
+            "/api/v1/inbound/policy".into(),
+            View::one(&["accept_mode", "policy_version"]),
+        ),
+        Read::Inbound(InboundAction::Events {
+            limit,
+            before_at,
+            before_id,
+        }) => (
+            reqwest::Method::GET,
+            with_query(
+                "/api/v1/inbound/events",
+                &[
+                    ("limit", limit.map(|n| n.to_string()).as_deref()),
+                    ("before_at", before_at.as_deref()),
+                    ("before_id", before_id.as_deref()),
+                ],
+            ),
+            View::rows(
+                "events",
+                &["at", "id", "source", "disposition", "text_preview"],
+            ),
+        ),
+        Read::Migration(MigrationAction::Diagnostics) => (
+            reqwest::Method::GET,
+            "/api/v1/diagnostics/migration".into(),
+            View::one(&[
+                "attempt_id",
+                "failed_version",
+                "database",
+                "phase",
+                "code",
+                "rollback",
+                "error_summary",
+            ]),
+        ),
+        Read::Migration(MigrationAction::Snapshots) => (
+            reqwest::Method::GET,
+            "/api/v1/diagnostics/migration/snapshots".into(),
+            View::one(&["snapshot_id", "restore", "files"]),
+        ),
+        Read::Migration(MigrationAction::Space) => (
+            reqwest::Method::GET,
+            "/api/v1/diagnostics/migration/space".into(),
+            View::one(&["available_bytes", "budget_bytes", "failures"]),
+        ),
+        Read::BriefingProgress => (
+            reqwest::Method::GET,
+            "/api/v1/briefings/progress".into(),
+            View::one(&["progress"]),
+        ),
+        Read::SourceFloor { id, runs } => {
+            let id = crate::runs::segment(id)?;
+            let pairs: Vec<_> = runs.iter().map(|r| ("run_id", Some(r.as_str()))).collect();
+            (
+                reqwest::Method::GET,
+                with_query(&format!("/api/v1/sessions/{id}/source-floor"), &pairs),
+                View::one(&["classification"]),
+            )
+        }
         Read::PeerRuns => (
             reqwest::Method::GET,
             "/api/v1/peer/runs".to_owned(),
@@ -362,8 +752,23 @@ fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
                 "workspace_id",
                 "created_at",
                 "updated_at",
+                "archived_at",
             ]),
         ),
+        Read::SessionMessages { id, before, limit } => {
+            let limit = limit.map(|n| n.to_string());
+            (
+                reqwest::Method::GET,
+                with_query(
+                    &format!("/api/v1/sessions/{}/messages", super::qs_encode(id)),
+                    &[("before", before.as_deref()), ("limit", limit.as_deref())],
+                ),
+                View::rows(
+                    "messages",
+                    &["id", "role", "content", "tool_name", "status"],
+                ),
+            )
+        }
         Read::Run { id } => (
             reqwest::Method::GET,
             format!("/api/v1/runs/{}", super::qs_encode(id)),
@@ -467,6 +872,18 @@ fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
             reqwest::Method::GET,
             "/api/v1/module-consents/export".to_owned(),
             View::rows("authorizations", &["module", "tool", "host_risk", "status"]),
+        ),
+        Read::Approvals { dormant } => (
+            reqwest::Method::GET,
+            with_query(
+                "/api/v1/approvals",
+                &[if *dormant {
+                    ("dormant", Some("true"))
+                } else {
+                    ("status", Some("pending"))
+                }],
+            ),
+            View::rows("approvals", &["id", "summary", "payload"]),
         ),
         Read::Approval { id } => (
             reqwest::Method::GET,
@@ -687,6 +1104,56 @@ mod tests {
         };
     }
 
+    #[tokio::test]
+    async fn session_delete_sends_one_encoded_id_and_reports_conflicts() {
+        let (port, hit) = stub("204 No Content", "");
+        delete_session(&endpoint(port), "a/b").await.unwrap();
+        assert!(
+            hit.lock()
+                .unwrap()
+                .starts_with("DELETE /api/v1/sessions/a%2Fb HTTP/1.1")
+        );
+        let (port, _) = stub(
+            "409 Conflict",
+            r#"{"error":{"code":"conflict","message":"session has an active run"}}"#,
+        );
+        let err = delete_session(&endpoint(port), "chat_x").await.unwrap_err();
+        assert!(err.contains("active run"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn session_delete_rejects_blank_id() {
+        let result = delete_session(&endpoint(0), " ").await;
+        assert_eq!(result.unwrap_err(), "id must not be blank");
+    }
+
+    #[test]
+    fn session_delete_parses() {
+        crate::Cli::try_parse_from(["agent24", "session", "delete", "chat_x"]).unwrap();
+    }
+
+    #[test]
+    fn session_import_parses() {
+        crate::Cli::try_parse_from(["agent24", "session", "import", "chat_a.json"]).unwrap();
+    }
+
+    #[test]
+    fn session_messages_parses() {
+        crate::Cli::try_parse_from(["agent24", "session", "messages", "s1"]).unwrap();
+    }
+
+    case!(
+        session_messages_gets_older_messages,
+        Read::SessionMessages {
+            id: "s1".into(),
+            before: Some("r:2".into()),
+            limit: Some(1)
+        },
+        "GET /api/v1/sessions/s1/messages?before=r%3A2&limit=1 HTTP/1.1",
+        r#"{"messages":[{"id":"r:1","run_id":"r","created_at":"2026-12-01T00:00:00Z","role":"tool","content":null,"tool_name":"lookup","status":"completed"}]}"#,
+        "lookup  completed"
+    );
+
     case!(
         session_list_gets_sessions,
         Read::Sessions,
@@ -784,6 +1251,66 @@ mod tests {
         r#"{"authorizations":[{"module":"sin90","tool":"fs","module_version":"1.0.0","scope_summary":{"readable":"a","writable":null,"external":null},"host_risk":"high","source":"manual_install","decided_at":"2026-10-26T01:00:00Z","expires_at":"2026-11-26T01:00:00Z","status":"revoked"}]}"#,
         "revoked"
     );
+    #[tokio::test]
+    async fn approval_list_dormant_shows_the_draft() {
+        let cli = crate::Cli::try_parse_from(["agent24", "approval", "list", "--dormant"]).unwrap();
+        let crate::Command::Approval {
+            action:
+                ApprovalAction::List {
+                    dormant,
+                    json: false,
+                },
+        } = cli.command
+        else {
+            panic!()
+        };
+        assert_roundtrip(
+            Read::Approvals { dormant },
+            "GET /api/v1/approvals?dormant=true HTTP/1.1",
+            r#"{"approvals":[{"id":"apr_a","summary":"mail.send: ...","payload":{"to":"运营组","body":"周报正文"}}]}"#,
+            "周报正文",
+        ).await;
+    }
+
+    #[test]
+    fn draft_decision_rejects_standing_approval() {
+        let args = [
+            "agent24",
+            "approval",
+            "decide",
+            "apr_a",
+            "approve_for_session",
+        ];
+        assert!(crate::Cli::try_parse_from(args).is_err());
+    }
+
+    #[tokio::test]
+    async fn draft_decisions_use_the_approval_endpoint() {
+        for choice in ["approve", "deny"] {
+            let cli =
+                crate::Cli::try_parse_from(["agent24", "approval", "decide", "apr_a", choice])
+                    .unwrap();
+            let crate::Command::Approval {
+                action: ApprovalAction::Decide { id, decision, json },
+            } = cli.command
+            else {
+                panic!()
+            };
+            let (port, hit) = stub("200 OK", "{}");
+            decide_approval(&endpoint(port), &id, &decision, json)
+                .await
+                .unwrap();
+            let request = hit.lock().unwrap();
+            assert!(request.starts_with("POST /api/v1/approvals/apr_a HTTP/1.1"));
+            let body: Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["type"], choice);
+            if choice == "deny" {
+                assert!(!body["reason"].as_str().unwrap().is_empty());
+            }
+        }
+    }
+
     case!(
         approval_get_encodes_the_path_segment,
         Read::Approval { id: "a/b".into() },
@@ -865,6 +1392,14 @@ mod tests {
             .position(|l| l.trim_start().starts_with("required:"));
         let mut required = Vec::new();
         if let Some(at) = at {
+            required.extend(
+                block[at + 1..]
+                    .iter()
+                    .map_while(|l| l.strip_prefix("        - ").map(str::to_owned)),
+            );
+            if !required.is_empty() {
+                return (required, props);
+            }
             let mut text = String::new();
             for l in &block[at..] {
                 text.push_str(l);
@@ -911,7 +1446,7 @@ mod tests {
     /// Exhaustive on purpose (no wildcard): adding a `Read` variant is a
     /// compile error here until its contract is declared. Returns a stable
     /// variant id (0..VARIANTS) used by the completeness check below.
-    const VARIANTS: usize = 19;
+    const VARIANTS: usize = 29;
     fn variant_id(read: &Read) -> usize {
         match read {
             Read::Sessions => 0,
@@ -933,6 +1468,16 @@ mod tests {
             Read::DecideProfile => 16,
             Read::PeerRuns => 17,
             Read::Approval { .. } => 18,
+            Read::SessionMessages { .. } => 19,
+            Read::Inbound(InboundAction::Allowlist) => 20,
+            Read::Inbound(InboundAction::Policy) => 21,
+            Read::Inbound(InboundAction::Events { .. }) => 22,
+            Read::Migration(MigrationAction::Diagnostics) => 23,
+            Read::Migration(MigrationAction::Snapshots) => 24,
+            Read::Migration(MigrationAction::Space) => 25,
+            Read::BriefingProgress => 26,
+            Read::SourceFloor { .. } => 27,
+            Read::Approvals { .. } => 28,
         }
     }
 
@@ -953,6 +1498,15 @@ mod tests {
         vec![
             (Read::Sessions, "Session", Wrap::Inline("listSessions")),
             (Read::Session { id: id() }, "Session", Wrap::None),
+            (
+                Read::SessionMessages {
+                    id: id(),
+                    before: None,
+                    limit: None,
+                },
+                "SessionMessage",
+                Wrap::Inline("getSessionMessages"),
+            ),
             (Read::Run { id: id() }, "Run", Wrap::None),
             (Read::PeerRuns, "PeerRun", Wrap::Inline("listPeerRuns")),
             (Read::Usage, "Usage", Wrap::None),
@@ -983,6 +1537,11 @@ mod tests {
                 "ModuleAuthorization",
                 Wrap::Named("ModuleAuthorizationList", "exportModuleConsents"),
             ),
+            (
+                Read::Approvals { dormant: true },
+                "Approval",
+                Wrap::Inline("listApprovals"),
+            ),
             (Read::Approval { id: id() }, "Approval", Wrap::None),
             (
                 Read::ModuleApprovals { decision: None },
@@ -1006,6 +1565,53 @@ mod tests {
                 Wrap::Inline("listToolOverrides"),
             ),
             (Read::DecideProfile, "DecideProfile", Wrap::None),
+            (
+                Read::Inbound(InboundAction::Allowlist),
+                "InboundAllowEntry",
+                Wrap::Named("InboundAllowlist", "getInboundAllowlist"),
+            ),
+            (
+                Read::Inbound(InboundAction::Policy),
+                "InboundPolicy",
+                Wrap::None,
+            ),
+            (
+                Read::Inbound(InboundAction::Events {
+                    limit: None,
+                    before_at: None,
+                    before_id: None,
+                }),
+                "InboundEventSummary",
+                Wrap::Named("InboundEventPage", "listInboundEvents"),
+            ),
+            (
+                Read::Migration(MigrationAction::Diagnostics),
+                "MigrationDiagnostics",
+                Wrap::None,
+            ),
+            (
+                Read::Migration(MigrationAction::Snapshots),
+                "SnapshotDiagnostics",
+                Wrap::None,
+            ),
+            (
+                Read::Migration(MigrationAction::Space),
+                "SpaceDiagnostics",
+                Wrap::None,
+            ),
+            (
+                Read::BriefingProgress,
+                "BriefingProgressResponse",
+                Wrap::None,
+            ),
+            (
+                Read::SourceFloor {
+                    id: id(),
+                    runs: vec![],
+                },
+                "SessionSourceFloor",
+                Wrap::None,
+            ),
         ]
     }
 
@@ -1089,7 +1695,11 @@ mod tests {
         // Usage.cost_usd has a default; ToolInfo.risk_class is omitted by a
         // pre-H1 daemon (current daemons always send it: ToolInfo has no
         // skip_serializing).
-        let optional = [("Usage", "cost_usd"), ("ToolInfo", "risk_class")];
+        let optional = [
+            ("Usage", "cost_usd"),
+            ("ToolInfo", "risk_class"),
+            ("InboundEventSummary", "text_preview"),
+        ];
         for (read, schema, wrap) in contract_table() {
             let (_, _, view) = request(&read).unwrap();
             let (required, props) = schema_fields(schema);

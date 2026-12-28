@@ -1,10 +1,10 @@
-//! Skill import and user-directory scan (skill-loader SL-3).
+//! Skill import and directory scans (skill-loader SL-3).
 //!
 //! `POST /api/v1/skills` accepts JSON (`markdown`, optional `evals`). It does
 //! not accept a path and does not open one. Import is always `origin=imported`
 //! and goes through [`agent24_skill::parse_imported`].
 //!
-//! The scanner reads `<data_dir>/skills/<name>/` only, by `openat` from that
+//! The scanner reads user and package `skills/<name>/` directories, by `openat` from that
 //! root. Directories use `O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC`. Files use
 //! `O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC`. `fstat` must show a directory or a
 //! regular file. Reads use `take(remaining + 1)` and the directory quota
@@ -232,6 +232,7 @@ pub async fn post_skill(State(state): State<AppState>, body: Body) -> Response {
     match store_pair(
         &state.store,
         SkillOrigin::Imported,
+        None,
         &manifest,
         &request.markdown,
         &eval_text,
@@ -263,7 +264,7 @@ pub async fn post_skill_scan(State(state): State<AppState>, body: Body) -> Respo
 /// does not take `AGENT24_SKILL_SCAN_DELAY_MS`.
 pub async fn scan_installed_user_skills(store: &Store) -> ScanReport {
     let Some(dir) = agent24_protocol::state_file::state_dir() else {
-        return ScanReport::empty();
+        return ScanReport::empty(SkillOrigin::User);
     };
     scan_root(store, &dir.join("skills")).await
 }
@@ -285,14 +286,40 @@ pub(crate) async fn pause_scan_for_tests() {
 
 /// Scan `skills_root` as `origin=user`. Does not create or modify the directory.
 pub async fn scan_root(store: &Store, skills_root: &Path) -> ScanReport {
+    scan_root_as(store, skills_root, None).await
+}
+
+pub(crate) async fn scan_package_skills(store: &Store, name: &str, dir: &Path) {
+    let report = scan_root_as(store, &dir.join("skills"), Some(name)).await;
+    let current: Vec<_> = report.skills.iter().map(|s| s.skill_id.as_str()).collect();
+    if let Err(err) = store.retain_package_skills(name, &current).await {
+        tracing::warn!(package = name, error = %err, "could not deactivate removed skills");
+    }
+    if !report.errors.is_empty() {
+        tracing::warn!(
+            package = name,
+            skipped = report.errors.len(),
+            "package skill scan skipped entries"
+        );
+    }
+}
+
+async fn scan_root_as(store: &Store, skills_root: &Path, package: Option<&str>) -> ScanReport {
     let root = skills_root.to_path_buf();
+    let origin = if package.is_some() {
+        SkillOrigin::Module
+    } else {
+        SkillOrigin::User
+    };
+    let mut report = ScanReport::empty(origin);
     let prepared = match tokio::task::spawn_blocking(move || prepare_root(&root)).await {
         Ok(prepared) => prepared,
-        Err(_) => {
-            return ScanReport::failed(skills_root, "skill_manifest_invalid", "scan task failed");
-        }
+        Err(_) => vec![failed(
+            skills_root.display().to_string(),
+            "skill_manifest_invalid",
+            "scan task failed",
+        )],
     };
-    let mut report = ScanReport::empty();
     for item in prepared {
         match item {
             Prepared::Failed {
@@ -306,7 +333,8 @@ pub async fn scan_root(store: &Store, skills_root: &Path) -> ScanReport {
                     message,
                 });
             }
-            Prepared::Loaded(loaded) => match install_loaded(store, &loaded).await {
+            Prepared::Loaded(loaded) => match install_loaded(store, &loaded, origin, package).await
+            {
                 Ok(stored) => report.skills.push(stored.response),
                 Err(fail) => {
                     let (code, message) = fail.code_message();
@@ -328,16 +356,20 @@ pub async fn scan_root(store: &Store, skills_root: &Path) -> ScanReport {
     report
 }
 
-async fn install_loaded(store: &Store, loaded: &LoadedSkill) -> Result<StoredSkill, Fail> {
-    let manifest =
-        agent24_skill::parse_skill_markdown(&loaded.markdown).map_err(Fail::from_skill)?;
+async fn install_loaded(
+    store: &Store,
+    loaded: &LoadedSkill,
+    origin: SkillOrigin,
+    package: Option<&str>,
+) -> Result<StoredSkill, Fail> {
+    let manifest = parse_for_origin(origin, &loaded.markdown).map_err(Fail::from_skill)?;
     if manifest.name != loaded.dir_name {
         return Err(Fail::from_skill(SkillError::ManifestInvalid {
             detail: "directory name does not match the skill name".to_owned(),
         }));
     }
     let (eval_text, consumed) = eval_from_snapshot(&manifest, &loaded.ingested)?;
-    validate_eval(SkillOrigin::User, &manifest, &eval_text)?;
+    validate_eval(origin, &manifest, &eval_text)?;
     let mut ineffective = manifest.ineffective.clone();
     ineffective.extend(loaded.skipped.iter().cloned());
     for name in loaded.ingested.keys() {
@@ -349,7 +381,8 @@ async fn install_loaded(store: &Store, loaded: &LoadedSkill) -> Result<StoredSki
     ineffective.dedup();
     store_pair(
         store,
-        SkillOrigin::User,
+        origin,
+        package,
         &manifest,
         &loaded.markdown,
         &eval_text,
@@ -448,6 +481,7 @@ fn validate_eval(
 async fn store_pair(
     store: &Store,
     origin: SkillOrigin,
+    package: Option<&str>,
     manifest: &SkillManifest,
     markdown: &str,
     eval_text: &str,
@@ -478,7 +512,7 @@ async fn store_pair(
         created_at,
     };
     let (body_row, evals_row) = store
-        .install_skill_pair(&body, &evals)
+        .install_skill_pair_from(&body, &evals, package)
         .await
         .map_err(Fail::from_store)?;
     let inserted = is_inserted(&body_row) || is_inserted(&evals_row);
@@ -726,7 +760,7 @@ async fn text_consistency(
 fn parse_for_origin(origin: SkillOrigin, markdown: &str) -> Result<SkillManifest, SkillError> {
     match origin {
         SkillOrigin::User => agent24_skill::parse_skill_markdown(markdown),
-        SkillOrigin::Imported => agent24_skill::parse_imported(markdown),
+        SkillOrigin::Imported | SkillOrigin::Module => agent24_skill::parse_imported(markdown),
     }
 }
 
@@ -734,6 +768,7 @@ fn skill_origin(origin: SkillOrigin) -> agent24_skill::SkillOrigin {
     match origin {
         SkillOrigin::User => agent24_skill::SkillOrigin::User,
         SkillOrigin::Imported => agent24_skill::SkillOrigin::Imported,
+        SkillOrigin::Module => agent24_skill::SkillOrigin::Module,
     }
 }
 
@@ -1089,21 +1124,6 @@ fn unchanged_response(skill_id: &str, pointer: agent24_store::SkillPointer) -> A
     }
 }
 
-/// Audit actor: audience and token id of the caller, never a secret.
-fn actor_of(auth: Option<&crate::capabilities::Authorization>) -> String {
-    use crate::capabilities::Audience;
-    let Some(auth) = auth else {
-        return "daemon".to_owned();
-    };
-    let audience = match auth.claims.audience {
-        Audience::ProductHost => "product_host",
-        Audience::FirstPartyShell => "first_party_shell",
-        Audience::CreativeRuntime => "creative_runtime",
-        Audience::ComponentRuntime => "component_runtime",
-    };
-    format!("{audience}:{}", auth.claims.capability_id)
-}
-
 async fn activate_skill(
     store: &Store,
     skill_id: &str,
@@ -1227,7 +1247,9 @@ pub async fn post_skill_activate(
         Ok(bytes) => bytes,
         Err(fail) => return fail_response(&fail),
     };
-    let actor = actor_of(auth.as_ref().map(|ext| &ext.0));
+    let actor = auth
+        .as_ref()
+        .map_or_else(|| "daemon".to_owned(), |ext| ext.audit_actor());
     match activate_skill(&state.store, &id, &bytes, &actor).await {
         Ok(response) => Json(response).into_response(),
         Err(fail) => fail_response(&fail),
@@ -1438,23 +1460,11 @@ async fn read_body(body: Body) -> Result<Vec<u8>, Fail> {
 }
 
 impl ScanReport {
-    fn empty() -> Self {
+    fn empty(origin: SkillOrigin) -> Self {
         Self {
-            origin: "user".to_owned(),
+            origin: origin.as_str().to_owned(),
             skills: Vec::new(),
             errors: Vec::new(),
-        }
-    }
-
-    fn failed(path: &Path, code: &str, message: &str) -> Self {
-        Self {
-            origin: "user".to_owned(),
-            skills: Vec::new(),
-            errors: vec![ScanError {
-                path: path.display().to_string(),
-                code: code.to_owned(),
-                message: message.to_owned(),
-            }],
         }
     }
 }
@@ -1848,6 +1858,8 @@ fn failed(path: impl Into<String>, code: &str, message: &str) -> Prepared {
 
 #[cfg(test)]
 mod activate_tests;
+#[cfg(test)]
+pub(crate) mod module_skills;
 
 #[cfg(test)]
 mod tests {
@@ -1873,7 +1885,7 @@ mod tests {
         )
     }
 
-    async fn call(
+    pub(super) async fn call(
         state: &AppState,
         method: &str,
         path: &str,
@@ -2134,7 +2146,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{value}");
         assert_eq!(value["error"]["code"], "skill_body_too_large");
-        let unknown = "---\nname: weekly-report\ndescription: 周报\nrequires: [not-a-capability]\n---\nhello\n";
+        let unknown = "---\nname: weekly-report\ndescription: 周报\nrequires: [Not_A_Capability]\n---\nhello\n";
         let (status, value) = call(
             &state,
             "POST",
@@ -2553,6 +2565,51 @@ mod tests {
             "{report:?}"
         );
         assert!(state.store.list_skill_revisions().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reinstall_persists_delivery_only_changes() {
+        let store = Store::open_memory().await.unwrap();
+        for (version, delivery) in [
+            ("1.0.0", None),
+            ("1.1.0", Some(("nostr-dm", "send"))),
+            ("1.2.0", Some(("mail", "send"))),
+            ("1.3.0", Some(("mail", "send_report"))),
+            ("1.4.0", None),
+        ] {
+            let metadata = delivery.map_or_else(String::new, |(capability, tool)| {
+                format!(
+                    "metadata:\n  agent24:\n    delivery:\n      capability: {capability}\n      tool: {tool}\n      done_when: tool_succeeded\n"
+                )
+            });
+            let loaded = LoadedSkill {
+                dir_name: "weekly-report".to_owned(),
+                markdown: format!(
+                    "---\nname: weekly-report\nversion: {version}\ndescription: 周报\nrequires: []\nevals: []\n{metadata}---\nhello\n"
+                ),
+                ingested: BTreeMap::new(),
+                skipped: Vec::new(),
+            };
+            let installed = install_loaded(&store, &loaded, SkillOrigin::User, None)
+                .await
+                .map_err(|err| err.code_message())
+                .unwrap();
+            let revision = store
+                .get_skill_revision(&installed.response.body_revision_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let markdown = std::str::from_utf8(&revision.content).unwrap();
+            let stored = agent24_skill::parse_skill_markdown(markdown).unwrap();
+            assert_eq!(
+                stored
+                    .delivery
+                    .as_ref()
+                    .map(|d| (d.capability.as_str(), d.tool.as_str())),
+                delivery,
+                "{version}"
+            );
+        }
     }
 
     #[tokio::test]
