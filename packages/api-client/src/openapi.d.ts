@@ -3018,13 +3018,22 @@ export interface paths {
         get: operations["getSkillTrajectoryConsent"];
         /**
          * Grant consent for redacted trajectory exports for this skill
-         * @description Everyday `skills.trajectory_consent`. No data is sent off device.
+         * @description Elevated `skills.trajectory_consent`. The consent stands until it is
+         *     revoked, so a first-party shell token must confirm it: without
+         *     `X-Agent24-Elevation` the answer is `403 presence_required`. The
+         *     desktop host token calls directly. Bridge, component and creative
+         *     tokens are refused, and so is the legacy shared token
+         *     (`403 elevation_unavailable`). No request body. The grant is written to the
+         *     audit log (`skill.trajectory_consent.grant`). No data is sent off
+         *     device.
          */
         put: operations["grantSkillTrajectoryConsent"];
         post?: never;
         /**
          * Revoke consent for this skill
-         * @description Everyday `skills.trajectory_consent`. No data is sent off device.
+         * @description Everyday `consent.revoke`: no elevation. Removing a consent is written
+         *     to the audit log (`skill.trajectory_consent.revoke`). No data is sent
+         *     off device.
          */
         delete: operations["revokeSkillTrajectoryConsent"];
         options?: never;
@@ -12251,7 +12260,10 @@ export interface operations {
     grantSkillTrajectoryConsent: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Elevation grant for a first-party shell token. */
+                "X-Agent24-Elevation"?: string;
+            };
             path: {
                 id: components["parameters"]["PathId"];
             };

@@ -502,6 +502,19 @@ impl FirstPartyAuthority {
                     .strip_suffix("/cancel")?;
                 return Some(format!("cancel iDoris operation {}", shown(id)?));
             }
+            "/api/v1/skills/{id}/trajectory-consent" => {
+                // Only the grant is elevated. An id that is not shown as-is
+                // (encoded, nested, hidden characters) has no summary.
+                let id = target
+                    .path
+                    .strip_prefix("/api/v1/skills/")?
+                    .strip_suffix("/trajectory-consent")?;
+                if target.method != "PUT" || id.is_empty() || id.contains(['/', '%']) {
+                    return None;
+                }
+                shown(id)?;
+                return Some(crate::skill_routes::trajectory_consent_summary(id));
+            }
             "/api/v1/os/trusted-teams/{team}" => {
                 let team = target.path.strip_prefix("/api/v1/os/trusted-teams/")?;
                 if team.contains('/') {
@@ -867,6 +880,12 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
             && matches!(
                 (method.as_str(), policy.template),
                 ("POST", "/api/v1/skills/{id}/activate")
+            ))
+        // R-08: the standing consent to take redacted trajectories off device.
+        || (policy.operation == Operation::SkillTrajectoryConsent
+            && matches!(
+                (method.as_str(), policy.template),
+                ("PUT", "/api/v1/skills/{id}/trajectory-consent")
             ))
         || (policy.operation == Operation::KnowledgeHost
             && matches!(
@@ -2347,6 +2366,28 @@ mod tests {
         let summary = authority.target_summary("id", &del).unwrap();
         assert!(summary.contains("ABCDE12345"), "{summary}");
         assert!(summary.contains("stop trusting"), "{summary}");
+    }
+
+    /// Dropping the template from `resolve_target`'s supported set turns the
+    /// PUT assertion into `NotElevatedOperation`.
+    #[test]
+    fn trajectory_consent_grant_is_elevatable_and_revoke_is_not() {
+        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
+        let path = "/api/v1/skills/demo/trajectory-consent";
+        let put = resolve_target(&idoris("PUT", path, b"")).unwrap();
+        assert_eq!(put.operation, Operation::SkillTrajectoryConsent);
+        let summary = authority.target_summary("id", &put).unwrap();
+        assert!(summary.contains("demo"), "{summary}");
+        assert!(summary.contains("长期同意"), "{summary}");
+        let with_body = resolve_target(&idoris("PUT", path, b"{}")).unwrap();
+        assert!(authority.target_summary("id", &with_body).is_none());
+        for method in ["GET", "DELETE"] {
+            assert_eq!(
+                resolve_target(&idoris(method, path, b"")).unwrap_err(),
+                EnrollErrorCode::NotElevatedOperation,
+                "{method}"
+            );
+        }
     }
 
     #[test]

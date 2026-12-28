@@ -159,25 +159,60 @@ fn redaction_failed() -> Response {
     )
 }
 
-// Scan decoded text, including copies in run input/output, approvals and outcome notes.
-fn redact_json(value: &mut Value) -> Result<(), agent24_redact::RedactError> {
-    redact_value(value, false)
+/// How many times a string inside JSON may itself be decoded as JSON. Each
+/// decode starts a fresh serde_json parse with its own 128-level limit, so
+/// without this cap the recursion below is bounded only by input size.
+const MAX_STRING_DECODES: usize = 2;
+
+#[derive(Debug, PartialEq)]
+enum ExportError {
+    Redact(agent24_redact::RedactError),
+    /// JSON is still nested in strings past [`MAX_STRING_DECODES`]. The
+    /// sensitive-key walk cannot reach it, so nothing is exported.
+    TooNested,
 }
 
-fn redact_text(text: &str) -> Result<String, agent24_redact::RedactError> {
+impl From<agent24_redact::RedactError> for ExportError {
+    fn from(err: agent24_redact::RedactError) -> Self {
+        Self::Redact(err)
+    }
+}
+
+// Scan decoded text, including copies in run input/output, approvals and outcome notes.
+fn redact_json(value: &mut Value) -> Result<(), ExportError> {
+    redact_value(value, false, 0)
+}
+
+fn redact_text(text: &str) -> Result<String, ExportError> {
+    redact_text_at(text, 0)
+}
+
+/// `decodes` counts the string-in-JSON layers already opened above `text`.
+fn redact_text_at(text: &str, decodes: usize) -> Result<String, ExportError> {
     // Check the original UTF-16 length before decoding can split it into smaller leaves.
     if text.len() > agent24_redact::MAX_REDACT_INPUT {
         agent24_redact::scan(text)?;
     }
     // Tool arguments, results and their copies can carry JSON inside a string.
+    // A document deeper than serde_json's own limit fails to parse here and
+    // gets the plain-text rules, so one parse never recurses past that limit.
     let Ok(mut decoded) = serde_json::from_str::<Value>(text) else {
         return Ok(agent24_redact::redact(text)?.0);
     };
-    redact_json(&mut decoded)?;
+    // Past the cap only a scalar is still handled: it cannot hold more JSON.
+    if decodes >= MAX_STRING_DECODES
+        && matches!(
+            decoded,
+            Value::Array(_) | Value::Object(_) | Value::String(_)
+        )
+    {
+        return Err(ExportError::TooNested);
+    }
+    redact_value(&mut decoded, false, decodes + 1)?;
     Ok(decoded.to_string())
 }
 
-fn redact_value(value: &mut Value, sensitive: bool) -> Result<(), agent24_redact::RedactError> {
+fn redact_value(value: &mut Value, sensitive: bool, decodes: usize) -> Result<(), ExportError> {
     use agent24_redact::redact;
     match value {
         Value::String(_) | Value::Number(_) | Value::Null if sensitive => {
@@ -187,7 +222,7 @@ fn redact_value(value: &mut Value, sensitive: bool) -> Result<(), agent24_redact
             }
             *value = Value::String("〔已脱敏·凭据〕".into());
         }
-        Value::String(text) => *text = redact_text(text)?,
+        Value::String(text) => *text = redact_text_at(text, decodes)?,
         // Tool arguments can encode a phone or card as a number. Skip small
         // integers, including the already scanned skill snapshot's bytes.
         Value::Number(n) if n.as_u64().is_none_or(|v| v > 255) => {
@@ -198,12 +233,12 @@ fn redact_value(value: &mut Value, sensitive: bool) -> Result<(), agent24_redact
         }
         Value::Array(items) => {
             for item in items {
-                redact_value(item, sensitive)?;
+                redact_value(item, sensitive, decodes)?;
             }
         }
         Value::Object(fields) => {
             for (key, mut item) in std::mem::take(fields) {
-                redact_value(&mut item, sensitive || sensitive_key(&key)?)?;
+                redact_value(&mut item, sensitive || sensitive_key(&key)?, decodes)?;
                 fields.insert(redact(&key)?.0, item);
             }
         }
@@ -222,6 +257,7 @@ fn sensitive_key(key: &str) -> Result<bool, agent24_redact::RedactError> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     const MASK: &str = "〔已脱敏·凭据〕";
@@ -248,5 +284,75 @@ mod tests {
             value,
             json!({"num_secret": {"pin": MASK, "inner": {"name": MASK}}})
         );
+    }
+
+    /// `"["×126 + json string + "]"×126`, `layers` times around a secret.
+    fn nested(layers: usize, secret: &str) -> Value {
+        let mut value = json!({ "password": secret });
+        for _ in 0..layers {
+            let mut wrapped = Value::String(value.to_string());
+            for _ in 0..126 {
+                wrapped = Value::Array(vec![wrapped]);
+            }
+            value = wrapped;
+        }
+        value
+    }
+
+    /// B2: each string-in-JSON layer used to restart serde_json's depth
+    /// limit, so six layers overflowed a 2 MiB stack and aborted the daemon.
+    /// Mutation: drop the `MAX_STRING_DECODES` check and the 6- and 8-layer
+    /// cases overflow the stack (the test process aborts).
+    #[test]
+    fn json_nested_in_strings_is_bounded_on_a_small_stack() {
+        const SECRET: &str = "hunter4hunter4";
+        for layers in [1, 2, 3, 6, 8] {
+            let outcome = std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    let mut value = nested(layers, SECRET);
+                    let result = redact_json(&mut value);
+                    (result, value.to_string())
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            match outcome {
+                (Ok(()), text) => {
+                    assert!(layers <= MAX_STRING_DECODES, "{layers}");
+                    assert!(!text.contains(SECRET), "{layers}");
+                    assert!(text.contains("已脱敏"), "{layers}");
+                }
+                (Err(err), _) => {
+                    assert!(layers > MAX_STRING_DECODES, "{layers}");
+                    assert_eq!(err, ExportError::TooNested, "{layers}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_scalar_string_past_the_decode_cap_is_still_handled() {
+        let mut inner = json!(["42", "true", "plain words"]);
+        for _ in 0..MAX_STRING_DECODES {
+            inner = Value::String(inner.to_string());
+        }
+        assert_eq!(redact_json(&mut inner), Ok(()));
+    }
+
+    /// One document deeper than serde_json parses is not decoded at all: no
+    /// recursion, and the plain-text rules still mask the credential.
+    #[test]
+    fn json_too_deep_for_one_parse_gets_the_plain_text_rules() {
+        let text = format!(
+            "{}{}{}",
+            "[".repeat(200),
+            r#"{"password":"hunter4hunter4"}"#,
+            "]".repeat(200)
+        );
+        assert!(serde_json::from_str::<Value>(&text).is_err());
+        let mut value = Value::String(text);
+        assert_eq!(redact_json(&mut value), Ok(()));
+        assert!(!value.to_string().contains("hunter4hunter4"));
     }
 }

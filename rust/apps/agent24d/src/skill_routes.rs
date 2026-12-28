@@ -232,13 +232,30 @@ pub async fn get_trajectory_consent(
     consent_response(&id, trajectory_consent_at(&state.store, &id).await)
 }
 
+/// The summary shown before a first-party shell may grant this consent.
+pub(crate) fn trajectory_consent_summary(skill_id: &str) -> String {
+    format!("长期同意：技能 {skill_id} 的运行轨迹脱敏后可带离本机，撤销前一直有效。{RISK}")
+}
+
+fn consent_actor(auth: Option<&axum::Extension<crate::capabilities::Authorization>>) -> String {
+    auth.map_or_else(|| "legacy_single_token".to_owned(), |ext| ext.audit_actor())
+}
+
+/// Elevated for a first-party shell. The grant and its audit entry commit together.
 pub async fn grant_trajectory_consent(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    auth: Option<axum::Extension<crate::capabilities::Authorization>>,
 ) -> Response {
     let at = state
         .store
-        .grant_trajectory_consent(&id, PURPOSE, RISK_VERSION)
+        .grant_trajectory_consent(
+            &id,
+            PURPOSE,
+            RISK_VERSION,
+            &consent_actor(auth.as_ref()),
+            &agent24_core::util::now_iso8601(),
+        )
         .await;
     consent_response(&id, at.map(Some))
 }
@@ -246,8 +263,16 @@ pub async fn grant_trajectory_consent(
 pub async fn revoke_trajectory_consent(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    auth: Option<axum::Extension<crate::capabilities::Authorization>>,
 ) -> Response {
-    let result = state.store.revoke_trajectory_consent(&id).await;
+    let result = state
+        .store
+        .revoke_trajectory_consent(
+            &id,
+            &consent_actor(auth.as_ref()),
+            &agent24_core::util::now_iso8601(),
+        )
+        .await;
     consent_response(&id, result.map(|()| None))
 }
 

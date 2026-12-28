@@ -903,18 +903,13 @@ async fn redaction_failure_never_returns_the_local_view() {
     assert!(body.get("messages").is_none());
 }
 
+// The shell's own grant (elevation and audit) is covered in first_party_http.
 #[tokio::test]
 async fn consent_can_be_revoked() {
-    let (state, _, _) = tests::capability_state().await;
+    let (state, token, _) = tests::capability_state().await;
     seed_runs(&state).await;
-    let token = state
-        .first_party
-        .as_ref()
-        .unwrap()
-        .issue(&test_peer("daemon-test"))
-        .unwrap();
     let router = build_router(state);
-    let token = &token.secret;
+    let token = &token;
     let info = call(&router, token, "GET", CONSENT, StatusCode::OK).await;
     assert_eq!(info["granted"], false);
     let grant = call(&router, token, "PUT", CONSENT, StatusCode::OK).await;

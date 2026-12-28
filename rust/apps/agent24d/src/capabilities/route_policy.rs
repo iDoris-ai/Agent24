@@ -287,8 +287,12 @@ const POLICIES: &[RoutePolicy] = &[
     row("GET", "/api/v1/skills", Operation::SkillsRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/skills/{id}", Operation::SkillsRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/skills/{id}/trajectory-consent", Operation::SkillsRead, AssuranceLevel::Everyday),
-    row("PUT", "/api/v1/skills/{id}/trajectory-consent", Operation::SkillTrajectoryConsent, AssuranceLevel::Everyday),
-    row("DELETE", "/api/v1/skills/{id}/trajectory-consent", Operation::SkillTrajectoryConsent, AssuranceLevel::Everyday),
+    // Granting the standing consent is Elevated (ARCHITECTURE-v2.0 §10.2).
+    // Revoking stays Everyday, so it is the separate consent-revoke operation:
+    // one operation at two levels would make assurance_level() return None.
+    // The legacy shared token cannot prove presence, so it cannot grant.
+    elevated("PUT", "/api/v1/skills/{id}/trajectory-consent", Operation::SkillTrajectoryConsent, LegacyElevation::Unavailable),
+    row("DELETE", "/api/v1/skills/{id}/trajectory-consent", Operation::ConsentRevoke, AssuranceLevel::Everyday),
     row("POST", "/api/v1/skills", Operation::SkillsInstall, AssuranceLevel::Everyday),
     row("POST", "/api/v1/skills/scans", Operation::SkillsInstall, AssuranceLevel::Everyday),
     elevated("POST", "/api/v1/skills/{id}/activate", Operation::SkillsActivate, LegacyElevation::Forbidden),
