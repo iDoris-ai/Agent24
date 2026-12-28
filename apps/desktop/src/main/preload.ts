@@ -284,6 +284,7 @@ const api = {
   arkStatus: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkStatus),
   arkInstallDefault: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkInstallDefault),
   arkInstallPack: (id: string): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkInstallPack, id),
+  arkRemovePack: (id: string): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkRemovePack, id),
   arkCancel: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkCancel),
   arkOpen: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkOpen),
   onArkProgress: (cb: (status: ArkStatus) => void): (() => void) => {

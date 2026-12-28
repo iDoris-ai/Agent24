@@ -1319,6 +1319,7 @@ pub(crate) fn outcome_label(id: &str, row: Option<&RunOutcome>) -> serde_json::V
     });
     serde_json::json!({
         "run_id": id, "verdict": verdict, "verdict_source": source,
+        "delivery": row.and_then(|r| r.delivery.as_ref()),
         "note": row.and_then(|r| r.note.as_deref()), "updated_at": row.map(|r| &r.updated_at),
     })
 }
@@ -1387,7 +1388,7 @@ pub async fn put_run_outcome(
             &format!("note must be at most {MAX_OUTCOME_NOTE_CHARS} characters"),
         );
     }
-    let actor = authorization.map_or_else(
+    let actor = authorization.as_ref().map_or_else(
         || "legacy_single_token".to_owned(),
         |auth| auth.audit_actor(),
     );
@@ -1396,7 +1397,17 @@ pub async fn put_run_outcome(
         .write_run_verdict(&id, verdict, input.note.as_deref(), &actor, &now_iso8601())
         .await
     {
-        Ok(row) => Json(outcome_label(&id, Some(&row))).into_response(),
+        Ok(mut row) => {
+            use crate::capabilities::{Audience, Operation};
+            // A write-only caller can see its own label, but not a prior tool call.
+            if let Some(Extension(auth)) = authorization
+                && auth.claims.audience != Audience::ProductHost
+                && !auth.claims.allowed_operations.contains(&Operation::RunRead)
+            {
+                row.delivery = None;
+            }
+            Json(outcome_label(&id, Some(&row))).into_response()
+        }
         Err(err) => map_store_error(err),
     }
 }

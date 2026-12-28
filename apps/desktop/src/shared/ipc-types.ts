@@ -148,6 +148,7 @@ export const IpcChannels = {
   ArkStatus: 'ark:status',
   ArkInstallDefault: 'ark:install-default',
   ArkInstallPack: 'ark:install-pack',
+  ArkRemovePack: 'ark:remove-pack',
   ArkCancel: 'ark:cancel',
   ArkOpen: 'ark:open',
   ArkProgress: 'ark:progress',

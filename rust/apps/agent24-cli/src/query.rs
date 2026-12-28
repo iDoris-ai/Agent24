@@ -1,7 +1,7 @@
 //! TUI-2a / TUI-2a2：daemon 的只读 GET。
 //! session / run / memory / schedule / usage，以及 timings、consent、
 //! approval、tools、decide profile。
-//! 写操作留给 TUI-2b（CORE-2 提升级在场证明）。例外是 `run` 的 list/show/cancel
+//! 管理操作通过驻留 daemon 请求提权。`run` 的 list/show/cancel
 //! 与 `schedule` 的 create/update/delete/run-now：它们来自内核的 `crate::runs`、
 //! `crate::schedules`，作为 `Ops` 并进这里的子命令。
 //!
@@ -99,11 +99,40 @@ pub enum MemoryAction {
     },
     #[command(about = "遗忘一条个人记忆断言，保留原始对话")]
     Forget { id: String },
-    /// 读取个人记忆暂停开关
+    /// 读取或设置个人记忆开关
     Settings {
+        #[command(subcommand)]
+        action: Option<MemorySettingsAction>,
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
+}
+
+#[derive(clap::Subcommand)]
+pub enum MemorySettingsAction {
+    /// 开启或暂停记忆写入和跨会话召回
+    Set {
+        #[arg(long, required = true, action = clap::ArgAction::Set)]
+        enabled: bool,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub enum GrantAction {
+    /// 按授权 ID 撤销长期授权
+    Revoke { id: String },
+}
+
+#[derive(clap::Subcommand)]
+pub enum ToolOverrideAction {
+    /// 新增或替换一条工具风险覆盖规则
+    Set {
+        pattern: String,
+        #[arg(value_parser = ["read", "write_local", "exec", "external"])]
+        risk_class: String,
+    },
+    /// 删除一条工具风险覆盖规则
+    Delete { pattern: String },
 }
 
 #[derive(clap::Subcommand)]
@@ -458,10 +487,90 @@ pub async fn run_cmd(action: RunAction) -> Result<(), String> {
     }
 }
 
+pub async fn grant(GrantAction::Revoke { id }: GrantAction) -> Result<(), String> {
+    let id = crate::runs::segment(&id)?;
+    elevated_write(
+        reqwest::Method::DELETE,
+        &format!("/api/v1/standing-grants/{id}"),
+        None,
+    )
+    .await
+}
+
+pub async fn tool_override(action: ToolOverrideAction) -> Result<(), String> {
+    let encode = |raw: &str| match raw.trim() {
+        "" | "." | ".." => Err("无效的工具模式"),
+        pattern => Ok(super::qs_encode(pattern)),
+    };
+    match action {
+        ToolOverrideAction::Set {
+            pattern,
+            risk_class,
+        } => {
+            elevated_write(
+                reqwest::Method::PUT,
+                &format!("/api/v1/tool-overrides/{}", encode(&pattern)?),
+                Some(json!({"risk_class": risk_class, "source": "cli"})),
+            )
+            .await
+        }
+        ToolOverrideAction::Delete { pattern } => {
+            elevated_write(
+                reqwest::Method::DELETE,
+                &format!("/api/v1/tool-overrides/{}", encode(&pattern)?),
+                None,
+            )
+            .await
+        }
+    }
+}
+
+pub(super) async fn elevated_write(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Result<(), String> {
+    let ep = resident(false).await?;
+    let result = super::send_elevating(
+        &ep,
+        method,
+        path,
+        body.map(|v| v.to_string().into_bytes()),
+        Duration::from_secs(30),
+        true,
+    )
+    .await;
+    super::finish(ep).await;
+    let reply = result.map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    if status == reqwest::StatusCode::NO_CONTENT {
+        println!("已删除");
+    } else if status.is_success() {
+        println!("{}", crate::runs::pretty(&reply.json().await?));
+    } else {
+        return Err(format!(
+            "daemon returned {status}: {}",
+            super::daemon_error_line(&reply.json_value().await)
+        ));
+    }
+    Ok(())
+}
+
 pub async fn memory(action: MemoryAction) -> Result<(), String> {
     let (read, json) = match action {
         MemoryAction::List { q, limit, json } => (Read::Memory { q, limit }, json),
-        MemoryAction::Settings { json } => (Read::MemorySettings, json),
+        MemoryAction::Settings { action: None, json } => (Read::MemorySettings, json),
+        MemoryAction::Settings {
+            action: Some(MemorySettingsAction::Set { enabled }),
+            ..
+        } => {
+            return elevated_write(
+                reqwest::Method::PUT,
+                "/api/v1/memory/settings",
+                Some(json!({ "enabled": enabled })),
+            )
+            .await;
+        }
         MemoryAction::Forget { id } => {
             let id = crate::runs::segment(&id)?;
             let ep = resident(false).await?;

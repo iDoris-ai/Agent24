@@ -433,6 +433,7 @@ async fn outcome_put_then_get() {
     let (status, empty) = outcome(&router, "testtoken", "GET", "").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(empty.get("verdict"), Some(&serde_json::Value::Null));
+    assert_eq!(empty.get("delivery"), Some(&serde_json::Value::Null));
     let (status, written) = outcome(&router, "testtoken", "PUT", ADOPTED).await;
     assert_eq!(status, StatusCode::OK);
     let (status, label) = outcome(&router, "testtoken", "GET", "").await;
@@ -442,6 +443,40 @@ async fn outcome_put_then_get() {
     assert_eq!(label["verdict"], "adopted");
     assert_eq!(label["verdict_source"], "human");
     assert_eq!(label["note"], "keep");
+    assert_eq!(label.get("delivery"), Some(&serde_json::Value::Null));
+}
+
+#[tokio::test]
+async fn outcome_get_put_and_export_preserve_the_delivery_receipt() {
+    let (state, host, _) = tests::capability_state().await;
+    seed_runs(&state).await;
+    state
+        .store
+        .record_delivery(
+            "run_a",
+            &agent24_protocol::OutcomeDelivery {
+                tool_call_id: "tc_a".to_owned(),
+                completed_at: "2026-12-27T01:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let writer =
+        limited_tokens(&state, enrolled_shell(&state))("writer", &[Operation::RunOutcomeWrite]);
+    let router = build_router(state);
+    let (status, label) = outcome(&router, &host, "GET", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        label["delivery"],
+        serde_json::json!({"tool_call_id": "tc_a", "completed_at": "2026-12-27T01:00:00Z"})
+    );
+    let (status, limited) = outcome(&router, &writer, "PUT", ADOPTED).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(limited.get("delivery"), Some(&serde_json::Value::Null));
+    let (status, written) = outcome(&router, &host, "PUT", ADOPTED).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(written["delivery"], label["delivery"]);
+    assert_eq!(export(&router, &host).await["outcome"], written);
 }
 
 #[tokio::test]

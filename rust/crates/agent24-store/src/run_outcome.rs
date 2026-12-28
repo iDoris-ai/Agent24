@@ -3,7 +3,7 @@
 //! A stored human label is left as it is when the new write is only an
 //! implicit signal. A later human write still replaces the row.
 
-use serde_json::Value;
+use agent24_protocol::{OutcomeDelivery, ToolCallStatus};
 
 use super::{Result, Store, StoreError};
 
@@ -29,8 +29,8 @@ pub struct RunOutcome {
     pub run_id: String,
     pub verdict: Option<RunVerdict>,
     pub verdict_source: VerdictSource,
-    /// JSON delivery receipt. `None` when the run has none.
-    pub delivery: Option<Value>,
+    /// Delivery receipt. `None` when the run has none.
+    pub delivery: Option<OutcomeDelivery>,
     pub redo_of_run_id: Option<String>,
     pub note: Option<String>,
     pub updated_at: String,
@@ -82,9 +82,41 @@ type OutcomeColumns = (
     String,
 );
 
-fn outcome_from_row(row: OutcomeColumns) -> Result<RunOutcome> {
+// Older drafts stored the attempt status instead of the successful call's end time.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum StoredDelivery {
+    Receipt(OutcomeDelivery),
+    Draft {
+        tool_call_id: String,
+        status: ToolCallStatus,
+    },
+}
+
+async fn outcome_from_row<'a>(
+    row: OutcomeColumns,
+    db: impl sqlx::Executor<'a, Database = sqlx::Sqlite>,
+) -> Result<RunOutcome> {
     let (run_id, verdict, verdict_source, delivery, redo_of_run_id, note, updated_at) = row;
-    let delivery = delivery.map(|raw| serde_json::from_str(&raw)).transpose()?;
+    let delivery = match delivery.as_deref().map(serde_json::from_str).transpose()? {
+        Some(StoredDelivery::Receipt(receipt)) => Some(receipt),
+        Some(StoredDelivery::Draft {
+            tool_call_id,
+            status: ToolCallStatus::Completed,
+        }) => sqlx::query_scalar(
+            "SELECT ended_at FROM tool_calls WHERE run_id = ? AND id = ?
+             AND status = 'completed' AND ended_at IS NOT NULL",
+        )
+        .bind(&run_id)
+        .bind(&tool_call_id)
+        .fetch_optional(db)
+        .await?
+        .map(|completed_at| OutcomeDelivery {
+            tool_call_id,
+            completed_at,
+        }),
+        Some(StoredDelivery::Draft { .. }) | None => None,
+    };
     Ok(RunOutcome {
         run_id,
         verdict: verdict.as_deref().map(RunVerdict::parse).transpose()?,
@@ -128,8 +160,9 @@ impl Store {
             run_id: run_id.to_owned(),
             verdict: denied.then_some(RunVerdict::Returned),
             verdict_source: VerdictSource::Implicit,
-            delivery: receipt.map(|(id, completed_at)| {
-                serde_json::json!({ "tool_call_id": id, "completed_at": completed_at })
+            delivery: receipt.map(|(tool_call_id, completed_at)| OutcomeDelivery {
+                tool_call_id,
+                completed_at,
             }),
             redo_of_run_id: None,
             note: None,
@@ -138,7 +171,7 @@ impl Store {
         .await
     }
 
-    pub async fn record_delivery(&self, run_id: &str, delivery: &Value) -> Result<()> {
+    pub async fn record_delivery(&self, run_id: &str, delivery: &OutcomeDelivery) -> Result<()> {
         sqlx::query(
             "INSERT INTO run_outcomes (run_id, verdict_source, delivery, updated_at)
              VALUES (?, 'implicit', ?, ?)
@@ -185,7 +218,7 @@ impl Store {
         .bind(now)
         .fetch_one(&mut *tx)
         .await?;
-        let outcome = outcome_from_row(row)?;
+        let outcome = outcome_from_row(row, &mut *tx).await?;
         let detail = serde_json::json!({
             "run_id": run_id, "verdict": verdict.as_str(), "previous_verdict": previous,
         });
@@ -238,7 +271,10 @@ impl Store {
         .bind(run_id)
         .fetch_optional(self.pool())
         .await?;
-        row.map(outcome_from_row).transpose()
+        match row {
+            Some(row) => Ok(Some(outcome_from_row(row, self.pool()).await?)),
+            None => Ok(None),
+        }
     }
 }
 
@@ -266,7 +302,10 @@ mod tests {
             run_id: run_id.to_owned(),
             verdict,
             verdict_source: source,
-            delivery: Some(serde_json::json!({"kind": "file", "path": "/out"})),
+            delivery: Some(OutcomeDelivery {
+                tool_call_id: "tc".to_owned(),
+                completed_at: "2026-12-27T01:00:00Z".to_owned(),
+            }),
             redo_of_run_id: Some("earlier".to_owned()),
             note: Some("kept".to_owned()),
             updated_at: "2026-12-27T01:00:00Z".to_owned(),
@@ -301,6 +340,37 @@ mod tests {
         human.updated_at = "2026-12-27T03:00:00Z".to_owned();
         store.upsert_run_outcome(&human).await.unwrap();
         assert_eq!(store.get_run_outcome("run_1").await.unwrap(), Some(human));
+    }
+
+    #[tokio::test]
+    async fn legacy_draft_delivery_uses_the_completed_call_time_even_after_relabeling() {
+        let store = store_with_run("r").await;
+        sqlx::raw_sql(
+            r#"INSERT INTO tool_calls (id, run_id, tool, input, status, started_at, ended_at)
+               VALUES ('tc', 'r', 'send', '{}', 'completed', 'start', '2026-12-27T01:00:00Z');
+               INSERT INTO run_outcomes (run_id, verdict_source, delivery, updated_at)
+               VALUES ('r', 'implicit', '{"tool":"send","tool_call_id":"tc","status":"completed"}', 'later');"#,
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let label = store
+            .write_run_verdict("r", RunVerdict::Adopted, None, "user", "later")
+            .await
+            .unwrap();
+        assert_eq!(
+            label.delivery,
+            outcome("r", None, VerdictSource::Implicit).delivery
+        );
+        assert_eq!(store.get_run_outcome("r").await.unwrap(), Some(label));
+
+        sqlx::query("UPDATE run_outcomes SET delivery = json_set(delivery, '$.status', 'failed')")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let failed = store.get_run_outcome("r").await.unwrap().unwrap();
+        assert_eq!(failed.verdict, Some(RunVerdict::Adopted));
+        assert!(failed.delivery.is_none());
     }
 
     #[tokio::test]
@@ -347,7 +417,7 @@ mod tests {
             .unwrap();
         let both = store.get_run_outcome("first").await.unwrap().unwrap();
         assert_eq!(both.verdict, Some(RunVerdict::Returned));
-        assert_eq!(both.delivery.unwrap()["tool_call_id"], "tc2");
+        assert_eq!(both.delivery.unwrap().tool_call_id, "tc2");
     }
 
     #[tokio::test]
@@ -358,7 +428,10 @@ mod tests {
 
         let mut implicit = outcome("run_1", Some(RunVerdict::Returned), VerdictSource::Implicit);
         implicit.note = Some("user opened the file".to_owned());
-        implicit.delivery = Some(serde_json::json!({"kind": "opened"}));
+        implicit.delivery = Some(OutcomeDelivery {
+            tool_call_id: "other".to_owned(),
+            completed_at: "2026-12-27T09:00:00Z".to_owned(),
+        });
         implicit.redo_of_run_id = Some("other".to_owned());
         implicit.updated_at = "2026-12-27T09:00:00Z".to_owned();
         store.upsert_run_outcome(&implicit).await.unwrap();

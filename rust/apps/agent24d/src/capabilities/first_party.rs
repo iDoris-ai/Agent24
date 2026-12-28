@@ -317,7 +317,7 @@ impl FirstPartyAuthority {
         );
     }
     /// Kernel consent: the summary lists the capabilities about to be stored.
-    /// Not a derived route — `DERIVED_ROUTES` stays the approval/schedule set.
+    /// Kernel consent has its own precheck outside `DERIVED_ROUTES`.
     pub fn remember_kernel_consent(
         &self,
         token_id: &str,
@@ -380,11 +380,17 @@ impl FirstPartyAuthority {
         token_id: &str,
         target: &Target,
     ) -> Option<(String, Option<String>)> {
-        let summaries = self.request_summaries.lock().ok()?;
+        let mut summaries = self.request_summaries.lock().ok()?;
         let summary = summaries
             .get(token_id)
             .filter(|s| s.expires_at > Instant::now() && s.target == *target)?;
-        Some((summary.summary.clone(), summary.approved_scope.clone()))
+        let dialog = (summary.summary.clone(), summary.approved_scope.clone());
+        // Revocation deletes the record. A second request must find it again
+        // before it can ask the user about the same grant.
+        if target.operation == Operation::GrantManage {
+            summaries.remove(token_id);
+        }
+        Some(dialog)
     }
     fn uses_remembered_summary(target: &Target) -> bool {
         matches!(
@@ -435,6 +441,13 @@ impl FirstPartyAuthority {
             return None;
         }
         match target.template.as_str() {
+            "/api/v1/components/ark/packs/{pack}" => {
+                let pack = target.path.strip_prefix("/api/v1/components/ark/packs/")?;
+                if pack.is_empty() || !pack.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+                    return None;
+                }
+                return Some(format!("remove Ark pack {pack}"));
+            }
             "/api/v1/components/{id}/install"
             | "/api/v1/components/{id}/start"
             | "/api/v1/components/{id}/stop" => {
@@ -817,6 +830,7 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
             && matches!(
                 (method.as_str(), policy.template),
                 ("POST", "/api/v1/comm/install")
+                    | ("DELETE", "/api/v1/components/ark/packs/{pack}")
                     | ("POST", "/api/v1/components/{id}/install")
                     | ("POST", "/api/v1/components/{id}/start")
                     | ("POST", "/api/v1/components/{id}/stop")
@@ -857,6 +871,9 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
                 | Operation::Shutdown
                 | Operation::ModelsAdmin
                 | Operation::CommWrite
+                | Operation::GrantManage
+                | Operation::OverrideManage
+                | Operation::MemorySettingsWrite
                 | Operation::ModuleAdmin
         ) && derived_route(method.as_str(), policy.template));
     if policy.level != AssuranceLevel::Elevated || !supported {
@@ -1017,7 +1034,7 @@ pub(crate) const SUMMARY_MAX_UTF16: usize = 500;
 /// K-B3b: the routes whose summary `crate::elevation_summaries` derives.
 /// Every one is an Elevated row of the route policy; the level table itself
 /// is unchanged (`derived_routes_are_the_elevated_rows_they_summarise`).
-pub(crate) const DERIVED_ROUTES: [(&str, &str); 12] = [
+pub(crate) const DERIVED_ROUTES: [(&str, &str); 17] = [
     ("POST", "/api/v1/approvals/{id}"),
     ("POST", "/api/v1/module-approvals/{id}"),
     (
@@ -1033,6 +1050,11 @@ pub(crate) const DERIVED_ROUTES: [(&str, &str); 12] = [
     ("POST", "/api/v1/schedules/{id}/resume"),
     ("POST", "/api/v1/shutdown"),
     ("PUT", "/api/v1/models/default"),
+    ("DELETE", "/api/v1/standing-grants/{id}"),
+    ("PUT", "/api/v1/tool-overrides/{pattern}"),
+    ("DELETE", "/api/v1/tool-overrides/{pattern}"),
+    ("PUT", "/api/v1/memory/settings"),
+    ("POST", "/api/v1/os/{name}/commands/{command}"),
 ];
 
 /// The Hyphae writes the desktop makes in service mode, each summarised by
@@ -2087,6 +2109,21 @@ mod tests {
         let other =
             resolve_target(&idoris("POST", "/api/v1/os/other/bundled-install", b"{}")).unwrap();
         assert!(authority.target_summary("id", &other).is_none());
+    }
+
+    #[test]
+    fn ark_pack_only_removal_is_elevatable() {
+        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
+        let path = "/api/v1/components/ark/packs/water";
+        for action in ["download", "cancel"] {
+            assert!(resolve_target(&idoris("POST", &format!("{path}/{action}"), b"")).is_err());
+        }
+        let target = resolve_target(&idoris("DELETE", path, b"")).unwrap();
+        assert_eq!(target.operation, Operation::ComponentInstall);
+        assert_eq!(
+            authority.target_summary("id", &target).as_deref(),
+            Some("remove Ark pack water")
+        );
     }
 
     #[test]

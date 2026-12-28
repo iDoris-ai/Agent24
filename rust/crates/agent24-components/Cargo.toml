@@ -15,7 +15,7 @@ url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 sha2 = "0.10"
 subtle = "2"
-tokio = { version = "1", features = ["macros", "rt", "time", "process", "io-util", "sync"] }
+tokio = { version = "1", features = ["macros", "rt", "time", "process", "io-util", "sync", "fs"] }
 tokio-util = "0.7"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }

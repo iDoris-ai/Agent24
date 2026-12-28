@@ -160,6 +160,10 @@ impl RunManager {
         } else {
             now_iso8601()
         };
+        let session_id = match (create.session_id, schedule_id.as_deref()) {
+            (None, Some(id)) => self.store.default_schedule_session(id, &created_at).await?,
+            (session_id, _) => session_id,
+        };
         let direct_thinking =
             agent24_protocol::ChatThinking::disables_native_thinking(create.thinking);
         let knowledge_first = create.knowledge_query.clone().map(|query| KnowledgeFirst {
@@ -168,7 +172,7 @@ impl RunManager {
         });
         let run = Run {
             id: format!("run_{}", ulid()),
-            session_id: create.session_id.clone(),
+            session_id,
             workspace_id: create.workspace_id.clone(),
             status: RunStatus::Queued,
             input: RunInput {
