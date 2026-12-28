@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useState, useSyncExternalStore } from 'react'
 import { Icon } from '../components/Icon'
 import { NAV_ICON } from './icons'
 import { useT } from '../i18n'
@@ -8,7 +8,7 @@ import { CapabilitiesContext, NavPrefsContext, SLOT_MAX } from './types'
 import { useDraftCount } from '../pages/chat/DraftInbox'
 import { ChatHistoryList } from '../pages/chat/ChatHistoryList'
 import { HistoryMenu, type MenuEntry } from '../pages/chat/HistoryMenu'
-import { showAssistantPanel } from '../pages/chat/history'
+import { getHistoryState, openConversation, refreshHistory, showAssistantPanel, subscribeHistory } from '../pages/chat/history'
 import { useMineCount } from '../pages/chat/proactive'
 
 export function Sidebar({ activeId, navigate, showConversations = true }: { activeId: string; navigate: (page: string) => void; showConversations?: boolean }) {
@@ -44,7 +44,9 @@ export function Sidebar({ activeId, navigate, showConversations = true }: { acti
         The conversation list asks the daemon for run status, so it waits. */}
     {showConversations
       ? <SidebarConversations item={item} label={c('assistant.name')} />
-      : item('assistant', c('assistant.name'), () => open('assistant', 'sidebar'))}
+      : <>{item('assistant', c('assistant.name'), () => open('assistant', 'sidebar'))}
+          {window.agent24?.chatHistory && <OfflineConversations show={() => open('assistant', 'sidebar')} />}
+        </>}
     {/* David 11-08: the group says what it is, not how full it is. 11-30: pinned and unpinned right here. */}
     <div className="nav-section">
       <span>{c('pinned')}</span>
@@ -81,4 +83,18 @@ function SidebarConversations({ item, label }: {
     {item('assistant', label, () => { showAssistantPanel(); open('assistant', 'sidebar') }, needsYou)}
     <ChatHistoryList showChat={() => open('assistant', 'sidebar')} />
   </>
+}
+
+
+function OfflineConversations({ show }: { show: () => void }) {
+  const { items, kernel } = useSyncExternalStore(subscribeHistory, getHistoryState)
+  useEffect(() => { void refreshHistory() }, [])
+  if (kernel !== false || !items.length) return null
+  return <ul className="chat-history-list">
+    {items.map(row => <li className="chat-history-item" key={row.id}>
+      <button type="button" className="chat-history-open" onClick={() => { openConversation(row.id); show() }}>
+        <span className="chat-history-name">{row.title || row.first_prompt}</span>
+      </button>
+    </li>)}
+  </ul>
 }

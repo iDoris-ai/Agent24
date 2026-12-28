@@ -443,6 +443,9 @@ pub struct SessionPatch {
     /// `true` archives; `false` clears `archived_at`.
     #[serde(default)]
     pub archived: Option<bool>,
+    /// Original archive time for a migrated conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
 }
 
 // ── Run ──────────────────────────────────────────────────────────────────────
