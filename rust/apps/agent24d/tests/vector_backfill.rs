@@ -299,7 +299,8 @@ fn start_daemon(home: &Path, omlx_port: u16, ready_within: Duration) -> Daemon {
         )
         .env("AGENT24_DEV_IDORIS_KEY", "idk_vector_backfill_fixture")
         .args(["serve", "--port", "0"])
-        .stdin(Stdio::null())
+        .args(["--auth-mode", "capabilities", "--host-bootstrap-stdio"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -336,7 +337,7 @@ fn start_daemon(home: &Path, omlx_port: u16, ready_within: Duration) -> Daemon {
     Daemon {
         _run: Running(child),
         port: u16::try_from(ready["port"].as_u64().unwrap()).unwrap(),
-        token: ready["token"].as_str().unwrap().to_owned(),
+        token: ready["product_host_token"].as_str().unwrap().to_owned(),
         stderr: stderr_lines,
     }
 }

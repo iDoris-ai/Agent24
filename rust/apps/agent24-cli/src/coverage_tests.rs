@@ -139,7 +139,13 @@ mod tests {
             let (method, path, body, canonical) = late_package_request(kind, name).unwrap();
             assert_eq!(canonical, name);
             assert_eq!(body, b"{}");
-            let (ep, hit) = stub("200 OK", response);
+            let (mut ep, hit) = stub("200 OK", response);
+            if matches!(kind, LatePackage::Install) {
+                ep.session = Some(Box::new(crate::enroll::Session::for_test(
+                    tokio::net::UnixStream::pair().unwrap().0,
+                )));
+            }
+            let token = ep.token().to_owned();
             let reply =
                 send_elevating(&ep, method, &path, Some(body), Duration::from_secs(5), true)
                     .await
@@ -149,7 +155,7 @@ mod tests {
             assert_eq!(raw.lines().next().unwrap(), line);
             assert!(
                 raw.to_ascii_lowercase()
-                    .contains("authorization: bearer test-host")
+                    .contains(&format!("authorization: bearer {token}"))
             );
             assert!(
                 raw.to_ascii_lowercase()

@@ -1599,10 +1599,13 @@ fn error_envelope(code: &str, message: &str) -> serde_json::Value {
     serde_json::json!({"error": {"code": code, "message": message}})
 }
 
+const ELEVATION_UNAVAILABLE: &str =
+    "旧令牌无法请求桌面确认。请改用已登记的第一方会话（capabilities 模式）或在桌面端操作。";
+
 /// Send one daemon request. In capabilities mode (an enrolled session), a
 /// `403 presence_required` is answered by one `elevate` round on the same
-/// enrolment connection, then ONE retry carrying `X-Agent24-Elevation`. In
-/// legacy mode there is no session and this is exactly one plain request.
+/// enrolment connection, then ONE retry carrying `X-Agent24-Elevation`.
+/// Keep legacy writes available except for operations that require a session.
 /// `body`, when present, is the exact JSON bytes sent (and hashed).
 async fn send_elevating(
     ep: &Endpoint,
@@ -1612,6 +1615,28 @@ async fn send_elevating(
     timeout: Duration,
     json_content: bool,
 ) -> Result<Reply, SendError> {
+    // #2353 checks before discovery in query::elevated_write. Skill activation
+    // checks before its initial GET. These existing denials also need a session.
+    if ep.session.is_none()
+        && match method {
+            reqwest::Method::PUT => path == "/api/v1/models/default",
+            reqwest::Method::POST => {
+                path == "/api/v1/capabilities/bridge"
+                    || (path.starts_with("/api/v1/capabilities/") && path.ends_with("/revoke"))
+                    || (path.starts_with("/api/v1/os/")
+                        && matches!(
+                            path.rsplit('/').next(),
+                            Some("delegation" | "kernel-consent" | "bundled-install")
+                        ))
+            }
+            _ => false,
+        }
+    {
+        return Err(SendError::Enroll(enroll::EnrollError {
+            code: "elevation_unavailable".to_owned(),
+            message: ELEVATION_UNAVAILABLE.to_owned(),
+        }));
+    }
     let url = format!("{}{path}", ep.base);
     let build = |grant: Option<&str>| {
         let mut rb = bearer(ep, client().request(method.clone(), &url)).timeout(timeout);
