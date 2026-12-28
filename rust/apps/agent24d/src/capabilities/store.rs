@@ -19,7 +19,7 @@ pub(crate) const DENY_AUDIT_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Clone)]
 pub(crate) struct Record {
     pub(crate) claims: CapabilityClaims,
-    pub(crate) acp_runs: Option<crate::events::AcpRuns>,
+    pub(crate) bridge_runs: Option<crate::events::BridgeRuns>,
     pub(crate) revoked: bool,
     /// Set before the `Revoked` row is written, and left set when that write
     /// fails. Cleared only after the row is stored. A caller that sees it
@@ -148,12 +148,12 @@ impl CapabilityStore {
             .map(|record| record.claims.clone())
     }
 
-    pub(crate) fn acp_runs(&self, capability_id: &str) -> Option<crate::events::AcpRuns> {
+    pub(crate) fn bridge_runs(&self, capability_id: &str) -> Option<crate::events::BridgeRuns> {
         let state = self.shared.state.lock().ok()?;
         state
             .records
             .get(state.ids.get(capability_id)?)?
-            .acp_runs
+            .bridge_runs
             .clone()
     }
 
@@ -183,11 +183,11 @@ impl CapabilityStore {
         state.records.insert(
             digest,
             Record {
-                acp_runs: claims
+                bridge_runs: claims
                     .first_party
                     .as_ref()
-                    .is_some_and(|c| c.peer.bridge == Some(crate::enroll_api::BridgeRole::Acp))
-                    .then(crate::events::AcpRuns::default),
+                    .is_some_and(|c| c.peer.bridge.is_some())
+                    .then(crate::events::BridgeRuns::default),
                 claims: claims.clone(),
                 revoked: false,
                 revoke_audit_pending: false,

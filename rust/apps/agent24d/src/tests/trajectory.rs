@@ -104,6 +104,57 @@ async fn an_mcp_bridge_cannot_read_a_trajectory() {
     check_bridge_trajectory(BridgeRole::Mcp).await;
 }
 
+async fn append_message(router: &Router, token: &str) -> StatusCode {
+    let req = Request::post("/api/v1/sessions/chat_x/messages")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"role":"user","content":"hello"}"#))
+        .unwrap();
+    router.clone().oneshot(req).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn desktop_messages_require_append_and_read() {
+    use Operation::{SessionAppend, SessionRead};
+    let (state, _, _) = tests::capability_state().await;
+    let limited = limited_tokens(&state, enrolled_shell(&state));
+    let router = build_router(state.clone());
+    let mut admitted = Vec::new();
+    for op in [SessionAppend, SessionRead] {
+        let token = limited(&format!("only-{op:?}"), &[op]);
+        if append_message(&router, &token).await != StatusCode::FORBIDDEN {
+            admitted.push(op);
+        }
+    }
+    assert_eq!(admitted, Vec::<Operation>::new());
+    let token = limited("complete", &[SessionAppend, SessionRead]);
+    assert_eq!(append_message(&router, &token).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn desktop_messages_exclude_bridges() {
+    let (state, _, _) = tests::capability_state().await;
+    let router = build_router(state.clone());
+    for role in [BridgeRole::Acp, BridgeRole::Mcp] {
+        let token = issue_bridge(&state, role);
+        let claims = state
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .claims_by_id(&token.token_id)
+            .unwrap();
+        assert!(
+            !claims
+                .allowed_operations
+                .contains(&Operation::SessionAppend)
+        );
+        assert_eq!(
+            append_message(&router, &token.secret).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+}
+
 async fn delete_session(router: &Router, token: &str) -> StatusCode {
     let request = Request::delete("/api/v1/sessions/chat_x")
         .header(header::AUTHORIZATION, format!("Bearer {token}"))
@@ -182,7 +233,10 @@ async fn a_bridge_cannot_read_raw_runs_only_the_peer_view() {
                 .body(Body::empty())
                 .unwrap();
             let status = router.clone().oneshot(req).await.unwrap().status();
-            let expected = if allowed {
+            let expected = if path == "/api/v1/peer/runs/run_a" {
+                // Seeded by the host, so neither bridge may discover it.
+                StatusCode::NOT_FOUND
+            } else if allowed {
                 StatusCode::OK
             } else {
                 StatusCode::FORBIDDEN

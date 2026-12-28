@@ -311,6 +311,16 @@ impl Store {
         run_id: &str,
         seq: i64,
     ) -> Result<MessageOriginLookup> {
+        self.read_run_message_origin_on(&mut *self.pool().acquire().await?, run_id, seq)
+            .await
+    }
+
+    pub(crate) async fn read_run_message_origin_on(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        run_id: &str,
+        seq: i64,
+    ) -> Result<MessageOriginLookup> {
         let row = sqlx::query(
             "SELECT o.seq, o.schema_version, o.kind, o.instance_digest, o.recall_ref, \
                     m.role, m.content, m.tool_calls, m.tool_call_id \
@@ -320,7 +330,7 @@ impl Store {
         )
         .bind(run_id)
         .bind(seq)
-        .fetch_optional(self.pool())
+        .fetch_optional(conn)
         .await?;
         Ok(match row {
             Some(row) => decode_origin_row(&row, seq),

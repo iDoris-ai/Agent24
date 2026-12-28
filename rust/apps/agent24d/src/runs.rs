@@ -4,8 +4,8 @@ use agent24_agent::{AgentError, SkillAdmissionError};
 use agent24_core::util::{now_iso8601, ulid};
 use agent24_protocol::{Run, RunCreate, RunStatus, Session, SessionCreate, SessionPatch};
 use agent24_store::{
-    MessageOrigin, MessageOriginLookup, RunAdmissionDenial, RunOutcome, RunVerdict, SourceKind,
-    StoreError, VerdictSource, WorkspaceStoreError,
+    RunAdmissionDenial, RunOutcome, RunVerdict, SourceKind, StoreError, VerdictSource,
+    WorkspaceStoreError,
 };
 use axum::Json;
 use axum::body::Body;
@@ -307,9 +307,19 @@ pub async fn patch_session(
             "title or archived is required",
         );
     }
+    if let Some(at) = &patch.archived_at
+        && (patch.archived != Some(true) || chrono::DateTime::parse_from_rfc3339(at).is_err())
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "archived_at requires archived true and an RFC 3339 timestamp",
+        );
+    }
+    let at = patch.archived_at.unwrap_or_else(now_iso8601);
     match state
         .store
-        .patch_session(&id, patch.title.as_deref(), patch.archived, &now_iso8601())
+        .patch_session(&id, patch.title.as_deref(), patch.archived, &at)
         .await
     {
         Ok(session) => Json(session).into_response(),
@@ -380,6 +390,63 @@ mod session_tests {
                 .unwrap();
         }
         state
+    }
+
+    #[tokio::test]
+    async fn desktop_messages_concurrent_appends_follow_commit_order() {
+        let state = seeded().await;
+        let uri = format!("{PATH}/messages");
+        let append = |content| {
+            let body = json!({"role":"assistant","content":content});
+            call(&state, "POST", &uri, Some(body))
+        };
+        let (a, b) = tokio::join!(append("first"), append("second"));
+        assert_eq!((a.0, b.0), (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT));
+        let rows = state.store.desktop_messages("chat_x").await.unwrap();
+        assert_eq!((rows[0].1, rows[1].1), (4, 5));
+        let (_, data) = call(&state, "GET", &uri, None).await;
+        assert_eq!(data["messages"][4]["content"], rows[0].3);
+        assert_eq!(data["messages"][5]["content"], rows[1].3);
+    }
+
+    #[tokio::test]
+    async fn desktop_messages_interleave_without_model_runs_and_cascade() {
+        let state = seeded().await;
+        let uri = format!("{PATH}/messages");
+        for (position, role, content) in [(2, "user", "天气"), (3, "assistant", "晴")] {
+            let body = json!({"position":position,"role":role,"content":content});
+            assert_eq!(
+                call(&state, "POST", &uri, Some(body)).await.0,
+                StatusCode::NO_CONTENT
+            );
+            let (_, data) = call(&state, "GET", &uri, None).await;
+            assert_eq!(data["messages"][0]["session_chat"], true);
+            assert_eq!(data["messages"][position]["content"], content);
+            assert!(data["messages"][position]["run_id"].is_null());
+            assert_eq!(data["messages"][position + 1]["run_id"], "b");
+        }
+        assert_eq!(state.store.list_runs(None).await.unwrap().len(), 3);
+        assert_eq!(
+            call(&state, "DELETE", PATH, None).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM desktop_messages")
+            .fetch_one(agent24_store::test_hooks::pool(&state.store))
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn desktop_messages_reject_system_role() {
+        let state = seeded().await;
+        let body = json!({"role":"system","content":"x"});
+        assert_eq!(
+            call(&state, "POST", &format!("{PATH}/messages"), Some(body))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[tokio::test]
@@ -464,11 +531,38 @@ mod session_tests {
         );
     }
 
+    const WORKSPACE: &str = "INSERT INTO workspaces (id,kind,state,provenance_source,writeback_policy,lifecycle_owner_kind,lifecycle_owner_ref,concurrency_policy,created_at,expires_at,revision,canonical_root,root_generation,root_identity_kind,unix_device,unix_inode)
+            VALUES ('ws_01J5M4Q2Y7N8P9R0S1T2V3W4X5','orchestrator_scratch','active','test','external','orchestrator','owner','serial','2026-09-19T00:00:00.000Z','2026-09-19T00:01:00.000Z',1,'/scratch','g1','unix',X'0101010101010101',X'0202020202020202');
+            UPDATE sessions SET workspace_id='ws_01J5M4Q2Y7N8P9R0S1T2V3W4X5' WHERE id='chat_x'";
+
+    async fn reject_desktop_message(setup: &'static str) {
+        let state = seeded().await;
+        sqlx::raw_sql(setup)
+            .execute(agent24_store::test_hooks::pool(&state.store))
+            .await
+            .unwrap();
+        let body = json!({"role":"user","content":"x"});
+        assert_eq!(
+            call(&state, "POST", &format!("{PATH}/messages"), Some(body))
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_messages_reject_workspace() {
+        reject_desktop_message(WORKSPACE).await;
+    }
+
+    #[tokio::test]
+    async fn desktop_messages_reject_other_channel() {
+        reject_desktop_message("UPDATE sessions SET channel='wechat' WHERE id='chat_x'").await;
+    }
+
     #[tokio::test]
     async fn session_delete_workspace() {
-        rejected("INSERT INTO workspaces (id,kind,state,provenance_source,writeback_policy,lifecycle_owner_kind,lifecycle_owner_ref,concurrency_policy,created_at,expires_at,revision,canonical_root,root_generation,root_identity_kind,unix_device,unix_inode)
-            VALUES ('ws_01J5M4Q2Y7N8P9R0S1T2V3W4X5','orchestrator_scratch','active','test','external','orchestrator','owner','serial','2026-09-19T00:00:00.000Z','2026-09-19T00:01:00.000Z',1,'/scratch','g1','unix',X'0101010101010101',X'0202020202020202');
-            UPDATE sessions SET workspace_id='ws_01J5M4Q2Y7N8P9R0S1T2V3W4X5' WHERE id='chat_x'", "workspace").await;
+        rejected(WORKSPACE, "workspace").await;
     }
 
     #[tokio::test]
@@ -580,17 +674,19 @@ mod session_tests {
         assert_eq!(renamed["title"], "after");
         assert!(renamed["archived_at"].is_null(), "{renamed}");
 
+        let original = "2026-07-24T00:01:02.345Z";
         let (status, archived) = call(
             &state,
             "PATCH",
             &format!("/api/v1/sessions/{id}"),
-            Some(json!({"archived": true})),
+            Some(json!({"archived": true, "archived_at": original})),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{archived}");
         assert_eq!(archived["title"], "after");
         let archived_at = archived["archived_at"].as_str().unwrap();
-        assert!(!archived_at.is_empty(), "{archived}");
+        assert_eq!(archived_at, original);
+        assert_eq!(archived["updated_at"], created["updated_at"]);
 
         let (status, again) = call(
             &state,
@@ -652,6 +748,52 @@ pub struct MessageQuery {
     limit: Option<std::num::NonZeroUsize>,
 }
 
+#[derive(serde::Deserialize)]
+pub struct DesktopMessage {
+    role: String,
+    content: String,
+    at: Option<String>,
+    position: Option<u32>,
+}
+
+pub async fn append_session_message(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    auth: Option<Extension<Authorization>>,
+    Json(message): Json<DesktopMessage>,
+) -> Response {
+    use crate::capabilities::{Audience, Operation};
+    if let Some(Extension(auth)) = auth
+        && auth.claims.audience != Audience::ProductHost
+        && !auth
+            .claims
+            .allowed_operations
+            .contains(&Operation::SessionRead)
+    {
+        return error_response(StatusCode::FORBIDDEN, "forbidden", "session read denied");
+    }
+    if !matches!(message.role.as_str(), "user" | "assistant") {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "expected user or assistant",
+        );
+    }
+    let at = message.at.unwrap_or_else(now_iso8601);
+    match state
+        .store
+        .append_desktop_message(&id, message.position, &message.role, &message.content, &at)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => map_store_error(err),
+    }
+}
+
+fn visible(m: &serde_json::Value) -> bool {
+    m["role"] != "tool" && !m["content"].is_null()
+}
+
 pub async fn get_session_messages(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -685,6 +827,7 @@ async fn session_messages(
         return Err(StoreError::NotFound(format!("session {id}")));
     }
     let mut messages = Vec::new();
+    let chat_runs = store.session_chat_runs(id).await?;
     // list_runs is newest first; list_run_messages is already in sequence order.
     let runs = store.list_runs(None).await?;
     for run in runs
@@ -692,21 +835,7 @@ async fn session_messages(
         .rev()
         .filter(|r| r.session_id.as_deref() == Some(id))
     {
-        let thread = store.list_run_messages(&run.id).await?;
-        let tags = store.list_run_source_tags(&run.id).await?;
-        // Runs predating message origins may still have a tagged prompt.
-        let prompt_seq = tags
-            .iter()
-            .find(|tag| tag.source.kind == SourceKind::UserInput)
-            .map(|tag| tag.seq)
-            .or_else(|| {
-                thread
-                    .iter()
-                    .rfind(|m| {
-                        m.role == "user" && m.content.as_deref() == Some(run.input.prompt.as_str())
-                    })
-                    .map(|m| m.seq)
-            });
+        let (thread, tags) = store.session_thread(run).await?;
         let mut names = std::collections::HashMap::new();
         let mut statuses = std::collections::HashMap::new();
         if thread.iter().any(|m| m.role == "tool") {
@@ -714,21 +843,7 @@ async fn session_messages(
                 statuses.insert(call.id, call.status);
             }
         }
-        let mut started = false;
         for m in &thread {
-            if m.role == "system" {
-                continue;
-            }
-            // The initial model snapshot may include recall and copies of earlier turns.
-            if !started {
-                started = match store.read_run_message_origin(&run.id, m.seq).await? {
-                    MessageOriginLookup::Present(row) => row.origin == MessageOrigin::UserPrompt,
-                    _ => prompt_seq == Some(m.seq),
-                };
-                if !started {
-                    continue;
-                }
-            }
             let (content, tool_name, status) = match m.role.as_str() {
                 "assistant" | "user" => {
                     for call in m.tool_calls.as_array().into_iter().flatten() {
@@ -755,12 +870,32 @@ async fn session_messages(
                 }
                 _ => continue,
             };
-            messages.push(serde_json::json!({
+            let mut message = serde_json::json!({
                 "id": format!("{}:{}", run.id, m.seq), "run_id": run.id,
                 "created_at": m.created_at, "role": m.role, "content": content,
                 "tool_name": tool_name, "status": status,
-            }));
+            });
+            if chat_runs.contains(&run.id) {
+                message["session_chat"] = true.into();
+            }
+            messages.push(message);
         }
+    }
+    // Replay inserts in commit order. A migration may fill a gap before a later run.
+    for (key, position, role, content, at) in store.desktop_messages(id).await? {
+        let index = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| visible(m))
+            .nth(position as usize)
+            .map_or(messages.len(), |(i, _)| i);
+        messages.insert(
+            index,
+            serde_json::json!({
+                "id": format!("desktop:{key}"), "run_id": null, "created_at": at,
+                "role":role,"content":content,"tool_name":null,"status":null,
+            }),
+        );
     }
     Ok(messages)
 }
@@ -800,11 +935,11 @@ pub async fn create_run(
             "skill_id must not be empty",
         );
     }
-    let acp_runs = authorization.as_ref().and_then(|auth| {
+    let bridge_runs = authorization.as_ref().and_then(|auth| {
         state
             .capabilities
             .as_ref()?
-            .acp_runs(&auth.claims.capability_id)
+            .bridge_runs(&auth.claims.capability_id)
     });
     // Checked before the run exists, pinned once it is stored and before it
     // executes, so its first Knowledge tool call already finds the pin.
@@ -830,7 +965,7 @@ pub async fn create_run(
         create,
         binding,
         None,
-        acp_runs,
+        bridge_runs,
     )
     .await
     {
@@ -846,12 +981,12 @@ pub(crate) async fn start_bound_run(
     create: RunCreate,
     binding: Option<agent24_knowledge::host::RunBinding>,
     system: Option<String>,
-    acp_runs: Option<crate::events::AcpRuns>,
+    bridge_runs: Option<crate::events::BridgeRuns>,
 ) -> Result<Run, AgentError> {
     runs.start_run_then_with_system(
         create,
         |run| {
-            if let Some(owned) = acp_runs {
+            if let Some(owned) = bridge_runs {
                 owned.insert(&run.id);
             }
             if let Some(binding) = binding {

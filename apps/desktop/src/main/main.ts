@@ -104,8 +104,7 @@ import { KNOWLEDGE_UI_ROUTES } from './knowledge-ui-routes'
 // in below are additions only and leave the Creative view's paths untouched.
 import { KnowledgeViewHost, registerKnowledgeViewIpc, resolveKnowledgeViewTarget, settingsKnowledgeViewTarget } from './knowledge-view'
 // KB-SOP-01a (#1669): the knowledge entry admission, additions only.
-import { createChatHistoryStore } from './chat-history'
-import { uploadChatHistory } from './chat-history-upload'
+import { createDesktopHistory } from './chat-history-sessions'
 import { daemonFloorReader } from './knowledge-entry-floor'
 import { registerKnowledgeEntryIpc } from './knowledge-entry-ipc'
 import { knowledgePending } from './knowledge-pending'
@@ -320,11 +319,12 @@ async function daemonGet(apiPath: string) {
   if (!conn) throw new Error('backend_not_ready')
   return proxyRequest(conn, { method: 'GET', path: apiPath }, { host: '127.0.0.1' })
 }
+let history: ReturnType<typeof createDesktopHistory>
 let assistantApprovalsStore: AssistantApprovals | null = null
 function assistantApprovals(): AssistantApprovals {
   assistantApprovalsStore ??= createAssistantApprovals({
     dir: app.getPath('userData'),
-    history: createChatHistoryStore(app.getPath('userData')),
+    history: history.routing,
     ownerOf: async (runId): Promise<RunOwner> => {
       const run = await daemonGet(`/api/v1/runs/${encodeURIComponent(runId)}`)
       const data = run.data as { schedule_id?: unknown; session_id?: unknown } | null
@@ -353,7 +353,7 @@ let scheduleConversationsStore: ScheduleConversations | null = null
 function scheduleConversations(): ScheduleConversations {
   scheduleConversationsStore ??= createScheduleConversations({
     dir: app.getPath('userData'),
-    history: createChatHistoryStore(app.getPath('userData')),
+    history: history.routing,
     scheduleName: async (scheduleId) => {
       const conn = daemonConnection()
       if (!conn) return null
@@ -746,8 +746,13 @@ app.whenReady().then(async () => {
     refreshTray: () => refreshTray(),
   })
   app.on('before-quit', () => knowledgeUpload?.dispose())
+  history = createDesktopHistory(app.getPath('userData'), request => {
+    const connection = daemonConnection()
+    if (!connection) throw new Error('backend_not_ready')
+    return proxyRequest(connection, request, { host: '127.0.0.1' })
+  })
   registerIpcHandlers({
-    guard,
+    guard, history,
     knowledge: () => knowledge,
     knowledgeLite: () => knowledgeLite,
     knowledgeRepair: () => { const repair = knowledgeRepair; return repair && ((manual) => repair.run(manual)) },
@@ -901,15 +906,16 @@ app.whenReady().then(async () => {
     const connection = daemonConnection()
     if (connection && !historyUploadStarted) {
       historyUploadStarted = true
-      void uploadChatHistory(app.getPath('userData'), body =>
-        proxyRequest(connection, { method: 'POST', path: '/api/v1/sessions/import', body }, { host: '127.0.0.1' }),
-      ).then(({ imported, existing, failed }) => {
+      void history.start().then(({ imported, existing, failed }) => {
         if (imported + existing + failed === 0) return
         return dialog.showMessageBox({
           type: failed ? 'warning' : 'info',
           message: mt('chatHistory.importResult', { imported, existing, failed }),
         })
-      }).catch(() => dialog.showMessageBox({ type: 'warning', message: mt('chatHistory.importError') }))
+      }).catch(() => {
+        historyUploadStarted = false
+        return dialog.showMessageBox({ type: 'warning', message: mt('chatHistory.importError') })
+      })
     }
     startupTiming.mark('backend-ready')
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.BackendReady)
@@ -1214,7 +1220,7 @@ app.whenReady().then(async () => {
   // KB-C2-04a: main is the UI session's Provider in M2 (design §6).
   const knowledgeBindingTag = bindingTag(knowledgeAppInstanceId(app.getPath('userData')), KNOWLEDGE_BINDING)
   // M4 A7: Knowledge's dialogs and drafts in their conversations' pending[].
-  const knowledgeWaiting = knowledgePending(() => createChatHistoryStore(app.getPath('userData')))
+  const knowledgeWaiting = knowledgePending(history.local)
   knowledgeView = new KnowledgeViewHost({
     pending: knowledgeWaiting,
     window: () => mainWin,
@@ -1289,7 +1295,7 @@ app.whenReady().then(async () => {
     },
   })
   registerKnowledgeEntryIpc(ipcMain, guard, {
-    conversation: (id) => createChatHistoryStore(app.getPath('userData')).get(id),
+    conversation: history.get,
     reader: daemonFloorReader(),
     confirm: async (event, ask) => {
       const win = BrowserWindow.fromWebContents(event.sender)
