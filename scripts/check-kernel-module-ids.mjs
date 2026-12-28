@@ -1,36 +1,74 @@
 #!/usr/bin/env node
-// R-01: count quoted kernel module id literals in agent24d non-test code.
-// Report-only by default (exit 0 even with hits); --enforce exits 1 on any
-// counted hit. `idoris` is listed separately and never counted.
-// Test code is excluded: tests/ directories, tests.rs, *_tests.rs, and each
-// item annotated with #[cfg(test)] (one fn/impl/field/use/mod, not the rest
-// of the file). Comment lines are stripped before counting. Raw strings and
-// character literals are lexed so their quotes do not shift later counts.
-
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+// COMPONENT-SPEC-v1 甲.8. The Rust CI job runs before any pnpm install.
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SCAN_SUBDIR = path.join('rust', 'apps', 'agent24d', 'src');
-const MODULE_IDS = [
-  'sin90',
-  'documents',
-  'email',
-  'forms',
-  'agentear',
-  'hyphae',
-  'open-design',
-  'weknora-lite',
-  'ark',
-  'knowledge',
-  'cos72',
-];
-// Listed in the report but never counted toward --enforce.
-const SEPARATE_IDS = ['idoris'];
-const LITERAL = new RegExp(`"(${[...MODULE_IDS, ...SEPARATE_IDS].join('|')})"`, 'g');
-const CFG_TEST = '#[cfg(test)]';
+const BASELINE = 'scripts/kernel-module-ids.baseline.json';
+const OPENAPI = 'protocol/openapi.yaml';
+const IGNORE = new Set(['.git', '.wt', 'node_modules', 'target', 'dist', 'out', 'coverage', '.pnpm-store']);
+
+function* files(root, dir = '') {
+  for (const entry of readdirSync(path.join(root, dir), { withFileTypes: true })) {
+    const file = dir ? dir + '/' + entry.name : entry.name;
+    if (entry.isDirectory() && !IGNORE.has(entry.name) && !entry.name.startsWith('.cs1-')) {
+      yield* files(root, file);
+    } else if (entry.isFile()) yield file;
+  }
+}
+
+function collectIds(paths, read) {
+  const sources = new Map();
+  for (const file of paths) {
+    let id;
+    if (file.endsWith('.lock.json')) {
+      id = JSON.parse(read(file)).id;
+    } else if (/^rust\/apps\/[^/]+\/domain-os\.yml$/.test(file) ||
+               /(?:^|\/)locks\/expected\/(?:[^/.]+|.*\.(?:json|ya?ml))$/.test(file)) {
+      const text = read(file);
+      if (file.endsWith('.json') || text.trimStart().startsWith('{')) {
+        const manifest = JSON.parse(text);
+        id = manifest.id ?? manifest.name;
+      } else {
+        id = text.match(/^name:[ \t]*["']?([\w.-]+)["']?[ \t]*(?:#.*)?\r?$/m)?.[1];
+        if (!id && file.includes('locks/expected/')) id = text.match(/^id:[ \t]*["']?([\w.-]+)/m)?.[1];
+      }
+    } else if (/^apps\/desktop\/(?:scripts|src\/(?:main|shared))\/[^/]+[.-]pin\.(?:json|ts)$/.test(file)) {
+      // Legacy pins identify the component by filename, not by an asset or version.
+      id = path.basename(file).replace(/[.-]pin\.(json|ts)$/, '');
+    } else continue;
+    if (typeof id !== 'string' || !/^[\w.-]+$/.test(id)) throw new Error(`${file}: missing or invalid module id`);
+    if (!sources.has(id)) sources.set(id, []);
+    sources.get(id).push(file);
+  }
+  return sources;
+}
+
+// Cargo's inline and [dependencies.name] forms, including target tables.
+// Exclude dev-dependencies and bin/lib source paths from the production graph.
+function kernelCrates(paths, read) {
+  const crates = new Set(['rust/apps/agent24d', 'rust/apps/agent24-cli']);
+  for (const dir of crates) {
+    let dependencies = false;
+    for (const line of read(dir + '/Cargo.toml').split('\n')) {
+      const code = line.split('#')[0].trim();
+      if (code.startsWith('[')) {
+        dependencies = /(?:^\[|\.)(?:build-)?dependencies(?:\.|\])/.test(code);
+      } else if (dependencies) {
+        const dep = code.match(/(?:^|[{,\s])path\s*=\s*["']([^"']+)["']/)?.[1];
+        if (!dep) continue;
+        const child = path.posix.join(dir, dep);
+        if (paths.has(child + '/domain-os.yml')) continue;
+        if (!paths.has(child + '/Cargo.toml')) throw new Error(`${dir}: missing local dependency ${child}`);
+        crates.add(child);
+      }
+    }
+  }
+  return crates;
+}
 
 // Test sources only: tests/ directories, tests.rs, *_tests.rs.
 function skipped(rel) {
@@ -123,14 +161,10 @@ function matchNormalString(text, i) {
   return text.length;
 }
 
+// Item-boundary helpers operate on the masked source returned by rustSource.
 function skipBalanced(text, i, open, close) {
   let depth = 0;
   while (i < text.length) {
-    const lit = scanStringOrChar(text, i);
-    if (lit !== null) {
-      i = lit;
-      continue;
-    }
     if (text[i] === open) depth += 1;
     else if (text[i] === close) {
       depth -= 1;
@@ -164,9 +198,6 @@ function skipQualifiers(text, i) {
     }
     if (isWordAt(text, i, 'extern')) {
       i += 6;
-      i = skipWs(text, i);
-      const lit = scanStringOrChar(text, i);
-      if (lit !== null && (text[i] === '"' || text[i] === 'b' || text[i] === 'c')) i = lit;
       continue;
     }
     if (isWordAt(text, i, 'const')) {
@@ -187,11 +218,6 @@ function scanBlockOrSemi(text, i, endOnComma) {
   let bracket = 0;
   let brace = 0;
   while (i < text.length) {
-    const lit = scanStringOrChar(text, i);
-    if (lit !== null) {
-      i = lit;
-      continue;
-    }
     const c = text[i];
     if (c === '(') paren += 1;
     else if (c === ')') { if (paren > 0) paren -= 1; }
@@ -229,11 +255,6 @@ function scanField(text, i) {
   let brace = 0;
   let angle = 0;
   while (i < text.length) {
-    const lit = scanStringOrChar(text, i);
-    if (lit !== null) {
-      i = lit;
-      continue;
-    }
     const c = text[i];
     const prev = text[i - 1];
     const next = text[i + 1];
@@ -288,191 +309,346 @@ function blankKeepNewlines(chunk) {
   return chunk.replace(/[^\n]/g, ' ');
 }
 
-// Drop each #[cfg(test)] item. A following `mod name { ... }` loses the whole
-// brace-matched block; `mod name;` loses that one line; fn, impl, field, and
-// use lose that one item. Later production code stays, and line numbers stay.
-function removeCfgTestItems(text) {
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    const lit = scanStringOrChar(text, i);
-    if (lit !== null) {
-      out += text.slice(i, lit);
-      i = lit;
+// Mask comments and literals before looking for attributes. The mask preserves
+// source offsets, so comments cannot change a snippet or braces inside a raw
+// string change where a test item ends.
+function rustSource(source, file, testFiles) {
+  const strings = [];
+  let clean = '';
+  let mask = '';
+  let start = 0;
+  for (let i = 0; i < source.length;) {
+    const end = scanStringOrChar(source, i);
+    if (end === null && !source.startsWith('//', i) && !source.startsWith('/*', i)) {
+      i++;
       continue;
     }
-    if (text.startsWith(CFG_TEST, i)) {
-      const end = endOfAnnotatedItem(text, i + CFG_TEST.length);
-      out += blankKeepNewlines(text.slice(i, end));
+    clean += source.slice(start, i);
+    mask += source.slice(start, i);
+    const from = i;
+    if (end !== null) {
       i = end;
-      continue;
-    }
-    out += text[i];
-    i += 1;
-  }
-  return out;
-}
-
-// Remove // line comments and /* */ block comments while preserving line
-// numbers. Strings, raw strings, and character literals are copied through.
-function stripComments(text) {
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    const lit = scanStringOrChar(text, i);
-    if (lit !== null) {
-      out += text.slice(i, lit);
-      i = lit;
-      continue;
-    }
-    const c = text[i];
-    const n = text[i + 1];
-    if (c === '/' && n === '/') {
-      while (i < text.length && text[i] !== '\n') i += 1;
-      continue;
-    }
-    if (c === '/' && n === '*') {
-      i += 2;
-      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
-        if (text[i] === '\n') out += '\n';
-        i += 1;
+      const raw = source.slice(from, end);
+      const quoted = raw.match(/^(?:[bc]?r(#+)?|[bc]?)"([\s\S]*)"\1$/);
+      if (quoted) strings.push({ from, value: quoted[2] });
+      clean += raw;
+    } else {
+      if (source.startsWith('//', i)) {
+        i = source.indexOf('\n', i);
+        if (i < 0) i = source.length;
+      } else {
+        i += 2;
+        for (let depth = 1; depth && i < source.length;) {
+          if (source.startsWith('/*', i)) { depth++; i += 2; }
+          else if (source.startsWith('*/', i)) { depth--; i += 2; }
+          else i++;
+        }
       }
-      if (i < text.length) i += 2;
-      continue;
+      clean += blankKeepNewlines(source.slice(from, i));
     }
-    out += c;
-    i += 1;
+    mask += blankKeepNewlines(source.slice(from, i));
+    start = i;
   }
-  return out;
+  clean += source.slice(start);
+  mask += source.slice(start);
+
+  const cfg = /#\s*(!?)\s*\[\s*(?:test|cfg\s*\(\s*(?:test|all\s*\(\s*test\s*,[^\]]*\))\s*\))\s*\]/g;
+  const excluded = [];
+  for (let match; (match = cfg.exec(mask));) {
+    if (match[1]) return null;
+    const end = endOfAnnotatedItem(mask, cfg.lastIndex);
+    const mod = mask.slice(cfg.lastIndex, end).match(/\bmod\s+(\w+)\s*;$/);
+    if (mod) {
+      const parent = /\/(lib|main|mod)\.rs$/.test(file) ? path.dirname(file) : file.slice(0, -3);
+      testFiles.add(parent + '/' + mod[1]);
+    }
+    excluded.push([match.index, end]);
+    cfg.lastIndex = end;
+  }
+  for (const [from, end] of excluded.reverse()) {
+    const blank = blankKeepNewlines(mask.slice(from, end));
+    mask = mask.slice(0, from) + blank + mask.slice(end);
+    clean = clean.slice(0, from) + blank + clean.slice(end);
+  }
+  return { clean, mask, strings: strings.filter(s => clean[s.from] !== ' ') };
 }
 
-function productionSource(text) {
-  return removeCfgTestItems(stripComments(text));
+function compact(value) {
+  return value.replace(/[-_ ]/g, '').toLowerCase();
 }
 
-function walk(dir, root, hits) {
-  let entries;
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return;
+// Word boundaries include snake_case and camelCase, so mark/markdown do
+// not match ark. Compare the whole candidate ignoring separators and case.
+function identifiers(word, ids, emit) {
+  const parts = word.split(/[-_.]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/).filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    let candidate = '';
+    for (let j = i; j < parts.length; j++) {
+      candidate += parts[j].toLowerCase();
+      const id = ids.get(candidate);
+      if (id) emit(id);
+    }
   }
-  for (const name of entries) {
-    const abs = path.join(dir, name);
-    const rel = path.relative(root, abs);
-    if (skipped(rel)) continue;
-    let info;
-    try {
-      info = statSync(abs);
-    } catch {
-      continue;
+}
+
+function literal(value, ids, emit) {
+  const exact = ids.get(compact(value));
+  if (exact) return emit('literal', exact);
+  const dot = value.indexOf('.');
+  if (dot > 0) {
+    const prefix = ids.get(compact(value.slice(0, dot)));
+    if (prefix) emit('prefix', prefix);
+  }
+  if (value.includes('/')) {
+    for (const segment of value.split(/[/?#]/)) {
+      const id = ids.get(compact(segment));
+      if (id) emit('path', id);
     }
-    if (info.isDirectory()) {
-      walk(abs, root, hits);
-      continue;
+  }
+}
+
+function scanRust({ clean, mask, strings }, ids, add) {
+  const lines = clean.split('\n');
+  let offset = 0;
+  let s = 0;
+  for (const [index, line] of mask.split('\n').entries()) {
+    const emit = (rule, id) => add(rule, id, lines[index].trim(), index + 1);
+    for (const [word] of line.matchAll(/[A-Za-z_][A-Za-z_0-9]*/g)) {
+      identifiers(word, ids, id => emit('identifier', id));
     }
-    if (path.extname(name) !== '.rs') continue;
-    const text = productionSource(readFileSync(abs, 'utf8'));
-    const relPosix = rel.split(path.sep).join('/');
-    text.split('\n').forEach((line, index) => {
-      for (const match of line.matchAll(LITERAL)) {
-        hits.push({ id: match[1], file: relPosix, line: index + 1 });
+    offset += line.length + 1;
+    while (s < strings.length && strings[s].from < offset) literal(strings[s++].value, ids, emit);
+  }
+}
+
+// Inspect contract keys, paths, scalar identifiers (including operationId),
+// references and inline lists. Skip prose and comments, keeping quoted "#/..." refs.
+function scanOpenApi(source, ids, add) {
+  let block = -1;
+  for (const [index, raw] of source.split('\n').entries()) {
+    const indent = raw.search(/\S/);
+    if (indent < 0 || (block >= 0 && indent > block)) continue;
+    block = -1;
+    const line = raw.replace(/"[^"]*"|'[^']*'|(?:^|\s)#.*/g, chunk => chunk.trimStart().startsWith('#') ? '' : chunk).trim();
+    if (/^[\w-]+:\s*[|>][-+]?$/u.test(line)) { block = indent; continue; }
+    if (/^(?:description|summary|title):/.test(line)) continue;
+    const emit = (rule, id) => add(rule, id, line, index + 1);
+    for (const match of line.matchAll(/"([^"]*)"|'([^']*)'|[#\w./-]+/g)) {
+      const token = match[1] ?? match[2] ?? match[0];
+      if (token.startsWith('#/')) {
+        identifiers(token.split('/').at(-1), ids, id => emit('reference', id));
+      } else if (token.includes('/') || token.includes('.') || token.includes(' ')) {
+        literal(token, ids, emit);
+      } else {
+        identifiers(token, ids, id => emit('identifier', id));
       }
-    });
+    }
   }
 }
 
-// Returns a Map of id -> [{ file, line }] for every scanned literal.
-function scanTree(root = ROOT) {
+function scanTree(root) {
+  const read = file => readFileSync(path.join(root, file), 'utf8');
+  const paths = new Set(files(root));
+  const sources = collectIds(paths, read);
+  const ids = new Map([...sources.keys()].map(id => [compact(id), id]));
+  const crates = kernelCrates(paths, read);
   const hits = [];
-  walk(path.join(root, SCAN_SUBDIR), root, hits);
-  const byId = new Map();
-  for (const hit of hits) {
-    if (!byId.has(hit.id)) byId.set(hit.id, []);
-    byId.get(hit.id).push(hit);
-  }
-  return byId;
-}
-
-function report(byId) {
-  let counted = 0;
-  for (const id of MODULE_IDS) {
-    const hits = byId.get(id) ?? [];
-    counted += hits.length;
-    console.log(`${id}: ${hits.length}`);
-    for (const hit of hits) console.log(`  ${hit.file}:${hit.line}`);
-  }
-  for (const id of SEPARATE_IDS) {
-    const hits = byId.get(id) ?? [];
-    console.log(`${id} (separate, not counted): ${hits.length}`);
-    for (const hit of hits) console.log(`  ${hit.file}:${hit.line}`);
-  }
-  console.log(`total counted: ${counted}`);
-  return counted;
-}
-
-// Runs the real traversal on a planted tree: a production literal must be
-// counted, while test modules, test files, and comment-only mentions must
-// not be; `idoris` is recorded but kept out of the counted ids.
-function selfTest() {
-  const dir = mkdtempSync(path.join(tmpdir(), 'a24-kernel-module-ids-'));
-  try {
-    const plant = (rel, text) => {
-      const abs = path.join(dir, rel);
-      mkdirSync(path.dirname(abs), { recursive: true });
-      writeFileSync(abs, text);
-    };
-    const src = (name) => path.join('rust', 'apps', 'agent24d', 'src', name);
-    plant(src('a.rs'), 'const M: &str = "sin90";\n');
-    // Test mod block is not counted; production code after it still is.
-    plant(src('b.rs'), 'fn f() {}\n#[cfg(test)]\nmod tests {\n    const M: &str = "hyphae";\n}\nconst N: &str = "open-design";\n');
-    plant(src('c.rs'), '// "documents"\nconst X: &str = "http://x"; // "ark"\n');
-    plant(src(path.join('tests', 'd.rs')), 'const M: &str = "knowledge";\n');
-    plant(src('e_tests.rs'), 'const M: &str = "cos72";\n');
-    plant(src('tests.rs'), 'const M: &str = "email";\n');
-    plant(src('f.rs'), 'const M: &str = "idoris";\n');
-    // cfg(test) on a function drops that function only.
-    plant(src('g.rs'), '#[cfg(test)]\nfn hidden() -> &\'static str {\n    "email"\n}\nconst M: &str = "forms";\n');
-    // Raw-string quotes, and a cfg(test) mentioned inside one, must not move
-    // the following literal into or out of the count.
-    plant(src('h.rs'), 'const PLAIN: &str = r"keep // quoted";\nconst HASHED: &str = r#" #[cfg(test)] mod tests { " "#;\nconst M: &str = "agentear";\n');
-    // Character literal `'"'` must not start a string.
-    plant(src('i.rs'), 'const Q: char = \'"\'; // "documents"\nconst M: &str = "knowledge";\n');
-    // External test module is one line; the next item stays.
-    plant(src('j.rs'), '#[cfg(test)]\nmod tests;\nconst M: &str = "weknora-lite";\n');
-    // cfg(test) on a field drops that field, not the rest of the struct.
-    plant(src('k.rs'), 'struct Row {\n    live: &\'static str,\n    #[cfg(test)]\n    probe: &\'static str,\n}\nconst M: &str = "cos72";\n');
-    const byId = scanTree(dir);
-    const count = (id) => (byId.get(id) ?? []).length;
-    const expected = {
-      sin90: 1,
-      hyphae: 0,
-      documents: 0,
-      ark: 0,
-      knowledge: 1,
-      cos72: 1,
-      email: 0,
-      forms: 1,
-      agentear: 1,
-      'open-design': 1,
-      'weknora-lite': 1,
-      idoris: 1,
-    };
-    const mismatches = Object.entries(expected).filter(([id, n]) => count(id) !== n);
-    if (mismatches.length > 0) {
-      console.error('self-test: planted literals not handled as expected', mismatches, [...byId.entries()]);
-      process.exit(1);
+  const testFiles = new Set();
+  const kernelFiles = [];
+  for (const file of paths) {
+    if (skipped(file)) continue;
+    let parent = path.dirname(file);
+    while (parent !== '.' && !paths.has(parent + '/Cargo.toml')) parent = path.dirname(parent);
+    if (!crates.has(parent)) continue;
+    if (file.endsWith('.rs')) {
+      const source = rustSource(read(file), file, testFiles);
+      if (!source) continue;
+      scanRust(source, ids, (rule, id, snippet, line) => hits.push({ file, rule, id, snippet, line }));
     }
-    console.log('self-test: production literal counted, test code and comments skipped, idoris separate');
+    kernelFiles.push(file);
+  }
+  // External #[cfg(test)] modules can be discovered after their file was scanned.
+  const isTest = file => [...testFiles].some(t => file === t + '.rs' || file.startsWith(t + '/'));
+  const directories = new Set();
+  for (const file of kernelFiles) {
+    if (isTest(file)) continue;
+    const name = path.basename(file);
+    identifiers(path.parse(name).name, ids, id => hits.push({ file, rule: 'file', id, snippet: name }));
+    for (let dir = path.dirname(file); dir !== '.' && !directories.has(dir); dir = path.dirname(dir)) {
+      directories.add(dir);
+      identifiers(path.basename(dir), ids, id => hits.push({ file: dir, rule: 'directory', id, snippet: path.basename(dir) }));
+    }
+  }
+  scanOpenApi(read(OPENAPI), ids, (rule, id, snippet, line) => hits.push({ file: OPENAPI, rule, id, snippet, line }));
+  return { sources, crates, hits: hits.filter(h => !isTest(h.file)) };
+}
+
+// Compare multisets: adding a second identical call or removing only one of
+// several identical literals must also change the baseline.
+function compare(hits, baseline) {
+  // CS-1 inventory: a dedicated code, b1 identity lists/registration,
+  // b2 pending classification, c allowed uses or unrelated names.
+  const counts = { a: 0, b1: 0, b2: 0, c: 0 };
+  const key = h => JSON.stringify([h.file, h.rule, h.id, h.snippet]);
+  const remaining = new Map();
+  for (const entry of baseline) {
+    if (!Object.hasOwn(counts, entry.category) || typeof entry.reason !== 'string' || !entry.reason.trim()) {
+      throw new Error(`${BASELINE}: invalid category or missing reason: ${key(entry)}`);
+    }
+    counts[entry.category]++;
+    const k = key(entry);
+    if (!remaining.has(k)) remaining.set(k, []);
+    remaining.get(k).push(entry);
+  }
+  const added = hits.filter(hit => !remaining.get(key(hit))?.pop());
+  const removed = [...remaining.values()].flat();
+  return { counts, added, removed, ok: !added.length && !removed.length };
+}
+
+// --update: rewrite the baseline after code moved, changed or went away. It is
+// a ratchet: it refuses when any module id would have more hits than before,
+// so it can never admit net-new module-specific code. Rewritten entries keep
+// the category and reason of the entry they replace (same file first).
+function rebase(hits, baseline) {
+  const total = list => list.reduce((m, h) => m.set(h.id, (m.get(h.id) ?? 0) + 1), new Map());
+  const before = total(baseline), after = total(hits);
+  const grown = [...after].filter(([id, n]) => n > (before.get(id) ?? 0)).map(([id, n]) => [id, before.get(id) ?? 0, n]);
+  if (grown.length) return { grown, next: null };
+  const key = h => JSON.stringify([h.file, h.rule, h.id, h.snippet]);
+  const kept = new Map();
+  for (const e of baseline) (kept.get(key(e)) ?? kept.set(key(e), []).get(key(e))).push(e);
+  const exact = hits.map(h => kept.get(key(h))?.shift());
+  const spare = [...kept.values()].flat();
+  const next = hits.map((h, n) => {
+    if (exact[n]) return exact[n];
+    let i = spare.findIndex(e => e.id === h.id && e.file === h.file);
+    if (i < 0) i = spare.findIndex(e => e.id === h.id);
+    const from = spare.splice(i, 1)[0];
+    return { file: h.file, rule: h.rule, id: h.id, snippet: h.snippet, category: from.category, reason: from.reason };
+  });
+  return { grown, next };
+}
+
+function selfTest() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cs1-'));
+  function plant(file, source) {
+    const dest = path.join(dir, file);
+    mkdirSync(path.dirname(dest), { recursive: true });
+    writeFileSync(dest, source);
+  }
+  try {
+    plant('rust/apps/agent24d/Cargo.toml', '[dependencies]\nmid = { path = "../../crates/mid" }');
+    plant('rust/apps/agent24-cli/Cargo.toml', '[dependencies]');
+    plant('rust/crates/mid/Cargo.toml', "[dependencies.core]\npath = '../core'");
+    plant('rust/crates/core/Cargo.toml', '[dependencies]\napp = { path = "../../apps/sample" }');
+    plant('rust/apps/sample/domain-os.yml', 'name: "own-module" # fixture');
+    plant('rust/apps/sample/src/foo.rs', 'struct Foo;');
+    plant('rust/crates/unreachable/src/foo.rs', 'struct Foo;');
+    plant('protocol/openapi.yaml', 'paths: {}');
+    const file = 'rust/crates/core/src/foo.rs';
+    const source = [
+      'enum X { Foo }', 'fn register_foo() {}',
+      'const ROUTE: &str = "/api/v1/components/foo/packs";',
+      'const OP: &str = "foo.bar";', 'struct FooBar;',
+    ];
+    plant(file, source.join('\n'));
+    assert.equal(scanTree(dir).hits.length, 0);
+    plant('locks/fixture.lock.json', '{"id":"foo"}');
+    const { hits } = scanTree(dir);
+    assert.deepEqual(hits.map(h => h.snippet).sort(), ['foo.rs', ...source].sort());
+    assert.deepEqual(hits.map(h => h.rule).sort(),
+      ['file', 'identifier', 'identifier', 'identifier', 'path', 'prefix']);
+    const baseline = hits.map(h => ({ ...h, category: 'a', reason: 'fixture' }));
+    assert.equal(compare(hits, []).added.length, 6);
+    assert.throws(() => compare(hits, [{ ...baseline[0], reason: ' ' }]), /reason/);
+    plant(file, '\n// foo\n' + source.join('\n'));
+    assert.equal(compare(scanTree(dir).hits, baseline).ok, true);
+    plant(file, source.slice(0, -1).join('\n'));
+    const stale = compare(scanTree(dir).hits, baseline);
+    assert.equal(stale.ok, false);
+    assert.deepEqual(stale.removed.map(h => h.snippet), ['struct FooBar;']);
+    assert.equal(compare([...hits, hits[0]], baseline).added.length, 1);
+    assert.equal(compare(hits, [...baseline, baseline[0]]).removed.length, 1);
+
+    // --update: moved or rewritten code keeps its category and reason; growth is refused.
+    const tagged = hits.map((h, n) => ({ ...h, category: n ? 'a' : 'b1', reason: 'r' + n }));
+    assert.deepEqual(rebase(hits, tagged).next, tagged);
+    const moved = hits.map((h, n) => n ? h : { ...h, file: 'rust/crates/core/src/moved.rs', snippet: h.snippet + ' // edited' });
+    const rebased = rebase(moved, tagged);
+    assert.deepEqual(rebased.grown, []);
+    assert.deepEqual([rebased.next[0].category, rebased.next[0].reason, rebased.next[0].snippet], ['b1', 'r0', moved[0].snippet]);
+    assert.equal(compare(moved, rebased.next).ok, true);
+    assert.equal(rebase(hits.slice(1), tagged).next.length, hits.length - 1);
+    assert.deepEqual(rebase([...hits, hits[0]], tagged).grown, [['foo', 6, 7]]);
+    assert.deepEqual(rebase(hits, []).grown, [['foo', 0, 6]]);
+
+    plant('rust/crates/core/old.lock.json', '{"id":"old"}');
+    plant('locks/expected/ear.yml', 'name: agentear');
+    plant('locks/expected/gateway.json', '{"id":"idoris"}');
+    plant('apps/desktop/src/shared/open-design.pin.json', '{}');
+    plant('apps/desktop/src/main/weknora-lite-pin.ts', '');
+    plant('apps/desktop/scripts/sin90-pin.json', '{}');
+    plant('rust/apps/agent24d/src/open_design/mod.rs', 'enum Operation { OpenDesignStart, DownloadFooPack }');
+    plant('rust/apps/agent24-cli/src/main.rs', 'struct AgentEar; struct iDoris; struct WeKnoraLite;');
+    plant('protocol/openapi.yaml', 'paths:\n  /foo/packs: # foo\n    get:\n      operationId: listFooPacks\n');
+    for (const name of ['tests.rs', 'foo_tests.rs', 'tests/foo.rs', 'foo/probe.rs']) {
+      plant('rust/crates/core/src/' + name, 'struct Foo;');
+    }
+    plant(file, `
+      // Foo
+      /* /* foo */ "foo" */
+      #[cfg(test)] mod probe;
+      #[cfg(test)] mod tests { fn f() { let _ = r#"} foo"#; } }
+      #[cfg(test)] fn hidden() { foo(); }
+      struct Row { #[cfg(test)] foo: String, live: String }
+      const QUOTE: char = '"';
+      const URL: &str = "http://host"; // foo
+      const RAW: &str = r#"#[cfg(test)] //"#;
+      fn food() { let _ = seafood; }
+      const ID: &str = r#"foo"#;
+      fn register_OPEN_DESIGN() {}
+      fn old() {}
+      struct Sin90;
+      struct OwnModule;
+    `);
+    const more = scanTree(dir).hits;
+    assert.deepEqual(more.map(h => h.id).sort(), [
+      'agentear', 'foo', 'foo', 'foo', 'foo', 'foo', 'idoris', 'old', 'old',
+      'open-design', 'open-design', 'open-design', 'own-module', 'sin90', 'weknora-lite',
+    ]);
+    console.log('self-test: PASS (6 planted hits, stale baseline, update ratchet, duplicates, reason, sources, scope, variants, exclusions, OpenAPI)');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-if (process.argv.includes('--self-test')) selfTest();
-
-const counted = report(scanTree());
-if (process.argv.includes('--enforce') && counted > 0) {
-  console.error(`kernel module id literals present: ${counted}`);
-  process.exit(1);
+function main() {
+  const { sources, crates, hits } = scanTree(ROOT);
+  for (const [id, paths] of [...sources].sort()) {
+    console.log(`${id}: ${hits.filter(h => h.id === id).length} (${paths.join(', ')})`);
+  }
+  const baseline = JSON.parse(readFileSync(path.join(ROOT, BASELINE), 'utf8'));
+  const { counts, added, removed, ok } = compare(hits, baseline);
+  console.log(`${crates.size} crates + OpenAPI: ${hits.length} hits; baseline: a=${counts.a} b1=${counts.b1} b2=${counts.b2} c=${counts.c}`);
+  console.log(`new=${added.length} stale=${removed.length}`);
+  for (const h of added) console.error(`NEW ${h.file}:${h.line ?? 1} [${h.rule} ${h.id}] ${h.snippet}`);
+  for (const h of removed) console.error(`STALE delete from ${BASELINE}: ${h.file} [${h.rule} ${h.id}] ${h.snippet}`);
+  if (process.argv.includes('--update')) {
+    const { grown, next } = rebase(hits, baseline);
+    if (grown.length) {
+      for (const [id, was, now] of grown) console.error(`REFUSED ${id}: ${was} -> ${now}; remove the new module-specific code or get the standard changed (COMPONENT-SPEC-v1 甲.7)`);
+      process.exitCode = 1;
+      return;
+    }
+    const file = path.join(ROOT, BASELINE);
+    writeFileSync(file + '.tmp', '[\n' + next.map(e => '  ' + JSON.stringify(e)).join(',\n') + '\n]\n');
+    renameSync(file + '.tmp', file);
+    console.log(`updated ${BASELINE}: ${added.length} rewritten, ${removed.length - added.length} dropped, ${next.length} left`);
+    return;
+  }
+  if (!ok) console.error(`If this is existing code that moved or changed, run: node scripts/check-kernel-module-ids.mjs --update`);
+  if (process.argv.includes('--enforce') && !ok) process.exitCode = 1;
 }
+
+if (process.argv.includes('--self-test')) selfTest();
+else main();

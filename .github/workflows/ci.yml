@@ -175,9 +175,9 @@ jobs:
           node scripts/check-no-direct-model.mjs
           node scripts/check-no-direct-model.mjs --self-test
 
-      - name: Kernel module id literals (report only)
+      - name: Kernel module id ratchet
         run: |
-          node scripts/check-kernel-module-ids.mjs
+          node scripts/check-kernel-module-ids.mjs --enforce
           node scripts/check-kernel-module-ids.mjs --self-test
 
       - name: fmt
