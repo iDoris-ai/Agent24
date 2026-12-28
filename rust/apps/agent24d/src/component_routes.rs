@@ -688,6 +688,7 @@ fn hyphae_item(state: &AppState) -> Item {
             .with(|i| i.reason = Some("lock_invalid".into()));
         }
     };
+    let contract = lock.contract();
     let lock = lock.component();
     let kernel = kernel_without_channel(&lock.requires.kernel, &lock.requires.operations);
     let item = Item::new(
@@ -698,8 +699,8 @@ fn hyphae_item(state: &AppState) -> Item {
     .with(|i| {
         i.provides = Item::provides_of(lock);
         i.detail = Some(json!({"contract": {
-            "name": lock.contract.name, "major": lock.contract.major,
-            "min_minor": lock.contract.min_minor,
+            "name": contract.name, "major": contract.major,
+            "min_minor": contract.min_minor,
         }}));
         i.set_kernel(kernel);
     });

@@ -3,7 +3,7 @@
 use crate::{
     download::{MAX_ARCHIVE_BYTES, VerifiedArchive, hash_matches},
     integrity::{self, FileDigest},
-    lock::{Asset, ComponentLock, clean_relative},
+    lock::{Asset, ComponentLock, VerifiedLock, clean_relative},
     sign::{SignatureVerifier, VerifyMode},
     storage::{open_regular, private_directory},
 };
@@ -140,6 +140,31 @@ impl InstalledVersion {
         signature: &dyn SignatureVerifier,
         mode: VerifyMode,
     ) -> Result<Self, InstallError> {
+        Self::verify_existing_as(directory, lock, platform, archive, signature, mode, false)
+    }
+
+    /// [`Self::verify_existing`] for an embedded lock (`signing.unsigned` is honoured).
+    pub fn verify_existing_verified(
+        directory: &Path,
+        lock: &VerifiedLock,
+        platform: &str,
+        archive: &VerifiedArchive,
+        signature: &dyn SignatureVerifier,
+        mode: VerifyMode,
+    ) -> Result<Self, InstallError> {
+        Self::verify_existing_as(directory, lock, platform, archive, signature, mode, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verify_existing_as(
+        directory: &Path,
+        lock: &ComponentLock,
+        platform: &str,
+        archive: &VerifiedArchive,
+        signature: &dyn SignatureVerifier,
+        mode: VerifyMode,
+        embedded: bool,
+    ) -> Result<Self, InstallError> {
         signature.check_platform()?;
         let asset = lock
             .asset_for(platform)
@@ -155,7 +180,7 @@ impl InstalledVersion {
         };
         let expected = scan_archive(&request, &bytes, false, &cancel)?;
         verify_tree(directory, &expected, &asset.executables, true, &cancel)?;
-        verify_signatures(directory, lock, platform, asset, signature, mode)?;
+        verify_signatures_as(directory, lock, platform, asset, signature, mode, embedded)?;
         Ok(Self {
             directory: fs::canonicalize(directory)?,
             primary: asset.executables[0].clone(),
@@ -174,6 +199,7 @@ impl InstalledVersion {
 /// D2a: every listed executable, on platforms that have a system signature.
 /// C3 plugs the component state machine in here (`installing -> installed`
 /// only after this returns Ok); nothing outside the installer may skip it.
+#[cfg(test)]
 fn verify_signatures(
     directory: &Path,
     lock: &ComponentLock,
@@ -182,8 +208,22 @@ fn verify_signatures(
     signature: &dyn SignatureVerifier,
     mode: VerifyMode,
 ) -> Result<(), InstallError> {
-    // Linux and others: `None`, sha256 plus reproducible-build data only (D2a).
-    let Some(required) = crate::sign::signing_requirement(lock, platform, mode)? else {
+    verify_signatures_as(directory, lock, platform, asset, signature, mode, false)
+}
+
+/// `embedded`: the lock is a [`VerifiedLock`], so `signing.unsigned` is honoured.
+fn verify_signatures_as(
+    directory: &Path,
+    lock: &ComponentLock,
+    platform: &str,
+    asset: &Asset,
+    signature: &dyn SignatureVerifier,
+    mode: VerifyMode,
+    embedded: bool,
+) -> Result<(), InstallError> {
+    // Linux and others: `None`, sha256 plus reproducible-build data only (D2a). The
+    // same answer for an embedded lock's unsigned third-party program.
+    let Some(required) = crate::sign::requirement(lock, platform, mode, embedded)? else {
         return Ok(());
     };
     for executable in &asset.executables {
@@ -221,6 +261,30 @@ pub async fn install_locked_asset(
     signature: impl SignatureVerifier + Send + 'static,
     cancel: &CancellationToken,
 ) -> Result<InstalledVersion, InstallError> {
+    install_asset(lock, platform, archive, opts, signature, cancel, false).await
+}
+
+/// [`install_locked_asset`] for an embedded lock (`signing.unsigned` is honoured).
+pub async fn install_verified_asset(
+    lock: &VerifiedLock,
+    platform: &str,
+    archive: &VerifiedArchive,
+    opts: &InstallOptions,
+    signature: impl SignatureVerifier + Send + 'static,
+    cancel: &CancellationToken,
+) -> Result<InstalledVersion, InstallError> {
+    install_asset(lock, platform, archive, opts, signature, cancel, true).await
+}
+
+async fn install_asset(
+    lock: &ComponentLock,
+    platform: &str,
+    archive: &VerifiedArchive,
+    opts: &InstallOptions,
+    signature: impl SignatureVerifier + Send + 'static,
+    cancel: &CancellationToken,
+    embedded: bool,
+) -> Result<InstalledVersion, InstallError> {
     let (lock, platform, archive, opts) = (
         lock.clone(),
         platform.to_owned(),
@@ -232,7 +296,9 @@ pub async fn install_locked_asset(
     // The worker owns the operation lock and staging guard. Dropping this
     // future cancels its work without unlocking while disk I/O is in flight.
     tokio::task::spawn_blocking(move || {
-        install_blocking(&lock, &platform, &archive, &opts, &signature, &token)
+        install_blocking(
+            &lock, &platform, &archive, &opts, &signature, &token, embedded,
+        )
     })
     .await
     .map_err(|e| io::Error::other(e.to_string()))?
@@ -245,6 +311,7 @@ fn install_blocking(
     opts: &InstallOptions,
     signature: &dyn SignatureVerifier,
     cancel: &CancellationToken,
+    embedded: bool,
 ) -> Result<InstalledVersion, InstallError> {
     signature.check_platform()?;
     check_cancel(cancel)?;
@@ -263,7 +330,9 @@ fn install_blocking(
     if platform.starts_with("darwin-") && lock.signing.is_none() {
         return Err(violation("unsigned macOS asset"));
     }
+    // An embedded lock's `unsigned` names no team; `sign::requirement` decides it.
     if let Some(signing) = &lock.signing
+        && !(embedded && signing.unsigned.is_some())
         && (signing.macos_team_id.len() != 10
             || !signing
                 .macos_team_id
@@ -297,13 +366,14 @@ fn install_blocking(
     if fs::symlink_metadata(&version).is_ok() {
         let expected = scan_archive(&request, &bytes, false, cancel)?;
         verify_tree(&version, &expected, &asset.executables, true, cancel)?;
-        verify_signatures(
+        verify_signatures_as(
             &version,
             lock,
             platform,
             asset,
             signature,
             VerifyMode::Install,
+            embedded,
         )?;
         check_cancel(cancel)?;
         return Ok(InstalledVersion {
@@ -348,13 +418,14 @@ fn install_blocking(
     }
     sync_dirs(staging.path())?;
     // Verify before the final directory exists: a failing signature never leaves one.
-    verify_signatures(
+    verify_signatures_as(
         staging.path(),
         lock,
         platform,
         asset,
         signature,
         VerifyMode::Install,
+        embedded,
     )?;
     check_cancel(cancel)?;
     fs::rename(staging.path(), &version)?;
@@ -362,13 +433,14 @@ fn install_blocking(
     // back, and keep the original error even if the rollback itself fails.
     let result = (|| {
         File::open(&root)?.sync_all()?;
-        verify_signatures(
+        verify_signatures_as(
             &version,
             lock,
             platform,
             asset,
             signature,
             VerifyMode::Install,
+            embedded,
         )?;
         check_cancel(cancel)?;
         Ok(InstalledVersion {

@@ -44,7 +44,7 @@ pub enum HyphaeLockError {
 
 /// The embedded Hyphae lock, checked for the shape this installer handles.
 #[derive(Debug, Clone)]
-pub struct HyphaeLock(ComponentLock);
+pub struct HyphaeLock(ComponentLock, agent24_components::lock::Contract);
 
 impl HyphaeLock {
     pub fn embedded() -> Result<Self, HyphaeLockError> {
@@ -64,11 +64,21 @@ impl HyphaeLock {
                 ));
             }
         }
-        Ok(Self(lock))
+        // The generic lock allows a direct-download lock without a contract; Hyphae's
+        // is a release lock and its supervisor probes against the contract.
+        let contract = lock
+            .contract
+            .clone()
+            .ok_or(HyphaeLockError::Shape("contract"))?;
+        Ok(Self(lock, contract))
     }
 
     pub fn component(&self) -> &ComponentLock {
         &self.0
+    }
+
+    pub fn contract(&self) -> &agent24_components::lock::Contract {
+        &self.1
     }
 
     /// Release tag (`v0.33.0`); also the managed-root version directory.
@@ -303,7 +313,7 @@ mod tests {
         );
         assert!(repro.recipe.contains("-X main.version=v0.33.0"));
         assert_eq!(c.stop_grace_ms, Some(15000));
-        assert!(c.accepts_contract(&c.contract.tested));
+        assert!(c.accepts_contract(&lock.contract().tested));
         assert!(matches!(
             lock.expected_for("darwin-x64"),
             Err(BinaryError::NoLockForPlatform(p)) if p == "darwin-x64"
@@ -319,6 +329,15 @@ mod tests {
             Err(HyphaeLockError::Shape("id"))
         ));
         lock.id = "hyphae".into();
+        // The generic lock may omit the contract; Hyphae's may not (control: the
+        // unchanged lock is accepted).
+        HyphaeLock::new(lock.clone()).unwrap();
+        let mut bare = lock.clone();
+        bare.contract = None;
+        assert!(matches!(
+            HyphaeLock::new(bare),
+            Err(HyphaeLockError::Shape("contract"))
+        ));
         lock.assets
             .get_mut("linux-x64")
             .unwrap()

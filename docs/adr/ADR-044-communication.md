@@ -37,7 +37,7 @@
 
 - 不打进 DMG。运行时由桌面通信页「下载并设置」触发，弹原生确认框。安装属于 `ComponentInstall`，提升级（`comm_routes.rs` 的 `/install`，`route_policy.rs`；`apps/desktop/src/main/ipc/index.ts`；#1489、#1496）。
 - 因此 `docs/Deployment/HYPHAE-NETWORK-DELIVERY.md` 的「随包交付」「标准包含 hyphae」「client 不依赖首次联网下载」（`:10,25,31`）作废，该文要改（待办 T1）。
-- 发布信息只有一个来源：逐字节复制上游 schema 2 的 `ComponentLock`（`rust/crates/agent24-comm/hyphae.lock.json`，当前 `v0.30.1`）。版本不写死，靠 sha256 校验，不靠 `--version`；改锁的 PR 要写明原因。CI：`.github/workflows/hyphae-lock-verify.yml`。
+- 发布信息只有一个来源：逐字节复制上游 schema 2 的 `ComponentLock`（`locks/hyphae.lock.json`，当前 `v0.30.1`）。版本不写死，靠 sha256 校验，不靠 `--version`；改锁的 PR 要写明原因。CI：`.github/workflows/hyphae-lock-verify.yml`。
 - 信任：macOS 安装时全量验签并检查公证，每次启动做离线 codesign；Linux 只靠 sha256 加可复现构建（ADR-038 D2a、§7.5、§7.11；`hyphae_install.rs`）。
 - 二进制查找顺序：`A24_HYPHAE_BIN` → `A24_SPEAKER_BIN`（兼容，打 warn）→ 组件目录（每次按锁重验 hash）→ agent24d 同目录；不查 PATH（`COMM-HYPHAE.md` 路径规则；`comm_routes.rs`）。nostr-bridge 已删除（#1785），查找由 comm 做。旧说法「桥并入 comm 后查找由 comm 统一做，并入之前不扩展桥的查找逻辑」（已被 2026-11-12 回写取代）：入站适配不并入 comm，见 D5。
 

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent24_components::{
-    ComponentLock, ResidentComponent, ResidentError, ResidentOptions, ResidentRegistry,
-    ResidentStatus,
+    ResidentComponent, ResidentError, ResidentOptions, ResidentRegistry, ResidentStatus,
+    VerifiedLock,
 };
 use agent24_domain::http::error_response;
 use axum::Json;
@@ -28,10 +28,11 @@ pub const INSTALL_CHILD_ARG: &str = "__component-install-child";
 const LOCKS: &[&str] = &[];
 
 pub fn registry(state_dir: &Path) -> ResidentRegistry {
-    let locks: Vec<ComponentLock> = LOCKS
+    // Only constants compiled into this binary become runnable (`VerifiedLock`).
+    let locks: Vec<VerifiedLock> = LOCKS
         .iter()
         .filter_map(|json| {
-            ComponentLock::parse(json)
+            VerifiedLock::embedded(json)
                 .inspect_err(|e| tracing::error!("embedded component lock rejected: {e}"))
                 .ok()
         })
@@ -159,7 +160,9 @@ mod tests {
             serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();
         value["run"] = serde_json::json!({ "form": "resident", "ready_http_path": "/" });
         ResidentRegistry::new(
-            vec![ComponentLock::parse(&value.to_string()).unwrap()],
+            vec![VerifiedLock::for_test(
+                agent24_components::ComponentLock::parse(&value.to_string()).unwrap(),
+            )],
             &ResidentOptions {
                 root: dir.join("components"),
                 child_program: "/usr/bin/false".into(),
@@ -169,6 +172,20 @@ mod tests {
                 ready_timeout: Duration::from_secs(1),
             },
         )
+    }
+
+    /// CS-2: the generic registry runs embedded locks only, and none is listed yet.
+    /// The new lock under `locks/` that carries a `run` section is not registered
+    /// through this path until its own migration slice.
+    #[test]
+    fn no_embedded_lock_is_registered_with_the_generic_lifecycle_yet() {
+        assert!(LOCKS.is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let registry = registry(dir.path());
+        assert!(registry.iter().all(|c| c.release_lock().is_none()));
+        // Control: a lock given to the registry does show up as a release lock.
+        let fixture = fixture_registry(dir.path());
+        assert!(fixture.iter().any(|c| c.release_lock().is_some()));
     }
 
     #[test]

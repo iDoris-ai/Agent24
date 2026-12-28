@@ -56,7 +56,7 @@ fn registry(base: &Path) -> ResidentRegistry {
     let mut value: serde_json::Value = serde_json::from_str(crate::lock::TEST_LOCK).unwrap();
     value["run"] = serde_json::json!({ "form": "resident", "ready_http_path": "/" });
     let lock = crate::ComponentLock::parse(&value.to_string()).unwrap();
-    ResidentRegistry::new(vec![lock], &options(base))
+    ResidentRegistry::new(vec![crate::VerifiedLock::for_test(lock)], &options(base))
 }
 
 fn component(base: &Path, catalog: ContentCatalog) -> Arc<ResidentComponent> {

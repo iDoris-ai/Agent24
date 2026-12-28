@@ -39,7 +39,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Lock `contract` plus the production health period. `build_ready_state`
 /// arms every supervisor with this before autostart.
 fn hyphae_probe_arm(lock: &HyphaeLock) -> ProbeArm {
-    let contract = &lock.component().contract;
+    let contract = lock.contract();
     ProbeArm::production(ContractExpectation {
         name: contract.name.clone(),
         major: contract.major,
@@ -1747,7 +1747,7 @@ mod hy1_regression_tests {
             .unwrap()
             .lock
             .component_mut()
-            .release_url_base = "https://untrusted.invalid/release".into();
+            .release_url_base = Some("https://untrusted.invalid/release".into());
         tokio::fs::remove_file(
             dir.path()
                 .join("components/hyphae-cache/fixture-hyphae.verified"),

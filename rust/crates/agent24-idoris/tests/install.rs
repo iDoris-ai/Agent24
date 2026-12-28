@@ -63,7 +63,8 @@ impl Fixture {
     }
     fn with_pax(bad: Option<(&str, u8, u64)>, pax: Option<&str>) -> Self {
         let dir = TempDir::new().unwrap();
-        let mut lock = IdorisLock::parse(include_str!("../idoris.lock.json")).unwrap();
+        let mut lock =
+            IdorisLock::parse(include_str!("../../../../locks/idoris.lock.json")).unwrap();
         let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
         for name in &lock.assets[TRIPLE].files {
             if let Some(key) = pax {

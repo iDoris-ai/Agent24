@@ -17,8 +17,12 @@ pub struct ComponentLock {
     /// Release tag including the leading `v`; also the managed-root version directory.
     pub version: String,
     pub source: Source,
-    pub contract: Contract,
-    pub release_url_base: String,
+    /// May be absent only when every asset has its own `url`.
+    #[serde(default)]
+    pub contract: Option<Contract>,
+    /// GitHub release base. May be absent only when every asset has its own `url`.
+    #[serde(default)]
+    pub release_url_base: Option<String>,
     /// Keyed by `<os>-<arch>` (`darwin-arm64`); a platform without an asset has no key.
     pub assets: BTreeMap<String, Asset>,
     /// Required as soon as any `darwin-*` asset exists.
@@ -43,14 +47,69 @@ pub struct ComponentLock {
     /// never started by the generic lifecycle (iDoris and Hyphae have their own paths).
     #[serde(default)]
     pub run: Option<Run>,
+    /// Data files the kernel downloads, verifies and deletes for the component.
+    #[serde(default)]
+    pub content: Vec<Content>,
+    /// Single directory name under the component's base for `content`. Read it
+    /// through [`ComponentLock::content_dir`], which applies the default.
+    #[serde(default)]
+    pub content_dir: Option<String>,
+    /// The component serves its own interface at this path of its loopback port.
+    #[serde(default)]
+    pub ui: Option<Ui>,
+    /// When the kernel starts the component. Absent is `on_demand`.
+    #[serde(default)]
+    pub start: Start,
+}
+
+pub const DEFAULT_CONTENT_DIR: &str = "content";
+
+/// The only template variables `run.args` may use. `{content_files}` expands to one
+/// argument per installed content file, so it must be a whole array element.
+pub const RUN_ARG_PORT: &str = "{port}";
+pub const RUN_ARG_DATA_DIR: &str = "{data_dir}";
+pub const RUN_ARG_CONTENT_FILES: &str = "{content_files}";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Start {
+    /// Started the first time something uses it.
+    #[default]
+    OnDemand,
+    /// Started once the kernel is ready and idle; never blocks kernel start-up.
+    Background,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ui {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Content {
+    pub id: String,
+    /// File name inside `content_dir`.
+    pub file: String,
+    pub url: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub default: bool,
+    #[serde(default)]
+    pub lang: Option<String>,
+    pub name: Localized,
+    pub summary: Localized,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
     pub form: RunForm,
-    /// Arguments for the first listed executable. `{port}` is the loopback port the
-    /// kernel picked, `{data_dir}` the component's own data directory.
+    /// Arguments for the first listed executable, run as argv without a shell. `{port}`
+    /// is the loopback port the kernel picked, `{data_dir}` the component's own data
+    /// directory, `{content_files}` every installed content file. Any other `{...}` is
+    /// refused when the lock is parsed.
     #[serde(default)]
     pub args: Vec<String>,
     /// `GET http://127.0.0.1:{port}<path>` answering 2xx means ready.
@@ -89,14 +148,27 @@ pub struct Asset {
     pub files: Vec<String>,
     /// Paths inside the artifact that D2a verifies one by one. Never empty.
     pub executables: Vec<String>,
+    /// Where the artifact is published when that is not `release_url_base`. A host
+    /// outside GitHub is only fetched for an embedded lock ([`VerifiedLock`]).
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Exact size of the artifact. Required with `url` or `signing.unsigned`.
+    #[serde(default)]
+    pub bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Signing {
+    /// Either this pair, or `unsigned` alone.
+    #[serde(default)]
     pub macos_team_id: String,
     #[serde(default)]
     pub notarized: bool,
+    /// The reason a third-party program without our Team ID is accepted on its
+    /// sha256 and size alone. Only honoured for an embedded lock ([`VerifiedLock`]).
+    #[serde(default)]
+    pub unsigned: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -194,6 +266,75 @@ pub(crate) fn clean_relative(path: &str) -> bool {
     crate::integrity::is_safe_relative(path)
 }
 
+/// One path segment: a file or directory name, never a path.
+fn single_segment(name: &str) -> bool {
+    clean_relative(name) && !name.contains(['/', '\\']) && name != ".."
+}
+
+/// An absolute https URL without credentials or a fragment.
+fn https_url(value: &str) -> bool {
+    !value.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\')
+        && url::Url::parse(value).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.fragment().is_none()
+        })
+}
+
+/// `/path` served on the component's own loopback port.
+fn http_path(path: &str) -> bool {
+    path.starts_with('/') && !path.contains(|c: char| c.is_whitespace() || c.is_control())
+}
+
+/// Every `{...}` in a `run.args` element is one of the three known variables, and
+/// `{content_files}` is the whole element.
+fn run_arg_ok(arg: &str) -> bool {
+    let mut rest = arg;
+    while let Some(open) = rest.find('{') {
+        let Some(len) = rest[open..].find('}') else {
+            break;
+        };
+        let variable = &rest[open..=open + len];
+        if ![RUN_ARG_PORT, RUN_ARG_DATA_DIR, RUN_ARG_CONTENT_FILES].contains(&variable) {
+            return false;
+        }
+        rest = &rest[open + len + 1..];
+    }
+    !arg.contains(RUN_ARG_CONTENT_FILES) || arg == RUN_ARG_CONTENT_FILES
+}
+
+/// A lock that came from a constant compiled into this binary: the only kind the
+/// execution registry accepts, and the only kind for which a download outside GitHub
+/// or an unsigned third-party program is honoured. [`ComponentLock::parse`] alone is a
+/// structure check and grants none of that.
+///
+/// There is no constructor from an owned or borrowed runtime string, no `Deserialize`
+/// and no mutable access to the lock inside.
+#[derive(Debug)]
+pub struct VerifiedLock(ComponentLock);
+
+impl VerifiedLock {
+    /// `json` is an `include_str!` of a file under the repository's `locks/`.
+    pub fn embedded(json: &'static str) -> Result<Self, LockError> {
+        ComponentLock::parse(json).map(Self)
+    }
+
+    /// Fixture locks for tests in this and dependent crates.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(lock: ComponentLock) -> Self {
+        Self(lock)
+    }
+}
+
+impl std::ops::Deref for VerifiedLock {
+    type Target = ComponentLock;
+    fn deref(&self) -> &ComponentLock {
+        &self.0
+    }
+}
+
 impl ComponentLock {
     pub fn parse(json: &str) -> Result<Self, LockError> {
         // Read the schema first so a schema-1 file reports a version error, not a
@@ -235,11 +376,11 @@ impl ComponentLock {
             self.source.repo.starts_with("https://github.com/"),
             "source.repo",
         )?;
-        require(!self.contract.name.is_empty(), "contract.name")?;
-        require(
-            self.accepts_contract(&self.contract.tested),
-            "contract.tested",
-        )?;
+        if let Some(contract) = &self.contract {
+            require(!contract.name.is_empty(), "contract.name")?;
+            require(self.accepts_contract(&contract.tested), "contract.tested")?;
+        }
+        let unsigned = self.signing.as_ref().is_some_and(|s| s.unsigned.is_some());
         require(!self.assets.is_empty(), "assets")?;
         let mut macos = false;
         for (platform, asset) in &self.assets {
@@ -256,6 +397,18 @@ impl ComponentLock {
                 "assets.name",
             )?;
             require(is_lower_hex(&asset.sha256, 64), "assets.sha256")?;
+            match &asset.url {
+                Some(url) => require(https_url(url), "assets.url")?,
+                // A release asset: the pair every lock carried before `url` existed.
+                None => {
+                    require(self.release_url_base.is_some(), "release_url_base")?;
+                    require(self.contract.is_some(), "contract")?;
+                }
+            }
+            match asset.bytes {
+                Some(bytes) => require(bytes > 0, "assets.bytes")?,
+                None => require(asset.url.is_none() && !unsigned, "assets.bytes")?,
+            }
             let mut seen = BTreeSet::new();
             require(!asset.files.is_empty(), "assets.files")?;
             for file in &asset.files {
@@ -268,6 +421,13 @@ impl ComponentLock {
             }
         }
         match &self.signing {
+            // One or the other, never both: an unsigned lock names no team.
+            Some(s) if s.unsigned.is_some() => require(
+                s.unsigned.as_deref().is_some_and(|r| !r.trim().is_empty())
+                    && s.macos_team_id.is_empty()
+                    && !s.notarized,
+                "signing.unsigned",
+            )?,
             Some(s) => require(
                 s.macos_team_id.len() == 10
                     && s.macos_team_id
@@ -290,37 +450,53 @@ impl ComponentLock {
                 )?;
             }
         }
-        let base = url::Url::parse(&self.release_url_base)
-            .map_err(|_| LockError::Invalid("release_url_base"))?;
-        let repo_path = self
-            .source
-            .repo
-            .trim_start_matches("https://github.com")
-            .trim_end_matches('/');
-        let expected = format!("{repo_path}/releases/download");
-        // Url removes an explicit :443, so also check the original authority.
-        require(
-            base.scheme() == "https"
-                && base.host_str() == Some("github.com")
-                && self.release_url_base.split('/').nth(2) == Some("github.com")
-                && (base.path() == expected || base.path().starts_with(&format!("{expected}/")))
-                && base.username().is_empty()
-                && base.password().is_none()
-                && base.query().is_none()
-                && base.fragment().is_none()
-                && !self
-                    .release_url_base
-                    .contains(|c: char| c.is_whitespace() || c == '\\'),
-            "release_url_base",
-        )?;
-        if let Some(run) = &self.run {
+        if let Some(raw) = &self.release_url_base {
+            let base = url::Url::parse(raw).map_err(|_| LockError::Invalid("release_url_base"))?;
+            let repo_path = self
+                .source
+                .repo
+                .trim_start_matches("https://github.com")
+                .trim_end_matches('/');
+            let expected = format!("{repo_path}/releases/download");
+            // Url removes an explicit :443, so also check the original authority.
             require(
-                run.ready_http_path.starts_with('/')
-                    && !run
-                        .ready_http_path
-                        .contains(|c: char| c.is_whitespace() || c.is_control()),
-                "run.ready_http_path",
+                base.scheme() == "https"
+                    && base.host_str() == Some("github.com")
+                    && raw.split('/').nth(2) == Some("github.com")
+                    && (base.path() == expected
+                        || base.path().starts_with(&format!("{expected}/")))
+                    && base.username().is_empty()
+                    && base.password().is_none()
+                    && base.query().is_none()
+                    && base.fragment().is_none()
+                    && !raw.contains(|c: char| c.is_whitespace() || c == '\\'),
+                "release_url_base",
             )?;
+        }
+        if let Some(run) = &self.run {
+            require(http_path(&run.ready_http_path), "run.ready_http_path")?;
+            require(run.args.iter().all(|arg| run_arg_ok(arg)), "run.args")?;
+        }
+        if let Some(dir) = &self.content_dir {
+            require(single_segment(dir), "content_dir")?;
+        }
+        if let Some(ui) = &self.ui {
+            require(http_path(&ui.path), "ui.path")?;
+        }
+        let mut content_ids = BTreeSet::new();
+        let mut content_files = BTreeSet::new();
+        for item in &self.content {
+            require(
+                id_ok(&item.id, 1, 32) && content_ids.insert(&item.id),
+                "content.id",
+            )?;
+            require(
+                single_segment(&item.file) && content_files.insert(&item.file),
+                "content.file",
+            )?;
+            require(https_url(&item.url), "content.url")?;
+            require(item.bytes > 0, "content.bytes")?;
+            require(is_lower_hex(&item.sha256, 64), "content.sha256")?;
         }
         let mut ids = BTreeSet::new();
         for p in &self.provides {
@@ -338,16 +514,31 @@ impl ComponentLock {
     }
 
     pub fn asset_url(&self, asset: &Asset) -> String {
-        let base = self.release_url_base.trim_end_matches('/');
-        format!("{base}/{}/{}", self.version, asset.name)
+        if let Some(url) = &asset.url {
+            return url.clone();
+        }
+        // `validate` requires the base for every asset without its own `url`.
+        let base = self.release_url_base.as_deref().unwrap_or_default();
+        format!(
+            "{}/{}/{}",
+            base.trim_end_matches('/'),
+            self.version,
+            asset.name
+        )
+    }
+
+    pub fn content_dir(&self) -> &str {
+        self.content_dir.as_deref().unwrap_or(DEFAULT_CONTENT_DIR)
     }
 
     /// Contract acceptance (D3): same major, minor at least `min_minor`.
     /// Accepts both `major.minor` (CLI `contract_version`, ADR-038 §7.2) and a full
     /// `major.minor.patch` semver (iDoris HTTP).
     pub fn accepts_contract(&self, version: &str) -> bool {
-        contract_version(version).is_some_and(|(major, minor)| {
-            major == self.contract.major && minor >= self.contract.min_minor
+        self.contract.as_ref().is_some_and(|contract| {
+            contract_version(version).is_some_and(|(major, minor)| {
+                major == contract.major && minor >= contract.min_minor
+            })
         })
     }
 }

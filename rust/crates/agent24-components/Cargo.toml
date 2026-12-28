@@ -28,6 +28,8 @@ rustix = { version = "1", features = ["fs", "process"] }
 test-support = []
 
 [dev-dependencies]
+# The integration tests build fixture locks with `VerifiedLock::for_test`.
+agent24-components = { path = ".", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "test-util"] }
 
 [lints]

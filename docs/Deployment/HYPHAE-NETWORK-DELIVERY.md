@@ -34,7 +34,7 @@
 
 | 已核对来源 | 当前事实 | 本里程碑补齐 |
 |---|---|---|
-| [生产 client lock](../../rust/crates/agent24-comm/hyphae.lock.json) | source `44189b8e84a9cc01358b7840dde6423d4216a369`（Hyphae v0.28.1），Go `go1.26.4`；只有 darwin-arm64/linux-x64 hash，darwin-x64/linux-arm64 为 null | 验证新候选及四平台；不能用旧设计文档的 `a4aa606` 代替当前锁 |
+| [生产 client lock](../../locks/hyphae.lock.json) | source `44189b8e84a9cc01358b7840dde6423d4216a369`（Hyphae v0.28.1），Go `go1.26.4`；只有 darwin-arm64/linux-x64 hash，darwin-x64/linux-arm64 为 null | 验证新候选及四平台；不能用旧设计文档的 `a4aa606` 代替当前锁 |
 | [VerifiedBinary](../../rust/crates/agent24-comm/src/binary.rs) | 读取候选并按完整 SHA-256 校验；`O_EXCL`、0500 **直接写最终文件**；已存在副本重新 hash，不一致拒绝；中断可能留下被拒绝的半成品 | 同文件系统 staging、fsync、禁止覆盖目标的原子提交；保留精确 hash 拒绝 |
 | [comm_routes](../../rust/apps/agent24d/src/comm_routes.rs) | `A24_HYPHAE_BIN` → 旧 `A24_SPEAKER_BIN` → agent24d 同目录 hyphae；已有专用 HOME、钥匙串选择、daemon 监管与显式首启后 autostart | relay 组件安装/监管、完整引导与健康回滚尚未交付；外部路径仍须匹配 embedded lock |
 | [Hyphae artifact builder](https://github.com/iDoris-ai/Hyphae/blob/main/scripts/build_release_artifacts.py) | 当前仅 macOS arm64、Linux amd64；tar.gz 混装 client、relay、LICENSE、NOTICE；输出候选，不自动发布 | tag 发布流水线、四平台、client/relay 分包、独立 relay lock、容器与离线交付 |
@@ -45,7 +45,7 @@
 
 ## 4. 两类锁、信任与兼容晋升
 
-1. client 沿用 `rust/crates/agent24-comm/hyphae.lock.json`；relay 新增独立的 `hyphae-relay.lock.json`（目标路径：同 crate 目录，当前不存在）。两者独立记录身份和 hash，不能让 client hash 为 relay 背书；同一版本号也不证明兼容。
+1. client 沿用 `locks/hyphae.lock.json`；relay 新增独立的 `hyphae-relay.lock.json`（目标路径：同 crate 目录，当前不存在）。两者独立记录身份和 hash，不能让 client hash 为 relay 背书；同一版本号也不证明兼容。
 2. Hyphae 分别提供 client/relay artifact manifest；Agent24 内置经评审晋升的组件 manifest，绑定 Agent24 版本、client lock 摘要、relay lock 摘要、已验证协议及数据 schema、允许的当前组合与回滚组合。运行时不从网络覆盖 embedded lock，也不接受版本范围或 `latest`。
 3. 每类资产必须记录：schema、component、精确 version/tag、source SHA、Go toolchain、完整构建配方、OS/arch、最低系统版本、精确下载 URL、包名/大小/完整 SHA-256、解包后二进制完整 SHA-256、许可证、迁移/回滚约束及来源认证材料。明确 `linux-x64` lock key 对应 Go/资产的 `amd64`，不能靠文件名猜平台。
 4. 本里程碑采用**独立固定 hash**作为必须实现的认证路径：预期摘要来自经过 Agent24 评审、随可信 Agent24 发行交付的内置 manifest，不能从正在下载的同一 Release 临时取值作为信任根。信任根是用户已验证的 Agent24 发行及其内置清单；晋升 PR 必须记录 Hyphae 仓库/source、固定配方重建和发布资产逐字节匹配的来源证据。

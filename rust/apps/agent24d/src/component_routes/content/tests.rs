@@ -5,8 +5,8 @@ use crate::capabilities::{bridge, first_party::test_peer, unix_now};
 use crate::enroll_api::{BridgeRole, EnrollAuthority};
 use agent24_components::resident::{ContentCatalog, ContentItem};
 use agent24_components::{
-    ComponentLock, ComponentState, ResidentOptions, ResidentRegistry, lock::Localized,
-    sign::Unsigned,
+    ComponentLock, ComponentState, ResidentOptions, ResidentRegistry, VerifiedLock,
+    lock::Localized, sign::Unsigned,
 };
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
@@ -29,7 +29,7 @@ fn fixture_registry(root: &FsPath) -> ResidentRegistry {
             serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();
         value["id"] = id.into();
         value["run"] = serde_json::json!({ "form": "resident", "ready_http_path": "/" });
-        ComponentLock::parse(&value.to_string()).unwrap()
+        VerifiedLock::for_test(ComponentLock::parse(&value.to_string()).unwrap())
     };
     let mut registry = ResidentRegistry::new(
         vec![lock("demo"), lock("plain")],

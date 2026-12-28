@@ -230,3 +230,23 @@ fn verify_existing_on_a_platform_without_an_asset_is_unsupported() {
         Err(crate::install::InstallError::UnsupportedPlatform)
     ));
 }
+
+/// CS-2: the generic lock may omit `contract` and `release_url_base` for a
+/// direct-download asset; the iDoris lock may not.
+#[test]
+fn idoris_lock_requires_contract_and_release_base() {
+    let embedded = IdorisLock::embedded().to_component();
+    IdorisLock::from_component(embedded.clone()).unwrap();
+    let mut no_contract = embedded.clone();
+    no_contract.contract = None;
+    assert!(matches!(
+        IdorisLock::from_component(no_contract),
+        Err(LockError::Invalid("contract"))
+    ));
+    let mut no_base = embedded;
+    no_base.release_url_base = None;
+    assert!(matches!(
+        IdorisLock::from_component(no_base),
+        Err(LockError::Invalid("release_url_base"))
+    ));
+}

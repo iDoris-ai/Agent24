@@ -33,11 +33,11 @@ async fn fetch(
     cancel: &CancellationToken,
 ) -> Result<VerifiedArchive, DownloadError> {
     download_pinned(
-        &PinnedAsset {
-            url: url.into(),
-            name: name.into(),
-            sha256: format!("{:x}", Sha256::digest(PAYLOAD)),
-        },
+        &PinnedAsset::release(
+            url.into(),
+            name.into(),
+            format!("{:x}", Sha256::digest(PAYLOAD)),
+        ),
         cache,
         options,
         cancel,
