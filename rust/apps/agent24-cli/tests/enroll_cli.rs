@@ -764,6 +764,30 @@ fn capabilities_without_enroll_endpoint_keeps_host_authority_unavailable() {
 }
 
 #[test]
+fn legacy_elevation_stops_before_sending() {
+    let home = tempfile::tempdir().unwrap();
+    let requests: Requests = Arc::default();
+    let port = spawn_http_recording(HttpMode::DirectOk("{}"), Arc::default(), requests.clone());
+    write_daemon_json(
+        home.path(),
+        &json!({"port": port, "token": "legacy-bearer", "pid": std::process::id(),
+                "version": "9.9.9", "generation": GENERATION,
+                "protocol_version": agent24_protocol::PROTOCOL_VERSION}),
+    );
+    for args in [
+        &["grant", "revoke", "grant_1"][..],
+        &["tool-override", "set", "mcp.*", "read"],
+        &["tool-override", "delete", "mcp.*"],
+        &["memory", "settings", "set", "--enabled", "false"],
+        &["os", "command", "agentear", "speak", "--body", "{}"],
+    ] {
+        let (ok, _, stderr) = run_enrolled(home.path(), args);
+        assert!(!ok && stderr.contains("第一方会话"), "{args:?} {stderr}");
+        assert!(requests.lock().unwrap().is_empty(), "{args:?}");
+    }
+}
+
+#[test]
 fn legacy_mode_is_unchanged_single_request_with_daemon_json_bearer() {
     let home = tmp_home();
     let posts = Arc::new(Mutex::new(Vec::new()));

@@ -120,6 +120,7 @@ fn ok_response() -> CompletionResponse {
 
 struct Harness {
     app: axum::Router,
+    host_state: AppState,
     first_entered: Arc<Notify>,
     first_release: Arc<Notify>,
     first_messages: Arc<Mutex<Vec<Vec<Msg>>>>,
@@ -194,6 +195,7 @@ async fn harness(first_result: FirstResult, providers: usize) -> Harness {
         packages_root: Arc::new(dir.path().to_path_buf()),
     });
     Harness {
+        host_state: state.clone(),
         app: crate::server::build_router_with_modules(state, axum::Router::new()),
         first_entered,
         first_release,
@@ -232,11 +234,18 @@ async fn call(app: axum::Router, req: Request<Body>) -> (StatusCode, serde_json:
     (status, value)
 }
 
-async fn mutate(app: axum::Router, method: &str, uri: &str, body: Option<&str>) -> StatusCode {
+async fn mutate(h: &Harness, method: &str, uri: &str, body: Option<&str>) -> StatusCode {
+    let (app, token) = if method == "PUT" {
+        let mut state = h.host_state.clone();
+        let host = crate::server::tests::enable_test_host(&mut state);
+        (crate::server::build_router(state), host)
+    } else {
+        (h.app.clone(), "p03-token".to_owned())
+    };
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
-        .header("authorization", "Bearer p03-token");
+        .header("authorization", format!("Bearer {token}"));
     if body.is_some() {
         builder = builder.header("content-type", "application/json");
     }
@@ -362,7 +371,7 @@ async fn post_chat_http_delete_after_prelude_observes_captured_recall() {
     wait_for_first(&h).await;
     assert_eq!(
         mutate(
-            h.app.clone(),
+            &h,
             "DELETE",
             "/api/v1/memory/assertions/p03-http-assertion",
             None,
@@ -397,7 +406,7 @@ async fn post_chat_http_pause_after_prelude_observes_captured_recall() {
     wait_for_first(&h).await;
     assert_eq!(
         mutate(
-            h.app.clone(),
+            &h,
             "PUT",
             "/api/v1/memory/settings",
             Some(r#"{"enabled":false}"#),
@@ -428,7 +437,7 @@ async fn post_chat_http_unavailable_fallback_spy_observes_captured_recall_after_
     wait_for_first(&h).await;
     assert_eq!(
         mutate(
-            h.app.clone(),
+            &h,
             "DELETE",
             "/api/v1/memory/assertions/p03-http-assertion",
             None,
