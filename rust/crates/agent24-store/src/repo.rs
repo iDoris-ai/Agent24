@@ -318,7 +318,8 @@ impl Store {
                   OR EXISTS (SELECT 1 FROM runs JOIN inbound_runs ON run_id = runs.id
                              WHERE runs.session_id = sessions.id)
                   THEN 'not a main chat session'
-                WHEN EXISTS (SELECT 1 FROM schedules WHERE json_extract(action, '$.session_id') = sessions.id)
+                WHEN EXISTS (SELECT 1 FROM schedules
+                             WHERE COALESCE(json_extract(action, '$.session_id'), default_session_id) = sessions.id)
                   THEN 'session is pinned by a schedule'
                 WHEN EXISTS (SELECT 1 FROM runs WHERE session_id = sessions.id
                              AND status IN ('queued', 'running', 'awaiting_approval'))
@@ -1286,6 +1287,43 @@ impl Store {
             effective_enabled,
             disabled_by,
         })
+    }
+
+    /// Create and bind the default conversation together on the first fire.
+    /// A schedule removed after dispatch no longer has a binding to create.
+    pub async fn default_schedule_session(&self, id: &str, now: &str) -> Result<Option<String>> {
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let schedule: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT name, default_session_id FROM schedules WHERE id = ? AND owner_module IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let session_id = match schedule {
+            None => None,
+            Some((_, Some(existing))) => Some(existing),
+            Some((name, None)) => {
+                let session_id = format!("sess_{}", agent24_core::util::ulid());
+                sqlx::query(
+                    "INSERT INTO sessions (id, title, channel, created_at, updated_at)
+                     VALUES (?, ?, 'desktop', ?, ?)",
+                )
+                .bind(&session_id)
+                .bind(name)
+                .bind(now)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("UPDATE schedules SET default_session_id = ? WHERE id = ?")
+                    .bind(&session_id)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                Some(session_id)
+            }
+        };
+        tx.commit().await?;
+        Ok(session_id)
     }
 
     pub async fn get_schedule(&self, id: &str) -> Result<Option<Schedule>> {
