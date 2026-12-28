@@ -661,6 +661,7 @@ dependencies = [
  "agent24-os-sqlite",
  "agent24-policy",
  "agent24-protocol",
+ "agent24-redact",
  "agent24-scheduler",
  "agent24-skill",
  "agent24-store",

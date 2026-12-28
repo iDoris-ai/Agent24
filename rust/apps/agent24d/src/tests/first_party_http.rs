@@ -2071,3 +2071,148 @@ async fn an_approved_attached_registration_receives_the_scope_from_the_dialog() 
         assert_eq!(std::str::from_utf8(&bytes).unwrap(), seen);
     }
 }
+
+const TRAJECTORY_CONSENT: &str = "/api/v1/skills/demo/trajectory-consent";
+
+async fn consent_audit(state: &AppState) -> Vec<(String, String, serde_json::Value)> {
+    state
+        .store
+        .list_audit()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.action.starts_with("skill.trajectory_consent."))
+        .map(|row| (row.action, row.actor, row.detail))
+        .collect()
+}
+
+async fn consent_granted(router: &Router, token: &str) -> bool {
+    let response = router
+        .clone()
+        .oneshot(request(token, "GET", TRAJECTORY_CONSENT, "", None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["granted"] == true
+}
+
+/// B3 (ARCHITECTURE-v2.0 §10.2). Mutation: put the PUT row back to Everyday
+/// and the first PUT grants the consent with no dialog.
+#[tokio::test]
+async fn trajectory_consent_grant_needs_elevation_and_both_changes_are_audited() {
+    let (state, token) = setup().await;
+    seed_skill_pair(&state).await;
+    let router = build_router(state.clone());
+    let actor = format!("first_party_shell:{}", token.token_id);
+
+    let blocked = router
+        .clone()
+        .oneshot(request(&token.secret, "PUT", TRAJECTORY_CONSENT, "", None))
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(blocked).await, "presence_required");
+    assert!(!consent_granted(&router, &token.secret).await);
+    assert!(consent_audit(&state).await.is_empty());
+
+    let elevation = grant(&state, &token, "PUT", TRAJECTORY_CONSENT, "").await;
+    let granted = router
+        .clone()
+        .oneshot(request(
+            &token.secret,
+            "PUT",
+            TRAJECTORY_CONSENT,
+            "",
+            Some(&elevation),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(granted.status(), StatusCode::OK);
+    assert!(consent_granted(&router, &token.secret).await);
+    assert_eq!(
+        consent_audit(&state).await,
+        [(
+            "skill.trajectory_consent.grant".to_owned(),
+            actor.clone(),
+            serde_json::json!({"skill_id": "demo", "risk_version": 1}),
+        )]
+    );
+
+    // Revoking is everyday: no grant header, and it is audited too.
+    let revoked = router
+        .clone()
+        .oneshot(request(
+            &token.secret,
+            "DELETE",
+            TRAJECTORY_CONSENT,
+            "",
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::OK);
+    assert!(!consent_granted(&router, &token.secret).await);
+    let audit = consent_audit(&state).await;
+    assert_eq!(audit.len(), 2);
+    assert_eq!(
+        audit[1],
+        (
+            "skill.trajectory_consent.revoke".to_owned(),
+            actor,
+            serde_json::json!({"skill_id": "demo"}),
+        )
+    );
+}
+
+/// Bridge (ACP/MCP), component-runtime and creative tokens never grant the
+/// consent, even a component token that carries the operation itself.
+#[tokio::test]
+async fn trajectory_consent_grant_refuses_bridge_component_and_creative_tokens() {
+    use crate::capabilities::{Audience, unix_now};
+    use crate::enroll_api::BridgeRole;
+    let (state, _, creative) = tests::capability_state().await;
+    seed_skill_pair(&state).await;
+    let authority = state.first_party.as_ref().unwrap();
+    let store = state.capabilities.as_ref().unwrap();
+    let mut tokens = vec![("creative".to_owned(), creative)];
+    for role in [BridgeRole::Acp, BridgeRole::Mcp] {
+        let mut peer = test_peer("daemon-test");
+        peer.bridge = Some(role);
+        let issued = authority.issue(&peer).unwrap();
+        tokens.push((format!("{role:?}"), issued.secret.to_string()));
+    }
+    let shell = authority.issue(&test_peer("daemon-test")).unwrap();
+    let mut claims = store
+        .authenticate_bearer(&shell.secret, unix_now())
+        .unwrap()
+        .claims;
+    assert!(
+        claims
+            .allowed_operations
+            .contains(&crate::capabilities::Operation::SkillTrajectoryConsent)
+    );
+    claims.capability_id = "component".to_owned();
+    claims.audience = Audience::ComponentRuntime;
+    claims.first_party = None;
+    tokens.push((
+        "component".to_owned(),
+        store.insert(claims).unwrap().into_bearer_parts().0,
+    ));
+    let router = build_router(state.clone());
+    for (name, token) in &tokens {
+        let refused = router
+            .clone()
+            .oneshot(request(token, "PUT", TRAJECTORY_CONSENT, "", None))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{name}");
+        assert_eq!(error_code(refused).await, "forbidden", "{name}");
+    }
+    assert!(consent_audit(&state).await.is_empty());
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM skill_trajectory_consents")
+        .fetch_one(agent24_store::test_hooks::pool(&state.store))
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}

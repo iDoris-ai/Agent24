@@ -107,6 +107,7 @@ async fn upgrading_from_0035_leaves_old_rows_unchanged() {
         "skill_eval_result",
         "skill_activation",
         "run_skill_pin",
+        "skill_trajectory_consents",
     ] {
         let count: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))

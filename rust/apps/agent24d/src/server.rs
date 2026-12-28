@@ -503,6 +503,12 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         )
         .route("/api/v1/skills/{id}", get(crate::skill_routes::get_skill))
         .route(
+            "/api/v1/skills/{id}/trajectory-consent",
+            get(crate::skill_routes::get_trajectory_consent)
+                .put(crate::skill_routes::grant_trajectory_consent)
+                .delete(crate::skill_routes::revoke_trajectory_consent),
+        )
+        .route(
             "/api/v1/skills/{id}/activate",
             post(crate::skill_routes::post_skill_activate),
         )
