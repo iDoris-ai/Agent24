@@ -1,10 +1,12 @@
 //! Kiwix publishes tarballs outside the signed GitHub release format. Only the
 //! embedded lock supplies starting URLs. Kiwix can redirect to regional HTTPS mirrors.
 
-pub(super) mod packs;
-
-use super::{DownloadError, InstallError, ResidentError, Run};
+use super::{
+    DownloadError, InstallError, ResidentError, Run,
+    content::{ContentCatalog, ContentItem, https_client},
+};
 use crate::integrity::{clean_path, set_unix_mode, sha256_hex};
+use crate::lock::Localized;
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 use std::{
@@ -42,8 +44,8 @@ struct Pack {
     sha256: String,
     lang: String,
     default: bool,
-    title: BTreeMap<String, String>,
-    summary: BTreeMap<String, String>,
+    title: Localized,
+    summary: Localized,
     file: String,
     bytes: u64,
 }
@@ -54,7 +56,6 @@ pub(super) struct Ark {
     pub run: Run,
     asset: Runtime,
     content: Vec<Pack>,
-    downloads: std::sync::Mutex<packs::Downloads>,
 }
 
 impl Ark {
@@ -66,8 +67,29 @@ impl Ark {
             run: lock.run,
             asset,
             content: lock.content,
-            downloads: Default::default(),
         }))
+    }
+
+    /// The private lock's packs as the kernel's generic content catalog.
+    pub fn catalog(&self) -> ContentCatalog {
+        ContentCatalog {
+            dir: "library".into(),
+            items: self
+                .content
+                .iter()
+                .map(|pack| ContentItem {
+                    id: pack.id.clone(),
+                    file: pack.file.clone(),
+                    lang: Some(pack.lang.clone()),
+                    default: pack.default,
+                    name: pack.title.clone(),
+                    summary: pack.summary.clone(),
+                    bytes: pack.bytes,
+                    url: pack.url.clone(),
+                    sha256: pack.sha256.clone(),
+                })
+                .collect(),
+        }
     }
 
     pub fn installed(&self, base: &Path) -> bool {
@@ -97,8 +119,6 @@ impl Ark {
                 "Ark runtime missing or stale".into(),
             ));
         }
-        // kiwix-serve reads the library only at startup.
-        self.downloads().needs_restart = false;
         let library = base.join("library");
         let mut args: Vec<_> = self
             .content
@@ -123,31 +143,8 @@ impl Ark {
 }
 
 impl Runtime {
-    fn client() -> reqwest::ClientBuilder {
-        reqwest::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                // The starting URL counts as the first previous URL.
-                if attempt.previous().len() > 5 {
-                    return attempt.stop();
-                }
-                #[cfg(test)]
-                if attempt.previous().first().is_some_and(|start| {
-                    start.host_str() == Some("127.0.0.1")
-                        && start.origin() == attempt.url().origin()
-                }) {
-                    return attempt.follow();
-                }
-                if attempt.url().scheme() == "https" {
-                    attempt.follow()
-                } else {
-                    attempt.stop()
-                }
-            }))
-    }
-
     async fn download(&self) -> Result<Vec<u8>, DownloadError> {
-        let builder = Self::client();
+        let builder = https_client();
         #[cfg(test)]
         let builder = if self.url.starts_with("http://127.0.0.1:") {
             builder.no_proxy().https_only(false)

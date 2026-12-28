@@ -682,6 +682,159 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /components/{id}/content:
+    get:
+      operationId: listComponentContent
+      tags: [components]
+      summary: List the content a component declares, installation state, current download and last failure
+      x-cli: agent24 components content list <id> --json
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      description: |
+        The downloadable data files declared by the component's lock. An item is
+        installed when its file exists with the declared size. Source URLs are not
+        returned. Unknown components and components that declare no content
+        return 404. Does not start the component.
+      responses:
+        "200":
+          description: Current content status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentContentStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /components/{id}/content/{item}/download:
+    post:
+      operationId: downloadComponentContent
+      tags: [components]
+      summary: Download a declared content item and verify its size and SHA-256 before installation
+      x-cli: agent24 components content download <id> <item> --json
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: item
+          in: path
+          required: true
+          schema: { type: string }
+      description: |
+        Only item ids from the component's lock are accepted; the lock fixes the
+        URL and the file name. Poll listComponentContent for byte counts and
+        completion. Network interruptions and cancellation preserve partial data
+        for a resumed download. Size and digest mismatches discard it and set
+        last_error. Does not start the component.
+      responses:
+        "200":
+          description: Item already installed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentContentStatus"
+        "202":
+          description: Download started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentContentStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: content_download_in_progress (the component is already downloading an item)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: shutting_down
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /components/{id}/content/{item}/cancel:
+    post:
+      operationId: cancelComponentContentDownload
+      tags: [components]
+      summary: Request cancellation and keep the partial file for resuming
+      x-cli: agent24 components content cancel <id> <item> --json
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: item
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Current content status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentContentStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /components/{id}/content/{item}:
+    delete:
+      operationId: removeComponentContent
+      tags: [components]
+      summary: Delete an installed content item and any partial download
+      x-cli: agent24 components content remove <id> <item> --json
+      x-operation-level: elevated
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: item
+          in: path
+          required: true
+          schema: { type: string }
+      description: |
+        A running component keeps what it loaded at startup; needs_restart is set.
+        Does not stop or start the component.
+      responses:
+        "200":
+          description: Current content status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComponentContentStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: content_download_in_progress (this item is being downloaded)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: content_storage_failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /components/ark/packs:
     get:
       operationId: listArkPacks
@@ -7345,6 +7498,54 @@ components:
             anyOf:
               - $ref: "#/components/schemas/ComponentView"
               - $ref: "#/components/schemas/ComponentRedactedView"
+    ComponentContentText:
+      type: object
+      required: [zh, en, th]
+      properties:
+        zh: { type: string }
+        en: { type: string }
+        th: { type: string }
+
+    ComponentContentItem:
+      type: object
+      required: [id, file, default, name, summary, bytes, installed]
+      properties:
+        id: { type: string }
+        file: { type: string }
+        lang: { type: string }
+        default: { type: boolean }
+        name:
+          $ref: "#/components/schemas/ComponentContentText"
+        summary:
+          $ref: "#/components/schemas/ComponentContentText"
+        bytes: { type: integer, format: int64, minimum: 0 }
+        installed: { type: boolean }
+
+    ComponentContentStatus:
+      type: object
+      required: [items, needs_restart]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ComponentContentItem"
+        needs_restart:
+          type: boolean
+          description: Content changed since the component last started.
+        download:
+          type: object
+          required: [item, received_bytes, total_bytes]
+          properties:
+            item: { type: string }
+            received_bytes: { type: integer, format: int64, minimum: 0 }
+            total_bytes: { type: integer, format: int64, minimum: 0 }
+        last_error:
+          type: object
+          required: [item, message]
+          properties:
+            item: { type: string }
+            message: { type: string }
+
     ArkPackText:
       type: object
       required: [en, zh, th]

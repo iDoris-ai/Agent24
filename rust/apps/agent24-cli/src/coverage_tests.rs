@@ -618,6 +618,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn components_content_cli_uses_the_generic_routes() {
+        let (base, hits) = stub_sequence(vec![
+            ("200 OK", r#"{"items":[]}"#),
+            (
+                "202 Accepted",
+                r#"{"download":{"item":"item-1","received_bytes":1,"total_bytes":2}}"#,
+            ),
+            ("200 OK", r#"{"items":[{"id":"item-1","installed":true}]}"#),
+            ("200 OK", r#"{"items":[]}"#),
+            ("200 OK", r#"{"items":[]}"#),
+        ]);
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: None,
+        };
+        for args in [
+            "list demo --json",
+            "download demo item-1",
+            "cancel demo item-1",
+            "remove demo item-1",
+        ] {
+            let cli = Cli::try_parse_from(
+                ["agent24", "components", "content"]
+                    .into_iter()
+                    .chain(args.split_whitespace()),
+            )
+            .unwrap();
+            let Command::Components {
+                action: ComponentsAction::Content { action, json },
+            } = cli.command
+            else {
+                panic!()
+            };
+            component_content::execute(&ep, action, json).await.unwrap();
+        }
+        let requests = hits.join().unwrap();
+        for (request, expected) in requests.iter().zip([
+            "GET /api/v1/components/demo/content ",
+            "POST /api/v1/components/demo/content/item-1/download ",
+            "GET /api/v1/components/demo/content ",
+            "POST /api/v1/components/demo/content/item-1/cancel ",
+            "DELETE /api/v1/components/demo/content/item-1 ",
+        ]) {
+            assert!(request.starts_with(expected), "{request}");
+        }
+        for bad in [
+            ["remove", "demo", "../other"],
+            ["remove", "../other", "item-1"],
+            ["download", "Demo", "item-1"],
+        ] {
+            let args = ["agent24", "components", "content"].into_iter().chain(bad);
+            assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn ark_packs_cli_uses_the_component_routes() {
         let (base, hits) = stub_sequence(vec![
             ("200 OK", r#"{"packs":[]}"#),
