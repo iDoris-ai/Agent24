@@ -2,6 +2,8 @@
 
 索引：[ADR 索引](../adr/README.md)・本页是架构总入口
 
+> **唯一标准：[Agent24 架构标准 v1.0](ARCHITECTURE-v1.0.md)**（2026-12-27）。本页列出的其他架构文档与它冲突时，以它为准。每次更新新建一个带版本号的文件（`ARCHITECTURE-v1.1.md`、`ARCHITECTURE-v2.0.md`），旧文件不改不删，这里只指向最新一版。改法和内核演进方向见 [内核演进与模块接入方案 v1.0](EVOLUTION-v1.0.md)，执行分片见 [重构分片计划 v1.0](REFACTOR-PLAN-v1.0.md)。
+
 这里是看 Agent24 架构的首页。不用在 `docs/architecture/` 和 `docs/adr/` 之间来回找，从这一页出发，两边互相链接。
 
 ## architecture 和 ADR 的分工
