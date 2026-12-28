@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useT } from '../../i18n'
-import { getStatus, type IdorisStatus } from '../../components/idoris/api'
+import { localChatModelIds, type IdorisStatus } from '../../components/idoris/api'
 import { idorisMessages } from '../../components/idoris/IdorisPanel.i18n'
 import { settingsMessages } from '../Settings.i18n'
 import { isChatModelId } from './chatModels'
@@ -47,12 +47,6 @@ function isObject(data: unknown): data is Record<string, unknown> {
   return data !== null && typeof data === 'object' && !Array.isArray(data)
 }
 
-function localChatModelIds(data: unknown): string[] | null {
-  if (!isObject(data) || !Array.isArray(data.models)) return null
-  return data.models.flatMap((entry: unknown) =>
-    isObject(entry) && typeof entry.omlx_id === 'string' && (entry.kind === 'chat' || entry.kind === 'vision') ? [entry.omlx_id] : [])
-}
-
 type Recommendation = { modelId: string; installed: boolean; sizeBytes: number | null; reason: string }
 
 function parseRecommendation(data: unknown): Recommendation | null {
@@ -78,7 +72,7 @@ function chatModelIds(data: unknown): { ids: string[]; defaultModel: string } {
 }
 
 /** Models tab: the chat-model list and the default come only from the daemon.
- *  iDoris status is read-only. Custom upstreams are iDoris's (ID-4). */
+ *  Custom upstreams are managed by iDoris (ID-4). */
 export function ModelServiceSettings(): JSX.Element {
   const t = useT(settingsMessages)
   const idorisT = useT(idorisMessages)
@@ -91,7 +85,6 @@ export function ModelServiceSettings(): JSX.Element {
   // answers 409 to a second change meanwhile. One at a time, and say so.
   const [saving, setSaving] = useState<string | null>(null)
   const [idorisState, setIdorisState] = useState<IdorisStatus['state'] | null>(null)
-  const [idorisUnavailable, setIdorisUnavailable] = useState(false)
 
   useEffect(() => { void load() }, [])
 
@@ -121,14 +114,6 @@ export function ModelServiceSettings(): JSX.Element {
     } catch {
       setDaemonOffline(true)
       setModels([])
-    }
-    try {
-      const status = await getStatus()
-      setIdorisState(status.state)
-      setIdorisUnavailable(false)
-    } catch {
-      setIdorisState(null)
-      setIdorisUnavailable(true)
     }
   }
 
@@ -162,17 +147,16 @@ export function ModelServiceSettings(): JSX.Element {
     ? [...models, recommendation.modelId] : models
   const reasonKey = Object.entries(REASONS).find(([code]) => code === recommendation?.reason)?.[1]
 
-  const shownState = idorisUnavailable ? null : idorisState
   return (
     <>
-      <IdorisReadiness />
+      <IdorisReadiness onState={setIdorisState} />
       <SettingsGroup title={t('service.title')} description={t('service.hint')}>
         <SettingsCard>
           <SettingRow title={t('idoris.heading')}
             control={(
               <span role="status">
-                <Badge tone={shownState === null ? 'neutral' : IDORIS_TONE[shownState]}>
-                  {shownState === null ? t('idoris.unavailable') : idorisT(IDORIS_STATE[shownState])}
+                <Badge tone={idorisState === null ? 'neutral' : IDORIS_TONE[idorisState]}>
+                  {idorisState === null ? t('idoris.unavailable') : idorisT(IDORIS_STATE[idorisState])}
                 </Badge>
               </span>
             )} />
@@ -182,7 +166,7 @@ export function ModelServiceSettings(): JSX.Element {
         {saving !== null && <SettingsNotice tone="warning"><span role="status">{t('models.saving', { model: saving })}</span></SettingsNotice>}
         <h4 className="set-subtitle">{t('models.heading')}</h4>
         <SettingsCard>
-          {listedModels.length === 0 && <p className="set-empty">{t('models.empty')}</p>}
+          {listedModels.length === 0 && idorisState !== 'failed' && <p className="set-empty">{t('models.empty')}</p>}
           {listedModels.map((model) => {
             const isActive = active === model
             const recommended = recommendation?.modelId === model ? recommendation : null
@@ -209,7 +193,7 @@ export function ModelServiceSettings(): JSX.Element {
                       <p className="set-model-download">{t('models.notDownloaded', {
                         size: recommended.sizeBytes === null ? t('models.unknownSize') : t('models.approxSize', { size: (recommended.sizeBytes / 1_000_000_000).toFixed(1) }),
                       })}</p>
-                      <p>{t('models.downloadSoon')}</p>
+                      <p>{t('models.addInIdoris')}</p>
                     </>
                   )}
                 </div>

@@ -2311,89 +2311,100 @@ async fn an_older_bundled_version_with_invalid_fields_is_still_rejected() {
     }
 }
 
-/// `~/.omlx/models` laid out like David's MacBook (11-26): every model one organisation
-/// folder down, which iDoris v0.6.0 `models local` does not see.
-fn nested_models_dir(x: &ConnectedFixture) -> PathBuf {
-    let dir = x.f.host.root.join("omlx-models");
-    for model in ["Qwen3-8B-4bit", "bge-m3-mlx-fp16"] {
-        let path = dir.join("mlx-community").join(model);
-        fs::create_dir_all(&path).unwrap();
-        fs::write(path.join("config.json"), "{}").unwrap();
+#[test]
+fn chat_model_names_match_desktop_exclusions() {
+    for id in [
+        "FLUX.1",
+        "GLM-OCR",
+        "F5-TTS",
+        "CosyVoice2",
+        "whisper-large",
+        "paraformer-asr",
+        "Qwen3-Embedding",
+        "bge-m3",
+        "Qwen3-Reranker",
+        "Image",
+        "diffusion",
+        "sd-xl",
+        "SDXL",
+        "sd3-xl",
+        "Kolors",
+        "PixArt",
+        "LTX-video",
+        "CogVideo",
+        "Hunyuan-Video",
+        "HunyuanVideo",
+        "Wan2.1",
+        "wan-2",
+        "vits",
+        "Bark",
+        "gte-large",
+        "e5-base",
+        "Qwen3-VL",
+        "org/VL-model",
+    ] {
+        assert!(!is_chat_model_id(id), "{id}");
     }
-    // Not models: no config.json, a dot folder, and a symlinked model.
-    fs::create_dir_all(dir.join("mlx-community/partial-download")).unwrap();
-    fs::create_dir_all(dir.join(".cache/hidden-model")).unwrap();
-    fs::write(dir.join(".cache/hidden-model/config.json"), "{}").unwrap();
-    std::os::unix::fs::symlink(
-        dir.join("mlx-community/Qwen3-8B-4bit"),
-        dir.join("mlx-community/linked-model"),
-    )
-    .unwrap();
-    dir
+    for id in ["Qwen3-8B-4bit", "model-VLight", "model-e50", "model_bark"] {
+        assert!(is_chat_model_id(id), "{id}");
+    }
 }
 
 #[tokio::test]
-async fn candidates_add_models_one_folder_down_when_the_idoris_scan_finds_no_chat_model() {
-    let mut x = ConnectedFixture::new().await;
+async fn candidates_require_both_a_chat_kind_and_a_desktop_chat_name() {
+    let x = ConnectedFixture::new().await;
     x.installed().await;
     x.scenario(json!({"local_models": [
-        {"omlx_id":"bge-m3-mlx-fp16", "kind":"embedding", "size_bytes":42}
+        {"omlx_id":"ordinary", "kind":"embedding"},
+        {"omlx_id":"Qwen3-Reranker", "kind":"chat"},
+        {"omlx_id":"org/model-VL", "kind":"vision"},
+        {"omlx_id":"org/model", "kind":"vision"}
     ]}));
-    let dir = nested_models_dir(&x);
-    Arc::get_mut(&mut x.f.host).unwrap().omlx_models_dir = Some(dir);
     let discovery = x.f.host.candidates(None).await.unwrap();
-    assert_eq!(discovery.candidates[0].models, ["Qwen3-8B-4bit"]);
-    // The endpoint is still left to iDoris's own discovery.
-    assert_eq!(discovery.candidates[0].endpoint, "");
+    let models = &discovery.candidates[0].models;
+    assert_eq!(models, &["org/model"]);
 }
 
 #[tokio::test]
-async fn candidates_keep_the_idoris_scan_when_it_finds_a_chat_model() {
-    let mut x = ConnectedFixture::new().await;
-    x.installed().await;
-    let dir = nested_models_dir(&x);
-    Arc::get_mut(&mut x.f.host).unwrap().omlx_models_dir = Some(dir);
-    let discovery = x.f.host.candidates(None).await.unwrap();
-    assert_eq!(discovery.candidates[0].models, ["real-model"]);
+async fn bootstrap_skips_misclassified_embedding_when_recommendation_is_missing() {
+    let _serial = BOOTSTRAP_SERIAL.lock().await;
+    let x = ConnectedFixture::new().await;
+    x.scenario(json!({
+        "recommendation": {"model_id":"not-installed", "installed":false},
+        "local_models": [
+            {"omlx_id":"Qwen3-Embedding", "kind":"chat"},
+            {"omlx_id":"real-model", "kind":"chat"}
+        ]
+    }));
+    x.f.host.bootstrap_core().await.unwrap();
+    let daily = x.f.host.daily_model().await;
+    x.f.host.shutdown().await.unwrap();
+    assert_eq!(daily.as_deref(), Some("real-model"));
 }
 
 #[tokio::test]
-async fn candidates_stay_empty_without_models_in_either_layout() {
-    let mut x = ConnectedFixture::new().await;
-    x.installed().await;
-    x.scenario(json!({"local_models": []}));
-    Arc::get_mut(&mut x.f.host).unwrap().omlx_models_dir = Some(x.f.host.root.join("missing"));
+async fn bootstrap_leaves_misclassified_embedding_only_inventory_unconfigured() {
+    let _serial = BOOTSTRAP_SERIAL.lock().await;
+    let x = ConnectedFixture::new().await;
+    x.scenario(json!({"local_models": [{"omlx_id":"Qwen3-Embedding", "kind":"chat"}]}));
+    let result = x.f.host.bootstrap_core().await;
+    let daily = x.f.host.daily_model().await;
     let discovery = x.f.host.candidates(None).await.unwrap();
+    x.f.host.shutdown().await.unwrap();
+    assert_eq!(result, Err(Code::OmlxUnreachable));
+    assert!(daily.is_none());
     assert!(discovery.candidates[0].models.is_empty());
 }
 
-/// Managed setup only knows `~/.omlx/models/<model>`, so the automatic choice skips
-/// the models one organisation folder down even though they are still listed.
 #[tokio::test]
-async fn bootstrap_does_not_pick_models_one_folder_down() {
+async fn bootstrap_does_not_invent_models_when_idoris_reports_none() {
     let _serial = BOOTSTRAP_SERIAL.lock().await;
-    let mut x = ConnectedFixture::new().await;
+    let x = ConnectedFixture::new().await;
     x.scenario(json!({"local_models": []}));
-    let dir = nested_models_dir(&x);
-    Arc::get_mut(&mut x.f.host).unwrap().omlx_models_dir = Some(dir);
     assert_eq!(x.f.host.bootstrap_core().await, Err(Code::OmlxUnreachable));
-    assert_eq!(
-        x.f.host.candidates(None).await.unwrap().candidates[0].models,
-        ["Qwen3-8B-4bit"]
-    );
+    let discovery = x.f.host.candidates(None).await.unwrap();
+    assert!(discovery.candidates[0].models.is_empty());
     assert!(x.f.host.daily_model().await.is_none());
-    assert!(x.keys().is_empty());
-    x.f.host.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn bootstrap_prefers_the_flat_model_over_one_folder_down() {
-    let _serial = BOOTSTRAP_SERIAL.lock().await;
-    let mut x = ConnectedFixture::new().await;
-    let dir = nested_models_dir(&x);
-    Arc::get_mut(&mut x.f.host).unwrap().omlx_models_dir = Some(dir);
-    x.f.host.bootstrap_core().await.unwrap();
-    assert_eq!(x.f.host.daily_model().await.as_deref(), Some("real-model"));
     x.f.host.shutdown().await.unwrap();
 }
 
