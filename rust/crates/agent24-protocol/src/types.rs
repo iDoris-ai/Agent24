@@ -946,7 +946,7 @@ pub enum ScheduleSpec {
 pub enum ScheduleAction {
     AgentRun {
         prompt: String,
-        /// Null = each firing creates a transient run
+        /// Omitted or null reuses the schedule's own session across firings.
         #[serde(default)]
         session_id: Option<String>,
         #[serde(default)]
