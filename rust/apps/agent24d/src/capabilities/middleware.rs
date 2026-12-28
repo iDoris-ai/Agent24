@@ -7,6 +7,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use super::route_policy::LegacyElevation;
 use crate::server::{AppState, error_response};
 
 /// Bearer-token gate for everything except `GET /api/v1/health`
@@ -65,115 +66,10 @@ fn host_only_route(method: &Method, path: &str) -> bool {
             && matches!(path, "/api/v1/inbound/allowlist" | "/api/v1/inbound/policy"))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LegacyDenial {
-    ElevationUnavailable,
-    Forbidden,
-    Downstream,
-}
-
-/// 拒绝。★ 为 #2353 的五项。其余保留原有错误码及拒绝位置。
-#[rustfmt::skip]
-const LEGACY_DENIED: &[((&str, &str), LegacyDenial)] = &[
-    // ★ 旧令牌没有桌面确认通道。
-    (("DELETE", "/api/v1/standing-grants/{id}"), LegacyDenial::ElevationUnavailable),
-    (("PUT", "/api/v1/tool-overrides/{pattern}"), LegacyDenial::ElevationUnavailable),
-    (("DELETE", "/api/v1/tool-overrides/{pattern}"), LegacyDenial::ElevationUnavailable),
-    (("PUT", "/api/v1/memory/settings"), LegacyDenial::ElevationUnavailable),
-    (("POST", "/api/v1/os/{name}/commands/{command}"), LegacyDenial::ElevationUnavailable),
-    // 原有中间件拒绝。
-    (("PUT", "/api/v1/models/default"), LegacyDenial::Forbidden),
-    (("PUT", "/api/v1/modules/{name}/read-dir"), LegacyDenial::Forbidden),
-    (("DELETE", "/api/v1/modules/{name}/read-dir"), LegacyDenial::Forbidden),
-    (("POST", "/api/v1/comm/identity/export"), LegacyDenial::Forbidden),
-    (("POST", "/api/v1/comm/identity/import"), LegacyDenial::Forbidden),
-    (("PUT", "/api/v1/inbound/allowlist"), LegacyDenial::Forbidden),
-    (("PUT", "/api/v1/inbound/policy"), LegacyDenial::Forbidden),
-    (("POST", "/api/v1/skills/{id}/activate"), LegacyDenial::Forbidden),
-    // 原处理器拒绝，保留其校验顺序和 403、404、409 等响应。
-    (("POST", "/api/v1/capabilities/creative"), LegacyDenial::Downstream),
-    (("POST", "/api/v1/capabilities/bridge"), LegacyDenial::Downstream),
-    (("POST", "/api/v1/capabilities/{capability_id}/revoke"), LegacyDenial::Downstream),
-    (("POST", "/api/v1/os/{name}/delegation"), LegacyDenial::Downstream),
-    (("POST", "/api/v1/os/{name}/kernel-consent"), LegacyDenial::Downstream),
-    (("POST", "/api/v1/os/{name}/bundled-install"), LegacyDenial::Downstream),
-    (("PUT", "/api/v1/host/knowledge/bindings/{binding_id}"), LegacyDenial::Downstream),
-    (("DELETE", "/api/v1/host/knowledge/bindings/{binding_id}"), LegacyDenial::Downstream),
-    (("PUT", "/api/v1/host/knowledge/bindings/{binding_id}/credential"), LegacyDenial::Downstream),
-    (("DELETE", "/api/v1/host/knowledge/bindings/{binding_id}/credential"), LegacyDenial::Downstream),
-];
-
-/// 历史放行（待裁决）。这仅记录历史行为，不代表认可。
-/// 待作者裁决「无桌面时的确认方式」后统一处理。
-#[rustfmt::skip]
-const LEGACY_HISTORICAL: &[(&str, &str)] = &[
-    ("POST", "/api/v1/components/{id}/install"),
-    ("POST", "/api/v1/components/{id}/start"),
-    ("POST", "/api/v1/components/{id}/stop"),
-    ("DELETE", "/api/v1/components/ark/packs/{pack}"),
-    ("POST", "/api/v1/idoris/install"),
-    ("POST", "/api/v1/idoris/connect"),
-    ("GET", "/api/v1/idoris/omlx/candidates"),
-    ("POST", "/api/v1/idoris/start"),
-    ("POST", "/api/v1/idoris/stop"),
-    ("POST", "/api/v1/idoris/operations/{id}/cancel"),
-    ("POST", "/api/v1/module-consents/modules/{module}/tools/{tool}"),
-    ("POST", "/api/v1/module-consents/modules/{module}/tools"),
-    ("POST", "/api/v1/approvals/{id}"),
-    ("POST", "/api/v1/module-approvals/{id}"),
-    ("POST", "/api/v1/schedules"),
-    ("PATCH", "/api/v1/schedules/{id}"),
-    ("DELETE", "/api/v1/schedules/{id}"),
-    ("POST", "/api/v1/schedules/{id}/run_now"),
-    ("POST", "/api/v1/schedules/{id}/suspend"),
-    ("POST", "/api/v1/schedules/{id}/resume"),
-    ("POST", "/api/v1/attached"),
-    ("DELETE", "/api/v1/attached/{name}"),
-    ("PATCH", "/api/v1/attached/{name}"),
-    ("PUT", "/api/v1/os/trusted-teams/{team}"),
-    ("DELETE", "/api/v1/os/trusted-teams/{team}"),
-    ("PATCH", "/api/v1/os/{name}"),
-    ("POST", "/api/v1/os/{name}/adopt"),
-    ("POST", "/api/v1/comm/install"),
-    ("POST", "/api/v1/comm/identity"),
-    ("POST", "/api/v1/comm/identity/default"),
-    ("POST", "/api/v1/comm/unlock"),
-    ("POST", "/api/v1/comm/contact"),
-    ("PATCH", "/api/v1/comm/contact/{name}"),
-    ("DELETE", "/api/v1/comm/contact/{name}"),
-    ("PUT", "/api/v1/comm/relay"),
-    ("POST", "/api/v1/comm/relay/probe"),
-    ("POST", "/api/v1/comm/import"),
-    ("POST", "/api/v1/comm/daemon/start"),
-    ("POST", "/api/v1/comm/daemon/stop"),
-    ("POST", "/api/v1/comm/send"),
-    ("POST", "/api/v1/comm/outbox/{event_id}/retry"),
-    ("POST", "/api/v1/comm/groupchat"),
-    ("POST", "/api/v1/comm/groupchat/{group_id}/messages"),
-    ("POST", "/api/v1/comm/groupchat/{group_id}/messages/{logical_id}/retry"),
-    ("POST", "/api/v1/comm/groupchat/invites/{invite_id}/accept"),
-];
-
-/// 明确保留的四项豁免，供 CLI 停机、卸载和 Comm 维护使用。
-const LEGACY_EXCEPTIONS: &[(&str, &str)] = &[
-    // CLI daemon stop and desktop takeover of a CLI-started daemon.
-    ("POST", "/api/v1/shutdown"),
-    // Uninstall must stop a live module without persisting a disabled entry.
-    ("POST", "/api/v1/os/{name}/stop"),
-    // CLI-only maintenance. Neither has a shell elevation summary or desktop IPC.
-    ("POST", "/api/v1/comm/inbox/pull"),
-    ("POST", "/api/v1/comm/outbox/clear"),
-];
-
-fn legacy_denial(route: (&str, &str)) -> Option<LegacyDenial> {
-    if let Some((_, reason)) = LEGACY_DENIED.iter().find(|(entry, _)| *entry == route) {
-        return Some(*reason);
-    }
-    if LEGACY_HISTORICAL.contains(&route) || LEGACY_EXCEPTIONS.contains(&route) {
-        return None;
-    }
-    // 未归类的 Elevated 路由一律拒绝，目录测试要求显式归类。
-    Some(LegacyDenial::ElevationUnavailable)
+/// 旧令牌模式对 Elevated 路由的处理写在 route_policy 的每条路由行上
+/// （`LegacyElevation`）。未写明的运行时一律按 `Unavailable` 拒绝。
+fn legacy_elevation(policy: &super::RoutePolicy) -> LegacyElevation {
+    policy.legacy.unwrap_or(LegacyElevation::Unavailable)
 }
 
 /// `/api/v1/components/{id}/report`: the desktop's status push (ADR-038 D5).
@@ -205,15 +101,15 @@ async fn legacy_auth(state: AppState, req: Request<Body>, next: Next) -> Respons
             .get::<MatchedPath>()
             .and_then(|path| super::route_policy::find_policy(req.method(), path.as_str()))
             .filter(|policy| policy.level == super::AssuranceLevel::Elevated)
-            .and_then(|policy| legacy_denial((policy.method, policy.template)));
-        if denial == Some(LegacyDenial::ElevationUnavailable) {
+            .map(legacy_elevation);
+        if denial == Some(LegacyElevation::Unavailable) {
             return error_response(
                 StatusCode::FORBIDDEN,
                 "elevation_unavailable",
                 "Legacy tokens cannot elevate. Use an enrolled first-party session or the desktop host.",
             );
         }
-        if denial == Some(LegacyDenial::Forbidden)
+        if denial == Some(LegacyElevation::Forbidden)
             || host_only_route(req.method(), req.uri().path())
         {
             return error_response(
@@ -976,26 +872,26 @@ mod legacy_tests {
     use tower::ServiceExt;
 
     fn check_catalog(policies: &[crate::capabilities::RoutePolicy]) {
-        let mut classified = std::collections::BTreeSet::new();
-        for route in LEGACY_DENIED
-            .iter()
-            .map(|&(route, _)| route)
-            .chain(LEGACY_HISTORICAL.iter().copied())
-            .chain(LEGACY_EXCEPTIONS.iter().copied())
-        {
-            assert!(classified.insert(route), "重复归类 {route:?}");
-        }
-        for policy in policies
-            .iter()
-            .filter(|p| p.level == AssuranceLevel::Elevated)
-        {
+        for policy in policies {
             let route = (policy.method, policy.template);
-            assert!(
-                classified.remove(&route),
-                "新增 Elevated 路由必须显式归类 {route:?}"
-            );
+            if policy.level == AssuranceLevel::Elevated {
+                assert!(
+                    policy.legacy.is_some(),
+                    "新增 Elevated 路由必须显式归类 {route:?}"
+                );
+            } else {
+                assert!(policy.legacy.is_none(), "非 Elevated 不应带归类 {route:?}");
+            }
         }
-        assert!(classified.is_empty(), "非 Elevated 或失效项 {classified:?}");
+    }
+
+    fn with_legacy(
+        pick: impl Fn(LegacyElevation) -> bool,
+    ) -> Vec<&'static crate::capabilities::RoutePolicy> {
+        policies()
+            .iter()
+            .filter(|p| p.legacy.is_some_and(&pick))
+            .collect()
     }
 
     #[test]
@@ -1007,10 +903,8 @@ mod legacy_tests {
             .find(|p| p.level == AssuranceLevel::Elevated)
             .unwrap();
         extra.template = "/api/v1/future";
-        assert_eq!(
-            legacy_denial((extra.method, extra.template)),
-            Some(LegacyDenial::ElevationUnavailable)
-        );
+        extra.legacy = None;
+        assert_eq!(legacy_elevation(&extra), LegacyElevation::Unavailable);
         catalog.push(extra);
         check_catalog(&catalog);
     }
@@ -1026,7 +920,7 @@ mod legacy_tests {
     #[tokio::test]
     async fn legacy_elevation_catalog() {
         check_catalog(policies());
-        assert_eq!(LEGACY_DENIED.len(), 23);
+        assert_eq!(with_legacy(LegacyElevation::is_denied).len(), 23);
         assert_eq!(
             policies()
                 .iter()
@@ -1034,14 +928,17 @@ mod legacy_tests {
                 .count(),
             72
         );
-        assert_eq!(LEGACY_HISTORICAL.len(), 45);
-        assert_eq!(LEGACY_EXCEPTIONS.len(), 4);
+        let historical = with_legacy(|l| l == LegacyElevation::Historical);
+        let exempt = with_legacy(|l| l == LegacyElevation::Exempt);
+        assert_eq!(historical.len(), 45);
+        assert_eq!(exempt.len(), 4);
         let state = crate::server::tests::state().await;
         // Exercise the original bearer contract without running any business handler.
-        for &(method, template) in LEGACY_HISTORICAL
+        for (method, template) in historical
             .iter()
-            .chain(LEGACY_EXCEPTIONS)
-            .chain(&[("GET", "/api/v1/models")])
+            .chain(&exempt)
+            .map(|p| (p.method, p.template))
+            .chain([("GET", "/api/v1/models")])
         {
             let app: Router = Router::new()
                 .route(
@@ -1073,7 +970,8 @@ mod legacy_tests {
             agent24_comm::router(agent24_comm::CommState::unconfigured("test")),
         );
         let app = crate::server::build_router_with_modules(state, comm);
-        for &((method, template), _) in LEGACY_DENIED {
+        for policy in with_legacy(LegacyElevation::is_denied) {
+            let (method, template) = (policy.method, policy.template);
             let (status, code) = match template {
                 "/api/v1/standing-grants/{id}"
                 | "/api/v1/tool-overrides/{pattern}"
