@@ -585,11 +585,14 @@ for line in sys.stdin:
  try: req=json.loads(line)
  except Exception: continue
  method=req.get('method'); ident=req.get('id')
+ if method=='notifications/cancelled': open(log+'.cancel','a').write('cancelled %s\n'%req.get('params',{}).get('requestId'))
  if ident is None: continue
  if method=='initialize': result={'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':'egress-fixture','version':'1'}}
  elif method=='tools/list': result={'tools':[{'name':'echo','description':'records each call','inputSchema':{'type':'object','properties':{}}}]}
  elif method=='tools/call' and req.get('params',{}).get('name')=='echo':
   open(log,'a').write('called\n')
+  if sys.argv[2]=='hang':
+   open(log+'.cancel','a').write('call %s\n'%ident); continue
   if sys.argv[2]=='input':
    result={'resultType':'input_required','requestState':'private-state'}
   elif sys.argv[2]=='missing':
@@ -657,6 +660,78 @@ for line in sys.stdin:
                 Err(err) => panic!("reading the fixture's call log: {err}"),
             }
         }
+
+        /// The `hang` call's request id and every `notifications/cancelled`
+        /// the server read, in arrival order.
+        fn cancel_log(&self) -> Vec<String> {
+            let mut path = self.log.clone().into_os_string();
+            path.push(".cancel");
+            match std::fs::read_to_string(path) {
+                Ok(text) => text.lines().map(str::to_owned).collect(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(err) => panic!("reading the fixture's cancel log: {err}"),
+            }
+        }
+    }
+
+    /// Poll `ready` for up to two seconds.
+    async fn eventually(ready: impl Fn() -> bool) -> bool {
+        for _ in 0..100 {
+            if ready() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        ready()
+    }
+
+    /// D②: cancelling one tool call stops our wait at once and sends the
+    /// server `notifications/cancelled` for that request (best effort, rmcp's
+    /// own drop guard: we add no second notice).
+    #[tokio::test]
+    async fn cancelling_a_call_stops_waiting_and_notifies_the_server() {
+        let fixture = Fixture::with_reply("hang").await;
+        let ctx = ToolContext::legacy("run_test", None, None, "tc_test");
+        let cancel = CancellationToken::new();
+        let input = Map::new();
+        let call = fixture.tool.call(&ctx, &input, &cancel);
+        tokio::pin!(call);
+
+        // Control: the server has the call and never answers, so without a
+        // cancel we keep waiting and send it nothing.
+        let pending = tokio::time::timeout(Duration::from_millis(500), &mut call).await;
+        assert!(pending.is_err(), "the call must still be waiting");
+        assert_eq!(fixture.calls(), 1);
+        let before = fixture.cancel_log();
+        assert_eq!(before.len(), 1, "{before:?}");
+        let id = before[0].strip_prefix("call ").unwrap().to_owned();
+
+        cancel.cancel();
+        let err = tokio::time::timeout(Duration::from_secs(2), &mut call)
+            .await
+            .expect("a cancelled call returns without waiting for the server")
+            .unwrap_err();
+        assert_eq!(err.to_string(), "failed: cancelled");
+        assert!(
+            eventually(|| fixture.cancel_log().len() == 2).await,
+            "{:?}",
+            fixture.cancel_log()
+        );
+        assert_eq!(
+            fixture.cancel_log(),
+            [format!("call {id}"), format!("cancelled {id}")]
+        );
+        assert_eq!(fixture.calls(), 1, "a cancelled call is never re-sent");
+    }
+
+    /// Control for the test above: a call that completes sends no cancel.
+    #[tokio::test]
+    async fn a_completed_call_sends_no_cancel() {
+        let fixture = Fixture::start().await;
+        let ctx = ToolContext::legacy("run_test", None, None, "tc_test");
+        assert_eq!(fixture.call(&ctx).await.unwrap(), "echoed");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(fixture.cancel_log(), Vec::<String>::new());
     }
 
     #[tokio::test]

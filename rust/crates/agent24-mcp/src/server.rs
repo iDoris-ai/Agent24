@@ -35,8 +35,9 @@ use rmcp::ErrorData as McpError;
 use rmcp::ServiceExt;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    JsonObject, ListToolsResult, MetaObject, PaginatedRequestParams, ProtocolVersion,
+    ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, transport::stdio};
@@ -52,6 +53,12 @@ const RUN_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// by the `agent24 mcp` command (the CLI), which hands the result to
 /// [`Agent24Server::with_run_timeout`] — this crate itself reads no env.
 pub const RUN_TIMEOUT_ENV: &str = "AGENT24_MCP_RUN_TIMEOUT_SECS";
+/// The `_meta` key a 2026-07-28 result carries the server identity under.
+const SERVER_INFO_META_KEY: &str = "io.modelcontextprotocol/serverInfo";
+/// What a caller that cancelled `agent24_run` would be told. rmcp drops the
+/// response to a cancelled request, so this normally never reaches the wire.
+const CANCELLED_BY_CALLER: &str = "cancelled by the caller: stopped waiting (a run already \
+     started is not cancelled and may still be going on the daemon; check in Agent24)";
 
 /// Parse the override: a positive integer number of seconds; anything else
 /// (absent, zero, negative, junk) falls back to the 600s default.
@@ -147,7 +154,9 @@ impl Agent24Server {
                 Cow::Borrowed("agent24_run"),
                 Cow::Borrowed(
                     "Run a task on this machine's agent24d and return its final output. \
-                     Risky actions are approved by the host, not the caller.",
+                     Risky actions are approved by the host, not the caller. Cancelling \
+                     this call only stops waiting; a run already started keeps going on \
+                     the host.",
                 ),
                 run_schema,
             ),
@@ -292,36 +301,71 @@ impl Agent24Server {
     }
 }
 
+/// This server's self-reported identity. Without it rmcp reports its own
+/// crate name and version. Display and logging only: never an authority.
+fn server_identity() -> Implementation {
+    Implementation::new("agent24", env!("CARGO_PKG_VERSION")).with_title("Agent24")
+}
+
+/// The `_meta` a result carries: the server identity on 2026-07-28 and later
+/// (every result should name the server there, since no handshake did), and
+/// nothing on an older negotiated version, whose result shape stays as it was.
+/// Same version test rmcp uses for `resultType`.
+fn result_meta(context: &RequestContext<RoleServer>) -> Option<MetaObject> {
+    let modern = context
+        .protocol_version()
+        .is_some_and(|v| v.as_str() >= ProtocolVersion::V_2026_07_28.as_str());
+    if !modern {
+        return None;
+    }
+    let identity = serde_json::to_value(server_identity()).ok()?;
+    let mut meta = MetaObject::default();
+    meta.0.insert(SERVER_INFO_META_KEY.to_owned(), identity);
+    Some(meta)
+}
+
 impl ServerHandler for Agent24Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "agent24: run tasks on a personal agent24d (gated on the host) and \
-             inspect its tools and this bridge's runs.",
-        )
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(server_identity())
+            .with_instructions(
+                "agent24: run tasks on a personal agent24d (gated on the host) and \
+                 inspect its tools and this bridge's runs.",
+            )
     }
 
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(Self::tool_defs()))
+        let mut result = ListToolsResult::with_all_items(Self::tool_defs());
+        result.meta = result_meta(&context);
+        Ok(result)
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = request.arguments.unwrap_or_default();
-        let outcome = self.dispatch(request.name.as_ref(), &args).await;
+        // rmcp only cancels the request's token when the caller cancels; the
+        // handler has to stop itself. Dropping `dispatch` ends the run poll at
+        // once. The run is left alone: this bridge holds no right to cancel it.
+        let outcome = tokio::select! {
+            biased;
+            () = context.ct.cancelled() => Err(CANCELLED_BY_CALLER.to_owned()),
+            outcome = self.dispatch(request.name.as_ref(), &args) => outcome,
+        };
         // Tool-level failures are returned as caller-visible error results, not
         // protocol errors (which MCP clients render opaquely).
-        Ok(match outcome {
+        let mut result = match outcome {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(err) => CallToolResult::error(vec![ContentBlock::text(err)]),
-        }
-        .into())
+        };
+        result.meta = result_meta(&context);
+        Ok(result.into())
     }
 }
 
@@ -697,6 +741,278 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err, format!("run {status}: withheld by agent24d"));
         }
+    }
+
+    // ── D②: raw JSON-RPC peer (no rmcp client on the other end) ─────────────
+
+    /// The other end of the server's stdio, driven by hand-written JSON-RPC
+    /// lines, so the wire shape is checked against literals rather than
+    /// against whatever the same rmcp version happens to parse.
+    struct RawPeer {
+        lines: tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+        out: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl RawPeer {
+        fn start(server: Agent24Server) -> Self {
+            use tokio::io::AsyncBufReadExt;
+            let (server_io, client_io) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server_io);
+            let (cr, cw) = tokio::io::split(client_io);
+            let server = tokio::spawn(async move {
+                if let Ok(running) = server.serve((sr, sw)).await {
+                    let _ = running.waiting().await;
+                }
+            });
+            Self {
+                lines: tokio::io::BufReader::new(cr).lines(),
+                out: cw,
+                server,
+            }
+        }
+
+        async fn send(&mut self, message: Value) {
+            use tokio::io::AsyncWriteExt;
+            let line = format!("{message}\n");
+            self.out.write_all(line.as_bytes()).await.unwrap();
+        }
+
+        /// The next message from the server, or `None` if it stays silent
+        /// for `within`.
+        async fn next(&mut self, within: Duration) -> Option<Value> {
+            let line = tokio::time::timeout(within, self.lines.next_line())
+                .await
+                .ok()?
+                .unwrap()?;
+            Some(serde_json::from_str(&line).unwrap())
+        }
+
+        /// Send a request and return its `result`.
+        async fn request(&mut self, message: Value) -> Value {
+            let id = message["id"].clone();
+            self.send(message).await;
+            let reply = self.next(Duration::from_secs(5)).await.expect("a reply");
+            assert_eq!(reply["id"], id, "{reply}");
+            assert!(reply.get("error").is_none(), "{reply}");
+            reply["result"].clone()
+        }
+
+        /// The initialize handshake of a pre-2026-07-28 client.
+        async fn legacy_handshake(&mut self) -> Value {
+            let result = self
+                .request(json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25", "capabilities": {},
+                        "clientInfo": { "name": "raw-fixture", "version": "0" }
+                    }
+                }))
+                .await;
+            self.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+                .await;
+            result
+        }
+    }
+
+    impl Drop for RawPeer {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    fn keys(value: &Value) -> Vec<&str> {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// The per-request `_meta` a 2026-07-28 client sends in place of a handshake.
+    fn modern_meta() -> Value {
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { "name": "raw-fixture", "version": "0" },
+            "io.modelcontextprotocol/clientCapabilities": {}
+        })
+    }
+
+    fn identity() -> Value {
+        json!({ "name": "agent24", "title": "Agent24", "version": env!("CARGO_PKG_VERSION") })
+    }
+
+    /// The old handshake keeps its result shape across the SDK upgrade: no
+    /// `resultType`, no `_meta`, no cache hints. This test passes unchanged
+    /// on rmcp 3.12.1 and 3.17.0. The one intended difference from before
+    /// D② is `serverInfo`, which used to name the SDK itself.
+    #[tokio::test]
+    async fn the_legacy_handshake_keeps_its_wire_shape() {
+        let (base, _seen) = mock_daemon(r#"{"tools":["fs_read"]}"#).await;
+        let mut peer = RawPeer::start(Agent24Server::new(base, "tok".to_owned()));
+
+        let init = peer.legacy_handshake().await;
+        assert_eq!(
+            init,
+            json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": { "tools": {} },
+                "serverInfo": identity(),
+                "instructions": "agent24: run tasks on a personal agent24d (gated on the host) and inspect its tools and this bridge's runs."
+            })
+        );
+
+        let listed = peer
+            .request(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
+            .await;
+        assert_eq!(keys(&listed), ["tools"], "{listed}");
+        let tools = listed["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 3);
+        for tool in tools {
+            assert_eq!(keys(tool), ["description", "inputSchema", "name"], "{tool}");
+        }
+        assert_eq!(tools[1]["name"], "agent24_list_tools");
+        assert_eq!(
+            tools[1]["inputSchema"],
+            json!({ "type": "object", "properties": {} })
+        );
+
+        let called = peer
+            .request(json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": { "name": "agent24_list_tools", "arguments": {} }
+            }))
+            .await;
+        assert_eq!(
+            called,
+            json!({
+                "content": [{ "type": "text", "text": r#"{"tools":["fs_read"]}"# }],
+                "isError": false
+            })
+        );
+
+        let failed = peer
+            .request(json!({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": { "name": "nope", "arguments": {} }
+            }))
+            .await;
+        assert_eq!(
+            failed,
+            json!({
+                "content": [{ "type": "text", "text": "unknown tool: nope" }],
+                "isError": true
+            })
+        );
+    }
+
+    /// A 2026-07-28 client that never sends `initialize`: discovery works, and
+    /// every result names this server in `_meta` and carries `resultType`.
+    #[tokio::test]
+    async fn a_modern_client_gets_identity_and_result_type_on_every_result() {
+        let (base, _seen) = mock_daemon(r#"{"tools":["fs_read"]}"#).await;
+        let mut peer = RawPeer::start(Agent24Server::new(base, "tok".to_owned()));
+
+        let discovered = peer
+            .request(json!({
+                "jsonrpc": "2.0", "id": "d1", "method": "server/discover",
+                "params": { "_meta": modern_meta() }
+            }))
+            .await;
+        assert_eq!(discovered["resultType"], "complete", "{discovered}");
+        assert_eq!(discovered["capabilities"], json!({ "tools": {} }));
+        assert_eq!(discovered["_meta"][SERVER_INFO_META_KEY], identity());
+        let versions = discovered["supportedVersions"].as_array().unwrap();
+        for version in ["2025-11-25", "2026-07-28"] {
+            assert!(versions.contains(&json!(version)), "{versions:?}");
+        }
+
+        let listed = peer
+            .request(json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/list",
+                "params": { "_meta": modern_meta() }
+            }))
+            .await;
+        assert_eq!(listed["resultType"], "complete", "{listed}");
+        assert_eq!(listed["_meta"][SERVER_INFO_META_KEY], identity());
+        assert_eq!(listed["tools"].as_array().unwrap().len(), 3);
+
+        for (id, tool, is_error) in [(3, "agent24_list_tools", false), (4, "nope", true)] {
+            let called = peer
+                .request(json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": tool, "arguments": {}, "_meta": modern_meta() }
+                }))
+                .await;
+            assert_eq!(called["resultType"], "complete", "{called}");
+            assert_eq!(called["isError"], is_error, "{called}");
+            assert_eq!(called["_meta"][SERVER_INFO_META_KEY], identity());
+        }
+    }
+
+    fn polls(seen: &std::sync::Mutex<Vec<String>>) -> usize {
+        read_paths(seen)
+            .iter()
+            .filter(|line| line.starts_with("GET /api/v1/peer/runs/run_1 "))
+            .count()
+    }
+
+    /// A daemon whose run_1 never leaves `running`, and a raw peer that has
+    /// called `agent24_run` (request id 7) and seen the first poll go out.
+    async fn waiting_on_a_run() -> (RawPeer, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let (base, seen) = routed_daemon(full_routes(peer_run("running", false))).await;
+        let mut peer = RawPeer::start(Agent24Server::new(base, "tok".to_owned()));
+        peer.legacy_handshake().await;
+        peer.send(json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "agent24_run", "arguments": { "prompt": "do it" } }
+        }))
+        .await;
+        for _ in 0..100 {
+            if polls(&seen) > 0 {
+                return (peer, seen);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("agent24_run never polled: {:?}", read_paths(&seen));
+    }
+
+    /// D②: when the caller cancels `agent24_run`, the proxy stops polling at
+    /// once. It does not cancel the run (this bridge may not), and it sends
+    /// nothing more for the cancelled request.
+    #[tokio::test]
+    async fn a_cancelled_run_call_stops_polling_and_leaves_the_run_alone() {
+        let (mut peer, seen) = waiting_on_a_run().await;
+        peer.send(json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": { "requestId": 7, "reason": "caller gave up" }
+        }))
+        .await;
+        // Let a poll already on the wire land, then watch three intervals.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let at_cancel = polls(&seen);
+        assert!(peer.next(RUN_POLL_INTERVAL * 3).await.is_none());
+        assert_eq!(polls(&seen), at_cancel, "{:?}", read_paths(&seen));
+        let paths = read_paths(&seen);
+        assert!(!paths.iter().any(|p| p.contains("/cancel")), "{paths:?}");
+
+        // The connection is still usable after the cancel.
+        let listed = peer
+            .request(json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/list" }))
+            .await;
+        assert_eq!(listed["tools"].as_array().unwrap().len(), 3);
+    }
+
+    /// Control for the test above: with no cancel the proxy keeps polling
+    /// over the same window.
+    #[tokio::test]
+    async fn an_uncancelled_run_call_keeps_polling() {
+        let (mut peer, seen) = waiting_on_a_run().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let before = polls(&seen);
+        assert!(peer.next(RUN_POLL_INTERVAL * 3).await.is_none());
+        assert!(polls(&seen) >= before + 2, "{:?}", read_paths(&seen));
     }
 
     /// End-to-end through the ACTUAL MCP protocol: a real rmcp client, connected
