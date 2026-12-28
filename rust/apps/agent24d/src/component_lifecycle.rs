@@ -238,7 +238,20 @@ mod tests {
             &binary,
             r#"#!/bin/sh
 printf '%s' "$3" > loaded-zim
-exec python3 -m http.server "${2#--port=}" --bind 127.0.0.1
+exec python3 - "${2#--port=}" <<'PY'
+import http.server, socketserver, sys
+# 不用 HTTPServer：它监听前会 socket.getfqdn()，mac CI 上要几十秒。
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+    def log_message(self, *args):
+        pass
+Server(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+PY
 "#,
         )
         .unwrap();
