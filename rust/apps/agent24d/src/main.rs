@@ -138,6 +138,7 @@ mod usage_recorder;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use tokio_util::sync::CancellationToken;
+use tracing_subscriber::prelude::*;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum AuthModeArg {
@@ -229,6 +230,12 @@ fn main() -> std::process::ExitCode {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .with_writer(std::io::stderr) // stdout is reserved for the private ready line
+        .finish()
+        // rmcp traces raw peer events, including opaque requestState, before
+        // call_tool_once can discard them. Keep these out even with RUST_LOG=trace.
+        .with(tracing_subscriber::filter::filter_fn(|meta| {
+            !(meta.target() == "rmcp::service" && meta.fields().field("evt").is_some())
+        }))
         .init();
 
     let cli = Cli::parse();

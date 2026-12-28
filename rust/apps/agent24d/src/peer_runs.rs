@@ -20,13 +20,15 @@
 //! kernel-created schedule, and no session context — no session, or it ran,
 //! and the daemon runs, without session memory (David 2026-10-26, option A).
 
-use agent24_protocol::{PeerRun, Run, RunStatus};
+use agent24_protocol::{PeerRun, Run, RunStatus, state_file::AuthMode};
 use agent24_store::{SourceClassification, SourceKind, strictest_classification};
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 
+use crate::capabilities::Authorization;
+use crate::events::BridgeRuns;
 use crate::server::{AppState, error_response};
 
 /// The only text a withheld run carries. Fixed, so nothing about the run's
@@ -152,8 +154,46 @@ fn storage_error(err: agent24_store::StoreError) -> Response {
     )
 }
 
-pub async fn list_peer_runs(State(state): State<AppState>) -> Response {
-    let runs = match state.store.list_runs(None).await {
+/// Only a non-bridge caller gets the full peer view. A missing bridge record
+/// (e.g. rotation after authentication) means no visible runs. Legacy host
+/// bearers have no bridge identity, so MCP suppresses listing at the proxy.
+fn bridge_scope(state: &AppState, auth: Option<Extension<Authorization>>) -> Option<BridgeRuns> {
+    let Some(Extension(auth)) = auth else {
+        return (state.auth_mode != AuthMode::LegacySingleToken).then(BridgeRuns::default);
+    };
+    auth.claims.first_party.as_ref()?.peer.bridge?;
+    Some(
+        state
+            .capabilities
+            .as_ref()
+            .and_then(|store| store.bridge_runs(&auth.claims.capability_id))
+            .unwrap_or_default(),
+    )
+}
+
+async fn visible_runs(
+    state: &AppState,
+    scope: Option<BridgeRuns>,
+) -> agent24_store::Result<Vec<Run>> {
+    let Some(owned) = scope else {
+        return state.store.list_runs(None).await;
+    };
+    let mut runs = Vec::new();
+    for id in owned.ids() {
+        if let Some(run) = state.store.get_run(&id).await? {
+            runs.push(run);
+        }
+    }
+    // Match Store::list_runs without loading other callers' runs.
+    runs.sort_unstable_by(|a, b| (&b.created_at, &b.id).cmp(&(&a.created_at, &a.id)));
+    Ok(runs)
+}
+
+pub async fn list_peer_runs(
+    State(state): State<AppState>,
+    auth: Option<Extension<Authorization>>,
+) -> Response {
+    let runs = match visible_runs(&state, bridge_scope(&state, auth)).await {
         Ok(runs) => runs,
         Err(err) => return storage_error(err),
     };
@@ -165,13 +205,21 @@ pub async fn list_peer_runs(State(state): State<AppState>) -> Response {
     Json(serde_json::json!({ "runs": views })).into_response()
 }
 
-pub async fn get_peer_run(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+pub async fn get_peer_run(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    auth: Option<Extension<Authorization>>,
+) -> Response {
+    let missing = || error_response(StatusCode::NOT_FOUND, "not_found", &format!("run {id}"));
+    if bridge_scope(&state, auth).is_some_and(|owned| !owned.contains(&id)) {
+        return missing();
+    }
     match state.store.get_run(&id).await {
         Ok(Some(run)) => {
             let classification = peer_classification(&state, &run).await;
             Json(peer_view(run, classification)).into_response()
         }
-        Ok(None) => error_response(StatusCode::NOT_FOUND, "not_found", &format!("run {id}")),
+        Ok(None) => missing(),
         Err(err) => storage_error(err),
     }
 }
