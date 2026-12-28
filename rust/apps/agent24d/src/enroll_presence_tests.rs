@@ -240,12 +240,12 @@ async fn a_bridge_role_survives_renewal() {
         (
             "acp-bridge",
             "mcp-bridge",
-            vec![SessionCreate, EventsRead, RunCreate, RunRead],
+            vec![SessionCreate, EventsRead, RunCreate, RunRead, RunCancel],
         ),
         (
             "mcp-bridge",
             "acp-bridge",
-            vec![ConfigRead, RunCreate, RunRead],
+            vec![ConfigRead, RunCreate, RunRead, RunCancel],
         ),
     ] {
         let (mut client, reply) = open(&daemon, Some(role)).await;

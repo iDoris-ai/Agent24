@@ -157,7 +157,10 @@ fn storage_error(err: agent24_store::StoreError) -> Response {
 /// Only a non-bridge caller gets the full peer view. A missing bridge record
 /// (e.g. rotation after authentication) means no visible runs. Legacy host
 /// bearers have no bridge identity, so MCP suppresses listing at the proxy.
-fn bridge_scope(state: &AppState, auth: Option<Extension<Authorization>>) -> Option<BridgeRuns> {
+pub(crate) fn bridge_scope(
+    state: &AppState,
+    auth: Option<Extension<Authorization>>,
+) -> Option<BridgeRuns> {
     let Some(Extension(auth)) = auth else {
         return (state.auth_mode != AuthMode::LegacySingleToken).then(BridgeRuns::default);
     };

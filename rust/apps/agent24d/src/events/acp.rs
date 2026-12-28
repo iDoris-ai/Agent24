@@ -289,3 +289,80 @@ async fn a_bridge_keeps_only_its_runs_after_renewal() {
         .unwrap();
     assert!(matches!(closed, Some(Ok(Frame::Close(_)))));
 }
+
+/// `POST /runs/{id}/cancel` as `token`, returning the HTTP status.
+async fn cancel(f: &Fixture, token: &IssuedToken, id: &str) -> StatusCode {
+    reqwest::Client::new()
+        .post(format!("http://{}/api/v1/runs/{id}/cancel", f.addr))
+        .bearer_auth(token.secret.as_str())
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+/// The run's status as the host shell reads it.
+async fn status(f: &Fixture, id: &str) -> String {
+    let run: Value = reqwest::Client::new()
+        .get(format!("http://{}/api/v1/runs/{id}", f.addr))
+        .bearer_auth(f.shell.secret.as_str())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    run["status"].as_str().unwrap().to_owned()
+}
+
+async fn held(f: &Fixture, token: &IssuedToken) -> String {
+    let id = f.post(token, "runs", json!({"prompt":"wait"})).await;
+    tokio::time::timeout(Duration::from_secs(5), f.model.entered.notified())
+        .await
+        .unwrap();
+    id
+}
+
+async fn ends_cancelled(f: &Fixture, id: &str) {
+    for _ in 0..250 {
+        if status(f, id).await == "cancelled" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("run {id} is {}, not cancelled", status(f, id).await);
+}
+
+/// A bridge may cancel a run it started and nothing else: another bridge's
+/// run, the host's run and an unknown id all answer 404 and stay untouched.
+#[tokio::test]
+async fn a_bridge_cancels_only_the_runs_it_started() {
+    let f = Fixture::new().await;
+    let mut peer = f.peer.clone();
+    peer.bridge = Some(BridgeRole::Mcp);
+    peer.conn_id = "mcp-a".into();
+    let a = f.state.first_party.as_ref().unwrap().issue(&peer).unwrap();
+    let own = held(&f, &a).await;
+    let theirs = f.held_run().await; // the ACP bridge's
+    let hosts = held(&f, &f.shell).await;
+
+    for id in [theirs.as_str(), hosts.as_str(), "run_missing"] {
+        assert_eq!(cancel(&f, &a, id).await, StatusCode::NOT_FOUND, "{id}");
+    }
+    assert_eq!(status(&f, &theirs).await, "running");
+    assert_eq!(status(&f, &hosts).await, "running");
+    assert_eq!(status(&f, &own).await, "running");
+
+    assert_eq!(cancel(&f, &a, &own).await, StatusCode::ACCEPTED);
+    ends_cancelled(&f, &own).await;
+    assert_eq!(status(&f, &theirs).await, "running");
+    assert_eq!(status(&f, &hosts).await, "running");
+
+    // The ACP role has the same right over its own run, and the host shell
+    // still cancels any run.
+    assert_eq!(cancel(&f, &f.bridge, &own).await, StatusCode::NOT_FOUND);
+    assert_eq!(cancel(&f, &f.bridge, &theirs).await, StatusCode::ACCEPTED);
+    ends_cancelled(&f, &theirs).await;
+    assert_eq!(cancel(&f, &f.shell, &hosts).await, StatusCode::ACCEPTED);
+    ends_cancelled(&f, &hosts).await;
+}

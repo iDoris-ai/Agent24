@@ -87,8 +87,8 @@ async fn check_bridge_trajectory(role: BridgeRole) {
     let store = state.capabilities.as_ref().unwrap();
     let claims = store.claims_by_id(&token.token_id).unwrap();
     let expected: std::collections::BTreeSet<_> = match role {
-        BridgeRole::Acp => [SessionCreate, RunCreate, EventsRead, RunRead].into(),
-        BridgeRole::Mcp => [ConfigRead, RunCreate, RunRead].into(),
+        BridgeRole::Acp => [SessionCreate, RunCreate, EventsRead, RunRead, RunCancel].into(),
+        BridgeRole::Mcp => [ConfigRead, RunCreate, RunRead, RunCancel].into(),
     };
     assert_eq!(claims.allowed_operations, expected);
     assert_forbidden(&build_router(state), "bridge", &token.secret).await;
