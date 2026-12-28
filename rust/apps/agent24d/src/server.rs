@@ -262,7 +262,12 @@ pub fn build_router(state: AppState) -> Router {
 /// is the regression test; do not reorder these two lines.
 pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
     if let Some(authority) = &state.first_party {
-        authority.set_provider(state.presence_provider.clone());
+        authority.set_provider(
+            state
+                .presence_elevation
+                .clone()
+                .or_else(|| state.presence_provider.clone()),
+        );
         authority.set_presence_connection(state.presence_service.clone());
         authority.set_module_surfaces(state.module_surfaces.clone());
     }

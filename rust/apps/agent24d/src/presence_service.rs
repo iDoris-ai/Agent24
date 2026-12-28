@@ -150,6 +150,11 @@ impl ServicePresence {
         })
     }
 
+    /// Is a desktop presence connection attached right now?
+    pub fn connected(&self) -> bool {
+        self.lock().conn.is_some()
+    }
+
     #[cfg(test)]
     fn queued(&self) -> usize {
         self.lock().entries.len()

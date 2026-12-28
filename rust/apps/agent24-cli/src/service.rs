@@ -103,6 +103,25 @@ pub fn daemon_copy_path_in(data_dir: &Path) -> PathBuf {
     data_dir.join("bin").join("agent24d")
 }
 
+/// The daemon's system-authentication helper (agent24d
+/// `presence_system_auth.rs`): the daemon starts the file of this name next
+/// to its own binary, so the copy the LaunchAgent runs needs its own.
+pub const SYSAUTH_HELPER: &str = "agent24-sysauth";
+
+/// Puts the helper that sits beside `exec` beside the daemon copy `copy`, the
+/// same way the daemon itself is copied. With no helper beside `exec` (a dev
+/// build, another platform) nothing is copied, and a helper left by an
+/// earlier install is removed so the new daemon never starts an old one.
+pub fn copy_sysauth_helper(exec: &Path, copy: &Path) -> Result<(), String> {
+    let dest = copy.with_file_name(SYSAUTH_HELPER);
+    let source = exec.with_file_name(SYSAUTH_HELPER);
+    if source.is_file() {
+        copy_daemon(&source, &dest)
+    } else {
+        remove_if_there(&dest)
+    }
+}
+
 /// Puts a copy of `exec` at `dest`, replacing what is there at once: written
 /// to a new file next to it, made executable, then renamed over. Bytes only:
 /// not `std::fs::copy`, which on macOS carries the source's extended
@@ -584,6 +603,7 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
     // has exited.
     unload_and_wait()?;
     copy_daemon(exec, &copy)?;
+    copy_sysauth_helper(exec, &copy)?;
 
     let env = capture_env();
     write_install_files(&copy, &plist, &out_log, &err_log, &env)?;
@@ -611,7 +631,9 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
 pub fn uninstall() -> Result<(), String> {
     unload_and_wait()?;
     remove_if_there(&plist_path().ok_or("HOME not set")?)?;
-    remove_if_there(&daemon_copy_path().ok_or("HOME not set")?)
+    let copy = daemon_copy_path().ok_or("HOME not set")?;
+    remove_if_there(&copy.with_file_name(SYSAUTH_HELPER))?;
+    remove_if_there(&copy)
 }
 
 fn remove_if_there(path: &Path) -> Result<(), String> {
@@ -756,6 +778,41 @@ mod tests {
             daemon_copy_path_in(Path::new("/d")),
             Path::new("/d/bin/agent24d")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_sysauth_helper_follows_the_daemon_copy_and_a_missing_one_is_not_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("a24-sysauth-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let exec = root.join("app/agent24d");
+        std::fs::write(&exec, b"daemon").unwrap();
+        let copy = root.join("data/bin/agent24d");
+        let helper = root.join("data/bin").join(SYSAUTH_HELPER);
+
+        // No helper beside the source: the daemon is installed as before.
+        copy_daemon(&exec, &copy).unwrap();
+        copy_sysauth_helper(&exec, &copy).unwrap();
+        assert!(!helper.exists());
+
+        // A helper beside the source lands beside the copy, executable.
+        std::fs::write(root.join("app").join(SYSAUTH_HELPER), b"helper v2").unwrap();
+        copy_sysauth_helper(&exec, &copy).unwrap();
+        assert_eq!(std::fs::read(&helper).unwrap(), b"helper v2");
+        assert_eq!(
+            std::fs::metadata(&helper).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(std::fs::read(&copy).unwrap(), b"daemon");
+
+        // Reinstalled from a source without one: the old helper goes.
+        std::fs::remove_file(root.join("app").join(SYSAUTH_HELPER)).unwrap();
+        copy_sysauth_helper(&exec, &copy).unwrap();
+        assert!(!helper.exists());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"daemon");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]

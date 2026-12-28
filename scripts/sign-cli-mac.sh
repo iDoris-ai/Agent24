@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CLI / 模块裸二进制签名 + 公证（DEP-B3）。
 # 用法：scripts/sign-cli-mac.sh [-o OUT_DIR] [BINARY ...]
-#   不带 BINARY 时处理 $CARGO_TARGET_DIR/release（默认 rust/target/release）下的 agent24 与 agent24d。
+#   不带 BINARY 时处理 $CARGO_TARGET_DIR/release（默认 rust/target/release）下的 agent24、agent24d 与现编的 agent24-sysauth。
 #   也可显式传入 bin/sin90、bin/cos72 等任意 Mach-O 路径。
 # 环境变量：AGENT24_SIGN_IDENTITY / AGENT24_NOTARY_PROFILE（默认同 release-mac.sh）、SKIP_NOTARIZE=1。
 # 产物（OUT_DIR，默认 dist/mac-cli；dist/ 已在 .gitignore，勿提交）：
@@ -37,7 +37,9 @@ fi
 BINS=("$@")
 if [[ ${#BINS[@]} -eq 0 ]]; then
   REL="${CARGO_TARGET_DIR:-$REPO_ROOT/rust/target}/release"
-  BINS=("$REL/agent24" "$REL/agent24d")
+  # agent24-sysauth：agent24d 的系统认证辅助程序（CORE-2 D7），swiftc 现编，与 agent24d 同目录分发
+  bash "$REPO_ROOT/rust/apps/agent24d/helpers/sysauth/build.sh" "$REL"
+  BINS=("$REL/agent24" "$REL/agent24d" "$REL/agent24-sysauth")
 fi
 
 # S1：不整目录 rm -rf。非空且无标记的目录一律拒绝；有标记则只清理 stage/ 与标记里记录的产物名

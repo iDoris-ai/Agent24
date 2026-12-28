@@ -69,6 +69,11 @@ pub struct AppState {
     /// K-B3 #1715: service mode's presence queue, fed by the desktop's
     /// `role:"presence"` connection on the enrolment socket.
     pub presence_service: Option<Arc<crate::presence_service::ServicePresence>>,
+    /// Service mode on macOS: what first-party elevation asks instead of
+    /// `presence_provider` — the desktop while it is connected, otherwise the
+    /// system authentication box (MCP-DECISIONS-2026-12-28 §⑤). `None`
+    /// everywhere else: elevation then asks `presence_provider`.
+    pub presence_elevation: Option<Arc<dyn crate::capabilities::presence::PresenceProvider>>,
     /// D2 router: every model call goes through tier routing + health/cooldown,
     /// so a downed local provider backs off and a LocalOnly task never leaks.
     pub router: Arc<ModelRouter>,
@@ -417,6 +422,7 @@ impl AppState {
             knowledge_host: Arc::new(agent24_knowledge::host::KnowledgeHostRegistry::default()),
             presence_desktop: None,
             presence_service: None,
+            presence_elevation: None,
             mcp_servers: Arc::new(mcp_servers),
             mcp_roster: Arc::new(crate::mcp::McpRoster::default()),
             router,
@@ -535,6 +541,15 @@ impl AppState {
     fn enable_service_presence(&mut self) {
         let presence = Arc::new(crate::presence_service::ServicePresence::new());
         self.presence_provider = Some(presence.clone());
+        #[cfg(target_os = "macos")]
+        {
+            self.presence_elevation = Some(Arc::new(
+                crate::presence_system_auth::DesktopOrSystemAuth::new(
+                    presence.clone(),
+                    Arc::new(crate::presence_system_auth::SystemAuthPresence::bundled()),
+                ),
+            ));
+        }
         self.presence_service = Some(presence);
     }
 
