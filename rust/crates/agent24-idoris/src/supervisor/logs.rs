@@ -4,7 +4,7 @@ use super::identity::{private_dir, private_open};
 use std::{
     fs::{self, File},
     io::{self, Write},
-    os::unix::fs::FileExt,
+    os::unix::fs::{FileExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::Duration,
@@ -22,13 +22,11 @@ pub(super) struct Output {
 impl Output {
     pub fn new(
         directory: &Path,
-        child: Option<(&mut Command, Arc<Zeroizing<String>>)>,
+        command: Option<&mut Command>,
+        admin: Arc<Zeroizing<String>>,
     ) -> io::Result<Self> {
         let mut log = RotatingLog::new(directory, "idoris.log", LOG_BYTES, LOG_FILES)?;
-        let mut diagnostics = match child {
-            Some((command, admin)) => Some(Diagnostics::new(directory, command, admin)?),
-            None => None,
-        };
+        let mut diagnostics = Diagnostics::new(directory, command, admin)?;
         let (sender, receiver) = mpsc::sync_channel::<String>(64);
         let writer = tokio::task::spawn_blocking(move || {
             loop {
@@ -40,9 +38,7 @@ impl Output {
                     Err(mpsc::RecvTimeoutError::Timeout) => false,
                     Err(mpsc::RecvTimeoutError::Disconnected) => true,
                 };
-                if let Some(child) = &mut diagnostics {
-                    child.drain(done)?;
-                }
+                diagnostics.drain(done)?;
                 if done {
                     return Ok(());
                 }
@@ -70,12 +66,13 @@ impl Output {
     }
 }
 // A pipe breaks surviving launchers when agent24d exits (iDoris #621).
-// Both streams share one file offset in an unlinked file. Only filtered
-// complete lines enter the named log, even across split child writes.
+// A stable name lets the next supervisor drain the same inode on adoption.
+// The tradeoff is temporary unredacted output in a 0600 file in the private
+// log directory. Only filtered lines enter the rotating diagnostics log.
 struct Diagnostics {
     input: File,
     offset: u64,
-    reclaimed: u64,
+    inherited: bool,
     line: Vec<u8>,
     admin: Arc<Zeroizing<String>>,
     log: RotatingLog,
@@ -84,17 +81,24 @@ struct Diagnostics {
 impl Diagnostics {
     fn new(
         directory: &Path,
-        command: &mut Command,
+        command: Option<&mut Command>,
         admin: Arc<Zeroizing<String>>,
     ) -> io::Result<Self> {
-        let input = tempfile::tempfile_in(directory)?;
-        command
-            .stdout(input.try_clone()?)
-            .stderr(input.try_clone()?);
+        let path = directory.join("idoris-output.raw");
+        let input = private_open(&path)?;
+        let inherited = input.metadata()?.len() > 0;
+        if let Some(command) = command {
+            // O_APPEND keeps both streams at the new EOF after each truncation.
+            let output = fs::OpenOptions::new()
+                .append(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)?;
+            command.stdout(output.try_clone()?).stderr(output);
+        }
         Ok(Self {
             input,
             offset: 0,
-            reclaimed: 0,
+            inherited,
             line: Vec::new(),
             admin,
             log: RotatingLog::new(directory, "idoris-stderr.log", LOG_BYTES, LOG_FILES)?,
@@ -122,22 +126,31 @@ impl Diagnostics {
         if done && !self.line.is_empty() {
             self.flush_line(MAX_LINE)?;
         }
-        // Truncation frees the consumed blocks without moving the child's
-        // write offset. The next write leaves a sparse hole before new data.
-        if self.offset - self.reclaimed >= LOG_BYTES {
+        let backlog_drained = self.inherited && self.line.is_empty();
+        if self.offset > 0 && (done || backlog_drained || self.offset >= LOG_BYTES) {
             self.input.set_len(0)?;
-            self.reclaimed = self.offset;
+            self.offset = 0;
+            self.inherited &= !self.line.is_empty();
         }
         Ok(())
     }
 
     fn flush_line(&mut self, limit: usize) -> io::Result<()> {
         let line = String::from_utf8_lossy(&self.line);
+        let lower = line.to_ascii_lowercase();
+        // Adoption rotates the admin token. The previous one is unavailable
+        // but mint_token always emits 64 hex digits.
+        let old_admin = self.inherited
+            && self
+                .line
+                .split(|b| !b.is_ascii_hexdigit())
+                .any(|s| s.len() >= 64);
         if self.line.len() > limit
+            || old_admin
             || line.contains(self.admin.as_str())
-            || line.contains("idk_")
-            || line.contains("Bearer ")
-            || line.contains("sk-")
+            || lower.contains("idk_")
+            || lower.contains("bearer ")
+            || lower.contains("sk-")
         {
             self.log.write(b"[redacted]\n")?;
         } else {
@@ -204,6 +217,79 @@ impl RotatingLog {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn watchdog_adoption_reclaims_surviving_child_output() {
+        use tokio::io::AsyncWriteExt;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("idoris-output.raw");
+        let old = Arc::new(Zeroizing::new("a".repeat(64)));
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                "read first; echo; echo \"$first\"; echo before; read second; echo \"$second\" >&2",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut output = Output::new(dir.path(), Some(&mut command), old.clone()).unwrap();
+        let mut child = command.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        output.finish().await;
+        assert_eq!(
+            fs::metadata(&raw).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let input = private_open(&raw).unwrap();
+        input.set_len(LOG_BYTES).unwrap();
+        let first = format!("{}\n", old.as_str());
+        stdin.write_all(first.as_bytes()).await.unwrap();
+        async fn wait_for_size(input: &File, size: u64) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while input.metadata().unwrap().len() != size {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        let pending = first.len() + b"\nbefore\n".len();
+        wait_for_size(&input, LOG_BYTES + pending as u64).await;
+        let admin = Arc::new(Zeroizing::new("b".repeat(64)));
+        let mut adopted = Output::new(dir.path(), None, admin).unwrap();
+        wait_for_size(&input, 0).await;
+        input.write_all_at(b"\n", LOG_BYTES - 1).unwrap();
+        wait_for_size(&input, 0).await;
+        stdin.write_all(b"after adoption\n").await.unwrap();
+        assert!(child.wait().await.unwrap().success());
+        assert_eq!(
+            input.metadata().unwrap().len(),
+            b"after adoption\n".len() as u64
+        );
+        adopted.finish().await;
+        let log = fs::read_to_string(dir.path().join("idoris-stderr.log")).unwrap();
+        assert!(log.contains("before\n"));
+        assert!(log.contains("after adoption\n"));
+        assert!(!log.contains(old.as_str()));
+        assert!(!log.contains('\0'));
+    }
+
+    #[tokio::test]
+    async fn watchdog_redacts_mixed_case_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "printf 'bearer abc\\nBeArEr def\\nIDK_xyz\\nSk-xyz\\n'",
+        ]);
+        let admin = Arc::new(Zeroizing::new("a".repeat(64)));
+        let mut output = Output::new(dir.path(), Some(&mut command), admin).unwrap();
+        assert!(command.status().await.unwrap().success());
+        output.finish().await;
+        let log = fs::read_to_string(dir.path().join("idoris-stderr.log")).unwrap();
+        assert_eq!(log, "[redacted]\n".repeat(4));
+    }
+
     #[test]
     fn logs_rotate_five_private_files() {
         let directory = tempfile::tempdir().unwrap();

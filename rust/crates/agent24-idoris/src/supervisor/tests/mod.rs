@@ -1368,6 +1368,32 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn watchdog_initial_missing_components_returns_io_error() {
+    let fixture = Fixture::new(serde_json::json!({}));
+    let config = fixture.config().await;
+    fs::rename(fixture.root.join("components"), fixture.root.join("moved")).unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let result = Supervisor::start(
+        config,
+        move || {
+            let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    inputs().await
+                } else {
+                    Err(SupervisorError::Configuration)
+                }
+            }
+        },
+        || async {},
+    )
+    .await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert!(matches!(result, Err(SupervisorError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
+}
+
+#[tokio::test]
 async fn initial_timeout_retries_until_ready() {
     let fixture = Fixture::new(serde_json::json!({"http_status": 503}));
     let mut config = fixture.config().await;
@@ -1630,7 +1656,7 @@ async fn check_drop(register_socket: bool, survives: bool) {
         config.register_socket = Some(fixture.root.join("register.sock"));
     }
     let token = Arc::new(Zeroizing::new("a".repeat(64)));
-    let output = logs::Output::new(&config.log_dir, None).unwrap();
+    let output = logs::Output::new(&config.log_dir, None, token.clone()).unwrap();
     let mut child = Command::new("/bin/sleep")
         .arg("60")
         .process_group(0)

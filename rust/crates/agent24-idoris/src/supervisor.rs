@@ -677,7 +677,7 @@ where
             }
             // First launch and restarts share backoff even before a status handle exists.
             SupervisorError::StartupTimeout | SupervisorError::TokenHandoff => {}
-            SupervisorError::Io(_) => {
+            SupervisorError::Io(error) => {
                 // A failed cleanup can leave a live generation behind.
                 lease
                     .recover(
@@ -686,6 +686,14 @@ where
                         &config.installed.binary(),
                     )
                     .await?;
+                if signals.is_none()
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    )
+                {
+                    return Err(SupervisorError::Io(error));
+                }
             }
             other => return Err(other),
         }
@@ -823,7 +831,7 @@ where
             return Ok(None);
         }
         let token = Arc::new(token);
-        let output = logs::Output::new(&config.log_dir, None)?;
+        let output = logs::Output::new(&config.log_dir, None, token.clone())?;
         let mut process = ManagedProcess {
             ports: Ports {
                 data: discovered.data_port,
@@ -882,7 +890,7 @@ impl ManagedProcess {
     ) -> Result<Self, SupervisorError> {
         let token = Arc::new(mint_token()?);
         let mut command = serve_command(&config, &inputs.budget)?;
-        let output = logs::Output::new(&config.log_dir, Some((&mut command, token.clone())))?;
+        let output = logs::Output::new(&config.log_dir, Some(&mut command), token.clone())?;
         let discovery = discovery::path(&config.data)?;
         let child = command.spawn()?;
         let spawned = Instant::now();
