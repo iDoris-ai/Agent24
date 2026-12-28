@@ -37,6 +37,7 @@ agent24-mcp = { path = "../../crates/agent24-mcp" }
 agent24-memory = { path = "../../crates/agent24-memory" }
 agent24-models = { path = "../../crates/agent24-models" }
 agent24-policy = { path = "../../crates/agent24-policy" }
+agent24-redact = { path = "../../crates/agent24-redact" }
 agent24-scheduler = { path = "../../crates/agent24-scheduler" }
 agent24-skill = { path = "../../crates/agent24-skill" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

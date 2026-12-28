@@ -87,6 +87,7 @@ mod run_workspace_orphan;
 mod run_workspace_terminal;
 mod skill;
 mod skill_pin;
+mod skill_trajectory_consents;
 pub mod source_policy;
 #[doc(hidden)]
 pub mod sqlite_phase;

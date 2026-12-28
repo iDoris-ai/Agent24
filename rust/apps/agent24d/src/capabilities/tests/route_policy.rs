@@ -375,6 +375,8 @@ fn section_3_rows_match_operation_and_level() {
     for (method, path, operation) in [
         ("GET", "/skills", "SkillsRead"),
         ("GET", "/skills/{id}", "SkillsRead"),
+        ("GET", "/skills/{id}/trajectory-consent", "SkillsRead"),
+        ("DELETE", "/skills/{id}/trajectory-consent", "ConsentRevoke"),
         ("POST", "/skills", "SkillsInstall"),
         ("POST", "/skills/scans", "SkillsInstall"),
     ] {
@@ -391,6 +393,13 @@ fn section_3_rows_match_operation_and_level() {
         method: "POST".into(),
         path: "/skills/{id}/activate".into(),
         operation: "SkillsActivate".into(),
+        level: AssuranceLevel::Elevated,
+    });
+    // R-08: the standing trajectory consent is granted Elevated.
+    fixed.push(DesignRow {
+        method: "PUT".into(),
+        path: "/skills/{id}/trajectory-consent".into(),
+        operation: "SkillTrajectoryConsent".into(),
         level: AssuranceLevel::Elevated,
     });
     fixed.push(DesignRow {

@@ -137,6 +137,13 @@ fn spawn_http_recording(
                 );
                 continue;
             }
+            // The notice is an everyday read; only the PUT after it elevates.
+            if let HttpMode::ElevateThenReply(reply) = mode
+                && line.starts_with("GET /api/v1/skills/demo/trajectory-consent ")
+            {
+                respond(&mut stream, "200 OK", &serde_json::from_str(reply).unwrap());
+                continue;
+            }
             assert!(
                 matches!(
                     mode,
@@ -1069,6 +1076,17 @@ fn run_enrolled_with_input(home: &Path, args: &[&str], input: &str) -> (bool, St
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+/// B3: granting the standing trajectory consent takes one elevation round.
+#[test]
+fn cli_trajectory_consent_grant_retries_once_with_elevation() {
+    assert_elevated_write(
+        &["skill", "trajectory-consent", "demo", "grant", "--yes"],
+        "PUT",
+        "/api/v1/skills/demo/trajectory-consent",
+        r#"{"skill_id":"demo","purpose":"p","risk":"r","risk_version":1,"granted":true,"granted_at":"t"}"#,
+    );
 }
 
 #[test]

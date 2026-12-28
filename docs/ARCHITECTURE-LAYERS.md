@@ -117,7 +117,7 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | os-packages | L4½ | components, domain, os-proc, os-proto, protocol | — |
 | os-proto | L4½ | domain, os-fd | — |
 | os-sdk | L4½ | os-proto | — |
-| **agent24d** | L5 | agent, attach, comm, components, core, decide, domain, hw, idoris, knowledge, mcp, memory, models, os-packages, os-proc, os-proto, os-sqlite, policy, protocol, scheduler, skill, store, tools, workspace | os-sdk |
+| **agent24d** | L5 | agent, attach, comm, components, core, decide, domain, hw, idoris, knowledge, mcp, memory, models, os-packages, os-proc, os-proto, os-sqlite, policy, protocol, redact, scheduler, skill, store, tools, workspace | os-sdk |
 | documents | L6 | os-sdk | domain, os-proto |
 | sidecar-host | L6 | sidecar-host-protocol | — |
 | cli | L7 | documents-client, hw, mcp, os-packages, os-proc, protocol, skill, store | — |

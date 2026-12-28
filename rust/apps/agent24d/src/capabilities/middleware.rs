@@ -920,13 +920,13 @@ mod legacy_tests {
     #[tokio::test]
     async fn legacy_elevation_catalog() {
         check_catalog(policies());
-        assert_eq!(with_legacy(LegacyElevation::is_denied).len(), 23);
+        assert_eq!(with_legacy(LegacyElevation::is_denied).len(), 24);
         assert_eq!(
             policies()
                 .iter()
                 .filter(|p| p.level == AssuranceLevel::Elevated)
                 .count(),
-            72
+            73
         );
         let historical = with_legacy(|l| l == LegacyElevation::Historical);
         let exempt = with_legacy(|l| l == LegacyElevation::Exempt);
@@ -976,7 +976,8 @@ mod legacy_tests {
                 "/api/v1/standing-grants/{id}"
                 | "/api/v1/tool-overrides/{pattern}"
                 | "/api/v1/memory/settings"
-                | "/api/v1/os/{name}/commands/{command}" => {
+                | "/api/v1/os/{name}/commands/{command}"
+                | "/api/v1/skills/{id}/trajectory-consent" => {
                     (StatusCode::FORBIDDEN, "elevation_unavailable")
                 }
                 "/api/v1/capabilities/creative" | "/api/v1/capabilities/{capability_id}/revoke" => {
