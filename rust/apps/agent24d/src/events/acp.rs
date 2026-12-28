@@ -143,6 +143,10 @@ impl Fixture {
 
     async fn finish(&self, ws: &mut Socket, id: &str) {
         self.model.resume.notify_one();
+        Self::expect_output(ws, id).await;
+    }
+
+    async fn expect_output(ws: &mut Socket, id: &str) {
         let delta = next(ws).await;
         assert_eq!(delta.seq, 0);
         assert!(
@@ -210,11 +214,22 @@ async fn a_shell_still_receives_all_events() {
 }
 
 #[tokio::test]
-async fn a_bridge_keeps_its_runs_after_renewal() {
+async fn a_bridge_keeps_only_its_runs_after_renewal() {
     let f = Fixture::new().await;
+    let mut existing = f.subscribe(&f.bridge, "").await;
     let own = f.held_run().await;
     let authority = f.state.first_party.as_ref().unwrap();
+    let mut other_peer = f.peer.clone();
+    other_peer.conn_id = "other".into();
+    let other = authority.issue(&other_peer).unwrap();
     let renewed = authority.renew(&f.peer, &f.bridge.token_id).unwrap();
     let mut ws = f.subscribe(&renewed, "").await;
+    f.observe_run(&other).await;
     f.finish(&mut ws, &own).await;
+    Fixture::expect_output(&mut existing, &own).await;
+    authority.revoke(&f.peer, &renewed.token_id);
+    let closed = tokio::time::timeout(Duration::from_secs(5), existing.next())
+        .await
+        .unwrap();
+    assert!(matches!(closed, Some(Ok(Frame::Close(_)))));
 }

@@ -4,8 +4,7 @@
 import type { BackendStatusDetail } from './backend-manager'
 import { mt } from './main-i18n'
 import { REJECTED_CODES } from './daemon-enroll'
-import type { CliToolStatus } from '../shared/ipc-types'
-import type { UpgradeHint } from './resident-service'
+import type { CliToolStatus, UpgradeHint } from '../shared/ipc-types'
 
 export type TrayStatus = 'running' | 'starting' | 'stopped' | 'error' | 'blocked'
 
@@ -66,7 +65,8 @@ export function buildTrayView(input: TrayInput): TrayView {
   // M5 B6: Knowledge works on the service daemon; its bindings ask for presence.
   if (input.enrolled) tooltip += '\n' + mt('tray.externalKnowledge')
   const upgrade = input.upgrade
-  if (upgrade) tooltip += '\n' + (upgrade.kind === 'needed' ? mt('tray.serviceUpgrade') : mt('tray.serviceUpgradeFailed', { code: upgrade.code }))
+  if (upgrade?.kind === 'needed') tooltip += '\n' + mt('tray.serviceUpgrade')
+  if (upgrade?.kind === 'failed') tooltip += '\n' + mt('tray.serviceUpgradeFailed', { code: upgrade.code })
   if (input.crashLoop) tooltip += '\n' + mt('tray.serviceCrashLoop')
   // M5 B4a: the crash loop already says it and gives the way back: one line at a time.
   else if (input.serviceWaitMs !== undefined && input.serviceWaitMs !== null) {

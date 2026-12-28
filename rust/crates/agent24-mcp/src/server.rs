@@ -72,16 +72,24 @@ pub enum McpServerError {
 #[derive(Clone)]
 pub struct Agent24Server {
     base: String,
-    token: String,
+    token: Arc<dyn Fn() -> String + Send + Sync>,
     http: reqwest::Client,
     run_timeout: Duration,
 }
 
 impl Agent24Server {
     pub fn new(base: String, token: String) -> Self {
+        Self::with_token_provider(base, move || token.clone())
+    }
+
+    /// Read the current bearer for every request, including polls during a run.
+    pub fn with_token_provider(
+        base: String,
+        token: impl Fn() -> String + Send + Sync + 'static,
+    ) -> Self {
         Self {
             base,
-            token,
+            token: Arc::new(token),
             http: agent24_protocol::client::loopback_client(Duration::from_secs(2)),
             run_timeout: RUN_WAIT_TIMEOUT,
         }
@@ -158,7 +166,7 @@ impl Agent24Server {
         let res = self
             .http
             .get(format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth((self.token)())
             .send()
             .await
             .map_err(|e| format!("daemon unreachable: {e}"))?;
@@ -200,7 +208,7 @@ impl Agent24Server {
         let created = self
             .http
             .post(format!("{}/api/v1/runs", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth((self.token)())
             .json(&body)
             .send()
             .await
@@ -228,7 +236,7 @@ impl Agent24Server {
             let res = self
                 .http
                 .get(format!("{}/api/v1/peer/runs/{run_id}", self.base))
-                .bearer_auth(&self.token)
+                .bearer_auth((self.token)())
                 .send()
                 .await
                 .map_err(|e| format!("daemon unreachable: {e}"))?;

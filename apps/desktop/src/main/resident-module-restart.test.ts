@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { whileServiceStopped, type UpgradeDeps } from './resident-service'
+import { describe, expect, it, vi } from 'vitest'
+import { restartDeps, upgradeService, whileServiceStopped, type UpgradeDeps } from './resident-service'
 
 function deps(shutdownStatus = 202) {
   const calls: string[] = []
@@ -15,6 +15,15 @@ function deps(shutdownStatus = 202) {
 }
 
 describe('whileServiceStopped (documents module replaced in service mode)', () => {
+  it('binds the reason to the requested restart', async () => {
+    const { d } = deps()
+    const shutdown = vi.spyOn(d, 'shutdown')
+    await whileServiceStopped(d, async () => {})
+    await upgradeService(d)
+    await upgradeService(restartDeps(d, { fromBundle: true, bundled: '2.0.0', running: '1.0.0' }))
+    expect(shutdown.mock.calls).toEqual([['module_update'], ['service_upgrade'], ['model_source']])
+  })
+
   it('stops the service, runs the work, starts it again', async () => {
     const { d, calls } = deps()
     const out = await whileServiceStopped(d, async () => { calls.push('work'); return 'upgraded' })
