@@ -350,8 +350,6 @@ const NO_DAEMON: &str =
 /// C1: the app (or a service) is running, but would not take this CLI.
 const ENROLL_FAILED: &str =
     "a daemon is running (the Agent24 app or its service), but this CLI could not enrol with it";
-const DELEGATION_REFUSED: &str =
-    "writing to documents needs a one-time confirmation on this Mac's screen, which was not given";
 /// A request body reaches the OS only up to the kernel's 1 MiB
 /// (`agent24-domain` `MAX_BODY_BYTES`), an extract's schema near that at
 /// most; with room for the base and token, a bound so stdin cannot grow us.
@@ -864,24 +862,25 @@ async fn daemon() -> Result<(HttpTransport, super::Endpoint), Response> {
 
 /// A write the module refused for want of delegation (403
 /// `module_delegation_required`): never bypassed, only asked for.
-fn needs_delegation(res: &Response) -> bool {
+pub(crate) fn needs_delegation(res: &Response) -> bool {
     matches!(res, Response::Err { status: 403, .. })
         && res.code() == Some("module_delegation_required")
 }
 
 /// C1: the delegation a first-party client needs before writing to the
-/// documents module, as the desktop's `sendModuleWrite` asks for it: the
-/// elevated `POST /api/v1/os/documents/delegation`, confirmed on the Mac's
-/// screen. A refusal or no answer is said, and nothing is retried.
-async fn delegate(ep: &super::Endpoint) -> Result<(), Response> {
+/// given module, confirmed on the Mac's screen. Refusal stops the retry.
+pub(crate) async fn delegate(ep: &super::Endpoint, module: &str) -> Result<(), Response> {
     if !ep.token().is_empty() && ep.session.is_none() {
         // Legacy mode has no delegation to ask for.
         return Ok(());
     }
+    let refused = format!(
+        "writing to {module} needs a one-time confirmation on this Mac's screen, which was not given"
+    );
     let sent = super::send_elevating(
         ep,
         reqwest::Method::POST,
-        "/api/v1/os/documents/delegation",
+        &format!("/api/v1/os/{module}/delegation"),
         None,
         std::time::Duration::from_secs(10),
         false,
@@ -900,7 +899,7 @@ async fn delegate(ep: &super::Endpoint) -> Result<(), Response> {
                 status,
                 &code,
                 &format!(
-                    "{DELEGATION_REFUSED} ({})",
+                    "{refused} ({})",
                     body["error"]["message"].as_str().unwrap_or("not confirmed")
                 ),
             ))
@@ -908,7 +907,7 @@ async fn delegate(ep: &super::Endpoint) -> Result<(), Response> {
         Err(e) => Err(Response::fail(
             403,
             "delegation_refused",
-            &format!("{DELEGATION_REFUSED} ({})", e.parts().1),
+            &format!("{refused} ({})", e.parts().1),
         )),
     }
 }
@@ -930,7 +929,7 @@ async fn setup(
     // The enrolment (and any delegation) lasts as long as this connection:
     // kept open until this one-shot command exits.
     if needs_delegation_for_import(&transport).await {
-        delegate(&ep).await?;
+        delegate(&ep, "documents").await?;
     }
     std::mem::forget(ep);
     Ok((transport, path))
@@ -983,14 +982,23 @@ async fn against_daemon(req: &Value) -> Response {
         Ok(found) => found,
         Err(res) => return res,
     };
-    let mut res = call(req, &transport).await;
+    let res = against_endpoint(&ep, &transport, req).await;
+    super::finish(ep).await;
+    res
+}
+
+pub(crate) async fn against_endpoint(
+    ep: &super::Endpoint,
+    transport: &HttpTransport,
+    req: &Value,
+) -> Response {
+    let res = call(req, transport).await;
     if needs_delegation(&res) {
-        res = match delegate(&ep).await {
-            Ok(()) => call(req, &transport).await,
+        return match delegate(ep, "documents").await {
+            Ok(()) => call(req, transport).await,
             Err(refused) => refused,
         };
     }
-    super::finish(ep).await;
     res
 }
 
