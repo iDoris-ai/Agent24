@@ -1,0 +1,6 @@
+{
+  "id": "weknora-lite",
+  "origin": "desktop_reported",
+  "provides": [],
+  "note": "过渡文件：该模块今天没有内嵌锁或同仓库清单，只在这里预留身份。模块迁到真锁（locks/*.lock.json）时删除本文件。"
+}

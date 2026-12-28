@@ -225,6 +225,10 @@ pub struct AppState {
     /// uses just below, and for the same reason (this reassignment happens
     /// before `state` is ever cloned into the router).
     pub attach_registry: Arc<agent24_attach::attach_registry::AttachRegistry>,
+    /// The module identity directory (COMPONENT-SPEC-v1 甲.4): reserved
+    /// identities compiled into this binary, and which instance holds each id.
+    /// Built once here; a test may replace it before the router is built.
+    pub identity: Arc<agent24_components::identity::IdentityDirectory>,
     /// M1-T10: the memory base, for `/api/v1/memory/*` — `None` exactly when
     /// `memory_owner` is `None` (memory unavailable; see [`super::open_memory_base`]).
     /// A SEPARATE handle from the one the run loop got (both are clones of the
@@ -474,6 +478,7 @@ impl AppState {
             deliverer,
             shutdown,
             attach_registry,
+            identity: Arc::new(crate::component_manifest::identity_directory()),
             memory_kv,
             memory_owner,
             module_tool_runtime: None,
