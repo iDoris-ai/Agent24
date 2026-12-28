@@ -205,7 +205,7 @@ impl Fixture {
         let record = Installation {
             omlx_setup: None,
             connection: None,
-            version: "0.7.2".into(),
+            version: "0.7.3".into(),
             release_dir: root.join("release"),
             archive_path,
             components_dir: Some(root.join("components")),

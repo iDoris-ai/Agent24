@@ -3,6 +3,7 @@ import { useLocale, useT } from '../../i18n'
 import { listComponents, type ComponentView } from '../componentApi'
 import { getEngines, getStatus, IdorisError, submitOperation, type IdorisEngine, type IdorisStatus } from './api'
 import { idorisErrors, idorisErrorText, idorisMessages } from './IdorisPanel.i18n'
+import { engineRetryHint } from './setupHint'
 import { ServiceNotice } from './IdorisReadiness'
 import { Icon } from '../Icon'
 import { Button } from '../../ui'
@@ -113,12 +114,16 @@ export default function IdorisPanel() {
           : engines.length === 0 ? <p className="idoris-quiet">{t('engines.empty')}</p>
           : <ul>{engines.map(engine => {
             const state = engineStates.find(value => value === engine.state) ?? 'unknown'
+            const retryHint = engineRetryHint(engine.reason)
+            const label = state === 'absent' && engine.reason !== 'engine_not_found' ? 'unavailable' : state
             return <li key={engine.id}>
               <div className="idoris-engine-main">
                 <strong>{engine.id}</strong>
-                {engine.reason && <span className="idoris-engine-reason">{engine.reason}</span>}
+                {engine.reason && <span className="idoris-engine-reason">{retryHint && <>{t(retryHint)} </>}{engine.reason}</span>}
               </div>
-              <span className={`ui-badge ui-badge--${ENGINE_TONE[state]} idoris-engine-state`} data-state={state}>{t(`engines.state.${state}`)}</span>
+              <span className={`ui-badge ui-badge--${retryHint ? 'warning' : ENGINE_TONE[state]} idoris-engine-state`} data-state={state}>
+                {retryHint ? t('engines.retrying') : t(`engines.state.${label}`)}
+              </span>
             </li>
           })}</ul>}
       </section>
