@@ -22,6 +22,15 @@ export function isMainLocale(v: unknown): v is MainLocale {
 
 const en = {
   'presence.title': 'Confirm on this computer',
+  'presence.modules': 'Agent24 needs to restart the background service to update built-in modules{modules}.',
+  'presence.documents': 'Documents',
+  'presence.moduleNames': ' ({names})',
+  'presence.upgrade': 'Agent24 needs to restart the background service to upgrade it.',
+  'presence.model': 'Agent24 needs to restart the background service to apply the saved model source.',
+  'presence.restartDetail': 'The service will restart automatically in about 15 seconds. Tasks in progress will be interrupted.',
+  'presence.stop': 'Agent24 wants to stop the background service.',
+  'presence.cliStop': 'The Agent24 command line wants to stop the background service.',
+  'presence.stopDetail': 'Tasks in progress will stop. Only allow this if you requested it.',
   // M4 A5: the conversation a schedule's runs go to.
   'schedule.conversationTitle': 'Schedule: {name}',
   'assistant.conversationTitle': 'Started by the assistant',
@@ -220,6 +229,15 @@ export type MainMessageKey = keyof typeof en
 
 const zh: Record<MainMessageKey, string> = {
   'presence.title': '请在本机确认',
+  'presence.modules': 'Agent24 需要重启后台服务来更新内置模块{modules}。',
+  'presence.documents': '文档',
+  'presence.moduleNames': '（{names}）',
+  'presence.upgrade': 'Agent24 需要重启后台服务来完成服务升级。',
+  'presence.model': 'Agent24 需要重启后台服务，让刚保存的模型来源生效。',
+  'presence.restartDetail': '大约需要十几秒，完成后后台服务会自动恢复。进行中的任务会中断。',
+  'presence.stop': 'Agent24 请求停止后台服务。',
+  'presence.cliStop': 'Agent24 命令行请求停止后台服务。',
+  'presence.stopDetail': '进行中的任务会中断。只有确定是你自己发起的操作，才选择允许。',
   'schedule.conversationTitle': '日程：{name}',
   'assistant.conversationTitle': '助理发起',
   'chatHistory.importResult': '对话历史导入完成。新导入 {imported} 条，已存在 {existing} 条，失败 {failed} 条。原文件已保留。',
@@ -414,6 +432,15 @@ const zh: Record<MainMessageKey, string> = {
 
 const th: Record<MainMessageKey, string> = {
   'presence.title': 'ยืนยันบนเครื่องนี้',
+  'presence.modules': 'Agent24 ต้องรีสตาร์ตบริการเบื้องหลังเพื่ออัปเดตโมดูลในตัว{modules}',
+  'presence.documents': 'เอกสาร',
+  'presence.moduleNames': ' ({names})',
+  'presence.upgrade': 'Agent24 ต้องรีสตาร์ตบริการเบื้องหลังเพื่ออัปเกรดบริการ',
+  'presence.model': 'Agent24 ต้องรีสตาร์ตบริการเบื้องหลังเพื่อใช้แหล่งโมเดลที่เพิ่งบันทึก',
+  'presence.restartDetail': 'ใช้เวลาประมาณ 15 วินาที จากนั้นบริการจะกลับมาทำงานโดยอัตโนมัติ งานที่กำลังดำเนินอยู่จะหยุดลง',
+  'presence.stop': 'Agent24 ขอหยุดบริการเบื้องหลัง',
+  'presence.cliStop': 'คำขอหยุดบริการเบื้องหลังมาจากบรรทัดคำสั่ง Agent24',
+  'presence.stopDetail': 'งานที่กำลังดำเนินอยู่จะหยุดลง อนุญาตเฉพาะเมื่อคุณเป็นผู้ขอให้หยุดเอง',
   'schedule.conversationTitle': 'กำหนดการ: {name}',
   'assistant.conversationTitle': 'ผู้ช่วยเริ่มเอง',
   'chatHistory.importResult': 'ประวัติการสนทนา นำเข้าแล้ว {imported} รายการ มีอยู่แล้ว {existing} รายการ ล้มเหลว {failed} รายการ เก็บไฟล์ต้นฉบับไว้แล้ว',

@@ -32,6 +32,7 @@ import { capabilitiesMessages } from './capabilities/capabilities.i18n'
 import { BrandMark, Wordmark } from './components/Brand'
 import { useT } from './i18n'
 import { appMessages } from './App.i18n'
+import { Button, Notice } from './ui'
 import { SidebarSearch } from './components/SidebarSearch'
 import { ColumnsContext } from './components/Columns'
 import { Icon } from './components/Icon'
@@ -127,6 +128,15 @@ function AppShell({ backendReady, startup }: {
     if (!prefs.showOverview && route.kind === 'page' && route.page === 'home') open('assistant', 'other')
   }, [prefs.showOverview, route, open])
   const [backendOk, setBackendOk] = useState<boolean | null>(null)
+  const [modulesPending, setModulesPending] = useState(false)
+  const [updatingModules, setUpdatingModules] = useState(false)
+  async function updateModules() {
+    setUpdatingModules(true)
+    try {
+      if (await window.agent24.updateBundledModules()) setModulesPending(false)
+    } catch { /* Keep the hint available for an explicit retry. */ }
+    finally { setUpdatingModules(false) }
+  }
   const [startupFailure, setStartupFailure] = useState<DaemonStartupFailure | null>(null)
   const [reasonOpen, setReasonOpen] = useState(false)
   // QA 0.6.1 §3c: the service daemon's refusal, said instead of plain offline.
@@ -219,6 +229,9 @@ function AppShell({ backendReady, startup }: {
           if (res.ok) setRefusal(null)
           else void window.agent24.backendRefusal?.().then((next) => { if (!disposed) setRefusal(next) }, () => { if (!disposed) setRefusal(null) })
           if (res.ok) {
+            void window.agent24.residentServiceStatus?.().then(status => {
+              if (!disposed) setModulesPending(status.upgrade?.kind === 'module_update')
+            }, () => { /* keep the last hint */ })
             const readModels = readModel || !sawOk || Date.now() >= nextModelRefresh
             sawOk = true
             setStartupFailure(null)
@@ -368,6 +381,11 @@ function AppShell({ backendReady, startup }: {
           )}
         </div>
 
+        {backendReady && modulesPending && (
+          <Notice role="status" action={
+            <Button type="button" size="sm" disabled={updatingModules} onClick={() => { void updateModules() }}>{t('modules.update')}</Button>
+          }>{t('modules.hint')}</Notice>
+        )}
         {selected && route.kind === 'capability' && <Breadcrumb capability={selected} origin={route.origin} onBack={() => navigate('capabilities')} />}
 
         {!backendReady && startup && <StartupPending pageTitle={pageTitle} {...startup} />}

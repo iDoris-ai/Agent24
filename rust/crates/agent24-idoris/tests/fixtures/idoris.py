@@ -119,7 +119,7 @@ if mode == 'worker_then_crash_before_ready':
 
 instance_id = str(uuid.uuid4())
 health = {
-    'status': 'ok', 'service': 'idoris', 'version': '0.7.1',
+    'status': 'ok', 'service': 'idoris', 'version': '0.7.2',
     'phase': 'ready', 'ready': True,
     'upstreams': [{'id': 'fixture-upstream', 'engine_kind': 'omlx', 'state': 'ready',
                    'managed': False, 'owned': False}],
@@ -192,7 +192,7 @@ record = {
     'instance_nonce': os.urandom(32).hex(), 'instance_id': instance_id,
     'data_port': server.server_address[1],
     'admin_port': scenario.get('discovery_admin_port', admin.server_address[1]),
-    'started_at_ms': int(time.time() * 1000), 'version': '0.7.1',
+    'started_at_ms': int(time.time() * 1000), 'version': '0.7.2',
     'contract_version': '1.4.0',
     'launch': {'db_path': os.environ['IDORIS_DB_PATH'], 'state_dir': str(state),
                'components_dir': str(root), 'allocated_budget_bytes': int(report['budget'])},

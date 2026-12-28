@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { runWhileServiceStopped, type ServicePauseDeps } from './os-package-service'
+import { realOsServicePause, runWhileServiceStopped, type ServicePauseDeps } from './os-package-service'
+import { elevatedShutdown } from './resident-service'
+
+vi.mock('./resident-service', () => ({ elevatedShutdown: vi.fn(async () => ({ status: 202 })) }))
 
 function deps(over: Partial<ServicePauseDeps> = {}): ServicePauseDeps {
   return {
@@ -12,6 +15,11 @@ function deps(over: Partial<ServicePauseDeps> = {}): ServicePauseDeps {
 }
 
 describe('runWhileServiceStopped', () => {
+  it('identifies the install pause as a module update', async () => {
+    await realOsServicePause(42).shutdown()
+    expect(elevatedShutdown).toHaveBeenCalledWith('module_update')
+  })
+
   it('does not install or kickstart when the shutdown is refused', async () => {
     const work = vi.fn(async () => 'installed')
     const kickstart = vi.fn(async () => {})

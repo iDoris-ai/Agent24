@@ -9,6 +9,7 @@ import {
   IDLE_MS,
   NOT_SUPPORTED_MS,
   PresencePoller,
+  presenceDialogOptions,
   showPresenceDialog,
   parseChallenge,
   requesterLabel,
@@ -108,6 +109,36 @@ async function until(cond: () => boolean): Promise<void> {
 }
 
 afterEach(() => resetMainLocaleForTest())
+
+describe('background service confirmation', () => {
+  const box = (reason: string, kind: 'desktop' | 'cli' = 'desktop') => presenceDialogOptions(challenge({
+    operation: 'shutdown',
+    requester: { identifier: 'ai.auraai.agent24', pid: 4242, kind },
+    summary: `ai.auraai.agent24 (the Agent24 app, pid 4242) wants to: restart the Agent24 background service to ${reason} (running work stops)`,
+  }), mt, ['documents'])
+
+  it.each([
+    ['zh', '内置模块（文档）', '升级', '模型来源', '自动恢复', '中断', '命令行'],
+    ['en', 'built-in modules (Documents)', 'upgrade', 'model source', 'automatically', 'interrupted', 'command line'],
+    ['th', 'โมดูลในตัว (เอกสาร)', 'อัปเกรด', 'แหล่งโมเดล', 'อัตโนมัติ', 'หยุด', 'บรรทัดคำสั่ง'],
+  ])('uses the UI language and keeps CLI stops distinct (%s)', (locale, modules, upgrade, model, restart, warning, cli) => {
+    setMainLocale(locale)
+    for (const [reason, label] of [
+      ['update built-in modules', modules], ['upgrade the service', upgrade], ['apply the saved model source', model],
+    ] as const) {
+      const opts = box(reason)
+      expect(opts.message).toContain(label)
+      expect(opts.detail).toContain(restart)
+      expect(opts.detail).toContain(warning)
+      expect(opts.message + opts.detail).not.toMatch(/shutdown|pid|wants to|ai\.auraai/i)
+      expect(opts).toMatchObject({ defaultId: 1, cancelId: 1 })
+    }
+    const stop = box('update built-in modules', 'cli')
+    expect(stop.message).toContain(cli)
+    expect(stop.detail).not.toContain(restart)
+    expect(box('unknown').detail).not.toContain(restart)
+  })
+})
 
 describe('presence poller', () => {
   it('polls with the host credential and answers "allow" when the user picks Allow', async () => {

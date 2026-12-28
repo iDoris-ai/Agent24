@@ -13,13 +13,15 @@
 
 use std::fmt;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::{Mutex, watch};
 use zeroize::Zeroizing;
 
 const PROTOCOL_V: u64 = 1;
@@ -61,23 +63,22 @@ struct Conn {
     writer: OwnedWriteHalf,
 }
 
-/// An enrolled CLI session: the token plus the live connection.
+/// An enrolled CLI session: the current token plus the live connection.
 pub struct Session {
-    token: Zeroizing<String>,
-    conn: tokio::sync::Mutex<Conn>,
+    pub(super) token: watch::Receiver<Zeroizing<String>>,
+    conn: Arc<Mutex<Conn>>,
 }
 
 #[cfg(test)]
 impl Session {
-    /// A session over one end of a socket pair; the test plays the daemon on the other.
-    pub(crate) fn for_test(stream: tokio::net::UnixStream) -> Self {
+    pub(crate) fn for_test(stream: UnixStream) -> Self {
         let (read, write) = stream.into_split();
         Self {
-            token: Zeroizing::new("test-token".to_owned()),
-            conn: tokio::sync::Mutex::new(Conn {
+            token: watch::channel(Zeroizing::new("test-token".to_owned())).1,
+            conn: Arc::new(Mutex::new(Conn {
                 reader: BufReader::new(read),
                 writer: write,
-            }),
+            })),
         }
     }
 }
@@ -253,6 +254,28 @@ pub async fn enroll(
         hello["role"] = role.into();
     }
     write_frame(&mut conn.writer, &hello).await?;
+    let (token, ttl) = read_enrolled(&mut conn, http_port).await?;
+    let (tx, token) = watch::channel(token);
+    let conn = Arc::new(Mutex::new(conn));
+    if matches!(role, Some("acp-bridge" | "mcp-bridge")) {
+        let conn = conn.clone();
+        tokio::spawn(async move {
+            if let Err(err) = renew_bridge(conn, http_port, tx, ttl).await {
+                // A blocked stdio reader can keep the runtime alive on shutdown.
+                eprintln!("Bridge token renewal failed ({}): {err}", err.code);
+                std::process::exit(1);
+            }
+        });
+    }
+    Ok(Session { token, conn })
+}
+
+// Initial issue and rotation have the same frame and endpoint binding.
+async fn read_enrolled(
+    conn: &mut Conn,
+    http_port: u16,
+) -> Result<(Zeroizing<String>, Duration), EnrollError> {
+    let timeout = ("timeout", "timed out waiting for the enrolled frame");
     let enrolled = read_step(&mut conn.reader, HANDSHAKE_STEP, timeout).await?;
     match enrolled["op"].as_str() {
         Some("enrolled") => {}
@@ -270,17 +293,49 @@ pub async fn enroll(
              refusing to send credentials there",
         ));
     }
-    Ok(Session {
-        token: Zeroizing::new(token.to_owned()),
-        conn: tokio::sync::Mutex::new(conn),
-    })
+    let ttl = enrolled["expires_in"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .unwrap_or(3600);
+    Ok((Zeroizing::new(token.to_owned()), Duration::from_secs(ttl)))
+}
+
+fn renew_delay(remaining: Duration) -> Duration {
+    remaining
+        .saturating_sub(Duration::from_secs(60))
+        .min(Duration::from_secs(30))
+}
+
+// Only renew on the original connection: a fresh hello loses run ownership.
+// The daemon closes the connection on a failed renewal.
+async fn renew_bridge(
+    conn: Arc<Mutex<Conn>>,
+    http_port: u16,
+    tx: watch::Sender<Zeroizing<String>>,
+    mut ttl: Duration,
+) -> Result<(), EnrollError> {
+    let mut issued = SystemTime::now();
+    loop {
+        // Tokio timers pause during macOS sleep. Recompute from wall time
+        // after every short wait, including the first one after wake.
+        let delay = renew_delay(ttl.saturating_sub(issued.elapsed().unwrap_or_default()));
+        if !delay.is_zero() {
+            tokio::select! {
+                _ = tx.closed() => return Ok(()),
+                _ = tokio::time::sleep(delay) => continue,
+            }
+        }
+        let mut conn = conn.lock().await;
+        let frame = json!({"v": PROTOCOL_V, "op": "renew"});
+        write_frame(&mut conn.writer, &frame).await?;
+        let (token, next) = read_enrolled(&mut conn, http_port).await?;
+        issued = SystemTime::now();
+        ttl = next;
+        tx.send_replace(token);
+    }
 }
 
 impl Session {
-    pub fn token(&self) -> &str {
-        &self.token
-    }
-
     /// Ask the daemon for a one-shot elevation grant for exactly this request
     /// (`method`, `path`, `body`) on the enrolled connection. Blocks until the
     /// human decides, up to ~65 s. Prints one English notice to stderr.
@@ -385,14 +440,7 @@ mod tests {
 
     async fn reject_elevation_frames(frames: Vec<Value>) {
         let (client, server) = UnixStream::pair().unwrap();
-        let (read, write) = client.into_split();
-        let session = Session {
-            token: Zeroizing::new("test-token".to_owned()),
-            conn: tokio::sync::Mutex::new(Conn {
-                reader: BufReader::new(read),
-                writer: write,
-            }),
-        };
+        let session = Session::for_test(client);
         let (read, mut write) = server.into_split();
         let peer = tokio::spawn(async move {
             let mut request = String::new();
@@ -496,5 +544,58 @@ mod tests {
         let e = error_from_frame(&json!({"code": "presence_unavailable", "message": "x"}));
         assert_eq!(e.code, "presence_unavailable");
         assert!(e.message.contains("desktop app"));
+    }
+
+    #[test]
+    fn bridge_renewal_rechecks_wall_time_every_thirty_seconds() {
+        for (remaining, delay) in [(3600, 30), (75, 15), (60, 0), (0, 0)] {
+            assert_eq!(
+                renew_delay(Duration::from_secs(remaining)),
+                Duration::from_secs(delay)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn both_bridges_renew_repeatedly_on_the_enrolled_connection() {
+        for role in ["acp-bridge", "mcp-bridge"] {
+            let dir = tempfile::tempdir_in(".").unwrap();
+            let path = dir.path().join("enroll.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let (seen, mut observed) = tokio::sync::mpsc::channel(1);
+            let peer = tokio::spawn(async move {
+                let (read, mut write) = listener.accept().await.unwrap().0.into_split();
+                let mut read = BufReader::new(read);
+                let challenge = json!({"v":1,"op":"challenge","nonce":"a".repeat(32)});
+                write_frame(&mut write, &challenge).await.unwrap();
+                let hello = read_frame(&mut read).await.unwrap();
+                assert_eq!(hello["role"], role);
+                for token in ["initial", "second", "third"] {
+                    if token != "initial" {
+                        let renew = read_frame(&mut read).await.unwrap();
+                        assert_eq!(renew, json!({"v":1,"op":"renew"}));
+                    }
+                    if token == "third" {
+                        observed.recv().await.unwrap();
+                    }
+                    let ttl = if token == "third" { 3600 } else { 60 };
+                    let reply =
+                        json!({"v":1,"op":"enrolled","token":token,"expires_in":ttl,"http_port":9});
+                    write_frame(&mut write, &reply).await.unwrap();
+                }
+            });
+            let mut session = enroll(&path, "g", 9, Some(role)).await.unwrap();
+            for expected in ["second", "third"] {
+                tokio::time::timeout(HANDSHAKE_STEP, session.token.changed())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(session.token.borrow().as_str(), expected);
+                if expected == "second" {
+                    seen.send(()).await.unwrap();
+                }
+            }
+            peer.await.unwrap();
+        }
     }
 }
