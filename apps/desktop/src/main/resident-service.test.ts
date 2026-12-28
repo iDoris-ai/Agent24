@@ -255,6 +255,17 @@ describe('ServiceUpgrader (PM 11-09: asked once per run, after enrolment)', () =
     return { u, run }
   }
 
+  it('a pending module stays a hint across ticks and waits for a service upgrade', () => {
+    const { u, run } = upgrader({ running: '0.6.1' })
+    for (let i = 0; i < 3; i++) {
+      u.tick()
+      expect(u.hint(true)).toEqual({ kind: 'module_update' })
+    }
+    expect(run).not.toHaveBeenCalled()
+    expect(u.hint(false)).toBeNull()
+    expect(upgrader({}).u.hint(true)).toEqual({ kind: 'needed' })
+  })
+
   // U1 (Loop 1): asked before the presence connection was up, the shutdown
   // answered presence_unavailable and the upgrade was never tried again.
   it('waits for the presence connection before asking', () => {

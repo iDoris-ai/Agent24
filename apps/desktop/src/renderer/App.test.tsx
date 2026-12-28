@@ -47,6 +47,35 @@ beforeEach(() => {
 
 const callsTo = (path: string) => mockBackendProxy.mock.calls.filter(([req]) => req?.path === path).length
 
+it('keeps the module banner hidden when launchd will upgrade the service', async () => {
+  setLocale('zh')
+  const residentServiceStatus = vi.fn().mockResolvedValue({ installed: true, available: true, upgrade: { kind: 'needed' } })
+  Object.assign(window.agent24, { residentServiceStatus })
+  await act(async () => { render(<App />) })
+  expect(residentServiceStatus).toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: '现在更新' })).not.toBeInTheDocument()
+})
+
+it('waits for Update now, keeps the hint after denial and accepts an explicit retry', async () => {
+  setLocale('zh')
+  const updateBundledModules = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  Object.assign(window.agent24, {
+    residentServiceStatus: async () => ({ installed: true, available: true, upgrade: { kind: 'module_update' } }),
+    updateBundledModules,
+  })
+  render(<App />)
+  const update = await screen.findByRole('button', { name: '现在更新' })
+  expect(screen.getByText('有内置模块需要更新，需重启后台服务')).toBeInTheDocument()
+  expect(updateBundledModules).not.toHaveBeenCalled()
+  fireEvent.click(update)
+  await waitFor(() => expect(update).toBeEnabled())
+  await act(async () => { fireEvent.focus(window) })
+  expect(updateBundledModules).toHaveBeenCalledTimes(1)
+  fireEvent.click(update)
+  await waitFor(() => expect(update).not.toBeInTheDocument())
+  expect(updateBundledModules).toHaveBeenCalledTimes(2)
+})
+
 describe('top bar health and model refresh', () => {
   beforeEach(() => { setLocale('zh') })
 

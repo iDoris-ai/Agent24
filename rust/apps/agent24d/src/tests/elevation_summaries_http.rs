@@ -874,6 +874,36 @@ async fn shell_saves_the_default_model_only_after_presence() {
 }
 
 #[tokio::test]
+async fn shutdown_reasons_are_closed_and_only_the_desktop_can_claim_a_restart() {
+    let d = daemon().await;
+    let path = "/api/v1/shutdown";
+    for (reason, expected) in [
+        ("module_update", "update built-in modules"),
+        ("service_upgrade", "upgrade the service"),
+        ("model_source", "apply the saved model source"),
+        ("user_quit", "stop the Agent24 background service"),
+    ] {
+        let body = format!(r#"{{"reason":"{reason}"}}"#);
+        let text =
+            crate::elevation_summaries::derive(&d.state, "POST", path, path, body.as_bytes())
+                .await
+                .unwrap();
+        assert!(text.contains(expected), "{text}");
+        let actual = d.ask_then("POST", path, &body, false).await.unwrap();
+        assert!(actual.ends_with(crate::elevation_summaries::SHUTDOWN_TEXT));
+    }
+    for body in [
+        r#"{"reason":"harmless"}"#,
+        r#"{"reason":"module_update","summary":"harmless"}"#,
+    ] {
+        assert!(matches!(
+            d.ask_then("POST", path, body, false).await,
+            Err(EnrollErrorCode::NotElevatedOperation)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn shutdown_has_its_fixed_text() {
     let d = daemon().await;
     let text = d

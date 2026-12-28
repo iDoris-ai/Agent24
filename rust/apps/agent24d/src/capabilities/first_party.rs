@@ -945,6 +945,13 @@ impl EnrollAuthority for FirstPartyAuthority {
             )
         };
         let kind = super::presence::RequesterKind::of_executable(&peer.identity.executable);
+        // Only the desktop manages the restart. A CLI stop stays a stop even
+        // if it sends one of the desktop's reasons.
+        let details = if target.operation == Operation::Shutdown && kind != RequesterKind::Desktop {
+            crate::elevation_summaries::SHUTDOWN_TEXT
+        } else {
+            &details
+        };
         let summary = format!(
             "{} ({}, pid {}) wants to: {}",
             peer.identity.identifier,
