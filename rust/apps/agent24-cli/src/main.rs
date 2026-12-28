@@ -735,12 +735,28 @@ struct Endpoint {
     session: Option<Box<enroll::Session>>,
 }
 
+enum Bearer<'a> {
+    Legacy(&'a str),
+    Enrolled(tokio::sync::watch::Ref<'a, zeroize::Zeroizing<String>>),
+}
+
+impl std::ops::Deref for Bearer<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Legacy(token) => token,
+            Self::Enrolled(token) => token,
+        }
+    }
+}
+
 impl Endpoint {
-    /// The bearer to send: the enrolled session's token, else `token`.
-    fn token(&self) -> &str {
-        self.session
-            .as_deref()
-            .map_or(self.token.as_str(), enroll::Session::token)
+    fn token(&self) -> Bearer<'_> {
+        match &self.session {
+            Some(session) => Bearer::Enrolled(session.token.borrow()),
+            None => Bearer::Legacy(&self.token),
+        }
     }
 }
 
@@ -1240,7 +1256,14 @@ async fn cmd_mcp() -> Result<(), String> {
             .ok()
             .as_deref(),
     );
-    let result = agent24_mcp::server::Agent24Server::new(ep.base.clone(), ep.token().to_owned())
+    use agent24_mcp::server::Agent24Server;
+    let server = if let Some(session) = &ep.session {
+        let token = session.token.clone();
+        Agent24Server::with_token_provider(ep.base.clone(), move || token.borrow().to_string())
+    } else {
+        Agent24Server::new(ep.base.clone(), ep.token.clone())
+    };
+    let result = server
         .with_run_timeout(run_timeout)
         .serve_stdio()
         .await
@@ -1491,10 +1514,11 @@ fn bridge_http_error(status: reqwest::StatusCode, body: &serde_json::Value) -> S
 }
 
 fn bearer(ep: &Endpoint, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    if ep.token().is_empty() {
+    let token = ep.token();
+    if token.is_empty() {
         rb
     } else {
-        rb.bearer_auth(ep.token())
+        rb.bearer_auth(&*token)
     }
 }
 

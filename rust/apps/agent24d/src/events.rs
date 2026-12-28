@@ -44,6 +44,10 @@ const BUS_CAPACITY: usize = 4096;
 pub(crate) struct AcpRuns(Arc<Mutex<HashSet<String>>>);
 
 impl AcpRuns {
+    pub(crate) fn same_bridge(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn insert(&self, id: &str) {
         if let Ok(mut runs) = self.0.lock() {
             runs.insert(id.to_owned());
@@ -153,7 +157,7 @@ impl HeldAuth {
         token: CapabilityToken,
     ) -> Result<Self, crate::capabilities::CapabilityError> {
         let acp_runs =
-            store.events_subscription_open(&token, crate::capabilities::unix_now(), true)?;
+            store.events_subscription_open(&token, crate::capabilities::unix_now(), true, None)?;
         let watch = store.watch();
         Ok(Self::Capability {
             store,
@@ -165,12 +169,13 @@ impl HeldAuth {
     }
 
     /// `force_process_scan` is the idle / interval path. A `false` call still
-    /// refuses a revoked, expired, replaced, or wrong-operation row, and scans
-    /// only after [`PROCESS_LIVENESS_INTERVAL`].
+    /// refuses revoked, expired or wrong-operation rows. An existing ACP
+    /// stream follows its own run set across same-connection renewals.
     fn permit(&mut self, force_process_scan: bool) -> bool {
         let Self::Capability {
             store,
             token,
+            acp_runs,
             last_process_scan,
             ..
         } = self
@@ -179,7 +184,12 @@ impl HeldAuth {
         };
         let scan = force_process_scan || last_process_scan.elapsed() >= PROCESS_LIVENESS_INTERVAL;
         let open = store
-            .events_subscription_open(token, crate::capabilities::unix_now(), scan)
+            .events_subscription_open(
+                token,
+                crate::capabilities::unix_now(),
+                scan,
+                acp_runs.as_ref(),
+            )
             .is_ok();
         if scan {
             *last_process_scan = tokio::time::Instant::now();
@@ -500,7 +510,7 @@ mod tests {
         let docked = parse_issued(&shell(&store, true));
         assert!(
             store
-                .events_subscription_open(&docked, unix_now(), true)
+                .events_subscription_open(&docked, unix_now(), true, None)
                 .is_err(),
             "docked shell has no events.read"
         );
@@ -520,7 +530,7 @@ mod tests {
             .expect("creative");
         assert!(
             store
-                .events_subscription_open(creative.token(), unix_now(), false)
+                .events_subscription_open(creative.token(), unix_now(), false, None)
                 .is_err(),
             "creative resource is not the events global resource"
         );
