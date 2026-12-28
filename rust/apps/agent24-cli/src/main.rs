@@ -24,6 +24,7 @@ use zeroize::{Zeroize, Zeroizing};
 compile_error!("test-support must not be enabled in release builds");
 
 mod acp;
+mod ark;
 mod bridge_token;
 mod comm_groups;
 mod documents;
@@ -75,6 +76,11 @@ enum Command {
     Models {
         #[command(subcommand)]
         action: Option<ModelsAction>,
+    },
+    /// Manage offline Ark knowledge packs
+    Ark {
+        #[command(subcommand)]
+        action: ark::Action,
     },
     /// Lifecycle state of every component: iDoris, Hyphae, attached modules, Documents,
     /// Knowledge, Open Design (ADR-038 D5)
@@ -175,7 +181,13 @@ enum Command {
         #[command(subcommand)]
         action: query::BriefingAction,
     },
-    #[command(about = "列出或遗忘个人记忆断言、读取暂停开关")]
+    /// 管理长期授权（用 tools grants 查看）
+    #[command(subcommand)]
+    Grant(query::GrantAction),
+    /// 管理工具风险覆盖规则（用 tools overrides 查看）
+    #[command(subcommand)]
+    ToolOverride(query::ToolOverrideAction),
+    #[command(about = "列出或遗忘个人记忆断言、读取或设置暂停开关")]
     Memory {
         #[command(subcommand)]
         action: query::MemoryAction,
@@ -340,6 +352,14 @@ enum DecideDeleteAction {
 
 #[derive(Subcommand)]
 enum OsAction {
+    /// 调用已配对模块清单中声明的命令
+    Command {
+        name: String,
+        command: String,
+        /// 传给模块的 JSON 对象
+        #[arg(long, default_value = "{}")]
+        body: String,
+    },
     /// Explicitly trust a macOS Developer ID team (daemon required; next verification)
     TrustTeam { team_id: String },
     /// Remove an added team; the built-in team cannot be removed (does not stop running modules)
@@ -2672,6 +2692,23 @@ async fn hot_disable_best_effort(name: &str) {
 /// [`cmd_uninstall`] (FU-61: it also does a best-effort hot stop, which needs
 /// the daemon call `os_local`'s shared return shape cannot carry).
 async fn cmd_os(action: OsAction) -> Result<(), String> {
+    if let OsAction::Command {
+        name,
+        command,
+        body,
+    } = action
+    {
+        runs::segment(&name)?;
+        runs::segment(&command)?;
+        let body = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&body)
+            .map_err(|e| format!("--body 必须是 JSON 对象：{e}"))?;
+        return query::elevated_write(
+            reqwest::Method::POST,
+            &format!("/api/v1/os/{name}/commands/{command}"),
+            Some(body.into()),
+        )
+        .await;
+    }
     // A3-2a: always goes through the daemon (the registry it writes,
     // `attached.json`, is daemon-owned the same way `os.json` is) but has its
     // own request/response shapes and its own `--json`/TTY handling, so it is
@@ -2727,7 +2764,8 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
         // Handled before the daemon lookup above; see `os_local`.
         OsAction::Install { .. } | OsAction::Uninstall { .. } => unreachable!(),
         // Handled at the top of this function, before it ever reaches here.
-        OsAction::Attach { .. }
+        OsAction::Command { .. }
+        | OsAction::Attach { .. }
         | OsAction::Delegate { .. }
         | OsAction::TrustTeam { .. }
         | OsAction::UntrustTeam { .. }
@@ -4018,7 +4056,9 @@ fn offline_hint(path: &str, action: &OsAction) -> String {
         // Unreachable for the same reason as the `Install`/`Uninstall` arms
         // above are commented unreachable in `cmd_os`'s own match: `Attach`
         // returns from `cmd_os` before this function is ever called.
-        OsAction::Attach { .. } | OsAction::Delegate { .. } => unreachable!(),
+        OsAction::Command { .. } | OsAction::Attach { .. } | OsAction::Delegate { .. } => {
+            unreachable!()
+        }
         OsAction::Adopt { name } => late_package_offline_hint("adopt", name),
         OsAction::BundledInstall { name } => late_package_offline_hint("bundled-install", name),
         OsAction::TrustedTeams | OsAction::TrustTeam { .. } | OsAction::UntrustTeam { .. } => {
@@ -4434,6 +4474,7 @@ async fn main() -> std::process::ExitCode {
         Command::Tui => cmd_tui().await,
         Command::Os { action } => cmd_os(action).await,
         Command::Components { action } => cmd_components(action).await,
+        Command::Ark { action } => ark::run(action).await,
         Command::Documents { action } => documents::cmd_documents(action).await,
         Command::Comm { action, json } => cmd_comm(action, json).await,
         Command::ModuleConsents { action } => module_tools::run(action).await,
@@ -4449,6 +4490,8 @@ async fn main() -> std::process::ExitCode {
         Command::Briefing {
             action: query::BriefingAction::Progress { json },
         } => query::briefing_progress(json).await,
+        Command::Grant(action) => query::grant(action).await,
+        Command::ToolOverride(action) => query::tool_override(action).await,
         Command::Memory { action } => query::memory(action).await,
         Command::Schedule { action } => query::schedule(action).await,
         Command::Usage { json } => query::usage(json).await,

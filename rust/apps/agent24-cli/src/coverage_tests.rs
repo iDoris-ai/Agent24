@@ -534,12 +534,13 @@ mod tests {
     }
 
     #[test]
-    fn os_command_is_unavailable_without_daemon_elevation_support() {
-        let result = Cli::try_parse_from(["agent24", "os", "command", "agentear", "speak"]);
-        assert_eq!(
-            result.err().map(|e| e.kind()),
-            Some(clap::error::ErrorKind::InvalidSubcommand)
-        );
+    fn os_command_defaults_to_an_empty_object() {
+        assert!(matches!(
+            parsed_os(&["command", "agentear", "speak"]),
+            OsAction::Command { name, command, body }
+                if name == "agentear" && command == "speak" && body == "{}"
+        ));
+        assert!(Cli::try_parse_from(["agent24", "os", "command", "agentear"]).is_err());
     }
 
     #[test]
@@ -608,6 +609,54 @@ mod tests {
                 .collect()
         });
         (base, hits)
+    }
+
+    #[tokio::test]
+    async fn ark_packs_cli_uses_the_component_routes() {
+        let (base, hits) = stub_sequence(vec![
+            ("200 OK", r#"{"packs":[]}"#),
+            (
+                "202 Accepted",
+                r#"{"download":{"pack":"water","received_bytes":1,"total_bytes":2}}"#,
+            ),
+            ("200 OK", r#"{"packs":[{"id":"water","installed":true}]}"#),
+            ("200 OK", r#"{"packs":[]}"#),
+            ("200 OK", r#"{"packs":[]}"#),
+        ]);
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: None,
+        };
+        for args in [
+            "list --json",
+            "download water",
+            "cancel water",
+            "remove water",
+        ] {
+            let cli = Cli::try_parse_from(
+                ["agent24", "ark", "packs"]
+                    .into_iter()
+                    .chain(args.split_whitespace()),
+            )
+            .unwrap();
+            let Command::Ark { action } = cli.command else {
+                panic!()
+            };
+            ark::execute(&ep, action).await.unwrap();
+        }
+        let requests = hits.join().unwrap();
+        for (request, expected) in requests.iter().zip([
+            "GET /api/v1/components/ark/packs ",
+            "POST /api/v1/components/ark/packs/water/download ",
+            "GET /api/v1/components/ark/packs ",
+            "POST /api/v1/components/ark/packs/water/cancel ",
+            "DELETE /api/v1/components/ark/packs/water ",
+        ]) {
+            assert!(request.starts_with(expected), "{request}");
+        }
+        assert!(Cli::try_parse_from(["agent24", "ark", "packs", "remove", "../other"]).is_err());
     }
 
     /// R-43 review 1: in service mode the daemon answers `presence_required`; the

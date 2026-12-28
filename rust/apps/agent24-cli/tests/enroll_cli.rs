@@ -173,7 +173,11 @@ fn spawn_http_recording(
                 "token": ATTACH_TOKEN, "socket_path": "/x/attach/agent24d.sock",
                 "token_id": "tok_00000000"
             });
-            match mode {
+            let response = match mode {
+                HttpMode::ElevateThenReply("") if has_grant => HttpMode::NoContent,
+                other => other,
+            };
+            match response {
                 HttpMode::NoContent => {
                     write!(
                         stream,
@@ -1041,6 +1045,47 @@ fn run_enrolled_with_input(home: &Path, args: &[&str], input: &str) -> (bool, St
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+#[test]
+fn cli_grant_revoke_retries_once_with_elevation() {
+    assert_elevated_write(
+        &["grant", "revoke", "grant_1"],
+        "DELETE",
+        "/api/v1/standing-grants/grant_1",
+        "",
+    );
+}
+
+#[test]
+fn cli_overrides_memory_and_module_command_retry_the_same_body() {
+    let path = "/api/v1/tool-overrides/mcp.%2A";
+    assert_elevated_write(
+        &["tool-override", "set", "mcp.*", "read"],
+        "PUT",
+        path,
+        "{}",
+    );
+    assert_elevated_write(&["tool-override", "delete", "mcp.*"], "DELETE", path, "");
+    assert_elevated_write(
+        &["memory", "settings", "set", "--enabled", "false"],
+        "PUT",
+        "/api/v1/memory/settings",
+        "{}",
+    );
+    assert_elevated_write(
+        &[
+            "os",
+            "command",
+            "agentear",
+            "speak",
+            "--body",
+            r#"{"text":"hi"}"#,
+        ],
+        "POST",
+        "/api/v1/os/agentear/commands/speak",
+        "{}",
+    );
 }
 
 /// `PATCH /api/v1/attached/{name}` is ModuleAdmin. The daemon answers

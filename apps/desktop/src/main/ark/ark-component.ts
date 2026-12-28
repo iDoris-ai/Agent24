@@ -1,20 +1,15 @@
-import fs from 'node:fs'
-import path from 'node:path'
 import type { components } from '@agent24/api-client'
 import type { ArkPackView, ArkProgress, ArkState, ArkStatus } from '../../shared/ark-types'
-import type { DaemonConnection } from '../backend-manager'
 import { proxyRequest } from '../backend-proxy'
-import { ArkDownloadError, downloadVerified, type DownloadVerifiedOptions } from './ark-download'
-import { ARK_PACKS, type ArkPackEntry } from './ark-manifest'
+import { sendElevating, type ElevatingDeps } from '../elevated-request'
 
-export interface ArkComponentDeps {
-  root: string
-  connection: () => DaemonConnection | null
-  download?: (opts: DownloadVerifiedOptions) => Promise<void>
+export interface ArkComponentDeps extends ElevatingDeps {
   openWindow: (url: string) => void
 }
 
-type WorkItem = { kind: 'runtime' } | { kind: 'pack'; pack: ArkPackEntry }
+type Catalog = components['schemas']['ArkPacksStatus']
+type WorkItem = { kind: 'runtime' } | { kind: 'pack'; pack: ArkPackView; watching?: boolean }
+const collection = '/api/v1/components/ark/packs'
 
 const lifecycle = { install: 'installed', start: 'ready', stop: 'stopped' } as const
 
@@ -25,24 +20,11 @@ function readerUrl(port: unknown): string {
   return `http://127.0.0.1:${port}/`
 }
 
-function packView(pack: ArkPackEntry, installed: boolean): ArkPackView {
-  return {
-    id: pack.id,
-    title: pack.title,
-    summary: pack.summary,
-    lang: pack.lang,
-    bytes: pack.bytes,
-    default: pack.default,
-    installed,
-  }
-}
-
-/** dataDir 不可用时给界面的状态。 */
 export function unavailableArkStatus(error: string): ArkStatus {
   return {
     state: 'error',
     runtimeInstalled: false,
-    packs: ARK_PACKS.map((pack) => packView(pack, false)),
+    packs: [],
     progress: null,
     error,
     serverUrl: null,
@@ -69,8 +51,7 @@ export function classifyArkUrl(serverUrl: string, target: string): 'in-app' | 'e
 }
 
 export class ArkComponent {
-  private readonly root: string
-  private readonly download: (opts: DownloadVerifiedOptions) => Promise<void>
+  private catalog: Catalog = { packs: [], needs_restart: false }
   private readonly listeners = new Set<(status: ArkStatus) => void>()
   private task: AbortController | null = null
   private finished: Promise<void> = Promise.resolve()
@@ -78,37 +59,45 @@ export class ArkComponent {
   private lastError: string | null = null
   private runtimeInstalled = false
   private serverUrl: string | null = null
-  private packsChanged = false
+  private watching = false
   private openTail: Promise<void> = Promise.resolve()
 
-  constructor(private readonly deps: ArkComponentDeps) {
-    this.root = deps.root
-    this.download = deps.download ?? downloadVerified
-  }
+  constructor(private readonly deps: ArkComponentDeps) {}
 
-  private async request(action?: keyof typeof lifecycle): Promise<unknown> {
-    const connection = this.deps.connection()
-    if (!connection) throw new Error('Ark is unavailable')
-    const result = action
-      ? await proxyRequest(connection, { method: 'POST', path: `/api/v1/components/ark/${action}` }, { timeoutMs: 300_000 })
-      : await proxyRequest(connection, { method: 'GET', path: '/api/v1/components' })
+  private async request<T>(method: 'GET' | 'POST' | 'DELETE', path: string): Promise<T> {
+    const opts = method === 'GET' ? {} : { timeoutMs: 300_000 }
+    let result
+    if (method === 'POST' && path.startsWith(collection + '/')) {
+      const conn = this.deps.connection()
+      if (!conn) throw new Error('Backend daemon is not ready')
+      result = await (this.deps.send ?? proxyRequest)(conn, { method, path }, opts)
+    } else {
+      result = await sendElevating({ method, path }, opts, this.deps)
+    }
     if (!result.ok) {
       const body = result.data as components['schemas']['Error'] | null
       throw new Error(body?.error?.message ?? `Ark HTTP ${result.status}`)
     }
-    return result.data
+    return result.data as T
   }
 
-  private async refresh(): Promise<void> {
-    const list = await this.request() as components['schemas']['ComponentList']
+  private async refresh(): Promise<boolean> {
+    const list = await this.request<components['schemas']['ComponentList']>('GET', '/api/v1/components')
     const ark = list.components.find((item) => item.id === 'ark')
-    if (!ark || !('form' in ark) || ark.form !== 'resident') throw new Error('Ark is unavailable')
-    this.serverUrl = ark.state === 'ready' ? readerUrl(ark.detail?.port) : null
+    // Service-mode component rows omit form and port. Only a lifecycle
+    // response can supply the reader port on that connection.
+    if (!ark || ('form' in ark ? ark.form !== 'resident' : !this.deps.elevation())) {
+      throw new Error('Ark is unavailable')
+    }
+    if (ark.state !== 'ready') this.serverUrl = null
+    else if ('form' in ark) this.serverUrl = readerUrl(ark.detail?.port)
     this.runtimeInstalled = ['installed', 'ready', 'stopped'].includes(ark.state)
+    this.catalog = await this.request('GET', collection)
+    return ark.state === 'ready'
   }
 
   private async changeRuntime(action: keyof typeof lifecycle): Promise<void> {
-    const result = await this.request(action) as components['schemas']['ComponentLifecycleResult']
+    const result = await this.request<components['schemas']['ComponentLifecycleResult']>('POST', `/api/v1/components/ark/${action}`)
     if (result.id !== 'ark' || result.state !== lifecycle[action]) throw new Error('Unexpected Ark response')
     this.serverUrl = action === 'start' ? readerUrl(result.port) : null
     this.runtimeInstalled = true
@@ -123,6 +112,8 @@ export class ArkComponent {
     if (!this.task) {
       try {
         await this.refresh()
+        const active = this.catalog.packs.find(p => p.id === this.catalog.download?.pack)
+        if (active && !this.task) this.start([{ kind: 'pack', pack: active, watching: true }])
       } catch (error) {
         return unavailableArkStatus((error as Error).message)
       }
@@ -132,7 +123,7 @@ export class ArkComponent {
 
   private snapshot(): ArkStatus {
     const runtimeInstalled = this.runtimeInstalled
-    const packs = ARK_PACKS.map((pack) => packView(pack, this.packInstalled(pack)))
+    const packs = this.catalog.packs
     let state: ArkState
     if (this.task) state = 'downloading'
     else if (this.lastError) state = 'error'
@@ -149,28 +140,37 @@ export class ArkComponent {
   }
 
   installDefault(): Promise<ArkStatus> {
-    return this.install(ARK_PACKS.filter((pack) => pack.default))
+    return this.install()
   }
 
-  async installPack(id: string): Promise<ArkStatus> {
-    const pack = ARK_PACKS.find((item) => item.id === id)
-    if (!pack) return unavailableArkStatus(`unknown ark pack: ${id}`)
-    return this.install([pack])
+  installPack(id: string): Promise<ArkStatus> {
+    return this.install(id)
   }
 
-  private async install(packs: ArkPackEntry[]): Promise<ArkStatus> {
+  async removePack(id: string): Promise<ArkStatus> {
     if (this.task) return this.snapshot()
     try {
       await this.refresh()
+      if (!this.catalog.packs.some(pack => pack.id === id)) throw new Error(`unknown ark pack: ${id}`)
+      this.catalog = await this.request('DELETE', `${collection}/${id}`)
+      this.lastError = null
     } catch (error) {
-      return unavailableArkStatus((error as Error).message)
+      this.lastError = (error as Error).message
     }
-    if (this.task) return this.snapshot()
+    this.emit()
+    return this.snapshot()
+  }
+
+  private async install(id?: string): Promise<ArkStatus> {
+    const current = await this.status()
+    if (this.task || !current.packs.length) return current
+    const packs = current.packs.filter(pack => id === undefined ? pack.default : pack.id === id)
+    if (!packs.length) return unavailableArkStatus(`unknown ark pack: ${id}`)
     this.lastError = null
     const items: WorkItem[] = []
     if (!this.runtimeInstalled) items.push({ kind: 'runtime' })
     for (const pack of packs) {
-      if (!this.packInstalled(pack)) items.push({ kind: 'pack', pack })
+      if (!pack.installed) items.push({ kind: 'pack', pack })
     }
     if (items.length) this.start(items)
     return this.snapshot()
@@ -189,12 +189,13 @@ export class ArkComponent {
   }
 
   shutdown(): void {
-    this.task?.abort()
+    this.task?.abort(this.watching ? 'detach' : 'cancel')
   }
 
   private start(items: WorkItem[]): void {
     const ctrl = new AbortController()
     this.task = ctrl
+    this.watching = items[0].kind === 'pack' && !!items[0].watching
     this.lastError = null
     this.progress = this.progressFor(items[0], 1, items.length, 0)
     this.emit()
@@ -210,9 +211,9 @@ export class ArkComponent {
         this.emit()
         try {
           if (item.kind === 'runtime') await this.changeRuntime('install')
-          else await this.installPackFile(item.pack, ctrl.signal)
+          else if (!await this.followPack(item.pack.id, ctrl.signal)) return
         } catch (err) {
-          this.noteFailure(err, ctrl.signal)
+          this.lastError = err instanceof Error ? err.message : 'Ark download failed'
           return
         }
       }
@@ -233,54 +234,37 @@ export class ArkComponent {
     }
   }
 
-  private noteProgress(receivedBytes: number, totalBytes: number): void {
-    if (!this.progress) return
-    this.progress = { ...this.progress, receivedBytes, totalBytes }
-    this.emit()
-  }
-
-  private noteFailure(err: unknown, signal: AbortSignal): void {
-    if (signal.aborted) return
-    if (err instanceof ArkDownloadError && err.code === 'aborted') return
-    this.lastError = err instanceof Error ? err.message : 'Ark download failed'
-  }
-
-  private packInstalled(pack: ArkPackEntry): boolean {
-    try {
-      return fs.statSync(path.join(this.root, 'library', pack.file)).size === pack.bytes
-    } catch {
-      return false
+  private async followPack(id: string, signal: AbortSignal): Promise<boolean> {
+    if (!this.watching) this.catalog = await this.request('POST', `${collection}/${id}/download`)
+    let cancellationSent = false
+    while (this.catalog.download?.pack === id) {
+      const { received_bytes, total_bytes } = this.catalog.download
+      if (this.progress) {
+        this.progress = { ...this.progress, receivedBytes: received_bytes, totalBytes: total_bytes }
+        this.emit()
+      }
+      if (signal.aborted && signal.reason === 'detach') return false
+      if (signal.aborted && !cancellationSent) {
+        this.catalog = await this.request('POST', `${collection}/${id}/cancel`)
+        cancellationSent = true
+      } else {
+        await new Promise(resolve => setTimeout(resolve, 300))
+        this.catalog = await this.request('GET', collection)
+      }
     }
-  }
-
-  private async installPackFile(pack: ArkPackEntry, signal: AbortSignal): Promise<void> {
-    const dest = path.join(this.root, '.dl', pack.file)
-    fs.mkdirSync(path.dirname(dest), { recursive: true })
-    await this.download({
-      url: pack.url,
-      dest,
-      sha256: pack.sha256,
-      bytes: pack.bytes,
-      signal,
-      onProgress: (received, total) => this.noteProgress(received, total),
-    })
-    if (signal.aborted) throw new ArkDownloadError('aborted', 'download aborted')
-    const library = path.join(this.root, 'library')
-    fs.mkdirSync(library, { recursive: true })
-    fs.renameSync(dest, path.join(library, pack.file))
-    this.packsChanged = true
+    if (this.catalog.last_error?.pack === id) throw new Error(this.catalog.last_error.message)
+    return this.catalog.packs.some(pack => pack.id === id && pack.installed)
   }
 
   private async openNow(): Promise<ArkStatus> {
     try {
-      await this.refresh()
-      if (!this.runtimeInstalled || !ARK_PACKS.some((pack) => this.packInstalled(pack))) {
+      const running = await this.refresh()
+      if (!this.runtimeInstalled || !this.catalog.packs.some(pack => pack.installed)) {
         throw new Error('Ark is not ready')
       }
       // Kiwix reads its list of ZIM files only at startup.
-      if (this.serverUrl && this.packsChanged) await this.changeRuntime('stop')
+      if (running && (this.catalog.needs_restart || !this.serverUrl)) await this.changeRuntime('stop')
       if (!this.serverUrl) await this.changeRuntime('start')
-      this.packsChanged = false
       this.lastError = null
       this.deps.openWindow(this.serverUrl!)
     } catch (error) {

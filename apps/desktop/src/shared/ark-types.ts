@@ -55,6 +55,7 @@ export interface ArkApi {
   arkInstallDefault(): Promise<ArkStatus>
   /** 下载单个资料包（阅读器没装会先装阅读器）。 */
   arkInstallPack(id: string): Promise<ArkStatus>
+  arkRemovePack(id: string): Promise<ArkStatus>
   /** 取消正在进行的下载；已下的部分保留，下次续传。 */
   arkCancel(): Promise<ArkStatus>
   /** 启动（或复用）本机阅读器，并在应用内窗口打开。 */
