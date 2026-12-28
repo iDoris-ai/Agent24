@@ -67,13 +67,16 @@ impl Identity {
             // Degraded with a working upstream still serves; a request routed to a
             // failed card gets iDoris's own 503 with the reason.
             Some("degraded") if self.upstreams.iter().any(|u| u.state == "ready") => Ok(true),
-            // No upstream ready yet, but one is still coming up (e.g. its first
-            // probe right after the gate opens): wait as for `starting`.
+            // iDoris retries signature checks and slow starts in the background
+            // without publishing `starting`. Keep the same bounded readiness wait.
             Some("degraded")
-                if self
-                    .upstreams
-                    .iter()
-                    .any(|u| matches!(u.state.as_str(), "starting" | "restarting")) =>
+                if self.upstreams.iter().any(|u| {
+                    matches!(u.state.as_str(), "starting" | "restarting")
+                        || matches!(
+                            u.reason.as_deref(),
+                            Some("engine_verify_timeout" | "startup_timeout")
+                        )
+                }) =>
             {
                 Ok(false)
             }
@@ -1650,6 +1653,18 @@ mod ic3a_readiness_tests {
                 "degraded",
                 false,
                 serde_json::json!([{"state":"restarting"}]),
+                Some(false),
+            ),
+            (
+                "degraded",
+                false,
+                serde_json::json!([{"state":"absent","reason":"engine_verify_timeout"}]),
+                Some(false),
+            ),
+            (
+                "degraded",
+                false,
+                serde_json::json!([{"state":"failed","reason":"startup_timeout"}]),
                 Some(false),
             ),
             (
