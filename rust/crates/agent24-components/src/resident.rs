@@ -78,6 +78,8 @@ pub struct ResidentStatus {
 pub enum ResidentError {
     #[error("not possible while the component is {0:?}")]
     InvalidState(ComponentState),
+    #[error("Open Design 正由桌面应用运行")]
+    OpenDesignRunningInDesktop,
     #[error(transparent)]
     Download(#[from] DownloadError),
     #[error(transparent)]
@@ -232,9 +234,22 @@ impl ResidentComponent {
         detached(async move { this.stop_inner(kill_by).await }).await
     }
 
-    fn refuse_when_closing(&self) -> Result<(), ResidentError> {
+    pub fn open_design_running_in_desktop(&self) -> bool {
+        let ResidentLock::OpenDesign(od) = &self.lock else {
+            return false;
+        };
+        // Our own sidecar also writes the shared pgid file.
+        use ComponentState::{Degraded, Ready, Starting, Stopping};
+        let state = self.shared().state;
+        !matches!(state, Starting | Ready | Degraded | Stopping) && od.has_live_group()
+    }
+
+    fn check_available(&self) -> Result<(), ResidentError> {
         if self.closing.load(Ordering::SeqCst) {
             return Err(ResidentError::ShuttingDown);
+        }
+        if self.open_design_running_in_desktop() {
+            return Err(ResidentError::OpenDesignRunningInDesktop);
         }
         Ok(())
     }
@@ -283,7 +298,7 @@ impl ResidentComponent {
 
     async fn install_inner(&self) -> Result<ResidentStatus, ResidentError> {
         let _op = self.op.lock().await;
-        self.refuse_when_closing()?;
+        self.check_available()?;
         self.transition(ComponentState::Installing)?;
         let result: Result<(), ResidentError> = async {
             let lock = match &self.lock {
@@ -323,7 +338,7 @@ impl ResidentComponent {
         let mut op = self.op.lock().await;
         // Checked under the operation lock: a shutdown that began while this start was
         // queued refuses it, and one that begins later waits here and then stops it.
-        self.refuse_when_closing()?;
+        self.check_available()?;
         self.transition(ComponentState::Starting)?;
         match self.launch().await {
             Ok((running, port)) => {

@@ -1,14 +1,15 @@
 #![allow(clippy::unwrap_used)]
 
+use super::fixture::{bundle, install_tree, tree};
 use super::*;
-use crate::{ComponentState, SignatureVerifier, SigningRequirement, sign::Unsigned};
+use crate::{ComponentState, SignatureVerifier, SigningRequirement};
 use flate2::{Compression, write::GzEncoder};
 use serde_json::json;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const FAKE: &str = r#"#!/usr/bin/env python3
-import http.server,json,os,sys
+import http.server,json,os,socketserver,sys
 assert sys.argv[1] == os.path.join(os.getcwd(),'app/prebundled/agent24-headless.cjs')
 assert sys.argv[2] == '--config'
 c=json.load(open(sys.argv[3]))
@@ -25,45 +26,25 @@ class Ready(http.server.BaseHTTPRequestHandler):
  def do_GET(self):
   self.send_response(204 if self.path=='/api/ready' else 404)
   self.end_headers()
-s=http.server.HTTPServer(('127.0.0.1',0),Ready)
-origin='http://127.0.0.1:'+str(s.server_port)
+s=socketserver.TCPServer(('127.0.0.1',0),Ready)
+origin='http://127.0.0.1:'+str(s.server_address[1])
 print(json.dumps(dict(type='ready',protocol=2,instanceId='a',pinVersion=c['pinVersion'],
  webOrigin=origin,daemonOrigin=origin,ownership=dict(ownerPid=os.getpid(),kind='process-tree'))),flush=True)
 s.serve_forever()
 "#;
 
 fn fixture(root: &Path) -> (OpenDesign, ResidentOptions) {
-    let resources = root.join("Agent24.app/Contents/Resources");
-    fs::create_dir_all(resources.join("backend")).unwrap();
-    let opts = ResidentOptions {
-        root: root.join("components"),
-        platform: "darwin-arm64".into(),
-        verifier: Arc::new(Unsigned),
-        ready_timeout: Duration::from_secs(4),
-        child_program: resources.join("backend/agent24d"),
-        child_args: vec![],
-    };
-
-    let runtime = resources
+    let (od, opts) = bundle(root);
+    let runtime = od
+        .resources
         .parent()
         .unwrap()
         .join("Frameworks/Agent24 Helper.app/Contents/MacOS/Agent24 Helper");
     fs::create_dir_all(runtime.parent().unwrap()).unwrap();
     fs::write(&runtime, FAKE).unwrap();
     set_unix_mode(&runtime, 0o755).unwrap();
-    fs::write(resources.join("backend/agent24"), "").unwrap();
-    let digest = sha256_hex(b"test");
-    let manifest = json!({"version":"0.26.1","odSha":"f5beffcb43f473db26e0127db901127a5db7256d",
-        "platform":"darwin","arch":"arm64","size":4,"sha256":digest,
-        "url":format!("https://github.com/iDoris-ai/Agent24/releases/download/v1.0.0/open-design-0.26.1-f5beffc-darwin-arm64-{}.tar.gz",&digest[..12])});
-    fs::write(
-        resources.join("open-design-component.json"),
-        manifest.to_string(),
-    )
-    .unwrap();
-    let mut loaded = OpenDesign::embedded(&opts).unwrap();
-    loaded.state = root.join("creative/open-design");
-    (loaded, opts)
+    fs::write(od.resources.join("backend/agent24"), "").unwrap();
+    (od, opts)
 }
 
 fn component(od: OpenDesign, opts: ResidentOptions) -> Arc<crate::ResidentComponent> {
@@ -75,32 +56,11 @@ fn component(od: OpenDesign, opts: ResidentOptions) -> Arc<crate::ResidentCompon
     .unwrap()
 }
 
-fn tree(root: &Path) {
-    for dir in TREES {
-        fs::create_dir_all(root.join(dir)).unwrap();
-    }
-    for path in REQUIRED {
-        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
-        fs::write(root.join(path), br#"{"version":"0.26.1"}"#).unwrap();
-    }
-}
-
 #[tokio::test]
 async fn adopts_desktop_tree_without_download_and_runs_headless() {
     let dir = tempfile::tempdir().unwrap();
     let (mut od, opts) = fixture(dir.path());
-    let install = opts.root.join("open-design/f5beffc-darwin-arm64");
-    tree(&install);
-    let mut hashes = json!({});
-    for path in ENTRIES {
-        hashes[path] = json!(sha256_hex(br#"{"version":"0.26.1"}"#));
-    }
-    fs::write(
-        install.join(".agent24-component.json"),
-        json!({"sha256":sha256_hex(b"test"),"entrySha256":hashes}).to_string(),
-    )
-    .unwrap();
-    od.asset.as_mut().unwrap().url = "http://127.0.0.1:0/never".into();
+    let install = install_tree(&mut od, &opts);
     let config = od.state.join("agent24-headless.json");
     let pgid = od.state.join("runtime/open-design.pgid");
     let c = component(od, opts);
@@ -113,14 +73,17 @@ async fn adopts_desktop_tree_without_download_and_runs_headless() {
         rustix::process::getpgrp().as_raw_nonzero().to_string(),
     )
     .unwrap();
-    let busy = c.start().await;
-    if busy.is_ok() {
-        c.stop().await.unwrap();
-    }
+    let before = c.status();
     assert!(matches!(
-        busy,
-        Err(ResidentError::Install(InstallError::Busy))
+        c.start().await,
+        Err(ResidentError::OpenDesignRunningInDesktop)
     ));
+    assert_eq!(c.status(), before);
+    assert!(matches!(
+        c.install().await,
+        Err(ResidentError::OpenDesignRunningInDesktop)
+    ));
+    assert_eq!(c.status(), before);
     fs::remove_file(&pgid).unwrap();
     let ready = c.start().await.unwrap();
     let record = fs::read_to_string(&pgid);
@@ -501,8 +464,7 @@ fn rejects_stale_marker_and_incomplete_tree() {
 #[tokio::test]
 async fn ready_probe_never_follows_redirects() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut od, mut opts) = fixture(dir.path());
-    opts.ready_timeout = Duration::from_secs(1);
+    let (mut od, opts) = fixture(dir.path());
     let runtime = od
         .resources
         .parent()
@@ -521,7 +483,8 @@ async fn ready_probe_never_follows_redirects() {
     }
     tree_modes(&root, false).unwrap();
     assert!(
-        matches!(result,Err(ResidentError::Start(msg)) if msg.contains("did not become ready"))
+        matches!(&result, Err(ResidentError::Start(msg)) if msg.contains("did not become ready")),
+        "{result:?}"
     );
     assert_eq!(c.status().port, None);
 }

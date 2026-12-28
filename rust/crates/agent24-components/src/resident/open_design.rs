@@ -383,6 +383,14 @@ impl OpenDesign {
         self.state.join("runtime/open-design.pgid")
     }
 
+    pub(super) fn has_live_group(&self) -> bool {
+        fs::read_to_string(self.pgid_path())
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .and_then(Pid::from_raw)
+            .is_some_and(|pid| test_kill_process_group(pid).is_ok())
+    }
+
     pub(super) fn record_group(&self, group: Pid) -> io::Result<PathBuf> {
         let path = self.pgid_path();
         let mut file = tempfile::NamedTempFile::new_in(self.state.join("runtime"))?;
@@ -428,14 +436,6 @@ impl OpenDesign {
         }
         let data = self.state.join("data");
         let run = self.state.join("runtime");
-        if fs::read_to_string(self.pgid_path())
-            .ok()
-            .and_then(|s| s.parse::<i32>().ok())
-            .and_then(Pid::from_raw)
-            .is_some_and(|pid| test_kill_process_group(pid).is_ok())
-        {
-            return Err(InstallError::Busy);
-        }
         fs::create_dir_all(&data)?;
         fs::create_dir_all(&run)?;
         let config = self.state.join("agent24-headless.json");
@@ -566,5 +566,7 @@ pub(super) async fn ready_port(
     Ok(port)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+mod fixture;
 #[cfg(test)]
 mod tests;

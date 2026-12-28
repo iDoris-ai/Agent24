@@ -87,7 +87,7 @@ pub(crate) fn elevation_summary(template: &str, path: &str) -> Option<String> {
 fn respond(result: Result<ResidentStatus, ResidentError>) -> Response {
     let (status, code, error) = match result {
         Ok(status) => return Json(status).into_response(),
-        Err(e @ ResidentError::InvalidState(_)) => {
+        Err(e @ (ResidentError::InvalidState(_) | ResidentError::OpenDesignRunningInDesktop)) => {
             (StatusCode::CONFLICT, "component_invalid_state", e)
         }
         Err(e @ ResidentError::Download(_)) => {
@@ -138,6 +138,9 @@ async fn run(state: &AppState, id: &str, action: Action) -> Response {
             .current(id, std::time::Instant::now())
             .is_some()
     {
+        if component.open_design_running_in_desktop() {
+            return respond(Err(ResidentError::OpenDesignRunningInDesktop));
+        }
         return error_response(
             StatusCode::CONFLICT,
             "component_invalid_state",
@@ -342,6 +345,58 @@ exec python3 -m http.server "${2#--port=}" --bind 127.0.0.1
             component.status().state,
             agent24_components::ComponentState::Absent
         );
+    }
+
+    #[tokio::test]
+    async fn open_design_live_desktop_group_blocks_start_and_install_without_state_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = crate::server::tests::state().await;
+        state.resident_components =
+            Arc::new(ResidentRegistry::with_installed_open_design(dir.path()));
+        let component = state.resident_components.get("open-design").unwrap();
+        let before = component.status();
+        assert_eq!(before.state, agent24_components::ComponentState::Installed);
+        let runtime = dir.path().join("creative/open-design/runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        let pgid = runtime.join("open-design.pgid");
+        let group = rustix::process::getpgrp().as_raw_nonzero().to_string();
+        std::fs::write(&pgid, &group).unwrap();
+        let app = crate::server::build_router(state.clone());
+        for reported in [false, true] {
+            if reported {
+                let report = crate::component_routes::report(
+                    State(state.clone()),
+                    UrlPath("open-design".into()),
+                    Request::new(axum::body::Body::from(r#"{"state":"ready"}"#)),
+                )
+                .await;
+                assert_eq!(report.status(), StatusCode::NO_CONTENT);
+            }
+            for action in ["start", "install"] {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(format!("/api/v1/components/open-design/{action}"))
+                            .header("authorization", format!("Bearer {}", state.token))
+                            .body(axum::body::Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(status, StatusCode::CONFLICT, "{action}: {json}");
+                assert_eq!(json["error"]["code"], "component_invalid_state");
+                assert_eq!(json["error"]["message"], "Open Design 正由桌面应用运行");
+                assert_eq!(component.status(), before);
+                assert_eq!(std::fs::read_to_string(&pgid).unwrap(), group);
+            }
+        }
     }
 
     #[test]

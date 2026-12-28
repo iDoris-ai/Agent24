@@ -316,9 +316,8 @@ export interface paths {
          *     and checks the signature. Waits until done. Allowed from `absent`, `installed`,
          *     `failed` and `incompatible`.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. No module uses this yet, so every id is 404 today; iDoris and
-         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
-         *     `component.install`.
+         *     form `resident`. iDoris and Hyphae keep `/idoris/*` and `/comm/*`. No request
+         *     body. Elevated, operation `component.install`.
          */
         post: operations["installComponent"];
         delete?: never;
@@ -342,9 +341,8 @@ export interface paths {
          *     port the daemon picks and waits until the lock's `ready_http_path` answers 2xx.
          *     Allowed from `installed`, `stopped` and `failed`. The result carries `port`.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. No module uses this yet, so every id is 404 today; iDoris and
-         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
-         *     `component.install`.
+         *     form `resident`. iDoris and Hyphae keep `/idoris/*` and `/comm/*`. No request
+         *     body. Elevated, operation `component.install`.
          */
         post: operations["startComponent"];
         delete?: never;
@@ -6122,7 +6120,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description component_invalid_state (the call is not possible from the component's current state) */
+            /** @description component_invalid_state (the current state disallows this call or the desktop app is running Open Design). The component state is unchanged. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6183,7 +6181,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description component_invalid_state (the call is not possible from the component's current state) */
+            /** @description component_invalid_state (the current state disallows this call or the desktop app is running Open Design). The component state is unchanged. */
             409: {
                 headers: {
                     [name: string]: unknown;
