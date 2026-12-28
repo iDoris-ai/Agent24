@@ -2124,6 +2124,40 @@ paths:
                 $ref: "#/components/schemas/Error"
 
   /sessions/{id}/messages:
+    post:
+      operationId: appendSessionMessage
+      x-milestone: R-31b
+      tags: [sessions]
+      summary: Append a desktop message without invoking a model
+      description: |
+        Requires session.append and session.read. Only unbound desktop and CLI
+        conversations accept these messages. No run or source tag is created.
+      parameters:
+        - $ref: "#/components/parameters/PathId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role, content]
+              properties:
+                role: { type: string, enum: [user, assistant] }
+                content: { type: string }
+                at: { type: string, format: date-time }
+                position:
+                  type: integer
+                  minimum: 0
+                  description: Zero-based visible message position for migration. Defaults to the end.
+      responses:
+        "204":
+          description: Message saved
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Not an unbound chat
     get:
       operationId: getSessionMessages
       x-milestone: R-27
@@ -2131,6 +2165,7 @@ paths:
       summary: Read a session's messages in chronological order
       description: |
         Runs are ordered by creation time and ID, messages by sequence within each run.
+        Desktop messages have no run and retain their position between visible messages.
         System messages, tool arguments and tool output are excluded.
         Without a limit, returns all messages before the cursor or the whole session.
       parameters:
@@ -7759,7 +7794,8 @@ components:
       required: [id, run_id, created_at, role, content, tool_name, status]
       properties:
         id: { type: string, description: Opaque message ID for pagination }
-        run_id: { type: string }
+        session_chat: { type: boolean, description: The chat endpoint recorded sources on the session floor }
+        run_id: { type: [string, "null"] }
         created_at: { type: string, format: date-time }
         role: { type: string, enum: [user, assistant, tool] }
         content: { type: [string, "null"], description: Always null for tools }
@@ -7789,6 +7825,10 @@ components:
         archived:
           type: boolean
           description: true archives; false clears archived_at.
+        archived_at:
+          type: string
+          format: date-time
+          description: Original archive time during migration. Only valid with archived true. An existing archive time is preserved.
 
     RunStatus:
       type: string

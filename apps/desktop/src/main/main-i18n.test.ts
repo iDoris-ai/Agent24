@@ -16,6 +16,12 @@ beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'a24-main-i18n-')
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); resetMainLocaleForTest(); vi.unstubAllEnvs() })
 
 describe('main-process i18n', () => {
+  it.each(['en', 'zh', 'th'] as const)('names the migration backup in %s', locale => {
+    initMainLocale(dir)
+    setMainLocale(locale)
+    expect(mt('chatHistory.importResult', { imported: 1, existing: 2, failed: 0 })).toContain('.json.imported')
+  })
+
   it('defaults to English, even when the system locale is Chinese', () => {
     vi.stubEnv('LANG', 'zh_CN.UTF-8')
     vi.stubEnv('LC_ALL', 'zh_CN.UTF-8')

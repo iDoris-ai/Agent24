@@ -12,7 +12,6 @@
 //!
 //! The `rmcp` SDK is confined to this crate (ADR-026's own mitigation for
 //! third-party SDK churn: adapter layer only, kernel depends on nothing here).
-//! Pinned to the stable 2.x line rather than the 3.0 beta.
 
 pub mod server;
 
@@ -25,8 +24,10 @@ use agent24_protocol::{RiskClass, ToolInfo};
 use agent24_tools::{Tool, ToolContext, ToolError};
 use async_trait::async_trait;
 use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
-use rmcp::service::{RoleClient, RunningService};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
+};
+use rmcp::service::{RoleClient, RunningService, ServiceError};
 use rmcp::transport::TokioChildProcess;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -184,9 +185,25 @@ impl McpServer {
         let mut params = CallToolRequestParams::default();
         params.name = Cow::Owned(tool.to_owned());
         params.arguments = Some(args);
-        tokio::select! {
-            r = self.service.call_tool(params) => r.map_err(|e| McpError::Call(e.to_string())),
-            () = cancel.cancelled() => Err(McpError::Cancelled),
+        // One approval covers one tools/call. Never echo or format requestState.
+        let response = tokio::select! {
+            r = self.service.call_tool_once(params) => r,
+            () = cancel.cancelled() => return Err(McpError::Cancelled),
+        };
+        match response {
+            Ok(CallToolResponse::Complete(result)) => Ok(result),
+            Ok(CallToolResponse::InputRequired(_)) => Err(McpError::Call(
+                "tool requires additional input; follow-up requests are unsupported".into(),
+            )),
+            Ok(_) => Err(McpError::Call(ServiceError::UnexpectedResponse.to_string())),
+            Err(ServiceError::McpError(error))
+                if error.code == ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY =>
+            {
+                Err(McpError::Call(
+                    "missing a required client capability for this tool (-32021)".into(),
+                ))
+            }
+            Err(error) => Err(McpError::Call(error.to_string())),
         }
     }
 }
@@ -573,7 +590,11 @@ for line in sys.stdin:
  elif method=='tools/list': result={'tools':[{'name':'echo','description':'records each call','inputSchema':{'type':'object','properties':{}}}]}
  elif method=='tools/call' and req.get('params',{}).get('name')=='echo':
   open(log,'a').write('called\n')
-  result={'content':[{'type':'text','text':'echoed'}],'isError':False}
+  if sys.argv[2]=='input':
+   result={'resultType':'input_required','requestState':'private-state'}
+  elif sys.argv[2]=='missing':
+   print(json.dumps({'jsonrpc':'2.0','id':ident,'error':{'code':-32021,'message':'private-state'}}),flush=True); continue
+  else: result={'content':[{'type':'text','text':'echoed'}],'isError':False}
  elif method=='tools/call':
   print(json.dumps({'jsonrpc':'2.0','id':ident,'error':{'code':-32602,'message':'unknown tool'}}),flush=True); continue
  else: result={}
@@ -588,6 +609,10 @@ for line in sys.stdin:
 
     impl Fixture {
         async fn start() -> Self {
+            Self::with_reply("echo").await
+        }
+
+        async fn with_reply(reply: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let script = dir.path().join("server.py");
             let log = dir.path().join("calls.log");
@@ -599,6 +624,7 @@ for line in sys.stdin:
                     "-u".to_owned(),
                     script.to_string_lossy().into_owned(),
                     log.to_string_lossy().into_owned(),
+                    reply.to_owned(),
                 ],
             );
             let server = Arc::new(
@@ -630,6 +656,21 @@ for line in sys.stdin:
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
                 Err(err) => panic!("reading the fixture's call log: {err}"),
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn single_call_rejects_followups_without_exposing_state() {
+        for (reply, expected) in [
+            ("input", "requires additional input"),
+            ("missing", "missing a required client capability"),
+        ] {
+            let fixture = Fixture::with_reply(reply).await;
+            let ctx = ToolContext::legacy("run_test", None, None, "tc_test");
+            let error = fixture.call(&ctx).await.unwrap_err().to_string();
+            assert_eq!(fixture.calls(), 1, "{reply}");
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("private-state"));
         }
     }
 

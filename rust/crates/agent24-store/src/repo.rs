@@ -395,16 +395,13 @@ impl Store {
             Some(false) => session.archived_at = None,
             _ => {}
         }
-        session.updated_at = now.to_owned();
-        let updated = sqlx::query(
-            "UPDATE sessions SET title = ?, archived_at = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(&session.title)
-        .bind(&session.archived_at)
-        .bind(&session.updated_at)
-        .bind(id)
-        .execute(self.pool())
-        .await?;
+        // updated_at tracks message activity, including across desktop migration.
+        let updated = sqlx::query("UPDATE sessions SET title = ?, archived_at = ? WHERE id = ?")
+            .bind(&session.title)
+            .bind(&session.archived_at)
+            .bind(id)
+            .execute(self.pool())
+            .await?;
         if updated.rows_affected() == 0 {
             return Err(StoreError::NotFound(format!("session {id}")));
         }
@@ -428,13 +425,158 @@ impl Store {
     /// regression test; this file did not. Recorded in `improvement/` as the second
     /// half of the same hazard that produced a flaky memory test (#130).
     pub async fn list_sessions(&self) -> Result<Vec<Session>> {
-        let rows = sqlx::query("SELECT * FROM sessions ORDER BY created_at DESC, id DESC")
-            .fetch_all(self.pool())
-            .await?;
+        let rows =
+            sqlx::query("SELECT * FROM sessions ORDER BY julianday(updated_at) DESC, id DESC")
+                .fetch_all(self.pool())
+                .await?;
         rows.iter().map(row_to_session).collect()
     }
 
     // ── runs ─────────────────────────────────────────────────────────────────
+
+    /// The part of a run belonging to this turn, excluding model context.
+    pub async fn session_thread(
+        &self,
+        run: &Run,
+    ) -> Result<(Vec<RunMessage>, Vec<crate::StoredSourceTag>)> {
+        self.session_thread_on(&mut *self.pool().acquire().await?, run)
+            .await
+    }
+
+    async fn session_thread_on(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        run: &Run,
+    ) -> Result<(Vec<RunMessage>, Vec<crate::StoredSourceTag>)> {
+        use crate::{MessageOrigin, MessageOriginLookup, SourceKind};
+
+        let thread = self.list_run_messages_on(conn, &run.id).await?;
+        let tags = self.list_run_source_tags_on(conn, &run.id).await?;
+        // Runs predating message origins may still have a tagged prompt.
+        let prompt_seq = tags
+            .iter()
+            .find(|tag| tag.source.kind == SourceKind::UserInput)
+            .map(|tag| tag.seq)
+            .or_else(|| {
+                thread
+                    .iter()
+                    .rfind(|m| {
+                        m.role == "user" && m.content.as_deref() == Some(run.input.prompt.as_str())
+                    })
+                    .map(|m| m.seq)
+            });
+        let mut started = false;
+        let mut messages = Vec::new();
+        for m in thread {
+            if m.role == "system" {
+                continue;
+            }
+            if !started {
+                started = match self
+                    .read_run_message_origin_on(conn, &run.id, m.seq)
+                    .await?
+                {
+                    MessageOriginLookup::Present(row) => row.origin == MessageOrigin::UserPrompt,
+                    _ => prompt_seq == Some(m.seq),
+                };
+            }
+            if started
+                && matches!(m.role.as_str(), "user" | "assistant" | "tool")
+                && !(run.status == RunStatus::Failed
+                    && m.role == "assistant"
+                    && m.content.as_deref() == Some(""))
+            {
+                messages.push(m);
+            }
+        }
+        Ok((messages, tags))
+    }
+
+    pub async fn append_desktop_message(
+        &self,
+        id: &str,
+        position: Option<u32>,
+        role: &str,
+        content: &str,
+        at: &str,
+    ) -> Result<()> {
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let saved = sqlx::query(
+            "UPDATE sessions SET updated_at = max(updated_at, ?) WHERE id = ?
+             AND workspace_id IS NULL AND channel IN ('desktop','cli')",
+        )
+        .bind(at)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        if saved.rows_affected() == 0 {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?)")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if !exists {
+                return Err(StoreError::NotFound(format!("session {id}")));
+            }
+            return Err(StoreError::Conflict("not an unbound chat".into()));
+        }
+        // Count exactly the messages exposed by GET, under the same write lock
+        // as the insert. A second appender will see this one's committed row.
+        let mut count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM desktop_messages WHERE session_id = ?")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let runs = sqlx::query("SELECT * FROM runs WHERE session_id = ?")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+        for row in &runs {
+            let (thread, _) = self.session_thread_on(&mut tx, &row_to_run(row)?).await?;
+            count += thread
+                .iter()
+                .filter(|m| m.role != "tool" && m.content.is_some())
+                .count() as i64;
+        }
+        let position = position.map_or(count, |n| i64::from(n).min(count));
+        sqlx::query(
+            "INSERT INTO desktop_messages(session_id, position, role, content, created_at)
+                     VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(position)
+        .bind(role)
+        .bind(content)
+        .bind(at)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn desktop_messages(
+        &self,
+        id: &str,
+    ) -> Result<Vec<(i64, i64, String, String, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT id,position,role,content,created_at FROM desktop_messages
+                            WHERE session_id = ? ORDER BY id",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?)
+    }
+
+    pub async fn session_chat_runs(&self, id: &str) -> Result<std::collections::HashSet<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT id FROM runs WHERE session_id = ? AND session_chat = 1")
+                .bind(id)
+                .fetch_all(self.pool())
+                .await?
+                .into_iter()
+                .collect(),
+        )
+    }
 
     pub async fn record_chat_turn(
         &self,
@@ -479,6 +621,10 @@ impl Store {
             outcome.map(|(_, usage)| usage),
         )
         .await?;
+        sqlx::query("UPDATE runs SET session_chat = 1 WHERE id = ?")
+            .bind(run_id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1634,12 +1780,21 @@ impl Store {
     /// The full per-run thread in append order. Empty for a run that never
     /// reached its first persisted message (or one from before this table).
     pub async fn list_run_messages(&self, run_id: &str) -> Result<Vec<RunMessage>> {
+        self.list_run_messages_on(&mut *self.pool().acquire().await?, run_id)
+            .await
+    }
+
+    pub(crate) async fn list_run_messages_on(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        run_id: &str,
+    ) -> Result<Vec<RunMessage>> {
         let rows = sqlx::query(
             "SELECT run_id, seq, role, content, tool_calls, tool_call_id, created_at \
              FROM run_messages WHERE run_id = ? ORDER BY seq ASC",
         )
         .bind(run_id)
-        .fetch_all(self.pool())
+        .fetch_all(conn)
         .await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in &rows {

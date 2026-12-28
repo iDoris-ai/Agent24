@@ -1,8 +1,11 @@
+import type { Session } from '@agent24/api-client'
 import { publicUrl } from '../shared/public-web-answer'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
+  CHAT_DISPLAY_VERSION,
+  type ChatDisplayState,
   CHAT_GROUP_ID,
   CHAT_GROUPS_FORMAT,
   CHAT_GROUPS_VERSION,
@@ -44,7 +47,7 @@ const MAX_TITLE_UNITS = 4000
 const MAX_RUNS = 1000
 const MAX_PENDING = 100
 const MAX_LABEL_UNITS = 1000
-const MAX_QUERY_UNITS = 1000
+export const MAX_QUERY_UNITS = 1000
 /** A run's or a waiting item's id: the daemon's ids are short and plain. */
 const ITEM_ID = /^[A-Za-z0-9_-]{1,128}$/
 const isItemId = (v: unknown): v is string => typeof v === 'string' && ITEM_ID.test(v)
@@ -63,7 +66,7 @@ export function onChatHistoryChange(listener: ChangeListener | null): void {
  *  strong: the user's rename over main's own name (a schedule's, M4 A5, or
  *  the assistant's conversation, A6) over the model's title over the first
  *  prompt. */
-const TITLE_RANK: Record<ChatHistoryTitleSource, number> = { prompt: 0, model: 1, schedule: 2, assistant: 2, user: 3 }
+export const TITLE_RANK: Record<ChatHistoryTitleSource, number> = { prompt: 0, model: 1, schedule: 2, assistant: 2, user: 3 }
 const isTitleSource = (v: unknown): v is ChatHistoryTitleSource =>
   typeof v === 'string' && (CHAT_HISTORY_TITLE_SOURCES as readonly string[]).includes(v)
 const isInitiator = (v: unknown): v is ChatHistoryInitiator =>
@@ -245,10 +248,59 @@ const groupName = (name: unknown): string => {
   return text
 }
 
-/** The main chat's history: one JSON file per conversation under
- *  `<dir>/chat-history/`, written by atomic replacement like nav-prefs.
- *  A damaged or foreign file is skipped by `list` and reads as missing. */
-export function createChatHistoryStore(dir: string) {
+export function searchRecord(record: ChatHistoryRecord, words: string[]): ChatHistoryHit[] {
+  const found = record.messages.filter(m => {
+    const text = searchFold(m.content)
+    return words.every(w => text.includes(w))
+  })
+  const last = found[found.length - 1]
+  return last ? [{ id: record.id, role: last.role, snippet: searchSnippet(last.content, words), hits: found.length }] : []
+}
+
+export function newConversation(input: Pick<ChatHistoryRecord, 'title' | 'title_source' | 'initiator'>): ChatHistoryRecord {
+  // Main's conversations are a schedule's or the assistant's, never the user's.
+  if (typeof input?.title !== 'string' || input.title.length > MAX_TITLE_UNITS || !isTitleSource(input.title_source)
+    || !isInitiator(input.initiator) || input.initiator === 'user') {
+    throw new Error('Invalid chat history conversation')
+  }
+  const at = new Date().toISOString()
+  return {
+    format: CHAT_HISTORY_FORMAT, version: CHAT_HISTORY_VERSION,
+    id: `chat_${Date.now().toString(36)}_${randomBytes(6).toString('hex')}`,
+    title: input.title, title_source: input.title_source, group_id: null, archived_at: null,
+    created_at: at, updated_at: at, messages: [], runs: [], pending: [],
+    initiator: input.initiator, unseen: [],
+  }
+}
+
+function displayState(record: ChatHistoryRecord, prior?: ChatDisplayState, migrating?: ChatDisplayState['details']): ChatDisplayState {
+  const details = migrating ?? prior?.details ?? {}
+  record.messages.forEach((m, i) => {
+    if (m.role === 'assistant' && (m.latency || m.web_sources || (migrating && m.run_id))) {
+      details[i] = { ...details[i], latency: m.latency ?? undefined, web_sources: m.web_sources }
+      if (migrating && m.run_id) details[i].legacy_run_id = m.run_id
+    }
+    if (m.role === 'user' && !m.delivered) details[i] = { ...details[i], delivered: false }
+  })
+  const { group_id, pending, title_source, initiator, unseen } = record
+  const { id, title, created_at, updated_at, archived_at } = record
+  const tasks = record.runs.filter(r => r.kind !== 'answer')
+  return { format: CHAT_HISTORY_FORMAT, version: CHAT_DISPLAY_VERSION, group_id, pending, title_source, details,
+    session: { id, title, created_at, updated_at, archived_at },
+    unread: { initiator, tasks, unseen } }
+}
+
+function project(session: NonNullable<ChatDisplayState['session']>, state?: ChatDisplayState): ChatHistoryRecord {
+  const { id, title, created_at, updated_at, archived_at } = session
+  return parseChatHistoryRecord({
+    format: CHAT_HISTORY_FORMAT, version: CHAT_HISTORY_VERSION, id, title, created_at, updated_at, archived_at,
+    messages: [], group_id: state?.group_id ?? null, pending: state?.pending ?? [],
+    title_source: state?.title_source ?? (title ? 'user' : 'prompt'),
+    runs: state?.unread.tasks ?? [], initiator: state?.unread.initiator ?? 'user', unseen: state?.unread.unseen ?? [],
+  })
+}
+
+export function createChatHistoryStore(dir: string, sessions?: Map<string, Session>) {
   const root = path.join(dir, 'chat-history')
   const checkId = (id: unknown): string => {
     if (typeof id !== 'string' || !CHAT_HISTORY_ID.test(id)) throw new Error('Invalid chat history id')
@@ -267,6 +319,18 @@ export function createChatHistoryStore(dir: string) {
     try { return fs.readdirSync(root) }
     catch { return [] }
   }
+  const readDisplay = (id: string): ChatDisplayState | undefined => {
+    try {
+      const state = JSON.parse(fs.readFileSync(fileOf(id), 'utf8'))
+      if (state.format === CHAT_HISTORY_FORMAT && state.version === CHAT_DISPLAY_VERSION) return state
+    } catch { /* No display state yet. */ }
+  }
+  const cachedSummary = (id: unknown): ChatHistorySummary | null => {
+    const state = readDisplay(checkId(id))
+    if (!state?.session || state.session.id !== id) return null
+    try { return summaryOf(project(state.session, state)) }
+    catch { return null }
+  }
   /** A conversation's file, or null when it is missing, damaged or not
    *  this version. For a change (`forChange`), a file that is there but cannot
    *  be read (a permission, an I/O error) refuses the change rather than
@@ -283,6 +347,18 @@ export function createChatHistoryStore(dir: string) {
   }
   /** The conversation on file under its own id, or null. */
   const current = (id: string, forChange = false): ChatHistoryRecord | null => {
+    if (sessions) {
+      const session = sessions.get(id)
+      if (!session) return null
+      try {
+        const state: ChatDisplayState = JSON.parse(fs.readFileSync(fileOf(id), 'utf8'))
+        if (state.format === CHAT_HISTORY_FORMAT && state.version === CHAT_DISPLAY_VERSION) return project(session, state)
+        if (forChange) return null // Preserve a v3 file awaiting migration.
+      } catch (error) {
+        if (forChange && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      return project(session)
+    }
     const record = read(fileOf(id), forChange)
     return record && record.id === id ? record : null
   }
@@ -304,8 +380,8 @@ export function createChatHistoryStore(dir: string) {
       if (!renamed) fs.rmSync(temp, { force: true })
     }
   }
-  const write = (record: ChatHistoryRecord): void => {
-    const body = JSON.stringify(record)
+  const write = (record: ChatHistoryRecord, migrating?: ChatDisplayState['details']): void => {
+    const body = JSON.stringify(sessions ? displayState(record, readDisplay(record.id), migrating) : record)
     if (Buffer.byteLength(body) > MAX_RECORD_BYTES) throw new Error('Chat history record too large')
     replace(fileOf(record.id), tempOf(record.id), body)
   }
@@ -394,8 +470,44 @@ export function createChatHistoryStore(dir: string) {
   }
   const appendRun = (id: unknown, runId: unknown, kind: unknown): ChatHistorySummary | null => recordRun(id, runId, kind, false)
   return {
+    cachedSummary,
+    cachedSummaries(): ChatHistorySummary[] {
+      return names().flatMap(name => {
+        const id = name.slice(0, -5)
+        if (!name.endsWith('.json') || !CHAT_HISTORY_ID.test(id)) return []
+        const summary = cachedSummary(id)
+        return summary ? [summary] : []
+      })
+    },
+    cacheSession(session: Session) {
+      const prior = readDisplay(session.id)
+      const cached = prior?.session
+      if (!cached || cached.title !== session.title || cached.archived_at !== session.archived_at
+        || cached.updated_at !== session.updated_at || cached.created_at !== session.created_at) {
+        write(project(session, prior))
+      }
+    },
+    decorate(id: string, messages: ChatHistoryMessage[]) {
+      const details = readDisplay(id)?.details
+      return messages.flatMap((m, i): ChatHistoryMessage[] => {
+        const d = details?.[i]
+        if (!d) return [m]
+        if (m.role === 'user') {
+          const user = { ...m, delivered: d.delivered ?? m.delivered }
+          return d.notice ? [user, { role: 'assistant', ...d.notice, run_id: null, latency: null }] : [user]
+        }
+        const run_id = m.run_id === d.legacy_chat_run_id ? null : m.run_id ?? d.legacy_run_id ?? null
+        return [parseMessage({ ...m, run_id, latency: d.latency ?? null, web_sources: d.web_sources })]
+      })
+    },
+    keepDisplay(record: ChatHistoryRecord, migrating?: ChatDisplayState['details']): void {
+      if (!sessions) throw new Error('Expected display store')
+      write(record, migrating)
+    },
     /** Newest first. */
     list(): ChatHistorySummary[] {
+      if (sessions) return [...sessions.keys()].map(id => summaryOf(current(id)!))
+        .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
       return names()
         .filter(name => name.endsWith('.json') && CHAT_HISTORY_ID.test(name.slice(0, -5)))
         .flatMap(name => {
@@ -414,12 +526,7 @@ export function createChatHistoryStore(dir: string) {
         .flatMap(name => {
           const record = read(path.join(root, name))
           if (!record || `${record.id}.json` !== name) return []
-          const found = record.messages.filter(m => {
-            const text = searchFold(m.content)
-            return words.every(w => text.includes(w))
-          })
-          const last = found[found.length - 1]
-          return last ? [{ id: record.id, role: last.role, snippet: searchSnippet(last.content, words), hits: found.length }] : []
+          return searchRecord(record, words)
         })
     },
     get(id: unknown): ChatHistoryRecord | null {
@@ -431,19 +538,8 @@ export function createChatHistoryStore(dir: string) {
      *  change listener, so the open window lists it. docs/ui/ASSISTANT-A.md,
      *  ASSISTANT-C.md §2. */
     create(input: { title: string; title_source: ChatHistoryTitleSource; initiator: ChatHistoryInitiator }): ChatHistorySummary {
-      // Main's conversations are a schedule's or the assistant's, never the user's.
-      if (typeof input?.title !== 'string' || input.title.length > MAX_TITLE_UNITS || !isTitleSource(input.title_source)
-        || !isInitiator(input.initiator) || input.initiator === 'user') {
-        throw new Error('Invalid chat history conversation')
-      }
-      const at = new Date().toISOString()
-      const record: ChatHistoryRecord = {
-        format: CHAT_HISTORY_FORMAT, version: CHAT_HISTORY_VERSION,
-        id: `chat_${Date.now().toString(36)}_${randomBytes(6).toString('hex')}`,
-        title: input.title, title_source: input.title_source, group_id: null, archived_at: null,
-        created_at: at, updated_at: at, messages: [], runs: [], pending: [],
-        initiator: input.initiator, unseen: [],
-      }
+      if (sessions) throw new Error('Kernel owns chat history')
+      const record = newConversation(input)
       write(record)
       const summary = summaryOf(record)
       changeListener?.(summary)
@@ -454,6 +550,7 @@ export function createChatHistoryStore(dir: string) {
      *  rename, the model's title) is kept, so neither a later save nor a
      *  late retry of an older one undoes it. */
     save(value: unknown): ChatHistorySummary {
+      if (sessions) throw new Error('Kernel owns chat history')
       precheck(value)
       let record = parseChatHistoryRecord(value)
       const before = current(record.id, true)
@@ -535,7 +632,7 @@ export function createChatHistoryStore(dir: string) {
      *  Leaves the messages and `updated_at` alone: archiving or moving does
      *  not reorder the list. A group must exist; archiving keeps the group, so
      *  a restored conversation goes back where it was. */
-    organize(id: unknown, patch: unknown): ChatHistorySummary | null {
+    organize(id: unknown, patch: unknown, preview = false): ChatHistorySummary | null {
       const own = checkId(id)
       if (!isObject(patch) || Object.keys(patch).some(k => k !== 'group_id' && k !== 'archived')
         || (patch.group_id === undefined && patch.archived === undefined)
@@ -552,7 +649,7 @@ export function createChatHistoryStore(dir: string) {
       if (patch.group_id !== undefined) record.group_id = patch.group_id as string | null
       if (patch.archived === true) record.archived_at = before.archived_at ?? new Date().toISOString()
       if (patch.archived === false) record.archived_at = null
-      write(record)
+      if (!preview) write(record)
       return summaryOf(record)
     },
     groups(): ChatGroupsState {
@@ -606,26 +703,32 @@ export function createChatHistoryStore(dir: string) {
      *  summary as it now stands, or null when there is no such conversation
      *  (never creates one: it may have just been deleted). Leaves the
      *  messages and `updated_at` alone, so a rename does not reorder the list. */
-    setTitle(id: unknown, title: unknown, source: unknown): ChatHistorySummary | null {
+    setTitle(id: unknown, title: unknown, source: unknown, preview = false): ChatHistorySummary | null {
       const own = checkId(id)
-      if (source !== 'user' && source !== 'model') throw new Error('Invalid chat history title source')
+      if (source !== 'user' && source !== 'model' && !(sessions && source === 'prompt')) throw new Error('Invalid chat history title source')
       const text = typeof title === 'string' ? title.replace(/\s+/g, ' ').trim() : ''
       if (!text || text.length > MAX_TITLE_UNITS) throw new Error('Invalid chat history title')
       const before = current(own)
       if (!before) return null
       if (TITLE_RANK[before.title_source] > TITLE_RANK[source]) return summaryOf(before)
       const record: ChatHistoryRecord = { ...before, title: text, title_source: source }
-      write(record)
+      if (!preview) write(record)
       return summaryOf(record)
     },
     delete(id: unknown): void {
+      if (sessions) throw new Error('Kernel owns chat history')
       const own = checkId(id)
       fs.rmSync(fileOf(own), { force: true })
-      for (const name of names()) if (tempOwner(name) === own) fs.rmSync(path.join(root, name), { force: true })
+      for (const name of names()) {
+        const prefix = own + '.json.'
+        const imported = name.startsWith(prefix) && /^(?:[0-9]+\.)?imported$/.test(name.slice(prefix.length))
+        if (imported || tempOwner(name) === own) fs.rmSync(path.join(root, name), { force: true })
+      }
     },
     /** Removes every conversation this store wrote, including temporary files
      *  of interrupted saves; leaves anything else alone. */
     clear(): void {
+      if (sessions) throw new Error('Kernel owns chat history')
       for (const name of names()) {
         const conversation = name.endsWith('.json') && CHAT_HISTORY_ID.test(name.slice(0, -5))
         if (conversation || tempOwner(name) !== null) fs.rmSync(path.join(root, name), { force: true })
