@@ -640,6 +640,15 @@ impl Store {
     /// use [`Store::run_policy_snapshot`] instead of treating an empty
     /// result as "unrestricted".
     pub async fn list_run_source_tags(&self, run_id: &str) -> Result<Vec<StoredSourceTag>> {
+        self.list_run_source_tags_on(&mut *self.pool().acquire().await?, run_id)
+            .await
+    }
+
+    pub(crate) async fn list_run_source_tags_on(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        run_id: &str,
+    ) -> Result<Vec<StoredSourceTag>> {
         if crate::test_hooks::source_tag_reads_fail(self) {
             return Err(sqlx::Error::Protocol("injected source tag read failure".into()).into());
         }
@@ -648,7 +657,7 @@ impl Store {
              FROM run_source_tags WHERE run_id = ? ORDER BY seq ASC, source_id ASC",
         )
         .bind(run_id)
-        .fetch_all(self.pool())
+        .fetch_all(conn)
         .await?;
         Ok(rows.iter().map(decode_tag_row).collect())
     }

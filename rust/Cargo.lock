@@ -276,6 +276,7 @@ dependencies = [
  "libc",
  "libproc",
  "nix 0.31.3",
+ "regex",
  "reqwest",
  "rustix 1.1.6",
  "semver",

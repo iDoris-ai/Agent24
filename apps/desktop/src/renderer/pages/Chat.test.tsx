@@ -1691,11 +1691,14 @@ describe('ID-HR-2 chat confirmation', () => {
   }
 
   it('shows an inline confirmation instead of an ordinary error without automatically retrying', async () => {
-    mockBackendProxy.mockResolvedValue(headroom)
+    mockBackendProxy.mockResolvedValue({
+      ...headroom, data: { error: { ...headroom.data.error, details: { remediation: 'Confirm reserved memory headroom.' } } },
+    })
     render(<ChatPage />)
     submit('original prompt')
     expect(await screen.findByRole('button', { name: 'Load anyway' })).toBeInTheDocument()
     expect(screen.getByText(/iDoris needs to use memory reserved for the system/).closest('.message')).toHaveTextContent('original prompt')
+    expect(screen.getByText('Confirm reserved memory headroom.')).toBeInTheDocument()
     expect(screen.queryByText(/chat request failed/)).not.toBeInTheDocument()
     expect(mockBackendProxy).toHaveBeenCalledTimes(1)
     expect(mockBackendProxy.mock.calls[0][0].body).not.toHaveProperty('idoris_headroom_confirmed')

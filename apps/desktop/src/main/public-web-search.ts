@@ -12,7 +12,7 @@
 import { execFile as execFileCb } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import type { ChatHistoryMessage, ChatHistoryRecord } from '../shared/chat-history'
+import { CHAT_HISTORY_ID, type ChatHistoryMessage, type ChatHistoryRecord } from '../shared/chat-history'
 import { classifyPublicWeb, cleanPublicQuery, confirmExplicitWeb, isLocalPublicWebTurn, parseAgentReachSearch, PUBLIC_WEB_OFFER, typedPublicText, type PublicWebSearchResult } from '../shared/public-web-answer'
 import { classify, type AdmissionReader } from './knowledge-entry-admission'
 import { defaultTickerFetch, fetchBtcUsdSpotQuote, isOrdinaryBtcUsdSpotQuery, type TickerFetch } from './spot-quote'
@@ -57,7 +57,6 @@ export function installedAgentReach(home: string): string {
   return path.join(home, '.local', 'bin', 'agent-reach')
 }
 
-const SESSION_ID = /^chat_[a-z0-9_]{1,80}$/
 const RUN_ID = /^[A-Za-z0-9_-]{1,80}$/
 
 export type PublicWebSearchInput = { query: string; sessionId: string; runIds: string[] }
@@ -68,17 +67,19 @@ export function parsePublicWebSearchInput(input: unknown): PublicWebSearchInput 
   const keys = Object.keys(input)
   if (keys.some((key) => key !== 'query' && key !== 'sessionId' && key !== 'runIds')) return null
   const body = input as { query?: unknown; sessionId?: unknown; runIds?: unknown }
-  if (typeof body.query !== 'string' || typeof body.sessionId !== 'string' || !SESSION_ID.test(body.sessionId)) return null
+  if (typeof body.query !== 'string' || typeof body.sessionId !== 'string' || !CHAT_HISTORY_ID.test(body.sessionId)) return null
   const runIds = body.runIds === undefined ? [] : body.runIds
   if (!Array.isArray(runIds) || runIds.length > 64 || runIds.some((id) => typeof id !== 'string' || !RUN_ID.test(id))) return null
   return { query: body.query, sessionId: body.sessionId, runIds }
 }
 
+type Transcript = Pick<ChatHistoryRecord, 'id' | 'messages'> | null
+
 export async function searchPublicWeb(
   input: PublicWebSearchInput,
   deps: {
     executable: string
-    history: (sessionId: string) => Pick<ChatHistoryRecord, 'id' | 'messages'> | null
+    history: (sessionId: string) => Transcript | Promise<Transcript>
     reader: AdmissionReader
     execFile: PublicWebExec
     fetchTicker?: TickerFetch
@@ -87,7 +88,7 @@ export async function searchPublicWeb(
 ): Promise<PublicWebSearchResult> {
   let record: Pick<ChatHistoryRecord, 'id' | 'messages'> | null
   try {
-    record = deps.history(input.sessionId)
+    record = await deps.history(input.sessionId)
   } catch {
     return { ok: false, reason: 'refused' }
   }

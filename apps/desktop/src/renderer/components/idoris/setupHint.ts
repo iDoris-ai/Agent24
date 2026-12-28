@@ -1,31 +1,40 @@
 import { useEffect, useState } from 'react'
-import { isChatModelId } from '../../pages/settings/chatModels'
-import { getCandidates, type IdorisStatus } from './api'
+import { getLocalChatModels, type IdorisEngine, type IdorisStatus } from './api'
 
-export const OMLX_RELEASES_URL = 'https://github.com/jundot/omlx/releases'
-
-export type SetupHint = 'engine_not_installed' | 'model_not_installed'
-
-/** What the user has to do before the automatic setup can finish, or null.
- *  The status says why setup rejected the last connect. No connect runs when
- *  no local chat model exists; that case reads the model inventory instead,
- *  once each time the status comes to rest on `omlx_unreachable`. */
-export function useSetupHint(status: IdorisStatus | null): SetupHint | null {
-  const [noModel, setNoModel] = useState(false)
-  const settled = status !== null && !status.current_operation && status.state !== 'running' && status.state !== 'starting'
-  const code = settled ? status.last_setup_code : null
-  const rejected = code === 'engine_not_installed' || code === 'model_not_installed' ? code : null
-  const askInventory = settled && rejected === null && status.last_error === 'omlx_unreachable'
-
+/** Only the initial, unconfigured bootstrap can stop before setup because
+ *  the iDoris inventory contains no chat model. Never infer this from a
+ *  lifecycle failure or from the absence of a gateway. */
+export function useSetupHint(status: IdorisStatus, engines?: IdorisEngine[] | null) {
+  const preparing = status.state === 'starting' || Boolean(status.current_operation)
+  const checkInventory = !preparing && status.state === 'not_configured'
+    && status.roles.length === 0 && status.last_error === 'omlx_unreachable'
+  const [empty, setEmpty] = useState(false)
   useEffect(() => {
-    setNoModel(false)
-    if (!askInventory) return
+    if (!checkInventory) { setEmpty(false); return }
     let alive = true
-    void getCandidates()
-      .then(found => found.candidates.some(item => item.models.some(isChatModelId)), () => true)
-      .then(hasModel => { if (alive) setNoModel(!hasModel) })
+    void getLocalChatModels().then(ids => {
+      if (alive) setEmpty(ids?.length === 0)
+    }, () => { if (alive) setEmpty(false) })
     return () => { alive = false }
-  }, [askInventory])
+  }, [checkInventory, status])
 
-  return rejected ?? (askInventory && noModel ? 'model_not_installed' : null)
+  if (preparing) return { key: status.state === 'starting' ? 'readiness.starting' : 'readiness.preparing' } as const
+  if (status.state === 'stopped') return { key: 'readiness.stopped' } as const
+  if (status.state === 'running' || status.state === 'degraded') {
+    if (!engines?.length || engines.some(engine => engine.state === 'ready')) return null
+    if (engines.some(engine => ['starting', 'restarting'].includes(engine.state))) return { key: 'readiness.preparing' } as const
+    const reason = engines.find(engine => engine.reason)?.reason
+    if (reason === 'engine_not_found' || engines.every(engine => engine.state === 'absent')) {
+      return { key: 'setup.engineMissing', reason } as const
+    }
+    if (reason === 'model_not_installed') return { key: 'setup.modelMissing', reason } as const
+    return { key: 'readiness.notReady', reason } as const
+  }
+  // last_setup_code belongs to the last connect, not a subsequent start.
+  if (status.last_error === 'setup_failed') {
+    if (status.last_setup_code === 'engine_not_installed') return { key: 'setup.engineMissing' } as const
+    if (status.last_setup_code === 'model_not_installed') return { key: 'setup.modelMissing' } as const
+  }
+  if (checkInventory && empty) return { key: 'setup.noChatModel' } as const
+  return null
 }

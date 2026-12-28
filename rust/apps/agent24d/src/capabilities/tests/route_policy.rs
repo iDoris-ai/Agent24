@@ -290,6 +290,7 @@ fn section_3_rows_match_operation_and_level() {
         ),
         ("GET", "/components", "ComponentsRead"),
         ("POST", "/sessions/import", "SessionCreate"),
+        ("POST", "/sessions/{id}/messages", "SessionAppend"),
         ("GET", "/sessions/{id}/messages", "SessionRead"),
         ("DELETE", "/sessions/{id}", "SessionDelete"),
         ("POST", "/components/{id}/report", "ComponentsReport"),

@@ -3,7 +3,7 @@ import { useLocale, useT } from '../../i18n'
 import { listComponents, type ComponentView } from '../componentApi'
 import { getEngines, getStatus, IdorisError, submitOperation, type IdorisEngine, type IdorisStatus } from './api'
 import { idorisErrors, idorisErrorText, idorisMessages } from './IdorisPanel.i18n'
-import { OMLX_RELEASES_URL, useSetupHint } from './setupHint'
+import { ServiceNotice } from './IdorisReadiness'
 import { Icon } from '../Icon'
 import { Button } from '../../ui'
 import { SettingsNotice } from '../../pages/settings/parts'
@@ -50,7 +50,6 @@ export default function IdorisPanel() {
   const [componentState, setComponentState] = useState<PanelState>({ kind: 'loading' })
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
-  const hint = useSetupHint(status)
 
   const refresh = useCallback(async () => {
     void getEngines().then(({ engines: next }) => setEngines(next), () => setEngines(null))
@@ -81,11 +80,8 @@ export default function IdorisPanel() {
   }
 
   const component = componentState.kind === 'ready' ? componentState.component : null
-  const errorCode = error ?? status?.last_error ?? null
-  // A request that failed here has its own code; a daemon-reported one without a text is just "not ready".
-  const message = idorisErrorText(errorCode, locale) ?? t(error ? 'errorGeneric' : 'readiness.notReady')
   // The daemon sets up and connects by itself; only an already connected service can be started from here.
-  const startable = status !== null && status.roles.length > 0 && status.state !== 'not_configured' && status.state !== 'not_installed'
+  const startable = status !== null && !status.current_operation && status.last_error !== 'start_failed' && status.roles.length > 0 && status.state !== 'not_configured' && status.state !== 'not_installed'
   const meta = status ? [
     status.version ? <span key="v">{t('version', { version: status.version })}</span> : null,
     status.data_port !== null || status.admin_port !== null ? <span key="p">{t('ports', { data: status.data_port ?? t('unknown'), admin: status.admin_port ?? t('unknown') })}</span> : null,
@@ -105,12 +101,8 @@ export default function IdorisPanel() {
         <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={() => void refresh()}><Icon name="refresh" size={14} />{t('retry')}</Button>
       </div>}
     </header>
-    {hint
-      ? <SettingsNotice tone="warning" role="alert"
-          action={hint === 'engine_not_installed' ? <Button type="button" size="sm" onClick={() => void window.agent24.openExternal(OMLX_RELEASES_URL)}>{t('setup.engineDownload')}</Button> : undefined}>
-          {t(hint === 'engine_not_installed' ? 'setup.engineMissing' : 'setup.modelMissing')}
-        </SettingsNotice>
-      : errorCode && <SettingsNotice tone="danger" role="alert">{message}</SettingsNotice>}
+    {error && <SettingsNotice tone="danger" role="alert">{idorisErrorText(error, locale) ?? t('errorGeneric')}</SettingsNotice>}
+    {status && <ServiceNotice panel status={status} engines={engines} refresh={refresh} />}
     {status?.state === 'running' && <p className="idoris-quiet">{t('managedHint')}</p>}
     {!status && componentState.kind === 'loading' ? <p className="idoris-quiet">{t('loading')}</p> : !status ? <SettingsNotice tone="danger" role="alert">{t('component.error')}</SettingsNotice> : <>
       {componentState.kind === 'error' && <SettingsNotice tone="danger" role="alert">{t('component.error')}</SettingsNotice>}

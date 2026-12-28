@@ -9,6 +9,8 @@ import {
 import { renameTitle } from './title'
 
 export interface HistoryState {
+  kernel: boolean | null
+  disconnected: boolean
   items: ChatHistorySummary[]
   /** The conversation the chat page shows, once it has been saved. Only the
    *  chat page sets it. */
@@ -25,7 +27,7 @@ export interface HistoryState {
 }
 
 const NO_GROUPS: ChatGroupsState = { groups: [], assistant_collapsed: false, archive_collapsed: true }
-const initial: HistoryState = { items: [], activeId: null, busy: false, groups: NO_GROUPS, archiving: [] }
+const initial: HistoryState = { kernel: null, disconnected: false, items: [], activeId: null, busy: false, groups: NO_GROUPS, archiving: [] }
 let state: HistoryState = initial
 const listeners = new Set<() => void>()
 let opener: ((id: string) => void) | null = null
@@ -64,10 +66,20 @@ function listenToMain(): void {
  *  entries saved since it started are kept, ones removed since are dropped. */
 export async function refreshHistory(): Promise<void> {
   const mark = seq
-  const list = await api()?.list().catch(() => null)
-  if (!list) return
+  const history = api()
+  if (!history) return
+  let list: ChatHistorySummary[]
+  try {
+    const kernel = history.kernel ? await history.kernel() : false
+    if (kernel !== state.kernel) set({ kernel })
+    list = await history.list()
+  } catch {
+    set({ disconnected: true })
+    return
+  }
   const newer = state.items.filter(item => (publishedAt.get(item.id) ?? 0) > mark)
   set({
+    disconnected: false,
     items: byNewest([...newer, ...list.filter(item => !newer.some(n => n.id === item.id) && !removedSince(item.id, mark))]),
   })
 }
@@ -154,8 +166,8 @@ export function renameConversation(id: string, input: string): Promise<boolean> 
 
 /** UI-04 T2: gives a saved conversation the title the model wrote. Main
  *  refuses it over a rename, however late it arrives. */
-export function titleConversation(id: string, title: string): Promise<boolean> {
-  return retitle(id, title, 'model')
+export function titleConversation(id: string, title: string, source: 'prompt' | 'model' = 'model'): Promise<boolean> {
+  return retitle(id, title, source)
 }
 
 /** UI-06: moves a saved conversation into a group, or out of any (null). */
@@ -305,7 +317,7 @@ export function setCollapsed(target: 'assistant' | 'archive' | string, collapsed
 /** Whether conversations are kept at all (there is a history bridge). */
 export const historyAvailable = (): boolean => api() !== undefined
 
-async function retitle(id: string, title: string, source: 'user' | 'model'): Promise<boolean> {
+async function retitle(id: string, title: string, source: 'user' | 'model' | 'prompt'): Promise<boolean> {
   const history = api()
   if (!title || !history) return false
   const mine = ++seq
@@ -326,7 +338,7 @@ export async function loadConversation(id: string): Promise<ChatHistoryRecord | 
   const pending = unsaved.get(id)
   if (pending) return pending.record
   const mark = seq
-  const record = (await api()?.get(id).catch(() => null)) ?? null
+  const record = await api()?.get(id)
   return record && !removedSince(id, mark) ? record : null
 }
 
@@ -339,7 +351,7 @@ export async function markConversationSeen(id: string): Promise<void> {
   // As `retitle` does: the list takes main's answer, unless the conversation
   // was deleted or everything cleared since; a failure leaves it unseen.
   const history = api()
-  if (!history || typeof history.markSeen !== 'function') return
+  if (!history || typeof history.markSeen !== 'function' || state.items.some(item => item.id === id && item.legacy_readonly)) return
   const mine = ++seq
   const summary = await history.markSeen(id).catch(() => null)
   if (!summary || removedSince(id, mine)) return
@@ -428,6 +440,7 @@ export async function deleteConversation(id: string): Promise<void> {
     // A reply sent while the tasks were stopped: kept, as above.
     if (state.busy && state.activeId === id) return
   }
+  if (state.kernel) await api()?.delete(id)
   deletedAt.set(id, ++seq)
   promoteAfterSave.delete(id)
   unsaved.delete(id)
@@ -437,7 +450,7 @@ export async function deleteConversation(id: string): Promise<void> {
     starter?.()
     set({ activeId: null })
   }
-  await api()?.delete(id).catch(() => {})
+  if (!state.kernel) await api()?.delete(id).catch(() => {})
   await refreshHistory()
 }
 
@@ -452,12 +465,22 @@ export async function clearConversations(): Promise<void> {
     if (!(await stopTasks(tasks.map(task => task.run_id)))) throw new Error(TASKS_NOT_STOPPED)
     if (state.busy) return
   }
+  if (state.kernel) {
+    try { await api()?.clear() } catch (error) {
+      await refreshHistory()
+      if (state.activeId && !state.items.some(row => row.id === state.activeId)) {
+        starter?.()
+        set({ activeId: null })
+      }
+      throw error
+    }
+  }
   clearedAt = ++seq
   promoteAfterSave.clear()
   unsaved.clear()
   starter?.()
   set({ activeId: null })
-  await api()?.clear().catch(() => {})
+  if (!state.kernel) await api()?.clear().catch(() => {})
   await refreshHistory()
 }
 
