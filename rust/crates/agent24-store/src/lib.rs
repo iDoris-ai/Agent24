@@ -484,6 +484,15 @@ pub mod test_hooks {
         store.pool()
     }
 
+    /// [`super::Store::risk_override_snapshot`] with `between` run after the
+    /// rules are read and before the bindings are.
+    pub async fn risk_override_snapshot_paused(
+        store: &super::Store,
+        between: impl std::future::Future<Output = ()>,
+    ) -> super::Result<(Vec<super::RiskOverrideRow>, Vec<super::RiskOverrideBinding>)> {
+        store.risk_override_snapshot_paused(between).await
+    }
+
     /// Pause the next typed terminal append after SQLite has committed but
     /// before the append future acknowledges completion to its caller.
     pub fn pause_next_terminal_commit_ack(store: &super::Store) -> Arc<Notify> {

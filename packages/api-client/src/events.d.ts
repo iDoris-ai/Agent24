@@ -379,6 +379,12 @@ export interface Approval {
    */
   decision: Decision | null;
   /**
+   * True when this call is being asked because the tool's definition
+   * changed after the user gave it a standing grant or a risk override
+   * (D③-S1). Lets a card say why an already-allowed tool asks again.
+   */
+  definition_changed?: boolean;
+  /**
    * Ordinary approvals time out here. Scheduled drafts stay pending.
    */
   expires_at: string;
@@ -405,6 +411,12 @@ export interface Approval {
   status: ApprovalStatus;
   summary: string;
   tool_call_id: string;
+  /**
+   * The definition fingerprint of the tool as it was when this was asked
+   * (D③-S1). Only tools that have one (external MCP tools) set it. A
+   * parked approval is void once the tool's current fingerprint differs.
+   */
+  tool_fingerprint?: string | null;
   [k: string]: unknown;
 }
 /**

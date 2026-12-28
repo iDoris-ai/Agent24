@@ -863,6 +863,8 @@ mod tests {
             state
                 .store
                 .insert_approval(&agent24_protocol::Approval {
+                    tool_fingerprint: None,
+                    definition_changed: false,
                     id: "apr_dup".to_owned(),
                     run_id: "run_dup".to_owned(),
                     tool_call_id: "tc_parked".to_owned(),

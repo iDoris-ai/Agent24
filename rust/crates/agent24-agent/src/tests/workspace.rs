@@ -1162,6 +1162,8 @@ async fn timed_out_recovery_handles_released_and_missing_workspace_lease_history
             .await
             .unwrap();
         let approval = Approval {
+            tool_fingerprint: None,
+            definition_changed: false,
             id: format!("apr_{}", ulid()),
             run_id: run.id.clone(),
             tool_call_id: format!("tc_{}", ulid()),

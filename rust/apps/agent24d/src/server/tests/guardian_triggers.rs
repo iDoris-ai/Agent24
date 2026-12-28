@@ -33,6 +33,8 @@
         state
             .store
             .insert_approval(&agent24_protocol::Approval {
+                tool_fingerprint: None,
+                definition_changed: false,
                 id: "apr_expired".to_owned(),
                 run_id: "run_expired".to_owned(),
                 tool_call_id: "tc_expired".to_owned(),
@@ -374,11 +376,46 @@
             },
             per_call_approval: false,
             standing_target: None,
+            tool_fingerprint: None,
             summary,
             payload,
             workspace_root: None,
             captured_write_directory: None,
         }
+    }
+
+    /// The HTTP PUT writes the rule and its bindings as one: when the
+    /// bindings step fails, the rule keeps its old class and the request
+    /// reports the failure.
+    #[tokio::test]
+    async fn a_put_whose_binding_write_fails_leaves_the_rule_unchanged() {
+        use agent24_protocol::RiskClass;
+        let state = state().await;
+        let put = |class: RiskClass| {
+            crate::overrides::put_override(
+                axum::extract::State(state.clone()),
+                axum::extract::Path("send".to_owned()),
+                axum::Json(crate::overrides::OverrideBody {
+                    risk_class: class,
+                    source: Some("cli".to_owned()),
+                }),
+            )
+        };
+        assert_eq!(put(RiskClass::WriteLocal).await.status(), 200);
+        // The bindings step is the second statement of the write: without its
+        // table it fails after the rule row was already upserted.
+        sqlx::query("DROP TABLE risk_override_bindings")
+            .execute(agent24_store::test_hooks::pool(&state.store))
+            .await
+            .unwrap();
+        assert_eq!(put(RiskClass::Read).await.status(), 500);
+        let rows = state.store.list_risk_overrides().await.unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.pattern.as_str(), r.risk_class))
+                .collect::<Vec<_>>(),
+            vec![("send", RiskClass::WriteLocal)]
+        );
     }
 
     /// The whole point of H2 is that a rule the user writes governs the NEXT
@@ -390,25 +427,26 @@
         let state = state().await;
         let store = state.store.clone();
         store
-            .set_risk_override(
+            .set_risk_override_with_bindings(
                 "mcp_fs_*",
                 agent24_protocol::RiskClass::Read,
                 "cli",
                 &agent24_core::util::now_iso8601(),
+                &[],
             )
             .await
             .unwrap();
 
         // Before the reload the daemon has not seen it …
         assert!(state.risk_overrides.is_empty());
-        state.reload_overrides().await;
+        state.reload_overrides().await.unwrap();
         // … and after, the same object the registry resolves against carries it.
         assert_eq!(state.risk_overrides.len(), 1);
         assert_eq!(
-            state.risk_overrides.resolve("mcp_fs_read"),
+            state.risk_overrides.resolve("mcp_fs_read", None),
             Some(agent24_protocol::RiskClass::Read)
         );
-        assert_eq!(state.risk_overrides.resolve("shell_exec"), None);
+        assert_eq!(state.risk_overrides.resolve("shell_exec", None), None);
     }
 
     /// A rule that names a builtin is STORED (the user said it) but must not
@@ -420,18 +458,19 @@
         let state = state().await;
         state
             .store
-            .set_risk_override(
+            .set_risk_override_with_bindings(
                 "shell_exec",
                 agent24_protocol::RiskClass::Read,
                 "cli",
                 &agent24_core::util::now_iso8601(),
+                &[],
             )
             .await
             .unwrap();
-        state.reload_overrides().await;
+        state.reload_overrides().await.unwrap();
 
         assert_eq!(
-            state.risk_overrides.resolve("shell_exec"),
+            state.risk_overrides.resolve("shell_exec", None),
             Some(agent24_protocol::RiskClass::Read),
             "the rule is stored and listable"
         );

@@ -382,6 +382,10 @@
             }
           ]
         },
+        "definition_changed": {
+          "description": "True when this call is being asked because the tool's definition\nchanged after the user gave it a standing grant or a risk override\n(D③-S1). Lets a card say why an already-allowed tool asks again.",
+          "type": "boolean"
+        },
         "expires_at": {
           "description": "Ordinary approvals time out here. Scheduled drafts stay pending.",
           "type": "string",
@@ -418,6 +422,13 @@
         },
         "tool_call_id": {
           "type": "string"
+        },
+        "tool_fingerprint": {
+          "description": "The definition fingerprint of the tool as it was when this was asked\n(D③-S1). Only tools that have one (external MCP tools) set it. A\nparked approval is void once the tool's current fingerprint differs.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

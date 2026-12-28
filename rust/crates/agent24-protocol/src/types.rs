@@ -682,6 +682,16 @@ pub struct Approval {
     /// rather than an unqualified "always allow".
     #[serde(default)]
     pub standing_target: Option<String>,
+    /// The definition fingerprint of the tool as it was when this was asked
+    /// (D③-S1). Only tools that have one (external MCP tools) set it. A
+    /// parked approval is void once the tool's current fingerprint differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_fingerprint: Option<String>,
+    /// True when this call is being asked because the tool's definition
+    /// changed after the user gave it a standing grant or a risk override
+    /// (D③-S1). Lets a card say why an already-allowed tool asks again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub definition_changed: bool,
     pub status: ApprovalStatus,
     /// Set once resolved
     pub decision: Option<Decision>,
@@ -1267,6 +1277,12 @@ pub struct ToolInfo {
     /// Never set it independently; [`ToolInfo::new`] is the only writer.
     #[serde(default)]
     pub requires_approval: bool,
+    /// Fingerprint of the tool's definition and of the configuration of the
+    /// server it comes from (D③-S1). Only external MCP tools have one; a
+    /// standing grant or risk override given to such a tool holds only while
+    /// this value stays the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_fingerprint: Option<String>,
 }
 
 const fn default_risk_class() -> RiskClass {
@@ -1286,7 +1302,14 @@ impl ToolInfo {
             description: description.into(),
             risk_class,
             requires_approval: risk_class.requires_approval(),
+            definition_fingerprint: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_definition_fingerprint(mut self, fingerprint: Option<String>) -> Self {
+        self.definition_fingerprint = fingerprint;
+        self
     }
 }
 

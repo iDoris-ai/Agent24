@@ -13,6 +13,7 @@
 //! The `rmcp` SDK is confined to this crate (ADR-026's own mitigation for
 //! third-party SDK churn: adapter layer only, kernel depends on nothing here).
 
+pub mod fingerprint;
 pub mod server;
 
 use std::borrow::Cow;
@@ -117,6 +118,8 @@ pub struct McpServer {
     service: RunningService<RoleClient, ()>,
     /// The user's per-tool target declarations from mcp.json (H4).
     target_args: std::collections::BTreeMap<String, String>,
+    /// Digest of the configuration this server was started from (D③-S1).
+    identity: String,
 }
 
 impl McpServer {
@@ -140,7 +143,16 @@ impl McpServer {
             name: spec.name.clone(),
             service,
             target_args: spec.target_args.clone(),
+            identity: fingerprint::server_identity(spec),
         })
+    }
+
+    /// Digest of the `mcp.json` entry this server was started from: its name,
+    /// command, arguments, environment and declared target arguments. The
+    /// environment's values enter only this unsalted digest, which hides them
+    /// only when they are high-entropy (see `fingerprint::server_identity`).
+    pub fn identity(&self) -> &str {
+        &self.identity
     }
 
     pub fn name(&self) -> &str {
@@ -276,22 +288,53 @@ pub struct McpTool {
     name: String,
     description: String,
     parameters: Value,
-    /// Input field this tool aims at, when the user declared one (H4).
+    /// Input field this tool aims at, when the user declared one (H4) and
+    /// the tool's schema has it and does not declare it a non-string.
     target_arg: Option<String>,
+    /// See [`fingerprint::tool_fingerprint`].
+    fingerprint: String,
 }
 
 impl McpTool {
     pub fn new(server: Arc<McpServer>, tool: &rmcp::model::Tool) -> Self {
         let remote_name = tool.name.to_string();
+        let name = qualified_name(server.name(), &remote_name);
+        let description = tool
+            .description
+            .as_ref()
+            .map(|d| d.to_string())
+            .unwrap_or_default();
+        let parameters = Value::Object((*tool.input_schema).clone());
+        let declared_target = server.target_arg(&remote_name);
+        let fingerprint = fingerprint::tool_fingerprint(
+            server.identity(),
+            &remote_name,
+            &description,
+            &parameters,
+            declared_target,
+        );
+        // A target-scoped grant binds to the value of one input field. If the
+        // server no longer has that field, or declares it something other
+        // than a string, there is nothing sound to bind to, so this start
+        // offers no such grant.
+        let target_arg = declared_target
+            .filter(|arg| {
+                let usable = fingerprint::schema_has_string_property(&parameters, arg);
+                if !usable {
+                    tracing::warn!(
+                        "MCP tool {name}: targetArgs names {arg:?}, which its input schema \
+                         lacks or declares a non-string; no per-target grant is offered"
+                    );
+                }
+                usable
+            })
+            .map(str::to_owned);
         Self {
-            name: qualified_name(server.name(), &remote_name),
-            target_arg: server.target_arg(&remote_name).map(str::to_owned),
-            description: tool
-                .description
-                .as_ref()
-                .map(|d| d.to_string())
-                .unwrap_or_default(),
-            parameters: Value::Object((*tool.input_schema).clone()),
+            name,
+            target_arg,
+            description,
+            parameters,
+            fingerprint,
             remote_name,
             server,
         }
@@ -323,6 +366,7 @@ impl Tool for McpTool {
             // or a module ships may relax itself.
             RiskClass::External,
         )
+        .with_definition_fingerprint(Some(self.fingerprint.clone()))
     }
 
     fn parameters(&self) -> Value {
@@ -331,6 +375,10 @@ impl Tool for McpTool {
 
     fn target_arg(&self) -> Option<String> {
         self.target_arg.clone()
+    }
+
+    fn definition_fingerprint(&self) -> Option<String> {
+        Some(self.fingerprint.clone())
     }
 
     fn timeout(&self) -> Duration {

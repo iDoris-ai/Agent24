@@ -235,6 +235,10 @@ mod elevation_summaries_http_tests;
 #[path = "tests/trajectory.rs"]
 mod trajectory_tests;
 
+#[cfg(test)]
+#[path = "tests/mcp_definition_fingerprint.rs"]
+mod mcp_definition_fingerprint_tests;
+
 /// Team of a package executable, using the same reader as startup discovery.
 pub(crate) fn package_signing_team(
     policy: &agent24_os_packages::signature::Policy,
