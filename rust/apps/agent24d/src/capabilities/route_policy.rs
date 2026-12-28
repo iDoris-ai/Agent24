@@ -69,6 +69,14 @@ const POLICIES: &[RoutePolicy] = &[
     row("POST", "/api/v1/components/{id}/install", Operation::ComponentInstall, AssuranceLevel::Elevated),
     row("POST", "/api/v1/components/{id}/start", Operation::ComponentInstall, AssuranceLevel::Elevated),
     row("POST", "/api/v1/components/{id}/stop", Operation::ComponentInstall, AssuranceLevel::Elevated),
+    row("GET", "/api/v1/components/{id}/content", Operation::ComponentsRead, AssuranceLevel::Everyday),
+    // Download and cancel accept only a component id and a content id, never a URL.
+    // The component's lock fixes the source URL and filename, and writes stay in
+    // the component's content directory and its staging directory (.dl). Removal
+    // stays on the elevated install operation.
+    row("POST", "/api/v1/components/{id}/content/{item}/download", Operation::ComponentContentDownload, AssuranceLevel::Everyday),
+    row("POST", "/api/v1/components/{id}/content/{item}/cancel", Operation::ComponentContentDownload, AssuranceLevel::Everyday),
+    row("DELETE", "/api/v1/components/{id}/content/{item}", Operation::ComponentInstall, AssuranceLevel::Elevated),
     row("GET", "/api/v1/components/ark/packs", Operation::ComponentsRead, AssuranceLevel::Everyday),
     // Download and cancel accept only a pack id, never a URL. The embedded lock
     // fixes the source URL and filename. Writes stay in Ark's library and its

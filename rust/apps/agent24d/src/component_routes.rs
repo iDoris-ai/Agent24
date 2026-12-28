@@ -34,6 +34,7 @@ use agent24_components::{ComponentState, Form};
 use agent24_protocol::state_file::AuthMode;
 
 pub(crate) mod ark_packs;
+pub(crate) mod content;
 mod documents_catalog;
 
 /// A desktop report is believed for this long. The desktop re-sends on a timer (C3b), so a

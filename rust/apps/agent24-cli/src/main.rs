@@ -27,6 +27,7 @@ mod acp;
 mod ark;
 mod bridge_token;
 mod comm_groups;
+mod component_content;
 mod documents;
 mod enroll;
 mod idoris;
@@ -1918,6 +1919,14 @@ enum ComponentsAction {
         #[arg(long)]
         json: bool,
     },
+    /// List, download, cancel or remove the content files a component declares
+    Content {
+        #[command(subcommand)]
+        action: component_content::ContentAction,
+        /// Print the immediate daemon response, without waiting for the download
+        #[arg(long, global = true)]
+        json: bool,
+    },
 }
 
 fn component_lines(body: &serde_json::Value) -> Vec<String> {
@@ -1962,7 +1971,7 @@ fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, Stri
             format!("/api/v1/components/{id}/stop"),
             *json,
         ),
-        ComponentsAction::List { .. } => return None,
+        ComponentsAction::List { .. } | ComponentsAction::Content { .. } => return None,
     })
 }
 
@@ -2030,8 +2039,12 @@ async fn cmd_components(action: ComponentsAction) -> Result<(), String> {
     if let Some((method, path, json)) = component_request(&action) {
         return component_lifecycle(method, path, json).await;
     }
-    let ComponentsAction::List { json } = action else {
-        return Err("not a components action".to_owned());
+    let json = match action {
+        ComponentsAction::List { json } => json,
+        ComponentsAction::Content { action, json } => {
+            return component_content::run(action, json).await;
+        }
+        _ => return Err("not a components action".to_owned()),
     };
     let ep = connect().await?;
     let result = bearer(&ep, client().get(format!("{}/api/v1/components", ep.base)))
