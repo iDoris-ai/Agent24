@@ -160,6 +160,12 @@ async fn inputs() -> Result<LaunchInputs, SupervisorError> {
     })
 }
 
+// Check the error and cleanup of one generation before the watchdog retries.
+async fn start_once(config: StartConfig) -> Result<ManagedProcess, SupervisorError> {
+    let lease = Lease::acquire(&config.data.state)?;
+    ManagedProcess::start(Arc::new(config), inputs().await?, &lease).await
+}
+
 #[tokio::test]
 async fn launcher_frame_environment_readiness_and_stop() {
     let fixture = Fixture::new(serde_json::json!({"mode": "flood"}));
@@ -223,6 +229,7 @@ async fn launcher_frame_environment_readiness_and_stop() {
         fs::metadata(fixture.record()).unwrap().permissions().mode() & 0o777,
         0o600
     );
+    let supervisor_token = supervisor.initial_admin.clone();
     let drained_flag = accepting.clone();
     // A separate lifecycle below verifies the drain callback ordering.
     let stopped = supervisor.stop().await.unwrap();
@@ -235,6 +242,16 @@ async fn launcher_frame_environment_readiness_and_stop() {
     assert!(logs.contains("idoris: stopped"));
     assert!(!logs.contains("idk_"));
     assert!(!logs.contains(&"x".repeat(100)));
+    let child = fs::read_to_string(fixture.root.join("logs/idoris-stderr.log")).unwrap();
+    assert!(child.contains("fixture stdout"));
+    assert!(child.contains("fixture stderr"));
+    assert!(!child.contains("idk_"));
+    assert!(!child.contains(supervisor_token.as_str()));
+    for line in logs.lines() {
+        let timestamp = line.split_once(" idoris: ").unwrap().0;
+        assert!(timestamp.ends_with('Z'));
+        chrono::DateTime::parse_from_rfc3339(timestamp).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -290,7 +307,7 @@ async fn unread_stdin_and_no_health_fail_start_and_reap() {
     // A small launcher frame can succeed before its reader consumes anything.
     // The externally observable failure is absence of /health readiness.
     config.timings.ready = Duration::from_millis(100);
-    let result = Supervisor::start(config, inputs, || async {}).await;
+    let result = start_once(config).await;
     assert!(matches!(result, Err(SupervisorError::StartupTimeout)));
     assert!(!fixture.record().exists());
 }
@@ -346,8 +363,10 @@ fn restart_delays_limit_window_and_stability_reset() {
     let timings = Timings::default();
     assert_eq!(timings.terminate, Duration::from_secs(17));
     assert_eq!(timings.token_write, Duration::from_secs(10));
-    assert_eq!(timings.health_request, Duration::from_secs(2));
-    assert_eq!(timings.ready, Duration::from_secs(30));
+    assert_eq!(timings.liveness, Duration::from_secs(5));
+    assert_eq!(timings.health_request, Duration::from_secs(5));
+    assert_eq!(timings.startup_grace, Duration::from_secs(30));
+    assert_eq!(timings.ready, Duration::from_secs(120));
     assert_eq!(timings.poll, Duration::from_millis(250));
     let initial = Instant::now();
     let mut policy = RestartPolicy {
@@ -625,13 +644,17 @@ async fn shutdown_during_backoff_does_not_refresh_or_restart() {
     )
     .await
     .unwrap();
-    let mut accepting = supervisor.accepting_requests();
-    timeout(Duration::from_secs(3), accepting.changed())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!*accepting.borrow());
+    let mut status = supervisor.runtime_status();
+    timeout(
+        Duration::from_secs(10),
+        status.wait_for(|s| s.next_retry_at.is_some()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!*supervisor.accepting_requests().borrow());
     supervisor.stop().await.unwrap();
+    assert!(status.borrow().next_retry_at.is_none());
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.attempts().len(), 1);
 }
@@ -650,7 +673,7 @@ async fn pre_cancel_and_token_deadline_fail_without_downgrade() {
     assert!(matches!(result, Err(SupervisorError::Stopped)));
     let mut config = fixture.config().await;
     config.timings.token_write = Duration::ZERO;
-    let result = Supervisor::start(config, inputs, || async {}).await;
+    let result = start_once(config).await;
     assert!(matches!(result, Err(SupervisorError::TokenHandoff)));
     // The child is already spawned when the handoff deadline fails, and the
     // 50 ms early-exit wait (kept for exit-code fidelity) lets a fast
@@ -678,12 +701,11 @@ fn health_uses_lock_minimum_minor_and_allows_newer_minor() {
 }
 
 #[tokio::test]
-async fn crash_before_first_health_uses_the_same_restart_limit() {
+async fn crash_before_first_health_recovers_on_half_open_retry() {
     let fixture = Fixture::new(serde_json::json!({"mode": "crash_before_ready"}));
-    let result = Supervisor::start(fixture.config().await, inputs, || async {}).await;
-    assert!(matches!(result, Err(SupervisorError::RestartLimit)));
-    // The sixth failure opens the circuit; the initial start then gives up.
-    assert_eq!(fixture.attempts().len(), 6);
+    let supervisor = fixture.recover_after(fixture.config().await, 6).await;
+    assert!(!supervisor.runtime_status().borrow().circuit_open);
+    supervisor.stop().await.unwrap();
     assert!(!fixture.record().exists());
 }
 
@@ -890,8 +912,8 @@ async fn modified_binary_is_rejected_on_crash_restart() {
 }
 
 #[tokio::test]
-async fn admin_requires_exactly_200_and_never_restarts() {
-    for status in [204, 302, 401, 403, 500] {
+async fn admin_rejects_unexpected_success_redirect_and_auth_errors() {
+    for status in [204, 302, 401, 403] {
         let fixture = Fixture::new(serde_json::json!({"admin_status": status}));
         let result = Supervisor::start(fixture.config().await, inputs, || async {}).await;
         if matches!(status, 401 | 403) {
@@ -1290,9 +1312,153 @@ async fn real_v060_launcher_discovery() {
 }
 
 #[tokio::test]
+async fn startup_grace_then_only_the_sixth_failed_probe_stops_the_child() {
+    let fixture = Fixture::new(serde_json::json!({"mode":"fail_probes"}));
+    let mut config = fixture.config().await;
+    config.timings.startup_grace = Duration::from_secs(1);
+    config.timings.liveness = Duration::from_millis(30);
+    config.timings.restart_delays = [Duration::from_secs(3); 3];
+    let supervisor = Supervisor::start(config, inputs, || async {})
+        .await
+        .unwrap();
+    let mut status = supervisor.runtime_status();
+    let probes = fixture.root.join("state/failed-probes");
+    sleep(Duration::from_millis(400)).await;
+    assert!(!probes.exists());
+    assert!(*supervisor.accepting_requests().borrow());
+    timeout(
+        Duration::from_secs(10),
+        status.wait_for(|s| s.next_retry_at.is_some()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(fs::read(probes).unwrap(), b"xxxxxx");
+    assert_eq!(status.borrow().hangs, 1);
+    assert_eq!(status.borrow().crashes, 0);
+    assert!(!*supervisor.accepting_requests().borrow());
+    supervisor.stop().await.unwrap();
+    assert_eq!(fixture.attempts().len(), 1);
+}
+
+impl Fixture {
+    async fn recover_after(&self, config: StartConfig, failures: usize) -> Supervisor {
+        let scenario = self.root.join("components/scenario.json");
+        let mut launches = 0;
+        let supervisor = timeout(
+            Duration::from_secs(30),
+            Supervisor::start(
+                config,
+                move || {
+                    if launches == failures {
+                        fs::write(&scenario, "{}").unwrap();
+                    }
+                    launches += 1;
+                    inputs()
+                },
+                || async {},
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(*supervisor.accepting_requests().borrow());
+        assert_eq!(self.attempts().len(), failures + 1);
+        supervisor
+    }
+}
+
+#[tokio::test]
+async fn watchdog_initial_missing_components_returns_io_error() {
+    let fixture = Fixture::new(serde_json::json!({}));
+    let config = fixture.config().await;
+    fs::rename(fixture.root.join("components"), fixture.root.join("moved")).unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
+    let result = Supervisor::start(
+        config,
+        move || {
+            let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    inputs().await
+                } else {
+                    Err(SupervisorError::Configuration)
+                }
+            }
+        },
+        || async {},
+    )
+    .await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert!(matches!(result, Err(SupervisorError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
+}
+
+#[tokio::test]
+async fn initial_timeout_retries_until_ready() {
+    let fixture = Fixture::new(serde_json::json!({"http_status": 503}));
+    let mut config = fixture.config().await;
+    config.timings.ready = Duration::from_secs(3);
+    let supervisor = fixture.recover_after(config, 1).await;
+    assert!(
+        fs::read_to_string(fixture.root.join("logs/idoris.log"))
+            .unwrap()
+            .contains("readiness timeout")
+    );
+    supervisor.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn initial_health_and_admin_5xx_wait_for_the_same_child() {
+    let fixture = Fixture::new(serde_json::json!({
+        "mode": "warming_up", "first_health": 503, "first_admin": 500
+    }));
+    let supervisor = Supervisor::start(fixture.config().await, inputs, || async {})
+        .await
+        .unwrap();
+    assert!(*supervisor.accepting_requests().borrow());
+    assert_eq!(fixture.attempts().len(), 1);
+    supervisor.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn restart_timeout_retries_until_ready() {
+    let fixture = Fixture::new(serde_json::json!({"mode":"crash", "wait_for_exit":true}));
+    let mut config = fixture.config().await;
+    config.timings.ready = Duration::from_secs(3);
+    let supervisor = Supervisor::start(config, inputs, || async {})
+        .await
+        .unwrap();
+    let mut accepting = supervisor.accepting_requests();
+    fixture.scenario(serde_json::json!({"http_status":503}));
+    fixture.release_exit();
+    timeout(Duration::from_secs(20), async {
+        accepting.wait_for(|ready| !*ready).await.unwrap();
+        while fixture.attempts().len() < 2 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        fixture.scenario(serde_json::json!({}));
+        accepting.wait_for(|ready| *ready).await.unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(fixture.attempts().len(), 3);
+    let status = supervisor.runtime_status();
+    assert!(status.borrow().next_retry_at.is_none());
+    assert_eq!(status.borrow().crashes, 1);
+    assert!(
+        fs::read_to_string(fixture.root.join("logs/idoris.log"))
+            .unwrap()
+            .contains("readiness timeout")
+    );
+    supervisor.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn ic3a_hung_health_restarts_and_counts_separately() {
     let fixture = Fixture::new(serde_json::json!({}));
     let mut config = fixture.config().await;
+    config.timings.startup_grace = Duration::ZERO;
     config.timings.liveness = Duration::from_millis(30);
     config.timings.health_request = Duration::from_millis(500);
     let supervisor = Supervisor::start(config, inputs, || async {})
@@ -1476,7 +1642,7 @@ async fn admin_token_is_never_sent_to_an_unowned_discovered_listener() {
         config.port_ownership = Some(false);
     }
     config.timings.ready = Duration::from_secs(5);
-    let started = Supervisor::start(config, inputs, || async {}).await;
+    let started = start_once(config).await;
     foreign.abort();
     assert!(matches!(started, Err(SupervisorError::StartupTimeout)));
     assert_eq!(fixture.attempts().len(), 1);
@@ -1491,7 +1657,7 @@ async fn check_drop(register_socket: bool, survives: bool) {
         config.register_socket = Some(fixture.root.join("register.sock"));
     }
     let token = Arc::new(Zeroizing::new("a".repeat(64)));
-    let output = logs::Output::new(&config.log_dir).unwrap();
+    let output = logs::Output::new(&config.log_dir, None, token.clone()).unwrap();
     let mut child = Command::new("/bin/sleep")
         .arg("60")
         .process_group(0)
