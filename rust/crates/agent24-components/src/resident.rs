@@ -15,6 +15,8 @@
 
 mod ark;
 
+pub use ark::packs::{PackDownload, PackError, PackFailure, PackView, PacksStatus};
+
 use crate::{
     ComponentLock, ComponentState, DownloadError, DownloadOptions, Form, SignatureVerifier,
     SigningRequirement, VerifyMode, download_locked_asset,
@@ -600,6 +602,11 @@ impl ResidentRegistry {
     /// to the end on their own tasks even if the caller stops waiting.
     pub async fn shutdown(&self, kill_by: Instant) {
         self.closing.store(true, Ordering::SeqCst);
+        for component in self.iter() {
+            if let ResidentLock::Ark(ark) = &component.lock {
+                ark.cancel_active();
+            }
+        }
         let stops: Vec<_> = self
             .components
             .values()

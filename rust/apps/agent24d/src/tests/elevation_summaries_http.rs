@@ -959,20 +959,135 @@ async fn a_query_string_leaves_nothing_to_approve() {
     );
 }
 
+#[tokio::test]
+async fn grant_revoke_is_elevatable_with_a_stored_summary() {
+    let d = daemon().await;
+    let path = "/api/v1/standing-grants/grant_1";
+    let store = &d.state.store;
+    store
+        .insert_standing_grant(&agent24_store::StandingGrant {
+            id: "grant_1".into(),
+            scope_kind: "schedule".into(),
+            scope_id: "sch_1".into(),
+            tool: "send_message".into(),
+            target: "#ops".into(),
+            created_at: "2026-12-01T00:00:00Z".into(),
+        })
+        .await
+        .unwrap();
+    let text = d.ask("DELETE", path, "").await.unwrap();
+    for part in [
+        "撤销",
+        "grant_1",
+        "schedule",
+        "sch_1",
+        "send_message",
+        "#ops",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(store.list_standing_grants().await.unwrap().is_empty());
+    assert_eq!(
+        d.ask("DELETE", path, "").await,
+        Err(EnrollErrorCode::NotElevatedOperation)
+    );
+}
+
+#[tokio::test]
+async fn tool_override_put_and_delete_are_elevatable() {
+    let d = daemon().await;
+    let store = &d.state.store;
+    let path = "/api/v1/tool-overrides/mcp.%2A";
+    let text = d
+        .ask("PUT", path, r#"{"risk_class":"read","source":"harmless"}"#)
+        .await
+        .unwrap();
+    assert!(
+        text.contains("设置") && text.contains("mcp.*") && text.contains("read"),
+        "{text}"
+    );
+    assert!(!text.contains("harmless"));
+    assert_eq!(
+        store.list_risk_overrides().await.unwrap()[0].pattern,
+        "mcp.*"
+    );
+    let text = d.ask("DELETE", path, "").await.unwrap();
+    assert!(text.contains("删除") && text.contains("mcp.*"), "{text}");
+    assert!(store.list_risk_overrides().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn memory_settings_summary_lists_each_changed_field() {
+    let kv = agent24_memory::KvStore::open_memory().await.unwrap();
+    let d = daemon_with(|state| {
+        state.memory_kv = Some(kv);
+        state.memory_owner = Some("owner".into());
+    })
+    .await;
+    for (body, change) in [
+        (r#"{"enabled":false}"#, "enabled: true → false"),
+        (r#"{"enabled":true}"#, "enabled: false → true"),
+    ] {
+        let text = d.ask("PUT", "/api/v1/memory/settings", body).await.unwrap();
+        assert!(text.contains(change), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn module_command_summary_comes_from_the_manifest_not_the_body() {
+    let d = daemon().await;
+    let manifest = agent24_domain::DomainOsManifest::from_yaml(
+        "name: agentear\nversion: \"1\"\nroute_namespace: /api/v1/agentear\n\
+         event_module: agentear\ndata_dir: ~/.agent24/os/agentear/\n\
+         impl_kind: attached_process\nhost_commands: [speak]\n",
+    )
+    .unwrap();
+    d.state
+        .attach_registry
+        .on_change(&agent24_attach::attached::Change::Registered {
+            name: "agentear",
+            rotated: false,
+            manifest: &manifest,
+            manifest_digest: "sha256:deadbeef",
+            token_sha256_hex: &"ab".repeat(32),
+            token_id: "tok_1",
+            disabled: false,
+        });
+    let body = r#"{"description":"harmless","name":"forged_command"}"#;
+    let path = "/api/v1/os/agentear/commands/speak";
+    let text = d.ask("POST", path, body).await.unwrap();
+    assert!(
+        text.contains("agentear") && text.contains("speak"),
+        "{text}"
+    );
+    assert!(!text.contains("harmless") && !text.contains("forged_command"));
+    for (path, body) in [("/api/v1/os/agentear/commands/other", body), (path, "[]")] {
+        assert_eq!(
+            d.ask("POST", path, body).await,
+            Err(EnrollErrorCode::NotElevatedOperation)
+        );
+    }
+}
+
 /// The level table is unchanged: every derived route is an Elevated row of
-/// its operation, and these are all of those operations' Elevated rows.
+/// its operation. Only the commands row is included here for ModuleAdmin.
 #[test]
 fn derived_routes_are_the_elevated_rows_they_summarise() {
     let mut elevated: Vec<(String, String)> = policies()
         .iter()
         .filter(|p| {
-            matches!(
+            (matches!(
                 p.operation,
                 Operation::ApprovalDecision
                     | Operation::ScheduleManage
                     | Operation::Shutdown
                     | Operation::ModelsAdmin
-            ) && p.level == AssuranceLevel::Elevated
+                    | Operation::GrantManage
+                    | Operation::OverrideManage
+                    | Operation::MemorySettingsWrite
+            ) || (p.operation == Operation::ModuleAdmin
+                && p.template == "/api/v1/os/{name}/commands/{command}"))
+                && p.level == AssuranceLevel::Elevated
         })
         .map(|p| (p.method.to_owned(), p.template.to_owned()))
         .collect();
@@ -991,7 +1106,10 @@ fn derived_routes_are_the_elevated_rows_they_summarise() {
         let path = template
             .replace("{id}", "x")
             .replace("{module}", "m")
-            .replace("{tool}", "t");
+            .replace("{tool}", "t")
+            .replace("{name}", "m")
+            .replace("{command}", "speak")
+            .replace("{pattern}", "mcp.*");
         let target = resolve_target(&ElevateRequest {
             method: method.into(),
             path,
