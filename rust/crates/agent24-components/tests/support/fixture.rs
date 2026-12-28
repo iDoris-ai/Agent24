@@ -52,6 +52,12 @@ pub fn slow(seconds: u32) -> Vec<u8> {
     ))
 }
 
+/// Ignores SIGTERM (so does the server it runs): a stop takes the lock's whole
+/// `stop_grace_ms`, two seconds, before SIGKILL ends it.
+pub fn stubborn() -> Vec<u8> {
+    python::script("#!/bin/sh\necho $$ >> pids\ntrap '' TERM\n@HTTP_SERVER@ \"$2\"\n")
+}
+
 /// Exits before it is ready.
 pub fn failing() -> Vec<u8> {
     b"#!/bin/sh\necho $$ >> pids\nexit 1\n".to_vec()

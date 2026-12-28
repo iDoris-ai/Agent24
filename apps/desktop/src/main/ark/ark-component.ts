@@ -90,6 +90,8 @@ export class ArkComponent {
   private lease: string | null = null
   private renewTimer: ReturnType<typeof setInterval> | null = null
   private rising: Promise<string> | null = null
+  /** 阅读器窗口是否开着（由 openNow 打开、主进程报告关闭）。 */
+  private readerWindow = false
   private starting = false
 
   constructor(private readonly deps: ArkComponentDeps) {}
@@ -122,7 +124,8 @@ export class ArkComponent {
       throw new Error('Ark is unavailable')
     }
     this.serverUrl = ark.state === 'ready' && ark.ui ? readerUrl(ark.ui.url) : null
-    this.runtimeInstalled = ['installed', 'starting', 'ready', 'stopped'].includes(ark.state)
+    // `stopping`：内核正在停（比如空闲自动停），ensure 会排在它后面重新起。
+    this.runtimeInstalled = ['installed', 'starting', 'ready', 'stopping', 'stopped'].includes(ark.state)
     this.catalog = await this.request('GET', collection)
     return ark.state === 'ready'
   }
@@ -207,11 +210,19 @@ export class ArkComponent {
     if (this.renewTimer) clearInterval(this.renewTimer)
     this.renewTimer = null
     await this.rising?.catch(() => undefined)
+    // 等的这一会儿里又有人用上了（比如阅读器窗口打开）：租约是它的，不动。
+    if (this.holders.size) return
     const lease = this.lease
     this.lease = null
-    if (lease && !this.holders.size) {
+    if (lease) {
       await this.request('POST', ensurePath, { lease, release: true }).catch(() => undefined)
     }
+  }
+
+  /** 主进程报告阅读器窗口关了。只有当前那个窗口关闭才算数。 */
+  async readerClosed(): Promise<void> {
+    this.readerWindow = false
+    await this.leave('reader')
   }
 
   onProgress(cb: (status: ArkStatus) => void): () => void {
@@ -371,7 +382,6 @@ export class ArkComponent {
   }
 
   private async openNow(): Promise<ArkStatus> {
-    const windowOpen = this.holders.has('reader')
     try {
       const running = await this.refresh()
       if (!this.runtimeInstalled || !this.catalog.items.some(pack => pack.installed)) {
@@ -383,10 +393,14 @@ export class ArkComponent {
       this.hold('reader')
       const url = await this.bringUp()
       this.lastError = null
+      // 等就绪期间旧窗口可能已经关掉并放了手：要打开的窗口在这里重新持有，
+      // 与打开之间没有 await。
+      this.hold('reader')
+      this.readerWindow = true
       this.deps.openWindow(url)
     } catch (error) {
       this.lastError = (error as Error).message
-      if (!windowOpen) await this.leave('reader')
+      if (!this.readerWindow) await this.leave('reader')
     }
     this.emit()
     return this.snapshot()

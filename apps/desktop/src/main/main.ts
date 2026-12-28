@@ -452,7 +452,7 @@ function openArkWindow(url: string): void {
     if (arkWindow !== win) return
     arkWindow = null
     // 阅读器窗口关了：不再算「在用」，内核空闲一段时间后自己停掉阅读器。
-    void ark?.leave('reader')
+    void ark?.readerClosed()
   })
   win.webContents.setWindowOpenHandler(({ url: target }) => {
     external(target)

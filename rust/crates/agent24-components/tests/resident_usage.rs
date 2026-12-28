@@ -15,7 +15,7 @@ mod fixture;
 #[path = "support/python.rs"]
 mod python;
 
-use fixture::{Fixture, Spec, answers, fixture, fixture_with, server, slow, wait_state};
+use fixture::{Fixture, Spec, answers, fixture, fixture_with, server, slow, stubborn, wait_state};
 
 /// Short enough to watch an idle stop, long enough that a renewing holder never
 /// misses a beat on a loaded machine.
@@ -133,8 +133,13 @@ async fn ensure_answers_not_installed_starting_and_ready_without_waiting() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_held_lease_keeps_it_running_and_release_or_expiry_lets_it_stop() {
-    let fixture = fixture(&[Spec::new("demo", server())], Some(FAST)).await;
+async fn a_held_lease_keeps_it_running_and_releasing_it_lets_it_stop() {
+    // The lease outlives the whole test by far: only the release can end it.
+    let timing = UsageTiming {
+        idle_after: FAST.idle_after,
+        lease_ttl: Duration::from_secs(600),
+    };
+    let fixture = fixture(&[Spec::new("demo", server())], Some(timing)).await;
     let demo = fixture.get("demo");
     let lease = demo.ensure(None).unwrap().lease.unwrap();
     wait_state(&demo, ComponentState::Ready).await;
@@ -165,14 +170,24 @@ async fn a_held_lease_keeps_it_running_and_release_or_expiry_lets_it_stop() {
     assert!(fixture.alive("demo").is_empty());
     assert!(!answers(port).await);
 
-    // The next ensure starts it again; this holder never renews.
-    let asked = Instant::now();
-    let again = demo.ensure(None).unwrap();
-    assert_eq!((again.state, again.started), (EnsureState::Starting, true));
+    // Control: a second lease that is never released keeps it up, however long the
+    // idle pass runs, so it was the release above that let it stop.
+    let kept = demo.ensure(None).unwrap();
+    assert_eq!((kept.state, kept.started), (EnsureState::Starting, true));
     wait_state(&demo, ComponentState::Ready).await;
-    assert_eq!(fixture.pids("demo").len(), 2);
-    assert_eq!(fixture.alive("demo").len(), 1);
-    // The lease expires on its own, and the idle time counts from that expiry.
+    assert!(!stops_during(&fixture, FAST.idle_after * 4, || {}).await);
+    assert_eq!(demo.status().state, ComponentState::Ready);
+    demo.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lease_nobody_renews_expires_and_then_the_idle_time_runs() {
+    let fixture = fixture(&[Spec::new("demo", server())], Some(FAST)).await;
+    let demo = fixture.get("demo");
+    let asked = Instant::now();
+    let first = demo.ensure(None).unwrap();
+    assert_eq!((first.state, first.started), (EnsureState::Starting, true));
+    wait_state(&demo, ComponentState::Ready).await;
     assert!(stops_within(&fixture, Duration::from_secs(15)).await);
     assert!(
         asked.elapsed() >= FAST.lease_ttl + FAST.idle_after,
@@ -181,6 +196,87 @@ async fn a_held_lease_keeps_it_running_and_release_or_expiry_lets_it_stop() {
     );
     assert_eq!(demo.status().reason.as_deref(), Some(IDLE_STOPPED));
     assert!(fixture.alive("demo").is_empty());
+}
+
+/// M6: one start, one `started`. The restart waits two seconds behind a stop; every
+/// poll in between is told `starting` and did not start anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_call_that_triggers_a_start_reports_started() {
+    let fixture = fixture(&[Spec::new("demo", stubborn())], None).await;
+    let demo = fixture.get("demo");
+    let lease = demo.ensure(None).unwrap().lease.unwrap();
+    wait_state(&demo, ComponentState::Ready).await;
+    let stopping = {
+        let demo = demo.clone();
+        tokio::spawn(async move { demo.stop().await })
+    };
+    wait_state(&demo, ComponentState::Stopping).await;
+
+    let mut started = Vec::new();
+    for _ in 0..4 {
+        let answer = demo.ensure(Some(&lease)).unwrap();
+        assert_eq!(answer.state, EnsureState::Starting);
+        started.push(answer.started);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    // Still behind the stop after four polls 300 ms apart.
+    assert_eq!(demo.status().state, ComponentState::Stopping);
+    assert_eq!(started, [true, false, false, false]);
+
+    stopping.await.unwrap().unwrap();
+    wait_state(&demo, ComponentState::Ready).await;
+    let ready = demo.ensure(Some(&lease)).unwrap();
+    assert_eq!((ready.state, ready.started), (EnsureState::Ready, false));
+    assert_eq!(fixture.pids("demo").len(), 2);
+    assert_eq!(fixture.alive("demo").len(), 1);
+
+    // A later start is a new one and says so again.
+    demo.stop().await.unwrap();
+    assert!(demo.ensure(Some(&lease)).unwrap().started);
+    wait_state(&demo, ComponentState::Ready).await;
+    demo.stop().await.unwrap();
+}
+
+/// M5: a renewal that arrives after its lease was released does not bring it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn renewing_a_released_lease_grants_nothing_and_starts_nothing() {
+    let timing = UsageTiming {
+        idle_after: FAST.idle_after,
+        lease_ttl: Duration::from_secs(600),
+    };
+    let fixture = fixture(&[Spec::new("demo", server())], Some(timing)).await;
+    let demo = fixture.get("demo");
+    let lease = demo.ensure(None).unwrap().lease.unwrap();
+    wait_state(&demo, ComponentState::Ready).await;
+    demo.release_lease(&lease);
+
+    // The late renewal: answered with the state, no lease.
+    let late = demo.ensure(Some(&lease)).unwrap();
+    assert_eq!(
+        (late.state, late.started, &late.lease),
+        (EnsureState::Ready, false, &None)
+    );
+    // With a ten-minute lease time, only a lease that stayed released lets it stop.
+    assert!(stops_within(&fixture, Duration::from_secs(10)).await);
+    assert_eq!(demo.status().reason.as_deref(), Some(IDLE_STOPPED));
+
+    // And it does not start a stopped component either.
+    let stale = demo.ensure(Some(&lease)).unwrap();
+    assert_eq!(
+        (stale.state, stale.started, &stale.lease),
+        (EnsureState::NotRunning, false, &None)
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(demo.status().state, ComponentState::Stopped);
+    assert_eq!(fixture.pids("demo").len(), 1);
+    // Control: an id that was never released is taken as a lease and does start it.
+    let fresh = demo.ensure(Some("another-holder")).unwrap();
+    assert_eq!(
+        (fresh.started, fresh.lease.as_deref()),
+        (true, Some("another-holder"))
+    );
+    wait_state(&demo, ComponentState::Ready).await;
+    demo.stop().await.unwrap();
 }
 
 fn text(value: &str) -> Localized {
@@ -243,9 +339,21 @@ async fn a_forwarded_call_or_a_download_in_progress_keeps_it_running() {
     assert!(demo.content_status().unwrap().download.is_some());
     assert_eq!(demo.status().state, ComponentState::Ready);
 
-    // Nothing left: it stops.
+    // The download ends. The component was in use until that moment, so the idle
+    // time starts here: not stopped at once, although the last call ended long ago.
     demo.cancel_content_download("item-1").unwrap();
+    while demo.content_status().unwrap().download.is_some() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let ended = Instant::now();
+    assert_eq!(fixture.registry.stop_idle().await, 0);
+    assert!(ended.elapsed() < FAST.idle_after, "{:?}", ended.elapsed());
     assert!(stops_within(&fixture, Duration::from_secs(10)).await);
+    assert!(
+        ended.elapsed() >= FAST.idle_after / 2,
+        "{:?}",
+        ended.elapsed()
+    );
     assert_eq!(demo.status().reason.as_deref(), Some(IDLE_STOPPED));
     assert!(fixture.alive("demo").is_empty());
     held.abort();

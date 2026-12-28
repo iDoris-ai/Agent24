@@ -697,8 +697,8 @@ paths:
         For a component the daemon runs by lock. Returns at once, never waits for the
         component and never installs it:
         `not_installed` (nothing to start; installing stays the elevated
-        `installComponent`), `starting` (the process is coming up; `started` is true when
-        this call triggered the start), or `ready`.
+        `installComponent`), `starting` (the process is coming up; `started` is true only
+        in the one answer whose call triggered that start), or `ready`.
         A component whose lock declares `start: on_demand` (the default) is started this
         way and stopped again by the daemon once nothing has used it for 10 minutes
         (state `stopped`, reason `idle_stopped`); the next call starts it again. "In use"
@@ -709,7 +709,8 @@ paths:
         `lease` about every 60 seconds while the component's interface is open; it
         expires `lease_ttl_seconds` after the last renewal. Send `release: true` with
         the lease when done; that starts and stops nothing and may answer
-        `not_running`. `ui.url` is present only in a `ready` answer for a component
+        `not_running`. A released lease cannot be renewed: a renewal that arrives after
+        the release gets the current state without a lease and starts nothing. `ui.url` is present only in a `ready` answer for a component
         whose lock declares `ui`. Everyday, operation `component.ensure`; bridge and
         component tokens get 403.
       requestBody:
@@ -7589,7 +7590,7 @@ components:
         state:
           type: string
           enum: [not_installed, not_running, starting, ready]
-          description: "`not_running` only answers a release"
+          description: "`not_running` only answers a release, or a renewal of a released lease"
         started: { type: boolean, description: This call triggered the start }
         lease: { type: string }
         lease_ttl_seconds: { type: integer, minimum: 1 }

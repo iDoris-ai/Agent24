@@ -66,6 +66,12 @@ pub(super) struct Usage {
     calls: usize,
     /// The last instant something was known to use the component.
     last_used: Instant,
+    /// A start that `ensure` triggered has not finished yet (it may still be waiting
+    /// for a stop to end). Only the call that sets this reports `started`.
+    start_pending: bool,
+    /// Released lease ids, until the instant a renewal of them could still be in
+    /// flight: such a late renewal must not bring the lease back.
+    released: HashMap<String, Instant>,
 }
 
 impl Default for Usage {
@@ -74,6 +80,8 @@ impl Default for Usage {
             leases: HashMap::new(),
             calls: 0,
             last_used: Instant::now(),
+            start_pending: false,
+            released: HashMap::new(),
         }
     }
 }
@@ -90,6 +98,7 @@ impl Usage {
             false
         });
         self.last_used = latest;
+        self.released.retain(|_, until| *until > now);
     }
 }
 
@@ -231,6 +240,13 @@ impl ResidentComponent {
         // The lease goes in before the state is read (see the module comment).
         let lease = {
             let mut usage = self.usage();
+            usage.prune(now);
+            // A renewal that arrives after its lease was released grants nothing and
+            // starts nothing.
+            if lease.is_some_and(|id| usage.released.contains_key(id)) {
+                drop(usage);
+                return Ok(self.current(None));
+            }
             usage.last_used = now;
             let id = lease.map_or_else(new_lease_id, str::to_owned);
             usage.leases.insert(id.clone(), now + self.timing.lease_ttl);
@@ -254,24 +270,22 @@ impl ResidentComponent {
             self.usage().leases.remove(&lease);
             return Ok(self.ensured(EnsureState::NotInstalled, false, None));
         }
-        // On its own task and not awaited. A second trigger that loses the race is
-        // refused by the state machine; a failure is left in the component's status.
+        // One start per trigger: while it is on its way (also while it waits behind a
+        // stop), later calls are told `starting` and did not start anything.
+        if std::mem::replace(&mut self.usage().start_pending, true) {
+            return Ok(self.ensured(EnsureState::Starting, false, Some(lease)));
+        }
+        // On its own task and not awaited. A failure is left in the component's status.
         let this = self.clone();
         tokio::spawn(async move {
             let _ = this.start_inner().await;
+            this.usage().start_pending = false;
         });
         Ok(self.ensured(EnsureState::Starting, true, Some(lease)))
     }
 
-    /// Give a lease back. Starts nothing and stops nothing: the idle clock runs from
-    /// here.
-    pub fn release_lease(&self, lease: &str) -> Ensured {
-        {
-            let mut usage = self.usage();
-            if usage.leases.remove(lease).is_some() {
-                usage.last_used = Instant::now();
-            }
-        }
+    /// The component's state in `ensure` terms, starting nothing.
+    fn current(&self, lease: Option<String>) -> Ensured {
         let state = match self.shared().state {
             ComponentState::Ready | ComponentState::Degraded => EnsureState::Ready,
             ComponentState::Starting => EnsureState::Starting,
@@ -280,7 +294,23 @@ impl ResidentComponent {
             }
             _ => EnsureState::NotRunning,
         };
-        self.ensured(state, false, None)
+        self.ensured(state, false, lease)
+    }
+
+    /// Give a lease back. Starts nothing and stops nothing: the idle clock runs from
+    /// here.
+    pub fn release_lease(&self, lease: &str) -> Ensured {
+        {
+            let now = Instant::now();
+            let mut usage = self.usage();
+            if usage.leases.remove(lease).is_some() {
+                usage.last_used = now;
+            }
+            usage
+                .released
+                .insert(lease.to_owned(), now + self.timing.lease_ttl);
+        }
+        self.current(None)
     }
 
     /// Before the kernel forwards a call to the component. A component that is still

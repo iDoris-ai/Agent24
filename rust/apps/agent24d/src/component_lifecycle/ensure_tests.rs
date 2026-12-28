@@ -36,9 +36,10 @@ Server(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
 PY
 "#;
 
-/// A registry holding `demo`, whose lock declares a `ui`. `installed` puts the verified
-/// archive in the cache and the unpacked tree where the installer would.
-fn registry(root: &Path, installed: bool) -> ResidentRegistry {
+/// A verified lock for the fixture `id`, whose lock declares a `ui` and, when given,
+/// a `start`. `installed` puts the verified archive in the cache and the unpacked tree
+/// where the installer would.
+fn fixture_lock(root: &Path, id: &str, start: Option<&str>, installed: bool) -> VerifiedLock {
     let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
     let mut header = tar::Header::new_gnu();
     header.set_path("demo").unwrap();
@@ -50,6 +51,7 @@ fn registry(root: &Path, installed: bool) -> ResidentRegistry {
 
     let mut value: serde_json::Value =
         serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();
+    value["id"] = id.into();
     value["assets"][PLATFORM] = serde_json::json!({
         "name": ASSET,
         "sha256": format!("{:x}", Sha256::digest(&archive)),
@@ -60,6 +62,9 @@ fn registry(root: &Path, installed: bool) -> ResidentRegistry {
         "form": "resident", "args": ["--port", "{port}"], "ready_http_path": "/"
     });
     value["ui"] = serde_json::json!({ "path": "/viewer/" });
+    if let Some(start) = start {
+        value["start"] = start.into();
+    }
 
     let components = root.join("components");
     if installed {
@@ -67,30 +72,102 @@ fn registry(root: &Path, installed: bool) -> ResidentRegistry {
             fs::create_dir_all(path).unwrap();
             set_unix_mode(path, 0o700).unwrap();
         };
-        let cache = components.join("demo/cache");
+        let cache = components.join(id).join("cache");
         private(&components);
-        private(&components.join("demo"));
+        private(&components.join(id));
         private(&cache);
         fs::write(cache.join(format!("{ASSET}.verified")), &archive).unwrap();
-        let release = components.join("demo/releases/1.2.3");
-        private(&components.join("demo/releases"));
+        let release = components.join(id).join("releases/1.2.3");
+        private(&components.join(id).join("releases"));
         private(&release);
         fs::write(release.join("demo"), SERVER).unwrap();
         set_unix_mode(&release.join("demo"), 0o500).unwrap();
     }
+    VerifiedLock::for_test(ComponentLock::parse(&value.to_string()).unwrap())
+}
+
+fn options(root: &Path) -> ResidentOptions {
+    ResidentOptions {
+        root: root.join("components"),
+        child_program: "/usr/bin/false".into(),
+        child_args: Vec::new(),
+        platform: PLATFORM.into(),
+        verifier: Arc::new(agent24_components::sign::Unsigned),
+        ready_timeout: Duration::from_secs(30),
+    }
+}
+
+/// A registry holding `demo` alone.
+fn registry(root: &Path, installed: bool) -> ResidentRegistry {
     ResidentRegistry::new(
-        vec![VerifiedLock::for_test(
-            ComponentLock::parse(&value.to_string()).unwrap(),
-        )],
-        &ResidentOptions {
-            root: components,
-            child_program: "/usr/bin/false".into(),
-            child_args: Vec::new(),
-            platform: PLATFORM.into(),
-            verifier: Arc::new(agent24_components::sign::Unsigned),
-            ready_timeout: Duration::from_secs(30),
-        },
+        vec![fixture_lock(root, "demo", None, installed)],
+        &options(root),
     )
+}
+
+/// What `serve` runs after the ready line, by what it does: the component that
+/// declares `background` comes up without anyone asking, the one that declares nothing
+/// does not, and from then on an idle on-demand component is stopped. With
+/// `spawn_after_ready` emptied out, the first wait below never ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_ready_background_components_start_and_idle_ones_are_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let mut registry = ResidentRegistry::new(
+        vec![
+            fixture_lock(&root, "demo", None, true),
+            fixture_lock(&root, "eager", Some("background"), true),
+        ],
+        &options(&root),
+    );
+    registry.set_usage_timing(agent24_components::resident::UsageTiming {
+        idle_after: Duration::from_millis(300),
+        lease_ttl: Duration::from_millis(300),
+    });
+    let registry = Arc::new(registry);
+    let (demo, eager) = (
+        registry.get("demo").unwrap().clone(),
+        registry.get("eager").unwrap().clone(),
+    );
+    let wait = |component: Arc<ResidentComponent>, state: ComponentState| async move {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while component.status().state != state {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{:?}",
+                component.status()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let began = std::time::Instant::now();
+    spawn_after_ready(&registry, cancel.clone());
+    // The fixture needs a second to answer ready; the call did not wait for it.
+    assert!(
+        began.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        began.elapsed()
+    );
+    wait(eager.clone(), ComponentState::Ready).await;
+    assert_eq!(demo.status().state, ComponentState::Installed);
+
+    // The on-demand one, once started and left alone, is stopped by the monitor; the
+    // background one stays.
+    demo.start().await.unwrap();
+    wait(demo.clone(), ComponentState::Stopped).await;
+    assert_eq!(demo.status().reason.as_deref(), Some("idle_stopped"));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(eager.status().state, ComponentState::Ready);
+
+    // Cancelled: the monitor is gone and nothing is stopped for being idle any more.
+    cancel.cancel();
+    demo.start().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(demo.status().state, ComponentState::Ready);
+    demo.stop().await.unwrap();
+    eager.stop().await.unwrap();
 }
 
 async fn json(res: Response) -> serde_json::Value {
