@@ -14,6 +14,8 @@ pub mod install;
 pub mod managed_idoris;
 
 #[cfg(test)]
+mod test_launcher;
+#[cfg(test)]
 mod test_slot;
 
 use agent24_components::lock::{ComponentLock, LockError as ComponentLockError};

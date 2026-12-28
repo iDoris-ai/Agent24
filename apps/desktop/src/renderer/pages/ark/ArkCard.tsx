@@ -60,6 +60,8 @@ export function ArkCard() {
   const downloading = status?.state === 'downloading'
   const progress: ArkProgress | null = downloading ? status.progress : null
 
+  const installingReader = progress?.item === 'runtime' && progress.totalBytes === 0
+
   const progressName = (): string => {
     if (!progress) return ''
     if (progress.item === 'runtime') return t('downloading.runtime')
@@ -78,7 +80,7 @@ export function ArkCard() {
         {t('installDefault', { size: defaultSize })}
       </Button>
     )
-  } else if (downloading) {
+  } else if (downloading && !installingReader) {
     action = (
       <Button type="button" disabled={busy} onClick={() => void run(() => ark().arkCancel())}>
         {t('cancel')}
@@ -137,7 +139,7 @@ export function ArkCard() {
           {progress && (
             <>
               <div className="tl-row-desc">
-                {t('downloading', {
+                {installingReader ? t('installing.reader') : t('downloading', {
                   name: progressName(),
                   index: progress.index,
                   count: progress.count,

@@ -9,10 +9,17 @@ use flate2::{Compression, write::GzEncoder};
 use std::{sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const SERVER: &[u8] = br#"#!/bin/sh
+#[path = "../../../tests/support/python.rs"]
+mod python;
+
+fn server_script() -> Vec<u8> {
+    python::script(
+        r#"#!/bin/sh
 printf '%s\n' "$@" > args
-exec python3 -m http.server "${2#--port=}" --bind 127.0.0.1
-"#;
+exec @HTTP_SERVER@ "${2#--port=}"
+"#,
+    )
+}
 
 fn fixture() -> Ark {
     let mut ark = Ark::embedded("darwin-arm64").unwrap().unwrap();
@@ -27,7 +34,8 @@ fn component(base: &Path, ark: Ark) -> Arc<ResidentComponent> {
             root: base.into(),
             platform: "darwin-arm64".into(),
             verifier: Arc::new(Unsigned),
-            ready_timeout: Duration::from_secs(5),
+            // 保留 #2346 中为 macOS CI 的 u6 测试设置的就绪等待时间。
+            ready_timeout: Duration::from_secs(60),
             child_program: "/usr/bin/false".into(),
             child_args: vec![],
         },
@@ -37,10 +45,11 @@ fn component(base: &Path, ark: Ark) -> Arc<ResidentComponent> {
 }
 
 fn archive(path: &str) -> Vec<u8> {
+    let script = server_script();
     let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
     for name in ["kiwix-tools", path] {
         let mut header = tar::Header::new_gnu();
-        header.set_size(SERVER.len() as u64);
+        header.set_size(script.len() as u64);
         header.set_mode(0o644);
         header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
         if name == "link" {
@@ -48,7 +57,7 @@ fn archive(path: &str) -> Vec<u8> {
             header.set_link_name("kiwix-tools").unwrap();
         }
         header.set_cksum();
-        tar.append(&header, SERVER).unwrap();
+        tar.append(&header, script.as_slice()).unwrap();
     }
     tar.into_inner().unwrap().finish().unwrap()
 }
@@ -135,7 +144,7 @@ async fn u6_adopts_desktop_runtime_and_only_complete_locked_zims() {
     let home = dir.path().join("ark");
     let binary = home.join("runtime").join(&ark.asset.serve_binary);
     fs::create_dir_all(binary.parent().unwrap()).unwrap();
-    fs::write(&binary, SERVER).unwrap();
+    fs::write(&binary, server_script()).unwrap();
     set_unix_mode(&binary, 0o755).unwrap();
     let marker = home.join("runtime/.installed.json");
     fs::write(
@@ -184,7 +193,7 @@ async fn installs_after_five_redirects() {
     let status = component(dir.path(), ark).install().await.unwrap();
     server.await.unwrap();
     assert_eq!(status.state, ComponentState::Installed);
-    assert_eq!(fs::read(binary).unwrap(), SERVER);
+    assert_eq!(fs::read(binary).unwrap(), server_script());
 }
 
 #[tokio::test]
@@ -305,14 +314,18 @@ async fn http_204_does_not_mean_ready() {
     fs::create_dir_all(binary.parent().unwrap()).unwrap();
     fs::write(
         &binary,
-        br#"#!/usr/bin/env python3
-import http.server, sys
+        python::script(
+            r#"#!/bin/sh
+exec @PYTHON@ - "$@" <<'PY'
+import http.server, socketserver, sys
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(204)
         self.end_headers()
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[2].split("=")[1])), Handler).handle_request()
+socketserver.TCPServer(("127.0.0.1", int(sys.argv[2].split("=")[1])), Handler).handle_request()
+PY
 "#,
+        ),
     )
     .unwrap();
     set_unix_mode(&binary, 0o755).unwrap();

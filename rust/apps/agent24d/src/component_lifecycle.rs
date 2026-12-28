@@ -243,7 +243,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn ark_http_install_start_and_stop_share_one_list_entry() {
+    async fn ark_u6_http_reuses_desktop_runtime_and_zim_in_one_list_entry() {
         use agent24_components::{ComponentState, integrity::set_unix_mode};
         let dir = tempfile::tempdir().unwrap();
         let lock: serde_json::Value = serde_json::from_str(include_str!(
@@ -257,7 +257,21 @@ mod tests {
         std::fs::write(
             &binary,
             r#"#!/bin/sh
-exec python3 -m http.server "${2#--port=}" --bind 127.0.0.1
+printf '%s' "$3" > loaded-zim
+exec python3 - "${2#--port=}" <<'PY'
+import http.server, socketserver, sys
+# 不用 HTTPServer：它监听前会 socket.getfqdn()，mac CI 上要几十秒。
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
+    def log_message(self, *args):
+        pass
+Server(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+PY
 "#,
         )
         .unwrap();
@@ -267,6 +281,14 @@ exec python3 -m http.server "${2#--port=}" --bind 127.0.0.1
             serde_json::json!({"sha256":asset["sha256"]}).to_string(),
         )
         .unwrap();
+        let pack = &lock["content"][0];
+        let library = dir.path().join("components/ark/library");
+        std::fs::create_dir(&library).unwrap();
+        let zim = library.join(pack["file"].as_str().unwrap());
+        std::fs::File::create(&zim)
+            .unwrap()
+            .set_len(pack["bytes"].as_u64().unwrap())
+            .unwrap();
         let mut state = crate::server::tests::state().await;
         state.resident_components = Arc::new(registry(dir.path()));
         assert_eq!(
@@ -290,6 +312,10 @@ exec python3 -m http.server "${2#--port=}" --bind 127.0.0.1
         let stop = post("stop").await.unwrap();
         assert_eq!(start.status(), StatusCode::OK);
         assert_eq!(stop.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("components/ark/data/loaded-zim")).unwrap(),
+            zim.to_string_lossy()
+        );
         let rows: Vec<_> = listed["components"]
             .as_array()
             .unwrap()

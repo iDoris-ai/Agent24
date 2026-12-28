@@ -308,6 +308,70 @@ impl Store {
         row.as_ref().map(row_to_session).transpose()
     }
 
+    pub async fn delete_session(&self, id: &str, actor: &str, now: &str) -> Result<()> {
+        let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
+        let conflict: Option<String> = sqlx::query_scalar(
+            "SELECT CASE
+                WHEN workspace_id IS NOT NULL THEN 'workspace-bound session'
+                WHEN channel NOT IN ('desktop', 'cli', 'tui')
+                  OR EXISTS (SELECT 1 FROM assistant_sessions WHERE session_id = sessions.id)
+                  OR EXISTS (SELECT 1 FROM runs JOIN inbound_runs ON run_id = runs.id
+                             WHERE runs.session_id = sessions.id)
+                  THEN 'not a main chat session'
+                WHEN EXISTS (SELECT 1 FROM schedules WHERE json_extract(action, '$.session_id') = sessions.id)
+                  THEN 'session is pinned by a schedule'
+                WHEN EXISTS (SELECT 1 FROM runs WHERE session_id = sessions.id
+                             AND status IN ('queued', 'running', 'awaiting_approval'))
+                  THEN 'session has an active run'
+             END FROM sessions WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(format!("session {id}")))?;
+        if let Some(reason) = conflict {
+            return Err(StoreError::Conflict(reason));
+        }
+
+        // A removed or retargeted schedule still owns its execution history.
+        sqlx::query(
+            "UPDATE runs SET session_id = NULL WHERE session_id = ? AND schedule_id IS NOT NULL",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        // Holds reference approvals. Message origins and reminders cascade.
+        for table in [
+            "legacy_recovery_holds",
+            "approvals",
+            "tool_calls",
+            "run_skill_pin",
+            "run_outcomes",
+            "run_source_tags",
+            "run_messages",
+            "runs_before_tool_result_tagging",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DELETE FROM {table} WHERE run_id IN (SELECT id FROM runs WHERE session_id = ?)"
+            )))
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query("DELETE FROM runs WHERE session_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM sessions WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let detail = serde_json::json!({"session_id": id});
+        Self::append_verified_audit_tx(&mut tx, now, actor, "session.delete", &detail).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Set the title and/or archive flag. `archived` `true` records `now` the
     /// first time; a later archive leaves the original timestamp. `false` clears it.
     pub async fn patch_session(

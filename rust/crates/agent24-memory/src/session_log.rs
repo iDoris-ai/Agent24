@@ -21,6 +21,13 @@ pub struct TurnIds {
     pub user: EventId,
     pub assistant: EventId,
 }
+/// Inbound expiry must preserve user chat. An explicit DELETE removes it.
+#[derive(Debug, Clone, Copy)]
+pub enum SessionPurgeMode<'a> {
+    InboundExpiry { not_after: &'a str },
+    Delete,
+}
+
 /// Rows [`SessionLog::purge_session`] removed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SessionPurge {
@@ -332,28 +339,46 @@ impl SessionLog {
         session: &str,
         not_after: &str,
     ) -> Result<SessionPurge> {
-        if not_after.is_empty() {
+        self.purge_session_with_mode(
+            owner,
+            session,
+            SessionPurgeMode::InboundExpiry { not_after },
+        )
+        .await
+    }
+
+    /// Explicit deletion removes the session log even when it contains /chat turns.
+    /// Owner-wide assertions are independent of the session and remain intact.
+    pub async fn purge_session_with_mode(
+        &self,
+        owner: &str,
+        session: &str,
+        mode: SessionPurgeMode<'_>,
+    ) -> Result<SessionPurge> {
+        if matches!(mode, SessionPurgeMode::InboundExpiry { not_after: "" }) {
             return Ok(SessionPurge {
                 kept_newer: true,
                 ..SessionPurge::default()
             });
         }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let newer: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM mem_events \
-             WHERE scope_owner=? AND scope_session=? \
-               AND (origin_source = 'chat' OR at > ?))",
-        )
-        .bind(owner)
-        .bind(session)
-        .bind(not_after)
-        .fetch_one(&mut *tx)
-        .await?;
-        if newer {
-            return Ok(SessionPurge {
-                kept_newer: true,
-                ..SessionPurge::default()
-            });
+        if let SessionPurgeMode::InboundExpiry { not_after } = mode {
+            let newer: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM mem_events \
+                 WHERE scope_owner=? AND scope_session=? \
+                   AND (origin_source = 'chat' OR at > ?))",
+            )
+            .bind(owner)
+            .bind(session)
+            .bind(not_after)
+            .fetch_one(&mut *tx)
+            .await?;
+            if newer {
+                return Ok(SessionPurge {
+                    kept_newer: true,
+                    ..SessionPurge::default()
+                });
+            }
         }
         let events = sqlx::query("DELETE FROM mem_events WHERE scope_owner=? AND scope_session=?")
             .bind(owner)

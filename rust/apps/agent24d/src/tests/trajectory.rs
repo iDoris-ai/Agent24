@@ -104,6 +104,60 @@ async fn an_mcp_bridge_cannot_read_a_trajectory() {
     check_bridge_trajectory(BridgeRole::Mcp).await;
 }
 
+async fn delete_session(router: &Router, token: &str) -> StatusCode {
+    let request = Request::delete("/api/v1/sessions/chat_x")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    router.clone().oneshot(request).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn session_delete_requires_delete_and_each_read() {
+    use Operation::{RunRead, ScheduleRead, SessionDelete, SessionRead};
+    let mut state = tests::state_with_session_memory().await;
+    state.enable_capability_auth(crate::capabilities::CapabilityStore::new("daemon-test"));
+    let limited = limited_tokens(&state, enrolled_shell(&state));
+    let router = build_router(state.clone());
+    let required = [SessionDelete, SessionRead, RunRead, ScheduleRead];
+    for missing in required {
+        let ops: Vec<_> = required.into_iter().filter(|op| *op != missing).collect();
+        let token = limited(&format!("without-{missing:?}"), &ops);
+        assert_eq!(
+            delete_session(&router, &token).await,
+            StatusCode::FORBIDDEN,
+            "{missing:?}"
+        );
+    }
+    let token = limited("complete", &required);
+    assert_eq!(delete_session(&router, &token).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn session_delete_excludes_both_bridges() {
+    let (state, _, _) = tests::capability_state().await;
+    let router = build_router(state.clone());
+    for role in [BridgeRole::Acp, BridgeRole::Mcp] {
+        let token = issue_bridge(&state, role);
+        let claims = state
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .claims_by_id(&token.token_id)
+            .unwrap();
+        assert!(
+            !claims
+                .allowed_operations
+                .contains(&Operation::SessionDelete),
+            "{role:?}"
+        );
+        assert_eq!(
+            delete_session(&router, &token.secret).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_bridge_cannot_read_raw_runs_only_the_peer_view() {
     let (state, _, _) = tests::capability_state().await;

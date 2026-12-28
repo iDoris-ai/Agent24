@@ -1,8 +1,12 @@
 import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  APP_DAEMON_LOG,
   BackendManager,
   getBackendEndpoint,
   getDaemonStartupFailure,
@@ -10,6 +14,7 @@ import {
   stderrExitFailure,
   type ExternalDaemonSource,
 } from './backend-manager'
+import { dataDir } from './data-dir'
 
 const MIGRATION = 'migration 34 was previously applied but is missing in the resolved migrations'
 
@@ -35,7 +40,11 @@ describe('parseDaemonFailureLine', () => {
 
 describe('BackendManager records why the daemon did not start', () => {
   const managers: BackendManager[] = []
-  afterEach(() => { for (const manager of managers) manager.stop() ; managers.length = 0 })
+  const children: ChildProcess[] = []
+  afterEach(() => {
+    for (const manager of managers.splice(0)) manager.stop()
+    for (const child of children.splice(0)) child.emit('close')
+  })
 
   function external(): ExternalDaemonSource {
     return {
@@ -53,6 +62,7 @@ describe('BackendManager records why the daemon did not start', () => {
     const stdout = new PassThrough()
     const stderr = new PassThrough()
     const child = Object.assign(new EventEmitter(), { pid, stdout, stderr, kill: vi.fn().mockReturnValue(true) }) as unknown as ChildProcess
+    children.push(child)
     return { child, stdout, stderr }
   }
 
@@ -82,6 +92,9 @@ describe('BackendManager records why the daemon did not start', () => {
   })
 
   it('falls back to the last stderr line when the process exits non-zero with no failed line', async () => {
+    const root = dataDir()
+    expect(path.dirname(path.dirname(root))).toBe(os.tmpdir())
+    expect(path.basename(path.dirname(root))).toMatch(/^a24-vitest-/)
     const { child, stderr } = childOf(21)
     await start(() => child)
     stderr.write('noise\n')
@@ -89,6 +102,8 @@ describe('BackendManager records why the daemon did not start', () => {
     await new Promise((r) => setImmediate(r))
     child.emit('exit', 1)
     await vi.waitFor(() => expect(getDaemonStartupFailure()).toEqual({ code: 'exit', error: 'migration helper: disk full' }))
+    const log = path.join(root, 'logs', APP_DAEMON_LOG)
+    await vi.waitFor(() => expect(fs.readFileSync(log, 'utf8')).toContain('noise\nmigration helper: disk full\n'))
   })
 
   it('a zero exit does not invent a failure from stderr', async () => {
