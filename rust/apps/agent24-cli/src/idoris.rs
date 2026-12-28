@@ -170,6 +170,8 @@ struct Operation {
 #[derive(Deserialize, Serialize)]
 struct Status {
     state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_retry_at: Option<String>,
     version: Option<String>,
     data_port: Option<u16>,
     admin_port: Option<u16>,
@@ -594,6 +596,9 @@ fn print_human(value: &Value) {
             "iDoris: {state}; version={}; data port={}; admin port={}; roles={}",
             value["version"], value["data_port"], value["admin_port"], value["roles"]
         );
+        if let Some(at) = value["next_retry_at"].as_str() {
+            println!("Automatic retry scheduled for {at}");
+        }
         if let Some(error) = value["last_error"].as_str() {
             println!("Last error: {error} — {}", english(error));
         }

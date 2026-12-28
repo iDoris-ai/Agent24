@@ -60,8 +60,6 @@ pub enum SupervisorError {
     TokenHandoff,
     #[error("iDoris shutdown was requested")]
     Stopped,
-    #[error("iDoris restart limit reached")]
-    RestartLimit,
     #[error("iDoris supervisor I/O failed: {0}")]
     Io(#[from] io::Error),
     #[error("installed iDoris verification failed: {0}")]
@@ -139,13 +137,23 @@ impl Default for Ports {
     }
 }
 
-/// Production defaults implement design §6 and the frozen §13.1 response.
+// A busy machine can stall more than one probe. Allow a full interval
+// per request and about 30 seconds of consecutive misses before stopping.
+const PROBE_INTERVAL: Duration = Duration::from_secs(5);
+const HEALTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const HUNG_FAILURES: u8 = 6;
+// Model loading can still saturate the host just after the first ready reply.
+const STARTUP_GRACE: Duration = Duration::from_secs(30);
+// Leave headroom for launch and discovery around iDoris's 90s engine gate.
+const READY_TIMEOUT: Duration = Duration::from_secs(120);
+
 #[derive(Clone, Debug)]
 pub struct Timings {
     pub half_open: Duration,
     pub liveness: Duration,
     pub token_write: Duration,
     pub health_request: Duration,
+    pub startup_grace: Duration,
     pub ready: Duration,
     pub poll: Duration,
     pub terminate: Duration,
@@ -157,10 +165,11 @@ impl Default for Timings {
     fn default() -> Self {
         Self {
             half_open: Duration::from_secs(60),
-            liveness: Duration::from_secs(5),
+            liveness: PROBE_INTERVAL,
             token_write: Duration::from_secs(10),
-            health_request: Duration::from_secs(2),
-            ready: Duration::from_secs(30),
+            health_request: HEALTH_REQUEST_TIMEOUT,
+            startup_grace: STARTUP_GRACE,
+            ready: READY_TIMEOUT,
             poll: Duration::from_millis(250),
             terminate: Duration::from_secs(17),
             drain: Duration::from_secs(30),
@@ -237,6 +246,7 @@ pub struct RuntimeStatus {
     pub instance_id: Option<String>,
     pub ports: Option<Ports>,
     pub circuit_open: bool,
+    pub next_retry_at: Option<String>,
     pub crashes: u64,
     pub hangs: u64,
 }
@@ -389,6 +399,33 @@ struct RestartPolicy {
     attempts: VecDeque<Instant>,
 }
 impl RestartPolicy {
+    async fn wait(
+        &mut self,
+        config: &StartConfig,
+        stable_since: Instant,
+        signals: Option<&Signals>,
+    ) -> Result<(), SupervisorError> {
+        let delay = self.delay(Instant::now(), stable_since, &config.timings)?;
+        let delay = restart_backoff(delay, &config.timings);
+        if let Some(signals) = signals {
+            let retry = chrono::Utc::now() + delay;
+            signals.status.send_modify(|s| {
+                s.circuit_open = self.open;
+                s.next_retry_at = Some(retry.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            });
+            signals.accepting.send_replace(false);
+        }
+        let result = tokio::select! {
+            biased;
+            _ = config.shutdown.cancelled() => Err(SupervisorError::Stopped),
+            _ = sleep(delay) => Ok(()),
+        };
+        if let Some(signals) = signals {
+            signals.status.send_modify(|s| s.next_retry_at = None);
+        }
+        result
+    }
+
     fn delay(
         &mut self,
         now: Instant,
@@ -488,6 +525,8 @@ where
                 }
             },
             _ = probes.tick() => {
+                // child.wait() above still observes exits throughout warm-up.
+                if stable_since.elapsed() < config.timings.startup_grace { continue; }
                 let url = format!("http://127.0.0.1:{}/health", process.ports.data);
                 let alive = tokio::select! {
                     _ = config.shutdown.cancelled() => continue,
@@ -506,10 +545,10 @@ where
                     } => result.is_some(),
                 };
                 failures = if alive { 0 } else { failures + 1 };
-                if failures < 3 { continue; }
+                if failures < HUNG_FAILURES { continue; }
                 accepting.send_replace(false);
                 status_signal.send_modify(|s| { s.ports = None; s.hangs += 1; });
-                process.output.event("hung: three failed health probes");
+                process.output.event(&format!("hung: {HUNG_FAILURES} failed health probes"));
                 process.stop().await?;
                 None
             },
@@ -547,30 +586,22 @@ where
         if config.shutdown.is_cancelled() {
             return Ok(StopReport::default());
         }
-        let delay = policy.delay(Instant::now(), stable_since, &config.timings)?;
-        status_signal.send_modify(|s| s.circuit_open = policy.open);
-        accepting.send_replace(false);
-        tokio::select! {
-            biased;
-            _ = config.shutdown.cancelled() => return Ok(StopReport::default()),
-            _ = sleep(restart_backoff(delay, &config.timings)) => {},
-        }
         // Retry crashes with a fresh generation; orphan expiry stops normally.
         process = match launch(
             &config,
             &lease,
             &mut refresh,
             &mut policy,
-            Instant::now(),
+            stable_since,
             Some(&signals),
         )
         .await
         {
             Err(SupervisorError::Stopped) => return Ok(StopReport::default()),
-            other => other?,
+            result => result?,
         };
         stable_since = Instant::now();
-        policy.open = false;
+        probes.reset();
         failures = 0;
         status_signal.send_modify(|s| {
             s.ports = Some(process.ports);
@@ -617,39 +648,57 @@ where
     F: FnMut() -> Fut + Send,
     Fut: Future<Output = Result<LaunchInputs, SupervisorError>> + Send,
 {
+    if signals.is_some() {
+        policy.wait(config, stable_since, signals).await?;
+    }
     loop {
         let inputs = tokio::select! {
             biased;
             _ = config.shutdown.cancelled() => return Err(SupervisorError::Stopped),
             value = refresh() => value?,
         };
-        match ManagedProcess::start(config.clone(), inputs, lease).await {
-            Err(SupervisorError::Failed { code })
-                if retry_exit(code) && !config.shutdown.is_cancelled() =>
-            {
-                let delay = policy.delay(Instant::now(), stable_since, &config.timings)?;
-                // Before the first start no handle exists to publish the circuit,
-                // so a crash loop must surface as an error instead of waiting forever.
-                if signals.is_none() && policy.open {
-                    return Err(SupervisorError::RestartLimit);
-                }
+        let error = match ManagedProcess::start(config.clone(), inputs, lease).await {
+            Ok(process) => {
+                policy.open = false;
+                return Ok(process);
+            }
+            Err(error) => error,
+        };
+        if config.shutdown.is_cancelled()
+            || matches!(error, SupervisorError::Failed { code: Some(4) })
+        {
+            return Err(SupervisorError::Stopped);
+        }
+        match error {
+            SupervisorError::Failed { code } if retry_exit(code) => {
                 if let Some(signals) = signals {
-                    signals.status.send_modify(|s| {
-                        s.crashes += 1;
-                        s.circuit_open = policy.open;
-                    });
-                    signals.accepting.send_replace(false);
-                }
-                tokio::select! {
-                    biased;
-                    _ = config.shutdown.cancelled() => return Err(SupervisorError::Stopped),
-                    _ = sleep(restart_backoff(delay, &config.timings)) => {},
+                    signals.status.send_modify(|s| s.crashes += 1);
                 }
             }
-            Err(SupervisorError::Failed { code: Some(4) }) => return Err(SupervisorError::Stopped),
-            _ if config.shutdown.is_cancelled() => return Err(SupervisorError::Stopped),
-            other => return other,
+            // First launch and restarts share backoff even before a status handle exists.
+            SupervisorError::StartupTimeout | SupervisorError::TokenHandoff => {}
+            SupervisorError::Io(error) => {
+                // A failed cleanup can leave a live generation behind.
+                lease
+                    .recover(
+                        &config.timings,
+                        &config.shutdown,
+                        &config.installed.binary(),
+                    )
+                    .await?;
+                if signals.is_none()
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    )
+                {
+                    return Err(SupervisorError::Io(error));
+                }
+            }
+            other => return Err(other),
         }
+        // A failed launch has no stable uptime to reset the breaker.
+        policy.wait(config, Instant::now(), signals).await?;
     }
 }
 
@@ -782,7 +831,7 @@ where
             return Ok(None);
         }
         let token = Arc::new(token);
-        let output = logs::Output::new(&config.log_dir)?;
+        let output = logs::Output::new(&config.log_dir, None, token.clone())?;
         let mut process = ManagedProcess {
             ports: Ports {
                 data: discovered.data_port,
@@ -840,8 +889,8 @@ impl ManagedProcess {
         lease: &Lease,
     ) -> Result<Self, SupervisorError> {
         let token = Arc::new(mint_token()?);
-        let output = logs::Output::new(&config.log_dir)?;
         let mut command = serve_command(&config, &inputs.budget)?;
+        let output = logs::Output::new(&config.log_dir, Some(&mut command), token.clone())?;
         let discovery = discovery::path(&config.data)?;
         let child = command.spawn()?;
         let spawned = Instant::now();
@@ -1010,6 +1059,9 @@ impl ManagedProcess {
                     return Ok(false);
                 }
                 if let Ok(mut response) = client.get(&url).send().await {
+                    if response.status().is_server_error() {
+                        return Ok(false);
+                    }
                     if matches!(response.status().as_u16(), 401 | 403) {
                         return Err(SupervisorError::Authentication);
                     }
@@ -1048,6 +1100,7 @@ impl ManagedProcess {
                         {
                             return match response.status().as_u16() {
                                 200 => Ok(true),
+                                500..=599 => Ok(false),
                                 401 | 403 => Err(SupervisorError::Authentication),
                                 _ => Err(SupervisorError::Contract),
                             };
@@ -1261,10 +1314,6 @@ fn serve_command(config: &StartConfig, budget: &Budget) -> Result<Command, Super
         .current_dir(&directory)
         .args(["serve", "--launcher-stdin"])
         .stdin(Stdio::piped())
-        // A pipe would close with agent24d and make a surviving iDoris panic
-        // on its next log write (iDoris #621).
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .kill_on_drop(false);
     agent24_os_proc::independent_session(command.as_std_mut());
     // Fixed PATH prevents parent PATH injection into any runtime subprocess.
