@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import hmac
+import socketserver
 import sys
 import threading
 import time
@@ -176,7 +177,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-class Server(http.server.HTTPServer):
+# 不用 http.server.HTTPServer：它监听前会 socket.getfqdn()，mac CI 上要几十秒。
+class Server(socketserver.TCPServer):
     allow_reuse_address = True
 
 # The launcher uses ephemeral ports and publishes discovery before readiness.
@@ -188,8 +190,8 @@ admin.is_admin = True
 record = {
     'schema': 1, 'service': 'idoris', 'pid': os.getpid(),
     'instance_nonce': os.urandom(32).hex(), 'instance_id': instance_id,
-    'data_port': server.server_port,
-    'admin_port': scenario.get('discovery_admin_port', admin.server_port),
+    'data_port': server.server_address[1],
+    'admin_port': scenario.get('discovery_admin_port', admin.server_address[1]),
     'started_at_ms': int(time.time() * 1000), 'version': '0.7.1',
     'contract_version': '1.4.0',
     'launch': {'db_path': os.environ['IDORIS_DB_PATH'], 'state_dir': str(state),
