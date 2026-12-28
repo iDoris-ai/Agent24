@@ -17,7 +17,8 @@ Every POST body is saved as <dump dir>/<n>.json. GET /v1/models lists one model.
 import json
 import sys
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socketserver
+from http.server import BaseHTTPRequestHandler
 
 port, dump, script_file = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 lock = threading.Lock()
@@ -87,4 +88,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+# 不用 http.server.ThreadingHTTPServer：它监听前会 socket.getfqdn()，mac CI 上要几十秒。
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+Server(("127.0.0.1", port), Handler).serve_forever()
