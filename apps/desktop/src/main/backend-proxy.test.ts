@@ -438,6 +438,12 @@ describe('withKnowledgeBinding (decision 2026-10-30-main-chat-knowledge-path)', 
     }
   })
 
+  it('keeps transcript imports, appends and deletion off the renderer proxy', () => {
+    expect(isAllowedProxyRoute('POST', '/api/v1/sessions/import')).toBe(false)
+    expect(isAllowedProxyRoute('POST', '/api/v1/sessions/chat_a/messages')).toBe(false)
+    expect(isAllowedProxyRoute('DELETE', '/api/v1/sessions/chat_a')).toBe(false)
+  })
+
   it('lets the renderer create a session for the main chat', () => {
     expect(findAllowedRoute('POST', '/api/v1/sessions')).toBeTruthy()
   })

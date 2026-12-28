@@ -148,12 +148,15 @@ describe('chat history', () => {
   })
 
   it('opens a saved conversation and continues it under the same session_id', async () => {
-    saved.set('chat_old_1', stored('chat_old_1', '旧话题', '2026-11-07T10:00:02.000Z'))
+    const old = stored('chat_old_1', '旧话题', '2026-11-07T10:00:02.000Z')
+    old.messages.push({ role: 'assistant', content: '本地模型暂时不可用，请稍后再试。', at: old.updated_at, run_id: null, latency: null })
+    saved.set(old.id, old)
     renderBoth()
     fireEvent.click(await within(await findHistoryList()).findByRole('button', { name: '旧话题' }))
     expect(showChat).toHaveBeenCalled()
     await waitFor(() => expect(screen.getByText('答：旧话题')).toBeInTheDocument())
     expect(screen.getByText('未发送')).toBeInTheDocument()
+    expect(screen.getByText('本地模型暂时不可用，请稍后再试。')).toBeInTheDocument()
     // Opening alone writes nothing.
     expect(chatHistory.save).not.toHaveBeenCalled()
 
@@ -167,7 +170,7 @@ describe('chat history', () => {
       { role: 'assistant', content: '答：旧话题' },
       { role: 'user', content: '接着问' },
     ])
-    await waitFor(() => expect(saved.get('chat_old_1')?.messages).toHaveLength(5))
+    await waitFor(() => expect(saved.get('chat_old_1')?.messages).toHaveLength(6))
   })
 
   it('deleting the open conversation starts a new chat; deleting another keeps it', async () => {
@@ -770,4 +773,121 @@ describe('opening a conversation marks it seen (M6 C1)', () => {
     await new Promise(r => setTimeout(r, 0))
     expect(listed('chat_sch_1')).toBeUndefined()
   })
+})
+
+it('shows a disconnected history and retries without treating it as an empty list', async () => {
+  saved.set('chat_old', stored('chat_old', '已恢复对话', '2026-11-07T10:00:00Z'))
+  chatHistory.list.mockRejectedValueOnce(new Error('offline'))
+  render(<ChatHistoryList showChat={showChat} />)
+  expect(await screen.findByText('后台服务未连接')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  expect(await screen.findByText('已恢复对话')).toBeInTheDocument()
+  expect(screen.queryByText('后台服务未连接')).toBeNull()
+})
+
+it('refreshes from the kernel after a reply without sending a transcript to save', async () => {
+  const append = await kernelPage()
+  send('内核对话')
+  await screen.findByText('ack')
+  await waitFor(() => expect(chatHistory.list).toHaveBeenCalledTimes(2))
+  expect(append).toHaveBeenCalledWith(expect.objectContaining({ id: proxy.mock.calls[0][0].body.session_id, messages: [] }))
+  expect(chatHistory.save).not.toHaveBeenCalled()
+})
+
+async function kernelPage() {
+  const append = vi.fn(async (r: ChatHistoryRecord) => {
+    put({ ...r, messages: [...(saved.get(r.id)?.messages ?? []), ...r.messages] })
+  })
+  Object.assign(window.agent24, { chatHistory: { ...chatHistory, kernel: async () => true, append } })
+  renderBoth()
+  await waitFor(() => expect(getHistoryState().kernel).toBe(true))
+  return append
+}
+
+it.each([['请上网查一下 Electron 最新稳定版'], ['今天的天气如何？', '上网查一下']])('persists %s before a kernel search', async (...questions) => {
+  const search = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+    const written = saved.get(sessionId)?.messages.filter(m => m.role === 'user').map(m => m.content)
+    return { ok: false, reason: 'refused', written }
+  })
+  Object.assign(window.agent24, { publicWebSearch: search })
+  await kernelPage()
+  for (const q of questions) {
+    send(q)
+    if (q === '今天的天气如何？') await screen.findByText(/要我.*上网|可以.*上网/)
+  }
+  await waitFor(() => expect(search).toHaveBeenCalledTimes(1))
+  expect((await search.mock.results[0].value).written).toEqual(questions)
+  await waitFor(() => expect([...saved.values()][0].messages).toHaveLength(2 * questions.length))
+})
+
+it('stops before public search when the typed question write fails', async () => {
+  const search = vi.fn().mockResolvedValue({ ok: false, reason: 'refused' })
+  Object.assign(window.agent24, { publicWebSearch: search })
+  const append = await kernelPage()
+  append.mockRejectedValue(new Error('offline'))
+  send('请上网查一下 Electron 最新稳定版')
+  await waitFor(() => expect(append).toHaveBeenCalled())
+  expect(search).not.toHaveBeenCalled()
+})
+
+it('records a local upload turn even without a model response', async () => {
+  const append = await kernelPage()
+  send('上传文档到知识库')
+  await waitFor(() => expect(append).toHaveBeenCalled())
+  expect([...saved.values()][0].messages).toMatchObject([{ role: 'user', content: '上传文档到知识库' }, { role: 'assistant' }])
+})
+
+it('shows the kernel delete action and explains a conflict', async () => {
+  saved.set('chat_a', stored('chat_a', '对话', '2026-12-27T00:00:00Z'))
+  chatHistory.delete.mockRejectedValueOnce(new Error('session_conflict'))
+  await kernelPage()
+  await findHistoryList()
+  deleteFromMenu('对话')
+  expect(await screen.findByText(/工作区/)).toBeInTheDocument()
+})
+
+
+it('uses the ordinary chat id for knowledge even after changing the scope', async () => {
+  await kernelPage()
+  send('你好')
+  await screen.findByText('ack')
+  const id = proxy.mock.calls[0][0].body.session_id
+  let scope = 'one'
+  Object.assign(window.agent24, { knowledge: { status: async () => ({ active: true, knowledgeBaseIds: [scope] }) } })
+  proxy.mockImplementation(async ({ path }: { path: string }) => path === '/api/v1/runs'
+    ? { ok: true, data: { id: 'run_' + scope } }
+    : { ok: true, data: { status: 'completed', output: { text: 'answer-' + scope } } })
+  for (scope of ['one', 'two']) {
+    send('解释这个概念')
+    await screen.findByText('answer-' + scope, {}, { timeout: 3000 })
+  }
+  expect(proxy.mock.calls.filter(([r]) => r.path === '/api/v1/runs').map(([r]) => r.body.session_id)).toEqual([id, id])
+  expect(proxy.mock.calls.some(([r]) => r.path === '/api/v1/sessions')).toBe(false)
+})
+
+it('N1 labels a local copy in the list and opens it read-only', async () => {
+  const row = stored('chat_local', '旧对话', '2026-12-27T00:00:00Z')
+  saved.set(row.id, row)
+  chatHistory.list.mockResolvedValue([{ ...summary(row), legacy_readonly: true }])
+  const append = await kernelPage()
+  fireEvent.click(await within(await findHistoryList()).findByText('本地副本（只读）'))
+  expect(await screen.findByText('答：旧对话')).toBeInTheDocument()
+  expect(screen.queryByPlaceholderText(/输入消息/)).toBeNull()
+  expect(append).not.toHaveBeenCalled()
+  act(() => setLocale('en'))
+  expect(within(screen.getByRole('region', { name: 'Conversations' })).getByText('Local copy (read-only)')).toBeVisible()
+  act(() => setLocale('th'))
+  expect(screen.getAllByText('สำเนาในเครื่อง (อ่านอย่างเดียว)')[0]).toBeVisible()
+})
+
+it('N5 retains the list and retries the selected body after a disconnect', async () => {
+  const row = stored('chat_retry', '断线对话', '2026-12-27T00:00:00Z')
+  saved.set(row.id, row)
+  chatHistory.get.mockRejectedValueOnce(new Error('offline'))
+  await kernelPage()
+  fireEvent.click(await within(await findHistoryList()).findByText(row.title))
+  expect(await screen.findByText('后台服务未连接')).toBeInTheDocument()
+  expect(within(historyList()).getByText(row.title)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  expect(await screen.findByText('答：断线对话')).toBeInTheDocument()
 })
