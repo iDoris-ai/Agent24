@@ -21,8 +21,9 @@ mod watch;
 
 pub use operations::{Operation, ResourceScope};
 pub use route_policy::{
-    AssuranceLevel, LegacyElevation, RouteDecision, RoutePolicy, component_route_permitted, decide,
-    policies, required_operation,
+    AssuranceLevel, DeclaredOperation, LegacyElevation, ModuleOperations, RouteDecision,
+    RoutePolicy, component_route_permitted, decide, decide_with_operations, policies,
+    required_operation,
 };
 pub use store::CapabilityStore;
 pub use token::{CapabilityToken, MintedCapability};

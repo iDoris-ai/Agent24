@@ -1161,15 +1161,28 @@ paths:
           schema: { type: string, enum: [chat] }
       responses:
         "200":
-          description: Recommendation source and iDoris response, or fallback recommendation
+          description: >-
+            The iDoris recommendation passed through (`ready`), or why there is
+            none: `starting` while iDoris installs, connects or starts (ask
+            again), `unavailable` with a `reason` code otherwise. Agent24 never
+            names a model of its own.
           content:
             application/json:
               schema:
                 type: object
-                required: [source, recommendation]
+                required: [status, source, recommendation]
                 properties:
-                  source: { type: string, enum: [idoris_http, idoris_cli, fallback] }
-                  recommendation: { type: object, additionalProperties: true }
+                  status: { type: string, enum: [ready, starting, unavailable] }
+                  source: { type: [string, "null"], enum: [idoris_http, null] }
+                  recommendation:
+                    type: [object, "null"]
+                    additionalProperties: true
+                  reason:
+                    type: string
+                    description: >-
+                      Only with `unavailable`: not_installed, not_configured,
+                      stopped, failed, instance_conflict, circuit_open or
+                      request_failed.
         "400":
           $ref: "#/components/responses/BadRequest"
 
@@ -6959,6 +6972,36 @@ components:
           description: "Open enum: ok | missing | unknown | not_checked."
         restart_required:
           type: boolean
+        operations:
+          description: >-
+            Operations the module manifest declares (COMPONENT-SPEC-v1 甲.6 #8).
+            null when it declares none and the whole namespace is open; a list
+            means the namespace is closed to everything else.
+          oneOf:
+            - type: array
+              items:
+                $ref: "#/components/schemas/ModuleOperation"
+            - type: "null"
+    ModuleOperation:
+      type: object
+      required: [name, method, path, access]
+      properties:
+        name:
+          type: string
+          pattern: "^[a-z][a-z0-9_.-]{0,63}$"
+        method:
+          type: string
+          enum: [GET, POST, PUT, PATCH, DELETE]
+        path:
+          type: string
+          description: "Relative to the module namespace; {param} matches exactly one path segment."
+        access:
+          type: string
+          enum: [read, write, confirm]
+          description: "read: everyday. write: everyday, a first-party shell needs the module delegation. confirm: elevated, presence confirmation on every call."
+        summary:
+          type: string
+          maxLength: 120
     TrustTeamError:
       type: object
       required: [code, message, retryable]

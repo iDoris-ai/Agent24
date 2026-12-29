@@ -3193,6 +3193,21 @@ export interface components {
             /** @description Open enum: ok | missing | unknown | not_checked. */
             resources: string;
             restart_required: boolean;
+            /** @description Operations the module manifest declares (COMPONENT-SPEC-v1 甲.6 #8). null when it declares none and the whole namespace is open; a list means the namespace is closed to everything else. */
+            operations?: components["schemas"]["ModuleOperation"][] | null;
+        };
+        ModuleOperation: {
+            name: string;
+            /** @enum {string} */
+            method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+            /** @description Relative to the module namespace; {param} matches exactly one path segment. */
+            path: string;
+            /**
+             * @description read: everyday. write: everyday, a first-party shell needs the module delegation. confirm: elevated, presence confirmation on every call.
+             * @enum {string}
+             */
+            access: "read" | "write" | "confirm";
+            summary?: string;
         };
         TrustTeamError: {
             /** @enum {string} */
@@ -6653,7 +6668,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Recommendation source and iDoris response, or fallback recommendation */
+            /** @description The iDoris recommendation passed through (`ready`), or why there is none: `starting` while iDoris installs, connects or starts (ask again), `unavailable` with a `reason` code otherwise. Agent24 never names a model of its own. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6661,10 +6676,14 @@ export interface operations {
                 content: {
                     "application/json": {
                         /** @enum {string} */
-                        source: "idoris_http" | "idoris_cli" | "fallback";
+                        status: "ready" | "starting" | "unavailable";
+                        /** @enum {string|null} */
+                        source: "idoris_http" | null;
                         recommendation: {
                             [key: string]: unknown;
-                        };
+                        } | null;
+                        /** @description Only with `unavailable`: not_installed, not_configured, stopped, failed, instance_conflict, circuit_open or request_failed. */
+                        reason?: string;
                     };
                 };
             };
