@@ -740,10 +740,8 @@
         assert_eq!(body["host_risk"], "high");
         assert_eq!(body["source"], "manual_install");
         assert_eq!(body["scope_summary"]["readable"], "local documents");
-        // What the manifest declares, shown as declared; the gate still
-        // grants no draft exception on this path (`gate_request`).
+        // What the manifest declares, shown as declared.
         assert_eq!(body["reversible_draft"], true);
-        assert!(!gate.reversible_draft_declared);
         let response =
             get("/api/v1/module-consents/modules/doc-module/tools/write_document/card").await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);

@@ -10,10 +10,8 @@
 //!
 //! A valid module consent is necessary to call any module tool, but does not
 //! by itself waive per-call approval. `Allow` therefore carries
-//! `per_call_approval`: `Read` is false; `WriteLocal` is true except for the
-//! narrowly qualified, host-verified reversible-draft case in L-APPR-5, which
-//! also requires the matched consent row itself to carry that attribute;
-//! `Exec` is always true, and `External` is also true because module consent
+//! `per_call_approval`: `Read` is false; `WriteLocal` and `Exec` are always
+//! true, and `External` is also true because module consent
 //! is not the required `tool → exact target` standing-grant shape. Only policy
 //! or consent failures deny the call here. The module-tool adapter carries this
 //! flag into the host's dispatch path, whose existing approval gate runs for
@@ -44,21 +42,8 @@
 //! is a compile error here rather than silently falling through to `Allow`.
 
 use agent24_protocol::RiskClass;
-use agent24_store::{ConsentLookup, ConsentSource, ModuleConsentRecord, Store};
+use agent24_store::{ConsentLookup, ModuleConsentRecord, Store};
 use async_trait::async_trait;
-
-/// The only module the reversible-draft exemption is scoped to.
-///
-/// L-APPR-5 was narrowed on 2026-10-16 to the first-party **Documenting**
-/// module (ADR-K1-03 addendum, `docs/laws/APPROVAL.md`): the recorded
-/// authorization covers that module and nothing wider, so every other module —
-/// first-party or not, no matter which draft facts it supplies — keeps ordinary
-/// per-call approval.
-///
-/// The literal is `documents`, the identity ADR-DOC-01 adopted for the
-/// Documenting domain OS (`rust/apps/agent24-documents/domain-os.yml`); the
-/// earlier `documenting` spelling is **not** a document-class module.
-pub const DRAFT_EXEMPTION_MODULE: &str = "documents";
 
 /// One call's identity plus the policy placeholders the task spec calls
 /// "调用上下文中的来源与组织限制占位" — kept as two separate booleans (rather
@@ -81,14 +66,6 @@ pub struct ConsentGateRequest {
     /// Host-computed side-effect classification, never the module's manifest
     /// declaration. `HostRiskLevel` is the enablement-time rating, a different axis.
     pub risk: RiskClass,
-    /// Untrusted manifest declaration, copied from the validated tool entry.
-    /// Necessary for the draft exemption, and not sufficient: the matched
-    /// consent row must also have recorded `reversible_draft`, and the host
-    /// verification below must qualify.
-    pub reversible_draft_declared: bool,
-    /// Facts determined by the host from the registered tool and its execution
-    /// boundary. Missing evidence is intentionally ineligible.
-    pub draft_verification: Option<HostVerifiedDraftSemantics>,
     /// Placeholder for ADR §2's "组织、管理员、来源本身的更严格限制" — the
     /// organizational half. `true` denies regardless of consent state.
     pub org_restricted: bool,
@@ -100,33 +77,6 @@ pub struct ConsentGateRequest {
     /// a grant holds only for the identity it was given for. `None` (not
     /// running, or no identity) matches no grant.
     pub current_artifact: Option<String>,
-}
-
-/// Host-verified facts required to classify a `WriteLocal` call as a reversible
-/// draft. A module's manifest never supplies these facts. The dispatch host
-/// must construct this only after verifying the actual storage target and
-/// operation semantics; it must use `None` when any fact cannot be verified.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct HostVerifiedDraftSemantics {
-    pub writes_only_to_module_data_dir: bool,
-    pub has_revision_history: bool,
-    pub can_be_undone: bool,
-    pub modifies_authoritative_content: bool,
-    pub has_commit_semantics: bool,
-    pub has_delete_semantics: bool,
-    pub external: bool,
-}
-
-impl HostVerifiedDraftSemantics {
-    fn qualifies(&self) -> bool {
-        self.writes_only_to_module_data_dir
-            && self.has_revision_history
-            && self.can_be_undone
-            && !self.modifies_authoritative_content
-            && !self.has_commit_semantics
-            && !self.has_delete_semantics
-            && !self.external
-    }
 }
 
 /// Closed set of deny reasons (task spec): `not_granted` / `stale` /
@@ -212,9 +162,7 @@ pub enum ConsentGateDecision {
     Allow {
         grant_ref: GrantRef,
         /// Whether the caller must still request approval for this call.
-        /// L-APPR-5 requires this for `WriteLocal`, except a host-verified
-        /// reversible draft with matching first-party consent, and always for
-        /// `Exec`. This gate also requires it for `External` until consent is
+        /// L-APPR-5 requires this for `WriteLocal` and `Exec`. This gate also requires it for `External` until consent is
         /// scoped as `tool → exact target` (ADR-K1-03). `Read` also skips it.
         per_call_approval: bool,
     },
@@ -461,37 +409,10 @@ impl ConsentGate for StoreConsentGate {
                     reason: ConsentDenyReason::Stale(record),
                 }
             }
-            ConsentLookup::Granted(record) => {
-                // The only WriteLocal exception is a narrow reversible draft.
-                // `reversible_draft_declared` is the request's claim and is
-                // required. The authorization for that attribute is the
-                // matched consent row's `reversible_draft`, recorded from the
-                // summary the user accepted — a fingerprint match against a
-                // non-draft summary does not supply it. Source comes from
-                // that same row; path and operation facts come from host
-                // verification. Either the claim or the consented attribute
-                // missing, or any other fact uncertain, keeps ordinary
-                // per-call approval.
-                //
-                // Scope: L-APPR-5 was narrowed on 2026-10-16 to the first-party
-                // **Documenting** module only (ADR-K1-03 addendum), because the
-                // recorded authorization covers that module and nothing wider.
-                // Any other module — however first-party and however many draft
-                // facts it supplies — stays on ordinary per-call approval.
-                let reversible_draft = request.risk == RiskClass::WriteLocal
-                    && request.reversible_draft_declared
-                    && record.reversible_draft
-                    && record.source == ConsentSource::FirstParty
-                    && record.module == DRAFT_EXEMPTION_MODULE
-                    && request
-                        .draft_verification
-                        .as_ref()
-                        .is_some_and(HostVerifiedDraftSemantics::qualifies);
-                ConsentGateDecision::Allow {
-                    grant_ref: GrantRef::from(&record),
-                    per_call_approval: request.risk.requires_approval() && !reversible_draft,
-                }
-            }
+            ConsentLookup::Granted(record) => ConsentGateDecision::Allow {
+                grant_ref: GrantRef::from(&record),
+                per_call_approval: request.risk.requires_approval(),
+            },
         }
     }
 }
@@ -710,19 +631,12 @@ mod tests {
         assert_eq!(valid_for("now", "2026-10-08T00:00:03Z"), Duration::ZERO);
     }
 
-    fn summary(source: ConsentSource, risk: HostRiskLevel) -> ToolPermissionSummary {
-        // The Documenting module's real identity: the draft exemption is
-        // scoped to it (see `DRAFT_EXEMPTION_MODULE`).
-        summary_for_module(DRAFT_EXEMPTION_MODULE, source, risk)
-    }
+    /// The module every test summary belongs to.
+    const TEST_MODULE: &str = "doc-module";
 
-    fn summary_for_module(
-        module: &str,
-        source: ConsentSource,
-        risk: HostRiskLevel,
-    ) -> ToolPermissionSummary {
+    fn summary(source: ConsentSource, risk: HostRiskLevel) -> ToolPermissionSummary {
         ToolPermissionSummary::new(
-            module,
+            TEST_MODULE,
             "read_doc",
             "1.0.0",
             source,
@@ -747,26 +661,6 @@ mod tests {
         std::sync::Arc::new(|_: &str| Some(TEST_ARTIFACT.to_owned()))
     }
 
-    /// Same summary as [`summary`], with the consented reversible-draft
-    /// attribute set. Tests that isolate some other exemption condition use
-    /// this so a missing consent attribute cannot make them pass on its own.
-    fn summary_with_consented_draft(
-        source: ConsentSource,
-        risk: HostRiskLevel,
-    ) -> ToolPermissionSummary {
-        summary_with_consented_draft_for_module(DRAFT_EXEMPTION_MODULE, source, risk)
-    }
-
-    fn summary_with_consented_draft_for_module(
-        module: &str,
-        source: ConsentSource,
-        risk: HostRiskLevel,
-    ) -> ToolPermissionSummary {
-        let mut summary = summary_for_module(module, source, risk);
-        summary.reversible_draft = true;
-        summary
-    }
-
     fn request_for(summary: &ToolPermissionSummary, risk: RiskClass) -> ConsentGateRequest {
         ConsentGateRequest {
             module: summary.module.clone(),
@@ -774,24 +668,9 @@ mod tests {
             module_version: summary.module_version.clone(),
             current_scope_fingerprint: summary.scope_fingerprint(),
             risk,
-            reversible_draft_declared: false,
-            draft_verification: None,
             org_restricted: false,
             source_restricted: false,
             current_artifact: Some(TEST_ARTIFACT.to_owned()),
-        }
-    }
-
-    fn eligible_draft_request(summary: &ToolPermissionSummary) -> ConsentGateRequest {
-        ConsentGateRequest {
-            reversible_draft_declared: true,
-            draft_verification: Some(HostVerifiedDraftSemantics {
-                writes_only_to_module_data_dir: true,
-                has_revision_history: true,
-                can_be_undone: true,
-                ..HostVerifiedDraftSemantics::default()
-            }),
-            ..request_for(summary, RiskClass::WriteLocal)
         }
     }
 
@@ -837,8 +716,7 @@ mod tests {
     }
 
     // ── L-APPR-5 matrix: consent is required for every risk class. Read skips
-    // per-call approval; WriteLocal can skip only for a qualified reversible
-    // draft. Exec always asks; External needs a tool → exact target
+    // per-call approval; WriteLocal and Exec always ask; External needs a tool → exact target
     // standing-grant shape.
 
     #[tokio::test]
@@ -890,7 +768,7 @@ mod tests {
                     grant_ref,
                     per_call_approval,
                 } => {
-                    assert_eq!(grant_ref.module, DRAFT_EXEMPTION_MODULE);
+                    assert_eq!(grant_ref.module, TEST_MODULE);
                     assert_eq!(grant_ref.op, "read_doc");
                     assert_eq!(
                         grant_ref.scope_fingerprint,
@@ -907,267 +785,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    // L-APPR-5 scope (2026-10-16): the exemption belongs to the first-party
-    // Documenting module. A first-party module outside it may record the same
-    // consented draft attribute and still must keep per-call approval.
-    #[tokio::test]
-    async fn consented_draft_on_another_first_party_module_keeps_per_call_approval() {
-        let store = store().await;
-        let s = summary_with_consented_draft_for_module(
-            "comm",
-            ConsentSource::FirstParty,
-            HostRiskLevel::Low,
-        );
-        let granted = store
-            .grant_module_consent_scoped(
-                &s,
-                &artifact_scope(),
-                "2026-10-08T00:00:00Z",
-                "2026-11-08T00:00:00Z",
-            )
-            .await
-            .unwrap();
-        assert!(granted.reversible_draft);
-        let decision = StoreConsentGate::new(store)
-            .authorize(&eligible_draft_request(&s), "2026-10-08T00:00:01Z")
-            .await;
-        assert!(matches!(
-            decision,
-            ConsentGateDecision::Allow {
-                per_call_approval: true,
-                ..
-            }
-        ));
-    }
-
-    // K1-6a.5: only the host-verified, first-party, consent-matched,
-    // reversible draft subset may skip per-call approval.
-    #[tokio::test]
-    async fn eligible_reversible_draft_skips_per_call_approval() {
-        let store = store().await;
-        let s = summary_with_consented_draft(ConsentSource::FirstParty, HostRiskLevel::Low);
-        let granted = store
-            .grant_module_consent_scoped(
-                &s,
-                &artifact_scope(),
-                "2026-10-08T00:00:00Z",
-                "2026-11-08T00:00:00Z",
-            )
-            .await
-            .unwrap();
-        assert!(granted.reversible_draft);
-        let decision = StoreConsentGate::new(store)
-            .authorize(&eligible_draft_request(&s), "2026-10-08T00:00:01Z")
-            .await;
-        assert!(matches!(
-            decision,
-            ConsentGateDecision::Allow {
-                per_call_approval: false,
-                ..
-            }
-        ));
-    }
-
-    // L-APPR-5 condition 1: the request declaring itself a reversible draft does
-    // not mean the user consented to that attribute. `ToolPermissionSummary::new`
-    // defaults `reversible_draft` to false. A grant of that summary must keep
-    // per-call approval even when the request declares a draft and host
-    // verification otherwise qualifies.
-    #[tokio::test]
-    async fn declared_draft_without_consented_draft_attribute_keeps_per_call_approval() {
-        let store = store().await;
-        let s = summary(ConsentSource::FirstParty, HostRiskLevel::Low);
-        assert!(
-            !s.reversible_draft,
-            "ToolPermissionSummary::new must default reversible_draft to false"
-        );
-        let granted = store
-            .grant_module_consent_scoped(
-                &s,
-                &artifact_scope(),
-                "2026-10-08T00:00:00Z",
-                "2026-11-08T00:00:00Z",
-            )
-            .await
-            .unwrap();
-        assert!(!granted.reversible_draft);
-        let decision = StoreConsentGate::new(store)
-            .authorize(&eligible_draft_request(&s), "2026-10-08T00:00:01Z")
-            .await;
-        assert!(
-            matches!(
-                decision,
-                ConsentGateDecision::Allow {
-                    per_call_approval: true,
-                    ..
-                }
-            ),
-            "a non-draft consent must keep per-call approval when the request declares a draft, got {decision:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn eligible_draft_without_enablement_consent_is_denied() {
-        let s = summary_with_consented_draft(ConsentSource::FirstParty, HostRiskLevel::Low);
-        let decision = StoreConsentGate::new(store().await)
-            .authorize(&eligible_draft_request(&s), "2026-10-08T00:00:01Z")
-            .await;
-        assert!(matches!(
-            decision,
-            ConsentGateDecision::Deny {
-                reason: ConsentDenyReason::NotGranted
-            }
-        ));
-    }
-
-    #[tokio::test]
-    async fn draft_exemption_requires_first_party_source() {
-        let store = store().await;
-        let s = summary_with_consented_draft(ConsentSource::ManualInstall, HostRiskLevel::High);
-        let granted = store
-            .grant_module_consent_scoped(
-                &s,
-                &artifact_scope(),
-                "2026-10-08T00:00:00Z",
-                "2026-11-08T00:00:00Z",
-            )
-            .await
-            .unwrap();
-        assert!(granted.reversible_draft);
-        let decision = StoreConsentGate::new(store)
-            .authorize(&eligible_draft_request(&s), "2026-10-08T00:00:01Z")
-            .await;
-        assert!(matches!(
-            decision,
-            ConsentGateDecision::Allow {
-                per_call_approval: true,
-                ..
-            }
-        ));
-    }
-
-    #[tokio::test]
-    async fn draft_exemption_requires_current_matching_consent_fingerprint() {
-        let store = store().await;
-        let granted_summary =
-            summary_with_consented_draft(ConsentSource::FirstParty, HostRiskLevel::Low);
-        let granted = store
-            .grant_module_consent_scoped(
-                &granted_summary,
-                &artifact_scope(),
-                "2026-10-08T00:00:00Z",
-                "2026-11-08T00:00:00Z",
-            )
-            .await
-            .unwrap();
-        assert!(granted.reversible_draft);
-        let mut changed = eligible_draft_request(&granted_summary);
-        changed.current_scope_fingerprint.push_str("-changed");
-        let decision = StoreConsentGate::new(store)
-            .authorize(&changed, "2026-10-08T00:00:01Z")
-            .await;
-        assert!(matches!(
-            decision,
-            ConsentGateDecision::Deny {
-                reason: ConsentDenyReason::Stale(_)
-            }
-        ));
-    }
-
-    #[tokio::test]
-    async fn unverified_or_ineligible_draft_semantics_keep_per_call_approval() {
-        type DraftMutation = (&'static str, fn(&mut ConsentGateRequest));
-        let cases: [DraftMutation; 8] = [
-            ("marker absent", |r: &mut ConsentGateRequest| {
-                r.reversible_draft_declared = false;
-            }),
-            ("verification unavailable", |r: &mut ConsentGateRequest| {
-                r.draft_verification = None;
-            }),
-            ("commit semantics", |r: &mut ConsentGateRequest| {
-                r.draft_verification.as_mut().unwrap().has_commit_semantics = true;
-            }),
-            ("outside private storage", |r: &mut ConsentGateRequest| {
-                r.draft_verification
-                    .as_mut()
-                    .unwrap()
-                    .writes_only_to_module_data_dir = false;
-            }),
-            ("delete semantics", |r: &mut ConsentGateRequest| {
-                r.draft_verification.as_mut().unwrap().has_delete_semantics = true;
-            }),
-            ("authoritative write", |r: &mut ConsentGateRequest| {
-                r.draft_verification
-                    .as_mut()
-                    .unwrap()
-                    .modifies_authoritative_content = true;
-            }),
-            ("not reversible", |r: &mut ConsentGateRequest| {
-                r.draft_verification.as_mut().unwrap().can_be_undone = false;
-            }),
-            ("no revision history", |r: &mut ConsentGateRequest| {
-                r.draft_verification.as_mut().unwrap().has_revision_history = false;
-            }),
-        ];
-        for (name, mutate) in cases {
-            let store = store().await;
-            let s = summary_with_consented_draft(ConsentSource::FirstParty, HostRiskLevel::Low);
-            let granted = store
-                .grant_module_consent_scoped(
-                    &s,
-                    &artifact_scope(),
-                    "2026-10-08T00:00:00Z",
-                    "2026-11-08T00:00:00Z",
-                )
-                .await
-                .unwrap();
-            assert!(granted.reversible_draft);
-            let mut request = eligible_draft_request(&s);
-            mutate(&mut request);
-            let decision = StoreConsentGate::new(store)
-                .authorize(&request, "2026-10-08T00:00:01Z")
-                .await;
-            assert!(
-                matches!(
-                    decision,
-                    ConsentGateDecision::Allow {
-                        per_call_approval: true,
-                        ..
-                    }
-                ),
-                "{name} must retain per-call approval"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn external_risk_never_uses_draft_exemption() {
-        let store = store().await;
-        let s = summary_with_consented_draft(ConsentSource::FirstParty, HostRiskLevel::Low);
-        let granted = store
-            .grant_module_consent_scoped(
-                &s,
-                &artifact_scope(),
-                "2026-10-08T00:00:00Z",
-                "2026-11-08T00:00:00Z",
-            )
-            .await
-            .unwrap();
-        assert!(granted.reversible_draft);
-        let mut request = eligible_draft_request(&s);
-        request.risk = RiskClass::External;
-        let decision = StoreConsentGate::new(store)
-            .authorize(&request, "2026-10-08T00:00:01Z")
-            .await;
-        assert!(matches!(
-            decision,
-            ConsentGateDecision::Allow {
-                per_call_approval: true,
-                ..
-            }
-        ));
     }
 
     // ── ADR反例2/8 — 更严组织/来源限制优先，哪怕许可完全匹配 ────────────────
