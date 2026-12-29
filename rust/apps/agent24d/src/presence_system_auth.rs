@@ -262,10 +262,12 @@ mod tests {
 
     /// A stand-in helper: a shell script with the real helper's protocol.
     /// `$nonce` is the nonce it was sent; `$dir` is where it may leave notes.
+    /// The PID file is written first, before anything can block, so tests can
+    /// wait for that startup mark instead of guessing a duration.
     fn fake_helper(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join(HELPER);
         let script = format!(
-            "#!/bin/sh\ndir='{}'\nread -r line\nprintf '%s\\n' \"$line\" > \"$dir/input\"\n\
+            "#!/bin/sh\ndir='{}'\necho $$ > \"$dir/pid\"\nread -r line\nprintf '%s\\n' \"$line\" > \"$dir/input\"\n\
              nonce=$(printf '%s' \"$line\" | sed 's/.*\"nonce\":\"\\([0-9a-f]*\\)\".*/\\1/')\n{body}\n",
             dir.display()
         );
@@ -275,8 +277,16 @@ mod tests {
     }
 
     const ALLOW: &str = r#"printf '{"nonce":"%s","ok":true}\n' "$nonce"; exit 0"#;
-    /// Leaves its PID, then becomes `sleep` (same PID) so nothing answers.
-    const HANG: &str = r#"echo $$ > "$dir/pid"; exec sleep 30"#;
+    /// Becomes `sleep` (same PID) so nothing answers. The PID file is already
+    /// written by the script preamble, before the `read` below can block.
+    const HANG: &str = r#"exec sleep 30"#;
+
+    /// Box timeout for the hang tests: far beyond the fake helper's startup
+    /// (a fresh script pays an XProtect scan on first exec — measured ~0.4 s
+    /// on a loaded host, seconds under a load spike) so the startup mark
+    /// never races the production timer. The verdict is the outcome, never
+    /// the elapsed time.
+    const HANG_BOX_TIMEOUT: Duration = Duration::from_secs(10);
 
     fn provider(dir: &Path, body: &str) -> SystemAuthPresence {
         SystemAuthPresence::with_helper(fake_helper(dir, body), Duration::from_secs(10))
@@ -301,16 +311,25 @@ mod tests {
             .success()
     }
 
+    /// Waits for the helper's own startup mark — the PID file its script
+    /// writes before anything else — not for a fixed time: on a loaded host a
+    /// fresh script can take seconds to be scheduled. The deadline only
+    /// guards against a helper that never starts at all; no verdict depends
+    /// on how long the wait took.
     async fn hung_pid(dir: &Path) -> i32 {
-        for _ in 0..200 {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        loop {
             if let Ok(text) = std::fs::read_to_string(dir.join("pid"))
                 && let Ok(pid) = text.trim().parse()
             {
                 return pid;
             }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the fake helper never started"
+            );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!("the fake helper never started");
     }
 
     #[tokio::test]
@@ -378,17 +397,39 @@ mod tests {
     #[tokio::test]
     async fn a_helper_that_never_answers_times_out_and_is_killed() {
         let dir = tempfile::tempdir().unwrap();
-        let presence =
-            SystemAuthPresence::with_helper(fake_helper(dir.path(), HANG), Duration::from_secs(1));
-        assert_eq!(confirm(&presence, "x").await, PresenceOutcome::TimedOut);
+        let presence = Arc::new(SystemAuthPresence::with_helper(
+            fake_helper(dir.path(), HANG),
+            HANG_BOX_TIMEOUT,
+        ));
+        let task = tokio::spawn({
+            let presence = presence.clone();
+            async move {
+                presence
+                    .confirm(request("x"), CancellationToken::new())
+                    .await
+            }
+        });
+        // Explicit startup signal first: the helper's own PID file, awaited
+        // before any verdict so the production timer never races it.
         let pid = hung_pid(dir.path()).await;
+        assert!(alive(pid), "helper {pid} should be running while it hangs");
+        let outcome = tokio::time::timeout(Duration::from_secs(60), task)
+            .await
+            .expect("an outcome within 60s")
+            .unwrap();
+        assert_eq!(outcome, PresenceOutcome::TimedOut);
         assert!(!alive(pid), "helper {pid} outlived the timeout");
     }
 
     #[tokio::test]
     async fn cancelling_kills_the_helper() {
         let dir = tempfile::tempdir().unwrap();
-        let presence = Arc::new(provider(dir.path(), HANG));
+        // The cancel below must beat the box's own timeout, so that timeout
+        // has to outlast the helper's startup by a wide margin.
+        let presence = Arc::new(SystemAuthPresence::with_helper(
+            fake_helper(dir.path(), HANG),
+            HANG_BOX_TIMEOUT,
+        ));
         let cancel = CancellationToken::new();
         let task = tokio::spawn({
             let (presence, cancel) = (presence.clone(), cancel.clone());
@@ -398,9 +439,9 @@ mod tests {
         // Positive control: the check below can tell a living helper.
         assert!(alive(pid), "helper {pid} should be running before cancel");
         cancel.cancel();
-        let outcome = tokio::time::timeout(Duration::from_secs(5), task)
+        let outcome = tokio::time::timeout(Duration::from_secs(60), task)
             .await
-            .unwrap()
+            .expect("an outcome within 60s of the cancel")
             .unwrap();
         assert_eq!(outcome, PresenceOutcome::Unavailable);
         assert!(!alive(pid), "helper {pid} outlived the cancel");
