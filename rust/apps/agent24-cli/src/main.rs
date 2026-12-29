@@ -171,11 +171,6 @@ enum Command {
         #[arg(long, global = true, help = "原样输出 JSON 响应")]
         json: bool,
     },
-    #[command(about = "查看今日简报生成进度")]
-    Briefing {
-        #[command(subcommand)]
-        action: query::BriefingAction,
-    },
     /// 管理长期授权（用 tools grants 查看）
     #[command(subcommand)]
     Grant(query::GrantAction),
@@ -4704,9 +4699,6 @@ async fn main() -> std::process::ExitCode {
         Command::Run { action } => query::run_cmd(action).await,
         Command::Inbound { action, json } => query::inbound(action, json).await,
         Command::Migration { action, json } => query::migration(action, json).await,
-        Command::Briefing {
-            action: query::BriefingAction::Progress { json },
-        } => query::briefing_progress(json).await,
         Command::Grant(action) => query::grant(action).await,
         Command::ToolOverride(action) => query::tool_override(action).await,
         Command::Memory { action } => query::memory(action).await,

@@ -1,8 +1,7 @@
 //! `_a24/net/fetch`: one HTTPS request made by the kernel for a sandboxed
 //! module. Default deny: the module must hold the `net` capability, and the
-//! URL's origin must be one of the manifest's `requires_apis`. Same floor as
-//! the briefing feed client: 15 s timeout including DNS, no redirects, a response
-//! body cap. No streaming, no cache. Every call that reaches the handler with
+//! URL's origin must be one of the manifest's `requires_apis`. Floor: 15 s
+//! timeout including DNS, no redirects, a response body cap. No streaming, no cache. Every call that reaches the handler with
 //! an audit store is audited (origin and path only, never the query or body).
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -18,7 +17,7 @@ use serde_json::{Value, json};
 
 pub(crate) const NET_FETCH: &str = "_a24/net/fetch";
 pub(crate) const NET_OFFER_PREFIX: &str = "_a24/net/";
-/// Same as the briefing feed client.
+/// Whole-request timeout, DNS included.
 pub(crate) const NET_TIMEOUT: Duration = Duration::from_secs(15);
 /// The result travels back in ONE RPC frame (`MAX_FRAME_BYTES`, 1 MiB). JSON
 /// escapes a control byte as `\u00XX` (6 bytes), so 160 KiB of the worst body

@@ -2697,68 +2697,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/briefings/generate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Fetch that date's mushroom daily briefing and ask Sin90 for a briefing
-         * @description Everyday `briefing.generate`: no presence prompt. Called by the
-         *     desktop only; there is no CLI entry, because the CLI does not hold the
-         *     human actor key Sin90 asks for. The daemon calls the mushroom blog's
-         *     `get_daily_briefing` for `date` (the blog's issue, not a local-day
-         *     filter), keeps at most 50 items once per id, and forwards them to
-         *     Sin90. Sin90's status code and body are returned unchanged. Sin90
-         *     requires its human actor key for this write: the caller's
-         *     `x-sin90-actor-key` header is passed on and not stored. An omitted
-         *     `date` uses the daemon machine's local calendar date. A feed failure
-         *     is `502` `feed_unavailable` and does not call Sin90. A day with no
-         *     items is still forwarded as an empty list. An issue the blog cannot
-         *     serve yet (its window, cut at 08:00 Asia/Shanghai, is still open) is
-         *     also `502` `feed_unavailable`.
-         */
-        post: operations["generateBriefing"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/briefings/progress": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Latest in-memory progress of briefing generation
-         * @description Everyday read of the daemon's latest `POST /briefings/generate`
-         *     attempt. Nothing is stored on disk, and only the most recent attempt
-         *     in this process is kept. `progress` is null until the first attempt.
-         *     `stage` is `fetching`, `distilling`, `done`, or `failed`.
-         *     `elapsed_ms` is the time since that attempt started;
-         *     `stage_elapsed_ms` is the time since the current stage started.
-         *     `total` is how many items were forwarded to Sin90. `by_domain` counts
-         *     those items in the blog's order (`other` when an item has no domain).
-         *     `missing` is the blog's `missing[].domain` list. `error` is a stable
-         *     code (`feed_unavailable`, `upstream_timeout`, `module_unavailable`,
-         *     Sin90's `error.code`, or `upstream_error`), never the raw upstream text.
-         */
-        get: operations["getBriefingProgress"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4309,30 +4247,6 @@ export interface components {
             details?: {
                 [key: string]: unknown;
             };
-        };
-        BriefingProgressResponse: {
-            /** @description Null until the first generate attempt in this process. */
-            progress: null | components["schemas"]["BriefingProgress"];
-        };
-        BriefingProgress: {
-            /** @description Calendar date of the attempt (`YYYY-MM-DD`). */
-            date: string;
-            /** @enum {string} */
-            stage: "fetching" | "distilling" | "done" | "failed";
-            /** @description Milliseconds since this attempt started. */
-            elapsed_ms: number;
-            /** @description Milliseconds since the current stage started. */
-            stage_elapsed_ms: number;
-            /** @description Items forwarded to Sin90. Null while still fetching. */
-            total: number | null;
-            by_domain: {
-                domain: string;
-                count: number;
-            }[];
-            /** @description Domains the blog reported as missing. */
-            missing: string[];
-            /** @description Stable error code when `stage` is `failed`. Never the raw upstream text. */
-            error: string | null;
         };
         Error: {
             error: components["schemas"]["ErrorBody"];
@@ -10514,104 +10428,6 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-        };
-    };
-    generateBriefing: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": {
-                    /** @description Caller-local calendar date (`YYYY-MM-DD`). */
-                    date?: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Sin90 briefing object, returned unchanged */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description `invalid_request` when date is not YYYY-MM-DD */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            /** @description Sin90 refused the write (no human actor key) */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description The mushroom feed could not be fetched or parsed (`feed_unavailable`), or Sin90's model call failed (`model_unavailable`, `invalid_output`) */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description Sin90 is not running */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description Sin90 did not answer within 120 s (`upstream_timeout`). It may still save the briefing. */
-            504: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    getBriefingProgress: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Current progress, or null when generate has not run */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BriefingProgressResponse"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
         };
     };
 }

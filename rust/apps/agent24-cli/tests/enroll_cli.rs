@@ -1394,16 +1394,6 @@ fn capabilities_session_source_floor() {
 }
 
 #[test]
-fn capabilities_briefing_progress() {
-    everyday(
-        &["briefing", "progress", "--json"],
-        HttpMode::DirectOk(r#"{"progress":null}"#),
-        "GET /api/v1/briefings/progress",
-        r#"{"progress":null}"#,
-    );
-}
-
-#[test]
 fn capabilities_migration_diagnostics() {
     everyday(
         &["migration", "diagnostics"],
