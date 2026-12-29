@@ -176,9 +176,15 @@ describe('HomePage', () => {
     try {
       render(<HomePage backendOk={true} {...props} />)
       await openGuide()
-      expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument()
+      // The button renders with the guide, but the matchMedia change listener
+      // is registered in a passive effect that can flush a macrotask after
+      // that commit (the React Scheduler yields once a commit blocks the
+      // thread past its 5ms frame budget, and findBy only drains one
+      // setTimeout(0)). Wait for the registration itself before firing it.
+      await screen.findByRole('button', { name: 'Pause' })
+      await waitFor(() => expect(listener).toBeDefined())
       act(() => { listener?.({ matches: true }) })
-      expect(screen.getByRole('button', { name: 'Play' })).toBeInTheDocument()
+      await screen.findByRole('button', { name: 'Play' })
     } finally {
       window.matchMedia = original
     }
