@@ -980,3 +980,29 @@ async fn external_fetch_follows_five_redirects_and_refuses_the_sixth() {
     ));
     assert_eq!(server.requests.lock().unwrap().len(), 6);
 }
+
+/// J-9: a cached archive over the old 256 MiB cap is hashed, one over the new
+/// 512 MiB cap is dropped. Sparse files read as zeros without using the disk.
+#[test]
+fn cached_archive_cap_is_512_mib() {
+    let dir = CacheDir::new();
+    let sparse = |name: &str, size: u64| {
+        let path = dir.path().join(name);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(size).unwrap();
+        path
+    };
+    let under = sparse("under", 300 * 1024 * 1024);
+    assert!(
+        cached_hash(&under, MAX_ARCHIVE_BYTES, &CancellationToken::new())
+            .unwrap()
+            .is_some()
+    );
+    let over = sparse("over", MAX_ARCHIVE_BYTES + 1);
+    assert!(
+        cached_hash(&over, MAX_ARCHIVE_BYTES, &CancellationToken::new())
+            .unwrap()
+            .is_none()
+    );
+    assert!(!over.exists());
+}

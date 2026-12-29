@@ -1155,15 +1155,28 @@ paths:
           schema: { type: string, enum: [chat] }
       responses:
         "200":
-          description: Recommendation source and iDoris response, or fallback recommendation
+          description: >-
+            The iDoris recommendation passed through (`ready`), or why there is
+            none: `starting` while iDoris installs, connects or starts (ask
+            again), `unavailable` with a `reason` code otherwise. Agent24 never
+            names a model of its own.
           content:
             application/json:
               schema:
                 type: object
-                required: [source, recommendation]
+                required: [status, source, recommendation]
                 properties:
-                  source: { type: string, enum: [idoris_http, idoris_cli, fallback] }
-                  recommendation: { type: object, additionalProperties: true }
+                  status: { type: string, enum: [ready, starting, unavailable] }
+                  source: { type: [string, "null"], enum: [idoris_http, null] }
+                  recommendation:
+                    type: [object, "null"]
+                    additionalProperties: true
+                  reason:
+                    type: string
+                    description: >-
+                      Only with `unavailable`: not_installed, not_configured,
+                      stopped, failed, instance_conflict, circuit_open or
+                      request_failed.
         "400":
           $ref: "#/components/responses/BadRequest"
 

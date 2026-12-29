@@ -40,7 +40,6 @@ const REASONS = {
   tier_64gib_plus: 'models.reason.tier_64gib_plus',
   fallback_does_not_fit: 'models.reason.fallback_does_not_fit',
   insufficient_memory: 'models.reason.insufficient_memory',
-  idoris_unavailable: 'models.reason.idoris_unavailable',
 } satisfies Record<string, keyof typeof settingsMessages.en>
 
 function isObject(data: unknown): data is Record<string, unknown> {
@@ -49,8 +48,17 @@ function isObject(data: unknown): data is Record<string, unknown> {
 
 type Recommendation = { modelId: string; installed: boolean; sizeBytes: number | null; reason: string }
 
+/** iDoris is the only source of a recommendation. While it is not serving the
+ *  daemon says so (`starting` / `unavailable`) and names no model. */
+export type RecommendationPending = 'starting' | 'unavailable'
+
+export function recommendationPending(data: unknown): RecommendationPending | null {
+  if (!isObject(data)) return null
+  return data.status === 'starting' || data.status === 'unavailable' ? data.status : null
+}
+
 function parseRecommendation(data: unknown): Recommendation | null {
-  if (!isObject(data) || !isObject(data.recommendation)) return null
+  if (!isObject(data) || data.status !== 'ready' || !isObject(data.recommendation)) return null
   const rec = data.recommendation
   if (typeof rec.model_id !== 'string' || typeof rec.installed !== 'boolean' || typeof rec.reason !== 'string') return null
   return {
@@ -78,6 +86,7 @@ export function ModelServiceSettings(): JSX.Element {
   const idorisT = useT(idorisMessages)
   const [models, setModels] = useState<string[]>([])
   const [recommendation, setRecommendation] = useState<Recommendation | null>(null)
+  const [pending, setPending] = useState<RecommendationPending | null>(null)
   const [active, setActive] = useState('')
   const [daemonOffline, setDaemonOffline] = useState(true)
   const [saveError, setSaveError] = useState(false)
@@ -102,6 +111,7 @@ export function ModelServiceSettings(): JSX.Element {
         proxy({ method: 'GET', path: '/api/v1/models/recommendation?role=chat' }).catch(() => null),
       ])
       setRecommendation(recommended?.ok ? parseRecommendation(recommended.data) : null)
+      setPending(recommended?.ok ? recommendationPending(recommended.data) : null)
       if (!res.ok) {
         setDaemonOffline(true)
         setModels([])
@@ -165,6 +175,11 @@ export function ModelServiceSettings(): JSX.Element {
         {saveError && <SettingsNotice tone="danger">{t('models.saveError')}</SettingsNotice>}
         {saving !== null && <SettingsNotice tone="warning"><span role="status">{t('models.saving', { model: saving })}</span></SettingsNotice>}
         <h4 className="set-subtitle">{t('models.heading')}</h4>
+        {pending !== null && !daemonOffline && (
+          <SettingsNotice tone={pending === 'starting' ? 'warning' : 'info'}>
+            <span role="status">{t(pending === 'starting' ? 'models.recommendation.starting' : 'models.recommendation.unavailable')}</span>
+          </SettingsNotice>
+        )}
         <SettingsCard>
           {listedModels.length === 0 && idorisState !== 'failed' && <p className="set-empty">{t('models.empty')}</p>}
           {listedModels.map((model) => {

@@ -78,8 +78,10 @@ pub(crate) async fn store_default(kv: &KvStore, model: &str) -> Result<(), Memor
     .await
 }
 
-/// How long to keep asking iDoris while it is still starting. The listener is
-/// already up; this only bounds the background task.
+/// How often to ask iDoris, and for how long once it is serving. While it is
+/// still installing or starting there is no recommendation to decide by, so
+/// that wait is not bounded: the default is decided once iDoris serves. Until
+/// then chat goes to iDoris's own daily binding; nothing is invented here.
 const IDORIS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 const IDORIS_POLL_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -141,8 +143,8 @@ fn installed_model_id(item: &serde_json::Value, current: Option<&str>) -> Option
 }
 
 /// Seed or repair the chat default from the local iDoris recommendation.
-/// Best effort, from a background task at startup. iDoris may come up after
-/// this task, so a miss is retried for one minute.
+/// Best effort, from a background task at startup. It waits for iDoris to
+/// serve (first-run setup can take minutes), then retries a miss for one minute.
 pub(crate) async fn seed_from_idoris(
     router: std::sync::Arc<ModelRouter>,
     kv: KvStore,
@@ -151,23 +153,30 @@ pub(crate) async fn seed_from_idoris(
     let Some(host) = host else {
         return;
     };
-    let deadline = std::time::Instant::now() + IDORIS_POLL_WINDOW;
+    // Starts when iDoris is first seen serving; cleared while it is not.
+    let mut deadline = None;
     loop {
-        if poll_idoris_default(&router, &kv, &host).await == Poll::Settled {
-            return;
-        }
-        if std::time::Instant::now() + IDORIS_POLL_INTERVAL > deadline {
-            tracing::warn!(
-                "gave up checking the default chat model against iDoris after one minute"
-            );
-            return;
+        if host.status().await.state == agent24_idoris::idoris_host::State::Running {
+            let deadline =
+                *deadline.get_or_insert_with(|| tokio::time::Instant::now() + IDORIS_POLL_WINDOW);
+            if poll_idoris_default(&router, &kv, &host).await == Poll::Settled {
+                return;
+            }
+            if tokio::time::Instant::now() + IDORIS_POLL_INTERVAL > deadline {
+                tracing::warn!(
+                    "gave up checking the default chat model against iDoris after one minute"
+                );
+                return;
+            }
+        } else {
+            deadline = None;
         }
         tokio::time::sleep(IDORIS_POLL_INTERVAL).await;
     }
 }
 
-#[derive(PartialEq, Eq)]
-enum Poll {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Poll {
     Settled,
     Retry,
 }
@@ -193,7 +202,7 @@ async fn poll_idoris_default(
     if installed.is_empty() || installed.iter().any(|id| id == &saved) {
         return Poll::Settled;
     }
-    let Some((_, value)) = recommendation else {
+    let Some(value) = recommendation else {
         return Poll::Retry;
     };
     match decide_default_model(Some(&saved), Some(&installed), &value) {
@@ -248,10 +257,20 @@ async fn seed_when_empty(
     kv: &KvStore,
     host: &agent24_idoris::idoris_host::IdorisHost,
 ) -> Poll {
-    let Some((source, value)) = read_recommendation(host).await else {
+    seed_from_recommendation(router, kv, read_recommendation(host).await).await
+}
+
+/// No recommendation (iDoris not answering) leaves the default unset and asks
+/// to be retried; there is no built-in model to fall back to.
+pub(crate) async fn seed_from_recommendation(
+    router: &ModelRouter,
+    kv: &KvStore,
+    recommendation: Option<serde_json::Value>,
+) -> Poll {
+    let Some(value) = recommendation else {
         return Poll::Retry;
     };
-    match seed_recommendation(kv, source, &value).await {
+    match seed_recommendation(kv, &value).await {
         Ok(Some(model)) => router.set_default_model(model),
         Ok(None) => {}
         Err(err) => tracing::warn!("could not seed default chat model from iDoris: {err}"),
@@ -259,15 +278,11 @@ async fn seed_when_empty(
     Poll::Settled
 }
 
+/// The chat recommendation from iDoris's data API; its CLI is not asked.
 async fn read_recommendation(
     host: &agent24_idoris::idoris_host::IdorisHost,
-) -> Option<(&'static str, serde_json::Value)> {
-    if let Some(value) = host.read_data_json("/v1/recommendation?role=chat").await {
-        return Some(("idoris_http", value));
-    }
-    host.read_model_cli(&["recommend", "--role", "chat", "--json"])
-        .await
-        .map(|value| ("idoris_cli", value))
+) -> Option<serde_json::Value> {
+    host.read_data_json("/v1/recommendation?role=chat").await
 }
 
 /// Installed model ids. `None` when neither the data API nor the CLI answered
@@ -302,14 +317,12 @@ fn parse_installed_ids(value: &serde_json::Value) -> Option<Vec<String>> {
 
 pub(crate) async fn seed_recommendation(
     kv: &KvStore,
-    source: &str,
     recommendation: &serde_json::Value,
 ) -> Result<Option<String>, MemoryError> {
-    if !matches!(source, "idoris_http" | "idoris_cli")
-        || kv
-            .fetch::<SavedDefaultChatModel>(NAMESPACE, KEY)
-            .await?
-            .is_some()
+    if kv
+        .fetch::<SavedDefaultChatModel>(NAMESPACE, KEY)
+        .await?
+        .is_some()
     {
         return Ok(None);
     }
