@@ -1,5 +1,4 @@
 [
-  {"file":"rust/apps/agent24-cli/src/acp.rs","rule":"literal","id":"open-design","snippet":".unwrap_or(\"Open Design\")","category":"a","reason":"乙.5 Open Design ACP 默认标题"},
   {"file":"rust/apps/agent24-cli/src/acp.rs","rule":"identifier","id":"idoris","snippet":"idoris_headroom_confirmed: false,","category":"b2","reason":"乙.9 模型调用的资源确认字段，通用路由与专用监管的边界待确认"},
   {"file":"rust/apps/agent24-cli/src/documents.rs","rule":"identifier","id":"documents","snippet":"use agent24_documents_client::http::HttpTransport;","category":"a","reason":"乙.8 Documents CLI 专用入口与调用"},
   {"file":"rust/apps/agent24-cli/src/documents.rs","rule":"identifier","id":"documents","snippet":"use agent24_documents_client::{Progress, Response, call, import_file, refused, route};","category":"a","reason":"乙.8 Documents CLI 专用入口与调用"},
