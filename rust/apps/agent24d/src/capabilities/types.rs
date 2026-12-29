@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 pub type UnixSeconds = u64;
-pub const MAX_CREATIVE_TTL_SECONDS: u64 = 3_600;
 
 pub fn unix_now() -> UnixSeconds {
     std::time::SystemTime::now()
@@ -14,7 +13,6 @@ pub fn unix_now() -> UnixSeconds {
 pub enum Audience {
     ProductHost,
     FirstPartyShell,
-    CreativeRuntime,
     /// Hardcoded dev-bridge tier. Not a general component audience.
     ComponentRuntime,
 }
@@ -140,7 +138,6 @@ impl Authorization {
         let audience = match self.claims.audience {
             Audience::ProductHost => "product_host",
             Audience::FirstPartyShell => "first_party_shell",
-            Audience::CreativeRuntime => "creative_runtime",
             Audience::ComponentRuntime => "component_runtime",
         };
         format!("{audience}:{}", self.claims.capability_id)

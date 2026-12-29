@@ -17,7 +17,7 @@ impl PresenceProvider for Allow {
     }
 }
 async fn setup() -> (AppState, IssuedToken) {
-    let (mut state, _, _) = tests::capability_state().await;
+    let (mut state, _) = tests::capability_state().await;
     state.presence_provider = Some(Arc::new(Allow));
     let token = state
         .first_party
@@ -232,9 +232,9 @@ async fn shell_revoke_of_an_unknown_id_is_not_an_elevation_failure() {
     assert_eq!(error_code(response).await, "bridge_token_unknown");
 }
 
-/// A shell grant is refused for another shell token, a creative token, and
-/// an id that is not in the store. Those bearers stay valid. ProductHost
-/// still revokes the creative token. Dropping the bridge check in
+/// A shell grant is refused for another shell token and an id that is not
+/// in the store. Those bearers stay valid. ProductHost still revokes the
+/// shell token. Dropping the bridge check in
 /// `target_summary` lets `elevate` return a grant. Dropping the shell check
 /// in `revoke_capability` turns the direct 403 into 200 and revokes the target.
 #[tokio::test]
@@ -242,7 +242,7 @@ async fn shell_revoke_elevation_is_only_the_bridge_token() {
     use crate::capabilities::{Operation, Resource, unix_now};
     use crate::enroll_api::EnrollErrorCode;
 
-    let (state, host, creative) = tests::capability_state().await;
+    let (state, host) = tests::capability_state().await;
     state
         .first_party
         .as_ref()
@@ -255,16 +255,6 @@ async fn shell_revoke_elevation_is_only_the_bridge_token() {
         .issue(&test_peer("daemon-test"))
         .unwrap();
     let caps = state.capabilities.clone().unwrap();
-    let creative_id = caps
-        .validate_bearer(
-            &creative,
-            Operation::ModelsRead,
-            &Resource::global(),
-            unix_now(),
-        )
-        .unwrap()
-        .claims
-        .capability_id;
     let shell_auth = caps
         .validate_bearer(
             &shell.secret,
@@ -273,11 +263,7 @@ async fn shell_revoke_elevation_is_only_the_bridge_token() {
             unix_now(),
         )
         .unwrap();
-    for id in [
-        creative_id.as_str(),
-        shell.token_id.as_str(),
-        "deadbeefdeadbeefdeadbeefdeadbeef",
-    ] {
+    for id in [shell.token_id.as_str(), "deadbeefdeadbeefdeadbeefdeadbeef"] {
         let path = format!("/api/v1/capabilities/{id}/revoke");
         let (tx, _rx) = tokio::sync::oneshot::channel();
         let err = state
@@ -308,11 +294,6 @@ async fn shell_revoke_elevation_is_only_the_bridge_token() {
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{id}");
         assert_eq!(error_code(response).await, "forbidden");
     }
-    let creative_ok = build_router(state.clone())
-        .oneshot(request(&creative, "GET", "/api/v1/models", "", None))
-        .await
-        .unwrap();
-    assert_eq!(creative_ok.status(), StatusCode::OK);
     let shell_ok = build_router(state.clone())
         .oneshot(request(&shell.secret, "GET", "/api/v1/models", "", None))
         .await
@@ -323,7 +304,7 @@ async fn shell_revoke_elevation_is_only_the_bridge_token() {
         .oneshot(request(
             &host,
             "POST",
-            &format!("/api/v1/capabilities/{creative_id}/revoke"),
+            &format!("/api/v1/capabilities/{}/revoke", shell.token_id),
             "",
             None,
         ))
@@ -331,7 +312,7 @@ async fn shell_revoke_elevation_is_only_the_bridge_token() {
         .unwrap();
     assert_eq!(revoked.status(), StatusCode::OK);
     let rejected = build_router(state)
-        .oneshot(request(&creative, "GET", "/api/v1/models", "", None))
+        .oneshot(request(&shell.secret, "GET", "/api/v1/models", "", None))
         .await
         .unwrap();
     assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
@@ -1007,7 +988,7 @@ async fn attached_summary_uses_daemon_parsed_body_bound_to_token_and_hash() {
 #[tokio::test]
 async fn product_host_module_writes_do_not_need_delegation() {
     use crate::capabilities::delegation::{Delegations, ModuleSurface};
-    let (mut state, host_bearer, _) = tests::capability_state().await;
+    let (mut state, host_bearer) = tests::capability_state().await;
     let dir = tempfile::tempdir().unwrap();
     state.delegations = Arc::new(Delegations::open(dir.path()).unwrap());
     let surface = ModuleSurface {
@@ -1103,7 +1084,7 @@ async fn first_party_token_cannot_reach_presence_routes() {
 #[cfg(target_os = "macos")]
 async fn desktop_presence_flow(decision: &str) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    let (state, host, _) = tests::capability_state().await;
+    let (state, host) = tests::capability_state().await;
     let dir = tempfile::tempdir().unwrap();
     let registry = dir.path().join("attached.json");
     let target = registry.clone();
@@ -1807,7 +1788,7 @@ async fn skill_activation_business_failures_answer_before_elevation() {
 
 /// FU-132. The legacy shared token cannot change the default chat model.
 #[tokio::test]
-async fn default_model_refuses_legacy_and_creative_tokens_and_admits_the_host() {
+async fn default_model_refuses_the_legacy_token_and_admits_the_host() {
     let path = "/api/v1/models/default";
     let body = r#"{"model":"Qwen3-30B"}"#;
 
@@ -1829,7 +1810,7 @@ async fn default_model_refuses_legacy_and_creative_tokens_and_admits_the_host() 
         Some("EnvFallback")
     );
 
-    let (mut state, host, creative) = tests::capability_state().await;
+    let (mut state, host) = tests::capability_state().await;
     let dir = tempfile::tempdir().unwrap();
     let kv = agent24_memory::KvStore::open(&dir.path().join("memory.db"))
         .await
@@ -1837,14 +1818,6 @@ async fn default_model_refuses_legacy_and_creative_tokens_and_admits_the_host() 
     state.memory_kv = Some(kv);
     state.router.set_default_model("EnvFallback");
     let router = build_router(state.clone());
-    let denied = router
-        .clone()
-        .oneshot(request(&creative, "PUT", path, body, None))
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-    assert_eq!(error_code(denied).await, "forbidden");
-    assert_eq!(state.router.default_model().as_deref(), Some("EnvFallback"));
     let admitted = router
         .oneshot(request(&host, "PUT", path, body, None))
         .await
@@ -1854,10 +1827,9 @@ async fn default_model_refuses_legacy_and_creative_tokens_and_admits_the_host() 
 }
 
 /// The legacy shared token cannot be elevated, so it is refused outright. The
-/// host token (the desktop main process) is the one that may call directly,
-/// and a Creative token never can.
+/// host token (the desktop main process) is the one that may call directly.
 #[tokio::test]
-async fn skill_activation_refuses_legacy_and_creative_tokens_and_admits_the_host() {
+async fn skill_activation_refuses_the_legacy_token_and_admits_the_host() {
     let path = "/api/v1/skills/demo/activate";
     let legacy = tests::state().await;
     let (body, evals) = seed_skill_pair(&legacy).await;
@@ -1877,24 +1849,10 @@ async fn skill_activation_refuses_legacy_and_creative_tokens_and_admits_the_host
             .is_none()
     );
 
-    let (state, host, creative) = tests::capability_state().await;
+    let (state, host) = tests::capability_state().await;
     let (body, evals) = seed_skill_pair(&state).await;
     let request_body = activate_body(&body, &evals);
     let router = build_router(state.clone());
-    let denied = router
-        .clone()
-        .oneshot(request(&creative, "POST", path, &request_body, None))
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-    assert!(
-        state
-            .store
-            .get_skill_pointer("demo")
-            .await
-            .unwrap()
-            .is_none()
-    );
     let admitted = router
         .oneshot(request(&host, "POST", path, &request_body, None))
         .await
@@ -1979,7 +1937,7 @@ async fn skill_activation_oversized_body_is_invalid_request_on_both_paths() {
         .unwrap();
     assert_eq!(via_middleware.status(), StatusCode::BAD_REQUEST);
     assert_eq!(error_code(via_middleware).await, "invalid_request");
-    let (state, host, _) = tests::capability_state().await;
+    let (state, host) = tests::capability_state().await;
     let via_handler = build_router(state)
         .oneshot(request(&host, "POST", path, &huge, None))
         .await
@@ -2165,17 +2123,17 @@ async fn trajectory_consent_grant_needs_elevation_and_both_changes_are_audited()
     );
 }
 
-/// Bridge (ACP/MCP), component-runtime and creative tokens never grant the
+/// Bridge (ACP/MCP) and component-runtime tokens never grant the
 /// consent, even a component token that carries the operation itself.
 #[tokio::test]
-async fn trajectory_consent_grant_refuses_bridge_component_and_creative_tokens() {
+async fn trajectory_consent_grant_refuses_bridge_and_component_tokens() {
     use crate::capabilities::{Audience, unix_now};
     use crate::enroll_api::BridgeRole;
-    let (state, _, creative) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_skill_pair(&state).await;
     let authority = state.first_party.as_ref().unwrap();
     let store = state.capabilities.as_ref().unwrap();
-    let mut tokens = vec![("creative".to_owned(), creative)];
+    let mut tokens = Vec::new();
     for role in [BridgeRole::Acp, BridgeRole::Mcp] {
         let mut peer = test_peer("daemon-test");
         peer.bridge = Some(role);

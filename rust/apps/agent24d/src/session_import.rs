@@ -317,7 +317,7 @@ mod tests {
     #[tokio::test]
     async fn import_requires_session_and_run_read_and_create() {
         use Operation::{RunCreate, RunRead, SessionCreate, SessionRead};
-        let (state, _, _) = capability_state().await;
+        let (state, _) = capability_state().await;
         let store = state.capabilities.as_ref().unwrap();
         let shell = state
             .first_party

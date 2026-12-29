@@ -42,7 +42,6 @@ fn the_routes_map_to_a_host_only_operation() {
             assert_eq!(operation, Some(Operation::KnowledgeHost), "{method} {path}");
         }
     }
-    assert!(!Operation::creative_allowlist().contains(&Operation::KnowledgeHost));
     assert_eq!(
         Operation::from_action("knowledge.host"),
         Some(Operation::KnowledgeHost)
@@ -51,7 +50,15 @@ fn the_routes_map_to_a_host_only_operation() {
 
 #[tokio::test]
 async fn the_handler_itself_refuses_any_audience_but_the_product_host() {
-    let (state, host, creative) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
+    let shell = state
+        .first_party
+        .as_ref()
+        .unwrap()
+        .issue(&crate::capabilities::first_party::test_peer("daemon-test"))
+        .unwrap()
+        .secret
+        .to_string();
     let store = state.capabilities.clone().unwrap();
     let validate = |bearer: &str| {
         let operation = crate::capabilities::Operation::ModelsRead;
@@ -64,7 +71,7 @@ async fn the_handler_itself_refuses_any_audience_but_the_product_host() {
         )
     };
     assert!(host_capability(&state, Some(validate(&host))).is_some());
-    assert_eq!(host_capability(&state, Some(validate(&creative))), None);
+    assert_eq!(host_capability(&state, Some(validate(&shell))), None);
     assert_eq!(host_capability(&state, None), None);
     // Legacy mode never attaches an authorization; if one were there, the
     // mode alone still refuses it.
@@ -130,7 +137,7 @@ fn credential_body(value: &str, lifetime: u64) -> String {
 
 #[tokio::test]
 async fn the_host_pushes_and_revokes_a_credential() {
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let registry = state.knowledge_host.clone();
     let router = build_router(state);
     let put = |seq: u64, body: String| {
@@ -188,7 +195,7 @@ async fn the_host_pushes_and_revokes_a_credential() {
 
 #[tokio::test]
 async fn a_malformed_credential_push_changes_nothing_and_echoes_nothing() {
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let registry = state.knowledge_host.clone();
     let router = build_router(state);
     send(&router, request(Method::PUT, BINDING, &host, Some(1))).await;
@@ -232,7 +239,7 @@ async fn a_malformed_credential_push_changes_nothing_and_echoes_nothing() {
 
 #[tokio::test]
 async fn a_credential_push_over_the_kernel_body_cap_is_refused() {
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let registry = state.knowledge_host.clone();
     let router = build_router(state);
     send(&router, request(Method::PUT, BINDING, &host, Some(1))).await;
@@ -253,7 +260,7 @@ async fn a_credential_push_over_the_kernel_body_cap_is_refused() {
 
 #[tokio::test]
 async fn the_host_activates_and_deactivates_a_binding() {
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let registry = state.knowledge_host.clone();
     let router = build_router(state);
 
@@ -275,7 +282,7 @@ async fn the_host_activates_and_deactivates_a_binding() {
 
 #[tokio::test]
 async fn an_activation_sets_the_endpoint_its_calls_use_and_a_bad_one_changes_nothing() {
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let registry = state.knowledge_host.clone();
     let router = build_router(state);
     let put = |seq: u64, mut body: serde_json::Value| {
@@ -335,21 +342,6 @@ async fn an_activation_sets_the_endpoint_its_calls_use_and_a_bad_one_changes_not
 }
 
 #[tokio::test]
-async fn a_creative_runtime_is_refused() {
-    let (state, _, creative) = crate::server::tests::capability_state().await;
-    let registry = state.knowledge_host.clone();
-    let router = build_router(state);
-    for (method, path) in every_route() {
-        // The auth layer already refuses it (`knowledge.host` is not in the
-        // Creative allow-list); the handler's audience check is the backstop.
-        let req = with_body(method, path, &creative, &credential_body("t", 60));
-        let (status, _) = send(&router, req).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
-    }
-    assert!(registry.is_empty());
-}
-
-#[tokio::test]
 async fn the_legacy_shared_token_is_refused() {
     let state = crate::server::tests::state().await;
     let token = state.token.to_string();
@@ -375,7 +367,7 @@ async fn the_legacy_shared_token_is_refused() {
 
 #[tokio::test]
 async fn a_malformed_request_changes_nothing() {
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let registry = state.knowledge_host.clone();
     let router = build_router(state);
     let long_id = "x".repeat(MAX_BINDING_ID_BYTES + 1);
@@ -441,7 +433,7 @@ async fn run_count(state: &AppState) -> usize {
 
 #[tokio::test]
 async fn the_host_creates_a_run_pinned_to_a_binding_it_activated() {
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let registry = state.knowledge_host.clone();
     let router = build_router(state.clone());
     send(&router, request(Method::PUT, BINDING, &host, Some(7))).await;
@@ -485,7 +477,7 @@ async fn the_host_creates_a_run_pinned_to_a_binding_it_activated() {
 #[tokio::test]
 async fn a_bound_run_reads_back_what_its_knowledge_tools_did() {
     use agent24_protocol::{ToolCall, ToolCallStatus};
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let router = build_router(state.clone());
     send(&router, request(Method::PUT, BINDING, &host, Some(7))).await;
     let create = |body: serde_json::Value| {
@@ -571,7 +563,7 @@ async fn a_bound_run_reads_back_what_its_knowledge_tools_did() {
 
 #[tokio::test]
 async fn a_run_naming_a_binding_it_may_not_use_is_refused_and_not_created() {
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let router = build_router(state.clone());
     send(&router, request(Method::PUT, BINDING, &host, Some(1))).await;
     send(&router, request(Method::DELETE, BINDING, &host, Some(2))).await;
@@ -608,7 +600,7 @@ async fn a_run_naming_a_binding_it_may_not_use_is_refused_and_not_created() {
 
 #[tokio::test]
 async fn a_session_keeps_the_activation_its_first_bound_run_had() {
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let router = build_router(state.clone());
     let new_session = || async {
         let req = with_body(
@@ -658,7 +650,7 @@ async fn a_session_keeps_the_activation_its_first_bound_run_had() {
 async fn a_session_holding_knowledge_results_without_a_pin_is_refused() {
     // As after a restart: the session took in Knowledge results, the pin
     // that tied them to an activation is gone.
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let router = build_router(state.clone());
     send(&router, request(Method::PUT, BINDING, &host, Some(1))).await;
     let mut sessions = Vec::new();
@@ -760,7 +752,7 @@ fn with_grant(method: Method, path: &str, bearer: &str, body: &str, grant: &str)
 }
 
 async fn shell_router(identifier: &str) -> (AppState, axum::Router, EnrolledPeer, IssuedToken) {
-    let (mut state, _, _) = crate::server::tests::capability_state().await;
+    let (mut state, _) = crate::server::tests::capability_state().await;
     state.presence_provider = Some(Arc::new(Allow));
     let peer = test_peer_as("daemon-test", identifier);
     let token = state.first_party.as_ref().unwrap().issue(&peer).unwrap();
@@ -806,7 +798,7 @@ fn approval_details(summary: &str) -> &str {
 }
 
 async fn captured_shell() -> (AppState, EnrolledPeer, IssuedToken, Arc<Capture>) {
-    let (state, _, _) = crate::server::tests::capability_state().await;
+    let (state, _) = crate::server::tests::capability_state().await;
     let capture = Arc::new(Capture(Mutex::new(Vec::new())));
     state
         .first_party
@@ -1017,7 +1009,7 @@ async fn cli_shells_are_not_knowledge_hosts() {
 
 #[tokio::test]
 async fn query_strings_are_not_the_sequence_and_a_grant_cannot_carry_one() {
-    let (mut state, host, _) = crate::server::tests::capability_state().await;
+    let (mut state, host) = crate::server::tests::capability_state().await;
     state.presence_provider = Some(Arc::new(Allow));
     let peer = test_peer_as("daemon-test", DESKTOP_SHELL_IDENTIFIER);
     let token = state.first_party.as_ref().unwrap().issue(&peer).unwrap();
@@ -1088,7 +1080,7 @@ async fn query_strings_are_not_the_sequence_and_a_grant_cannot_carry_one() {
 
 #[tokio::test]
 async fn product_host_and_desktop_shell_bindings_are_separate() {
-    let (mut state, host, _) = crate::server::tests::capability_state().await;
+    let (mut state, host) = crate::server::tests::capability_state().await;
     state.presence_provider = Some(Arc::new(Allow));
     let peer = test_peer_as("daemon-test", DESKTOP_SHELL_IDENTIFIER);
     let token = state.first_party.as_ref().unwrap().issue(&peer).unwrap();
@@ -1643,7 +1635,7 @@ const F1_SPELLINGS: [(&str, &str); 6] = [
 
 #[tokio::test]
 async fn an_endpoint_is_stored_as_the_transport_connects_to_it() {
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let registry = state.knowledge_host.clone();
     let router = build_router(state);
     for (i, (raw, canonical)) in F1_SPELLINGS.into_iter().enumerate() {
@@ -1754,7 +1746,7 @@ async fn the_approval_accepts_a_raw_endpoint_whose_hidden_characters_normalise_a
 
 #[tokio::test]
 async fn an_activation_with_its_credential_is_one_change_under_one_sequence() {
-    let (state, host, _) = crate::server::tests::capability_state().await;
+    let (state, host) = crate::server::tests::capability_state().await;
     let registry = state.knowledge_host.clone();
     let router = build_router(state);
     let put = |body: serde_json::Value| with_body(Method::PUT, BINDING, &host, &body.to_string());
