@@ -886,7 +886,7 @@ impl crate::vector::Embedder for NgramEmbedder {
 fn dev_embed_client() -> agent24_models::EmbeddingClient {
     let router = std::sync::Arc::new(agent24_models::router::ModelRouter::from_env());
     router
-        .idoris_gateway()
+        .model_gateway()
         .expect("set AGENT24_DEV_IDORIS_URL and AGENT24_DEV_IDORIS_KEY");
     agent24_models::EmbeddingClient::from_router(router).expect("embedding client")
 }
@@ -971,7 +971,7 @@ impl DevRewriter {
     fn new(model: &str) -> Self {
         let router = std::sync::Arc::new(agent24_models::router::ModelRouter::from_env());
         router
-            .idoris_gateway()
+            .model_gateway()
             .expect("set AGENT24_DEV_IDORIS_URL and AGENT24_DEV_IDORIS_KEY");
         Self {
             router,

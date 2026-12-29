@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use agent24_models::{
-    CompletionRequest, IdorisGateway, Msg, ResponseFormat, ToolSpec,
+    CompletionRequest, ModelGateway, Msg, ResponseFormat, ToolSpec,
     router::{Complexity, ModelRouter, Privacy, TaskProfile},
 };
 use std::{
@@ -220,11 +220,11 @@ async fn configured_gateway_is_the_only_http_target() {
             cancel.cancel();
         }
         let router = if std::env::var_os("A24_IDORIS_MEMORY").is_some() {
-            ModelRouter::from_idoris(
+            ModelRouter::from_gateway(
                 &std::env::var("IDORIS_URL").unwrap(),
                 zeroize::Zeroizing::new(std::env::var("IDORIS_API_KEY").unwrap_or_default()),
             )
-            .unwrap_or_else(|_| ModelRouter::idoris_unavailable("invalid credentials"))
+            .unwrap_or_else(|_| ModelRouter::gateway_unavailable("invalid credentials"))
         } else {
             ModelRouter::from_env()
         };
@@ -245,7 +245,7 @@ async fn configured_gateway_is_the_only_http_target() {
         {
             match case.as_str() {
                 "headroom" | "headroom-type-only" => match result.unwrap_err() {
-                    agent24_models::ModelError::IdorisHeadroomConfirmationRequired {
+                    agent24_models::ModelError::GatewayHeadroomConfirmationRequired {
                         role,
                         remediation,
                     } => {
@@ -268,7 +268,7 @@ async fn configured_gateway_is_the_only_http_target() {
                 ),
                 "busy-exhausted" => assert!(matches!(
                     result,
-                    Err(agent24_models::ModelError::IdorisSupervisorBusy)
+                    Err(agent24_models::ModelError::GatewaySupervisorBusy)
                 )),
                 "busy-success" => assert!(result.is_ok(), "{result:?}"),
                 _ => panic!("unknown case"),
@@ -296,7 +296,7 @@ async fn configured_gateway_is_the_only_http_target() {
         }
         let served = result.unwrap();
         assert_eq!(served.provider, "idoris-local");
-        let evidence = served.idoris.as_ref().unwrap();
+        let evidence = served.gateway.as_ref().unwrap();
         assert_eq!(evidence.record_id, "00000000-0000-4000-8000-000000000002");
         assert_eq!(evidence.served_locality, "loopback");
         assert!(!evidence.cached);
@@ -615,17 +615,14 @@ fn memory_credentials_reject_invalid_urls_and_keys() {
         "http://[::ffff:127.0.0.1]",
     ] {
         assert!(
-            IdorisGateway::from_credentials(url, zeroize::Zeroizing::new("idk_fixture".into()))
+            ModelGateway::from_credentials(url, zeroize::Zeroizing::new("idk_fixture".into()))
                 .is_err()
         );
     }
     for key in ["", "idk_", "admin_token", "idk_bad\nheader"] {
         assert!(
-            IdorisGateway::from_credentials(
-                "http://127.0.0.1",
-                zeroize::Zeroizing::new(key.into())
-            )
-            .is_err()
+            ModelGateway::from_credentials("http://127.0.0.1", zeroize::Zeroizing::new(key.into()))
+                .is_err()
         );
     }
 }
@@ -634,7 +631,7 @@ fn memory_credentials_reject_invalid_urls_and_keys() {
 async fn memory_credentials_validate_and_verify_daily_chat() {
     let (url, requests) = endpoint("verified").await;
     let gateway =
-        IdorisGateway::from_credentials(&url, zeroize::Zeroizing::new("idk_fixture".into()))
+        ModelGateway::from_credentials(&url, zeroize::Zeroizing::new("idk_fixture".into()))
             .unwrap();
     gateway
         .check_health(&CancellationToken::new())
@@ -664,7 +661,7 @@ async fn memory_credentials_validate_and_verify_daily_chat() {
 async fn verify_connection_requires_explicit_headroom_confirmation() {
     let (url, requests) = endpoint("headroom-confirmable").await;
     let gateway =
-        IdorisGateway::from_credentials(&url, zeroize::Zeroizing::new("idk_fixture".into()))
+        ModelGateway::from_credentials(&url, zeroize::Zeroizing::new("idk_fixture".into()))
             .unwrap();
     for confirmed in [false, true, false] {
         let result = gateway
@@ -674,7 +671,7 @@ async fn verify_connection_requires_explicit_headroom_confirmation() {
             assert_eq!(result.unwrap().locality, "loopback");
         } else {
             assert!(
-                matches!(result, Err(agent24_models::ModelError::IdorisHeadroomConfirmationRequired {role, ..}) if role == "idoris/daily")
+                matches!(result, Err(agent24_models::ModelError::GatewayHeadroomConfirmationRequired {role, ..}) if role == "idoris/daily")
             );
         }
     }

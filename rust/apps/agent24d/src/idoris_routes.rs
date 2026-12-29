@@ -245,7 +245,7 @@ async fn lifecycle_status(state: &AppState) -> Status {
     }
 }
 pub async fn engines(State(state): State<AppState>) -> Response {
-    if let Ok(gateway) = state.router.idoris_gateway()
+    if let Ok(gateway) = state.router.model_gateway()
         && let Ok(engines) = gateway
             .engines(&tokio_util::sync::CancellationToken::new())
             .await
@@ -556,7 +556,7 @@ mod tests {
             "ready":false, "upstreams":engines
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = agent24_models::IdorisGateway::from_credentials(
+        let gateway = agent24_models::ModelGateway::from_credentials(
             &format!("http://{}", listener.local_addr().unwrap()),
             zeroize::Zeroizing::new("idk_test".into()),
         )
@@ -568,7 +568,7 @@ mod tests {
             );
             axum::serve(listener, router).await.unwrap();
         });
-        state.router.replace_idoris(gateway);
+        state.router.replace_gateway(gateway);
 
         let response = app.oneshot(request()).await.unwrap();
         upstream.abort();

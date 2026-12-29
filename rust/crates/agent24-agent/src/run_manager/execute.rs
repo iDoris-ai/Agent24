@@ -1019,10 +1019,10 @@ impl RunManager {
                         // ME4-S2 L3: same handling as `Provider` — same `Display`
                         // text, so the agent loop's output is unchanged.
                         ModelError::Rejected { message, .. } => ("provider_error", message.clone()),
-                        ModelError::IdorisHeadroomConfirmationRequired { .. } => {
+                        ModelError::GatewayHeadroomConfirmationRequired { .. } => {
                             ("idoris_headroom_confirmation_required", err.to_string())
                         }
-                        ModelError::IdorisSupervisorBusy => {
+                        ModelError::GatewaySupervisorBusy => {
                             ("idoris_supervisor_busy", err.to_string())
                         }
                         ModelError::Cancelled => ("internal", err.to_string()),

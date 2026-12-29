@@ -338,6 +338,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/components/{id}/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Have a configured MCP server list its tools again (D③-S3)
+         * @description Only for an MCP server configured in `mcp.json`; `id` is its component id as
+         *     `GET /components` lists it (`mcp-<server>`, or `mcp-bad-<hash>`). Returns at once
+         *     with 202 and never waits for the server. A server that is not running is started
+         *     and asked for `tools/list`; one that is running is asked again, without a new
+         *     process. The cached tool list and the registered tools follow the answer: tools
+         *     new to the list are registered, a changed definition takes effect for the next
+         *     call and gets a new fingerprint (grants made for the old one no longer apply).
+         *     Follow the outcome in `GET /components`: the row reads `starting`, then `ready`,
+         *     or `failed` with a reason. `started` is false when a start or discovery of this
+         *     server was already under way; that one is left to finish and no second process
+         *     is started. No request body. Everyday, operation `component.ensure`.
+         */
+        post: operations["discoverMcpComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/components/{id}/content": {
         parameters: {
             query?: never;
@@ -3398,6 +3428,12 @@ export interface components {
             lease_ttl_seconds?: number;
             ui?: components["schemas"]["ComponentUi"];
         };
+        McpDiscoverResult: {
+            id: string;
+            state: components["schemas"]["ComponentState"];
+            /** @description This call started the discovery */
+            started: boolean;
+        };
         ComponentReport: {
             state: components["schemas"]["ComponentState"];
             /** @description Kept from the previous report when omitted */
@@ -6207,6 +6243,40 @@ export interface operations {
             404: components["responses"]["NotFound"];
             /** @description shutting_down (the daemon is stopping; nothing is started any more) */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    discoverMcpComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discovery started, or one already under way */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpDiscoverResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description component_invalid_state (the server is configured with `enabled` false) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

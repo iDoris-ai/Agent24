@@ -1954,6 +1954,15 @@ enum ComponentsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Have a configured MCP server (component id mcp-…) list its tools again, starting
+    /// it if it is not running. Returns at once; follow the state with "components list"
+    Discover {
+        #[arg(value_parser = component_content::name)]
+        id: String,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
     /// List, download, cancel or remove the content files a component declares
     Content {
         #[command(subcommand)]
@@ -2008,6 +2017,7 @@ fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, Stri
         ),
         ComponentsAction::List { .. }
         | ComponentsAction::Ensure { .. }
+        | ComponentsAction::Discover { .. }
         | ComponentsAction::Content { .. } => return None,
     })
 }
@@ -2089,6 +2099,12 @@ async fn cmd_components(action: ComponentsAction) -> Result<(), String> {
         } => {
             let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
             let result = component_content::ensure(&ep, &id, lease.as_deref(), release, json).await;
+            finish(ep).await;
+            return result;
+        }
+        ComponentsAction::Discover { id, json } => {
+            let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
+            let result = component_content::discover(&ep, &id, json).await;
             finish(ep).await;
             return result;
         }
