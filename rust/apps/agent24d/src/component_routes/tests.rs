@@ -192,6 +192,7 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
     assert_eq!(
         provided,
         [
+            "message-in",
             "nostr-dm",
             "nostr-friend",
             "nostr-group",

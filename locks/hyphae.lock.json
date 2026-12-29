@@ -31,6 +31,9 @@
   "id": "hyphae",
   "provides": [
     {
+      "id": "message-in"
+    },
+    {
       "id": "nostr-dm"
     },
     {
