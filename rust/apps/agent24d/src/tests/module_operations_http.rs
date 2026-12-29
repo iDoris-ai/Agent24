@@ -121,7 +121,7 @@ async fn call(
 }
 
 async fn shell_state() -> (AppState, String, String, tempfile::TempDir) {
-    let (mut state, host, _) = tests::capability_state().await;
+    let (mut state, host) = tests::capability_state().await;
     let dir = tempfile::tempdir().unwrap();
     state.delegations =
         Arc::new(crate::capabilities::delegation::Delegations::open(dir.path()).unwrap());
