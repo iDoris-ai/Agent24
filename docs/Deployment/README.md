@@ -2,6 +2,8 @@
 
 > 2026-09-30 立项。jason 已同意的顺序：① v0.5.1 macOS + Linux；② v0.6 Windows；③ 远程访问 → 移动端遥控。
 > 本轮**只做规划**。Opus 评审一轮（CHANGES，4H/10M 已全部处置）后**冻结**，然后按下面的批次开工。
+>
+> **2026-12-29 更新（作者决定）**：此后所有发布都**不再包含 Linux 预编译产物**（命令行包、桌面 AppImage / deb、Open Design 的 Linux 组件包），`release-desktop.yml` 已删除，`release.yml` 只构建 macOS。Linux 用户按 [`../BUILD-LINUX.md`](../BUILD-LINUX.md) 自行构建；CI 仍在 Linux 上编译与测试。v0.7.15 及以前的发布带有 Linux 产物。下文 A3/A6 等 Linux 发布相关内容保留为历史记录。
 
 | 文件 | 内容 |
 |---|---|

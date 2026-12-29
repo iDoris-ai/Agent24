@@ -122,9 +122,9 @@ test('informational advisories carry their package and available update', () => 
   assert.equal(report.passed, false)
   assert.equal(rustResult(result({ vulnerabilities: [item], warnings: {} })).passed, false)
 })
-test('both tag build workflows depend on the audit, and the release publishes its reports', () => {
+test('the tag build workflow depends on the audit, and the release publishes its reports', () => {
   const load = name => readFileSync(new URL('../.github/workflows/' + name, import.meta.url), 'utf8')
-  for (const file of ['release.yml', 'release-desktop.yml']) {
+  for (const file of ['release.yml']) {
     const build = load(file).split(/^  build:\s*$/m)[1].split(/^  [\w-]+:\s*$/m)[0]
     assert.match(build, /^    needs: audit$/m)
     assert.match(load(file), /uses: .\/.github\/workflows\/release-audit.yml/)
