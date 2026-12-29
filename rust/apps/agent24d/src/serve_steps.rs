@@ -405,7 +405,7 @@ pub(super) async fn open_store_workspace_and_idoris(
             Err(error) => {
                 tracing::warn!(%error, "iDoris lifecycle unavailable; daemon startup continues");
                 idoris_unavailable = true;
-                router.block_idoris("iDoris lifecycle unavailable");
+                router.block_gateway("iDoris lifecycle unavailable");
                 None
             }
         }
@@ -424,7 +424,7 @@ pub(super) async fn open_store_workspace_and_idoris(
             "iDoris restore unavailable; daemon startup continues"
         );
         idoris_unavailable = true;
-        router.block_idoris("iDoris restore unavailable");
+        router.block_gateway("iDoris restore unavailable");
         idoris_host = None;
     }
     Ok((

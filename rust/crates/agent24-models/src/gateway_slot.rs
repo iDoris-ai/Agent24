@@ -10,7 +10,7 @@ use agent24_idoris::managed_idoris::{
     ConnectionCheck, GatewayLease, IdorisSlot, ModelError as HostError, PreparedGateway,
 };
 
-use crate::IdorisGateway;
+use crate::ModelGateway;
 use crate::router::ModelRouter;
 
 fn host_error(error: crate::ModelError) -> HostError {
@@ -29,38 +29,38 @@ fn not_our_gateway() -> HostError {
     HostError::Provider("iDoris slot received a gateway it did not build".into())
 }
 
-fn built_gateway(gateway: PreparedGateway) -> Result<IdorisGateway, HostError> {
+fn built_gateway(gateway: PreparedGateway) -> Result<ModelGateway, HostError> {
     let enabled = gateway.embedding_enabled;
     let built = gateway
-        .downcast::<IdorisGateway>()
+        .downcast::<ModelGateway>()
         .map_err(|_| not_our_gateway())?;
     built.set_embedding_enabled(enabled);
     Ok(built)
 }
 
-fn built_gateway_ref(gateway: &PreparedGateway) -> Result<&IdorisGateway, HostError> {
+fn built_gateway_ref(gateway: &PreparedGateway) -> Result<&ModelGateway, HostError> {
     gateway
-        .downcast_ref::<IdorisGateway>()
+        .downcast_ref::<ModelGateway>()
         .ok_or_else(not_our_gateway)
 }
 
 #[async_trait]
 impl IdorisSlot for ModelRouter {
     fn block_idoris(&self, reason: &str) {
-        ModelRouter::block_idoris(self, reason);
+        ModelRouter::block_gateway(self, reason);
     }
 
     fn starting_idoris(&self) {
-        ModelRouter::starting_idoris(self);
+        ModelRouter::starting_gateway(self);
     }
 
     fn replace_idoris(&self, gateway: PreparedGateway) -> Result<(), HostError> {
-        ModelRouter::replace_idoris(self, built_gateway(gateway)?);
+        ModelRouter::replace_gateway(self, built_gateway(gateway)?);
         Ok(())
     }
 
     fn published_lease(&self) -> Option<GatewayLease> {
-        let gateway = self.idoris_gateway().ok()?;
+        let gateway = self.model_gateway().ok()?;
         let weak = Arc::downgrade(&gateway);
         drop(gateway);
         Some(GatewayLease::new(move || weak.strong_count()))
@@ -72,7 +72,7 @@ impl IdorisSlot for ModelRouter {
         secret: Zeroizing<String>,
         cancel: &CancellationToken,
     ) -> Result<PreparedGateway, HostError> {
-        let gateway = IdorisGateway::from_credentials(url, secret).map_err(HostError::Provider)?;
+        let gateway = ModelGateway::from_credentials(url, secret).map_err(HostError::Provider)?;
         gateway.check_health(cancel).await.map_err(host_error)?;
         Ok(PreparedGateway::new(gateway))
     }
@@ -101,8 +101,8 @@ mod tests {
     use super::*;
     use agent24_idoris::managed_idoris::IdorisSlot;
 
-    fn gateway() -> IdorisGateway {
-        IdorisGateway::from_credentials("http://127.0.0.1:9/", Zeroizing::new("idk_test".into()))
+    fn gateway() -> ModelGateway {
+        ModelGateway::from_credentials("http://127.0.0.1:9/", Zeroizing::new("idk_test".into()))
             .expect("a loopback URL is accepted")
     }
 
@@ -117,7 +117,7 @@ mod tests {
         assert!(matches!(after, HostError::Provider(ref m) if m == "bad"));
         assert_eq!(after.to_string(), before);
 
-        let busy = crate::ModelError::IdorisSupervisorBusy;
+        let busy = crate::ModelError::GatewaySupervisorBusy;
         let before = busy.to_string();
         let after = host_error(busy);
         assert!(matches!(after, HostError::Other(_)));
@@ -131,25 +131,25 @@ mod tests {
 
     #[test]
     fn the_lease_follows_the_published_gateway() {
-        let router = ModelRouter::idoris_unavailable("starting");
+        let router = ModelRouter::gateway_unavailable("starting");
         assert!(IdorisSlot::published_lease(&router).is_none());
 
         IdorisSlot::replace_idoris(&router, PreparedGateway::new(gateway()))
             .expect("the slot built this gateway");
         let lease = IdorisSlot::published_lease(&router).expect("a published gateway");
         assert_eq!(lease.strong_count(), 1);
-        let reader = router.idoris_gateway().expect("published");
+        let reader = router.model_gateway().expect("published");
         assert_eq!(lease.strong_count(), 2);
         drop(reader);
 
         IdorisSlot::block_idoris(&router, "stopping");
         assert_eq!(lease.strong_count(), 0);
-        assert!(router.idoris_gateway().is_err());
+        assert!(router.model_gateway().is_err());
     }
 
     #[test]
     fn a_gateway_the_slot_did_not_build_is_refused() {
-        let router = ModelRouter::idoris_unavailable("starting");
+        let router = ModelRouter::gateway_unavailable("starting");
         let error = IdorisSlot::replace_idoris(&router, PreparedGateway::new(42_u8))
             .expect_err("a foreign gateway is refused");
         assert!(
@@ -159,6 +159,6 @@ mod tests {
             error.to_string(),
             "provider error: iDoris slot received a gateway it did not build"
         );
-        assert!(router.idoris_gateway().is_err());
+        assert!(router.model_gateway().is_err());
     }
 }

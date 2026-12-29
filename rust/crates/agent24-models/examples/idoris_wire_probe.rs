@@ -46,7 +46,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &CancellationToken::new(),
         )
         .await?;
-    let evidence = served.idoris.ok_or("missing iDoris evidence")?;
+    let evidence = served.gateway.ok_or("missing iDoris evidence")?;
     println!(
         "{}",
         serde_json::json!({
