@@ -20,7 +20,7 @@
 | Hyphae / comm | 锁 schema 2、版本 v0.30.1，契约 `hyphae-cli` 1.0。启动握手与 `hyphae health` 探测在 main。桌面有通信页。`stop_grace_ms` 已接入 Hyphae | 锁 `rust/crates/agent24-comm/hyphae.lock.json:25-71`（#1582）；握手与 health #1574；`comm_routes.rs:596`；页面 `apps/desktop/src/renderer/pages/comm/Communication.tsx` |
 | Knowledge | 远端子集：已配置 binding 探测 `/system/capabilities`，映射到 D3/D5。宿主在 `agent24-knowledge` | #1571；`component_routes.rs:808-819`；宿主下沉 #1792；登记表 `docs/capabilities/REGISTRY.md` |
 | Documents | D9 清单是 `component.json`，编译进 agent24d。`/components` 用它的 provides。免锁 | #1570；`rust/apps/agent24-documents/component.json`；`component_routes.rs:600`；`documents_catalog.rs:5` |
-| Open Design | 打包模式由 `SidecarManager` 托管，状态经 `POST /api/v1/components/{id}/report` 上报。下载仍在桌面 | #1580、#1584；`apps/desktop/src/main/open-design-sidecar.ts:46`；`component_routes.rs:822-834` |
+| Open Design | 2026-12-29 OD-4b 起由内核按锁安装与托管（install / ensure / 租约），桌面只发请求、显示页面；桌面自托管代码已删除（原 `SidecarManager` 托管与上报见 #1580、#1584） | COMPONENT-SPEC-v1 乙.5；`locks/open-design.lock.json`；`apps/desktop/src/main/design-service.ts` |
 | 领域 OS | 文件清单 `files.json` 与逐文件哈希在加载前校验，哈希不对即拒绝。五类拒绝原因。macOS 验签可 `trust-team`。os-sdk 0.2.0 握手前对磁盘清单自检 | #1614、#1730（tag `agent24-os-sdk-v0.2.0`）、#1756、#1780；`integrity.rs:92-110`；`agent24-os-sdk/src/module.rs:132-147`；`package_integrity.rs:103` |
 | MCP | 来自 `~/.agent24/mcp.json`，无锁。每个 server 一条组件，能力 id `mcp-<server>`，D5 只用 installed / starting / ready / failed / stopped | #1575；`docs/capabilities/REGISTRY.md`「MCP」节；`rust/apps/agent24d/src/mcp.rs:284`；`component_routes.rs:844` |
 

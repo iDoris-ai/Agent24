@@ -81,15 +81,14 @@ Agent24 侧对照的是主 checkout 里仍钉着这颗 SHA 的桌面集成（`ap
 
 ### Agent24 怎么嵌 OD
 
-桌面主进程 `apps/desktop/src/main/creative-serve-web.ts` 拉起 fork 的 `agent24-headless.cjs`（协议常量 `AGENT24_HEADLESS_PROTOCOL = 2`），钉死 `OPEN_DESIGN_PIN_VERSION = '0.22.2'`。就绪后 origin 必须是 `http://127.0.0.1:<port>`，不能带路径、query、账号。
+（OD-4b 起已改为内核托管，`creative-serve-web.ts` 已删除，见 COMPONENT-SPEC-v1 乙.5；本段是当时的现状。）桌面主进程 `apps/desktop/src/main/creative-serve-web.ts` 拉起 fork 的 `agent24-headless.cjs`（协议常量 `AGENT24_HEADLESS_PROTOCOL = 2`），钉死 `OPEN_DESIGN_PIN_VERSION = '0.22.2'`。就绪后 origin 必须是 `http://127.0.0.1:<port>`，不能带路径、query、账号。
 
 `apps/desktop/src/main/main.ts` 用另一块 `WebContentsView`（`partition: persist:agent24-creative`，sandbox，无 node）`loadURL(status.origin)`。它是主窗口的兄弟 view，不是渲染进程 DOM 里的 iframe，所以 Agent24 的 CSS class 影响不到 OD。外链用系统浏览器打开。
 
 组件按需下载，不打进安装包。SHA 和版本钉在：
 
 - `apps/desktop/scripts/pack-open-design-component.mjs`：`OPEN_DESIGN_PIN_VERSION = '0.22.2'`，`OPEN_DESIGN_SHA = '34bc2ba810cf894daff6a7c1736d1cef6c7726b1'`
-- `apps/desktop/scripts/stage-open-design-resources.mjs`、`prepare-open-design-linux-resources.mjs` 各写一份同样的 pin
-- `verify-mac-open-design.sh` 从 pack 脚本读这两个值
+- `prepare-open-design-linux-resources.mjs` 写一份同样的 pin（`stage-open-design-resources.mjs` 和 `verify-mac-open-design.sh` 已在 OD-4b 删除）
 - `open-design-mac-release.mjs` 的签名白名单：`open-design/bin/libexec/opencode/opencode`
 
 v0.26.1 里这条路径还在：`tools/pack/src/vela-cli.ts` 的 `OPEN_CODE_COMPANION_RELATIVE_PATH = ["libexec", "opencode"]`，校验读 `open-design/bin/libexec/opencode/opencode`（`tools/pack/src/resources/runtime-verification.ts`）。签名白名单不用因为路径改名而改。上游另外新增了自己的 `apps/packaged/src/headless.ts`、`headless-runtime.ts`、`managed-headless.ts`，和我们的 `agent24-headless.ts` 不是同一个文件。
@@ -115,7 +114,7 @@ v0.26.1 里这条路径还在：`tools/pack/src/vela-cli.ts` 的 `OPEN_CODE_COMP
 
 **OD fork 改哪些。** 重放：`apps/daemon/src/runtimes/defs/agent24.ts` 及 ACP 测试、`apps/daemon/src/runtimes/registry.ts`、`plain-stream.ts`、`apps/packaged/src/agent24-headless.ts` 与测试、`esbuild.config.mjs`、`tools/pack/src/resources/index.ts`、mac/linux/win 的 copy 调用、`sidecars.ts` 里 v2 信任根。手合 `sidecars.ts` 和 `win/app.ts`。`HomeHero.tsx`、`IDorisDesignLogo.tsx`、locale 里的品牌字符串这一片先用上游。
 
-**Agent24 改哪些。** 新 SHA 写进 `pack-open-design-component.mjs`、`stage-open-design-resources.mjs`、`prepare-open-design-linux-resources.mjs`、`creative-serve-web.ts` 的 `OPEN_DESIGN_PIN_VERSION`。确认 `open-design-mac-release.mjs` 的 opencode 白名单字符串不用改。`creative-serve-web.test.ts` 和 `open-design-mac-release.test.mjs` 跟 pin 走，改常量即可。
+**Agent24 改哪些。** 新 SHA 写进 `pack-open-design-component.mjs`、`prepare-open-design-linux-resources.mjs` 的 `OPEN_DESIGN_PIN_VERSION`（`stage-open-design-resources.mjs`、`creative-serve-web.ts` 已在 OD-4b 删除）。确认 `open-design-mac-release.mjs` 的 opencode 白名单字符串不用改。`open-design-mac-release.test.mjs` 跟 pin 走，改常量即可。
 
 **风险。** 自动合上的 `server.ts` / `auth.ts` 可能语义错了但没有冲突标记，必须跑 daemon 里 agent24 runtime 测试和 packaged sidecar 测试。`resourceSafeBase` 的路径比较若被上游 session env 重构绕开，信任根会失效，这是安全补丁，不能只看编译通过。v0.24.1 的「headless 原地变桌面窗口」不要接进 Agent24：我们的 view 由 `main.ts` 管。分享、Motion、Skill Discovery 先原样带上，不在升级片里删。
 

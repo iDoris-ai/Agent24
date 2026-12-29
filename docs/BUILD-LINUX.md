@@ -96,7 +96,7 @@ pnpm --filter @agent24/desktop build:linux
 | 内核 `agent24d` / 命令行 `agent24` | 能构建，CI 在 Linux 上编译并测试 | `ci.yml` 的 `rust` 作业 |
 | iDoris（模型网关）与 oMLX | iDoris 的锁只有 `darwin-arm64` 资产，Linux 上无法自动安装；oMLX 是 Apple Silicon 原生的运行时。因此 Linux 上没有随附的本地模型对话。开发调试可以用 `AGENT24_DEV_IDORIS_URL` / `AGENT24_DEV_IDORIS_KEY` 指向一个在别处运行的 iDoris（README「LLM 运行时」一节），**未在 Linux 上验证** | `locks/idoris.lock.json`；`README.md` |
 | Hyphae（通信） | 锁里有 `linux-x64` 资产（没有 linux-arm64）；CI 在 Linux x64 上复现该二进制并跑真实 Hyphae 的集成测试。桌面/后台在 Linux 上实际收发消息**未验证** | `locks/hyphae.lock.json`；`.github/workflows/hyphae-lock-verify.yml`；`ci.yml` |
-| Open Design（设计） | 裁决 J-A2：Linux 各版本显示「本平台暂不支持」。自建的桌面不带 Open Design 组件清单，Design 页会报组件不可用；发布页也不再有 Linux 的 Open Design 组件包 | `docs/architecture/COMPONENT-SPEC-v1.md` 甲.7；`apps/desktop/scripts/ensure-open-design-component-dir.mjs` |
+| Open Design（设计） | 裁决 J-A2：Linux 上 Design 页显示「本平台暂不支持」。Open Design 由内核按锁安装，锁只有 `darwin-arm64` 资产；自建的桌面不带、也不需要任何 Open Design 资源 | `docs/architecture/COMPONENT-SPEC-v1.md` 甲.7、乙.5；`locks/open-design.lock.json` |
 | 方舟（Ark） | 锁只有 `darwin-arm64`、`darwin-x64` 资产，Linux 上不可用 | `locks/ark.lock.json` |
 | Sin90、Documents | 只随 macOS 包附带，Linux 自建包里没有 | `apps/desktop/package.json` 的 `build.mac.extraResources` |
 | 钥匙串 | 走 Secret Service（D-Bus）；没有会话总线时报「不可用」，不会编译失败。依赖的 zbus 4.4.0 有公告 RUSTSEC-2026-0724（只影响 Linux），已登记例外 | `rust/crates/agent24-comm/Cargo.toml`；`scripts/release-audit-exceptions.json` |

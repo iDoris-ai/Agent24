@@ -136,7 +136,6 @@ jobs:
         working-directory: apps/desktop
         run: |
           pnpm test:pack-open-design
-          pnpm test:stage-open-design
           pnpm test:open-design-mac-release
 
   rust:

@@ -1,29 +1,17 @@
 import type { components } from '@agent24/api-client'
 import type { ArkPackView, ArkProgress, ArkState, ArkStatus } from '../../shared/ark-types'
-import { proxyRequest } from '../backend-proxy'
-import { sendElevating, type ElevatingDeps } from '../elevated-request'
+import type { ElevatingDeps } from '../elevated-request'
+import { INSTALLED_STATES, OnDemandService, loopbackUrl } from '../on-demand-service'
 
 export interface ArkComponentDeps extends ElevatingDeps {
   openWindow: (url: string) => void
 }
 
 type Catalog = components['schemas']['ComponentContentStatus']
-type Ensured = components['schemas']['ComponentEnsureResult']
 /** 谁在用阅读器：方舟页面开着，或阅读器窗口开着。 */
 export type ArkHolder = 'page' | 'reader'
 type WorkItem = { kind: 'runtime' } | { kind: 'pack'; pack: { id: string; bytes: number }; watching?: boolean }
 const collection = '/api/v1/components/ark/content'
-const ensurePath = '/api/v1/components/ark/ensure'
-/** 租约续期间隔；内核那边 150 秒不续就算放手。 */
-const RENEW_MS = 60_000
-const READY_POLL_MS = 300
-const READY_WAIT_MS = 90_000
-/** 内核在后台安装（POST install 立即返回 installing），这里按此间隔查组件行。 */
-const INSTALL_POLL_MS = 500
-/** 组件行的安装进度（阶段与字节数）连续这么久完全不变，就不再等（不是总时长上限）。 */
-export const INSTALL_STALL_MS = 10 * 60_000
-/** 运行时已装好的组件状态。 */
-const INSTALLED_STATES: readonly string[] = ['installed', 'starting', 'ready', 'stopping', 'stopped']
 
 /** 内核的通用内容条目 → 界面用的资料包（`name` 即标题；没标语言的给空串）。 */
 function packView(item: Catalog['items'][number]): ArkPackView {
@@ -42,12 +30,7 @@ const lifecycle = { install: 'installed', stop: 'stopped' } as const
 
 /** 阅读器地址只认内核给的 `ui.url`，且必须是本机回环上的 http 地址。 */
 function readerUrl(url: unknown): string {
-  let parsed: URL | null = null
-  try { parsed = typeof url === 'string' ? new URL(url) : null } catch { parsed = null }
-  if (!parsed || parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1' || !parsed.port || parsed.username || parsed.password) {
-    throw new Error('Invalid Ark reader address')
-  }
-  return parsed.href
+  return loopbackUrl(url, 'Ark reader address')
 }
 
 export function unavailableArkStatus(error: string): ArkStatus {
@@ -92,43 +75,24 @@ export class ArkComponent {
   private serverUrl: string | null = null
   private watching = false
   private openTail: Promise<void> = Promise.resolve()
-  private readonly holders = new Set<ArkHolder>()
-  private lease: string | null = null
-  private renewTimer: ReturnType<typeof setInterval> | null = null
-  private rising: Promise<string> | null = null
   /** 阅读器窗口是否开着（由 openNow 打开、主进程报告关闭）。 */
   private readerWindow = false
-  private starting = false
+  /** 安装、ensure、租约：与 Open Design 共用的按需服务客户端。 */
+  private readonly service: OnDemandService<ArkHolder>
 
-  constructor(private readonly deps: ArkComponentDeps) {}
+  constructor(private readonly deps: ArkComponentDeps) {
+    this.service = new OnDemandService<ArkHolder>('ark', deps, { label: 'Ark', address: 'Ark reader address' }, () => this.emit())
+  }
 
-  private async request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
-    const opts = method === 'GET' ? {} : { timeoutMs: 300_000 }
-    let result
-    // 日常档：内容下载/取消、ensure。不弹确认。
-    if (method === 'POST' && (path.startsWith(collection + '/') || path === ensurePath)) {
-      const conn = this.deps.connection()
-      if (!conn) throw new Error('Backend daemon is not ready')
-      const req = body === undefined ? { method, path } : { method, path, body }
-      result = await (this.deps.send ?? proxyRequest)(conn, req, opts)
-    } else {
-      result = await sendElevating({ method, path }, opts, this.deps)
-    }
-    if (!result.ok) {
-      const body = result.data as components['schemas']['Error'] | null
-      throw new Error(body?.error?.message ?? `Ark HTTP ${result.status}`)
-    }
-    return result.data as T
+  private request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
+    // 日常档：内容下载/取消。不弹确认。
+    return this.service.request<T>(method, path, body, method === 'POST' && path.startsWith(collection + '/'))
   }
 
   private async refresh(): Promise<boolean> {
-    const list = await this.request<components['schemas']['ComponentList']>('GET', '/api/v1/components')
-    const ark = list.components.find((item) => item.id === 'ark')
     // Service-mode component rows omit form. The reader address is the kernel's
     // `ui.url` on either kind of row; the desktop never builds it.
-    if (!ark || ('form' in ark ? ark.form !== 'resident' : !this.deps.elevation())) {
-      throw new Error('Ark is unavailable')
-    }
+    const ark = await this.service.row()
     this.serverUrl = ark.state === 'ready' && ark.ui ? readerUrl(ark.ui.url) : null
     // `stopping`：内核正在停（比如空闲自动停），ensure 会排在它后面重新起。
     this.runtimeInstalled = INSTALLED_STATES.includes(ark.state)
@@ -137,77 +101,26 @@ export class ArkComponent {
   }
 
   private async changeRuntime(action: keyof typeof lifecycle): Promise<void> {
-    const result = await this.request<components['schemas']['ComponentLifecycleResult']>('POST', `/api/v1/components/ark/${action}`)
-    if (result.id !== 'ark') throw new Error('Unexpected Ark response')
-    if (action === 'install') await this.untilInstalled(result.state)
-    else if (result.state !== lifecycle[action]) throw new Error('Unexpected Ark response')
+    if (action === 'install') {
+      await this.service.install((progress) => {
+        if (this.progress && progress.received_bytes !== undefined) {
+          this.progress = { ...this.progress, receivedBytes: progress.received_bytes, totalBytes: progress.total_bytes ?? 0 }
+          this.emit()
+        }
+      })
+    } else {
+      const result = await this.request<components['schemas']['ComponentLifecycleResult']>('POST', `/api/v1/components/ark/${action}`)
+      if (result.id !== 'ark' || result.state !== lifecycle[action]) throw new Error('Unexpected Ark response')
+    }
     this.serverUrl = null
     this.runtimeInstalled = true
   }
 
-  /** 安装在内核后台进行：查组件行直到不再是 installing；失败时带上内核的 reason。 */
-  private async untilInstalled(state: string): Promise<void> {
-    let seen = ''
-    let changedAt = Date.now()
-    for (;;) {
-      if (INSTALLED_STATES.includes(state)) return
-      if (state !== 'installing') throw new Error('Ark install failed')
-      await new Promise(resolve => setTimeout(resolve, INSTALL_POLL_MS))
-      const list = await this.request<components['schemas']['ComponentList']>('GET', '/api/v1/components')
-      const ark = list.components.find((item) => item.id === 'ark')
-      if (!ark) throw new Error('Ark is unavailable')
-      if (ark.state === 'failed' && 'reason' in ark && ark.reason) throw new Error(`Ark install failed: ${ark.reason}`)
-      const progress = ark.progress
-      const now = `${ark.state}/${progress?.phase}/${progress?.received_bytes}/${progress?.total_bytes}`
-      if (now !== seen) {
-        seen = now
-        changedAt = Date.now()
-      } else if (ark.state === 'installing' && Date.now() - changedAt >= INSTALL_STALL_MS) {
-        throw new Error('Ark install made no progress for 10 minutes; it may still be running in the background. Open Ark again later to see where it is')
-      }
-      if (this.progress && progress?.received_bytes !== undefined) {
-        this.progress = { ...this.progress, receivedBytes: progress.received_bytes, totalBytes: progress.total_bytes ?? 0 }
-        this.emit()
-      }
-      state = ark.state
-    }
-  }
-
-  /** 调一次 ensure：没在跑就让内核去起，立即返回；顺带取得或续期租约。 */
-  private async ensure(): Promise<Ensured> {
-    const result = await this.request<Ensured>('POST', ensurePath, this.lease ? { lease: this.lease } : {})
-    if (result.id !== 'ark') throw new Error('Unexpected Ark response')
-    this.lease = result.lease ?? null
-    return result
-  }
-
   /** 等阅读器就绪，返回内核给的地址。期间状态为「正在启动」。同时只有一轮在等。 */
-  private bringUp(): Promise<string> {
-    this.rising ??= (async () => {
-      this.starting = true
-      this.emit()
-      try {
-        const deadline = Date.now() + READY_WAIT_MS
-        let starts = 0
-        for (;;) {
-          const result = await this.ensure()
-          if (result.state === 'ready' && result.ui) {
-            this.serverUrl = readerUrl(result.ui.url)
-            return this.serverUrl
-          }
-          if (result.state !== 'starting') throw new Error('Ark is not ready')
-          // 第二次还要重新起，说明上一次没起来。
-          if (result.started && ++starts > 1) throw new Error('Ark failed to start')
-          if (Date.now() >= deadline) throw new Error('Ark did not become ready in time')
-          await new Promise(resolve => setTimeout(resolve, READY_POLL_MS))
-        }
-      } finally {
-        this.starting = false
-        this.rising = null
-        this.emit()
-      }
-    })()
-    return this.rising
+  private async bringUp(): Promise<string> {
+    this.serverUrl = readerUrl(await this.service.bringUp())
+    this.emit()
+    return this.serverUrl
   }
 
   private canRun(): boolean {
@@ -215,11 +128,7 @@ export class ArkComponent {
   }
 
   private hold(who: ArkHolder): void {
-    this.holders.add(who)
-    this.renewTimer ??= setInterval(() => {
-      // 续期失败不打扰界面：下一轮再续，过期了内核按空闲处理。
-      if (this.lease) void this.ensure().catch(() => undefined)
-    }, RENEW_MS)
+    this.service.hold(who)
   }
 
   /** 方舟页面打开：有可读的资料就让内核把阅读器起起来，并在页面开着期间持有租约。 */
@@ -240,19 +149,8 @@ export class ArkComponent {
   }
 
   /** 页面或阅读器窗口关闭：都不在用了就把租约还回去，之后由内核按空闲停掉。 */
-  async leave(who: ArkHolder = 'page'): Promise<void> {
-    this.holders.delete(who)
-    if (this.holders.size) return
-    if (this.renewTimer) clearInterval(this.renewTimer)
-    this.renewTimer = null
-    await this.rising?.catch(() => undefined)
-    // 等的这一会儿里又有人用上了（比如阅读器窗口打开）：租约是它的，不动。
-    if (this.holders.size) return
-    const lease = this.lease
-    this.lease = null
-    if (lease) {
-      await this.request('POST', ensurePath, { lease, release: true }).catch(() => undefined)
-    }
+  leave(who: ArkHolder = 'page'): Promise<void> {
+    return this.service.leave(who)
   }
 
   /** 主进程报告阅读器窗口关了。只有当前那个窗口关闭才算数。 */
@@ -294,7 +192,7 @@ export class ArkComponent {
       progress: this.task ? this.progress : null,
       error: this.task ? null : this.lastError,
       serverUrl: this.serverUrl,
-      starting: this.starting,
+      starting: this.service.starting,
     }
   }
 
@@ -347,10 +245,10 @@ export class ArkComponent {
     return run
   }
 
-  shutdown(): void {
+  /** 退出时：停掉进行中的下载，停续期并还租约（最多等 3 秒）。 */
+  shutdown(): Promise<void> {
     this.task?.abort(this.watching ? 'detach' : 'cancel')
-    if (this.renewTimer) clearInterval(this.renewTimer)
-    this.renewTimer = null
+    return this.service.shutdownReleasing()
   }
 
   private start(items: WorkItem[]): void {

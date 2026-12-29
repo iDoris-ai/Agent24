@@ -268,7 +268,7 @@ v1.0 第 7.1 节记的「模块名 25 处」是旧脚本口径（只扫 agentd�
 | 编号 | 规则 | 现状 | 目标 | 归属 |
 |---|---|---|---|---|
 | G-50 | §5.2-3 | Creative 令牌档（`d/capabilities/mint.rs:14-80`、`operations.rs:104`、`route_policy.rs:98`）；`cli/acp.rs:152-156` 默认标题 `"Open Design"` | 删 | 乙.5（卡点 O-1～O-8 待裁决） |
-| G-51 | §5.2-4、§6-5 | 桌面托管：`desk/open-design-component.ts`、`open-design-sidecar.ts`、`open-design-report.ts`、`creative-serve-web.ts`；内核只记上报（`DESKTOP_OWNED`） | 常驻服务，内核管 | 乙.5；草稿 #2340（约 900 行内核专用代码）按标准关闭 |
+| G-51 | §5.2-4、§6-5 | 桌面托管：`desk/open-design-component.ts`、`open-design-sidecar.ts`、`open-design-report.ts`、`creative-serve-web.ts`；内核只记上报（`DESKTOP_OWNED`） | 常驻服务，内核管 | 乙.5；草稿 #2340（约 900 行内核专用代码）按标准关闭。2026-12-29 OD-4b：桌面这四个文件已删除，改由内核托管 |
 
 ### 7.7 Sin90（乙.6）
 

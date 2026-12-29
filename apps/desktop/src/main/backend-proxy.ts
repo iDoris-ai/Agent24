@@ -57,12 +57,12 @@ const r = (method: HttpMethod, template: string, timeoutMs?: number): ProxyRoute
  *   POST   /api/v1/comm/import               -> IpcChannels.CommHomeImport
  *   PUT    /api/v1/comm/relay                -> IpcChannels.CommRelaySet
  *   POST   /api/v1/comm/unlock               -> IpcChannels.CommUnlock
- *   POST   /api/v1/components/{id}/report    -> main only (open-design-report.ts)
+ *   POST   /api/v1/components/{id}/report    -> never proxied (the desktop no longer reports; Open Design is kernel-hosted)
  *   POST   /api/v1/skills/{id}/activate      -> IpcChannels.SkillsActivate / SkillsRollback (skill-loader §4.9):
  *                                                主进程读 daemon 自己的修订记录、自己出确认摘要，渲染进程不经代理调用。
  */
 export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
-  // ADR-038 C3b: read-only component list. The host report POST stays in main.
+  // ADR-038 C3b: read-only component list. The report POST is never proxied.
   r('GET', '/api/v1/components'),
   // Skill list and detail are Everyday reads. Install is Everyday too: the page
   // posts markdown and one eval file, the same body as `POST /api/v1/skills`.
