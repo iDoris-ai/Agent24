@@ -21,7 +21,7 @@ pub(super) static PANIC_ON_INSTALL: std::sync::Mutex<std::collections::BTreeSet<
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 const CHUNK: usize = 32 * 1024;
 
-fn install_child() -> PathBuf {
+pub(super) fn install_child() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     exe.ancestors()
         .map(|dir| dir.join("component-install-child"))
@@ -42,7 +42,12 @@ exec @HTTP_SERVER@ "${1#--port=}"
 }
 
 /// The server and `blob_bytes` of data that does not compress.
-fn archive(blob_bytes: usize) -> Vec<u8> {
+pub(super) fn archive(blob_bytes: usize) -> Vec<u8> {
+    archive_with(server_script(), blob_bytes)
+}
+
+/// [`archive`] with another `pkg/serve`.
+pub(super) fn archive_with(serve: Vec<u8>, blob_bytes: usize) -> Vec<u8> {
     let mut seed = 0x2545_F491_4F6C_DD1Du64;
     let blob: Vec<u8> = (0..blob_bytes)
         .map(|_| {
@@ -53,7 +58,7 @@ fn archive(blob_bytes: usize) -> Vec<u8> {
         })
         .collect();
     let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
-    for (path, body) in [("pkg/serve", server_script()), ("pkg/blob", blob)] {
+    for (path, body) in [("pkg/serve", serve), ("pkg/blob", blob)] {
         let mut header = tar::Header::new_gnu();
         header.set_path(path).unwrap();
         header.set_size(body.len() as u64);
@@ -64,14 +69,21 @@ fn archive(blob_bytes: usize) -> Vec<u8> {
     tar.into_inner().unwrap().finish().unwrap()
 }
 
-fn platform() -> String {
+pub(super) fn platform() -> String {
     platform_key(std::env::consts::OS, std::env::consts::ARCH).unwrap()
 }
 
 /// An unsigned third-party style lock whose asset address `url` is answered by
 /// [`TEST_HTTP_SOURCES`]. `sha256` is what the lock pins.
 fn lock(url: &str, archive: &[u8], sha256: &str) -> VerifiedLock {
-    let value = serde_json::json!({
+    VerifiedLock::for_test(
+        ComponentLock::parse(&lock_value(url, archive, sha256).to_string()).unwrap(),
+    )
+}
+
+/// The JSON of [`lock`], for a test that changes a field first.
+pub(super) fn lock_value(url: &str, archive: &[u8], sha256: &str) -> serde_json::Value {
+    serde_json::json!({
         "schema": 2,
         "id": ID,
         "version": "v1.0.0",
@@ -89,11 +101,10 @@ fn lock(url: &str, archive: &[u8], sha256: &str) -> VerifiedLock {
         "run": { "form": "resident", "args": ["--port={port}"], "ready_http_path": "/" },
         "provides": [],
         "requires": {},
-    });
-    VerifiedLock::for_test(ComponentLock::parse(&value.to_string()).unwrap())
+    })
 }
 
-fn registry_of(root: &Path, lock: VerifiedLock) -> ResidentRegistry {
+pub(super) fn registry_of(root: &Path, lock: VerifiedLock) -> ResidentRegistry {
     ResidentRegistry::new(
         vec![lock],
         &ResidentOptions {
@@ -109,7 +120,7 @@ fn registry_of(root: &Path, lock: VerifiedLock) -> ResidentRegistry {
 
 /// Serves `body` to each request, `CHUNK` bytes per `pause`, cutting the connection
 /// after `cut` bytes if given. Counts requests. The asset address `url` is mapped to it.
-async fn serve(
+pub(super) async fn serve(
     url: &str,
     body: Vec<u8>,
     pause: Duration,
@@ -153,7 +164,7 @@ async fn serve(
 }
 
 /// Polls until the component is no longer `installing`; returns every status seen.
-async fn follow(component: &ResidentComponent) -> Vec<ResidentStatus> {
+pub(super) async fn follow(component: &ResidentComponent) -> Vec<ResidentStatus> {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let mut seen = Vec::new();
     loop {
@@ -391,7 +402,7 @@ async fn the_component_path_starts_with_the_kernel_directory() {
     assert_eq!(entries, rest, "{seen}");
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     crate::integrity::sha256_hex(bytes)
 }
 

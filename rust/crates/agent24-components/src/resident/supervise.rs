@@ -208,12 +208,19 @@ impl ResidentComponent {
                 self.settle(epoch, EXITED);
                 return;
             }
-            match self.start_locked(&mut op).await {
+            // Never from the network: nobody asked for this start (J-18).
+            match self.start_locked(&mut op, false).await {
                 Ok(_) => return,
                 // The service answered but speaks another contract: starting it again
                 // would not change that.
                 Err(super::ResidentError::Contract(code)) => {
                     self.settle(epoch, code);
+                    return;
+                }
+                // No verified archive, and this start may not download (J-18): trying
+                // again finds none either. Ends here as `download_failed`.
+                Err(super::ResidentError::Download(_)) => {
+                    self.settle(epoch, super::KERNEL_START_NO_ARCHIVE);
                     return;
                 }
                 Err(_) => {}

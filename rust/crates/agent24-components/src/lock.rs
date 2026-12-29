@@ -119,7 +119,23 @@ pub struct Run {
     /// secret, stdin is closed.
     #[serde(default)]
     pub secret: Option<RunSecret>,
+    /// Fixed environment variables for the process (COMPONENT-SPEC-v1 甲.5, J-19), set
+    /// after the kernel's own. Values may use `{port}` and `{data_dir}`. Names in
+    /// [`RUN_ENV_RESERVED`] or starting with one of [`RUN_ENV_RESERVED_PREFIXES`] are
+    /// refused when the lock is parsed. Absent: nothing is added.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
+
+/// `run.env` names the kernel sets itself or that change how a program loads code.
+/// Compared without regard to case.
+pub const RUN_ENV_RESERVED: &[&str] = &["PATH", "HOME", "TMPDIR", "LANG", "NODE_OPTIONS"];
+/// `run.env` name prefixes refused for the same reason (dynamic loader variables).
+pub const RUN_ENV_RESERVED_PREFIXES: &[&str] = &["DYLD_", "LD_"];
+/// At most this many `run.env` entries.
+pub const RUN_ENV_MAX_ENTRIES: usize = 32;
+/// At most this many bytes of `run.env` names and values together.
+pub const RUN_ENV_MAX_BYTES: usize = 8192;
 
 /// `run.secret` (COMPONENT-SPEC-v1 甲.5, J-12). `stdin` is the only value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -240,6 +256,8 @@ pub enum LockError {
     Invalid(&'static str),
     #[error("component lock schema {0} is not readable here (expected 2)")]
     Schema(u32),
+    #[error("invalid component lock field run.env: {0}")]
+    RunEnv(String),
 }
 
 fn require(valid: bool, field: &'static str) -> Result<(), LockError> {
@@ -317,6 +335,55 @@ fn run_arg_ok(arg: &str) -> bool {
         rest = &rest[open + len + 1..];
     }
     !arg.contains(RUN_ARG_CONTENT_FILES) || arg == RUN_ARG_CONTENT_FILES
+}
+
+/// `run.env`: names that are environment variable names and not reserved, values that
+/// use only `{port}` and `{data_dir}` and hold no NUL, within the size limits.
+fn check_run_env(env: &BTreeMap<String, String>) -> Result<(), LockError> {
+    let refuse = |message: String| Err(LockError::RunEnv(message));
+    if env.len() > RUN_ENV_MAX_ENTRIES {
+        return refuse(format!(
+            "{} entries, at most {RUN_ENV_MAX_ENTRIES}",
+            env.len()
+        ));
+    }
+    let bytes: usize = env.iter().map(|(k, v)| k.len() + v.len()).sum();
+    if bytes > RUN_ENV_MAX_BYTES {
+        return refuse(format!(
+            "{bytes} bytes of names and values, at most {RUN_ENV_MAX_BYTES}"
+        ));
+    }
+    for (name, value) in env {
+        let mut chars = name.bytes();
+        let shaped = chars
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && chars.all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !shaped {
+            return refuse(format!(
+                "{name:?} is not an environment variable name (letters, digits and _, not starting with a digit)"
+            ));
+        }
+        let upper = name.to_ascii_uppercase();
+        if RUN_ENV_RESERVED.contains(&upper.as_str())
+            || RUN_ENV_RESERVED_PREFIXES
+                .iter()
+                .any(|prefix| upper.starts_with(prefix))
+        {
+            return refuse(format!(
+                "{name} is reserved (the kernel sets PATH, HOME, TMPDIR and LANG; NODE_OPTIONS, DYLD_* and LD_* are refused)"
+            ));
+        }
+        if value.contains('\0') {
+            return refuse(format!("the value of {name} contains NUL"));
+        }
+        if !run_arg_ok(value) || value.contains(RUN_ARG_CONTENT_FILES) {
+            return refuse(format!(
+                "the value of {name} uses a template variable other than {RUN_ARG_PORT} and {RUN_ARG_DATA_DIR}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A lock that came from a constant compiled into this binary: the only kind the
@@ -490,6 +557,7 @@ impl ComponentLock {
         if let Some(run) = &self.run {
             require(http_path(&run.ready_http_path), "run.ready_http_path")?;
             require(run.args.iter().all(|arg| run_arg_ok(arg)), "run.args")?;
+            check_run_env(&run.env)?;
         }
         if let Some(dir) = &self.content_dir {
             require(single_segment(dir), "content_dir")?;
