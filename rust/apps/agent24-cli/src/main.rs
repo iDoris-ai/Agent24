@@ -2118,6 +2118,19 @@ async fn component_row(ep: &Endpoint, id: &str) -> Result<serde_json::Value, Str
 /// terminal the progress line is redrawn in place on stderr; otherwise a line is
 /// printed only when the phase changes.
 async fn follow_install(ep: &Endpoint, id: &str) -> Result<serde_json::Value, String> {
+    follow_install_every(ep, id, Duration::from_secs(1), INSTALL_STALL).await
+}
+
+/// How long the row's progress (phase and byte counts) may stay exactly the same before
+/// `components install` stops waiting. Not a limit on the whole install.
+const INSTALL_STALL: Duration = Duration::from_secs(10 * 60);
+
+async fn follow_install_every(
+    ep: &Endpoint,
+    id: &str,
+    poll: Duration,
+    stall: Duration,
+) -> Result<serde_json::Value, String> {
     let mut row = execute_component(
         ep,
         reqwest::Method::POST,
@@ -2126,7 +2139,22 @@ async fn follow_install(ep: &Endpoint, id: &str) -> Result<serde_json::Value, St
     .await?;
     let tty = std::io::stderr().is_terminal();
     let mut phase = String::new();
+    let mut seen = serde_json::Value::Null;
+    let mut changed = std::time::Instant::now();
     while row["state"] == "installing" {
+        if row["progress"] != seen {
+            seen = row["progress"].clone();
+            changed = std::time::Instant::now();
+        } else if changed.elapsed() >= stall {
+            if tty {
+                eprintln!();
+            }
+            return Err(format!(
+                "no install progress for {} minutes; the daemon may still be installing {id}. \
+                 See `agent24 components list`",
+                stall.as_secs() / 60
+            ));
+        }
         let line = install_progress_line(&row);
         if tty {
             eprint!("\r\x1b[2K{line}");
@@ -2134,7 +2162,7 @@ async fn follow_install(ep: &Endpoint, id: &str) -> Result<serde_json::Value, St
             eprintln!("{line}");
         }
         phase = row["progress"]["phase"].as_str().unwrap_or("").to_owned();
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(poll).await;
         row = component_row(ep, id).await?;
     }
     if tty {

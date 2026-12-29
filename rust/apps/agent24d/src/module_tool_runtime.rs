@@ -1068,8 +1068,6 @@ mod tests {
             risk,
             org_restricted: false,
             source_restricted: false,
-            reversible_draft_declared: false,
-            draft_verification: None,
             current_artifact: None,
         };
         let default_authorization: Arc<dyn ModuleToolAuthorization> =
@@ -4256,8 +4254,6 @@ mod tests {
                 risk: RiskClass::Read,
                 org_restricted: false,
                 source_restricted: false,
-                reversible_draft_declared: false,
-                draft_verification: None,
                 current_artifact: None,
             },
             Arc::new(|| "2026-10-08T00:00:01Z".to_owned()),

@@ -8,8 +8,8 @@
 //! (immutable install), `data/` (the component's own files), `component.log`.
 //!
 //! Restart after a crash and the cleanup of a process a previous kernel left are in
-//! [`supervise`]. Not here yet: `degraded` health sampling, the contract check
-//! (`incompatible`), bare-binary assets.
+//! [`supervise`]; the launch secret and the contract check at ready in [`secret`]. Not
+//! here yet: `degraded` health sampling, bare-binary assets.
 //!
 //! Stopping is by process group ([`stop_group`]). The kernel's other group-stop code
 //! cannot be called from here: `agent24-os-proto`'s `ModuleProcess` only exists for a
@@ -19,6 +19,7 @@
 
 mod content;
 mod path_env;
+mod secret;
 mod supervise;
 mod usage;
 
@@ -31,6 +32,7 @@ pub use content::{
     ContentCatalog, ContentDownload, ContentError, ContentFailure, ContentItem, ContentItemView,
     ContentStatus,
 };
+pub use secret::{CONTRACT_MISMATCH, Endpoint, LaunchSecret, SERVICE_MISMATCH};
 pub use supervise::{
     RESTART_BACKOFF_FIRST, RESTART_BACKOFF_MAX, RESTART_GAVE_UP, RESTART_MAX_FAILURES,
     RESTART_STABLE_AFTER, RESTARTING, RestartPolicy,
@@ -46,7 +48,9 @@ use crate::{
     install::{
         InstallError, InstallOptions, InstallPhase, InstalledVersion, install_verified_asset,
     },
-    lock::{RUN_ARG_CONTENT_FILES, RUN_ARG_DATA_DIR, RUN_ARG_PORT, Run, RunForm, Start, Ui},
+    lock::{
+        RUN_ARG_CONTENT_FILES, RUN_ARG_DATA_DIR, RUN_ARG_PORT, Run, RunForm, RunSecret, Start, Ui,
+    },
 };
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, kill_process_group, test_kill_process_group, waitid,
@@ -136,6 +140,10 @@ pub enum ResidentError {
     Install(#[from] InstallError),
     #[error("component failed to start: {0}")]
     Start(String),
+    /// The ready answer does not match the lock's `contract`: [`SERVICE_MISMATCH`] or
+    /// [`CONTRACT_MISMATCH`]. A restart would not change it.
+    #[error("component failed to start: {0}")]
+    Contract(&'static str),
     /// The lock's `run.args` take `{content_files}` and no content file is installed.
     #[error("the component has no content to start with")]
     NoContent,
@@ -149,6 +157,8 @@ struct Shared {
     state: ComponentState,
     reason: Option<String>,
     port: Option<u16>,
+    /// The secret of the running start; set and cleared together with `port`.
+    secret: Option<LaunchSecret>,
     restarts: supervise::Restarts,
     progress: Option<InstallProgress>,
 }
@@ -242,6 +252,7 @@ impl ResidentComponent {
                 state: ComponentState::Absent,
                 reason: None,
                 port: None,
+                secret: None,
                 restarts: supervise::Restarts::default(),
                 progress: None,
             })),
@@ -278,6 +289,17 @@ impl ResidentComponent {
         (&self.lock.id, &self.lock.version)
     }
 
+    /// See [`ResidentRegistry::endpoint`].
+    pub fn endpoint(&self) -> Option<Endpoint> {
+        let shared = self.shared();
+        match (shared.state, shared.port) {
+            (ComponentState::Ready | ComponentState::Degraded, Some(port)) => {
+                Some(Endpoint::new(port, shared.secret.clone()))
+            }
+            _ => None,
+        }
+    }
+
     pub fn status(&self) -> ResidentStatus {
         let shared = self.shared();
         ResidentStatus {
@@ -299,8 +321,9 @@ impl ResidentComponent {
     pub async fn install(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
         self.refuse_when_closing()?;
         self.claim_install(true)?;
-        let this = self.clone();
-        detached(async move { this.install_claimed().await }).await
+        self.spawn_install()
+            .await
+            .map_err(|e| ResidentError::Start(e.to_string()))?
     }
 
     /// `POST .../install`: start an install in the background and return at once with
@@ -310,10 +333,31 @@ impl ResidentComponent {
     pub fn begin_install(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
         self.refuse_when_closing()?;
         if self.claim_install(false)? {
-            let this = self.clone();
-            drop(tokio::spawn(async move { this.install_claimed().await }));
+            drop(self.spawn_install());
         }
         Ok(self.status())
+    }
+
+    /// Run a claimed install on its own task. Should that task panic, the row would stay
+    /// `installing` for good: it is set to `failed` (`install_failed`) instead, so the
+    /// install can be started again (the lifecycle lock went with the task).
+    fn spawn_install(
+        self: &Arc<Self>,
+    ) -> tokio::task::JoinHandle<Result<ResidentStatus, ResidentError>> {
+        let this = self.clone();
+        let work = tokio::spawn(async move { this.install_claimed().await });
+        let this = self.clone();
+        tokio::spawn(async move {
+            match work.await {
+                Ok(result) => result,
+                Err(e) => {
+                    this.log_line(&format!("install failed (install_failed): {e}"));
+                    this.shared().progress = None;
+                    this.set(ComponentState::Failed, Some("install_failed".into()), None);
+                    Err(ResidentError::Start(format!("the install task ended: {e}")))
+                }
+            }
+        })
     }
 
     /// Move to `installing` under the state lock, so one install runs at a time.
@@ -334,7 +378,9 @@ impl ResidentComponent {
         }
         shared.state = S::Installing;
         shared.reason = None;
+        // Not running, so neither a port nor its secret (they are set and cleared together).
         shared.port = None;
+        shared.secret = None;
         shared.progress = Some(InstallProgress {
             phase: InstallPhase::Downloading,
             received_bytes: None,
@@ -405,6 +451,7 @@ impl ResidentComponent {
         shared.state = state;
         shared.reason = reason;
         shared.port = port;
+        shared.secret = None;
     }
 
     async fn archive(&self, lock: &VerifiedLock) -> Result<crate::VerifiedArchive, DownloadError> {
@@ -446,6 +493,14 @@ impl ResidentComponent {
     /// The install itself, for a caller that has claimed `installing`.
     async fn install_claimed(&self) -> Result<ResidentStatus, ResidentError> {
         let _op = self.op.lock().await;
+        #[cfg(test)]
+        if install_tests::PANIC_ON_INSTALL
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.base())
+        {
+            panic!("injected install panic");
+        }
         let result: Result<(), ResidentError> = async {
             self.refuse_when_closing()?;
             let lock = &self.lock;
@@ -558,14 +613,16 @@ impl ResidentComponent {
             return Err(error);
         }
         match self.launch().await {
-            Ok((running, port)) => {
+            Ok((running, port, secret)) => {
                 *op = Some(running);
                 {
-                    // One lock: a crash the watcher sees right after must stay pending.
+                    // One lock: a crash the watcher sees right after must stay pending,
+                    // and the port and the secret of this start appear together.
                     let mut shared = self.shared();
                     shared.state = ComponentState::Ready;
                     shared.reason = None;
                     shared.port = Some(port);
+                    shared.secret = secret;
                     shared.restarts.ready();
                 }
                 // The idle time counts from ready, not from the request to start.
@@ -573,7 +630,11 @@ impl ResidentComponent {
                 Ok(self.status())
             }
             Err(e) => {
-                self.set(ComponentState::Failed, Some(e.to_string()), None);
+                let reason = match &e {
+                    ResidentError::Contract(code) => (*code).to_owned(),
+                    e => e.to_string(),
+                };
+                self.set(ComponentState::Failed, Some(reason), None);
                 Err(e)
             }
         }
@@ -642,7 +703,9 @@ impl ResidentComponent {
         Ok(installed.binary())
     }
 
-    async fn launch(self: &Arc<Self>) -> Result<(Running, u16), ResidentError> {
+    async fn launch(
+        self: &Arc<Self>,
+    ) -> Result<(Running, u16, Option<LaunchSecret>), ResidentError> {
         let start = |e: std::io::Error| ResidentError::Start(e.to_string());
         // A record still here means a stop that did not see the group go.
         if self.has_leftover_record() {
@@ -664,6 +727,13 @@ impl ResidentComponent {
             .append(true)
             .open(self.base().join("component.log"))
             .map_err(start)?;
+        // A new one for every start; it never leaves this process except on that stdin.
+        let secret = match self.run.secret {
+            Some(RunSecret::Stdin) => Some(LaunchSecret::generate().map_err(|e| {
+                ResidentError::Start(format!("no randomness for the launch secret: {e}"))
+            })?),
+            None => None,
+        };
         let mut command = tokio::process::Command::new(&binary);
         command
             .args(self.launch_args(port, &data))
@@ -679,7 +749,11 @@ impl ResidentComponent {
                 path_env::module_path(&self.opts.child_program, std::env::var_os("PATH"))
                     .map(|path| ("PATH", path)),
             )
-            .stdin(Stdio::null())
+            .stdin(if secret.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(log.try_clone().map_err(start)?)
             .stderr(log)
             // Its own group, so stop reaches helpers the component spawned.
@@ -693,11 +767,19 @@ impl ResidentComponent {
             .ok_or_else(|| ResidentError::Start("the spawned process has no pid".into()))?;
         supervise::write_record(&base, group.as_raw_nonzero().get(), &binary);
 
-        if let Err(reason) = self.wait_ready(group, port).await {
+        let ready = match (&secret, child.stdin.take()) {
+            (Some(secret), Some(stdin)) => hand_over(stdin, secret).await,
+            _ => Ok(()),
+        };
+        let ready = match ready {
+            Ok(()) => self.wait_ready(group, port).await,
+            Err(e) => Err(e),
+        };
+        if let Err(error) = ready {
             if stop_group(&mut child, group, Instant::now()).await {
                 supervise::remove_record(&base);
             }
-            return Err(ResidentError::Start(reason));
+            return Err(error);
         }
 
         let (stop, stopped) = oneshot::channel::<Option<Instant>>();
@@ -721,6 +803,7 @@ impl ResidentComponent {
                             shared.state = ComponentState::Failed;
                             shared.reason = Some(supervise::EXITED.into());
                             shared.port = None;
+                            shared.secret = None;
                             shared.restarts.crashed();
                         }
                         crashed
@@ -743,7 +826,7 @@ impl ResidentComponent {
                 }
             }
         });
-        Ok((Running { stop, task }, port))
+        Ok((Running { stop, task }, port, secret))
     }
 
     /// `run.args` with the lock's template variables filled in. `{content_files}` is
@@ -769,32 +852,49 @@ impl ResidentComponent {
         args
     }
 
-    async fn wait_ready(&self, group: Pid, port: u16) -> Result<(), String> {
+    /// Poll `ready_http_path` without credentials until 2xx, then check the answer
+    /// against the lock's `contract` (once: a wrong answer does not get better).
+    async fn wait_ready(&self, group: Pid, port: u16) -> Result<(), ResidentError> {
+        let failed = |reason: &str| ResidentError::Start(reason.to_owned());
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(2))
             .build()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| failed(&e.to_string()))?;
         let url = format!("http://127.0.0.1:{port}{}", self.run.ready_http_path);
         let deadline = Instant::now() + self.opts.ready_timeout;
         loop {
             if leader_exited(group) {
-                return Err("the process exited before it was ready".into());
+                return Err(failed("the process exited before it was ready"));
             }
-            if client
-                .get(&url)
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success())
+            if let Ok(response) = client.get(&url).send().await
+                && response.status().is_success()
             {
-                return Ok(());
+                return secret::check_ready_answer(&self.lock, response)
+                    .await
+                    .map_err(ResidentError::Contract);
             }
             if Instant::now() >= deadline {
-                return Err("the process did not become ready in time".into());
+                return Err(failed("the process did not become ready in time"));
             }
             tokio::time::sleep(READY_POLL).await;
         }
     }
+}
+
+/// Write the secret line to the process's stdin and close it.
+async fn hand_over(
+    mut stdin: tokio::process::ChildStdin,
+    secret: &LaunchSecret,
+) -> Result<(), ResidentError> {
+    use tokio::io::AsyncWriteExt;
+    let written = async {
+        stdin.write_all(secret.stdin_line().as_bytes()).await?;
+        stdin.shutdown().await
+    }
+    .await;
+    drop(stdin);
+    written.map_err(|e| ResidentError::Start(format!("could not hand over the launch secret: {e}")))
 }
 
 /// Whether the group leader has exited, asked without reaping it: an unreaped leader
@@ -951,6 +1051,13 @@ impl ResidentRegistry {
 
     pub fn get(&self, id: &str) -> Option<&Arc<ResidentComponent>> {
         self.components.get(id)
+    }
+
+    /// For the kernel's own callers of a component (a capability user such as the model
+    /// gateway): where it answers now and the secret of its current start. `None` unless
+    /// it is ready. Taken again for each use: a restart changes both.
+    pub fn endpoint(&self, id: &str) -> Option<Endpoint> {
+        self.components.get(id)?.endpoint()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Arc<ResidentComponent>> {

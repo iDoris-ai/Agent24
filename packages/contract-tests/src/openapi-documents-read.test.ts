@@ -20,7 +20,7 @@ let openapi: Record<string, any>
 const v: Record<string, Validator> = {}
 
 beforeAll(() => {
-  openapi = parse(readFileSync(join(repoRoot, 'protocol', 'openapi.yaml'), 'utf8')) as Record<string, any>
+  openapi = parse(readFileSync(join(repoRoot, 'rust', 'apps', 'agent24-documents', 'openapi.yaml'), 'utf8')) as Record<string, any>
   const ajv = new Ajv2020.default({ strict: false, allErrors: true })
   addFormats.default(ajv)
   for (const name of ['DocumentsAnchor', 'DocumentsTextPage', 'DocumentsFindRequest', 'DocumentsFindResult']) {

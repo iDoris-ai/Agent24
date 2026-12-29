@@ -1,5 +1,5 @@
 // What a documents route answers is held to the contract itself: the schemas
-// of protocol/openapi.yaml, with their required members, enums, id patterns
+// of the Documents module's contract (rust/apps/agent24-documents/openapi.yaml), with their required members, enums, id patterns
 // and the conditions between a job's status and what it carries.
 
 import fs from 'node:fs'
@@ -9,7 +9,7 @@ import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
 import yaml from 'js-yaml'
 
-const OPENAPI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'protocol', 'openapi.yaml')
+const OPENAPI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'rust', 'apps', 'agent24-documents', 'openapi.yaml')
 
 let openapi: { components: { schemas: Record<string, unknown> } } | undefined
 let ajv: Ajv2020 | undefined

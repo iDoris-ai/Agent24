@@ -676,8 +676,8 @@ export interface AgentEarEventEnvelope {
 // Parameters and bodies come from the generated api-client, so a contract
 // change shows up here as a type error.
 
-type DocSchemas = import('@agent24/api-client').components['schemas']
-type DocOps = import('@agent24/api-client').operations
+type DocSchemas = import('@agent24/api-client').DocumentsComponents['schemas']
+type DocOps = import('@agent24/api-client').DocumentsOperations
 type ListQuery = NonNullable<DocOps['documentsListDocuments']['parameters']['query']>
 type TextQuery = NonNullable<DocOps['documentsReadText']['parameters']['query']>
 type FindBody = DocSchemas['DocumentsFindRequest']

@@ -11,7 +11,7 @@ const defaults = ['zh-medicine', 'post-disaster', 'medicine', 'water', 'survivor
 const ensurePath = '/api/v1/components/ark/ensure'
 
 /** `install`: how the kernel's background install ends (default: installed at once, as a 200). */
-function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; active?: string; slow?: number; install?: 'installed' | 'failed' } = {}) {
+function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; active?: string; slow?: number; install?: 'installed' | 'failed' | 'stuck' } = {}) {
   const installed = new Set<string>()
   const calls: string[] = []
   const posts: string[] = []
@@ -62,7 +62,7 @@ function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; act
       // 后台安装：第一次查还在下载，第二次查已结束。
       let progress: Record<string, unknown> | undefined
       if (state === 'installing') {
-        if (installPolls++ === 0) progress = { phase: 'downloading', received_bytes: 60, total_bytes: 120 }
+        if (installPolls++ === 0 || opts.install === 'stuck') progress = { phase: 'downloading', received_bytes: 60, total_bytes: 120 }
         else state = opts.install ?? 'installed'
       }
       return ok({ components: [{
@@ -328,6 +328,23 @@ describe('ArkComponent', () => {
     expect(posts).toEqual(['/api/v1/components/ark/install'])
     expect(calls).toEqual(defaults)
     expect(seen.some((status) => status.progress?.item === 'runtime' && status.progress.receivedBytes === 60 && status.progress.totalBytes === 120)).toBe(true)
+  })
+
+  it('stops following a background install whose progress stays the same for 10 minutes', async () => {
+    vi.useFakeTimers()
+    try {
+      const { comp, calls } = harness({ install: 'stuck' })
+      await comp.installDefault()
+      await vi.advanceTimersByTimeAsync(9 * 60_000)
+      expect((await comp.status()).state).toBe('downloading')
+      await vi.advanceTimersByTimeAsync(2 * 60_000)
+      const done = await comp.status()
+      expect(done.state).toBe('error')
+      expect(done.error).toContain('may still be running in the background')
+      expect(calls).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reports a failed background runtime install with the kernel reason and downloads no pack', async () => {

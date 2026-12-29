@@ -15,6 +15,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use super::lock_tests::python;
 
 const ID: &str = "demo";
+
+/// Component directories whose next install panics (once), for the panic test.
+pub(super) static PANIC_ON_INSTALL: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
 const CHUNK: usize = 32 * 1024;
 
 fn install_child() -> PathBuf {
@@ -392,3 +396,29 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 use std::collections::BTreeSet;
+
+/// An install task that panics leaves `failed` / `install_failed`, not `installing`, and
+/// the install can be started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panicking_install_task_fails_and_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap().join("components");
+    let bytes = archive(64 * 1024);
+    let url = "https://127.0.0.1:1/panic/pkg.tar.gz";
+    let (_, _server) = serve(url, bytes.clone(), Duration::ZERO, None).await;
+    let registry = registry_of(&root, lock(url, &bytes, &sha256_hex(&bytes)));
+    let demo = registry.get(ID).unwrap();
+    PANIC_ON_INSTALL.lock().unwrap().insert(root.join(ID));
+    demo.begin_install().unwrap();
+    let last = follow(demo).await.pop().unwrap();
+    assert_eq!(
+        (last.state, last.reason.as_deref(), last.progress),
+        (ComponentState::Failed, Some("install_failed"), None)
+    );
+    assert_eq!(
+        demo.begin_install().unwrap().state,
+        ComponentState::Installing
+    );
+    let last = follow(demo).await.pop().unwrap();
+    assert_eq!((last.state, last.reason), (ComponentState::Installed, None));
+}

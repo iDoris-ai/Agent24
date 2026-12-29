@@ -1,7 +1,7 @@
 // The import in progress, outside the page: leaving the Documents page does
 // not stop following its job, and coming back shows where it is (#705).
 
-import type { components } from '@agent24/api-client'
+import type { DocumentsComponents as components } from '@agent24/api-client'
 import type { DocumentsImportProgress, DocumentsResponse } from '../../../shared/ipc-types'
 import { translate } from '../../i18n'
 import { documentsMessages } from './Documents.i18n'

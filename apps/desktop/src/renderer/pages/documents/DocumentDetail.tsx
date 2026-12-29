@@ -4,7 +4,7 @@
 // page as the OS renders it, so the text can be checked against the page.
 
 import { Fragment, useContext, useEffect, useRef, useState } from 'react'
-import type { components } from '@agent24/api-client'
+import type { DocumentsComponents as components } from '@agent24/api-client'
 import { describeError } from './importStore'
 import { useT } from '../../i18n'
 import { documentsMessages } from './Documents.i18n'
