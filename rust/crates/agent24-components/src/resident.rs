@@ -156,6 +156,12 @@ pub struct ResidentComponent {
     op: tokio::sync::Mutex<Option<Running>>,
 }
 
+/// The lifecycle lock held by a test, so it can queue a stop behind it.
+#[cfg(feature = "test-support")]
+pub struct LifecycleHold<'a> {
+    _guard: tokio::sync::MutexGuard<'a, Option<Running>>,
+}
+
 struct ArcVerifier(SharedVerifier);
 impl SignatureVerifier for ArcVerifier {
     #[cfg(debug_assertions)]
@@ -214,6 +220,14 @@ impl ResidentComponent {
         }
         this.clean_leftover();
         Some(Arc::new(this))
+    }
+
+    /// Hold the lifecycle lock until the result is dropped. Tests only.
+    #[cfg(feature = "test-support")]
+    pub async fn hold_lifecycle_for_test(&self) -> LifecycleHold<'_> {
+        LifecycleHold {
+            _guard: self.op.lock().await,
+        }
     }
 
     fn installed_on_disk(&self) -> bool {
@@ -412,8 +426,14 @@ impl ResidentComponent {
         match self.launch().await {
             Ok((running, port)) => {
                 *op = Some(running);
-                self.set(ComponentState::Ready, None, Some(port));
-                self.shared().restarts.ready();
+                {
+                    // One lock: a crash the watcher sees right after must stay pending.
+                    let mut shared = self.shared();
+                    shared.state = ComponentState::Ready;
+                    shared.reason = None;
+                    shared.port = Some(port);
+                    shared.restarts.ready();
+                }
                 // The idle time counts from ready, not from the request to start.
                 self.touch_usage();
                 Ok(self.status())
@@ -427,6 +447,14 @@ impl ResidentComponent {
 
     async fn stop_inner(&self, kill_by: Option<Instant>) -> Result<ResidentStatus, ResidentError> {
         let mut op = self.op.lock().await;
+        // Crashed with a restart due: the process is already gone, so the stop is to call
+        // the restart off (also at shutdown).
+        if self.call_off_restart() {
+            if let Some(running) = op.take() {
+                let _ = running.task.await;
+            }
+            return Ok(self.status());
+        }
         self.transition(ComponentState::Stopping)?;
         self.finish_stop(&mut op, kill_by, None).await
     }
@@ -554,6 +582,7 @@ impl ResidentComponent {
                             shared.state = ComponentState::Failed;
                             shared.reason = Some(supervise::EXITED.into());
                             shared.port = None;
+                            shared.restarts.crashed();
                         }
                         crashed
                     };

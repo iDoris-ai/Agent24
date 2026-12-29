@@ -11,16 +11,19 @@
 //! component is `failed` with reason [`RESTARTING`]. Not restarted: a stop the kernel
 //! asked for (by hand, idle, or at shutdown: the state is `stopping` then, not `ready`),
 //! anything once the kernel is shutting down, and an `on_demand` component nothing holds
-//! a lease on or forwards a call to (the next `ensure` starts it).
+//! a lease on or forwards a call to (the next `ensure` starts it). A stop (by hand or at
+//! shutdown) while a restart is still due calls that restart off and leaves the component
+//! `stopped`; nothing is running then, so there is nothing to signal.
 //!
 //! **The process a previous kernel left behind.** Each started process is written to
 //! `<base>/process.json` (pid, process group, start time, executable) and the record is
 //! removed once the group is gone. When the component is created, a record that is still
-//! there means the kernel that wrote it did not stop its process. That process group is
-//! ended (SIGTERM, the lock's grace, SIGKILL) only when the pid is alive, has the recorded
-//! start time and process group, and runs the recorded executable, which lies in this
-//! component's `releases/`. Anything else is a reused pid: only the record goes. Processes
-//! are found by pid alone, never by name.
+//! there means the kernel that wrote it did not stop its process. Its process group is
+//! ended (SIGTERM, the lock's grace, SIGKILL) only when the recorded leader is still
+//! alive, has the recorded start time and process group, and runs the recorded executable,
+//! which lies in this component's `releases/`. Anything else, a leader that is already
+//! gone included, only loses the record: helpers a dead leader left in the group are not
+//! reached. Processes are found by pid alone, never by name.
 
 use std::{
     fs,
@@ -91,6 +94,9 @@ pub(super) struct Restarts {
     epoch: u64,
     failures: u32,
     ready_since: Option<Instant>,
+    /// A crash was seen and its restart loop has not settled yet: a stop now calls the
+    /// restart off instead of being refused.
+    pending: bool,
 }
 
 impl Restarts {
@@ -98,10 +104,17 @@ impl Restarts {
     pub(super) fn explicit_start(&mut self) {
         self.epoch += 1;
         self.failures = 0;
+        self.pending = false;
     }
 
     pub(super) fn ready(&mut self) {
         self.ready_since = Some(Instant::now());
+        self.pending = false;
+    }
+
+    /// The watcher saw the process of a `ready` component exit on its own.
+    pub(super) fn crashed(&mut self) {
+        self.pending = true;
     }
 }
 
@@ -127,6 +140,28 @@ impl ResidentComponent {
         true
     }
 
+    /// A stop that found the component `failed` with a restart still due: the restart is
+    /// called off and the component is `stopped`. Returns whether that was the case. The
+    /// caller holds the lifecycle lock, so no restart is starting a process right now.
+    pub(super) fn call_off_restart(&self) -> bool {
+        let mut shared = self.shared();
+        if shared.state != ComponentState::Failed || !shared.restarts.pending {
+            return false;
+        }
+        shared.restarts.explicit_start();
+        shared.state = ComponentState::Stopped;
+        shared.reason = None;
+        shared.port = None;
+        true
+    }
+
+    /// The restart loop ends for good: show `reason`, and a stop is an ordinary stop again.
+    fn settle(&self, epoch: u64, reason: &str) {
+        if self.restart_reason(epoch, reason) {
+            self.shared().restarts.pending = false;
+        }
+    }
+
     /// Called once the process of a `ready` component exited on its own and the state
     /// was set to `failed`. Boxed: the start it makes spawns the next watcher, which
     /// can call this again.
@@ -149,11 +184,11 @@ impl ResidentComponent {
         };
         loop {
             if !self.wants_restart() {
-                self.restart_reason(epoch, EXITED);
+                self.settle(epoch, EXITED);
                 return;
             }
             if failures >= policy.max_failures {
-                self.restart_reason(epoch, RESTART_GAVE_UP);
+                self.settle(epoch, RESTART_GAVE_UP);
                 return;
             }
             if !self.restart_reason(epoch, RESTARTING) {
@@ -167,7 +202,7 @@ impl ResidentComponent {
                 return;
             }
             if !self.wants_restart() {
-                self.restart_reason(epoch, EXITED);
+                self.settle(epoch, EXITED);
                 return;
             }
             if self.start_locked(&mut op).await.is_ok() {

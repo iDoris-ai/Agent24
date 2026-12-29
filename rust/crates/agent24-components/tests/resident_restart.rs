@@ -5,7 +5,7 @@
 
 use agent24_components::{
     ComponentState, ResidentComponent,
-    resident::{IDLE_STOPPED, RESTART_GAVE_UP, RestartPolicy, UsageTiming},
+    resident::{IDLE_STOPPED, RESTART_GAVE_UP, RESTARTING, RestartPolicy, UsageTiming},
 };
 use rustix::process::{Pid, Signal, kill_process};
 use std::{
@@ -347,4 +347,87 @@ async fn a_record_whose_pid_is_someone_else_only_loses_the_record() {
 
     kill9(stranger.pid);
     assert!(wait_gone(stranger.pid).await);
+}
+
+/// A wait long enough to stop the component inside it.
+const SLOW_RESTART: RestartPolicy = RestartPolicy {
+    backoff_first: Duration::from_secs(2),
+    backoff_max: Duration::from_secs(2),
+    max_failures: 3,
+    stable_after: Duration::from_secs(60),
+};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_while_a_restart_is_due_calls_it_off() {
+    let fixture = fixture_with(
+        &[Spec {
+            start: Some("background"),
+            ..Spec::new("bg", server())
+        }],
+        None,
+        |registry| registry.set_restart_policy(SLOW_RESTART),
+    )
+    .await;
+    let component = fixture.get("bg");
+
+    // By hand.
+    component.start().await.unwrap();
+    kill9(fixture.pids("bg")[0]);
+    wait_reason(&component, RESTARTING).await;
+    let status = component.stop().await.unwrap();
+    assert_eq!(
+        (status.state, status.reason),
+        (ComponentState::Stopped, None)
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(component.status().state, ComponentState::Stopped);
+    assert_eq!(fixture.pids("bg").len(), 1, "a process came back");
+    assert!(fixture.alive("bg").is_empty());
+
+    // At shutdown.
+    component.start().await.unwrap();
+    kill9(fixture.pids("bg")[1]);
+    wait_reason(&component, RESTARTING).await;
+    shutdown(&fixture).await;
+    assert_eq!(component.status().state, ComponentState::Stopped);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(component.status().state, ComponentState::Stopped);
+    assert_eq!(fixture.pids("bg").len(), 2, "a process came back");
+    assert!(fixture.alive("bg").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_while_a_stop_waits_for_the_lock_is_not_restarted() {
+    let fixture = restarting_fixture(
+        &[Spec {
+            start: Some("background"),
+            ..Spec::new("bg", server())
+        }],
+        None,
+    )
+    .await;
+    let component = fixture.get("bg");
+    component.start().await.unwrap();
+
+    // The stop queues on the lifecycle lock first; the restart, which needs the same
+    // lock, queues behind it (the lock is first come, first served).
+    let hold = component.hold_lifecycle_for_test().await;
+    let stopping = {
+        let component = component.clone();
+        tokio::spawn(async move { component.stop().await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    kill9(fixture.pids("bg")[0]);
+    wait_reason(&component, RESTARTING).await;
+    // Past the backoff: the restart is waiting for the lock too.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(hold);
+
+    let status = stopping.await.unwrap().unwrap();
+    assert_eq!(status.state, ComponentState::Stopped);
+    tokio::time::sleep(QUIET).await;
+    assert_eq!(component.status().state, ComponentState::Stopped);
+    assert_eq!(fixture.pids("bg").len(), 1, "a process came back");
+    assert!(fixture.alive("bg").is_empty());
+    shutdown(&fixture).await;
 }
