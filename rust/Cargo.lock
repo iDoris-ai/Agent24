@@ -156,6 +156,7 @@ dependencies = [
  "agent24-os-proc",
  "flate2",
  "fs2",
+ "getrandom 0.3.4",
  "reqwest",
  "rustix 1.1.6",
  "semver",
