@@ -143,7 +143,7 @@
     }
 
     #[tokio::test]
-    async fn recommendation_rejects_other_roles_and_returns_fallback_when_idoris_is_absent() {
+    async fn recommendation_rejects_other_roles_and_is_unavailable_when_idoris_is_absent() {
         let app = build_router(state().await);
         let request = |uri: &str| {
             Request::builder()
@@ -159,9 +159,10 @@
         let response = app.clone().oneshot(request("/api/v1/models/recommendation?role=chat")).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = body_json(response).await;
-        assert_eq!(body["source"], "fallback");
-        assert_eq!(body["recommendation"]["model_id"], "Qwen3-8B-4bit");
-        assert_eq!(body["recommendation"]["reason"], "idoris_unavailable");
+        assert_eq!(body["status"], "unavailable");
+        assert_eq!(body["reason"], "not_installed");
+        assert!(body["recommendation"].is_null());
+        assert!(!body.to_string().contains("Qwen3"), "{body}");
         let local = app.oneshot(request("/api/v1/models/local")).await.unwrap();
         assert_eq!(body_json(local).await["models"], serde_json::Value::Null);
     }
@@ -179,6 +180,55 @@
         ).await.unwrap().is_none());
     }
 
+    /// G1: without a recommendation nothing is saved and nothing is set on
+    /// the router; the seed asks to be retried instead of inventing a model.
+    #[tokio::test]
+    async fn no_recommendation_leaves_the_default_unset_and_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let kv = agent24_memory::KvStore::open(&dir.path().join("seed-none.db")).await.unwrap();
+        let router = ModelRouter::with_defaults(vec![]);
+        let poll = crate::default_model::seed_from_recommendation(&router, &kv, None).await;
+        assert_eq!(poll, crate::default_model::Poll::Retry);
+        assert_eq!(router.default_model(), None);
+        assert!(kv.fetch::<crate::default_model::SavedDefaultChatModel>(
+            crate::default_model::NAMESPACE, crate::default_model::KEY
+        ).await.unwrap().is_none());
+
+        // Once iDoris answers, the same path saves its installed pick.
+        let poll = crate::default_model::seed_from_recommendation(
+            &router, &kv, Some(serde_json::json!({"model_id":"from-idoris", "installed":true})),
+        ).await;
+        assert_eq!(poll, crate::default_model::Poll::Settled);
+        assert_eq!(router.default_model().as_deref(), Some("from-idoris"));
+    }
+
+    /// G1: first-run setup can outlast the old one-minute window. While the
+    /// managed iDoris is not serving, the seed keeps waiting and saves nothing.
+    #[tokio::test]
+    async fn startup_seed_waits_for_idoris_instead_of_giving_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let kv = agent24_memory::KvStore::open(&dir.path().join("seed-wait.db")).await.unwrap();
+        let router = std::sync::Arc::new(ModelRouter::with_defaults(vec![]));
+        let host = host_with_connection(dir.path(), router.clone(), Some("daily-model")).await;
+        assert_ne!(
+            host.status().await.state,
+            agent24_idoris::idoris_host::State::Running
+        );
+        // Virtual time only around the wait: the store's pool needs real time.
+        tokio::time::pause();
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_secs(600),
+            crate::default_model::seed_from_idoris(router.clone(), kv.clone(), Some(host)),
+        )
+        .await;
+        tokio::time::resume();
+        assert!(waited.is_err(), "the seed gave up before iDoris was serving");
+        assert_eq!(router.default_model(), None);
+        assert!(kv.fetch::<crate::default_model::SavedDefaultChatModel>(
+            crate::default_model::NAMESPACE, crate::default_model::KEY
+        ).await.unwrap().is_none());
+    }
+
     #[tokio::test]
     async fn installed_idoris_recommendation_seeds_only_an_empty_default() {
         let dir = tempfile::tempdir().unwrap();
@@ -188,7 +238,7 @@
         let router = ModelRouter::with_defaults(vec![]);
         let recommendation = serde_json::json!({"model_id":"Qwen3.8-27B-OptiQ-4bit", "installed":true});
         let selected = crate::default_model::seed_recommendation(
-            &kv, "idoris_http", &recommendation,
+            &kv, &recommendation,
         ).await.unwrap().unwrap();
         router.set_default_model(selected);
         assert_eq!(router.default_model().as_deref(), Some("Qwen3.8-27B-OptiQ-4bit"));
@@ -202,25 +252,24 @@
 
         crate::default_model::store_default(&kv, "UserChoice").await.unwrap();
         let ignored = crate::default_model::seed_recommendation(
-            &kv, "idoris_http", &recommendation,
+            &kv, &recommendation,
         ).await.unwrap();
         assert!(ignored.is_none());
         assert_eq!(router.default_model().as_deref(), Some("Qwen3.8-27B-OptiQ-4bit"));
     }
 
     #[tokio::test]
-    async fn fallback_or_uninstalled_recommendations_are_not_saved() {
+    async fn uninstalled_recommendations_are_not_saved() {
         let dir = tempfile::tempdir().unwrap();
         let kv = agent24_memory::KvStore::open(&dir.path().join("seed-fallback.db"))
             .await
             .unwrap();
-        for (source, recommendation) in [
-            ("fallback", serde_json::json!({"model_id":"Qwen3-8B-4bit", "installed":true})),
-            ("idoris_http", serde_json::json!({"model_id":"Qwen3-8B-4bit", "installed":false})),
-            ("idoris_http", serde_json::json!({"model_id":null, "installed":false})),
+        for recommendation in [
+            serde_json::json!({"model_id":"not-installed", "installed":false}),
+            serde_json::json!({"model_id":null, "installed":false}),
         ] {
             assert!(crate::default_model::seed_recommendation(
-                &kv, source, &recommendation,
+                &kv, &recommendation,
             ).await.unwrap().is_none());
         }
         assert!(kv.fetch::<crate::default_model::SavedDefaultChatModel>(
