@@ -5,7 +5,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { components } from '@agent24/api-client'
+import type { DocumentsComponents as components } from '@agent24/api-client'
 import type { Client } from './client'
 import { ContractError, conform } from './contract'
 import type { Sample } from './samples'

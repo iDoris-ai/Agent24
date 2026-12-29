@@ -1091,26 +1091,24 @@ fn saved_revision(payload: Option<&serde_json::Value>) -> Option<SavedRevision> 
     })
 }
 
-/// The documents operations that only read.
-const DOCUMENT_READS: &[&str] = &[
-    "list",
-    "get",
-    "paragraphs",
-    "compare",
-    "preflight",
-    "fields",
-    "read_range",
-    "find",
-    "extract",
-    "job_get",
-];
-
-fn is_document_write(tool: &str) -> bool {
-    tool.strip_prefix("documents.")
-        .is_some_and(|op| !DOCUMENT_READS.contains(&op))
+/// Whether the module tool `tool` (`module.operation`) writes: the loaded
+/// module's manifest declares it anything but `risk: read` (COMPONENT-SPEC
+/// 乙.8: told by the declaration, not by the tool's name). A tool no loaded
+/// module declares is not taken for a write.
+/// `card_of(module, operation)` is the loaded module's card for that tool.
+fn declared_write(
+    card_of: impl Fn(&str, &str) -> Option<crate::consent_routes::ToolCardSource>,
+    tool: &str,
+) -> bool {
+    tool.split_once('.')
+        .and_then(|(module, operation)| card_of(module, operation))
+        .is_some_and(|card| card.declares_write())
 }
 
-fn run_documents(messages: &[agent24_store::RunMessage]) -> Option<RunDocuments> {
+fn run_documents(
+    messages: &[agent24_store::RunMessage],
+    is_document_write: &dyn Fn(&str) -> bool,
+) -> Option<RunDocuments> {
     // PR-Daemon #1986 Low 1: a model may reuse a tool_call id across turns, so
     // each result is paired with the call of that id seen most recently before
     // it, in thread order, never with a later one.
@@ -1273,7 +1271,14 @@ pub async fn get_run(State(state): State<AppState>, Path(id): Path<String>) -> R
     match state.store.get_run(&id).await {
         Ok(Some(run)) => {
             let documents = match state.store.list_run_messages(&run.id).await {
-                Ok(messages) => run_documents(&messages),
+                Ok(messages) => run_documents(&messages, &|tool| {
+                    declared_write(
+                        |module, operation| {
+                            state.module_tool_cards.as_ref()?.card_of(module, operation)
+                        },
+                        tool,
+                    )
+                }),
                 Err(err) => return map_store_error(err),
             };
             let knowledge = match run.input.knowledge_binding_id {
@@ -1830,8 +1835,101 @@ mod skill_run_tests {
 
 #[cfg(test)]
 mod documents_tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
     use serde_json::json;
+
+    /// The bundled Documents module's cards, made from its real manifest the
+    /// way the daemon makes them at startup.
+    fn documents_cards() -> Vec<crate::consent_routes::ToolCardSource> {
+        let manifest = agent24_domain::DomainOsManifest::from_yaml(include_str!(
+            "../../agent24-documents/domain-os.yml"
+        ))
+        .unwrap();
+        manifest
+            .tools()
+            .iter()
+            .map(|declaration| crate::consent_routes::ToolCardSource {
+                summary: agent24_policy::tool_summary::module_tool_summary(
+                    manifest.name(),
+                    manifest.version(),
+                    declaration,
+                ),
+                resource_kinds: declaration.resource_kinds().to_vec(),
+                takes_grants: false,
+                host_read: false,
+            })
+            .collect()
+    }
+
+    /// The daemon's judgement, over the Documents module's declarations.
+    fn is_document_write(tool: &str) -> bool {
+        let cards = documents_cards();
+        declared_write(
+            |module, operation| {
+                cards
+                    .iter()
+                    .find(|c| c.summary.module == module && c.summary.op == operation)
+                    .cloned()
+            },
+            tool,
+        )
+    }
+
+    fn run_documents(messages: &[agent24_store::RunMessage]) -> Option<RunDocuments> {
+        super::run_documents(messages, &is_document_write)
+    }
+
+    /// DK-3: the name list `runs.rs` used before the declared `risk` replaced
+    /// it, kept here only to show the two agree tool by tool.
+    const OLD_DOCUMENT_READS: &[&str] = &[
+        "list",
+        "get",
+        "paragraphs",
+        "compare",
+        "preflight",
+        "fields",
+        "read_range",
+        "find",
+        "extract",
+        "job_get",
+    ];
+
+    fn old_is_document_write(tool: &str) -> bool {
+        tool.strip_prefix("documents.")
+            .is_some_and(|op| !OLD_DOCUMENT_READS.contains(&op))
+    }
+
+    /// DK-3: for every tool the Documents manifest declares, and every name
+    /// the old list held, the declared `risk` tells read from write exactly
+    /// as the old name list did.
+    #[test]
+    fn declared_risk_agrees_with_the_old_name_list_tool_by_tool() {
+        let cards = documents_cards();
+        assert_eq!(cards.len(), 10);
+        let mut writes = Vec::new();
+        for card in &cards {
+            let tool = format!("{}.{}", card.summary.module, card.summary.op);
+            assert_eq!(
+                is_document_write(&tool),
+                old_is_document_write(&tool),
+                "{tool}"
+            );
+            if is_document_write(&tool) {
+                writes.push(card.summary.op.clone());
+            }
+        }
+        assert_eq!(writes, ["compose", "patch", "fill", "delete"]);
+        for op in OLD_DOCUMENT_READS {
+            let tool = format!("documents.{op}");
+            assert_eq!(
+                is_document_write(&tool),
+                old_is_document_write(&tool),
+                "{tool}"
+            );
+        }
+    }
 
     fn msg(
         role: &str,
