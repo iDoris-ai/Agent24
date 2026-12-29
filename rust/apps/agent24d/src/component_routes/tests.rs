@@ -6218,7 +6218,7 @@ async fn builtin_package_row_card_and_fingerprint_are_frozen() {
         ("squatted", vec![squatter]),
     ];
     for (label, reports) in cases {
-        let (mut state, host, _) = server_tests::capability_state().await;
+        let (mut state, host) = server_tests::capability_state().await;
         state.os_reports = Arc::new(reports);
         let declaration = os_kernel_declaration(&state, "documents").map(|d| {
             json!({
