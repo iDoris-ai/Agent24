@@ -6106,7 +6106,7 @@ fn t8_each_integrity_reason_is_host_only() {
 /// enabled one (here one that cannot start, so nothing real is spawned).
 #[tokio::test]
 async fn mcp_discovery_route_answers_404_409_and_202() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let cancel = CancellationToken::new();
     let targets = [
         crate::mcp::McpTarget {
