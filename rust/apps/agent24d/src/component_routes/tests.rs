@@ -1232,11 +1232,12 @@ fn documents_that_are_not_mounted_keep_static_denials_only() {
         MountOutcome::Degraded("disk".into()),
     ] {
         let report = report_with(outcome.clone(), "0.2.0", vec![]);
-        let item = documents_shown(
+        let item = package_shown(
+            "documents",
             Some(&report),
             Some(&outcome),
             None,
-            documents_catalog::DocumentsCatalog::embedded(),
+            package_catalog::PackageCatalog::embedded("documents"),
         );
         let value = serde_json::to_value(&item).unwrap();
         assert!(!has_no_channel(&value), "{outcome:?} {value}");
@@ -1245,16 +1246,22 @@ fn documents_that_are_not_mounted_keep_static_denials_only() {
 
     let mut startup = report_with(MountOutcome::Mounted, "0.2.0", vec![]);
     startup.granted = vec!["events".into()];
-    let stopped = documents_shown(
+    let stopped = package_shown(
+        "documents",
         Some(&startup),
         Some(&MountOutcome::Disabled),
         None,
-        documents_catalog::DocumentsCatalog::embedded(),
+        package_catalog::PackageCatalog::embedded("documents"),
     );
     let stopped = serde_json::to_value(&stopped).unwrap();
     assert!(!has_no_channel(&stopped), "{stopped}");
 
-    let absent = documents_from(None, None, documents_catalog::DocumentsCatalog::embedded());
+    let absent = package_from(
+        "documents",
+        None,
+        None,
+        package_catalog::PackageCatalog::embedded("documents"),
+    );
     let absent = serde_json::to_value(&absent).unwrap();
     assert_eq!(absent["declared"]["kernel"], json!(["events", "models"]));
     assert_eq!(absent["denied"], json!([]));
@@ -4623,7 +4630,7 @@ fn failure() -> agent24_os_proto::failure::RunFailure {
 
 #[test]
 fn documents_d9_catalog_parses_the_module_tools() {
-    let catalog = documents_catalog::DocumentsCatalog::embedded().unwrap();
+    let catalog = package_catalog::PackageCatalog::embedded("documents").unwrap();
     assert_eq!(catalog.id, "documents");
     assert_eq!(catalog.version, "0.2.0");
     assert_eq!(catalog.name.en, "Documents");
@@ -4636,18 +4643,18 @@ fn documents_d9_catalog_parses_the_module_tools() {
         serde_json::from_str(include_str!("../../../agent24-documents/component.json")).unwrap();
     with_op["requires"]["operations"] = json!(["models.read"]);
     assert!(
-        documents_catalog::DocumentsCatalog::load(Some(&with_op.to_string())).is_ok(),
+        package_catalog::PackageCatalog::load("documents", Some(&with_op.to_string())).is_ok(),
         "a canonical Operation name is a valid requires.operations entry"
     );
     with_op["requires"]["operations"] = json!(["models/read"]);
     assert!(
-        documents_catalog::DocumentsCatalog::load(Some(&with_op.to_string())).is_err(),
+        package_catalog::PackageCatalog::load("documents", Some(&with_op.to_string())).is_err(),
         "a slash alias is not a canonical operation name"
     );
     for op in ["skills.read", "skills.install", "skills.activate"] {
         with_op["requires"]["operations"] = json!([op]);
         assert!(
-            documents_catalog::DocumentsCatalog::load(Some(&with_op.to_string())).is_err(),
+            package_catalog::PackageCatalog::load("documents", Some(&with_op.to_string())).is_err(),
             "a component lock cannot grant {op}"
         );
     }
@@ -4675,7 +4682,7 @@ fn documents_d9_catalog_parses_the_module_tools() {
     );
     assert_eq!(sorted_tools(catalog.tool_names()), DOC_TOOLS);
     assert_eq!(dispatched_tool_names(), DOC_TOOLS);
-    let item = documents_from(None, None, Ok(catalog));
+    let item = package_from("documents", None, None, Ok(catalog));
     assert_eq!(item.form, Form::Resident);
     assert_eq!(item.state, ComponentState::Absent);
     assert_eq!(item.version.as_deref(), Some("0.2.0"));
@@ -4700,34 +4707,37 @@ fn documents_d9_catalog_parses_the_module_tools() {
 
 #[test]
 fn documents_d9_missing_or_broken_catalog_is_an_error() {
-    use documents_catalog::DocumentsCatalog;
+    use package_catalog::PackageCatalog;
     assert!(matches!(
-        DocumentsCatalog::load(None),
-        Err(documents_catalog::CatalogError::Missing)
+        PackageCatalog::load("documents", None),
+        Err(package_catalog::CatalogError::Missing)
     ));
     for raw in ["", "   ", "{", "[]", "null", "{}"] {
-        assert!(DocumentsCatalog::load(Some(raw)).is_err(), "{raw}");
+        assert!(
+            PackageCatalog::load("documents", Some(raw)).is_err(),
+            "{raw}"
+        );
     }
     let raw = include_str!("../../../agent24-documents/component.json");
     let mut value: Value = serde_json::from_str(raw).unwrap();
     let provides = value.as_object_mut().unwrap().remove("provides").unwrap();
     value["capabilities"] = provides;
     assert!(
-        DocumentsCatalog::load(Some(&value.to_string())).is_err(),
+        PackageCatalog::load("documents", Some(&value.to_string())).is_err(),
         "capabilities is not a catalog field"
     );
     let mut value: Value = serde_json::from_str(raw).unwrap();
     value["provides"][0]["id"] = json!("A");
-    assert!(DocumentsCatalog::load(Some(&value.to_string())).is_err());
+    assert!(PackageCatalog::load("documents", Some(&value.to_string())).is_err());
     let mut value: Value = serde_json::from_str(raw).unwrap();
     value["provides"][0]["tools"] = json!([]);
-    assert!(DocumentsCatalog::load(Some(&value.to_string())).is_err());
+    assert!(PackageCatalog::load("documents", Some(&value.to_string())).is_err());
     let mut value: Value = serde_json::from_str(raw).unwrap();
     value["skills"] = json!([{"id": "later"}]);
-    assert!(DocumentsCatalog::load(Some(&value.to_string())).is_err());
+    assert!(PackageCatalog::load("documents", Some(&value.to_string())).is_err());
     let mut value: Value = serde_json::from_str(raw).unwrap();
     value["extra"] = json!(1);
-    assert!(DocumentsCatalog::load(Some(&value.to_string())).is_err());
+    assert!(PackageCatalog::load("documents", Some(&value.to_string())).is_err());
 
     // One mutation per validate() guard. Dropping that guard makes this case Ok.
     type CatalogCase = (&'static str, fn(&mut Value));
@@ -4785,7 +4795,7 @@ fn documents_d9_missing_or_broken_catalog_is_an_error() {
         let mut value: Value = serde_json::from_str(raw).unwrap();
         mutate(&mut value);
         assert!(
-            DocumentsCatalog::load(Some(&value.to_string())).is_err(),
+            PackageCatalog::load("documents", Some(&value.to_string())).is_err(),
             "{label} accepted: {value}"
         );
     }
@@ -4793,8 +4803,8 @@ fn documents_d9_missing_or_broken_catalog_is_an_error() {
 
 #[test]
 fn documents_d9_broken_catalog_degrades_without_panic() {
-    let broken = documents_catalog::DocumentsCatalog::load(None);
-    let absent = documents_from(None, None, broken);
+    let broken = package_catalog::PackageCatalog::load("documents", None);
+    let absent = package_from("documents", None, None, broken);
     assert_eq!(absent.state, ComponentState::Absent);
     assert!(absent.provides.is_empty());
     assert!(absent.version.is_none());
@@ -4803,10 +4813,11 @@ fn documents_d9_broken_catalog_degrades_without_panic() {
     assert!(absent.form.allows(absent.state));
 
     let report = mount_report(MountOutcome::Mounted);
-    let running = documents_from(
+    let running = package_from(
+        "documents",
         Some(&report),
         Some(&Supervised::Running),
-        documents_catalog::DocumentsCatalog::load(Some("{")),
+        package_catalog::PackageCatalog::load("documents", Some("{")),
     );
     assert_eq!(running.state, ComponentState::Ready);
     assert_eq!(running.version.as_deref(), Some("9.9.9"));
@@ -4819,10 +4830,11 @@ fn documents_d9_broken_catalog_degrades_without_panic() {
         delay: Duration::from_secs(1),
         last: failure(),
     };
-    let retrying = documents_from(
+    let retrying = package_from(
+        "documents",
         Some(&report),
         Some(&backoff),
-        documents_catalog::DocumentsCatalog::load(Some("")),
+        package_catalog::PackageCatalog::load("documents", Some("")),
     );
     assert_eq!(retrying.state, ComponentState::Failed);
     assert_eq!(retrying.reason.as_deref(), Some("restarting"));
@@ -4930,13 +4942,13 @@ fn documents_d9_states_stay_in_the_resident_subset() {
             Some("refused"),
         ),
     ];
-    assert_eq!(documents_form(), Form::Resident);
+    assert_eq!(builtin_package_form(), Form::Resident);
     for (outcome, live, want, reason) in cases {
-        let (state, got, detail) = documents_mapped(&outcome, live.as_ref());
+        let (state, got, detail) = os_mapped(&outcome, live.as_ref());
         assert_eq!(state, want, "{outcome:?}");
         assert_eq!(got, reason, "{outcome:?}");
         assert!(
-            documents_form().allows(state),
+            builtin_package_form().allows(state),
             "{state:?} is outside the resident subset"
         );
         if matches!(
@@ -4947,10 +4959,11 @@ fn documents_d9_states_stay_in_the_resident_subset() {
         }
     }
     let report = mount_report_at(MountOutcome::Mounted, "0.2.0");
-    let item = documents_from(
+    let item = package_from(
+        "documents",
         Some(&report),
         Some(&Supervised::Running),
-        documents_catalog::DocumentsCatalog::embedded(),
+        package_catalog::PackageCatalog::embedded("documents"),
     );
     assert_eq!(item.state, ComponentState::Ready);
     assert_eq!(item.version.as_deref(), Some("0.2.0"));
@@ -5483,10 +5496,11 @@ fn declared(id: &str, tools: Vec<String>) -> crate::component_manifest::CapProvi
 }
 
 fn running(report: &crate::domain::MountReport) -> Item {
-    documents_from(
+    package_from(
+        "documents",
         Some(report),
         Some(&Supervised::Running),
-        documents_catalog::DocumentsCatalog::embedded(),
+        package_catalog::PackageCatalog::embedded("documents"),
     )
 }
 
@@ -5525,7 +5539,12 @@ fn documents_version_is_the_runtime_and_the_catalog_is_the_expectation() {
 
     // No report: nothing is running to compare. The catalog's version is shown
     // and the state stays `absent`.
-    let none = documents_from(None, None, documents_catalog::DocumentsCatalog::embedded());
+    let none = package_from(
+        "documents",
+        None,
+        None,
+        package_catalog::PackageCatalog::embedded("documents"),
+    );
     assert_eq!(none.state, ComponentState::Absent);
     assert_eq!(none.version.as_deref(), Some("0.2.0"));
     assert_eq!(none.detail.as_ref().unwrap()["expected_version"], "0.2.0");
@@ -5584,10 +5603,11 @@ fn a_documents_tool_mismatch_overrides_only_a_live_reading() {
             "0.2.0",
             vec![declared("documents", vec![])],
         );
-        let item = documents_from(
+        let item = package_from(
+            "documents",
             Some(&report),
             live.as_ref(),
-            documents_catalog::DocumentsCatalog::embedded(),
+            package_catalog::PackageCatalog::embedded("documents"),
         );
         assert_eq!(item.state, want, "{outcome:?} {live:?}");
         let flagged = item.reason.as_deref() == Some("component_contract_mismatch");
@@ -5712,7 +5732,7 @@ fn the_shipped_documents_manifest_matches_the_catalog() {
     ))
     .unwrap();
     let d9 = crate::component_manifest::OsD9::from_manifest(&manifest);
-    let catalog = documents_catalog::DocumentsCatalog::embedded().unwrap();
+    let catalog = package_catalog::PackageCatalog::embedded("documents").unwrap();
     let checked = catalog.check(Some(manifest.version()), Some(&d9.provides));
     assert_eq!(checked.mismatch, None);
     assert!(checked.unavailable.is_empty());
@@ -6152,4 +6172,301 @@ async fn mcp_discovery_route_answers_404_409_and_202() {
     assert_eq!(body["state"], "starting");
     assert_eq!(body["started"], true);
     cancel.cancel();
+}
+
+// ---- DK-1: the built-in package row, consent fingerprint and card, frozen ----
+
+/// Card `isolated` and row `isolation` for this package on the current host.
+/// Both come from [`isolation_here`] for an OS module (seatbelt only on macOS).
+fn package_sandbox_here() -> (bool, Value) {
+    let isolated = matches!(
+        isolation_here(ComponentClass::OsModule),
+        Isolation::Isolated { .. }
+    );
+    let isolation =
+        serde_json::to_value(component_isolation(ComponentClass::OsModule, isolated)).unwrap();
+    (isolated, isolation)
+}
+
+/// The snapshot freezes the macOS sandbox. Check each live `isolated` flag and
+/// `isolation` object against this host, then rewrite them to that macOS value
+/// so the rest of the document is still compared byte for byte.
+fn freeze_package_sandbox(actual: &mut Value, expected: &Value) {
+    let (isolated_here, live) = package_sandbox_here();
+    let frozen = serde_json::to_value(component_isolation(ComponentClass::OsModule, true)).unwrap();
+    let (cards, rows) = rewrite_package_sandbox(actual, isolated_here, &live, &frozen);
+    let (expected_cards, expected_rows) = count_frozen_sandbox(expected, &frozen);
+    assert_eq!(cards, expected_cards, "consent-card isolated flags");
+    assert_eq!(rows, expected_rows, "package-row isolation objects");
+    assert!(cards > 0, "no consent-card isolated flags");
+    assert!(rows > 0, "no package-row isolation objects");
+}
+
+fn rewrite_package_sandbox(
+    value: &mut Value,
+    isolated_here: bool,
+    live: &Value,
+    frozen: &Value,
+) -> (usize, usize) {
+    let mut cards = 0;
+    let mut rows = 0;
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                let (nested_cards, nested_rows) =
+                    rewrite_package_sandbox(item, isolated_here, live, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Object(map) => {
+            if let Some(flag) = map.get_mut("isolated") {
+                assert_eq!(flag, &Value::Bool(isolated_here));
+                *flag = Value::Bool(true);
+                cards += 1;
+            }
+            if let Some(isolation) = map.get_mut("isolation") {
+                assert_eq!(isolation, live);
+                *isolation = frozen.clone();
+                rows += 1;
+            }
+            for (key, child) in map.iter_mut() {
+                if key == "isolated" || key == "isolation" {
+                    continue;
+                }
+                let (nested_cards, nested_rows) =
+                    rewrite_package_sandbox(child, isolated_here, live, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+    (cards, rows)
+}
+
+/// Every snapshotted `isolated` is `true` and every `isolation` is the macOS
+/// seatbelt object. Returns how many of each the snapshot holds.
+fn count_frozen_sandbox(value: &Value, frozen: &Value) -> (usize, usize) {
+    let mut cards = 0;
+    let mut rows = 0;
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                let (nested_cards, nested_rows) = count_frozen_sandbox(item, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Object(map) => {
+            if let Some(flag) = map.get("isolated") {
+                assert_eq!(flag, &Value::Bool(true));
+                cards += 1;
+            }
+            if let Some(isolation) = map.get("isolation") {
+                assert_eq!(isolation, frozen);
+                rows += 1;
+            }
+            for (key, child) in map {
+                if key == "isolated" || key == "isolation" {
+                    continue;
+                }
+                let (nested_cards, nested_rows) = count_frozen_sandbox(child, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+    (cards, rows)
+}
+
+/// What `GET /components`, the consent card and the fingerprint inputs show
+/// for the built-in package, across absent / mounted / refused / squatted.
+/// Captured before the row code was made generic (DK-1) and compared byte for
+/// byte since. Regenerate with `A24_WRITE_PACKAGE_SNAPSHOT=<path>` only when the
+/// output is meant to change. The card's `isolated` and the row's `isolation`
+/// follow this host's sandbox, so they are checked and then rewritten to the
+/// macOS snapshot before the byte compare.
+#[tokio::test]
+async fn builtin_package_row_card_and_fingerprint_are_frozen() {
+    let mut scenarios = Vec::new();
+    let mut squatter = os_report(
+        "documents",
+        MountOutcome::RefusedFor(
+            crate::domain::RefusalReason::ReservedComponentName,
+            "squat".into(),
+        ),
+        d9("documents", false, "squat-tasks", &["events"]),
+    );
+    squatter.version = "7.7.7".into();
+    let mut granted = report_with(
+        MountOutcome::Mounted,
+        "0.2.0",
+        vec![declared("documents", vec![])],
+    );
+    granted.granted = vec!["events".into()];
+    let cases: Vec<(&str, Vec<crate::domain::MountReport>)> = vec![
+        ("absent", vec![]),
+        ("mounted", vec![granted]),
+        (
+            "drifted",
+            vec![report_with(
+                MountOutcome::Mounted,
+                "9.9.9",
+                vec![declared("other-cap", vec![])],
+            )],
+        ),
+        (
+            "refused",
+            vec![report_with(
+                MountOutcome::Refused("dup".into()),
+                "0.2.0",
+                vec![],
+            )],
+        ),
+        (
+            "no_d9",
+            vec![mount_report_at(MountOutcome::Mounted, "0.2.0")],
+        ),
+        ("squatted", vec![squatter]),
+    ];
+    for (label, reports) in cases {
+        let (mut state, host) = server_tests::capability_state().await;
+        state.os_reports = Arc::new(reports);
+        let declaration = os_kernel_declaration(&state, "documents").map(|d| {
+            json!({
+                "kernel": d.kernel, "operations": d.operations, "version": d.version,
+                "team": d.team, "exempt": d.exempt,
+                "fingerprint": crate::kernel_consent::fingerprint(&d.kernel, &d.operations),
+            })
+        });
+        let app = build_router(state);
+        let (_, full) = call(&app, Method::GET, GET, Some(&host), "").await;
+        let rows: Vec<Value> = full["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["id"].as_str().is_some_and(|id| id.contains("documents")))
+            .cloned()
+            .collect();
+        let (card_status, card) = call(
+            &app,
+            Method::GET,
+            "/api/v1/os/documents/kernel-consent",
+            Some(&host),
+            "",
+        )
+        .await;
+        scenarios.push(json!({
+            "case": label,
+            "rows": rows,
+            "declaration": declaration,
+            "card_status": card_status.as_u16(),
+            "card": card,
+        }));
+    }
+    let mut actual = json!({
+        "operations": kernel_consent_operations("documents"),
+        "operations_other": kernel_consent_operations("sin90"),
+        "scenarios": scenarios,
+    });
+    if let Ok(path) = std::env::var("A24_WRITE_PACKAGE_SNAPSHOT") {
+        std::fs::write(path, serde_json::to_string_pretty(&actual).unwrap()).unwrap();
+        return;
+    }
+    let expected: Value = serde_json::from_str(include_str!("snapshots/package_row.json")).unwrap();
+    freeze_package_sandbox(&mut actual, &expected);
+    assert_eq!(actual, expected);
+}
+
+/// The built-in package row comes from the identity directory plus a catalog,
+/// not from a name in the daemon: a fixture id reserved as a package, with a
+/// catalog, is listed and gets the same row as Documents, name for name.
+#[tokio::test]
+async fn a_reserved_package_with_a_catalog_gets_the_builtin_package_row() {
+    use agent24_components::identity::{Origin, Reserved};
+    const FIXTURE: &str = "fixture-pkg";
+    let fixture_catalog =
+        include_str!("../../../agent24-documents/component.json").replace("documents", FIXTURE);
+    let (mut state, ..) = server_tests::capability_state().await;
+    state.identity = Arc::new(IdentityDirectory::from_sources(
+        state
+            .identity
+            .all_reserved()
+            .cloned()
+            .chain(std::iter::once(Reserved {
+                id: FIXTURE.into(),
+                origin: Origin::Package {
+                    dir_name: FIXTURE.into(),
+                },
+                provides: vec![FIXTURE.into()],
+                source: "test fixture".into(),
+            })),
+    ));
+    let with_fixture = |id: &str| id == FIXTURE || has_embedded_catalog(id);
+    assert_eq!(
+        builtin_packages(&state.identity, with_fixture),
+        ["documents", FIXTURE]
+    );
+    // Reserved alone, or a catalog alone, is not a built-in package.
+    assert_eq!(
+        builtin_packages(&state.identity, has_embedded_catalog),
+        ["documents"]
+    );
+    assert_eq!(
+        builtin_packages(crate::component_manifest::embedded_identity(), with_fixture),
+        ["documents"]
+    );
+
+    let renamed = |row: &Item| {
+        serde_json::to_string(row)
+            .unwrap()
+            .replace("documents", FIXTURE)
+    };
+    let fixture_report = |mut report: crate::domain::MountReport| {
+        report.name = FIXTURE.into();
+        report.namespace = format!("/api/v1/{FIXTURE}");
+        if let Some(d9) = report.d9.as_mut() {
+            d9.name = FIXTURE.into();
+            for provide in &mut d9.provides {
+                provide.id = provide.id.replace("documents", FIXTURE);
+                for tool in &mut provide.tools {
+                    *tool = tool.replace("documents", FIXTURE);
+                }
+            }
+        }
+        report
+    };
+    let mounted = || {
+        report_with(
+            MountOutcome::Mounted,
+            "9.9.9",
+            vec![declared("documents", vec!["documents.list".into()])],
+        )
+    };
+    for reports in [
+        vec![],
+        vec![mounted()],
+        vec![mount_report_at(MountOutcome::Disabled, "0.2.0")],
+    ] {
+        let fixture_reports: Vec<_> = reports.iter().cloned().map(fixture_report).collect();
+        let documents = package_item(
+            &state,
+            &reports,
+            "documents",
+            package_catalog::PackageCatalog::embedded("documents"),
+        );
+        let fixture = package_item(
+            &state,
+            &fixture_reports,
+            FIXTURE,
+            package_catalog::PackageCatalog::load(FIXTURE, Some(&fixture_catalog)),
+        );
+        assert_eq!(fixture.id, FIXTURE);
+        assert_eq!(
+            serde_json::to_string(&fixture).unwrap(),
+            renamed(&documents)
+        );
+    }
 }
