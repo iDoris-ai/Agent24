@@ -133,6 +133,8 @@ N5 的「单数还是复数」无法由机器判断，归评审；其余规则�
 
 `/documents/documents`、`/documents/documents/{document_id}`、`/documents/documents/{document_id}/find`、`/documents/documents/{document_id}/extractions`、`/documents/documents/{document_id}/revisions/{revision}/text`、`/documents/documents/{document_id}/revisions/{revision}/pages/{page}`。起点 `protocol/openapi.yaml:2310`。
 
+2026-12-29 更新（COMPONENT-SPEC-v1 甲.2/乙.8）：`/documents/*` 的 14 条路径及只被它们使用的 schema 已从 `protocol/openapi.yaml` 搬到模块自己的契约 `rust/apps/agent24-documents/openapi.yaml`，不再列在 `MODULE_SURFACE_PATHS`；运行时仍由内核通用模块代理转发 `/api/v1/documents/*`。本节的叠词例外随之以模块契约为准。
+
 ### 4.3 N3：不合规的参数名（11 条）
 
 | 路径 | 不合规参数 |

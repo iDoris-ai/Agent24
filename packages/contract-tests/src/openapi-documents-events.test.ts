@@ -17,7 +17,7 @@ let schemas: Record<string, any>
 const NAMES = ['DocumentsJobProgressEvent', 'DocumentsJobFinishedEvent', 'DocumentsDocumentImportedEvent', 'DocumentsRevisionCommittedEvent']
 
 beforeAll(() => {
-  const openapi = parse(readFileSync(join(repoRoot, 'protocol', 'openapi.yaml'), 'utf8')) as Record<string, any>
+  const openapi = parse(readFileSync(join(repoRoot, 'rust', 'apps', 'agent24-documents', 'openapi.yaml'), 'utf8')) as Record<string, any>
   schemas = openapi.components.schemas
   const ajv = new Ajv2020.default({ strict: false, allErrors: true })
   addFormats.default(ajv)

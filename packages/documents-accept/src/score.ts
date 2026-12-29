@@ -2,7 +2,7 @@
 // and the comparison of values (acceptance README §4.2, §4.3). Anchors are
 // judged apart from this (§4.4).
 
-import type { components } from '@agent24/api-client'
+import type { DocumentsComponents as components } from '@agent24/api-client'
 import type { GoldCandidate, GoldField } from './samples'
 import { l2 } from './text'
 

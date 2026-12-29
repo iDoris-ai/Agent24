@@ -1,4 +1,4 @@
-// The contract's schemas are read from protocol/openapi.yaml and compiled on
+// The contract's schemas are read from rust/apps/agent24-documents/openapi.yaml and compiled on
 // first use, once per test file (src/contract.ts). Done here, before the
 // tests, that cost is not carried by whichever test first checks an answer:
 // on a busy machine it alone took that test past its 5 s.

@@ -2,7 +2,7 @@
 // each sample, then the scoring of what extraction said. Nothing is written
 // here; the report is made from what this returns.
 
-import type { components } from '@agent24/api-client'
+import type { DocumentsComponents as components } from '@agent24/api-client'
 import { type AnchorScore, fieldAnchors } from './anchors'
 import { type CheckResult, type JobWait, checkCapabilities, checkGet, checkImport } from './checks'
 import type { Client } from './client'
