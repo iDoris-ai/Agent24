@@ -35,7 +35,7 @@ use agent24_components::{ComponentState, Form};
 use agent24_protocol::state_file::AuthMode;
 
 pub(crate) mod content;
-mod documents_catalog;
+mod package_catalog;
 
 /// A desktop report is believed for this long. The desktop re-sends on a timer (C3b), so a
 /// silent desktop (crashed, quit) reads as "not reporting" rather than as a stale `ready`.
@@ -155,15 +155,28 @@ fn isolation_here(class: ComponentClass) -> Isolation {
     component_isolation(class, cfg!(target_os = "macos"))
 }
 
-/// Operations in the consent fingerprint. Documents uses the catalog.
-/// Every other package has none. Mount, show, and grant all call this.
+/// Operations in the consent fingerprint. A package with a compiled-in catalog
+/// uses the catalog's. Every other package has none. Mount, show, and grant all
+/// call this.
 pub(crate) fn kernel_consent_operations(name: &str) -> Vec<String> {
-    if name != "documents" {
-        return Vec::new();
-    }
-    documents_catalog::DocumentsCatalog::embedded()
+    package_catalog::PackageCatalog::embedded(name)
         .map(|catalog| catalog.requires.operations)
         .unwrap_or_default()
+}
+
+/// The reserved domain packages whose catalog is compiled into the daemon
+/// (COMPONENT-SPEC-v1 甲.4): a `Package` reservation in the identity directory
+/// plus an entry `has_catalog` finds. Each gets the row [`package_item`] builds.
+fn builtin_packages(identity: &IdentityDirectory, has_catalog: impl Fn(&str) -> bool) -> Vec<&str> {
+    identity
+        .ids_with_origin(OriginKind::Package)
+        .into_iter()
+        .filter(|id| has_catalog(id))
+        .collect()
+}
+
+fn has_embedded_catalog(id: &str) -> bool {
+    crate::component_manifest::package_catalog_text(id).is_some()
 }
 
 /// OS package classification. A name with no recorded team is `None` on
@@ -183,8 +196,9 @@ fn kernel_consent_of(state: &AppState, name: &str) -> crate::kernel_consent::Ker
 }
 
 /// The declaration the consent card and `GET /components` both fingerprint.
-/// Documents uses the catalog's operations (and its kernel when no manifest
-/// was read). Other packages use the mounted D9 kernel and no operations.
+/// A built-in package ([`builtin_packages`]) uses its catalog's operations (and
+/// its kernel when no manifest was read). Other packages use the mounted D9
+/// kernel and no operations.
 pub(crate) struct OsKernelDeclaration {
     pub kernel: Vec<String>,
     pub operations: Vec<String>,
@@ -206,11 +220,9 @@ pub(crate) fn os_kernel_declaration(state: &AppState, name: &str) -> Option<OsKe
         team.as_deref(),
         cfg!(target_os = "macos"),
     ) == crate::kernel_consent::KernelConsentClass::Exempt;
-    if name == "documents" {
-        let catalog = documents_catalog::DocumentsCatalog::embedded().ok();
-        let report = reports
-            .iter()
-            .find(|report| report.name == "documents" && !squats_builtin_name(&report.outcome));
+    if builtin_packages(&state.identity, has_embedded_catalog).contains(&name) {
+        let catalog = package_catalog::PackageCatalog::embedded(name).ok();
+        let report = package_report(&reports, name);
         let kernel = if let Some(d9) = report.and_then(|report| report.d9.as_ref()) {
             d9.requires_kernel.clone()
         } else {
@@ -827,39 +839,12 @@ fn attach_items_from(
         .collect()
 }
 
-/// Documents runs as a supervised out-of-process domain OS (`domain-os.yml`:
-/// `impl_kind: out_of_process_provider`). D5's 常驻型 uses the whole state set,
-/// so the form is [`Form::Resident`]. The supervisor's starting, ready,
-/// stopping and stopped readings all belong to that set.
-fn documents_form() -> Form {
+/// A built-in package runs as a supervised out-of-process domain OS
+/// (`domain-os.yml`: `impl_kind: out_of_process_provider`). D5's 常驻型 uses the
+/// whole state set, so the form is [`Form::Resident`]. The supervisor's
+/// starting, ready, stopping and stopped readings all belong to that set.
+fn builtin_package_form() -> Form {
     Form::Resident
-}
-
-/// Mount outcome plus the supervisor's live status. The state is D5's; the
-/// catalog does not choose it.
-fn documents_mapped(
-    outcome: &MountOutcome,
-    live: Option<&Supervised>,
-) -> (ComponentState, Option<&'static str>, Option<String>) {
-    match (outcome, live) {
-        (MountOutcome::Mounted, Some(status)) => {
-            let (state, reason) = from_supervised(status);
-            (state, reason, None)
-        }
-        (MountOutcome::Mounted, None) => (ComponentState::Ready, None, None),
-        (MountOutcome::Disabled, _) => (ComponentState::Stopped, Some("disabled"), None),
-        (MountOutcome::Degraded(why), _) => {
-            (ComponentState::Failed, Some("degraded"), Some(why.clone()))
-        }
-        (MountOutcome::Refused(why), _) => {
-            (ComponentState::Failed, Some("refused"), Some(why.clone()))
-        }
-        (MountOutcome::RefusedFor(reason, why), _) => (
-            ComponentState::Failed,
-            Some(reason.code()),
-            Some(why.clone()),
-        ),
-    }
 }
 
 /// Fill provides from the catalog and check it against what the mount report
@@ -880,9 +865,9 @@ fn documents_mapped(
 ///
 /// A missing or broken catalog leaves the state alone and the provides empty:
 /// listing components must not panic because the JSON failed to parse.
-fn apply_documents_catalog(
+fn apply_package_catalog(
     item: &mut Item,
-    catalog: Result<documents_catalog::DocumentsCatalog, documents_catalog::CatalogError>,
+    catalog: Result<package_catalog::PackageCatalog, package_catalog::CatalogError>,
     report: Option<&MountReport>,
 ) {
     match catalog {
@@ -920,7 +905,7 @@ fn apply_documents_catalog(
             }
         }
         Err(err) => {
-            tracing::warn!(%err, "documents component catalog is unusable; provides left empty");
+            tracing::warn!(%err, id = %item.id, "component catalog is unusable; provides left empty");
             if item.reason.is_none() {
                 item.reason = Some("catalog_invalid".into());
             }
@@ -929,25 +914,33 @@ fn apply_documents_catalog(
 }
 
 #[cfg(test)]
-fn documents_from(
+fn package_from(
+    id: &str,
     report: Option<&MountReport>,
     live: Option<&Supervised>,
-    catalog: Result<documents_catalog::DocumentsCatalog, documents_catalog::CatalogError>,
+    catalog: Result<package_catalog::PackageCatalog, package_catalog::CatalogError>,
 ) -> Item {
-    documents_shown(report, report.map(|report| &report.outcome), live, catalog)
+    package_shown(
+        id,
+        report,
+        report.map(|report| &report.outcome),
+        live,
+        catalog,
+    )
 }
 
-fn documents_shown(
+fn package_shown(
+    id: &str,
     report: Option<&MountReport>,
     outcome: Option<&MountOutcome>,
     live: Option<&Supervised>,
-    catalog: Result<documents_catalog::DocumentsCatalog, documents_catalog::CatalogError>,
+    catalog: Result<package_catalog::PackageCatalog, package_catalog::CatalogError>,
 ) -> Item {
-    let mut item = Item::new("documents", documents_form(), ComponentState::Absent);
+    let mut item = Item::new(id, builtin_package_form(), ComponentState::Absent);
     let effective = outcome.or(report.map(|report| &report.outcome));
     if let Some(report) = report {
         let outcome = effective.unwrap_or(&report.outcome);
-        let (mapped, reason, detail) = documents_mapped(outcome, live);
+        let (mapped, reason, detail) = os_mapped(outcome, live);
         item.state = mapped;
         item.version = Some(report.version.clone());
         item.reason = reason.map(str::to_owned);
@@ -966,7 +959,7 @@ fn documents_shown(
         .map(|report| report.granted.clone())
         .unwrap_or_default();
     let mounted = effective.is_some_and(|outcome| matches!(outcome, MountOutcome::Mounted));
-    apply_documents_catalog(&mut item, catalog, report);
+    apply_package_catalog(&mut item, catalog, report);
     // D9 missing: keep the catalog as `declared` (the two sources stay).
     // Do not run a ceiling and do not invent denials — the manifest was
     // not read. A present D9 uses the mount outcome, and `no_channel` only
@@ -995,49 +988,51 @@ fn documents_shown(
         }
         None => {}
     }
-    // Documents is the out-of-process package (`domain-os.yml` spawn), including
+    // A built-in package is out of process (`domain-os.yml` spawn), including
     // the row shown when nothing is mounted.
     item.isolation = isolation_here(ComponentClass::OsModule);
     item
 }
 
-/// The Documents package. State comes from the mount report and its supervisor.
-/// Not mounted at all is `absent`. Provides and version come from the D9 catalog.
-fn documents_item(state: &AppState, reports: &[MountReport]) -> Item {
+/// A built-in package ([`builtin_packages`]). State comes from the mount report
+/// and its supervisor. Not mounted at all is `absent`. Provides and version come
+/// from the D9 catalog.
+fn package_item(
+    state: &AppState,
+    reports: &[MountReport],
+    id: &str,
+    catalog: Result<package_catalog::PackageCatalog, package_catalog::CatalogError>,
+) -> Item {
     // A package that only borrowed the name (refused as `reserved_component_name`)
-    // is not Documents; it is listed on its own row by `os_module_items`.
-    let report = documents_report(reports);
+    // is not this package; it is listed on its own row by `os_module_items`.
+    let report = package_report(reports, id);
     let outcome = report.map(|report| state.os_outcome(&report.name, &report.outcome));
-    let reading = report.and_then(|_| state.live_module_status("documents"));
+    let reading = report.and_then(|_| state.live_module_status(id));
     let live = match &reading {
         Some(ModuleReading::Status(status)) => Some(status),
         _ => None,
     };
-    let mut item = documents_shown(
-        report,
-        outcome.as_ref(),
-        live,
-        documents_catalog::DocumentsCatalog::embedded(),
-    );
+    let mut item = package_shown(id, report, outcome.as_ref(), live, catalog);
     if matches!(reading, Some(ModuleReading::Standby))
         && matches!(outcome, Some(MountOutcome::Mounted))
     {
         item.state = ComponentState::Installed;
         item.reason = Some("standby".to_owned());
     }
-    item.kernel_consent = Some(kernel_consent_of(state, "documents"));
+    item.kernel_consent = Some(kernel_consent_of(state, id));
     item
 }
 
-/// Domain OS and in-process modules other than the builtins. Documents stays
-/// on [`documents_item`]. The state map is the same one Documents uses.
+/// Mount outcome plus the supervisor's live status, for domain OS and
+/// in-process modules and for the built-in packages ([`package_item`]). The
+/// state is D5's; a catalog does not choose it.
 fn os_mapped(
     outcome: &MountOutcome,
-    live: Option<Supervised>,
+    live: Option<&Supervised>,
 ) -> (ComponentState, Option<&'static str>, Option<String>) {
     match (outcome, live) {
         (MountOutcome::Mounted, Some(status)) => {
-            let (state, reason) = from_supervised(&status);
+            let (state, reason) = from_supervised(status);
             (state, reason, None)
         }
         (MountOutcome::Mounted, None) => (ComponentState::Ready, None, None),
@@ -1071,16 +1066,21 @@ fn is_refused(outcome: &MountOutcome) -> bool {
     )
 }
 
-/// The report [`documents_item`] describes: the first one named `documents`
-/// that is not a name squatter.
-fn documents_report(reports: &[MountReport]) -> Option<&MountReport> {
+/// The report [`package_item`] describes: the first one named `id` that is not
+/// a name squatter.
+fn package_report<'a>(reports: &'a [MountReport], id: &str) -> Option<&'a MountReport> {
     reports
         .iter()
-        .find(|r| r.name == "documents" && !squats_builtin_name(&r.outcome))
+        .find(|r| r.name == id && !squats_builtin_name(&r.outcome))
 }
 
-fn os_module_items(state: &AppState, reports: &[MountReport]) -> Vec<Item> {
-    let documents = documents_report(reports).map(std::ptr::from_ref);
+/// `packages` are the built-in packages, whose own reports are on their own rows.
+fn os_module_items(state: &AppState, reports: &[MountReport], packages: &[&str]) -> Vec<Item> {
+    let own: Vec<*const MountReport> = packages
+        .iter()
+        .filter_map(|id| package_report(reports, id))
+        .map(std::ptr::from_ref)
+        .collect();
     let mut reports: Vec<_> = reports
         .iter()
         // A refused package keeps its row even when it carries a builtin name
@@ -1089,7 +1089,7 @@ fn os_module_items(state: &AppState, reports: &[MountReport]) -> Vec<Item> {
         // builtin's own report is not listed twice.
         .filter(|r| {
             !state.identity.is_reserved(&r.name)
-                || (is_refused(&r.outcome) && documents != Some(std::ptr::from_ref(*r)))
+                || (is_refused(&r.outcome) && !own.contains(&std::ptr::from_ref(*r)))
         })
         .collect();
     reports.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1102,7 +1102,7 @@ fn os_module_items(state: &AppState, reports: &[MountReport]) -> Vec<Item> {
                 Some(ModuleReading::Standby) if matches!(outcome, MountOutcome::Mounted) => {
                     (ComponentState::Installed, Some("standby"), None)
                 }
-                Some(ModuleReading::Status(status)) => os_mapped(&outcome, Some(status.clone())),
+                Some(ModuleReading::Status(status)) => os_mapped(&outcome, Some(status)),
                 _ => os_mapped(&outcome, None),
             };
             let d9 = report.d9.as_ref();
@@ -1303,8 +1303,16 @@ async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
     let mut items = vec![idoris_item(state).await, hyphae_item(state)];
     items.extend(attach_items(state));
     let reports = state.late_board.reports(&state.os_reports);
-    items.push(documents_item(state, &reports));
-    items.extend(os_module_items(state, &reports));
+    let packages = builtin_packages(&state.identity, has_embedded_catalog);
+    items.extend(packages.iter().map(|id| {
+        package_item(
+            state,
+            &reports,
+            id,
+            package_catalog::PackageCatalog::embedded(id),
+        )
+    }));
+    items.extend(os_module_items(state, &reports, &packages));
     items.push(knowledge_item(&state.knowledge_host, now).await);
     items.extend(
         state

@@ -90,8 +90,12 @@ fn identity_sources() -> Vec<Reserved> {
             .iter()
             .map(|json| lock(json, "embedded resident lock")),
     );
+    sources.extend(
+        PACKAGE_CATALOGS
+            .iter()
+            .map(|json| package(json, "component.json")),
+    );
     sources.extend([
-        package(compiled_catalog(), "component.json"),
         expected(
             include_str!("../../../../locks/expected/open-design.json"),
             "locks/expected/open-design.json",
@@ -152,9 +156,17 @@ fn compiled_locks() -> [(&'static str, &'static str); 2] {
     ]
 }
 
-/// The same-repository package catalog compiled into this binary.
-fn compiled_catalog() -> &'static str {
-    include_str!("../../agent24-documents/component.json")
+/// The catalogs of the reserved domain packages built with the daemon
+/// (COMPONENT-SPEC-v1 甲.4, ADR-038 D9), one line per package. A package's id
+/// is its catalog's own `id`; nothing else names it.
+pub(crate) const PACKAGE_CATALOGS: &[&str] =
+    &[include_str!("../../agent24-documents/component.json")];
+
+/// The compiled-in catalog text of package `id`, if [`PACKAGE_CATALOGS`] has one.
+pub(crate) fn package_catalog_text(id: &str) -> Option<&'static str> {
+    PACKAGE_CATALOGS.iter().copied().find(|json| {
+        serde_json::from_str::<CompiledCatalog>(json).is_ok_and(|catalog| catalog.id == id)
+    })
 }
 
 /// Built once from the manifests compiled into this binary. Not a handwritten id list.
@@ -163,7 +175,9 @@ fn load_builtin_capabilities() -> Vec<BuiltinCapability> {
     for (json, which) in compiled_locks() {
         rows.extend(rows_from_lock(json, which));
     }
-    rows.extend(rows_from_catalog(compiled_catalog()));
+    for json in PACKAGE_CATALOGS {
+        rows.extend(rows_from_catalog(json));
+    }
     let mut seen = BTreeSet::new();
     for row in &rows {
         if !seen.insert(row.id.clone()) {

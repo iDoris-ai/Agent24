@@ -1,15 +1,16 @@
-//! Documents' D9 catalog (ADR-038 C6).
+//! The D9 catalog of a reserved domain package that is built with the daemon
+//! (ADR-038 C6, COMPONENT-SPEC-v1 甲.4).
 //!
-//! Documents is built with the daemon (D1: no lock until it is published on its
-//! own). D9 says that catalog is compiled into the binary. It lives next to the
-//! module (`agent24-documents/component.json`) and this file compiles it in:
-//! `domain-os.yml` is the os-proto handshake manifest, parsed with
-//! `deny_unknown_fields`, and the daemon cannot read it when the package is not
-//! mounted. `kernel_capabilities` there is `requires.kernel`, which B1 split
-//! from `provides`.
+//! Such a package has no lock until it is published on its own (D1). D9 says
+//! its catalog is compiled into the binary: the JSON lives next to the module
+//! and [`crate::component_manifest::PACKAGE_CATALOGS`] compiles it in, one line
+//! per package. The handshake manifest (`domain-os.yml`) is parsed with
+//! `deny_unknown_fields`, and the daemon cannot read it when the package is
+//! not mounted. `kernel_capabilities` there is `requires.kernel`, which B1
+//! split from `provides`.
 //!
-//! One service capability (ADR-039 §2.2): the seven module tools are the
-//! capability's tools, not seven capabilities. ADR-DOC-01 / DOC-1-06b name them.
+//! One service capability (ADR-039 §2.2): the module tools are the
+//! capability's tools, not one capability each.
 
 use std::collections::BTreeSet;
 
@@ -21,17 +22,17 @@ use crate::component_manifest::CapProvide;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum CatalogError {
-    #[error("documents component catalog is missing")]
+    #[error("component catalog is missing")]
     Missing,
-    #[error("documents component catalog is not valid JSON: {0}")]
+    #[error("component catalog is not valid JSON: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("documents component catalog field {0} is invalid")]
+    #[error("component catalog field {0} is invalid")]
     Invalid(&'static str),
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DocumentsCatalog {
+pub(super) struct PackageCatalog {
     pub(super) id: String,
     pub(super) version: String,
     pub(super) name: Localized,
@@ -72,7 +73,7 @@ pub(super) struct Assurance {
     pub(super) source: String,
 }
 
-/// What [`DocumentsCatalog::check`] found.
+/// What [`PackageCatalog::check`] found.
 #[derive(Debug, Default)]
 pub(super) struct Checked {
     /// A capability the manifest declares lacks a tool the catalog expects:
@@ -168,26 +169,26 @@ impl Localized {
     }
 }
 
-impl DocumentsCatalog {
-    /// `None` and blank text are a missing catalog. Anything else is parsed.
-    /// Neither path panics: a bad catalog is [`CatalogError`].
-    pub(super) fn load(text: Option<&str>) -> Result<Self, CatalogError> {
+impl PackageCatalog {
+    /// The catalog of package `id`. `None` and blank text are a missing
+    /// catalog. Anything else is parsed, and its `id` must be `id`. Neither
+    /// path panics: a bad catalog is [`CatalogError`].
+    pub(super) fn load(id: &str, text: Option<&str>) -> Result<Self, CatalogError> {
         let Some(text) = text.map(str::trim).filter(|s| !s.is_empty()) else {
             return Err(CatalogError::Missing);
         };
         let catalog: Self = serde_json::from_str(text)?;
-        catalog.validate()?;
+        catalog.validate(id)?;
         Ok(catalog)
     }
 
-    pub(super) fn embedded() -> Result<Self, CatalogError> {
-        Self::load(Some(include_str!(
-            "../../../agent24-documents/component.json"
-        )))
+    /// The catalog compiled in for package `id`, or [`CatalogError::Missing`].
+    pub(super) fn embedded(id: &str) -> Result<Self, CatalogError> {
+        Self::load(id, crate::component_manifest::package_catalog_text(id))
     }
 
-    fn validate(&self) -> Result<(), CatalogError> {
-        require(self.id == "documents", "id")?;
+    fn validate(&self, id: &str) -> Result<(), CatalogError> {
+        require(self.id == id, "id")?;
         require(version_ok(&self.version), "version")?;
         self.name.check("name")?;
         require(!self.provides.is_empty(), "provides")?;
