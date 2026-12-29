@@ -152,7 +152,7 @@ else
   node "$DESKTOP_DIR/scripts/prepare-open-design-linux-resources.mjs" "$OD_SOURCE_DIR" "$OD_RESOURCES"
 fi
 A24_OPEN_DESIGN_RESOURCES_DIR="$OD_RESOURCES" pnpm stage:open-design
-# 与 release-desktop.yml 的 prune 步骤一致（只删可证明运行时不加载的东西）
+# 与原 release-desktop.yml（2026-12-29 起发布不再含 Linux 包，该文件已删）的 prune 步骤一致（只删可证明运行时不加载的东西）
 find "$OD_STAGE_DIR" -name '*.map' -delete
 rm -rf "$OD_STAGE_DIR/app/node_modules/@open-design/web" "$OD_STAGE_DIR/app/node_modules/next" \
   "$OD_STAGE_DIR/app/node_modules/@next" "$OD_STAGE_DIR/app/node_modules/openai" \

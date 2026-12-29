@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macOS 版「Open Design 不进包、只带清单」验证（对应 release-desktop.yml 里 Linux 的同名步骤）。
+# macOS 版「Open Design 不进包、只带清单」验证（源自原 release-desktop.yml 里 Linux 的同名步骤；该文件已于 2026-12-29 删除）。
 # 用法：verify-mac-open-design.sh <Agent24.app> <dmg> <tarball-dir> <app-version>
 #   app-version = 发布 tag 去掉前导 v（与清单里的下载 URL 对应）
 # 检查：
