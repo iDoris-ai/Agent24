@@ -21,6 +21,8 @@ const FAILURE_KEYS = {
   insufficient_space: 'failed.insufficient_space',
   install_failed: 'failed.install_failed',
   install_cancelled: 'failed.install_cancelled',
+  /** 桌面本地码：安装进度 10 分钟没变（内核那边可能仍在装）。 */
+  stalled: 'failed.stalled',
 } as const
 
 export function failureKey(failure: string | null): (typeof FAILURE_KEYS)[keyof typeof FAILURE_KEYS] | 'failed.generic' {

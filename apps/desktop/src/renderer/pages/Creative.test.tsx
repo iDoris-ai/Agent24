@@ -111,6 +111,14 @@ describe('CreativePage (kernel-hosted Open Design)', () => {
     expect(designLeave).toHaveBeenCalledTimes(1)
   })
 
+  it('a stalled install says it may still be running in the background, and offers retry', async () => {
+    designEnter.mockResolvedValue(at({ state: 'failed', failure: 'stalled' }))
+    render(<CreativePage />)
+    await screen.findByText(/已 10 分钟没有进展，可能仍在后台进行/)
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(designInstall).toHaveBeenCalledTimes(1)
+  })
+
   it('platform_unsupported: says so and offers no install button', async () => {
     designEnter.mockResolvedValue(at({ state: 'unsupported' }))
     render(<CreativePage />)

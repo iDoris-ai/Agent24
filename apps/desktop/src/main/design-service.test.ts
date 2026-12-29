@@ -16,7 +16,7 @@ interface KernelOpts {
   /** Progress rows the background install reports before it ends. */
   progress?: Array<Record<string, unknown>>
   /** How the install ends. */
-  end?: 'installed' | 'failed'
+  end?: 'installed' | 'failed' | 'stuck'
   endReason?: string
   /** Service-mode rows: no form, no reason. */
   redacted?: boolean
@@ -37,7 +37,7 @@ function kernel(opts: KernelOpts = {}) {
     if (req.method === 'GET') {
       expect(req.path).toBe('/api/v1/components')
       if (state === 'installing') {
-        current = progress.shift()
+        current = opts.end === 'stuck' ? { phase: 'downloading', received_bytes: 60, total_bytes: 120 } : progress.shift()
         if (!current) {
           state = opts.end ?? 'installed'
           reason = state === 'failed' ? opts.endReason : undefined
@@ -70,8 +70,8 @@ function kernel(opts: KernelOpts = {}) {
   return { send, posts, setState: (s: string) => { state = s } }
 }
 
-function service(k: ReturnType<typeof kernel>, elevation = false) {
-  const svc = new DesignService({ connection: () => endpoint, elevation: () => (elevation ? (async () => { throw new Error('no') }) as never : null), send: k.send }, FAST)
+function service(k: ReturnType<typeof kernel>, elevation = false, timing = FAST) {
+  const svc = new DesignService({ connection: () => endpoint, elevation: () => (elevation ? (async () => { throw new Error('no') }) as never : null), send: k.send }, timing)
   const seen: DesignStatus[] = []
   svc.onStatus((s) => seen.push(s))
   return { svc, seen }
@@ -147,6 +147,61 @@ describe('DesignService', () => {
     expect(svc.status().state).toBe('ready')
     await svc.leave()
     expect(k.posts.at(-1)).toEqual({ path: ensurePath, body: { lease: 'l1', release: true } })
+  })
+
+  it('shutdown on quit releases the lease and stops renewing', async () => {
+    vi.useFakeTimers()
+    try {
+      const k = kernel({ state: 'ready' })
+      const { svc } = service(k)
+      await svc.enter()
+      await svc.shutdown()
+      expect(k.posts.at(-1)).toEqual({ path: ensurePath, body: { lease: 'l1', release: true } })
+      const sent = k.posts.length
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(k.posts).toHaveLength(sent)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shutdown on quit gives up on a release the kernel never answers after 3 s', async () => {
+    vi.useFakeTimers()
+    try {
+      const k = kernel({ state: 'ready' })
+      const { svc } = service(k)
+      await svc.enter()
+      k.send.mockImplementation(() => new Promise(() => {}))
+      let done = false
+      void svc.shutdown().then(() => { done = true })
+      await vi.advanceTimersByTimeAsync(2_900)
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(done).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops following an install whose progress stays the same for 10 minutes (it may still run in the background)', async () => {
+    vi.useFakeTimers()
+    try {
+      const k = kernel({ end: 'stuck' })
+      // A coarse poll keeps the fake-timer run short; the limit is on unchanged time, not on polls.
+      const { svc } = service(k, false, { ...FAST, installPollMs: 30_000 })
+      await svc.enter()
+      svc.install()
+      await vi.advanceTimersByTimeAsync(9 * 60_000)
+      expect(svc.status().state).toBe('installing')
+      await vi.advanceTimersByTimeAsync(2 * 60_000)
+      expect(svc.status()).toMatchObject({ state: 'failed', failure: 'stalled' })
+      // Retry joins the kernel's install again (the kernel answers 202 installing).
+      expect(svc.install().state).toBe('installing')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('platform_unsupported: unsupported, and install does nothing', async () => {

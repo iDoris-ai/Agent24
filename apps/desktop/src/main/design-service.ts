@@ -7,6 +7,7 @@ import type { ElevatingDeps } from './elevated-request'
 import {
   DEFAULT_ON_DEMAND_TIMING,
   InstallFailedError,
+  InstallStalledError,
   OnDemandService,
   loopbackUrl,
   rowReason,
@@ -76,9 +77,9 @@ export class DesignService {
     return this.current
   }
 
-  /** 退出时停掉续期。 */
-  shutdown(): void {
-    this.service.shutdown()
+  /** 退出时停掉续期并还租约（最多等 3 秒）。 */
+  shutdown(): Promise<void> {
+    return this.service.shutdownReleasing()
   }
 
   private async runInstall(): Promise<void> {
@@ -134,7 +135,9 @@ export class DesignService {
   }
 
   private installFailed(error: unknown): void {
-    if (!(error instanceof InstallFailedError)) this.set({ state: 'error', error: message(error) })
+    // 进度 10 分钟没变：不再等，内核那边可能仍在装；用本地码 `stalled` 显示，重试会接上内核的安装。
+    if (error instanceof InstallStalledError) this.set({ state: 'failed', failure: 'stalled' })
+    else if (!(error instanceof InstallFailedError)) this.set({ state: 'error', error: message(error) })
     else if (error.reason === 'platform_unsupported') this.set({ state: 'unsupported' })
     else this.set({ state: 'failed', failure: error.reason })
   }

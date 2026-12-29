@@ -40,12 +40,21 @@ export const DEFAULT_ON_DEMAND_TIMING: OnDemandTiming = {
   installPollMs: 500,
 }
 
+/** 退出时还租约最多等这么久。 */
+export const QUIT_RELEASE_WAIT_MS = 3_000
+
+/** 组件行的安装进度（状态、阶段与字节数）连续这么久完全不变，就不再等（不是总时长上限）。 */
+export const INSTALL_STALL_MS = 10 * 60_000
+
 /** 安装失败。`reason` 是内核的固定码；精简视图（服务模式）里拿不到，为 null。 */
 export class InstallFailedError extends Error {
   constructor(message: string, readonly reason: string | null) {
     super(message)
   }
 }
+
+/** 安装进度 10 分钟没变，不再等；内核那边的安装可能仍在后台进行。 */
+export class InstallStalledError extends Error {}
 
 /** 服务地址只认内核给的 `ui.url`，且必须是本机回环上的 http 地址。 */
 export function loopbackUrl(url: unknown, what: string): string {
@@ -126,6 +135,8 @@ export class OnDemandService<H extends string> {
   /** 查组件行直到不再是 installing；失败时带上内核的 reason（拿得到的话）。 */
   async untilInstalled(state: string, onProgress?: (progress: InstallProgress) => void): Promise<void> {
     let reason: string | null = null
+    let seen = ''
+    let changedAt = Date.now()
     for (;;) {
       if (INSTALLED_STATES.includes(state)) return
       if (state !== 'installing') throw new InstallFailedError(`${this.names.label} install failed`, reason)
@@ -135,6 +146,14 @@ export class OnDemandService<H extends string> {
       if (!row) throw new Error(`${this.names.label} is unavailable`)
       reason = row.state === 'failed' ? rowReason(row) : null
       if (reason) throw new InstallFailedError(`${this.names.label} install failed: ${reason}`, reason)
+      const progress = row.progress
+      const now = `${row.state}/${progress?.phase}/${progress?.received_bytes}/${progress?.total_bytes}`
+      if (now !== seen) {
+        seen = now
+        changedAt = Date.now()
+      } else if (row.state === 'installing' && Date.now() - changedAt >= INSTALL_STALL_MS) {
+        throw new InstallStalledError(`${this.names.label} install made no progress for 10 minutes; it may still be running in the background. Open ${this.names.label} again later to see where it is`)
+      }
       if (row.progress) onProgress?.(row.progress)
       state = row.state
     }
@@ -208,5 +227,20 @@ export class OnDemandService<H extends string> {
   shutdown(): void {
     if (this.renewTimer) clearInterval(this.renewTimer)
     this.renewTimer = null
+  }
+
+  /** 退出时停掉续期并把租约还回去，最多等 `waitMs`（还不上就由内核按租约到期处理）。 */
+  async shutdownReleasing(waitMs = QUIT_RELEASE_WAIT_MS): Promise<void> {
+    this.shutdown()
+    this.holders.clear()
+    const lease = this.lease
+    this.lease = null
+    if (!lease) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      this.request('POST', this.ensurePath, { lease, release: true }, true).catch(() => undefined),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, waitMs) }),
+    ])
+    clearTimeout(timer)
   }
 }
