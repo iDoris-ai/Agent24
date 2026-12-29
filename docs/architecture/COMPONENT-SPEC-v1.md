@@ -116,7 +116,35 @@
 
 **第 9 条**　模块 HTTP 操作适配统一的代理转发时限（首字节 10 秒、总 30 秒，`cr/agent24-os-proto/src/proxy.rs:116-124`），内核不为任何模块放宽。长任务做成「提交 + 查进度」（Sin90 0.12.1 的简报生成正按此改）。进程启动、协议握手、长连接和健康检查按各加载形态的协议执行，不受此限。
 
-操作声明的字段格式、访问要求怎样表达现有的权限边界，不在本版定，第一个需要它的模块（Sin90）时按甲.7 增补（卡点见乙.6）。在此之前，CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已撤回的 #2354 `cli/os_call.rs:12-36` 的 `OS_CALL_OPS`）。
+**操作声明格式**（甲.7 J-11，适用全部领域包）：`domain-os.yml` 可选的 `operations:` 列表，每项：
+
+| 字段 | 规则 |
+|---|---|
+| `name` | 模块内唯一，`[a-z][a-z0-9_.-]{0,63}` |
+| `method` | `GET` \| `POST` \| `PUT` \| `PATCH` \| `DELETE` |
+| `path` | 相对 `route_namespace`，以 `/` 开头（含 `{param}` 时 YAML 里要加引号）；`{param}` 恰好匹配一段（非空、不跨 `/`）；同一 `method` 下路径形状不得重复（`{id}` 与 `{key}` 算同一形状）；不得落在 `/_a24` 下 |
+| `access` | `read`：日常级，第一方外壳可直接调。`write`：日常级，第一方外壳须有模块委托。`confirm`：提权级，每次调用都要在场确认，确认文案由内核生成（模块名 + `summary` + 方法与路径） |
+| `summary` | `confirm` 必填，1–120 字符、无控制字符；其他可选 |
+| 条目之间 | 同一 `method` 下，若某个路径能同时匹配两项（段数相同、每段相同或至少一侧是 `{param}`）：两项字面段数不得相等（否则谁生效取决于行序）；字面段更多、更具体的一项，`access` 不得低于它覆盖的 `{param}` 项（`confirm` > `write` > `read`）。原因：内核按解码、折叠后的路径判档，转发的却是原始路径，折叠规则不同的模块可能把 `/files/TMP`、`/files/tmp;x` 交给 `{name}` 路由。字面段不得全由点组成（`.`、`..`、`...`） |
+
+语义：
+
+- 声明了 `operations` 的模块是**关闭式**：表外的 `method + path` 一律 404 `operation_not_declared`（`/_a24/*` 照旧由代理拒绝）。同一请求匹配多项时取字面段最多的一项。
+- 桥（ACP、MCP）、组件令牌对模块路由仍一律拒绝，声明不能放宽。ProductHost 全放行。旧令牌模式下表外照样 404，`confirm` 返回 `elevation_unavailable`。
+- 没声明 `operations` 的模块：行为不变（整个命名空间日常级，非 GET 写要委托）。
+- 声明了 `operations` 的清单必须写 `min_daemon_protocol: 5` 或更高，旧内核会以「内核版本太旧」拒绝。
+- 内核代理转发时给模块加请求头 `X-A24-Caller: shell; audience=<product_host|first_party_shell|legacy>; assurance=<everyday|delegated|elevated>[; op=<name>]`；没声明操作表时不带 `op`。客户端发来的 `X-A24-*` 一律剥掉。ProductHost 调 `confirm` 操作时记 `elevated`（宿主权限满足各级）。
+- `GET /api/v1/os` 每个模块返回 `operations`（没声明为 `null`）。
+
+```yaml
+min_daemon_protocol: 5
+operations:
+  - { name: notes.list,   method: GET,    path: /notes,      access: read }
+  - { name: notes.create, method: POST,   path: /notes,      access: write }
+  - { name: notes.purge,  method: DELETE, path: "/notes/{id}", access: confirm, summary: 永久删除一条笔记 }
+```
+
+CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已撤回的 #2354 `cli/os_call.rs:12-36` 的 `OS_CALL_OPS`），应读 `GET /api/v1/os` 的 `operations`。
 
 ## 甲.7 裁决记录
 
@@ -143,6 +171,7 @@
 | J-A9 | 2026-12-29 | Hyphae | 通信接口 | 技术决定（主会话代定） | `/comm/*` 留在内核作为通信能力的对外接口，形状不变，后端改为按能力协议调 Hyphae 的 HTTP；新消息仍由内核定时拉取 | 乙.10 |
 | J-A10 | 2026-12-29 | Hyphae | 锁的临时偏离 | 技术决定（主会话代定） | `locks/hyphae.lock.json` 的 `provides` 由 Agent24 侧加了 `message-in`（偏离 ADR-038 §7.4「原样复制」），等 Hyphae 发布的锁自带后撤掉 | 乙.10 |
 | J-9 | 2026-12-29 | 全部常驻服务 | 包体积上限 | 改标准 | 压缩 512 MiB、解包 1 GiB；领域包上限不变 | Open Design 是第一个用到的 |
+| J-11 | 2026-12-29 | 全部领域包 | 甲.6 第 8 条格式留白（乙.6） | 改标准（已写入甲.6） | 新增可选 `operations:`，`access` 三档 `read`/`write`/`confirm`；声明即关闭式（表外 404 `operation_not_declared`）；`confirm` 走现有在场确认（`Operation::ModuleConfirm`）；内核代理注入 `X-A24-Caller`；协议版本提到 5，声明者须 `min_daemon_protocol >= 5` | 没声明的模块不受影响；乙.6 Sin90、乙.8 Documents 按需改清单 |
 
 ## 甲.8 检查脚本（棘轮）
 

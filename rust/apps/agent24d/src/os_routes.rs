@@ -277,6 +277,11 @@ fn view_with_service(
         missing_models,
         resources: resources.to_owned(),
         restart_required,
+        operations: report
+            .d9
+            .as_ref()
+            .and_then(|d9| d9.operations.as_ref())
+            .map(|ops| ops.iter().map(|op| op.view()).collect()),
     }
 }
 

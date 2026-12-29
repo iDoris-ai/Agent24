@@ -1886,6 +1886,7 @@ fn d9(
             tools: vec![format!("{name}.ping")],
         }],
         requires_kernel: kernel.iter().map(|s| (*s).to_owned()).collect(),
+        operations: None,
     }
 }
 
@@ -5469,6 +5470,7 @@ fn report_with(
         in_process: false,
         provides,
         requires_kernel: vec!["events".into(), "models".into()],
+        operations: None,
     });
     report
 }
