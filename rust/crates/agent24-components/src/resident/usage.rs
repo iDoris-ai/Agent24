@@ -328,6 +328,13 @@ impl ResidentComponent {
         }
     }
 
+    /// Someone holds an unexpired lease or a forwarded call is open right now.
+    pub(super) fn in_use_by_holder(&self) -> bool {
+        let mut usage = self.usage();
+        usage.prune(Instant::now());
+        !usage.leases.is_empty() || usage.calls > 0
+    }
+
     /// Nothing uses the component and nothing has for the idle time. Only `on_demand`
     /// components are ever idle in this sense.
     fn idle(&self, usage: &mut Usage, now: Instant) -> bool {
@@ -381,6 +388,16 @@ impl ResidentRegistry {
         for component in self.components.values_mut() {
             if let Some(component) = Arc::get_mut(component) {
                 component.timing = timing;
+            }
+        }
+    }
+
+    /// Replace the restart numbers of every component. For tests; must be called while
+    /// the registry is being built. Production keeps [`super::RestartPolicy::default`].
+    pub fn set_restart_policy(&mut self, policy: super::RestartPolicy) {
+        for component in self.components.values_mut() {
+            if let Some(component) = Arc::get_mut(component) {
+                component.restart = policy;
             }
         }
     }
