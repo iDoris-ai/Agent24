@@ -1,7 +1,15 @@
 use std::{path::Path, process::Command, sync::OnceLock};
 
 // HTTPServer calls socket.getfqdn before listening, which can stall readiness on macOS.
-const HTTP_SERVER: &str = r#"import http.server, socketserver, sys
+// The answer names the service (the component id: the directory above its data
+// directory, its working directory) and a contract version the fixture locks accept,
+// as the ready check requires of a lock that declares `contract`.
+const HTTP_SERVER: &str = r#"import http.server, json, os, socketserver, sys
+
+BODY = json.dumps({
+    "service": os.path.basename(os.path.dirname(os.getcwd())),
+    "contract_version": "1.2.0",
+}).encode()
 
 class Server(socketserver.TCPServer):
     allow_reuse_address = True
@@ -10,7 +18,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"ok")
+        self.wfile.write(BODY)
 
     def log_message(self, *args):
         pass

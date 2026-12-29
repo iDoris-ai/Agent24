@@ -129,6 +129,8 @@ fn respond(result: Result<ResidentStatus, ResidentError>) -> Response {
         Err(e @ ResidentError::ShuttingDown) => {
             (StatusCode::SERVICE_UNAVAILABLE, "shutting_down", e)
         }
+        // The fixed reason (`service_mismatch`, `contract_mismatch`) is the code.
+        Err(e @ ResidentError::Contract(code)) => (StatusCode::INTERNAL_SERVER_ERROR, code, e),
         Err(e @ (ResidentError::Start(_) | ResidentError::Stop)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             if matches!(e, ResidentError::Stop) {
