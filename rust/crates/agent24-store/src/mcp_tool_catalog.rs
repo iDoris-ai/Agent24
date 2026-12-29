@@ -56,4 +56,13 @@ impl Store {
         .await?;
         Ok(())
     }
+
+    /// Drop one server's cached list.
+    pub async fn delete_mcp_tool_catalog(&self, server: &str) -> Result<()> {
+        sqlx::query("DELETE FROM mcp_tool_catalog WHERE server = ?")
+            .bind(server)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
 }

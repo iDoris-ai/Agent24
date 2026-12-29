@@ -735,6 +735,31 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn components_discover_cli_posts_to_the_discover_route() {
+        let (base, hits) = stub_sequence(vec![(
+            "202 Accepted",
+            r#"{"id":"mcp-files","state":"starting","started":true}"#,
+        )]);
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: None,
+        };
+        let cli = Cli::try_parse_from(["agent24", "components", "discover", "mcp-files"]).unwrap();
+        let Command::Components {
+            action: ComponentsAction::Discover { id, json },
+        } = cli.command
+        else {
+            panic!()
+        };
+        component_content::discover(&ep, &id, json).await.unwrap();
+        let requests = hits.join().unwrap();
+        assert!(requests[0].starts_with("POST /api/v1/components/mcp-files/discover "));
+        assert!(Cli::try_parse_from(["agent24", "components", "discover", "Mcp_Files"]).is_err());
+    }
+
     /// R-43 review 1: in service mode the daemon answers `presence_required`; the
     /// component commands must ask for approval and retry with the grant.
     #[tokio::test]
