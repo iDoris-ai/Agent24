@@ -6111,3 +6111,49 @@ fn t8_each_integrity_reason_is_host_only() {
         assert!(!text.contains("stderr"), "{redacted}");
     }
 }
+
+/// D③-S3 ⑤: `POST /components/{id}/discover` answers 404 for an id no MCP
+/// server has, 409 for a disabled server, and 202 `starting` at once for an
+/// enabled one (here one that cannot start, so nothing real is spawned).
+#[tokio::test]
+async fn mcp_discovery_route_answers_404_409_and_202() {
+    let (mut state, host, _) = server_tests::capability_state().await;
+    let cancel = CancellationToken::new();
+    let targets = [
+        crate::mcp::McpTarget {
+            spec: agent24_mcp::McpServerSpec::new("off", "/bin/true", vec![]),
+            enabled: false,
+        },
+        crate::mcp::McpTarget {
+            spec: agent24_mcp::McpServerSpec::new(
+                "broken",
+                "/definitely/not/a/real/binary",
+                vec![],
+            ),
+            enabled: true,
+        },
+    ];
+    let (_servers, _tools, roster) =
+        crate::mcp::mount(&targets, &crate::mcp::Catalog::new(), None, &cancel);
+    state.mcp_roster = roster;
+    let app = build_router(state);
+    let post = |id: &str| format!("/api/v1/components/{id}/discover");
+
+    let (status, body) = call(&app, Method::POST, &post("mcp-nope"), Some(&host), "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], "not_found");
+    // A component that is not an MCP server is not found here either.
+    let (status, _) = call(&app, Method::POST, &post("idoris"), Some(&host), "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, body) = call(&app, Method::POST, &post("mcp-off"), Some(&host), "").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "component_invalid_state");
+
+    let (status, body) = call(&app, Method::POST, &post("mcp-broken"), Some(&host), "").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["id"], "mcp-broken");
+    assert_eq!(body["state"], "starting");
+    assert_eq!(body["started"], true);
+    cancel.cancel();
+}
