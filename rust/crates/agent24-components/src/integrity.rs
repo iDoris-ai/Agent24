@@ -15,7 +15,8 @@ use std::io::{self, Read};
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
-/// Payload cap shared with component installation (`install::MAX_UNPACKED_BYTES`).
+/// Payload cap for domain packages (form 1, `files.json`). Locked component
+/// installs have their own, larger cap (`install::MAX_UNPACKED_BYTES`).
 pub const MAX_PAYLOAD_BYTES: u64 = 512 * 1024 * 1024;
 /// Suggested bound for `files.json` (S1-9 §3).
 pub const MAX_FILES_JSON_BYTES: u64 = 1024 * 1024;

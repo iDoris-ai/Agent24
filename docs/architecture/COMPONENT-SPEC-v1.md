@@ -108,6 +108,7 @@
 | `content` | 可下载的数据文件：`[{id, file, url, bytes, sha256, default, lang?, name, summary}]`。内核下载、续传、校验、删除 |
 | `content_dir` | 单段相对名，默认 `content`。`args` 含 `{content_files}` 而一个已装内容都没有 → `start` 返回 `no_content`；运行中装删内容 → 状态置 `needs_restart` |
 | `ui` | `{path}`，可选。组件 ready 时，内核向已登记的第一方外壳与 ProductHost 的组件状态里多给一个 `ui.url`；桥角色（ACP、MCP）与模块令牌拿不到 |
+| 包体积上限 | 内核通用机制下载安装的包：压缩不超过 512 MiB、解包不超过 1 GiB（`comp/src/download.rs` `MAX_ARCHIVE_BYTES`、`comp/src/install.rs` `MAX_UNPACKED_BYTES`）；领域包仍为解包 512 MiB（`comp/src/integrity.rs` `MAX_PAYLOAD_BYTES`）（J-9） |
 
 ## 甲.6 经内核 HTTP 代理提供操作的模块
 
@@ -131,6 +132,7 @@
 | J-6 | 2026-12-28 | 外部团队签名的模块包 | 丁问题 3 | 按现标准（甲.3），不改 | 外部团队不能声明常驻服务，只能做领域包 | 无 |
 | J-7 | 2026-12-28 | 方舟、Open Design、WeKnora Lite | 甲.1 叫法、甲.9 | 改标准（已写入甲.1、甲.9） | 作者：方舟这类「用的时候打开，不用的时候关闭，不应该占内存」。形态 2 对人分两个名字：常驻服务（`background`）与按需服务（`on_demand`）；`on_demand` 增加「空闲 10 分钟自动停」。机制不变，仍是一种形态 | 乙.3、乙.5、乙.7；CS-4c 实现 |
 | J-8 | 2026-12-28 | AgentEar | E-1、E-2（乙.4） | 改标准（已写入甲.4、乙.4）。技术决定，由主会话代定并事后告知作者 | ① 附着模块的期望清单用精简声明，不锁清单摘要；② 能力 `speech-out` 预留给 AgentEar；③ 播报契约名 `speech-out.command/1`、耗时事件契约名 `module.timing/1`（字段见乙.4）；④ AgentEar 在内核里的存量 24 处命中一次性登记进检查脚本基线（分类 a，登记存量、非新增），按乙.4 的过渡安排删除；⑤「内部模型例外声明」（E-3）延后，单独成片 | 其他附着模块不能声明 `speech-out`；乙.4 |
+| J-9 | 2026-12-29 | 全部常驻服务 | 包体积上限 | 改标准 | 压缩 512 MiB、解包 1 GiB；领域包上限不变 | Open Design 是第一个用到的 |
 
 ## 甲.8 检查脚本（棘轮）
 
