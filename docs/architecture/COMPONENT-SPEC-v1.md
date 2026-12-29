@@ -358,7 +358,7 @@ CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已
 
 | 行 | 内容 |
 |---|---|
-| 形态 | 1 领域包。建议档位：`background`（作者 2026-12-28 已裁决，见甲.7 J-2） |
+| 形态 | 1 领域包。作者 2026-12-28 裁决（甲.7 J-2）：没点开页面时提醒也照常工作。领域包清单没有 `start` 字段，也不加：随包的领域包在内核就绪后就被拉起且不因空闲停止，提醒由内核调度器到点投递并在投递前确保模块已启动，现有行为已满足这条裁决（2026-12-29 读代码核对：`component_activation.rs` 的 `run_boot`、`scheduler_deliver.rs`） |
 | 今天的专用代码 | `d/briefing.rs`（1224 行，简报，R-20）；`d/module_notify.rs` 的 `LEGACY_MODULE`（R-19）已删；`openapi.yaml` 的 `/sin90/*` 与 `cli/main.rs` 的 `BUNDLED_OS_NAMES` 已由 #2384 删除；外壳 `desk/sin90-key.ts:26-73`（读模块私钥）、`desk/sin90-write.ts`（写操作表）、`desk/backend-proxy.ts:74-82,131-189`（操作白名单） |
 | 按标准要改什么 | 待裁决后定。方向：模块声明操作（甲.6 第 8 条），内核与外壳删写死的表；写授权改用内核令牌与委托 |
 | 现状（2026-12-29） | 内核命中 102 → 19（#2384 删掉 CLI 的 `BUNDLED_OS_NAMES` 与契约文件里的 `/sin90/*`）；剩 19 处全在 `d/briefing.rs`（R-20，等含 R-19 的版本发布后删）。操作声明格式见甲.6；访问档位见 J-A7。外壳的 `sin90-write.ts`、`sin90-key.ts`、`backend-proxy.ts` 白名单要等 Sin90 发带操作声明的版本后切换 |
