@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createCreativeShutdown } from './creative-quit'
-import { CREATIVE_QUIT_STOP_BUDGET_MS } from './creative-serve-web'
-import { OPEN_DESIGN_KILL_AFTER_MS, OPEN_DESIGN_TERM_GRACE_MS } from './open-design-sidecar'
+import { CREATIVE_QUIT_STOP_BUDGET_MS, createCreativeShutdown, stopWithin } from './creative-quit'
+import { WEKNORA_LITE_KILL_AFTER_MS, WEKNORA_LITE_TERM_GRACE_MS } from './weknora-lite-sidecar'
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 function fixture(stop = vi.fn(async () => {})) {
@@ -11,7 +10,7 @@ function fixture(stop = vi.fn(async () => {})) {
 describe('N4 shared shutdown', () => {
   it('keeps the 22 second budget above the process tree shutdown budget', () => {
     expect(CREATIVE_QUIT_STOP_BUDGET_MS).toBe(22_000)
-    expect(CREATIVE_QUIT_STOP_BUDGET_MS).toBeGreaterThan(OPEN_DESIGN_TERM_GRACE_MS + OPEN_DESIGN_KILL_AFTER_MS)
+    expect(CREATIVE_QUIT_STOP_BUDGET_MS).toBeGreaterThan(WEKNORA_LITE_TERM_GRACE_MS + WEKNORA_LITE_KILL_AFTER_MS)
   })
   it.each(['beforeQuit', 'willQuit'] as const)('cleans up before quitting through %s', async (entry) => {
     const { deps, shutdown } = fixture()
@@ -100,5 +99,20 @@ describe('N4 shared shutdown', () => {
     await vi.waitFor(() => expect(deps.quit).toHaveBeenCalledOnce())
     shutdown.willQuit(event)
     expect(event.preventDefault).toHaveBeenCalledOnce()
+  })
+})
+
+describe('stopWithin', () => {
+  it('resolves true when the stop finishes inside the budget', async () => {
+    await expect(stopWithin({ stop: async () => ({ state: 'stopped' }) }, 1_000)).resolves.toBe(true)
+  })
+
+  it('gives up after the budget when the stop hangs, and does not reject when it throws', async () => {
+    vi.useFakeTimers()
+    const hanging = stopWithin({ stop: () => new Promise(() => {}) }, 22_000)
+    await vi.advanceTimersByTimeAsync(22_000)
+    await expect(hanging).resolves.toBe(false)
+    vi.useRealTimers()
+    await expect(stopWithin({ stop: async () => { throw new Error('boom') } }, 1_000)).resolves.toBe(false)
   })
 })

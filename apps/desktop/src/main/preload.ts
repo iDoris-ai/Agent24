@@ -62,9 +62,9 @@ import {
   type ModelCallEnvelope,
   type RunEvent,
   type AppUpdateState,
-  type OpenDesignComponentStatusResult,
 } from '../shared/ipc-types'
 import type { ArkStatus } from '../shared/ark-types'
+import type { DesignStatus } from '../shared/design-types'
 
 const api = {
   getNavPrefs: (): Promise<NavPrefs> => ipcRenderer.invoke(IpcChannels.NavPrefsGet),
@@ -265,22 +265,17 @@ const api = {
     ipcRenderer.invoke(IpcChannels.BackendRefusal),
   creativeShow: (bounds: CreativeViewBounds): Promise<CreativeViewResult> =>
     ipcRenderer.invoke(IpcChannels.CreativeShow, bounds),
-  creativeRestart: (bounds: CreativeViewBounds): Promise<CreativeViewResult> =>
-    ipcRenderer.invoke(IpcChannels.CreativeRestart, bounds),
   creativeBounds: (bounds: CreativeViewBounds): Promise<void> =>
     ipcRenderer.invoke(IpcChannels.CreativeBounds, bounds),
   creativeHide: (): Promise<void> =>
     ipcRenderer.invoke(IpcChannels.CreativeHide),
-  openDesignComponentStatus: (): Promise<OpenDesignComponentStatusResult> =>
-    ipcRenderer.invoke(IpcChannels.OpenDesignComponentStatus),
-  openDesignComponentInstall: (): Promise<OpenDesignComponentStatusResult> =>
-    ipcRenderer.invoke(IpcChannels.OpenDesignComponentInstall),
-  openDesignComponentPause: (): Promise<OpenDesignComponentStatusResult> =>
-    ipcRenderer.invoke(IpcChannels.OpenDesignComponentPause),
-  onOpenDesignComponentProgress: (cb: (status: OpenDesignComponentStatusResult) => void): (() => void) => {
-    const listener = (_event: unknown, status: OpenDesignComponentStatusResult): void => cb(status)
-    ipcRenderer.on(IpcChannels.OpenDesignComponentProgress, listener)
-    return () => ipcRenderer.removeListener(IpcChannels.OpenDesignComponentProgress, listener)
+  designEnter: (): Promise<DesignStatus> => ipcRenderer.invoke(IpcChannels.DesignEnter),
+  designLeave: (): Promise<void> => ipcRenderer.invoke(IpcChannels.DesignLeave),
+  designInstall: (): Promise<DesignStatus> => ipcRenderer.invoke(IpcChannels.DesignInstall),
+  onDesignStatus: (cb: (status: DesignStatus) => void): (() => void) => {
+    const listener = (_event: unknown, status: DesignStatus): void => cb(status)
+    ipcRenderer.on(IpcChannels.DesignStatus, listener)
+    return () => ipcRenderer.removeListener(IpcChannels.DesignStatus, listener)
   },
   arkStatus: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkStatus),
   arkInstallDefault: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkInstallDefault),

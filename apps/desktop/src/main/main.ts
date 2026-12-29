@@ -70,22 +70,13 @@ import { AgentEarEventLog } from './agentear-log'
 import { ModelCallLog } from './model-call-log'
 import { IpcChannels } from '../shared/ipc-types'
 import type { CreativeViewBounds, CreativeViewResult, DocumentsResults } from '../shared/ipc-types'
-import {
-  CREATIVE_SESSION_PARTITION,
-  OPEN_DESIGN_PIN_VERSION,
-  CreativeServeWeb,
-  CreativeViewRequestFence,
-  classifyCreativeUrl,
-  loadCreativeView,
-  resolveNodeRuntimeExecutable,
-} from './creative-serve-web'
+import { CREATIVE_SESSION_PARTITION, CreativeViewRequestFence, classifyCreativeUrl, loadCreativeView } from './creative-view'
+import { DesignService } from './design-service'
 import { createCreativeShutdown } from './creative-quit'
 import { AppUpdater } from './app-update'
-import { OpenDesignComponentInstaller } from './open-design-component'
 import { WeknoraLiteHost, installedWeknoraLiteProgram } from './weknora-lite-host'
 import { WeknoraLiteInstaller } from './weknora-lite-component'
 import { LiteKnowledge, fetchLiteEmbedding } from './knowledge-lite'
-import { OpenDesignStatusReporter, mapOpenDesignReport, postOpenDesignReport } from './open-design-report'
 import { knowledgePageDir } from './knowledge-page'
 import { KnowledgeRepair } from './knowledge-repair'
 import { fileAppliedStore, KnowledgeHost } from './knowledge-host'
@@ -401,7 +392,8 @@ let isQuitting = false
 let trayTimer: NodeJS.Timeout | null = null
 let cliTool: ReturnType<typeof registerCliTool> | null = null
 let cliCheckTicks = 0
-let creativeServeWeb: CreativeServeWeb | null = null
+// Design 页：Open Design 由内核按锁托管，这里只调 install / ensure。
+let design: DesignService | null = null
 // KB-HOST-01: Knowledge logins and the daemon's private Knowledge interface.
 let knowledgeHost: KnowledgeHost | null = null
 let knowledge: KnowledgeController | null = null
@@ -411,7 +403,6 @@ let presencePoller: PresencePoller | null = null
 // M5 B3: the same, over the presence connection, with the daemon the LaunchAgent runs.
 let presenceConnection: PresenceConnection | null = null
 let appUpdater: AppUpdater | null = null
-let openDesignComponent: OpenDesignComponentInstaller | null = null
 let ark: ArkComponent | null = null
 let arkWindow: BrowserWindow | null = null
 let arkServerOrigin = ''
@@ -469,11 +460,10 @@ function openArkWindow(url: string): void {
 let weknoraLite: WeknoraLiteHost | null = null
 // Loop 9 3c: install-then-launch of that Lite, driven by the Knowledge settings.
 let knowledgeLite: LiteKnowledge | null = null
-let openDesignReporter: OpenDesignStatusReporter | null = null
 let stopDaemonReady: (() => void) | null = null
 let creativeView: WebContentsView | null = null
 let creativeOrigin: string | null = null
-// The sidecar instance the view last loaded; a new instance forces a reload even on the same port.
+// The Open Design instance the view last loaded; a new instance forces a reload even on the same port.
 let creativeLoadedInstanceId: string | null = null
 const creativeViewFence = new CreativeViewRequestFence()
 
@@ -509,27 +499,18 @@ function hideCreativeView(): void {
 
 async function showCreativeView(
   bounds: CreativeViewBounds,
-  forceReload = false,
   requestGeneration = creativeViewFence.begin(),
 ): Promise<CreativeViewResult> {
   const win = mainWin
   if (!win || win.isDestroyed()) return { ok: false, error: 'Agent24 window is unavailable' }
   if (!creativeViewFence.isCurrent(requestGeneration)) return { ok: false, error: 'Creative view request superseded' }
 
-  const service = creativeServeWeb
-  if (!service) return { ok: false, error: 'Open Design host is unavailable' }
-  const status = await service.start()
-  if (!creativeViewFence.isCurrent(requestGeneration)) return { ok: false, error: 'Creative view request superseded' }
-  if (status.state === 'needs-download') {
-    return { ok: false, needsDownload: true, size: status.size }
-  }
-  if (status.state === 'failed' && status.notInstalled) {
-    return { ok: false, notInstalled: true, error: status.error }
-  }
-  if (status.state !== 'ready' || !status.origin) {
-    return { ok: false, error: status.error ?? 'Open Design did not become ready' }
-  }
-  creativeOrigin = status.origin
+  // 地址只取内核给的 `ui.url`（DesignService 已校验为本机回环 http）；界面传不进地址。
+  const status = design?.status()
+  if (!status || status.state !== 'ready' || !status.url) return { ok: false, error: 'Open Design is not ready' }
+  const url = status.url
+  const instanceId = String(design?.instance() ?? 0)
+  creativeOrigin = new URL(url).origin
 
   if (!creativeView || creativeView.webContents.isDestroyed()) {
     creativeView = new WebContentsView({
@@ -566,25 +547,16 @@ async function showCreativeView(
   creativeView.setBounds(normalizedBounds(bounds))
   const view = creativeView
   await loadCreativeView({
-    forceReload,
+    forceReload: false,
     currentUrl: view.webContents.getURL(),
-    origin: status.origin,
+    origin: url,
     loadedInstanceId: creativeLoadedInstanceId,
-    instanceId: status.instanceId,
+    instanceId,
     loadURL: (url) => view.webContents.loadURL(url),
     isCurrent: () => creativeView === view && creativeViewFence.isCurrent(requestGeneration),
     rememberInstance: (instanceId) => { creativeLoadedInstanceId = instanceId },
   })
-  return { ok: true, origin: status.origin }
-}
-
-async function restartCreativeView(bounds: CreativeViewBounds): Promise<CreativeViewResult> {
-  const requestGeneration = creativeViewFence.begin()
-  const service = creativeServeWeb
-  if (!service) return { ok: false, error: 'Open Design host is unavailable' }
-  await service.stop()
-  creativeOrigin = null
-  return showCreativeView(bounds, true, requestGeneration)
+  return { ok: true }
 }
 
 function createMainWindow(): BrowserWindow {
@@ -827,23 +799,12 @@ app.whenReady().then(async () => {
   mainWin = createMainWindow()
   await firstFrame.released
 
-  // Owner decision 2026-10-05: Open Design is downloaded on demand (see
-  // open-design-component.ts) instead of being bundled in the installer.
-  // CreativeServeWeb only ever reads this accessor's current status — it
-  // never triggers a download itself.
-  //
-  // PR #670 review (L1): the installer's own manifest loading already
-  // degrades a corrupt baked manifest to `unavailable` instead of throwing,
-  // but this constructor call is still wrapped — nothing here runs inside a
-  // try/catch of its own caller (`app.whenReady().then()`), and an uncaught
-  // throw at this point would have skipped registering every IPC handler
-  // below it, not just the Open Design ones.
-  try {
-    openDesignComponent = new OpenDesignComponentInstaller({ resourcesPath: process.resourcesPath })
-  } catch (error) {
-    console.error('[main] failed to construct the Open Design component installer', error)
-    openDesignComponent = null
-  }
+  // Open Design is loaded by the kernel from its lock (COMPONENT-SPEC-v1 乙.5):
+  // install / ensure / lease, the address is the kernel's `ui.url`.
+  design = new DesignService({ elevation: daemonElevation, connection: daemonConnection })
+  design.onStatus((status) => {
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.DesignStatus, status)
+  })
   if (process.platform === 'darwin') {
     try {
       ark = new ArkComponent({
@@ -856,13 +817,6 @@ app.whenReady().then(async () => {
       ark = null
     }
   }
-  creativeServeWeb = new CreativeServeWeb({
-    resourcesPath: process.resourcesPath,
-    stateRoot: path.join(app.getPath('userData'), 'creative', 'open-design'),
-    runtimeExecutable: resolveNodeRuntimeExecutable(),
-    pinVersion: OPEN_DESIGN_PIN_VERSION,
-    component: openDesignComponent ?? undefined,
-  })
   // Loop 9 3c: one installer per process (PR-Daemon #2104); the embedding is the
   // daemon's embed-only iDoris key, asked for at every launch and kept in memory.
   const weknoraLiteInstaller = new WeknoraLiteInstaller()
@@ -886,26 +840,6 @@ app.whenReady().then(async () => {
     host: weknoraLite,
     embeddingProblem: () => liteEmbeddingProblem,
   })
-  // ADR-038 C3b: main owns the ProductHost credential and reports Open Design.
-  // The renderer never receives this client or the report route.
-  openDesignReporter = new OpenDesignStatusReporter({
-    snapshot: () => {
-      const install = openDesignComponent?.status()
-      return mapOpenDesignReport({
-        installState: install?.state ?? 'unavailable',
-        reason: install?.reason ?? install?.error,
-        version: openDesignComponent?.reportedVersion() ?? null,
-        sidecar: creativeServeWeb?.headlessPhaseForReport(install?.state ?? 'unavailable') ?? null,
-      })
-    },
-    connection: daemonConnection,
-    authMode: daemonAuthMode,
-    send: postOpenDesignReport,
-  })
-  creativeServeWeb.onStatus(() => openDesignReporter?.notify())
-  openDesignReporter.start()
-  // Ready lands after start(), and a restarted daemon has not seen the last
-  // payload. reportNow skips dedupe and ends a 403/404 suspension.
   let historyUploadStarted = false
   stopDaemonReady = onDaemonReady(() => {
     const connection = daemonConnection()
@@ -924,7 +858,6 @@ app.whenReady().then(async () => {
     }
     startupTiming.mark('backend-ready')
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(IpcChannels.BackendReady)
-    openDesignReporter?.reportNow()
   })
   // Dev-only: show the real app icon in the dock immediately, without
   // waiting for an electron-builder packaged build (which is where mac.icon
@@ -1327,7 +1260,6 @@ app.whenReady().then(async () => {
     submission: (id, draft) => entrySubmission.view(id, draft),
   }, entrySubmission)
   ipcMain.handle(IpcChannels.CreativeShow, guard((_event, bounds: CreativeViewBounds) => showCreativeView(bounds)))
-  ipcMain.handle(IpcChannels.CreativeRestart, guard((_event, bounds: CreativeViewBounds) => restartCreativeView(bounds)))
   ipcMain.handle(IpcChannels.CreativeBounds, guard((_event, bounds: CreativeViewBounds) => {
     if (creativeViewFence.wantsVisible() && creativeOrigin && creativeView && !creativeView.webContents.isDestroyed()) {
       creativeView.setBounds(normalizedBounds(bounds))
@@ -1347,20 +1279,10 @@ app.whenReady().then(async () => {
   ipcMain.handle(IpcChannels.AppUpdateRestart, guard(() => updater.restart()))
   ipcMain.handle(IpcChannels.AppUpdateDismissUpdated, guard(() => updater.dismissUpdated()))
   updater.start()
-  ipcMain.handle(IpcChannels.OpenDesignComponentStatus, guard(() => openDesignComponent?.status()
-    ?? { state: 'unavailable', reason: 'Open Design component installer is unavailable' }))
-  ipcMain.handle(IpcChannels.OpenDesignComponentInstall, guard(() => openDesignComponent?.install()
-    ?? Promise.resolve({ state: 'unavailable', reason: 'Open Design component installer is unavailable' })))
-  ipcMain.handle(IpcChannels.OpenDesignComponentPause, guard(() => {
-    openDesignComponent?.pause()
-    return openDesignComponent?.status() ?? { state: 'unavailable', reason: 'Open Design component installer is unavailable' }
-  }))
-  openDesignComponent?.onProgress((status) => {
-    openDesignReporter?.notify()
-    if (mainWin && !mainWin.isDestroyed()) {
-      mainWin.webContents.send(IpcChannels.OpenDesignComponentProgress, status)
-    }
-  })
+  const designMissing = { state: 'error', progress: null, failure: null, url: null, error: 'Open Design is unavailable' } as const
+  ipcMain.handle(IpcChannels.DesignEnter, guard(() => design?.enter() ?? designMissing))
+  ipcMain.handle(IpcChannels.DesignLeave, guard(async () => { await design?.leave() }))
+  ipcMain.handle(IpcChannels.DesignInstall, guard(() => design?.install() ?? designMissing))
   const arkMissing = () => process.platform === 'darwin' ? unavailableArkStatus('Ark is unavailable') : unsupportedArkStatus()
   ipcMain.handle(IpcChannels.ArkStatus, guard(() => ark?.status() ?? arkMissing()))
   ipcMain.handle(IpcChannels.ArkInstallDefault, guard(() => ark?.installDefault() ?? arkMissing()))
@@ -1489,7 +1411,7 @@ async function quitStoppingService(): Promise<void> {
   try {
     const outcome = await residentStop(true)
     if (outcome.ok) {
-      // Nothing spawned while the quit runs (Open Design's stop can take
+      // Nothing spawned while the quit runs (a sidecar's stop can take
       // seconds): the hold ended with the uninstall (Codex B4c1 C2).
       backendManager.stop()
       tray = null
@@ -1555,7 +1477,7 @@ function refreshTray(): void {
 const shutdown = createCreativeShutdown({
   prepare: () => {
     isQuitting = true
-    openDesignComponent?.abort('Agent24 is quitting')
+    design?.shutdown()
     ark?.shutdown()
     void presencePoller?.stop()
     void presenceConnection?.stop()
@@ -1573,7 +1495,6 @@ const shutdown = createCreativeShutdown({
   },
   stop: async () => {
     await Promise.all([
-      creativeServeWeb?.shutdown(),
       weknoraLite?.shutdown(),
     ])
   },
@@ -1581,7 +1502,6 @@ const shutdown = createCreativeShutdown({
     if (trayTimer) { clearInterval(trayTimer); trayTimer = null }
     stopDaemonReady?.()
     stopDaemonReady = null
-    openDesignReporter?.stop()
     agentEarBridge.stop()
     agentEarLog.stop()
     backendManager.stop()

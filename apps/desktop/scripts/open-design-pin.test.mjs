@@ -14,11 +14,8 @@ test('all release and runtime consumers use the single pin', async () => {
     assert.equal(consumer.OPEN_DESIGN_PIN_VERSION, pin.version)
     assert.equal(consumer.OPEN_DESIGN_SHA, pin.sha)
   }
-  const runtime = read('src/main/creative-serve-web.ts')
-  assert.match(runtime, /import openDesignPin from '\.\.\/shared\/open-design.pin.json'/)
-  assert.match(runtime, /OPEN_DESIGN_PIN_VERSION = openDesignPin.version/)
-  const stage = read('scripts/stage-open-design-resources.mjs')
-  assert.match(stage, /OPEN_DESIGN_PIN_VERSION.*from '\.\/pack-open-design-component.mjs'/)
+  // The desktop runtime no longer reads the pin: Open Design is loaded by the
+  // kernel from locks/open-design.lock.json (COMPONENT-SPEC-v1 乙.5).
   // The Linux desktop release workflow (release-desktop.yml) that also loaded
   // this pin was removed on 2026-12-29; releases no longer ship Linux packages.
 })

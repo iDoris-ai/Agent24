@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { OpenDesignComponentStatusResult } from '../../shared/ipc-types'
+import type { DesignStatus } from '../../shared/design-types'
 import { Icon, type IconName } from '../components/Icon'
 import { translate, useT } from '../i18n'
 import { Button } from '../ui'
@@ -7,46 +7,30 @@ import { embedRect, onModalChange } from '../ui/modal'
 import { creativeMessages } from './Creative.i18n'
 import './frame.css'
 
-function formatMb(bytes: number | undefined): string {
-  if (!bytes || bytes <= 0) return '?'
+const CHECKING: DesignStatus = { state: 'checking', progress: null, failure: null, url: null, error: null }
+
+function mib(bytes: number): string {
   return Math.max(1, Math.round(bytes / (1024 * 1024))).toString()
 }
 
-/** SD-01: user-visible transfer rate — waiting-for-network (not a bogus "0 KiB/s")
- * whenever the rolling-window estimator has no recent progress to measure. */
-function formatSpeed(bytesPerSecond: number | undefined): string {
-  if (!bytesPerSecond || bytesPerSecond <= 0) {
-    return translate(creativeMessages, 'download.waitingNetwork')
-  }
-  if (bytesPerSecond >= 1024 * 1024) {
-    return translate(creativeMessages, 'download.speedMib', {
-      value: (bytesPerSecond / (1024 * 1024)).toFixed(1),
-    })
-  }
-  return translate(creativeMessages, 'download.speedKib', {
-    value: Math.max(1, Math.round(bytesPerSecond / 1024)),
-  })
+/** 安装失败的固定码 → 文案键；拿不到或不认识的码用通用提示。 */
+const FAILURE_KEYS = {
+  download_failed: 'failed.download_failed',
+  hash_mismatch: 'failed.hash_mismatch',
+  signature_rejected: 'failed.signature_rejected',
+  insufficient_space: 'failed.insufficient_space',
+  install_failed: 'failed.install_failed',
+  install_cancelled: 'failed.install_cancelled',
+} as const
+
+export function failureKey(failure: string | null): (typeof FAILURE_KEYS)[keyof typeof FAILURE_KEYS] | 'failed.generic' {
+  return failure && Object.prototype.hasOwnProperty.call(FAILURE_KEYS, failure) ? FAILURE_KEYS[failure as keyof typeof FAILURE_KEYS] : 'failed.generic'
 }
 
-/** SD-01: '' (not a misleading ETA) whenever the rate is unknown/zero — the
- * speed text alone already says waiting-for-network in that case. */
-function formatEta(etaSeconds: number | null | undefined): string {
-  if (etaSeconds == null || !Number.isFinite(etaSeconds) || etaSeconds <= 0) return ''
-  const totalSeconds = Math.round(etaSeconds)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return minutes > 0
-    ? translate(creativeMessages, 'download.etaMinutesSeconds', { minutes, seconds })
-    : translate(creativeMessages, 'download.etaSecondsOnly', { seconds })
-}
-
-const DOWNLOAD_FLOW_STATES = new Set(['not-installed', 'downloading', 'paused', 'verifying', 'failed'])
-
-/** P3-F: the one card every state of the download is drawn in; display only. */
-function StateCard({ icon, tone, override, children }: { icon: IconName | 'spinner'; tone?: 'danger'; override?: ReactNode; children: ReactNode }): JSX.Element {
+/** 每种状态都画在同一张卡里；只负责显示。 */
+function StateCard({ icon, tone, children }: { icon: IconName | 'spinner'; tone?: 'danger'; children: ReactNode }): JSX.Element {
   return (
     <div className="creative-download frame-state">
-      {override}
       {icon === 'spinner'
         ? <span className="frame-spinner frame-spinner--large" aria-hidden="true" />
         : <span className={`frame-state-icon${tone === 'danger' ? ' frame-state-icon--danger' : ''}`} aria-hidden="true"><Icon name={icon} size={20} /></span>}
@@ -55,138 +39,65 @@ function StateCard({ icon, tone, override, children }: { icon: IconName | 'spinn
   )
 }
 
-/** The on-demand iDoris Design component card — shown instead of the Creative
- * WebContentsView whenever the component isn't installed yet. User-facing
- * copy says "iDoris Design" (the fork's own branding); internal identifiers,
- * directory names, and the tarball itself stay "open-design".
- *
- * PR #670 review (H1): `status` here is NEVER `installed` or `unavailable` —
- * see CreativePage below for why: both of those states attempt
- * `creativeShow` directly (possibly via a dev checkout CreativeServeWeb
- * knows about but this card doesn't), and only its `needsDownload` result
- * (synthesized back into a `not-installed`-shaped status) routes here. */
-function ComponentCard({
-  status,
-  onInstall,
-  onPause,
-}: {
-  status: OpenDesignComponentStatusResult
-  onInstall: () => void
-  onPause: () => void
-}): JSX.Element {
+/** 安装中的一张卡：阶段 + 下载时的字节进度。 */
+function InstallingCard({ status }: { status: DesignStatus }): JSX.Element {
   const t = useT(creativeMessages)
-  const override = status.overrideActive
-    ? <div className="creative-download-override ui-badge ui-badge--warning">{t('download.localOverride')}</div>
-    : null
-  if (status.state === 'downloading') {
-    const total = status.total ?? 0
-    const received = status.received ?? 0
-    const pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0
-    const etaText = formatEta(status.etaSeconds)
-    return (
-      <StateCard icon="download" override={override}>
-        <div className="frame-state-text">{t('download.progress')}</div>
-        <progress className="frame-progress" value={pct} max={100} />
-        <div className="creative-download-hint">
-          {t('download.size', { received: formatMb(received), total: formatMb(total), percent: pct })}
-          {` · ${formatSpeed(status.bytesPerSecond)}`}
-          {etaText ? ` · ${etaText}` : ''}
-        </div>
-        <Button type="button" onClick={onPause}><Icon name="pause" size={14} />{t('action.pause')}</Button>
-      </StateCard>
-    )
-  }
-
-  if (status.state === 'paused') {
-    const total = status.total ?? 0
-    const received = status.received ?? 0
-    return (
-      <StateCard icon="pause" override={override}>
-        <div className="frame-state-text">
-          {t('download.paused', { received: formatMb(received), total: formatMb(total) })}
-        </div>
-        <Button type="button" variant="primary" onClick={onInstall}><Icon name="play" size={14} />{t('action.resume')}</Button>
-      </StateCard>
-    )
-  }
-
-  if (status.state === 'verifying') {
-    return (
-      <StateCard icon="spinner" override={override}>
-        <div className="frame-state-text">{t('download.verifying')}</div>
-      </StateCard>
-    )
-  }
-
-  if (status.state === 'failed') {
-    return (
-      <StateCard icon="warning" tone="danger" override={override}>
-        <div className="frame-state-text">{t('download.failed', { error: status.error ?? t('download.unknownError') })}</div>
-        <Button type="button" variant="primary" onClick={onInstall}><Icon name="refresh" size={14} />{t('action.retry')}</Button>
-      </StateCard>
-    )
-  }
-
-  // 'not-installed' (also the synthesized shape for a needs-download result)
+  const progress = status.progress
+  if (!progress) return <StateCard icon="spinner"><div className="frame-state-text">{t('install.waiting')}</div></StateCard>
+  if (progress.phase === 'unpacking') return <StateCard icon="spinner"><div className="frame-state-text">{t('install.unpacking')}</div></StateCard>
+  if (progress.phase === 'verifying') return <StateCard icon="spinner"><div className="frame-state-text">{t('install.verifying')}</div></StateCard>
+  const received = progress.receivedBytes ?? 0
+  const total = progress.totalBytes ?? 0
+  const pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0
   return (
-    <StateCard icon="download" override={override}>
-      <div className="frame-state-text">{t('download.prompt', { size: formatMb(status.size) })}</div>
-      <Button type="button" variant="primary" onClick={onInstall}><Icon name="download" size={14} />{t('action.download')}</Button>
+    <StateCard icon="download">
+      <div className="frame-state-text">{t('install.downloading')}</div>
+      {total > 0 && <progress className="frame-progress" value={pct} max={100} />}
+      <div className="creative-download-hint">
+        {total > 0
+          ? t('install.size', { received: mib(received), total: mib(total), percent: pct })
+          : t('install.received', { received: mib(received) })}
+      </div>
     </StateCard>
   )
 }
 
+/** Design 页。Open Design 由内核按锁托管：进入时问内核，没装显示安装入口，
+ * 装好后由内核起到就绪，主进程把内核给的地址载入嵌入视图。离开时还租约。 */
 export default function CreativePage(): JSX.Element {
   const t = useT(creativeMessages)
   const hostRef = useRef<HTMLDivElement>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [notInstalled, setNotInstalled] = useState(false)
-  const [restarting, setRestarting] = useState(false)
-  const [component, setComponent] = useState<OpenDesignComponentStatusResult>({ state: 'not-installed' })
-  // PR #670 review (H1): set once `creativeShow` itself reports
-  // `needsDownload` — this is the ONLY thing that puts up the download card
-  // for a component snapshot of `installed` or `unavailable`, because only
-  // CreativeServeWeb (not this page, not the component installer) knows
-  // whether a dev checkout makes the download unnecessary.
-  const [needsDownloadSize, setNeedsDownloadSize] = useState<number | undefined>(undefined)
+  const [status, setStatus] = useState<DesignStatus>(CHECKING)
+  const [viewError, setViewError] = useState<string | null>(null)
 
-  const applyComponentStatus = (status: OpenDesignComponentStatusResult): void => {
-    setComponent(status)
-    if (status.state === 'installed') setNeedsDownloadSize(undefined)
-  }
-
-  const installComponent = (): void => {
-    void window.agent24.openDesignComponentInstall().then(applyComponentStatus)
-  }
-
-  const pauseComponent = (): void => {
-    void window.agent24.openDesignComponentPause().then(applyComponentStatus)
+  const enter = (): void => {
+    setViewError(null)
+    void window.agent24.designEnter().then(setStatus, (reason: unknown) => {
+      setStatus({ ...CHECKING, state: 'error', error: reason instanceof Error ? reason.message : String(reason) })
+    })
   }
 
   useEffect(() => {
-    let cancelled = false
-    void window.agent24.openDesignComponentStatus().then((status) => {
-      if (!cancelled) applyComponentStatus(status)
-    })
-    const unsubscribe = window.agent24.onOpenDesignComponentProgress((status) => {
-      if (!cancelled) applyComponentStatus(status)
-    })
+    let live = true
+    const off = window.agent24.onDesignStatus((next) => { if (live) setStatus(next) })
+    void window.agent24.designEnter().then(
+      (next) => { if (live) setStatus(next) },
+      (reason: unknown) => {
+        if (live) setStatus({ ...CHECKING, state: 'error', error: reason instanceof Error ? reason.message : String(reason) })
+      },
+    )
     return () => {
-      cancelled = true
-      unsubscribe()
+      live = false
+      off()
+      void window.agent24.designLeave()
     }
   }, [])
 
-  const showDownloadCard = needsDownloadSize !== undefined || DOWNLOAD_FLOW_STATES.has(component.state)
-  // Try Creative whenever we're NOT showing the download/verify/failed card
-  // — i.e. for `installed` and `unavailable`. CreativeServeWeb (not this
-  // page) decides whether `unavailable` still works via a dev checkout.
-  const tryCreative = !showDownloadCard
+  const readyUrl = status.state === 'ready' ? status.url : null
 
   useEffect(() => {
     const host = hostRef.current
-    if (!host || !tryCreative) return
-
+    if (!host || !readyUrl) return
     let cancelled = false
     const syncBounds = () => {
       if (!cancelled) void window.agent24.creativeBounds(embedRect(host))
@@ -194,20 +105,14 @@ export default function CreativePage(): JSX.Element {
     const observer = new ResizeObserver(syncBounds)
     observer.observe(host)
     const offModal = onModalChange(syncBounds)
-
     void window.agent24.creativeShow(embedRect(host)).then(
       (result) => {
-        if (cancelled) return
-        if (result.ok) { setError(null); setNotInstalled(false); return }
-        if (result.notInstalled) { setError(null); setNotInstalled(true); return }
-        if (result.needsDownload) { setNeedsDownloadSize(result.size ?? 0); return }
-        setError(result.error ?? translate(creativeMessages, 'error.start'))
+        if (!cancelled) setViewError(result.ok ? null : (result.error ?? translate(creativeMessages, 'starting')))
       },
-      (reason) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : translate(creativeMessages, 'error.start'))
+      (reason: unknown) => {
+        if (!cancelled) setViewError(reason instanceof Error ? reason.message : String(reason))
       },
     )
-
     window.addEventListener('resize', syncBounds)
     return () => {
       cancelled = true
@@ -216,48 +121,48 @@ export default function CreativePage(): JSX.Element {
       window.removeEventListener('resize', syncBounds)
       void window.agent24.creativeHide()
     }
-  }, [tryCreative])
+  }, [readyUrl])
 
-  const restart = async (): Promise<void> => {
-    const host = hostRef.current
-    if (!host || restarting) return
-    setRestarting(true)
-    try {
-      const result = await window.agent24.creativeRestart(embedRect(host))
-      setNotInstalled(!result.ok && result.notInstalled === true)
-      setError(result.ok || result.notInstalled ? null : (result.error ?? translate(creativeMessages, 'error.start')))
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : translate(creativeMessages, 'error.start'))
-    } finally {
-      setRestarting(false)
-    }
+  const install = (): void => {
+    void window.agent24.designInstall().then(setStatus)
   }
 
-  // When `showDownloadCard` is true only because of `needsDownloadSize` (the
-  // component snapshot itself was `installed`/`unavailable`, both stale by
-  // definition here), synthesize a `not-installed`-shaped status for the card.
-  const cardStatus: OpenDesignComponentStatusResult = DOWNLOAD_FLOW_STATES.has(component.state)
-    ? component
-    : { state: 'not-installed', size: needsDownloadSize }
+  const error = status.state === 'error' ? status.error : viewError
+  let card: ReactNode = null
+  if (error) {
+    card = (
+      <StateCard icon="warning" tone="danger">
+        <div className="frame-state-text">{t('error.unavailable', { error })}</div>
+        <Button type="button" variant="primary" onClick={enter}><Icon name="refresh" size={14} />{t('action.retry')}</Button>
+      </StateCard>
+    )
+  } else if (status.state === 'checking') {
+    card = <StateCard icon="spinner"><div className="frame-state-text">{t('checking')}</div></StateCard>
+  } else if (status.state === 'starting') {
+    card = <StateCard icon="spinner"><div className="frame-state-text">{t('starting')}</div></StateCard>
+  } else if (status.state === 'unsupported') {
+    card = <StateCard icon="box"><div className="frame-state-text">{t('unsupported')}</div></StateCard>
+  } else if (status.state === 'absent') {
+    card = (
+      <StateCard icon="download">
+        <div className="frame-state-text">{t('install.prompt')}</div>
+        <Button type="button" variant="primary" onClick={install}><Icon name="download" size={14} />{t('action.download')}</Button>
+      </StateCard>
+    )
+  } else if (status.state === 'installing') {
+    card = <InstallingCard status={status} />
+  } else if (status.state === 'failed') {
+    card = (
+      <StateCard icon="warning" tone="danger">
+        <div className="frame-state-text">{t(failureKey(status.failure))}</div>
+        <Button type="button" variant="primary" onClick={install}><Icon name="refresh" size={14} />{t('action.retry')}</Button>
+      </StateCard>
+    )
+  }
 
   return (
     <div ref={hostRef} className="creative-host">
-      {showDownloadCard && <ComponentCard status={cardStatus} onInstall={installComponent} onPause={pauseComponent} />}
-      {tryCreative && notInstalled && !error && (
-        <div className="creative-error frame-state" role="status">
-          <span className="frame-state-icon" aria-hidden="true"><Icon name="box" size={20} /></span>
-          <div className="frame-state-text">{t('notInstalled')}</div>
-        </div>
-      )}
-      {tryCreative && error && (
-        <div className="creative-error frame-state">
-          <span className="frame-state-icon frame-state-icon--danger" aria-hidden="true"><Icon name="warning" size={20} /></span>
-          <div className="frame-state-text">{t('error.unavailable', { error })}</div>
-          <Button type="button" variant="primary" disabled={restarting} onClick={() => void restart()}>
-            {restarting ? t('action.starting') : t('action.retry')}
-          </Button>
-        </div>
-      )}
+      {card}
     </div>
   )
 }

@@ -13,18 +13,16 @@
     "dev": "concurrently --kill-others-on-fail \"pnpm dev:vite\" \"pnpm dev:electron\"",
     "dev:vite": "vite",
     "dev:electron": "wait-on http://localhost:5173 && node scripts/dev-prepare-backend.mjs && pnpm --filter @agent24/data-dir build && tsc -p tsconfig.electron.json && cross-env NODE_ENV=development electron .",
-    "build": "pnpm --filter @agent24/data-dir build && vite build && tsc -p tsconfig.electron.json && node scripts/ensure-open-design-component-dir.mjs",
+    "build": "pnpm --filter @agent24/data-dir build && vite build && tsc -p tsconfig.electron.json",
     "build:rust:debug": "cargo build -p agent24d -p agent24-cli --manifest-path ../../rust/Cargo.toml",
     "build:rust": "cargo build --release -p agent24d -p agent24-cli --manifest-path ../../rust/Cargo.toml",
     "build:rust:documents": "cargo build --release -p agent24-documents --manifest-path ../../rust/Cargo.toml",
     "stage:documents": "bash scripts/stage-documents-module.sh",
     "stage:sin90": "bash scripts/stage-sin90-module.sh",
-    "stage:open-design": "node scripts/stage-open-design-resources.mjs",
     "rebuild:open-design-native": "node scripts/rebuild-open-design-native.mjs",
     "pack:open-design": "node scripts/pack-open-design-component.mjs",
-    "test:stage-open-design": "node --test scripts/stage-open-design-resources.test.mjs",
     "test:pack-open-design": "node --test scripts/pack-open-design-component.test.mjs",
-    "test:open-design-mac-release": "node --test scripts/open-design-mac-release.test.mjs scripts/prepare-open-design-linux-resources.test.mjs scripts/check-open-design-release-asset.test.mjs",
+    "test:open-design-mac-release": "node --test scripts/open-design-mac-release.test.mjs scripts/prepare-open-design-linux-resources.test.mjs",
     "build:sysauth": "bash ../../rust/apps/agent24d/helpers/sysauth/build.sh ../../rust/target/release",
     "build:mac": "pnpm build:rust && pnpm build:sysauth && pnpm build:rust:documents && pnpm stage:documents && pnpm stage:sin90 && pnpm stage:idoris && pnpm build && electron-builder --mac",
     "build:win": "pnpm build:rust && pnpm build && electron-builder --win",
@@ -75,15 +73,7 @@
       "assets/tray*.png",
       "package.json"
     ],
-    "extraResources": [
-      {
-        "from": ".open-design-component",
-        "to": ".",
-        "filter": [
-          "**/*"
-        ]
-      }
-    ],
+    "extraResources": [],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "assets/icon.icns",

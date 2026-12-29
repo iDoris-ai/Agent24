@@ -131,20 +131,14 @@ export const IpcChannels = {
   AgentEarSetEnabled: 'agentear:set-enabled',
   AgentEarUnpair: 'agentear:unpair',
   CreativeShow: 'creative:show',
-  CreativeRestart: 'creative:restart',
   CreativeBounds: 'creative:bounds',
   CreativeHide: 'creative:hide',
-  // Owner decision 2026-10-05: Open Design ships as an on-demand component,
-  // not bundled in the installer. These channels manage its lifecycle
-  // (download + verify + install) independently of CreativeServeWeb, which
-  // only starts the already-installed component.
-  OpenDesignComponentStatus: 'open-design-component:status',
-  OpenDesignComponentInstall: 'open-design-component:install',
-  // SD-01: pauses (not cancels — the on-disk prefix is kept) the current
-  // in-flight download. Resuming reuses OpenDesignComponentInstall itself.
-  OpenDesignComponentPause: 'open-design-component:pause',
-  // Push channel only (main -> renderer), mirrors AgentEarEvent's pattern.
-  OpenDesignComponentProgress: 'open-design-component:progress',
+  // Open Design 由内核按锁托管（按需服务）：进入/离开 Design 页、发起安装。
+  // 状态只由主进程推给界面。
+  DesignEnter: 'design:enter',
+  DesignLeave: 'design:leave',
+  DesignInstall: 'design:install',
+  DesignStatus: 'design:status',
   // 方舟：离线阅读器。进度只由主进程推给界面。
   ArkStatus: 'ark:status',
   ArkInstallDefault: 'ark:install-default',
@@ -622,38 +616,7 @@ export interface CreativeViewBounds {
 
 export interface CreativeViewResult {
   ok: boolean
-  origin?: string
   error?: string
-  /** Set instead of a generic error when the on-demand Open Design
-   * component is not installed yet — the renderer should show the download
-   * card (driven by the OpenDesignComponent* IPC) rather than an error. */
-  needsDownload?: boolean
-  /** Set instead of an error when this build neither bakes a downloadable
-   * Open Design component manifest nor finds a local runtime: the optional
-   * component is simply not available, which is a state, not a failure. */
-  notInstalled?: boolean
-  size?: number
-}
-
-/** Mirrors main/open-design-component.ts's `OpenDesignComponentStatus` —
- * duplicated here (not imported) because this file is the main/renderer
- * boundary and must stay free of main-process-only modules. */
-export interface OpenDesignComponentStatusResult {
-  state: 'not-installed' | 'downloading' | 'paused' | 'verifying' | 'installed' | 'failed' | 'unavailable'
-  received?: number
-  total?: number
-  size?: number
-  dir?: string
-  error?: string
-  reason?: string
-  /** SD-01: rolling-window transfer rate while `downloading`, bytes/sec; `0`
-   * (not absent) means "waiting for network". */
-  bytesPerSecond?: number
-  /** SD-01: estimated seconds remaining; `null` while the rate is unknown
-   * or zero. */
-  etaSeconds?: number | null
-  /** Present when the main process rewrote the download onto a loopback test origin. */
-  overrideActive?: boolean
 }
 
 // ── A3 attached modules (docs/design/A3-ATTACHED-MODULE.md) ────────────────────
