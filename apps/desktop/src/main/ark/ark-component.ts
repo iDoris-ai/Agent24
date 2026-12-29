@@ -18,6 +18,10 @@ const ensurePath = '/api/v1/components/ark/ensure'
 const RENEW_MS = 60_000
 const READY_POLL_MS = 300
 const READY_WAIT_MS = 90_000
+/** 内核在后台安装（POST install 立即返回 installing），这里按此间隔查组件行。 */
+const INSTALL_POLL_MS = 500
+/** 运行时已装好的组件状态。 */
+const INSTALLED_STATES: readonly string[] = ['installed', 'starting', 'ready', 'stopping', 'stopped']
 
 /** 内核的通用内容条目 → 界面用的资料包（`name` 即标题；没标语言的给空串）。 */
 function packView(item: Catalog['items'][number]): ArkPackView {
@@ -125,16 +129,37 @@ export class ArkComponent {
     }
     this.serverUrl = ark.state === 'ready' && ark.ui ? readerUrl(ark.ui.url) : null
     // `stopping`：内核正在停（比如空闲自动停），ensure 会排在它后面重新起。
-    this.runtimeInstalled = ['installed', 'starting', 'ready', 'stopping', 'stopped'].includes(ark.state)
+    this.runtimeInstalled = INSTALLED_STATES.includes(ark.state)
     this.catalog = await this.request('GET', collection)
     return ark.state === 'ready'
   }
 
   private async changeRuntime(action: keyof typeof lifecycle): Promise<void> {
     const result = await this.request<components['schemas']['ComponentLifecycleResult']>('POST', `/api/v1/components/ark/${action}`)
-    if (result.id !== 'ark' || result.state !== lifecycle[action]) throw new Error('Unexpected Ark response')
+    if (result.id !== 'ark') throw new Error('Unexpected Ark response')
+    if (action === 'install') await this.untilInstalled(result.state)
+    else if (result.state !== lifecycle[action]) throw new Error('Unexpected Ark response')
     this.serverUrl = null
     this.runtimeInstalled = true
+  }
+
+  /** 安装在内核后台进行：查组件行直到不再是 installing；失败时带上内核的 reason。 */
+  private async untilInstalled(state: string): Promise<void> {
+    for (;;) {
+      if (INSTALLED_STATES.includes(state)) return
+      if (state !== 'installing') throw new Error('Ark install failed')
+      await new Promise(resolve => setTimeout(resolve, INSTALL_POLL_MS))
+      const list = await this.request<components['schemas']['ComponentList']>('GET', '/api/v1/components')
+      const ark = list.components.find((item) => item.id === 'ark')
+      if (!ark) throw new Error('Ark is unavailable')
+      if (ark.state === 'failed' && 'reason' in ark && ark.reason) throw new Error(`Ark install failed: ${ark.reason}`)
+      const progress = ark.progress
+      if (this.progress && progress?.received_bytes !== undefined) {
+        this.progress = { ...this.progress, receivedBytes: progress.received_bytes, totalBytes: progress.total_bytes ?? 0 }
+        this.emit()
+      }
+      state = ark.state
+    }
   }
 
   /** 调一次 ensure：没在跑就让内核去起，立即返回；顺带取得或续期租约。 */

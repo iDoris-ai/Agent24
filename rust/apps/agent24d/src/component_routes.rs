@@ -292,6 +292,10 @@ pub struct Item {
     /// declares one. The host, and a shell that may `ensure` components.
     #[serde(skip_serializing_if = "Option::is_none")]
     ui: Option<agent24_components::resident::UiAddress>,
+    /// How far an install is, while `installing`. Both audiences: phase and byte
+    /// counts only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<agent24_components::resident::InstallProgress>,
 }
 
 /// What a non-host audience sees in capability mode (see [`sees_everything`]): the fields are
@@ -306,6 +310,8 @@ struct Redacted<'a> {
     /// Only for a caller that may `ensure` components (see [`sees_ui`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     ui: Option<&'a agent24_components::resident::UiAddress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<agent24_components::resident::InstallProgress>,
 }
 
 impl Item {
@@ -325,6 +331,7 @@ impl Item {
             isolation: isolation_here(class_of(form)),
             kernel_consent: None,
             ui: None,
+            progress: None,
         }
     }
     fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
@@ -355,6 +362,7 @@ impl Item {
             provides: &self.provides,
             isolation: self.isolation,
             ui: self.ui.as_ref().filter(|_| ui),
+            progress: self.progress,
         }
     }
 
@@ -1327,6 +1335,7 @@ fn resident_items(state: &AppState) -> Vec<Item> {
                 i.reason = status.reason;
                 i.detail = status.port.map(|port| json!({ "port": port }));
                 i.ui = status.ui;
+                i.progress = status.progress;
                 i.provides = Item::provides_of(component.lock());
             })
         })

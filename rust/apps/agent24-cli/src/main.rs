@@ -1918,7 +1918,9 @@ enum ComponentsAction {
         #[arg(long)]
         json: bool,
     },
-    /// Download, verify and unpack a component the daemon manages by lock
+    /// Download, verify and unpack a component the daemon manages by lock. The daemon
+    /// installs in the background; this follows it and shows progress until it ends.
+    /// Ctrl-C only stops waiting
     Install {
         id: String,
         /// 原样输出完整 JSON 响应
@@ -2000,11 +2002,6 @@ fn component_lines(body: &serde_json::Value) -> Vec<String> {
 /// The route of a lifecycle action and whether `--json` was given. `None` for `list`.
 fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, String, bool)> {
     Some(match action {
-        ComponentsAction::Install { id, json } => (
-            reqwest::Method::POST,
-            format!("/api/v1/components/{id}/install"),
-            *json,
-        ),
         ComponentsAction::Start { id, json } => (
             reqwest::Method::POST,
             format!("/api/v1/components/{id}/start"),
@@ -2016,6 +2013,7 @@ fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, Stri
             *json,
         ),
         ComponentsAction::List { .. }
+        | ComponentsAction::Install { .. }
         | ComponentsAction::Ensure { .. }
         | ComponentsAction::Discover { .. }
         | ComponentsAction::Content { .. } => return None,
@@ -2039,7 +2037,7 @@ async fn execute_component(
     method: reqwest::Method,
     path: &str,
 ) -> Result<serde_json::Value, String> {
-    // An install downloads; a start waits for the component to answer ready.
+    // A start waits for the component to answer ready; an install answers at once.
     let reply = send_elevating(ep, method, path, None, Duration::from_secs(360), false)
         .await
         .map_err(|e| e.parts().1)?;
@@ -2055,7 +2053,7 @@ async fn execute_component(
     }
 }
 
-/// `install`, `start` and `stop`: one line `id state version [port]`, or the JSON body.
+/// `start` and `stop`: one line `id state version [port]`, or the JSON body.
 async fn component_lifecycle(
     method: reqwest::Method,
     path: String,
@@ -2082,11 +2080,108 @@ async fn component_lifecycle(
     out
 }
 
+/// One progress line for an `installing` row: the phase, and the bytes when known.
+fn install_progress_line(row: &serde_json::Value) -> String {
+    let progress = &row["progress"];
+    let phase = progress["phase"].as_str().unwrap_or("installing");
+    let mb = |b: u64| format!("{:.1}", b as f64 / 1_048_576.0);
+    match (
+        progress["received_bytes"].as_u64(),
+        progress["total_bytes"].as_u64(),
+    ) {
+        (Some(done), Some(total)) => format!("{phase} {}/{} MB", mb(done), mb(total)),
+        (Some(done), None) => format!("{phase} {} MB", mb(done)),
+        (None, Some(total)) => format!("{phase} 0.0/{} MB", mb(total)),
+        (None, None) => phase.to_owned(),
+    }
+}
+
+/// The component's row from `GET /api/v1/components`.
+async fn component_row(ep: &Endpoint, id: &str) -> Result<serde_json::Value, String> {
+    let res = bearer(ep, client().get(format!("{}/api/v1/components", ep.base)))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !res.status().is_success() {
+        return Err(format!("daemon returned {}", res.status()));
+    }
+    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+    body["components"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+        .cloned()
+        .ok_or_else(|| format!("component {id} is no longer listed"))
+}
+
+/// Ask for the install, then poll the row until it is no longer `installing`. On a
+/// terminal the progress line is redrawn in place on stderr; otherwise a line is
+/// printed only when the phase changes.
+async fn follow_install(ep: &Endpoint, id: &str) -> Result<serde_json::Value, String> {
+    let mut row = execute_component(
+        ep,
+        reqwest::Method::POST,
+        &format!("/api/v1/components/{id}/install"),
+    )
+    .await?;
+    let tty = std::io::stderr().is_terminal();
+    let mut phase = String::new();
+    while row["state"] == "installing" {
+        let line = install_progress_line(&row);
+        if tty {
+            eprint!("\r\x1b[2K{line}");
+        } else if row["progress"]["phase"].as_str().unwrap_or("") != phase {
+            eprintln!("{line}");
+        }
+        phase = row["progress"]["phase"].as_str().unwrap_or("").to_owned();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        row = component_row(ep, id).await?;
+    }
+    if tty {
+        eprint!("\r\x1b[2K");
+    }
+    Ok(row)
+}
+
+/// `components install`: the final row as one line or JSON. `failed`, or an install
+/// the daemon's shutdown cancelled, is an error.
+async fn component_install(id: String, json: bool) -> Result<(), String> {
+    let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
+    let out = tokio::select! {
+        row = follow_install(&ep, &id) => row,
+        _ = tokio::signal::ctrl_c() => Err(format!(
+            "stopped waiting; the daemon goes on installing {id}. \
+             See `agent24 components list`"
+        )),
+    };
+    finish(ep).await;
+    let row = out?;
+    if json {
+        println!("{row}");
+    } else {
+        println!(
+            "{} {} {}",
+            row["id"].as_str().unwrap_or("?"),
+            row["state"].as_str().unwrap_or("?"),
+            row["version"].as_str().unwrap_or("-"),
+        );
+    }
+    let reason = row["reason"].as_str();
+    if row["state"] == "failed" || reason == Some("install_cancelled") {
+        return Err(format!(
+            "install of {id} did not finish: {}",
+            reason.unwrap_or(row["state"].as_str().unwrap_or("?"))
+        ));
+    }
+    Ok(())
+}
+
 async fn cmd_components(action: ComponentsAction) -> Result<(), String> {
     if let Some((method, path, json)) = component_request(&action) {
         return component_lifecycle(method, path, json).await;
     }
     let json = match action {
+        ComponentsAction::Install { id, json } => return component_install(id, json).await,
         ComponentsAction::List { json } => json,
         ComponentsAction::Content { action, json } => {
             return component_content::run(action, json).await;

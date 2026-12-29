@@ -202,15 +202,39 @@ pub async fn download_verified_asset(
     let asset = PinnedAsset::from_verified(lock, platform)?;
     let policy = FetchPolicy {
         external: asset.external_bytes.is_some(),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         http_origin: None,
     };
     let policy = &policy;
     download_with(&asset, cache_dir, opts, cancel, |url| async move {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(local) = test_http_source(&url) {
+            let policy = FetchPolicy {
+                external: true,
+                http_origin: Some(local.clone()),
+            };
+            let client = fetch_client(opts, &policy)?;
+            return fetch_response(&client, local, &policy).await;
+        }
         let client = fetch_client(opts, policy)?;
         fetch_response(&client, url, policy).await
     })
     .await
+}
+
+/// Tests only (never in a release build): a locked asset address answered by a
+/// plain-HTTP server on loopback.
+#[cfg(any(test, feature = "test-support"))]
+pub static TEST_HTTP_SOURCES: std::sync::Mutex<std::collections::BTreeMap<String, Url>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_http_source(url: &Url) -> Option<Url> {
+    TEST_HTTP_SOURCES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(url.as_str())
+        .cloned()
 }
 
 /// Fetch or reverify an archive while holding the component's operation lock.
@@ -253,12 +277,12 @@ struct FetchPolicy {
     external: bool,
     // The HTTP exception exists only in unit tests and is restricted to their
     // exact local origin. Redirects to any other HTTP origin remain forbidden.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     http_origin: Option<Url>,
 }
 impl FetchPolicy {
     fn validate(&self, url: &Url) -> Result<(), DownloadError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self
             .http_origin
             .as_ref()
@@ -287,11 +311,11 @@ fn fetch_client(
     policy: &FetchPolicy,
 ) -> Result<reqwest::Client, DownloadError> {
     let https_only = true;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let https_only = https_only && policy.http_origin.is_none();
     let _ = policy;
     let builder = reqwest::Client::builder();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let builder = if let Some(origin) = &policy.http_origin {
         let address = std::net::SocketAddr::from((
             [127, 0, 0, 1],

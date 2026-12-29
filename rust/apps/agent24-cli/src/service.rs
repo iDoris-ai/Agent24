@@ -122,6 +122,35 @@ pub fn copy_sysauth_helper(exec: &Path, copy: &Path) -> Result<(), String> {
     }
 }
 
+/// The command line. A component the daemon runs may call it by name: the daemon puts
+/// its own directory first in a component's `PATH` (COMPONENT-SPEC-v1 甲.5, J-16), so
+/// the daemon copy needs the CLI beside it, as the packaged app has them side by side.
+pub const CLI_BINARY: &str = "agent24";
+
+/// Puts the `agent24` beside `exec` beside the daemon copy `copy`, the way the daemon
+/// itself is copied, so each install brings it up to date. Never fails the install: with
+/// no CLI beside `exec` (a dev layout) or a copy that fails, a note goes to stderr and
+/// the daemon is installed without it. The same bytes already there (also through a
+/// link, such as the one the desktop puts at `~/.agent24/bin/agent24`) are left alone.
+/// Not removed on uninstall: the desktop's own CLI link can live at that path.
+pub fn copy_cli(exec: &Path, copy: &Path) {
+    let source = exec.with_file_name(CLI_BINARY);
+    let dest = copy.with_file_name(CLI_BINARY);
+    let Ok(bytes) = std::fs::read(&source) else {
+        eprintln!(
+            "note: no {CLI_BINARY} beside {}; components that call it by name will not find it",
+            exec.display()
+        );
+        return;
+    };
+    if std::fs::read(&dest).is_ok_and(|current| current == bytes) {
+        return;
+    }
+    if let Err(e) = copy_daemon(&source, &dest) {
+        eprintln!("note: {e}; components that call {CLI_BINARY} by name will not find it");
+    }
+}
+
 /// Puts a copy of `exec` at `dest`, replacing what is there at once: written
 /// to a new file next to it, made executable, then renamed over. Bytes only:
 /// not `std::fs::copy`, which on macOS carries the source's extended
@@ -604,6 +633,7 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
     unload_and_wait()?;
     copy_daemon(exec, &copy)?;
     copy_sysauth_helper(exec, &copy)?;
+    copy_cli(exec, &copy);
 
     let env = capture_env();
     write_install_files(&copy, &plist, &out_log, &err_log, &env)?;
@@ -812,6 +842,52 @@ mod tests {
         copy_sysauth_helper(&exec, &copy).unwrap();
         assert!(!helper.exists());
         assert_eq!(std::fs::read(&copy).unwrap(), b"daemon");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// J-16: the CLI beside the source lands beside the daemon copy, executable, and is
+    /// brought up to date by the next install; the same bytes behind a link stay a link;
+    /// no CLI beside the source is not an error.
+    #[cfg(unix)]
+    #[test]
+    fn the_cli_follows_the_daemon_copy_and_a_missing_one_is_not_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("a24-cli-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let exec = root.join("app/agent24d");
+        std::fs::write(&exec, b"daemon").unwrap();
+        let copy = root.join("data/bin/agent24d");
+        let cli = root.join("data/bin").join(CLI_BINARY);
+
+        // No CLI beside the source: the daemon is installed as before.
+        copy_daemon(&exec, &copy).unwrap();
+        copy_cli(&exec, &copy);
+        assert!(!cli.exists());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"daemon");
+
+        std::fs::write(root.join("app").join(CLI_BINARY), b"cli v1").unwrap();
+        copy_cli(&exec, &copy);
+        assert_eq!(std::fs::read(&cli).unwrap(), b"cli v1");
+        assert_eq!(
+            std::fs::metadata(&cli).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        // An upgrade replaces it.
+        std::fs::write(root.join("app").join(CLI_BINARY), b"cli v2").unwrap();
+        copy_cli(&exec, &copy);
+        assert_eq!(std::fs::read(&cli).unwrap(), b"cli v2");
+
+        // A link to the same bytes (the desktop's CLI link) is left a link.
+        std::fs::remove_file(&cli).unwrap();
+        std::os::unix::fs::symlink(root.join("app").join(CLI_BINARY), &cli).unwrap();
+        copy_cli(&exec, &copy);
+        assert!(
+            std::fs::symlink_metadata(&cli)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

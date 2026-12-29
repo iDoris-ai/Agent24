@@ -833,7 +833,6 @@ mod tests {
         let error = resident_daemon(None).err().unwrap();
         assert!(error.contains("daemon not running"), "{error}");
         for (action, route) in [
-            ("install", "/api/v1/components/ark/install"),
             ("start", "/api/v1/components/ark/start"),
             ("stop", "/api/v1/components/ark/stop"),
         ] {
@@ -850,12 +849,66 @@ mod tests {
                 (reqwest::Method::POST, route, true)
             );
         }
-        let Command::Components { action } = Cli::try_parse_from(["agent24", "components", "list"])
-            .unwrap()
-            .command
-        else {
-            panic!()
+        // `install` is not a one-shot call: it is followed (see the test below).
+        for args in [&["list"][..], &["install", "ark"]] {
+            let argv = ["agent24", "components"].iter().chain(args);
+            let Command::Components { action } = Cli::try_parse_from(argv).unwrap().command else {
+                panic!()
+            };
+            assert!(component_request(&action).is_none());
+        }
+    }
+
+    /// `components install` asks once and then follows the component's row in the list
+    /// until it is no longer `installing`; the progress line reads the row's progress.
+    #[tokio::test]
+    async fn component_install_follows_the_row_until_it_ends() {
+        let (base, hits) = stub_sequence(vec![
+            (
+                "202 Accepted",
+                r#"{"id":"demo","version":"v1.2.3","state":"installing","progress":{"phase":"downloading","total_bytes":2097152}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"components":[{"id":"demo","state":"installing","progress":{"phase":"downloading","received_bytes":1048576,"total_bytes":2097152}}]}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"components":[{"id":"demo","state":"installing","progress":{"phase":"verifying"}}]}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"components":[{"id":"other","state":"absent"},{"id":"demo","version":"v1.2.3","state":"installed"}]}"#,
+            ),
+        ]);
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: None,
         };
-        assert!(component_request(&action).is_none());
+        let row = follow_install(&ep, "demo").await.unwrap();
+        assert_eq!(
+            (row["id"].as_str(), row["state"].as_str()),
+            (Some("demo"), Some("installed"))
+        );
+        let requests = hits.join().unwrap();
+        assert!(
+            requests[0].starts_with("POST /api/v1/components/demo/install "),
+            "{}",
+            requests[0]
+        );
+        for request in &requests[1..] {
+            assert!(request.starts_with("GET /api/v1/components "), "{request}");
+        }
+        let line = |row: &str| install_progress_line(&serde_json::from_str(row).unwrap());
+        assert_eq!(
+            line(
+                r#"{"progress":{"phase":"downloading","received_bytes":1048576,"total_bytes":2097152}}"#
+            ),
+            "downloading 1.0/2.0 MB"
+        );
+        assert_eq!(line(r#"{"progress":{"phase":"unpacking"}}"#), "unpacking");
+        assert_eq!(line(r#"{"state":"installing"}"#), "installing");
     }
 }
