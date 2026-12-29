@@ -1141,6 +1141,7 @@ mod tests {
             Arc::new(Noop),
             CancellationToken::new(),
         );
+        crate::inbound::install_inbound_sources(&runs);
         let inbound = HyphaeInbound::new(
             store.clone(),
             Arc::clone(&runs),
@@ -3344,6 +3345,7 @@ mod tests {
             Arc::new(Noop),
             CancellationToken::new(),
         );
+        crate::inbound::install_inbound_sources(&runs);
         let held = Arc::clone(&cli);
         let inbound = HyphaeInbound::new(
             store.clone(),

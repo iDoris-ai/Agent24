@@ -4416,6 +4416,7 @@ mod tests {
                     &Map::new(),
                     &CancellationToken::new(),
                     grant,
+                    None,
                 )
                 .await;
             if epoch == 0 {

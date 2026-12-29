@@ -6,7 +6,7 @@
 //! admits under every stored mode (ADR-041 D4); this slice simply does not
 //! branch on the mode.
 //!
-//! 调用方必须先分流：`source` 为 [`Source::Scheduler`] / [`Source::Self_`]，
+//! 调用方必须先分流：`source` 为 `scheduler` / `self`（[`Source::is_internal`]），
 //! 或 `category` 为 [`Category::Internal`]，都不进 [`admit`]（§3.4 写
 //! `disposition = internal`）。函数开头用 `debug_assert!` 卡住这三条。
 //!
@@ -24,37 +24,31 @@ use sha2::{Digest, Sha256};
 /// Mixed into [`policy_version`] so a rule change invalidates stored decisions.
 pub(crate) const ADMIT_RULE_VERSION: u32 = 1;
 
-/// Wire `source`. `scheduler` and `self` do not go through [`admit`] (§3.4);
-/// they exist so a policy hash can name the same sources as the table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Source {
-    Hyphae,
-    Wechat,
-    Remote,
-    Scheduler,
-    Self_,
-}
+/// Wire `source`: a channel id. Which ids are inbound sources is data
+/// ([`super::sources`]), not a list in this file. `scheduler` and `self` do
+/// not go through [`admit`] (§3.4); they parse so a stored row can name them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Source(String);
 
 impl Source {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Hyphae => agent24_comm::HYPHAE_COMPONENT_ID,
-            Self::Wechat => "wechat",
-            Self::Remote => "remote",
-            Self::Scheduler => "scheduler",
-            Self::Self_ => "self",
-        }
+    pub(crate) const SCHEDULER: &'static str = "scheduler";
+    pub(crate) const SELF: &'static str = "self";
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
     }
 
+    /// An inbound source id, `scheduler` or `self`. Anything else is `None`.
     pub(crate) fn from_wire(value: &str) -> Option<Self> {
-        Some(match value {
-            agent24_comm::HYPHAE_COMPONENT_ID => Self::Hyphae,
-            "wechat" => Self::Wechat,
-            "remote" => Self::Remote,
-            "scheduler" => Self::Scheduler,
-            "self" => Self::Self_,
-            _ => return None,
-        })
+        (value == Self::SCHEDULER
+            || value == Self::SELF
+            || super::sources::is_inbound_source(value))
+        .then(|| Self(value.to_owned()))
+    }
+
+    /// `scheduler` or `self`: routed before [`admit`].
+    pub(crate) fn is_internal(&self) -> bool {
+        self.0 == Self::SCHEDULER || self.0 == Self::SELF
     }
 }
 
@@ -254,12 +248,12 @@ impl Decision {
 
 /// First matching §3.3 row wins.
 ///
-/// Caller must already have routed `source` [`Source::Scheduler`] /
-/// [`Source::Self_`] and [`Category::Internal`] elsewhere (§3.4). Those are
+/// Caller must already have routed `source` `scheduler` / `self`
+/// ([`Source::is_internal`]) and [`Category::Internal`] elsewhere (§3.4). Those are
 /// not rows of this table; `debug_assert!` rejects them in debug builds.
 pub(crate) fn admit(input: &AdmitInput) -> Decision {
     debug_assert!(
-        !matches!(input.source, Source::Scheduler | Source::Self_),
+        !input.source.is_internal(),
         "caller must route Scheduler and Self_ before admit"
     );
     debug_assert!(
@@ -359,9 +353,27 @@ fn hex32(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    fn src(wire: &str) -> Source {
+        Source::from_wire(wire).unwrap_or_else(|| panic!("{wire} is not a source"))
+    }
+
+    #[test]
+    fn source_parses_declared_channels_and_refuses_the_rest() {
+        // Existing rows keep their wire values. Mutation: accept any string
+        // in `from_wire` and `desktop` parses.
+        for wire in ["hyphae", "wechat", "remote", "scheduler", "self"] {
+            assert_eq!(src(wire).as_str(), wire);
+        }
+        for wire in ["desktop", "idoris", "", "Hyphae"] {
+            assert_eq!(Source::from_wire(wire), None, "{wire}");
+        }
+        assert!(src("scheduler").is_internal() && src("self").is_internal());
+        assert!(!src("hyphae").is_internal());
+    }
+
     fn baseline() -> AdmitInput {
         AdmitInput {
-            source: Source::Hyphae,
+            source: src("hyphae"),
             actor: "npub1alice".to_string(),
             category: Category::Direct,
             human: true,
@@ -635,14 +647,14 @@ mod tests {
     #[test]
     fn policy_version_is_stable_and_order_independent() {
         let forward = [
-            entry(Source::Wechat, "uid-b"),
-            entry(Source::Hyphae, "npub1a"),
-            entry(Source::Hyphae, "npub1b"),
+            entry(src("wechat"), "uid-b"),
+            entry(src("hyphae"), "npub1a"),
+            entry(src("hyphae"), "npub1b"),
         ];
         let reversed = [
-            entry(Source::Hyphae, "npub1b"),
-            entry(Source::Hyphae, "npub1a"),
-            entry(Source::Wechat, "uid-b"),
+            entry(src("hyphae"), "npub1b"),
+            entry(src("hyphae"), "npub1a"),
+            entry(src("wechat"), "uid-b"),
         ];
         let once = policy_version(&forward, AcceptMode::Observe);
         assert_eq!(once, policy_version(&forward, AcceptMode::Observe));
@@ -664,30 +676,44 @@ mode:observe
 
     #[test]
     fn policy_version_changes_with_mode_membership_and_actor_bytes() {
-        let list = [entry(Source::Hyphae, "npub1a")];
+        let list = [entry(src("hyphae"), "npub1a")];
         let observe = policy_version(&list, AcceptMode::Observe);
         assert_ne!(observe, policy_version(&list, AcceptMode::Off));
         assert_ne!(observe, policy_version(&list, AcceptMode::Auto));
         assert_ne!(observe, policy_version(&[], AcceptMode::Observe));
         assert_ne!(
             observe,
-            policy_version(&[entry(Source::Hyphae, "npub1b")], AcceptMode::Observe)
+            policy_version(&[entry(src("hyphae"), "npub1b")], AcceptMode::Observe)
         );
         // Same actor bytes under another source are a different list.
         assert_ne!(
             observe,
-            policy_version(&[entry(Source::Wechat, "npub1a")], AcceptMode::Observe)
+            policy_version(&[entry(src("wechat"), "npub1a")], AcceptMode::Observe)
         );
     }
 
     #[test]
     fn policy_version_length_prefix_survives_newline_in_actor() {
-        let embedded = policy_version(&[entry(Source::Hyphae, "a\nb")], AcceptMode::Auto);
+        let embedded = policy_version(&[entry(src("hyphae"), "a\nb")], AcceptMode::Auto);
         let split = policy_version(
-            &[entry(Source::Hyphae, "a"), entry(Source::Hyphae, "b")],
+            &[entry(src("hyphae"), "a"), entry(src("hyphae"), "b")],
             AcceptMode::Auto,
         );
         assert_ne!(embedded, split);
+    }
+
+    #[test]
+    fn policy_version_of_stored_rows_is_unchanged() {
+        // Golden value computed outside Rust from the documented preimage.
+        // A stored `policy_version` for these rows must keep matching.
+        let entries = [
+            entry(src("wechat"), "uid-b"),
+            entry(src("hyphae"), "npub1alice"),
+        ];
+        assert_eq!(
+            policy_version(&entries, AcceptMode::Observe),
+            "56b218c02898310be9417f30f41dfef7fc74132584b2a9e0f1a9db650bc82cbb"
+        );
     }
 
     #[test]
@@ -695,7 +721,7 @@ mode:observe
         let input = baseline();
         let decision = admit(&input);
         assert_eq!(decision, Decision::explicit());
-        let entries = [entry(Source::Hyphae, "npub1alice")];
+        let entries = [entry(src("hyphae"), "npub1alice")];
         let mut versions = Vec::new();
         for mode in [AcceptMode::Off, AcceptMode::Observe, AcceptMode::Auto] {
             assert_eq!(admit(&input), decision, "{mode:?}");
@@ -752,14 +778,14 @@ mode:observe
     #[test]
     #[should_panic(expected = "caller must route Scheduler and Self_ before admit")]
     fn unrouted_scheduler_panics_in_debug() {
-        let _ = admit(&apply(|input| input.source = Source::Scheduler));
+        let _ = admit(&apply(|input| input.source = src("scheduler")));
     }
 
     #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "caller must route Scheduler and Self_ before admit")]
     fn unrouted_self_panics_in_debug() {
-        let _ = admit(&apply(|input| input.source = Source::Self_));
+        let _ = admit(&apply(|input| input.source = src("self")));
     }
 
     #[cfg(debug_assertions)]

@@ -425,15 +425,16 @@ enum OsAction {
         name: String,
     },
     /// Activate a verified bundled package that was installed after startup.
-    /// The daemon uses only its own package directory. `NAME` is one of
-    /// sin90, documents, email, forms.
+    /// The daemon uses only its own package directory. `NAME` must be a
+    /// package bundled with the desktop; the daemon rejects any other name.
     Adopt {
         /// Bundled package name
         name: String,
     },
     /// Install and activate a bundled package from the desktop staging slot.
     /// Takes no path: the daemon installs only what the desktop already
-    /// verified and staged. `NAME` is one of sin90, documents, email, forms.
+    /// verified and staged. `NAME` must be a package bundled with the
+    /// desktop; the daemon rejects any other name.
     BundledInstall {
         /// Bundled package name
         name: String,
@@ -1953,6 +1954,15 @@ enum ComponentsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Have a configured MCP server (component id mcp-…) list its tools again, starting
+    /// it if it is not running. Returns at once; follow the state with "components list"
+    Discover {
+        #[arg(value_parser = component_content::name)]
+        id: String,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
     /// List, download, cancel or remove the content files a component declares
     Content {
         #[command(subcommand)]
@@ -2007,6 +2017,7 @@ fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, Stri
         ),
         ComponentsAction::List { .. }
         | ComponentsAction::Ensure { .. }
+        | ComponentsAction::Discover { .. }
         | ComponentsAction::Content { .. } => return None,
     })
 }
@@ -2088,6 +2099,12 @@ async fn cmd_components(action: ComponentsAction) -> Result<(), String> {
         } => {
             let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
             let result = component_content::ensure(&ep, &id, lease.as_deref(), release, json).await;
+            finish(ep).await;
+            return result;
+        }
+        ComponentsAction::Discover { id, json } => {
+            let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
+            let result = component_content::discover(&ep, &id, json).await;
             finish(ep).await;
             return result;
         }
@@ -3648,36 +3665,35 @@ async fn cmd_os_delegate(name: &str) -> Result<(), String> {
     out
 }
 
-/// The four packages the daemon will adopt or install from the desktop slot.
-const BUNDLED_OS_NAMES: &[&str] = &["sin90", "documents", "email", "forms"];
-
 #[derive(Clone, Copy)]
 enum LatePackage {
     Adopt,
     Install,
 }
 
-/// URL segment for adopt / bundled-install. Only an exact allowlisted name
-/// is returned, and that static string is what goes into the path. A raw
-/// argument is never interpolated, so `sin90/../other` cannot change the URL.
-fn bundled_os_name(name: &str) -> Result<&'static str, String> {
-    BUNDLED_OS_NAMES
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == name)
-        .ok_or_else(|| "name must be one of sin90, documents, email, forms".to_owned())
+/// Name for adopt / bundled-install. It must pass the rule a module manifest
+/// is held to ([`agent24_domain::is_valid_module_name`]), and only its
+/// percent-encoded form goes into the path, so `a/../b` cannot change the URL.
+/// Whether such a package exists is the daemon's call: a name outside its
+/// bundled catalogue gets 404.
+fn late_package_name(name: &str) -> Result<String, String> {
+    if !agent24_domain::is_valid_module_name(name) {
+        return Err("name must be a module name: lowercase letters, digits, '-' or '_'".to_owned());
+    }
+    Ok(name.to_owned())
 }
 
 fn late_package_request(
     kind: LatePackage,
     raw_name: &str,
-) -> Result<(reqwest::Method, String, Vec<u8>, &'static str), String> {
-    let name = bundled_os_name(raw_name)?;
+) -> Result<(reqwest::Method, String, Vec<u8>, String), String> {
+    let name = late_package_name(raw_name)?;
+    let segment = qs_encode(&name);
     let (method, path) = match kind {
-        LatePackage::Adopt => (reqwest::Method::POST, format!("/api/v1/os/{name}/adopt")),
+        LatePackage::Adopt => (reqwest::Method::POST, format!("/api/v1/os/{segment}/adopt")),
         LatePackage::Install => (
             reqwest::Method::POST,
-            format!("/api/v1/os/{name}/bundled-install"),
+            format!("/api/v1/os/{segment}/bundled-install"),
         ),
     };
     Ok((method, path, b"{}".to_vec(), name))
@@ -3704,7 +3720,7 @@ async fn cmd_os_late_package(kind: LatePackage, raw_name: &str) -> Result<(), St
     .await;
     let out = match sent {
         Ok(res) if res.status.is_success() => match res.json::<serde_json::Value>().await {
-            Ok(value) => consume_late_package(kind, name, &value),
+            Ok(value) => consume_late_package(kind, &name, &value),
             Err(err) => Err(format!("daemon returned an unreadable response: {err}")),
         },
         Ok(res) => {

@@ -1184,6 +1184,44 @@ fn os_module_items(state: &AppState, reports: &[MountReport]) -> Vec<Item> {
         .collect()
 }
 
+/// `POST /api/v1/components/{id}/discover` (D③-S3): have the MCP server behind
+/// component `id` list its tools again. Returns at once with 202; progress is
+/// the row's state in `GET /api/v1/components` (`starting`, then `ready` or
+/// `failed`). `started` is false when a start or discovery was already under
+/// way, which is left to finish instead of starting a second process.
+pub async fn discover(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    use crate::mcp::DiscoverOutcome;
+    let started = match state.mcp_roster.discover(&id) {
+        DiscoverOutcome::Started => true,
+        DiscoverOutcome::AlreadyRunning => false,
+        DiscoverOutcome::Disabled => {
+            return error_response(
+                StatusCode::CONFLICT,
+                "component_invalid_state",
+                "This MCP server is disabled in mcp.json",
+            );
+        }
+        DiscoverOutcome::NotFound => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "No configured MCP server has this component id",
+            );
+        }
+    };
+    let current = state
+        .mcp_roster
+        .records()
+        .into_iter()
+        .find(|r| r.id == id)
+        .map(|r| r.state);
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "id": id, "state": current, "started": started })),
+    )
+        .into_response()
+}
+
 /// Configured MCP servers. One provide per legal id, tools from `tools/list`.
 /// D5's MCP subset is what the roster already stored. A server with no
 /// capability id contributes tools to the agent and nothing to `provides`.
@@ -1306,8 +1344,13 @@ async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
     items.push(documents_item(state, &reports));
     items.extend(os_module_items(state, &reports));
     items.push(knowledge_item(&state.knowledge_host, now).await);
-    items.push(desktop_item(state, "open-design", now));
-    items.push(desktop_item(state, "weknora-lite", now));
+    items.extend(
+        state
+            .identity
+            .ids_with_origin(OriginKind::DesktopReported)
+            .into_iter()
+            .map(|id| desktop_item(state, id, now)),
+    );
     items.extend(resident_items(state));
     items.extend(mcp_items(state));
     dedupe_component_ids(&mut items);

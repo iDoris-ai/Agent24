@@ -337,6 +337,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/components/{id}/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Have a configured MCP server list its tools again (D③-S3)
+         * @description Only for an MCP server configured in `mcp.json`; `id` is its component id as
+         *     `GET /components` lists it (`mcp-<server>`, or `mcp-bad-<hash>`). Returns at once
+         *     with 202 and never waits for the server. A server that is not running is started
+         *     and asked for `tools/list`; one that is running is asked again, without a new
+         *     process. The cached tool list and the registered tools follow the answer: tools
+         *     new to the list are registered, a changed definition takes effect for the next
+         *     call and gets a new fingerprint (grants made for the old one no longer apply).
+         *     Follow the outcome in `GET /components`: the row reads `starting`, then `ready`,
+         *     or `failed` with a reason. `started` is false when a start or discovery of this
+         *     server was already under way; that one is left to finish and no second process
+         *     is started. No request body. Everyday, operation `component.ensure`.
+         */
+        post: operations["discoverMcpComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/components/{id}/content": {
         parameters: {
             query?: never;
@@ -1722,128 +1752,6 @@ export interface paths {
          * @description Development transport for the wechat bridge. Mounted when the daemon was started with `A24_DEV_TOOL=1`, in legacy mode and in capabilities mode. Without that flag the answer is 404 (`No v1 route`). Legacy mode rejects this POST with 409 `capability_mode_required`: the shared bearer is not accepted, while that auth mode itself stays for the other routes. Capabilities mode accepts only a component-runtime token whose component id is `wechat-bridge` and whose only operation is `inbound.ingest`. ProductHost, a first-party shell, and the legacy bearer are forbidden there. The legacy allowlist seed is not applied in capabilities mode. `source` is fixed to `wechat`: a body `source` other than `wechat` is 400, and the stored row is always `wechat` / `dev_bridge` / `direct` / `human=true`. The route does not copy `category`, `human`, or `addressed` from the body. Admission (allowlist, watermark, rate) still decides whether a run starts. A duplicate `id` does not start a second run. The response does not echo `text`. A storage failure is a generic `storage error`. A start failure is a generic `internal error`. Neither body includes the store text or the prompt. An allowlisted message with no text is 400 and is not stored. An unknown query parameter is 400. A body over the daemon limit is 413 `payload_too_large`.
          */
         post: operations["postWechatInboundEvent"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/directions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Sin90 directions (newest first) */
-        get: operations["sin90ListDirections"];
-        put?: never;
-        /** Create a Sin90 direction */
-        post: operations["sin90CreateDirection"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/schedule-blocks": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Sin90 schedule blocks (newest first) */
-        get: operations["sin90ListBlocks"];
-        put?: never;
-        /** Create a Sin90 schedule block */
-        post: operations["sin90CreateBlock"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/schedule-blocks/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Transition a schedule block (started/completed/skipped) */
-        patch: operations["sin90TransitionBlock"];
-        trace?: never;
-    };
-    "/sin90/proposals": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Sin90 proposals (newest first) */
-        get: operations["sin90ListProposals"];
-        put?: never;
-        /** Submit a Sin90 proposal (persisted pending; idempotent on id) */
-        post: operations["sin90SubmitProposal"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/proposals/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Read one proposal by id (ops + receipt once applied) */
-        get: operations["sin90GetProposal"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/proposals/{id}/accept": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Accept + apply a pending proposal (CAS-idempotent) */
-        post: operations["sin90AcceptProposal"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/attention": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Attention reconciliation for a window (pure event replay) */
-        get: operations["sin90Attention"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3519,6 +3427,12 @@ export interface components {
             lease_ttl_seconds?: number;
             ui?: components["schemas"]["ComponentUi"];
         };
+        McpDiscoverResult: {
+            id: string;
+            state: components["schemas"]["ComponentState"];
+            /** @description This call started the discovery */
+            started: boolean;
+        };
         ComponentReport: {
             state: components["schemas"]["ComponentState"];
             /** @description Kept from the previous report when omitted */
@@ -4498,11 +4412,8 @@ export interface components {
             enabled: boolean;
         };
         InboundAllowEntry: {
-            /**
-             * @description External sources that go through admission. `scheduler` and `self` are not allowlist sources.
-             * @enum {string}
-             */
-            source: "hyphae" | "wechat" | "remote";
+            /** @description Inbound channel id that goes through admission: a built-in channel (`wechat`, `remote`) or the id of a loaded module whose lock declares the `message-in` capability. `scheduler` and `self` are not allowlist sources. */
+            source: string;
             actor: string;
             /** @description UTC timestamp `YYYY-MM-DDTHH:MM:SSZ`. Kept when the same `(source, actor)` is written again. A new pair is stamped at that write. */
             added_at: string;
@@ -4515,8 +4426,8 @@ export interface components {
         };
         InboundAllowlistWrite: {
             entries: {
-                /** @enum {string} */
-                source: "hyphae" | "wechat" | "remote";
+                /** @description Inbound channel id, as in `InboundAllowEntry.source`. Any other value is refused with 400. */
+                source: string;
                 actor: string;
                 note?: string | null;
             }[];
@@ -5174,81 +5085,6 @@ export interface components {
             documents: components["schemas"]["Document"][];
             next_cursor: string | null;
         };
-        /** @enum {string} */
-        Sin90DirectionStatus: "draft" | "active" | "paused" | "achieved" | "abandoned";
-        /** @enum {string} */
-        Sin90TaskStatus: "backlog" | "planned" | "in_progress" | "done" | "dropped" | "carried_over";
-        /** @enum {string} */
-        Sin90ScheduleBlockStatus: "planned" | "started" | "completed" | "skipped";
-        /** @enum {string} */
-        Sin90ProposalStatus: "pending" | "applying" | "applied" | "rejected";
-        Sin90Direction: {
-            id: string;
-            title: string;
-            status: components["schemas"]["Sin90DirectionStatus"];
-            target_window: string;
-            created_at: string;
-            updated_at: string;
-        };
-        Sin90ScheduleBlock: {
-            id: string;
-            direction_id?: string | null;
-            task_id?: string | null;
-            status: components["schemas"]["Sin90ScheduleBlockStatus"];
-            planned_minutes: number;
-            created_at: string;
-            updated_at: string;
-        };
-        Sin90AttentionRow: {
-            /** @description "" == no direction */
-            direction_id: string;
-            direction_title?: string | null;
-            actual_min: number;
-        };
-        Sin90AppliedProposal: {
-            proposal_id: string;
-            event_ids: string[];
-        };
-        Sin90Alloc: {
-            direction_id: string;
-            pct: number;
-        };
-        Sin90NewTask: {
-            title: string;
-            direction_id?: string | null;
-        };
-        /** @description One atomic change, internally tagged by `op`. */
-        Sin90Op: {
-            /** @constant */
-            op: "create_direction";
-            title: string;
-            target_window: string;
-        } | {
-            /** @constant */
-            op: "transition_task";
-            task_id: string;
-            to: components["schemas"]["Sin90TaskStatus"];
-        } | {
-            /** @constant */
-            op: "create_tasks";
-            week_id: string;
-            tasks: components["schemas"]["Sin90NewTask"][];
-        } | {
-            /** @constant */
-            op: "reorder_tasks";
-            week_id: string;
-            order: string[];
-        } | {
-            /** @constant */
-            op: "adjust_rhythm";
-            rhythm_id: string;
-            new_alloc: components["schemas"]["Sin90Alloc"][];
-        } | {
-            /** @constant */
-            op: "carry_over_task";
-            task_id: string;
-            to_week: string;
-        };
         ModuleAuthorizationList: {
             authorizations: components["schemas"]["ModuleAuthorization"][];
         };
@@ -5329,31 +5165,6 @@ export interface components {
              * @enum {string}
              */
             stop: "confirmed" | "unconfirmed" | "not_running";
-        };
-        /**
-         * @description A batch of atomic ops. `status` MUST be `pending` on submit — the server
-         *     stores it as pending regardless (only pending is meaningful here).
-         */
-        Sin90Proposal: {
-            id: string;
-            /** @constant */
-            status: "pending";
-            /** @enum {string} */
-            source: "local_brain" | "executive" | "rule";
-            ops: components["schemas"]["Sin90Op"][];
-            rationale?: string | null;
-        };
-        /** @description A persisted proposal as returned by the read endpoints: the stored row plus its apply receipt (`result`, present only once `applied`). */
-        Sin90StoredProposal: {
-            id: string;
-            status: components["schemas"]["Sin90ProposalStatus"];
-            /** @enum {string} */
-            source: "local_brain" | "executive" | "rule";
-            ops: components["schemas"]["Sin90Op"][];
-            rationale?: string | null;
-            created_at: string;
-            decided_at?: string | null;
-            result?: components["schemas"]["Sin90AppliedProposal"] | null;
         };
         /**
          * @description Closed set (COMM-HYPHAE.md section 4).
@@ -5628,15 +5439,6 @@ export interface components {
         };
         /** @description invalid_request: malformed or invalid request */
         BadRequest: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["Error"];
-            };
-        };
-        /** @description The Sin90 module store failed to open; the kernel is unaffected */
-        Sin90Unavailable: {
             headers: {
                 [name: string]: unknown;
             };
@@ -6440,6 +6242,40 @@ export interface operations {
             404: components["responses"]["NotFound"];
             /** @description shutting_down (the daemon is stopping; nothing is started any more) */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    discoverMcpComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discovery started, or one already under way */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpDiscoverResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description component_invalid_state (the server is configured with `enabled` false) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9702,315 +9538,6 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-        };
-    };
-    sin90ListDirections: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description All directions */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        directions: components["schemas"]["Sin90Direction"][];
-                    };
-                };
-            };
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90CreateDirection: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    title: string;
-                    /** @description e.g. 2026-08 or 2026-Q3 */
-                    target_window: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Created direction */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Sin90Direction"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90ListBlocks: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description All schedule blocks */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        blocks: components["schemas"]["Sin90ScheduleBlock"][];
-                    };
-                };
-            };
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90CreateBlock: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    direction_id?: string | null;
-                    task_id?: string | null;
-                    planned_minutes: number;
-                };
-            };
-        };
-        responses: {
-            /** @description Created block */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Sin90ScheduleBlock"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90TransitionBlock: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    to: components["schemas"]["Sin90ScheduleBlockStatus"];
-                };
-            };
-        };
-        responses: {
-            /** @description Updated block */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Sin90ScheduleBlock"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            404: components["responses"]["NotFound"];
-            /** @description Illegal transition. The kernel proxy may also answer 409 `os_package.<reason>` (`OsPackageConflict`, `retryable: false`) when the mounted package fails its integrity re-check. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90ListProposals: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description All proposals, with their ops and (once applied) receipts */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        proposals: components["schemas"]["Sin90StoredProposal"][];
-                    };
-                };
-            };
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90SubmitProposal: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Sin90Proposal"];
-            };
-        };
-        responses: {
-            /** @description Accepted (pending) */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        id: string;
-                        /** @constant */
-                        status: "pending";
-                    };
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            /** @description Same id already exists with different ops. The kernel proxy may also answer 409 `os_package.<reason>` (`OsPackageConflict`, `retryable: false`) when the mounted package fails its integrity re-check. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90GetProposal: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The stored proposal */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Sin90StoredProposal"];
-                };
-            };
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90AcceptProposal: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Applied (or idempotent replay); returns the receipt */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Sin90AppliedProposal"];
-                };
-            };
-            404: components["responses"]["NotFound"];
-            /** @description Proposal not pending. The kernel proxy may also answer 409 `os_package.<reason>` (`OsPackageConflict`, `retryable: false`) when the mounted package fails its integrity re-check. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description Stored ops are stale against current state */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90Attention: {
-        parameters: {
-            query: {
-                start: string;
-                end: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Per-direction realized minutes */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        attention: components["schemas"]["Sin90AttentionRow"][];
-                    };
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
         };
     };
     documentsGetCapabilities: {

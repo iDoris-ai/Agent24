@@ -816,6 +816,8 @@ async fn chat_remember_on_a_creative_channel_stays_user_said() {
 #[tokio::test]
 async fn chat_remember_on_an_inbound_source_channel_is_not_user_said() {
     let (manager, store, kv, log) = manager_with_memory_log(Arc::new(FixedProvider)).await;
+    assert!(manager.set_inbound_source_channels(["hyphae", "wechat", "remote"].map(str::to_owned)));
+    assert!(!manager.set_inbound_source_channels(["desktop".to_owned()]));
     for (id, channel) in [("s_hy", "hyphae"), ("s_wx", "wechat"), ("s_rm", "remote")] {
         seed_channel(&store, id, channel).await;
         let outcome = manager
@@ -833,6 +835,25 @@ async fn chat_remember_on_an_inbound_source_channel_is_not_user_said() {
             ("chat".to_owned(), "model".to_owned()),
             ("chat".to_owned(), "model".to_owned()),
         ]
+    );
+    assert!(skipped_reasons(&log).is_empty());
+}
+
+#[tokio::test]
+async fn chat_remember_on_an_undeclared_channel_stays_user_said() {
+    // The channel set is data from the host. A channel the host did not
+    // declare is the account owner, even when it is named `hyphae`.
+    let (manager, store, kv, log) = manager_with_memory_log(Arc::new(FixedProvider)).await;
+    manager.set_inbound_source_channels(["wechat".to_owned()]);
+    seed_channel(&store, "s_hy", "hyphae").await;
+    let outcome = manager
+        .chat_remember_turn("run_hy", "s_hy", PIN_PROMPT, "ok", chat_source())
+        .await;
+    assert_eq!(outcome, MemoryWriteOutcome::Saved);
+    assert_eq!(assertion_count(&kv).await, 1);
+    assert_eq!(
+        user_event_origin(&kv, PIN_PROMPT).await,
+        vec![("chat".to_owned(), "user_said".to_owned())]
     );
     assert!(skipped_reasons(&log).is_empty());
 }

@@ -274,10 +274,14 @@ mod tests {
 
     #[test]
     fn embedded_lock_is_the_signed_v0_33_0_release() {
-        // Byte-for-byte the published release file (ADR-038 §7.4).
+        // The published release file (ADR-038 §7.4), digest
+        // 087a72b19ff745550532eabe1f1d489af0d65a245c1e0936fe74dcf8bfdc1a3a,
+        // plus one Agent24-side `provides` entry `message-in` (HY-1: inbound
+        // sources come from lock data, COMPONENT-SPEC-v1 甲.2). Drop this
+        // deviation once a Hyphae release publishes that entry itself.
         assert_eq!(
             agent24_comm::binary::sha256_of(HYPHAE_LOCK_JSON.as_bytes()).to_hex(),
-            "087a72b19ff745550532eabe1f1d489af0d65a245c1e0936fe74dcf8bfdc1a3a"
+            "ebe9a876d4384318119f8eec5f2e14c39e77c83055ba65ae7ebcc8e12dddd73a"
         );
         let lock = HyphaeLock::embedded().unwrap();
         let c = lock.component();
