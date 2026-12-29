@@ -1,8 +1,10 @@
 name: Release audit
 
-# UI-48: one audit for the CLI and desktop release workflows. It runs on the
-# vX.Y.Z tag push and on workflow_dispatch packaging, and those workflows
-# need this job before they build or publish. The summary is uploaded even
+# UI-48: the dependency audit for the release workflow (release.yml). It runs
+# on the vX.Y.Z tag push and on workflow_dispatch packaging, and release.yml
+# needs this job before it builds or publishes. (The Linux desktop workflow
+# that also called it was removed on 2026-12-29: releases no longer ship Linux
+# packages, see docs/BUILD-LINUX.md.) The summary is uploaded even
 # when the gate fails; the last step keeps the job red.
 
 on:

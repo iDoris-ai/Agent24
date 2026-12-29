@@ -3,6 +3,12 @@
 The release actions (tag / GitHub Release / upload) are the final gate. Run
 this top-to-bottom; every box must be checked before publishing.
 
+> **2026-12-29 起（作者决定）**：发布不再包含 Linux 预编译产物。`release.yml`
+> 只构建 macOS 的命令行包，`release-desktop.yml`（Linux AppImage / deb）已删除；
+> 发布页、校验文件和资产复核里不应再出现 Linux 资产，也不再有
+> `SHA256SUMS-desktop`。Linux 用户按 [`BUILD-LINUX.md`](BUILD-LINUX.md) 自行构建，
+> CI 仍在 Linux 上编译与测试。下文 v0.1.0 的内容保留为历史记录。
+
 ## 1. Pre-flight (green tree)
 
 - [ ] `main` is up to date and C1–C7 are merged.
