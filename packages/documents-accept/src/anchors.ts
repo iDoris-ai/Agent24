@@ -3,7 +3,7 @@
 // has put each gold quote in the text layer (ACC-FIND), and a result anchor
 // covers it when the two share part of a block.
 
-import type { components } from '@agent24/api-client'
+import type { DocumentsComponents as components } from '@agent24/api-client'
 import type { GoldAnchor, GoldField } from './samples'
 import { type Extracted, matchedGroups } from './score'
 import { l2 } from './text'

@@ -14,7 +14,7 @@
 **Agent24 是框架，不是应用。** 我们提供：
 
 - **外壳无关（shell-agnostic）**：Rust 内核 + daemon 与前端解耦，壳只经 HTTP/WS 协议连接——自带 Electron 参考外壳，Tauri 外壳（如 Pet0 桌宠）等同样可挂载
-- **多端**：桌面已落地（Electron 参考壳，macOS / Windows / Linux 分发）；移动（iOS / Android）与 Web 规划中，同属 shell-agnostic——移动端计划各提供 Tauri 与 Expo / React Native 瘦壳示例（见 [ADR-027](docs/decision.md)）。daemon 与模型可不在端上（如跑在你的 Mac），移动 / Web 端做瘦壳、只经 HTTP/WS 协议远程消费。**注**：`agent24d` 今天固定绑 `127.0.0.1` 且没有 bind-address 参数，跨设备访问需要自备隧道/反代与相应的认证方案——「远程消费」是目标态
+- **多端**：桌面已落地（Electron 参考壳，macOS / Windows 分发；Linux 不发预编译包、需自行构建，见 [docs/BUILD-LINUX.md](docs/BUILD-LINUX.md)）；移动（iOS / Android）与 Web 规划中，同属 shell-agnostic——移动端计划各提供 Tauri 与 Expo / React Native 瘦壳示例（见 [ADR-027](docs/decision.md)）。daemon 与模型可不在端上（如跑在你的 Mac），移动 / Web 端做瘦壳、只经 HTTP/WS 协议远程消费。**注**：`agent24d` 今天固定绑 `127.0.0.1` 且没有 bind-address 参数，跨设备访问需要自备隧道/反代与相应的认证方案——「远程消费」是目标态
 - 后台 daemon + 用户交互一致性
 - 标准化能力模块接口：进程外领域 OS 有对外 Rust SDK `agent24-os-sdk`（0.1.0，原型阶段，接口可能变）；能力模块今天仍是 `packages/node-daemon` 的内部 `CapabilityModule`（TS，未对外发布）
 - AI 适配层：**所有模型调用只经过 iDoris**（必选核心模块，随包附带、启动自动接入；见 `docs/design/IDORIS-CORE-PLAN.md`）。iDoris 封装 oMLX，将来的 LM Studio、Ollama、云端订阅都作为 iDoris 的上游；Agent24 自身不直连任何模型服务
@@ -189,6 +189,8 @@ Agent24 只连接 iDoris（本机 loopback 网关，随包附带、自动安装�
 
 ## CLI 快速开始（Rust daemon，M-B 起）
 
+> **Linux 用户**：0.7.15 之后的版本发布不再包含 Linux 预编译包（命令行包、AppImage / deb），请按 [docs/BUILD-LINUX.md](docs/BUILD-LINUX.md) 从源码自行构建。CI 仍在 Linux 上编译与测试。
+
 ```bash
 # 构建
 cd rust && cargo build -p agent24d -p agent24-cli
@@ -226,7 +228,7 @@ cd rust && cargo build -p agent24d -p agent24-cli
 
 ```bash
 agent24 daemon start|status|stop      # 进程管理（~/.agent24/daemon.json 供发现）
-agent24 service install|uninstall|status   # macOS LaunchAgent：登录自启 + 自愈（24/7）
+agent24 service install|uninstall|status   # macOS LaunchAgent：登录自启 + 自愈（24/7）；Linux 无对应实现
 agent24 tui                           # runs / 事件流 / 审批队列
 agent24 os list|enable|disable        # 领域 OS 处置（enable 下次启动生效；
                                       # disable 对进程外模块热停，立即生效）

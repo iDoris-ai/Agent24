@@ -549,3 +549,103 @@ fn moved_first_party_locks_still_parse() {
         assert_eq!(lock.start, Start::OnDemand);
     }
 }
+
+/// Field shape of the resident-service lock drafted by
+/// `apps/desktop/scripts/pack-open-design-resident.mjs` (file list cut to the
+/// executables and the entry): a direct GitHub asset, our Team ID, node as
+/// `executables[0]` and a `-e` argument without template braces.
+///
+/// Set `A24_RESIDENT_LOCK_DRAFT=<path>` to run the same checks on a full draft
+/// written by the packer's `lock` stage (release session).
+#[test]
+fn packaged_resident_lock_draft_shape_parses() {
+    if let Some(path) = std::env::var_os("A24_RESIDENT_LOCK_DRAFT") {
+        let full = std::fs::read_to_string(path).unwrap();
+        check_resident_draft(&full);
+    }
+    check_resident_draft(RESIDENT_DRAFT);
+}
+
+fn check_resident_draft(text: &str) {
+    let lock = ComponentLock::parse(text).unwrap();
+    let asset = lock.asset_for("darwin-arm64").unwrap();
+    assert_eq!(asset.executables[0], "open-design-0.26.1/bin/node");
+    assert_eq!(lock.asset_url(asset), asset.url.clone().unwrap());
+    let signing = lock.signing.as_ref().unwrap();
+    assert_eq!(
+        (signing.macos_team_id.as_str(), signing.notarized),
+        ("HYAP444FN9", true)
+    );
+    let run = lock.run.as_ref().unwrap();
+    assert_eq!(run.ready_http_path, "/api/ready");
+    assert_eq!(run.args[3..], ["--port={port}", "--data-dir={data_dir}"]);
+    assert_eq!(lock.stop_grace_ms, Some(15_000));
+    assert_eq!(lock.start, Start::OnDemand);
+    assert_eq!(lock.ui.as_ref().unwrap().path, "/");
+    // A brace in the -e code would be read as an unknown template variable.
+    let mut value: Value = serde_json::from_str(text).unwrap();
+    value["run"]["args"][1] = json!("if (x) { y() }");
+    invalid(&value, "run.args");
+}
+
+const RESIDENT_DRAFT: &str = r#"
+{
+  "schema": 2,
+  "id": "open-design",
+  "version": "v0.26.1",
+  "source": {
+    "repo": "https://github.com/iDoris-ai/open-design-agent24",
+    "commit": "7e2b0014724f1f81119f6d6cffb5a57671c17d05"
+  },
+  "signing": {
+    "macos_team_id": "HYAP444FN9",
+    "notarized": true
+  },
+  "assets": {
+    "darwin-arm64": {
+      "name": "open-design-0.26.1-darwin-arm64.tar.gz",
+      "url": "https://github.com/iDoris-ai/open-design-agent24/releases/download/agent24-resident-v0.26.1-1/open-design-0.26.1-darwin-arm64.tar.gz",
+      "bytes": 293141952,
+      "sha256": "dff40b9b3c83dc6ed4b247804f0e64441ba231765d4d6e8143bd86e041856165",
+      "files": [
+        "open-design-0.26.1/app/node_modules/@esbuild/darwin-arm64/bin/esbuild",
+        "open-design-0.26.1/app/node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg",
+        "open-design-0.26.1/app/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper",
+        "open-design-0.26.1/app/prebundled/agent24-resident.cjs",
+        "open-design-0.26.1/bin/node",
+        "open-design-0.26.1/open-design/bin/libexec/opencode/opencode",
+        "open-design-0.26.1/open-design/bin/vela"
+      ],
+      "executables": [
+        "open-design-0.26.1/bin/node",
+        "open-design-0.26.1/app/node_modules/@esbuild/darwin-arm64/bin/esbuild",
+        "open-design-0.26.1/app/node_modules/@ffmpeg-installer/darwin-arm64/ffmpeg",
+        "open-design-0.26.1/app/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper",
+        "open-design-0.26.1/open-design/bin/libexec/opencode/opencode",
+        "open-design-0.26.1/open-design/bin/vela"
+      ]
+    }
+  },
+  "run": {
+    "form": "resident",
+    "args": [
+      "-e",
+      "process.argv.splice(1,0,require('path').join(process.execPath,'..','..','app','prebundled','agent24-resident.cjs'));require(process.argv[1])",
+      "--",
+      "--port={port}",
+      "--data-dir={data_dir}"
+    ],
+    "ready_http_path": "/api/ready"
+  },
+  "stop_grace_ms": 15000,
+  "ui": {
+    "path": "/"
+  },
+  "start": "on_demand",
+  "provides": [],
+  "requires": {
+    "kernel": [],
+    "operations": []
+  }
+}
+"#;

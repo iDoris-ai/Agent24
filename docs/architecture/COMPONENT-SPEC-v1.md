@@ -37,7 +37,7 @@
 | # | 形态 | 谁起进程 | 内核做什么 | 模块必须声明 | 内核不做 | 声明载体 |
 |---|---|---|---|---|---|---|
 | 1 | 领域包 | 内核 | 验包签名与 `files.json`；macOS 上沙箱内按 `spawn` 起进程（其他平台报 `platform_unsupported`）；模块协议握手；转发 `route_namespace`；登记工具、事件、回调；同意卡 | `name`、`version`、`impl_kind`、`spawn`、`route_namespace`、`kernel_capabilities`、`tools`、`provides` | 不按锁下载；不为模块放宽 HTTP 转发时限（甲.6） | `domain-os.yml` |
-| 2 | 常驻服务 | 内核 | 按锁下载、校验、解包；独立进程组、清空环境后起进程；HTTP 就绪判定；停止；报状态；可下载内容；界面地址投影 | 锁：`assets`、`signing`、`run`；可选 `content`、`content_dir`、`ui`（甲.5） | 不说模块私有协议，不解析模块私有输出；不为某个模块改超时、信号、路径 | 内嵌锁 `locks/<id>.lock.json` |
+| 2 | 常驻服务 | 内核 | 按锁下载、校验、解包；独立进程组、清空环境后起进程；HTTP 就绪判定，锁声明了 `contract` 时就绪即按它核对服务自报的身份与契约版本（J-13）；锁声明了 `run.secret` 时每次启动（含崩溃后重启）经 stdin 交付一次性密钥，并在内核自己发给它的请求上带 `Authorization: Bearer`（J-12）；停止；崩溃后自动重启、清理上次遗留的进程（J-10）；报状态；可下载内容；界面地址投影 | 锁：`assets`、`signing`、`run`；可选 `content`、`content_dir`、`ui`（甲.5） | 不说模块私有协议，不解析模块私有输出；不为某个模块改超时、信号、路径 | 内嵌锁 `locks/<id>.lock.json` |
 | 3 | 附着 | 模块自己 | 接受登记与长连接；按清单授权；`host_commands` 反向调用 | `impl_kind: attached_process`、`host_commands`、`provides`、`kernel_capabilities` | 不安装、不启动、不停止 | 登记时提交的 `domain-os.yml`；第一方的期望副本放 `locks/expected/` |
 | 4 | 远端服务 | 不起进程 | 按用户给的地址与凭据连接；按能力协议调用 | 能力协议 id（现有 `knowledge/v1`） | 不下载、不启动 | 用户绑定 |
 | 5 | MCP server | 内核（stdio）；远程传输不起进程 | 按配置起 stdio 进程（远程传输见乙.1 卡点 M-1）；`tools/list` 生成工具；工具风险按外部处理并走统一审批 | `command`、`args`、`env` | 不下载、不校验 | `~/.agent24/mcp.json` |
@@ -103,7 +103,8 @@
 | `assets.<平台>.bytes` | 有 `url` 或 `signing.unsigned` 时必填 |
 | `signing` | 见甲.3 |
 | `run.args` | argv 直接执行，不经 shell。模板变量只有 `{port}`（内核分配的回环端口，可在串内插值）、`{content_files}`（展开为每个已装内容文件的绝对路径，必须独占一个数组元素）、`{data_dir}`（现有）；其他 `{...}` 解析即拒 |
-| `run.ready_http_path` | 现有字段。内核轮询 `GET http://127.0.0.1:{port}<path>`，2xx 即就绪，不走代理、不跟跳转；轮询间隔与时限是内核常量，不可按模块配置 |
+| `run.ready_http_path` | 现有字段。内核轮询 `GET http://127.0.0.1:{port}<path>`，2xx 即就绪，不走代理、不跟跳转、不带鉴权头；轮询间隔与时限是内核常量，不可按模块配置。锁声明了 `contract` 时，2xx 的响应体须是 JSON 对象：`service` 等于锁的 `id`，`contract_version`（`"1.6.0"` 或 `"2.0"`）主版本等于 `contract.major`、次版本不低于 `contract.min_minor`；不符即启动失败，`failed`，reason `service_mismatch`（`service` 缺失或不同）或 `contract_mismatch`（非 JSON、版本缺失、格式不对或不在范围内），结束进程组，**不进入崩溃自动重启**（J-13）。没声明 `contract` 的锁不读响应体 |
+| `run.secret` | 可选，唯一合法取值 `"stdin"`，其他值解析即拒。声明了它的服务：内核每次起进程（含崩溃后自动重启）新生成 32 字节随机数的 64 位小写 hex，子进程 stdin 为管道，写入「密钥 + `\n`」后关闭；密钥只在内核内存里（与端口同存同清），不落盘、不进日志、不进任何状态接口。内核自己发给它的请求（就绪探测除外）带 `Authorization: Bearer <密钥>`，转发时客户端自带的 `Authorization` 被替换。没声明的服务 stdin 为空（立即 EOF），请求头不动（J-12） |
 | `stop_grace_ms` | 现有字段。进程组 TERM → 宽限 → KILL |
 | `content` | 可下载的数据文件：`[{id, file, url, bytes, sha256, default, lang?, name, summary}]`。内核下载、续传、校验、删除 |
 | `content_dir` | 单段相对名，默认 `content`。`args` 含 `{content_files}` 而一个已装内容都没有 → `start` 返回 `no_content`；运行中装删内容 → 状态置 `needs_restart` |
@@ -116,7 +117,35 @@
 
 **第 9 条**　模块 HTTP 操作适配统一的代理转发时限（首字节 10 秒、总 30 秒，`cr/agent24-os-proto/src/proxy.rs:116-124`），内核不为任何模块放宽。长任务做成「提交 + 查进度」（Sin90 0.12.1 的简报生成正按此改）。进程启动、协议握手、长连接和健康检查按各加载形态的协议执行，不受此限。
 
-操作声明的字段格式、访问要求怎样表达现有的权限边界，不在本版定，第一个需要它的模块（Sin90）时按甲.7 增补（卡点见乙.6）。在此之前，CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已撤回的 #2354 `cli/os_call.rs:12-36` 的 `OS_CALL_OPS`）。
+**操作声明格式**（甲.7 J-11，适用全部领域包）：`domain-os.yml` 可选的 `operations:` 列表，每项：
+
+| 字段 | 规则 |
+|---|---|
+| `name` | 模块内唯一，`[a-z][a-z0-9_.-]{0,63}` |
+| `method` | `GET` \| `POST` \| `PUT` \| `PATCH` \| `DELETE` |
+| `path` | 相对 `route_namespace`，以 `/` 开头（含 `{param}` 时 YAML 里要加引号）；`{param}` 恰好匹配一段（非空、不跨 `/`）；同一 `method` 下路径形状不得重复（`{id}` 与 `{key}` 算同一形状）；不得落在 `/_a24` 下 |
+| `access` | `read`：日常级，第一方外壳可直接调。`write`：日常级，第一方外壳须有模块委托。`confirm`：提权级，每次调用都要在场确认，确认文案由内核生成（模块名 + `summary` + 方法与路径） |
+| `summary` | `confirm` 必填，1–120 字符、无控制字符；其他可选 |
+| 条目之间 | 同一 `method` 下，若某个路径能同时匹配两项（段数相同、每段相同或至少一侧是 `{param}`）：两项字面段数不得相等（否则谁生效取决于行序）；字面段更多、更具体的一项，`access` 不得低于它覆盖的 `{param}` 项（`confirm` > `write` > `read`）。原因：内核按解码、折叠后的路径判档，转发的却是原始路径，折叠规则不同的模块可能把 `/files/TMP`、`/files/tmp;x` 交给 `{name}` 路由。字面段不得全由点组成（`.`、`..`、`...`） |
+
+语义：
+
+- 声明了 `operations` 的模块是**关闭式**：表外的 `method + path` 一律 404 `operation_not_declared`（`/_a24/*` 照旧由代理拒绝）。同一请求匹配多项时取字面段最多的一项。
+- 桥（ACP、MCP）、组件令牌对模块路由仍一律拒绝，声明不能放宽。ProductHost 全放行。旧令牌模式下表外照样 404，`confirm` 返回 `elevation_unavailable`。
+- 没声明 `operations` 的模块：行为不变（整个命名空间日常级，非 GET 写要委托）。
+- 声明了 `operations` 的清单必须写 `min_daemon_protocol: 5` 或更高，旧内核会以「内核版本太旧」拒绝。
+- 内核代理转发时给模块加请求头 `X-A24-Caller: shell; audience=<product_host|first_party_shell|legacy>; assurance=<everyday|delegated|elevated>[; op=<name>]`；没声明操作表时不带 `op`。客户端发来的 `X-A24-*` 一律剥掉。ProductHost 调 `confirm` 操作时记 `elevated`（宿主权限满足各级）。
+- `GET /api/v1/os` 每个模块返回 `operations`（没声明为 `null`）。
+
+```yaml
+min_daemon_protocol: 5
+operations:
+  - { name: notes.list,   method: GET,    path: /notes,      access: read }
+  - { name: notes.create, method: POST,   path: /notes,      access: write }
+  - { name: notes.purge,  method: DELETE, path: "/notes/{id}", access: confirm, summary: 永久删除一条笔记 }
+```
+
+CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已撤回的 #2354 `cli/os_call.rs:12-36` 的 `OS_CALL_OPS`），应读 `GET /api/v1/os` 的 `operations`。
 
 ## 甲.7 裁决记录
 
@@ -142,7 +171,12 @@
 | J-A8 | 2026-12-29 | 各模块 | 旧数据迁移 | 改模块 | 各模块新版首次以新数据目录启动时自己迁移旧数据（只复制不删），内核不加认领特例，同 J-4 | 乙.5、乙.9、乙.10 |
 | J-A9 | 2026-12-29 | Hyphae | 通信接口 | 技术决定（主会话代定） | `/comm/*` 留在内核作为通信能力的对外接口，形状不变，后端改为按能力协议调 Hyphae 的 HTTP；新消息仍由内核定时拉取 | 乙.10 |
 | J-A10 | 2026-12-29 | Hyphae | 锁的临时偏离 | 技术决定（主会话代定） | `locks/hyphae.lock.json` 的 `provides` 由 Agent24 侧加了 `message-in`（偏离 ADR-038 §7.4「原样复制」），等 Hyphae 发布的锁自带后撤掉 | 乙.10 |
+| J-A11 | 2026-12-29 | 全部 | 发布平台 | —— | 发布不再包含 Linux 预编译产物，提供自行构建指南 `docs/BUILD-LINUX.md`；CI 仍在 Linux 上编译与测试 | 无 |
 | J-9 | 2026-12-29 | 全部常驻服务 | 包体积上限 | 改标准 | 压缩 512 MiB、解包 1 GiB；领域包上限不变 | Open Design 是第一个用到的 |
+| J-11 | 2026-12-29 | 全部领域包 | 甲.6 第 8 条格式留白（乙.6） | 改标准（已写入甲.6） | 新增可选 `operations:`，`access` 三档 `read`/`write`/`confirm`；声明即关闭式（表外 404 `operation_not_declared`）；`confirm` 走现有在场确认（`Operation::ModuleConfirm`）；内核代理注入 `X-A24-Caller`；协议版本提到 5，声明者须 `min_daemon_protocol >= 5` | 没声明的模块不受影响；乙.6 Sin90、乙.8 Documents 按需改清单 |
+| J-12 | 2026-12-29 | 全部常驻服务 | 启动密钥（iDoris、Hyphae 新版需要） | 改标准（已写入甲.1、甲.5） | 锁 `run.secret: "stdin"`（唯一取值）。每次启动（含崩溃后重启）内核新生成 64 位小写 hex 密钥，经 stdin 一行交付后关闭 stdin；只存内核内存，不落盘、不进日志与状态接口；内核自己的请求带 `Authorization: Bearer`，就绪探测不带；内核内部经 `ResidentRegistry::endpoint` 取「当前地址 + 当前密钥」，重启后旧密钥作废。不新增模板变量（不做 `{launch_secret}`、`run.env`） | 没声明的方舟、Open Design 不变；iDoris、Hyphae 新版按此 |
+| J-13 | 2026-12-29 | 全部常驻服务 | 就绪核对契约 | 改标准（已写入甲.1、甲.5） | 锁声明了 `contract` 时，就绪 2xx 的响应体须报 `service`（= 锁 `id`）与 `contract_version`（主版本 = `major`，次版本 ≥ `min_minor`）；不符即 `failed`，reason `service_mismatch` / `contract_mismatch`，结束进程组，不进崩溃自动重启。只对走通用常驻机制的服务生效；Hyphae、iDoris 今天各自的探针不变 | 没声明 `contract` 的方舟不变；注意没有 `url` 的 GitHub 发布资产按现有校验必须写 `contract`，这类锁都会被核对 |
+| J-10 | 2026-12-29 | 全部常驻服务（`background` 与 `on_demand`） | 甲.1 形态 2「内核做什么」 | 改标准（已写入甲.1） | 作者裁决为对所有常驻服务都成立的通用机制，内核不按模块名区分。① **崩溃后自动重启**：进程到 `ready` 之后不是内核让它停而退出，内核按指数退避重启（首次 1 秒，翻倍，最长 60 秒）；连续失败 5 次（崩溃与重启失败都算；平稳运行满 5 分钟后再崩溃从 1 重新计）停止重试、保持 `failed`（reason `crashed_repeatedly`），直到下一次显式 `start`/`ensure`；等待重启期间为 `failed`、reason `restarting`。不重启：内核主动停（手动、空闲 10 分钟、内核关停）；内核关停过程中；没有租约也没有转发中调用的 `on_demand`（下次 `ensure` 再起）。② **清理上次遗留的进程**：起进程后在模块基目录写 `process.json`（pid、进程组、启动时间、可执行文件绝对路径），组结束即删；注册表建立时若记录仍在，且该 pid 存活、启动时间与进程组一致、正在运行的就是记录里那个位于本模块 `releases/` 下的可执行文件，就对其进程组 TERM→锁的宽限→KILL；任一项对不上只删记录、不杀。只按 PID/PGID 操作，不按名字找进程。重启参数为内核统一常量，**不可按模块配置**（锁里的 `health_failures_before_degraded` 管健康采样，不挪作重启上限）。**不做**接管仍在跑的旧进程 | 全部常驻服务；方舟（按需）同样适用 |
 
 ## 甲.8 检查脚本（棘轮）
 
@@ -307,7 +341,7 @@
 | 形态 | 2 常驻服务。建议档位：`on_demand` |
 | 今天的专用代码 | 内核：`d/handlers.rs:64-`、`d/capabilities/mint.rs:14-80`、`operations.rs:104`、`server.rs:356`、`route_policy.rs:98`（Creative 令牌）；`cli/acp.rs:152-156`（默认标题 `"Open Design"`、channel `"creative"`）；`d/component_routes.rs` 的 `DESKTOP_OWNED`、`desktop_item`。外壳托管：`desk/open-design-component.ts`、`open-design-sidecar.ts`、`open-design-report.ts`、`creative-serve-web.ts`。草稿 #2340（`origin/ab/ui-r46a`）约 900 行专用代码，按本标准应关闭 |
 | 按标准要改什么 | 待裁决后定。方向：OD 启动器适配常驻服务协议，内核删 Creative 令牌与桌面托管 |
-| 现状（2026-12-29） | 内核命中 3 → 2（#2386 把桌面上报的行改为按身份目录遍历）。分支仓库已有常驻入口 `agent24-resident`（iDoris-ai/open-design-agent24 #15，在审）：`node <入口> --port --data-dir`，web 监听内核端口、daemon 由 web 转发；用系统 node 实测首次启动约 12 秒就绪、整组 TERM 约 1.2 秒退出。打包脚本已写出未签名包并实跑通过（约 4 秒就绪），体积：含内置 opencode 压缩 281.6 MiB / 解包 682.6 MiB，不含则 238.0 / 549.1 MiB。**卡点结论**：O-1 见 J-A1（平台见 J-A2）；O-2 OD 包与桌面发版拆开，单独构建、签名公证、上传后把锁提交进 `locks/`，不需要「App 内封存锁」；O-3 入口用内核给的 `{port}`，`ready_http_path: /api/ready`；O-4 打包时把 pnpm 链接展开为真实目录并删 `.pnpm`，断言零符号链接；O-5 入口从 PATH 找 `agent24`，数据根由 `{data_dir}` 往上三级推出；O-6 入口首次启动沿用旧数据目录（记在 `data-root.json`，不搬不删），旧安装树不认领、重新下载（J-A8）；O-7 不再双写，内核读编进去的锁；O-8 加锁的同一片删掉桌面上报行与 `locks/expected/open-design.json`。另：Creative 令牌经核实无调用方，单独一片删除（进行中）。尚未做：正式签名包、内核加锁、桌面切换、CLI 默认标题中性化 |
+| 现状（2026-12-29） | 内核命中 3 → 2（#2386 把桌面上报的行改为按身份目录遍历）。分支仓库已有常驻入口 `agent24-resident`（iDoris-ai/open-design-agent24 #15，在审）：`node <入口> --port --data-dir`，web 监听内核端口、daemon 由 web 转发；用系统 node 实测首次启动约 12 秒就绪、整组 TERM 约 1.2 秒退出。打包脚本已写出未签名包并实跑通过（约 4 秒就绪），体积：含内置 opencode 压缩 281.6 MiB / 解包 682.6 MiB，不含则 238.0 / 549.1 MiB。**卡点结论**：O-1 见 J-A1（平台见 J-A2）；O-2 OD 包与桌面发版拆开，单独构建、签名公证、上传后把锁提交进 `locks/`，不需要「App 内封存锁」；O-3 入口用内核给的 `{port}`，`ready_http_path: /api/ready`；O-4 打包时把 pnpm 链接展开为真实目录并删 `.pnpm`，断言零符号链接；O-5 入口从 PATH 找 `agent24`，数据根由 `{data_dir}` 往上三级推出；O-6 入口首次启动沿用旧数据目录（记在 `data-root.json`，不搬不删），旧安装树不认领、重新下载（J-A8）；O-7 不再双写，内核读编进去的锁；O-8 加锁的同一片删掉桌面上报行与 `locks/expected/open-design.json`。另：Creative 令牌经核实无调用方，单独一片删除（进行中）。**OD-4a（内核侧）**：正式包已发布（签名公证，仅 darwin-arm64，293 141 952 字节、13 664 个文件），锁原样放进 `locks/open-design.lock.json` 并登记在 `component_lifecycle::LOCKS`，身份来源随之由「桌面上报」变为按锁常驻；同片删除 `locks/expected/open-design.json` 与 `from_open_design`，桌面对 open-design 的上报改为 404。其它平台上该行为 `absent` + `platform_unsupported`，不注册、不下载。按锁下载的总时限改为按锁里 `bytes` 推算（256 KiB/s，下限为调用方时限 300 秒，上限 2048 秒），并加 30 秒无数据超时。内核命中 2 → 1（只剩 `cli/acp.rs` 默认标题）。锁 1.28 MB，release 内核增大约 1.29 MB，解析一次约 5.5 毫秒。隔离环境实测（本机、debug 内核、真实下载）：下载约 243 秒，解包约 73 秒，解包后的落盘与校验约 204 秒（逐文件同步落盘为主）；首次 ensure 到 ready 约 33 秒（debug）；release 内核重启后不重新下载，启动前流式复核约 12 秒、OD 自身就绪约 2.4 秒；停止与内核退出后进程组无残留；入口经 PATH 找到 `agent24`。尚未做：桌面切换到内核 ensure（OD-4b）、CLI 默认标题中性化。|
 | 已知卡点 | **O-1** 用哪个 Node 跑：借 App 内 Electron Helper（今天做法，#2340 `:487-496`）需要一个「宿主运行时」概念，标准里没有；或 OD 包自带 Node。**O-2** 签名与来源：OD 资产随 App 出包，sha256 烘进 App；需要「App 内封存锁」这一来源，按甲.3 预期身份要来自内核信任根（复核 H1：#2340 `comp/open-design.lock.json:1-8`、`open_design.rs:306-316,539-551`）。**O-3**（H5）就绪：OD 自选端口，就绪要轮询 web 的 `/api/ready`（#2340 `comp/open-design.lock.json:8-10`、`desk/open-design-sidecar.ts:240-249,404-407,476`），甲.5 只有内核分配端口的 `ready_http_path`；现有两阶段各 60 秒（`open-design-sidecar.ts:29-54`）。**O-4** 包内有符号链接（#2340 `:193-268`），甲.5 不允许。**O-5** `AGENT24_BIN` 三级回退（#2340 `:526-534`）与服务模式找 App（`<data>/desktop/app-bundle.path`，`desk/resident-service.ts:526-530`、`desk/main.ts:1452`）。**O-6**（H6）旧安装：安装在 `<data>/components/open-design/<odSha7>-<平台>-<架构>`（`desk/open-design-component.ts:186-202`），用户数据在 `<userData>/creative/open-design/data`，pgid 在 `…/runtime/`（`creative-serve-web.ts:608-626`）；旧进程按旧入口与 `--config` 识别（#2340 `open_design.rs:427-445`），数据迁移不能只保留一个版本。**O-7**（H7）旧桌面读平铺的 `open-design-component.json`（`pack-open-design-component.mjs:149-159`、`desk/open-design-component.ts:145-184`），切换期必须双写。**O-8** 状态去重会把后出现的同名项改名（`d/component_routes.rs:1209-1224`） |
 | 验收 | 待裁决后定；至少：不开桌面能起到 ready，服务模式一次，已有项目升级后可见、旧进程不复活 |
 

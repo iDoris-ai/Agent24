@@ -112,8 +112,22 @@ pub struct Run {
     /// refused when the lock is parsed.
     #[serde(default)]
     pub args: Vec<String>,
-    /// `GET http://127.0.0.1:{port}<path>` answering 2xx means ready.
+    /// `GET http://127.0.0.1:{port}<path>` answering 2xx means ready. Asked without
+    /// credentials, also when `secret` is declared.
     pub ready_http_path: String,
+    /// How the kernel hands the process a fresh secret on every start. Absent: no
+    /// secret, stdin is closed.
+    #[serde(default)]
+    pub secret: Option<RunSecret>,
+}
+
+/// `run.secret` (COMPONENT-SPEC-v1 甲.5, J-12). `stdin` is the only value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunSecret {
+    /// One line on stdin: 64 lowercase hex characters and `\n`, then end of file. The
+    /// kernel sends it back as `Authorization: Bearer` on its own requests.
+    Stdin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

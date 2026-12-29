@@ -169,6 +169,25 @@ pub struct DomainOsView {
     /// Low).
     #[serde(default)]
     pub restart_required: bool,
+    /// Operations the manifest declares (COMPONENT-SPEC-v1 甲.6 #8). `null`
+    /// when it declares none: the whole namespace is open, as before. A list
+    /// means the namespace is closed to everything else.
+    #[serde(default)]
+    pub operations: Option<Vec<ModuleOperation>>,
+}
+
+/// One declared module operation, as the manifest states it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModuleOperation {
+    pub name: String,
+    /// GET | POST | PUT | PATCH | DELETE.
+    pub method: String,
+    /// Relative to the module namespace; `{param}` matches one segment.
+    pub path: String,
+    /// `read` | `write` | `confirm`.
+    pub access: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

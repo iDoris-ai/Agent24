@@ -34,7 +34,10 @@ pub const INSTALL_CHILD_ARG: &str = "__component-install-child";
 /// The locks under `locks/` that the generic lifecycle may run, compiled in. This list
 /// is data: a component is added by adding its lock file here, and nothing else in the
 /// kernel names it. Locks without a resident `run` section do not belong here.
-pub(crate) const LOCKS: &[&str] = &[include_str!("../../../../locks/ark.lock.json")];
+pub(crate) static LOCKS: &[&str] = &[
+    include_str!("../../../../locks/ark.lock.json"),
+    include_str!("../../../../locks/open-design.lock.json"),
+];
 
 /// Only constants compiled into this binary become runnable (`VerifiedLock`).
 fn embedded_locks() -> Vec<VerifiedLock> {
@@ -129,6 +132,8 @@ fn respond(result: Result<ResidentStatus, ResidentError>) -> Response {
         Err(e @ ResidentError::ShuttingDown) => {
             (StatusCode::SERVICE_UNAVAILABLE, "shutting_down", e)
         }
+        // The fixed reason (`service_mismatch`, `contract_mismatch`) is the code.
+        Err(e @ ResidentError::Contract(code)) => (StatusCode::INTERNAL_SERVER_ERROR, code, e),
         Err(e @ (ResidentError::Start(_) | ResidentError::Stop)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             if matches!(e, ResidentError::Stop) {
@@ -367,6 +372,81 @@ mod tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(body.to_string().contains("no_content"), "{body}");
+    }
+
+    /// Open Design comes from its lock by the same path as Ark (OD-4a). Where the lock
+    /// has an asset it is registered, `on_demand`, absent until installed, and `ensure`
+    /// answers `not_installed` without downloading anything. Everywhere else its row is
+    /// `platform_unsupported` and there is nothing to install or ensure.
+    #[tokio::test]
+    async fn open_design_is_listed_from_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = |platform: &str| ResidentOptions {
+            root: dir.path().join("components"),
+            child_program: "/usr/bin/false".into(),
+            child_args: Vec::new(),
+            platform: platform.into(),
+            verifier: Arc::new(agent24_components::sign::Unsigned),
+            ready_timeout: Duration::from_secs(1),
+        };
+        let row_of = |listed: &serde_json::Value| {
+            listed["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == "open-design")
+                .cloned()
+                .unwrap()
+        };
+        let mut state = crate::server::tests::state().await;
+        state.resident_components = Arc::new(ResidentRegistry::new(
+            embedded_locks(),
+            &options("darwin-arm64"),
+        ));
+        let od = state.resident_components.get("open-design").unwrap();
+        assert_eq!(od.lock().start, agent24_components::lock::Start::OnDemand);
+        assert!(od.content_status().is_none());
+        let row = row_of(&crate::component_routes::host_components_json(&state).await);
+        assert_eq!(
+            (
+                row["state"].as_str(),
+                row["form"].as_str(),
+                row["version"].as_str(),
+                row["reason"].as_str()
+            ),
+            (Some("absent"), Some("resident"), Some("v0.26.1"), None),
+            "{row}"
+        );
+        let ensured = serde_json::to_value(od.ensure(None).unwrap()).unwrap();
+        assert_eq!(ensured["state"], "not_installed", "{ensured}");
+        assert_eq!(ensured["started"], false, "{ensured}");
+        assert!(
+            !dir.path().join("components/open-design/cache").exists(),
+            "ensure downloaded something"
+        );
+
+        for platform in ["linux-x64", "linux-arm64", "darwin-x64", "windows-x64"] {
+            state.resident_components =
+                Arc::new(ResidentRegistry::new(embedded_locks(), &options(platform)));
+            assert!(
+                state.resident_components.get("open-design").is_none(),
+                "{platform}"
+            );
+            let row = row_of(&crate::component_routes::host_components_json(&state).await);
+            assert_eq!(
+                (
+                    row["state"].as_str(),
+                    row["form"].as_str(),
+                    row["reason"].as_str()
+                ),
+                (
+                    Some("absent"),
+                    Some("resident"),
+                    Some("platform_unsupported")
+                ),
+                "{platform}: {row}"
+            );
+        }
     }
 
     #[test]

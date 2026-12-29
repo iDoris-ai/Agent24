@@ -70,7 +70,7 @@ fn find<'a>(body: &'a Value, id: &str) -> &'a Value {
 }
 
 const GET: &str = "/api/v1/components";
-const OD: &str = "/api/v1/components/open-design/report";
+const LITE: &str = "/api/v1/components/weknora-lite/report";
 
 const REDACTED_KEYS: &[&str] = &["id", "isolation", "provides", "state", "version"];
 
@@ -150,7 +150,7 @@ fn isolation_follows_class_and_platform() {
 }
 
 #[tokio::test]
-async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
+async fn the_host_sees_everything_and_desktop_rows_are_absent_until_reported() {
     let (app, host, ..) = app().await;
     let (status, body) = call(&app, Method::GET, GET, Some(&host), "").await;
     assert_eq!(status, StatusCode::OK);
@@ -167,9 +167,9 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
             "hyphae",
             "documents",
             "knowledge",
-            "open-design",
             "weknora-lite",
-            "ark"
+            "ark",
+            "open-design"
         ]
     );
     let idoris = find(&body, "idoris");
@@ -200,33 +200,32 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
             "nostr-relay"
         ]
     );
-    let od = find(&body, "open-design");
+    let lite = find(&body, "weknora-lite");
     assert_eq!(
         (
-            od["state"].as_str(),
-            od["form"].as_str(),
-            od["reason"].as_str()
+            lite["state"].as_str(),
+            lite["form"].as_str(),
+            lite["reason"].as_str()
         ),
         (Some("absent"), Some("sidecar"), Some("not_reported"))
     );
-    let lite = find(&body, "weknora-lite");
-    assert_eq!(
-        (lite["state"].as_str(), lite["form"].as_str()),
-        (Some("absent"), Some("sidecar"))
-    );
-    let ark = find(&body, "ark");
-    assert_eq!(
-        (
-            ark["state"].as_str(),
-            ark["form"].as_str(),
-            ark["reason"].as_str()
-        ),
-        (
-            Some("absent"),
-            Some("resident"),
-            Some("platform_unsupported")
-        )
-    );
+    // Both resident locks, on a platform neither has an asset for: listed, not runnable.
+    for id in ["ark", "open-design"] {
+        let row = find(&body, id);
+        assert_eq!(
+            (
+                row["state"].as_str(),
+                row["form"].as_str(),
+                row["reason"].as_str()
+            ),
+            (
+                Some("absent"),
+                Some("resident"),
+                Some("platform_unsupported")
+            ),
+            "{id}"
+        );
+    }
     assert_eq!(find(&body, "knowledge")["state"], "stopped");
     assert_eq!(find(&body, "documents")["state"], "absent");
     assert_eq!(find(&body, "documents")["isolation"], isolation_json(true));
@@ -267,7 +266,6 @@ async fn desktop_reported_rows_follow_the_identity_directory() {
         sidecars,
         [
             ("desktop-fixture", Some("not_reported")),
-            ("open-design", Some("not_reported")),
             ("weknora-lite", Some("not_reported")),
         ]
     );
@@ -1380,12 +1378,12 @@ async fn other_audiences_get_only_id_version_state_provides() {
     // Make the host view carry every sensitive kind of field, so absence below means something.
     let body = r#"{"state":"failed","version":"od1234567","reason":"crash at /Users/x/od ws://relay.example"}"#;
     assert_eq!(
-        call(&app, Method::POST, OD, Some(&host), body).await.0,
+        call(&app, Method::POST, LITE, Some(&host), body).await.0,
         StatusCode::NO_CONTENT
     );
     let (_, full) = call(&app, Method::GET, GET, Some(&host), "").await;
     assert_eq!(
-        find(&full, "open-design")["reason"],
+        find(&full, "weknora-lite")["reason"],
         "crash at /Users/x/od ws://relay.example"
     );
     assert!(find(&full, "hyphae").get("detail").is_some());
@@ -1423,7 +1421,7 @@ async fn other_audiences_get_only_id_version_state_provides() {
         keys.sort();
         assert_eq!(keys, REDACTED_KEYS, "{item}");
     }
-    let od = find(&redacted, "open-design");
+    let od = find(&redacted, "weknora-lite");
     assert_eq!(
         (od["state"].as_str(), od["version"].as_str()),
         (Some("failed"), Some("od1234567"))
@@ -1448,7 +1446,7 @@ async fn legacy_mode_reads_the_full_view_but_cannot_report() {
     assert!(find(&body, "hyphae").get("detail").is_some());
     let state = r#"{"state":"installed"}"#;
     assert_eq!(
-        call(&app, Method::POST, OD, Some("testtoken"), state)
+        call(&app, Method::POST, LITE, Some("testtoken"), state)
             .await
             .0,
         StatusCode::FORBIDDEN
@@ -1459,7 +1457,7 @@ async fn legacy_mode_reads_the_full_view_but_cannot_report() {
     );
     let (_, body) = call(&app, Method::GET, GET, Some("testtoken"), "").await;
     assert_eq!(
-        find(&body, "open-design")["state"],
+        find(&body, "weknora-lite")["state"],
         "absent",
         "a refused report stores nothing"
     );
@@ -1470,16 +1468,18 @@ async fn only_the_host_reports_and_only_for_desktop_owned_components() {
     let (app, host, first_party) = app().await;
     let ok = r#"{"state":"installed","version":"od1234567"}"#;
     assert_eq!(
-        call(&app, Method::POST, OD, Some(&first_party), ok).await.0,
+        call(&app, Method::POST, LITE, Some(&first_party), ok)
+            .await
+            .0,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        call(&app, Method::POST, OD, None, ok).await.0,
+        call(&app, Method::POST, LITE, None, ok).await.0,
         StatusCode::UNAUTHORIZED
     );
     let (_, body) = call(&app, Method::GET, GET, Some(&host), "").await;
     assert_eq!(
-        find(&body, "open-design")["state"],
+        find(&body, "weknora-lite")["state"],
         "absent",
         "refused reports store nothing"
     );
@@ -1497,7 +1497,15 @@ async fn only_the_host_reports_and_only_for_desktop_owned_components() {
         .0,
         StatusCode::NOT_FOUND
     );
-    for id in ["idoris", "hyphae", "documents", "knowledge", "nope"] {
+    // open-design: run by its lock since OD-4a, no longer the desktop's to report.
+    for id in [
+        "idoris",
+        "hyphae",
+        "documents",
+        "knowledge",
+        "open-design",
+        "nope",
+    ] {
         let path = format!("/api/v1/components/{id}/report");
         assert_eq!(
             call(&app, Method::POST, &path, Some(&host), ok).await.0,
@@ -1515,13 +1523,13 @@ async fn only_the_host_reports_and_only_for_desktop_owned_components() {
         r#"{"state":"ready","reason":"x\u0000"}"#,
     ] {
         assert_eq!(
-            call(&app, Method::POST, OD, Some(&host), bad).await.0,
+            call(&app, Method::POST, LITE, Some(&host), bad).await.0,
             StatusCode::BAD_REQUEST,
             "{bad}"
         );
     }
     assert_eq!(
-        call(&app, Method::POST, OD, Some(&host), ok).await.0,
+        call(&app, Method::POST, LITE, Some(&host), ok).await.0,
         StatusCode::NO_CONTENT
     );
 }
@@ -1531,13 +1539,13 @@ async fn any_legal_state_is_stored_and_an_unexpected_edge_is_marked() {
     let (app, host, first_party) = app().await;
     let post = |body: &'static str| {
         let (app, host) = (app.clone(), host.clone());
-        async move { call(&app, Method::POST, OD, Some(&host), body).await }
+        async move { call(&app, Method::POST, LITE, Some(&host), body).await }
     };
     let get = || {
         let (app, host) = (app.clone(), host.clone());
         async move {
             let (_, now) = call(&app, Method::GET, GET, Some(&host), "").await;
-            find(&now, "open-design").clone()
+            find(&now, "weknora-lite").clone()
         }
     };
     // First report is the baseline, whatever it is.
@@ -1599,20 +1607,20 @@ fn a_report_expires_after_the_ttl_and_the_next_one_is_a_baseline() {
         reason: None,
     };
     reports
-        .report("open-design", body(ComponentState::Installed), t0)
+        .report("weknora-lite", body(ComponentState::Installed), t0)
         .unwrap();
     assert!(
         reports
-            .current("open-design", t0 + REPORT_TTL - Duration::from_secs(1))
+            .current("weknora-lite", t0 + REPORT_TTL - Duration::from_secs(1))
             .is_some()
     );
     assert!(
-        reports.current("open-design", t0 + REPORT_TTL).is_none(),
+        reports.current("weknora-lite", t0 + REPORT_TTL).is_none(),
         "gone at the TTL"
     );
     // within the TTL installed -> ready is stored but unexpected; after it, a baseline
     let r30 = reports.report(
-        "open-design",
+        "weknora-lite",
         body(ComponentState::Ready),
         t0 + Duration::from_secs(30),
     );
@@ -1624,12 +1632,12 @@ fn a_report_expires_after_the_ttl_and_the_next_one_is_a_baseline() {
     let live = t0 + Duration::from_secs(30) + REPORT_TTL;
     assert!(
         reports
-            .current("open-design", live - Duration::from_secs(1))
+            .current("weknora-lite", live - Duration::from_secs(1))
             .is_some()
     );
-    assert!(reports.current("open-design", live).is_none());
+    assert!(reports.current("weknora-lite", live).is_none());
     assert_eq!(
-        reports.report("open-design", body(ComponentState::Stopped), live),
+        reports.report("weknora-lite", body(ComponentState::Stopped), live),
         Ok(None),
         "nothing live to compare to"
     );
@@ -1637,27 +1645,24 @@ fn a_report_expires_after_the_ttl_and_the_next_one_is_a_baseline() {
     // a heartbeat renews it
     reports
         .report(
-            "open-design",
+            "weknora-lite",
             body(ComponentState::Ready),
             t0 + REPORT_TTL - Duration::from_secs(1),
         )
         .unwrap();
     assert!(
         reports
-            .current("open-design", t0 + REPORT_TTL + Duration::from_secs(30))
+            .current("weknora-lite", t0 + REPORT_TTL + Duration::from_secs(30))
             .is_some()
     );
     assert_eq!(
         reports.report("idoris", body(ComponentState::Ready), t0),
         Err(ReportError::UnknownComponent)
     );
-    // KB-LITE-02: the local knowledge base's Lite is the desktop's to report too.
-    reports
-        .report("weknora-lite", body(ComponentState::Starting), t0)
-        .unwrap();
+    // Open Design runs by its lock now (OD-4a): the desktop no longer reports it.
     assert_eq!(
-        reports.current("weknora-lite", t0).map(|r| r.state),
-        Some(ComponentState::Starting)
+        reports.report("open-design", body(ComponentState::Ready), t0),
+        Err(ReportError::UnknownComponent)
     );
     assert_eq!(
         reports.report("weknora", body(ComponentState::Ready), t0),
@@ -1805,7 +1810,7 @@ fn concurrent_reports_are_serialised_and_never_misflagged() {
     let t0 = Instant::now();
     reports
         .report(
-            "open-design",
+            "weknora-lite",
             ReportBody {
                 state: ComponentState::Ready,
                 version: None,
@@ -1828,7 +1833,7 @@ fn concurrent_reports_are_serialised_and_never_misflagged() {
                     let now = t0 + Duration::from_millis(n);
                     if reports
                         .report(
-                            "open-design",
+                            "weknora-lite",
                             ReportBody {
                                 state,
                                 version: None,
@@ -1849,7 +1854,7 @@ fn concurrent_reports_are_serialised_and_never_misflagged() {
     let flagged: u32 = threads.into_iter().map(|t| t.join().unwrap()).sum();
     assert_eq!(flagged, 0);
     let last = reports
-        .current("open-design", t0 + Duration::from_millis(500))
+        .current("weknora-lite", t0 + Duration::from_millis(500))
         .unwrap();
     assert!(matches!(
         last.state,
@@ -1888,6 +1893,7 @@ fn d9(
             tools: vec![format!("{name}.ping")],
         }],
         requires_kernel: kernel.iter().map(|s| (*s).to_owned()).collect(),
+        operations: None,
     }
 }
 
@@ -1964,9 +1970,9 @@ async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
             "demo",
             "sin90",
             "knowledge",
-            "open-design",
             "weknora-lite",
             "ark",
+            "open-design",
             "mcp-bad-00000001",
             "mcp-files",
         ]
@@ -5477,6 +5483,7 @@ fn report_with(
         in_process: false,
         provides,
         requires_kernel: vec!["events".into(), "models".into()],
+        operations: None,
     });
     report
 }

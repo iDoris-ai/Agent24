@@ -32,6 +32,23 @@ pub const RELEASE_HOSTS: &[&str] = &[
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 ];
+/// Slowest sustained rate a locked download is given time for: 256 KiB/s, about
+/// 2 Mbit/s. See [`total_timeout_for`].
+pub const MIN_DOWNLOAD_RATE: u64 = 256 * 1024;
+/// A download that receives nothing for this long fails, whatever its total time
+/// allows. Same value as the content downloads' idle timeout.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The total time a download of `bytes` gets: `bytes / MIN_DOWNLOAD_RATE`, never less
+/// than `floor` (the caller's [`DownloadOptions::total_timeout`], 300 s by default)
+/// and never more than [`MAX_ARCHIVE_BYTES`] needs at that rate (2048 s). Without a
+/// size the floor stands.
+#[must_use]
+pub fn total_timeout_for(bytes: Option<u64>, floor: Duration) -> Duration {
+    let bytes = bytes.unwrap_or(0).min(MAX_ARCHIVE_BYTES);
+    floor.max(Duration::from_millis(bytes * 1000 / MIN_DOWNLOAD_RATE))
+}
+
 /// Redirect hops allowed when an embedded lock names a source outside GitHub.
 const EXTERNAL_REDIRECTS: usize = 5;
 const RELEASE_REDIRECTS: usize = 10;
@@ -39,6 +56,8 @@ const RELEASE_REDIRECTS: usize = 10;
 #[derive(Debug, Clone)]
 pub struct DownloadOptions {
     pub connect_timeout: Duration,
+    /// The least total time a download gets. A pinned asset with a size gets
+    /// more when it needs it ([`total_timeout_for`]).
     pub total_timeout: Duration,
     /// May lower the limit, but cannot exceed MAX_ARCHIVE_BYTES.
     pub max_bytes: u64,
@@ -125,6 +144,9 @@ pub struct PinnedAsset {
     /// Set only by [`PinnedAsset::from_verified`]: the source is outside GitHub and
     /// this is the exact size the embedded lock records for it.
     pub(crate) external_bytes: Option<u64>,
+    /// The size the lock records for the asset, wherever it lives. Only sets the
+    /// total time limit ([`total_timeout_for`]).
+    pub(crate) bytes: Option<u64>,
 }
 
 impl PinnedAsset {
@@ -135,6 +157,7 @@ impl PinnedAsset {
             name,
             sha256,
             external_bytes: None,
+            bytes: None,
         }
     }
 
@@ -147,6 +170,7 @@ impl PinnedAsset {
             name: asset.name.clone(),
             sha256: asset.sha256.clone(),
             external_bytes: None,
+            bytes: asset.bytes,
         })
     }
 
@@ -286,6 +310,7 @@ fn fetch_client(
         .https_only(https_only)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(opts.connect_timeout)
+        .read_timeout(IDLE_TIMEOUT)
         .build()
         .map_err(|_| DownloadError::Network("client initialization"))
 }
@@ -476,7 +501,7 @@ async fn download_with<S: Source, F: Future<Output = Result<S, DownloadError>>>(
     tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(DownloadError::Cancelled),
-        result = tokio::time::timeout(opts.total_timeout, operation) => {
+        result = tokio::time::timeout(total_timeout_for(asset.bytes, opts.total_timeout), operation) => {
             result.unwrap_or(Err(DownloadError::Network("total timeout")))
         }
     }

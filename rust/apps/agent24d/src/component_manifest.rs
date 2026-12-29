@@ -97,10 +97,6 @@ fn identity_sources() -> Vec<Reserved> {
     );
     sources.extend([
         expected(
-            include_str!("../../../../locks/expected/open-design.json"),
-            "locks/expected/open-design.json",
-        ),
-        expected(
             include_str!("../../../../locks/expected/weknora-lite.json"),
             "locks/expected/weknora-lite.json",
         ),
@@ -282,6 +278,8 @@ pub(crate) struct OsD9 {
     pub in_process: bool,
     pub provides: Vec<CapProvide>,
     pub requires_kernel: Vec<String>,
+    /// Declared operations (COMPONENT-SPEC-v1 甲.6 #8). `None`: open namespace.
+    pub operations: Option<std::sync::Arc<[agent24_domain::operation::ModuleOperation]>>,
 }
 
 impl OsD9 {
@@ -302,6 +300,7 @@ impl OsD9 {
                 .iter()
                 .map(|c| c.as_str().to_owned())
                 .collect(),
+            operations: manifest.operations().map(std::sync::Arc::from),
         }
     }
 }

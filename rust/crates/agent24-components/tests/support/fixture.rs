@@ -26,6 +26,18 @@ pub struct Spec {
     /// The lock's `ui.path`.
     pub ui: Option<&'static str>,
     pub install: bool,
+    /// The lock declares `run.secret: stdin`.
+    pub secret: bool,
+    pub contract: LockContract,
+}
+
+/// The lock's `contract`.
+pub enum LockContract {
+    /// `fake-http` 1, at least minor 0 (what every fixture declared so far).
+    Fixture,
+    /// No `contract`: the asset then has its own `url` and `bytes`.
+    Absent,
+    Is(serde_json::Value),
 }
 
 impl Spec {
@@ -36,6 +48,8 @@ impl Spec {
             start: None,
             ui: None,
             install: true,
+            secret: false,
+            contract: LockContract::Fixture,
         }
     }
 }
@@ -58,6 +72,14 @@ pub fn stubborn() -> Vec<u8> {
     python::script("#!/bin/sh\necho $$ >> pids\ntrap '' TERM\n@HTTP_SERVER@ \"$2\"\n")
 }
 
+/// Ready (its server child answers), then the leader exits after `seconds`: a crash
+/// every time it runs.
+pub fn crash_after(seconds: u32) -> Vec<u8> {
+    python::script(&format!(
+        "#!/bin/sh\necho $$ >> pids\n@HTTP_SERVER@ \"$2\" &\nsleep {seconds}\nexit 1\n"
+    ))
+}
+
 /// Exits before it is ready.
 pub fn failing() -> Vec<u8> {
     b"#!/bin/sh\necho $$ >> pids\nexit 1\n".to_vec()
@@ -74,7 +96,46 @@ fn archive_of(script: &[u8]) -> Vec<u8> {
     tar.into_inner().unwrap().finish().unwrap()
 }
 
-fn lock(spec: &Spec, platform: &str, sha256: &str) -> VerifiedLock {
+/// Records what it read on stdin (`<first line>|eof` or `|more`, one line per start) and
+/// each request (`<path>\t<Authorization or ->`), and answers every request with
+/// `first` on its first run and `later` after. The process itself is the group leader.
+pub fn recording(first: &str, later: &str) -> Vec<u8> {
+    const STUB: &str = r#"import http.server, socketserver, sys
+line = sys.stdin.readline()
+rest = sys.stdin.read()
+with open("stdin", "a") as f:
+    f.write(line.rstrip("\n") + ("|eof" if rest == "" else "|more") + "\n")
+with open("pids") as f:
+    first_run = len(f.read().split()) == 1
+body = (sys.argv[2] if first_run else sys.argv[3]).encode()
+
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open("requests", "a") as f:
+            f.write(self.path + "\t" + self.headers.get("Authorization", "-") + "\n")
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+with Server(("127.0.0.1", int(sys.argv[1])), Handler) as server:
+    server.serve_forever()
+"#;
+    let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+    python::script(&format!(
+        "#!/bin/sh\necho $$ >> pids\nexec @PYTHON@ -c {} \"$2\" {} {}\n",
+        quote(STUB),
+        quote(first),
+        quote(later),
+    ))
+}
+
+fn lock(spec: &Spec, platform: &str, sha256: &str, bytes: usize) -> VerifiedLock {
     let asset = format!("{}-v1.0.0.tar.gz", spec.id);
     let mut value = serde_json::json!({
         "schema": 2,
@@ -95,6 +156,21 @@ fn lock(spec: &Spec, platform: &str, sha256: &str) -> VerifiedLock {
     });
     if let Some(start) = spec.start {
         value["start"] = start.into();
+    }
+    if spec.secret {
+        value["run"]["secret"] = "stdin".into();
+    }
+    match &spec.contract {
+        LockContract::Fixture => {}
+        LockContract::Absent => {
+            let object = value.as_object_mut().unwrap();
+            object.remove("contract");
+            object.remove("release_url_base");
+            let asset = &mut value["assets"][platform];
+            asset["url"] = format!("https://127.0.0.1:1/{}-v1.0.0.tar.gz", spec.id).into();
+            asset["bytes"] = bytes.into();
+        }
+        LockContract::Is(contract) => value["contract"] = contract.clone(),
     }
     if let Some(path) = spec.ui {
         value["ui"] = serde_json::json!({ "path": path });
@@ -143,6 +219,24 @@ pub async fn fixture_with(
 ) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(dir.path()).unwrap().join("components");
+    let mut registry = registry_at(&root, specs);
+    if let Some(timing) = timing {
+        registry.set_usage_timing(timing);
+    }
+    mutate(&mut registry);
+    for spec in specs.iter().filter(|spec| spec.install) {
+        registry.get(spec.id).unwrap().install().await.unwrap();
+    }
+    Fixture {
+        dir,
+        root,
+        registry: Arc::new(registry),
+    }
+}
+
+/// A registry over `root` for `specs`, installing nothing: what a new kernel sees.
+pub fn registry_at(root: &Path, specs: &[Spec]) -> ResidentRegistry {
+    let root = root.to_path_buf();
     let platform = platform_key(std::env::consts::OS, std::env::consts::ARCH).unwrap();
     let mut locks = Vec::new();
     for spec in specs {
@@ -162,31 +256,20 @@ pub async fn fixture_with(
             spec,
             &platform,
             &format!("{:x}", Sha256::digest(&bytes)),
+            bytes.len(),
         ));
     }
-    let mut registry = ResidentRegistry::new(
+    ResidentRegistry::new(
         locks,
         &ResidentOptions {
-            root: root.clone(),
+            root,
             child_program: env!("CARGO_BIN_EXE_component-install-child").into(),
             child_args: Vec::new(),
             platform,
             verifier: Arc::new(Unsigned),
             ready_timeout: Duration::from_secs(60),
         },
-    );
-    if let Some(timing) = timing {
-        registry.set_usage_timing(timing);
-    }
-    mutate(&mut registry);
-    for spec in specs.iter().filter(|spec| spec.install) {
-        registry.get(spec.id).unwrap().install().await.unwrap();
-    }
-    Fixture {
-        dir,
-        root,
-        registry: Arc::new(registry),
-    }
+    )
 }
 
 pub async fn fixture(specs: &[Spec], timing: Option<UsageTiming>) -> Fixture {

@@ -1,6 +1,6 @@
 // 文档列表的整理：按格式筛、按时间或名称分组、搜标题和正文。
 
-import type { components } from '@agent24/api-client'
+import type { DocumentsComponents as components } from '@agent24/api-client'
 import { searchFold, searchSnippet, searchWords } from '../../../shared/chat-search'
 import { convertedStem } from './compose'
 

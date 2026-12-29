@@ -2,8 +2,9 @@
 //!
 //! One status model for every component. The daemon reads the sources it owns (iDoris, the
 //! Hyphae daemon, attached modules, the Documents package, other domain OS modules, Knowledge,
-//! configured MCP servers and the resident locks). Only Open Design and WeKnora Lite accept desktop
-//! reports. WeKnora Lite has no reporter yet, so that row reads `not_reported`.
+//! configured MCP servers and the resident locks). Only ids the identity directory reserves as
+//! desktop-reported accept desktop reports (WeKnora Lite today). WeKnora Lite has no reporter
+//! yet, so that row reads `not_reported`.
 //! The old status routes stay as they are and are not called from here; for iDoris, Hyphae,
 //! attached modules and Documents this route reads the same objects (`IdorisHost`, the comm
 //! daemon supervisor, `AttachRegistry`, `os_reports` + `module_status`) at request time.
@@ -1297,8 +1298,8 @@ async fn knowledge_item(
     })
 }
 
-/// A sidecar the desktop owns and reports (Open Design; the local knowledge
-/// base's WeKnora Lite, KB-LITE-02).
+/// A sidecar the desktop owns and reports (the local knowledge base's WeKnora
+/// Lite, KB-LITE-02).
 fn desktop_item(state: &AppState, id: &str, now: Instant) -> Item {
     let item = Item::new(id, Form::Sidecar, ComponentState::Absent);
     match state.component_reports.current(id, now) {

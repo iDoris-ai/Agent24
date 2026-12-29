@@ -1,7 +1,7 @@
 // The checks that read a stored document back (acceptance README §3): its
 // text layer, its pages as pictures, and where `find` puts each gold quote.
 
-import type { components } from '@agent24/api-client'
+import type { DocumentsComponents as components } from '@agent24/api-client'
 import type { Anchor, Locate } from './anchors'
 import { type CheckResult, check, pages } from './checks'
 import { ApiError, type Client } from './client'
