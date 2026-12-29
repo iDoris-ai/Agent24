@@ -67,6 +67,38 @@ pub(crate) fn registry_without_assets() -> ResidentRegistry {
     )
 }
 
+/// The directory under `Contents/Resources` that holds the archives shipped with the
+/// app (COMPONENT-SPEC-v1 甲.5, J-18), one per lock asset, named
+/// `<sha256>-<asset name>` ([`agent24_components::bundled_archive_name`]).
+pub const BUNDLED_COMPONENTS_DIR: &str = "components";
+
+/// Where the archives shipped with the app are. Running from the app, beside this
+/// daemon (`Resources/backend/` → `Resources/components`), the way the bundled domain
+/// packages are found. The service-mode copy at `<data dir>/bin/agent24d` has no app
+/// beside it: there the desktop's `AGENT24_BUNDLED_COMPONENTS`, which `agent24 service
+/// install` writes into the LaunchAgent as it does `AGENT24_IDORIS_BUNDLE`, names it.
+pub fn bundled_components_dir() -> Option<std::path::PathBuf> {
+    bundled_components_dir_from(
+        crate::late_adopt::installer_resources_dir(),
+        std::env::var_os("AGENT24_BUNDLED_COMPONENTS"),
+    )
+}
+
+/// Pure form of [`bundled_components_dir`]. Only an existing directory is returned; an
+/// environment value must be an absolute path.
+fn bundled_components_dir_from(
+    resources: Option<std::path::PathBuf>,
+    env: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    resources
+        .map(|dir| dir.join(BUNDLED_COMPONENTS_DIR))
+        .filter(|dir| dir.is_dir())
+        .or_else(|| {
+            env.map(std::path::PathBuf::from)
+                .filter(|dir| dir.is_absolute() && dir.is_dir())
+        })
+}
+
 pub fn registry(state_dir: &Path) -> ResidentRegistry {
     let locks = embedded_locks();
     let Ok(child_program) = std::env::current_exe() else {
@@ -86,7 +118,7 @@ pub fn registry(state_dir: &Path) -> ResidentRegistry {
         verifier,
         ready_timeout: Duration::from_secs(60),
     };
-    ResidentRegistry::new(locks, &options)
+    ResidentRegistry::with_bundled_dir(locks, &options, bundled_components_dir())
 }
 
 /// What the presence dialog shows for an elevated lifecycle call. The id is only
@@ -618,6 +650,54 @@ mod tests {
                 "/api/v1/components/Bad Id/start"
             )
             .is_none()
+        );
+    }
+
+    /// J-18: where the kernel finds the archives shipped with the app. From the app
+    /// (`Resources/backend/agent24d`) it is `Resources/components`, as the bundled domain
+    /// packages are found beside the daemon. The service-mode copy at
+    /// `<data dir>/bin/agent24d` has no app beside it and takes the directory the
+    /// LaunchAgent's environment names; without either there is none.
+    #[test]
+    fn the_bundled_directory_is_found_from_the_app_and_in_service_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let resources = dir.path().join("Agent24.app/Contents/Resources");
+        let components = resources.join(BUNDLED_COMPONENTS_DIR);
+        std::fs::create_dir_all(resources.join("backend")).unwrap();
+        std::fs::create_dir_all(&components).unwrap();
+        let app_daemon = resources.join("backend/agent24d");
+        let service_daemon = dir.path().join("data/bin/agent24d");
+
+        // From the app.
+        let from_app = crate::late_adopt::resources_dir_of(&app_daemon);
+        assert_eq!(from_app.as_deref(), Some(resources.as_path()));
+        assert_eq!(
+            bundled_components_dir_from(from_app.clone(), None),
+            Some(components.clone())
+        );
+        // Service mode: no app beside the copy, so only the environment can name it.
+        let from_copy = crate::late_adopt::resources_dir_of(&service_daemon);
+        assert_eq!(from_copy, None);
+        assert_eq!(bundled_components_dir_from(from_copy.clone(), None), None);
+        assert_eq!(
+            bundled_components_dir_from(from_copy.clone(), Some(components.clone().into())),
+            Some(components.clone())
+        );
+        // A relative or missing directory is no directory.
+        for env in ["components", "/nonexistent/components", ""] {
+            assert_eq!(
+                bundled_components_dir_from(None, Some(env.into())),
+                None,
+                "{env:?}"
+            );
+        }
+        // An app without the directory falls back to the environment.
+        std::fs::remove_dir(&components).unwrap();
+        let other = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(
+            bundled_components_dir_from(from_app, Some(other.clone().into())),
+            Some(other)
         );
     }
 

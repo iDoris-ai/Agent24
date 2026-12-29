@@ -18,8 +18,8 @@ pub mod storage;
 
 pub use download::{
     DownloadError, DownloadOptions, DownloadProgress, MAX_ARCHIVE_BYTES, PinnedAsset,
-    RELEASE_HOSTS, VerifiedArchive, download_locked_asset, download_pinned,
-    download_verified_asset,
+    RELEASE_HOSTS, VerifiedArchive, bundled_archive_name, bundled_archive_path, copy_bundled_asset,
+    download_locked_asset, download_pinned, download_verified_asset,
 };
 pub use install::run_install_child;
 pub use lock::{ComponentLock, LockError, VerifiedLock};
