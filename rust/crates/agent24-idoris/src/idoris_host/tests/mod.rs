@@ -7,13 +7,13 @@ use agent24_models::router::ModelRouter;
 
 fn router_gateway(
     router: &ModelRouter,
-) -> Result<std::sync::Arc<agent24_models::IdorisGateway>, agent24_models::ModelError> {
+) -> Result<std::sync::Arc<agent24_models::ModelGateway>, agent24_models::ModelError> {
     use crate::managed_idoris::IdorisSlotExt;
     router
         .as_any()
         .downcast_ref::<ModelRouter>()
         .unwrap()
-        .idoris_gateway()
+        .model_gateway()
 }
 use flate2::{Compression, write::GzEncoder};
 use serde_json::json;
@@ -229,7 +229,7 @@ impl Fixture {
             locked: AtomicBool::new(false),
             reads_left: std::sync::Mutex::new(usize::MAX),
         });
-        let router = Arc::new(ModelRouter::idoris_unavailable("test"));
+        let router = Arc::new(ModelRouter::gateway_unavailable("test"));
         let managed =
             Arc::new(ManagedIdoris::new(router.clone(), root.join("connection.json")).unwrap());
         let host = IdorisHost::open(
@@ -855,7 +855,7 @@ async fn real_release_registers_while_running() {
         locked: AtomicBool::new(false),
         reads_left: std::sync::Mutex::new(usize::MAX),
     })));
-    let router = Arc::new(ModelRouter::idoris_unavailable("smoke"));
+    let router = Arc::new(ModelRouter::gateway_unavailable("smoke"));
     let managed =
         Arc::new(ManagedIdoris::new(router.clone(), root.join("connection.json")).unwrap());
     let host = IdorisHost::open(

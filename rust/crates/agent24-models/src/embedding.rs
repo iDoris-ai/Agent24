@@ -47,7 +47,7 @@ const MAX_EMBED_ERROR_FIELD: usize = 64;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Route {
     Direct,
-    Idoris,
+    Gateway,
 }
 
 #[derive(Clone)]
@@ -82,20 +82,20 @@ impl EmbeddingClient {
 
     /// iDoris `/v1/embeddings`. The URL must be a loopback origin (the same
     /// shape chat accepts) and `api_key` must be a virtual data key (`idk_…`).
-    pub fn idoris(
+    pub fn gateway(
         base_url: impl Into<String>,
         api_key: impl Into<String>,
         model: impl Into<String>,
     ) -> Result<Self, ModelError> {
         let base_url = base_url.into();
-        ensure_idoris_origin(&base_url)?;
+        ensure_gateway_origin(&base_url)?;
         let api_key = api_key.into();
         if !api_key.starts_with("idk_") || api_key.len() <= 4 {
             return Err(ModelError::Provider(
                 "iDoris requires a virtual data key, not an Admin token".into(),
             ));
         }
-        Self::build(Route::Idoris, base_url, Some(api_key), model)
+        Self::build(Route::Gateway, base_url, Some(api_key), model)
     }
 
     /// Embeddings follow the router's current iDoris gateway. The slot is
@@ -142,21 +142,21 @@ impl EmbeddingClient {
     /// Checks the live gateway without sending an inference request.
     pub fn check_available(&self) -> Result<(), ModelError> {
         if let Backend::Router(router) = &self.backend {
-            router.idoris_gateway()?.embedding_available()?;
+            router.model_gateway()?.embedding_available()?;
         }
         Ok(())
     }
 
     async fn embed_batch(&self, input: &[&str]) -> Result<Vec<Vec<f32>>, ModelError> {
         let gateway = match &self.backend {
-            Backend::Router(router) => Some(router.idoris_gateway()?),
+            Backend::Router(router) => Some(router.model_gateway()?),
             Backend::Fixed { .. } => None,
         };
         let (route, base_url, api_key) = match (&self.backend, &gateway) {
             (_, Some(gateway)) => {
                 gateway.embedding_available()?;
                 (
-                    Route::Idoris,
+                    Route::Gateway,
                     gateway.origin(),
                     Some(Zeroizing::new(gateway.data_key()?.to_owned())),
                 )
@@ -181,7 +181,7 @@ impl EmbeddingClient {
                     .collect(),
             )
         };
-        let model = if route == Route::Idoris {
+        let model = if route == Route::Gateway {
             "idoris/embed"
         } else {
             self.model.as_str()
@@ -191,7 +191,7 @@ impl EmbeddingClient {
             .client
             .post(embeddings_url(&base_url))
             .timeout(self.timeout);
-        if route == Route::Idoris {
+        if route == Route::Gateway {
             request = request.header("X-iDoris-Privacy", "local_only");
         }
         let response = authed(request, api_key.as_ref())
@@ -215,7 +215,7 @@ impl EmbeddingClient {
             }
             return Err(ModelError::Provider(embed_http_error(status, &fields)));
         }
-        if route == Route::Idoris && locality_header(&response)? != Some("loopback") {
+        if route == Route::Gateway && locality_header(&response)? != Some("loopback") {
             return Err(ModelError::Provider(
                 "iDoris did not attest loopback inference".into(),
             ));
@@ -385,7 +385,7 @@ fn embeddings_url(base: &str) -> String {
 /// Chat's iDoris client refuses anything that is not an HTTP(S) origin.
 /// Embeddings use the same rule so a path or query cannot aim the request
 /// somewhere chat would have rejected.
-fn ensure_idoris_origin(url: &str) -> Result<(), ModelError> {
+fn ensure_gateway_origin(url: &str) -> Result<(), ModelError> {
     let base = reqwest::Url::parse(url)
         .map_err(|_| ModelError::Provider("invalid iDoris gateway URL".into()))?;
     if !base.username().is_empty()
@@ -507,12 +507,12 @@ mod tests {
     #[test]
     fn idoris_refuses_a_non_origin_and_a_non_virtual_key() {
         let err = must_fail(
-            EmbeddingClient::idoris("http://10.0.0.2", "idk_fixture", DEFAULT_EMBED_MODEL),
+            EmbeddingClient::gateway("http://10.0.0.2", "idk_fixture", DEFAULT_EMBED_MODEL),
             "remote iDoris URL",
         );
         assert!(err.to_string().contains("not loopback"), "{err}");
         let err = must_fail(
-            EmbeddingClient::idoris(
+            EmbeddingClient::gateway(
                 "http://127.0.0.1:9/extra",
                 "idk_fixture",
                 DEFAULT_EMBED_MODEL,
@@ -521,7 +521,7 @@ mod tests {
         );
         assert!(err.to_string().contains("origin"), "{err}");
         let err = must_fail(
-            EmbeddingClient::idoris("http://127.0.0.1:9", "admin-token", DEFAULT_EMBED_MODEL),
+            EmbeddingClient::gateway("http://127.0.0.1:9", "admin-token", DEFAULT_EMBED_MODEL),
             "admin token",
         );
         assert!(err.to_string().contains("virtual data key"), "{err}");
@@ -686,7 +686,7 @@ mod tests {
             },
         ])
         .await;
-        let client = EmbeddingClient::idoris(&url, "idk_fixture", DEFAULT_EMBED_MODEL)
+        let client = EmbeddingClient::gateway(&url, "idk_fixture", DEFAULT_EMBED_MODEL)
             .unwrap()
             .with_timeout(Duration::from_secs(5));
         let missing = client.embed(&["q"]).await.expect_err("no locality header");
@@ -714,8 +714,8 @@ mod tests {
     }
 
     fn publish(router: &ModelRouter, url: &str) {
-        router.replace_idoris(
-            crate::IdorisGateway::from_credentials(
+        router.replace_gateway(
+            crate::ModelGateway::from_credentials(
                 url,
                 zeroize::Zeroizing::new("idk_embed_slot".to_owned()),
             )
@@ -729,10 +729,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let router = Arc::new(ModelRouter::with_defaults(vec![]));
         publish(&router, &url);
-        router
-            .idoris_gateway()
-            .unwrap()
-            .set_embedding_enabled(false);
+        router.model_gateway().unwrap().set_embedding_enabled(false);
         let client = EmbeddingClient::from_router(Arc::clone(&router)).unwrap();
         for _ in 0..3 {
             assert!(
@@ -836,7 +833,7 @@ mod tests {
             "idoris/embed"
         );
 
-        router.block_idoris("gateway blocked");
+        router.block_gateway("gateway blocked");
         let blocked = client.embed(&["q"]).await.expect_err("blocked slot");
         assert!(blocked.to_string().contains("gateway blocked"), "{blocked}");
     }
@@ -930,7 +927,7 @@ mod tests {
             body: vector,
         }])
         .await;
-        let client = EmbeddingClient::idoris(&url, "idk_fixture", DEFAULT_EMBED_MODEL)
+        let client = EmbeddingClient::gateway(&url, "idk_fixture", DEFAULT_EMBED_MODEL)
             .unwrap()
             .with_timeout(Duration::from_secs(5));
         let err = client.embed(&["q"]).await.expect_err("duplicate locality");

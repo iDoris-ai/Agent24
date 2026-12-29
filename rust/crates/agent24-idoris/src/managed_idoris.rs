@@ -80,7 +80,7 @@ pub struct ConnectionCheck {
     pub locality: String,
 }
 
-/// What the host used to call on `ModelRouter` / `IdorisGateway`.
+/// What the host used to call on `ModelRouter` / `ModelGateway`.
 /// Implemented for `ModelRouter` in `agent24-models`.
 #[async_trait]
 pub trait IdorisSlot: Send + Sync {
