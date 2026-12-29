@@ -90,6 +90,7 @@ name = "agent24-cli"
 version = "0.7.15"
 dependencies = [
  "agent24-documents-client",
+ "agent24-domain",
  "agent24-hw",
  "agent24-mcp",
  "agent24-os-packages",

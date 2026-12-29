@@ -19,17 +19,8 @@
     ];
 
     // Module-owned contract paths appear in OpenAPI but are not literal routes
-    // in build_router_with_modules. `/sin90/*` is an external contract
-    // (ADR-045 D5, Q4 (iii)): it stays here, tagged `x-external-contract`, and the
-    // implementation is owned by iDoris-ai/Sin90.
+    // in build_router_with_modules.
     const MODULE_SURFACE_PATHS: &[&str] = &[
-        "/sin90/directions",
-        "/sin90/schedule-blocks",
-        "/sin90/schedule-blocks/{id}",
-        "/sin90/proposals",
-        "/sin90/proposals/{id}",
-        "/sin90/proposals/{id}/accept",
-        "/sin90/attention",
         // Documenting OS (ADR-DOC-02 §4), served by rust/apps/agent24-documents.
         "/documents/capabilities",
         "/documents/documents",
@@ -499,36 +490,5 @@
                 .iter()
                 .any(|(_, p)| p == "/documents/{document_id}"),
         );
-    }
-
-    /// D5 / Q4 (iii): every `/sin90/*` operation is marked as an external contract, so the
-    /// exemption in MODULE_SURFACE_PATHS is visible in the contract itself.
-    #[test]
-    fn sin90_operations_are_marked_external_contract() {
-        let doc: serde_yaml::Value =
-            serde_yaml::from_str(include_str!("../../../../../../protocol/openapi.yaml")).unwrap();
-        let paths = doc
-            .get("paths")
-            .and_then(serde_yaml::Value::as_mapping)
-            .unwrap();
-        let mut seen = 0;
-        for (path, item) in paths {
-            let path = path.as_str().unwrap();
-            if !path.starts_with("/sin90/") {
-                continue;
-            }
-            for method in HTTP_METHODS {
-                if let Some(op) = item.get(method) {
-                    seen += 1;
-                    assert_eq!(
-                        op.get("x-external-contract")
-                            .and_then(serde_yaml::Value::as_str),
-                        Some("iDoris-ai/Sin90"),
-                        "{method} {path}"
-                    );
-                }
-            }
-        }
-        assert_eq!(seen, 10, "ADR-045 D5 counts 10 sin90 operations");
     }
 
