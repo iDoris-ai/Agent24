@@ -3,7 +3,7 @@
 // §5.7 as the REST routes show them.
 
 import crypto from 'node:crypto'
-import type { components } from '@agent24/api-client'
+import type { DocumentsComponents as components } from '@agent24/api-client'
 import { type CheckResult, type JobWait, check, pages, waitForJob } from './checks'
 import { ApiError, type Client } from './client'
 import { conform } from './contract'

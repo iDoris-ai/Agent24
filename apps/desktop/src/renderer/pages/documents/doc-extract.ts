@@ -4,7 +4,7 @@
 // Office document has no text of its own: it is extracted as the PDF it
 // becomes, so a value's source is a page of that PDF.
 
-import type { components } from '@agent24/api-client'
+import type { DocumentsComponents as components } from '@agent24/api-client'
 import { describeError } from './importStore'
 import { convertedPdf } from './compose'
 import type { Source } from './doc-check'

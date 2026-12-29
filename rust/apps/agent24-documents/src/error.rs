@@ -307,11 +307,8 @@ mod tests {
     /// `CODES` is the OpenAPI `DocumentsErrorCode` enum, read from the spec.
     #[test]
     fn the_closed_code_set_matches_the_contract() {
-        let spec = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../protocol/openapi.yaml"
-        ))
-        .unwrap();
+        let spec =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/openapi.yaml")).unwrap();
         let start = spec.find("    DocumentsErrorCode:").unwrap();
         let block = &spec[start..];
         let listed: Vec<&str> = block

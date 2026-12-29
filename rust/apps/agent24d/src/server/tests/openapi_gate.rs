@@ -19,24 +19,9 @@
     ];
 
     // Module-owned contract paths appear in OpenAPI but are not literal routes
-    // in build_router_with_modules.
-    const MODULE_SURFACE_PATHS: &[&str] = &[
-        // Documenting OS (ADR-DOC-02 §4), served by rust/apps/agent24-documents.
-        "/documents/capabilities",
-        "/documents/documents",
-        "/documents/documents/{document_id}",
-        "/documents/uploads",
-        "/documents/uploads/{upload_id}/chunks",
-        "/documents/imports",
-        "/documents/jobs/{job_id}",
-        "/documents/jobs/{job_id}/cancel",
-        "/documents/jobs/{job_id}/retry",
-        "/documents/documents/{document_id}/revisions/{revision}/pages/{page}",
-        "/documents/documents/{document_id}/revisions/{revision}/text",
-        "/documents/documents/{document_id}/find",
-        "/documents/documents/{document_id}/extractions",
-        "/documents/extractions/{extraction_id}",
-    ];
+    // in build_router_with_modules. Empty: module contracts live with their
+    // module (e.g. rust/apps/agent24-documents/openapi.yaml, COMPONENT-SPEC-v1 甲.2).
+    const MODULE_SURFACE_PATHS: &[&str] = &[];
 
     // Module-internal channel (ADR-045 D6): `_a24/*` is kernel <-> module plumbing,
     // not a client API. It is deliberately not in OpenAPI (api-client would
@@ -476,14 +461,19 @@
             "an `_a24` literal outside the table (or outside router()) in agent24-documents/src/lib.rs"
         );
 
-        // every `_a24` route is kept out of the client contract
-        let openapi = include_str!("../../../../../../protocol/openapi.yaml");
-        assert!(
-            openapi_ops(openapi)
-                .iter()
-                .all(|(_, path)| !path.contains("_a24")),
-            "OpenAPI must not contain _a24 paths"
-        );
+        // every `_a24` route is kept out of the client contracts (the kernel's and
+        // the Documents module's own, rust/apps/agent24-documents/openapi.yaml)
+        for openapi in [
+            include_str!("../../../../../../protocol/openapi.yaml"),
+            include_str!("../../../../agent24-documents/openapi.yaml"),
+        ] {
+            assert!(
+                openapi_ops(openapi)
+                    .iter()
+                    .all(|(_, path)| !path.contains("_a24")),
+                "OpenAPI must not contain _a24 paths"
+            );
+        }
         // the scan sees the module's ordinary routes too
         assert!(
             route_ops(DOCUMENTS_ROUTE_SOURCE.0, DOCUMENTS_ROUTE_SOURCE.1)
