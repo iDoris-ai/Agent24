@@ -7,6 +7,8 @@ import { setLocale } from '../../i18n'
 const proxy = vi.fn()
 let localModels: unknown = null
 let recommendation: unknown = { model_id: null }
+// The whole response body when a test needs something other than a ready recommendation.
+let recommendationBody: unknown = null
 
 const daemonModels = {
   models: [
@@ -24,9 +26,12 @@ beforeEach(() => {
   proxy.mockReset()
   localModels = null
   recommendation = { model_id: null }
+  recommendationBody = null
   proxy.mockImplementation(async (req: { method: string; path?: string; body?: { model?: string } }) => {
     if (req.path === '/api/v1/models/local') return { ok: true, data: { models: localModels } }
-    if (req.path === '/api/v1/models/recommendation?role=chat') return { ok: true, data: { recommendation } }
+    if (req.path === '/api/v1/models/recommendation?role=chat') {
+      return { ok: true, data: recommendationBody ?? { status: 'ready', source: 'idoris_http', recommendation } }
+    }
     if (req.method === 'GET' && req.path === '/api/v1/models') {
       return { ok: true, status: 200, data: daemonModels }
     }
@@ -45,7 +50,7 @@ describe('ModelServiceSettings default chat model', () => {
       last_setup_code: 'model_not_installed', current_operation: null, verification: null, budget_suggestion: null, budget_unavailable_reason: null }
     proxy.mockImplementation(async ({ path }: { path: string }) => {
       if (path.endsWith('/status')) return { ok: true, data: status }
-      if (path.includes('/recommendation')) return { ok: true, data: { recommendation: { model_id: 'fallback', installed: null, reason: 'idoris_unavailable' } } }
+      if (path.includes('/recommendation')) return { ok: true, data: { status: 'unavailable', source: null, recommendation: null, reason: 'failed' } }
       return { ok: true, data: { models: [] } }
     })
     render(<ModelServiceSettings />)
@@ -82,7 +87,6 @@ describe('ModelServiceSettings default chat model', () => {
     ['tier_64gib_plus', 'Suitable for devices with 64 GiB of memory or more.'],
     ['fallback_does_not_fit', 'The fallback model may exceed available memory.'],
     ['insufficient_memory', 'There is not enough memory for a recommended model.'],
-    ['idoris_unavailable', 'iDoris is unavailable; showing the fallback recommendation.'],
   ])('marks an installed recommendation and translates %s', async (reason, expected) => {
     recommendation = { model_id: 'Qwen3-8B-4bit', installed: true, size_bytes: null, reason }
     render(<ModelServiceSettings />)
@@ -105,6 +109,30 @@ describe('ModelServiceSettings default chat model', () => {
     fireEvent.click(screen.getByText('new-chat-model'))
     expect(screen.queryByRole('button', { name: 'new-chat-model' })).not.toBeInTheDocument()
     expect(proxy).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'PUT' }))
+  })
+
+  it.each([
+    ['en', 'starting', 'iDoris is getting ready; the recommended model will appear once it is running.'],
+    ['zh', 'starting', 'iDoris 正在准备，运行后会显示推荐模型。'],
+    ['th', 'unavailable', 'ยังไม่มีคำแนะนำ: iDoris ไม่ได้ทำงานอยู่'],
+    ['en', 'unavailable', 'No recommendation: iDoris is not running.'],
+  ])('says the recommendation is %s/%s instead of naming a model', async (locale, status, expected) => {
+    setLocale(locale as 'en' | 'zh' | 'th')
+    recommendationBody = { status, source: null, recommendation: null, ...(status === 'unavailable' ? { reason: 'not_installed' } : {}) }
+    render(<ModelServiceSettings />)
+    expect(await screen.findByText(expected)).toBeInTheDocument()
+    // The badge is matched exactly; the notice itself may contain the word.
+    for (const badge of ['Recommended', '推荐', 'แนะนำ']) expect(screen.queryByText(badge)).not.toBeInTheDocument()
+    // The daemon's own models stay selectable meanwhile.
+    expect(screen.getByRole('button', { name: 'Qwen3-8B-4bit' })).toBeInTheDocument()
+  })
+
+  it('ignores a recommendation body without a ready status (the removed fallback shape)', async () => {
+    recommendationBody = { source: 'fallback', recommendation: { model_id: 'Qwen3-8B-4bit', installed: true, reason: 'idoris_unavailable' } }
+    render(<ModelServiceSettings />)
+    await screen.findByRole('button', { name: 'Qwen3-8B-4bit' })
+    expect(screen.queryByText('Recommended')).not.toBeInTheDocument()
+    expect(screen.queryByText(/getting ready|not running/)).not.toBeInTheDocument()
   })
 
   it('hides recommendations with no model id', async () => {
