@@ -533,7 +533,7 @@ mod route_tests {
     use crate::capabilities::Operation;
 
     #[test]
-    fn install_route_is_host_only_and_excluded_from_creative() {
+    fn install_route_is_host_only() {
         let op = crate::capabilities::required_operation(
             &axum::http::Method::POST,
             "/api/v1/comm/install",
@@ -544,7 +544,6 @@ mod route_tests {
             op.assurance_level(),
             Some(crate::capabilities::AssuranceLevel::Elevated)
         );
-        assert!(!Operation::creative_allowlist().contains(&op));
         assert_eq!(Operation::from_action("component.install"), Some(op));
     }
 }

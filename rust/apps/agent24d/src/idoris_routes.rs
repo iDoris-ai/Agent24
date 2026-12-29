@@ -303,7 +303,7 @@ mod tests {
 
     #[tokio::test]
     async fn fallback_recommendation_leaves_installation_unknown() {
-        let (state, _, _) = crate::server::tests::capability_state().await;
+        let (state, _) = crate::server::tests::capability_state().await;
         let response = super::model_recommendation(
             axum::extract::State(state),
             axum::extract::Query(super::RecommendationQuery {
@@ -320,8 +320,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lifecycle_routes_exist_and_creative_is_forbidden() {
-        let (state, host, creative) = crate::server::tests::capability_state().await;
+    async fn lifecycle_routes_exist() {
+        let (state, host) = crate::server::tests::capability_state().await;
         let app = crate::server::build_router(state);
         for (method, path) in [
             (Method::GET, "/api/v1/idoris/status"),
@@ -342,14 +342,6 @@ mod tests {
                     .body(Body::empty())
                     .unwrap()
             };
-            assert_eq!(
-                app.clone()
-                    .oneshot(request(&creative))
-                    .await
-                    .unwrap()
-                    .status(),
-                StatusCode::FORBIDDEN
-            );
             let response = app.clone().oneshot(request(&host)).await.unwrap();
             if !path.contains("/operations/") {
                 assert_ne!(response.status(), StatusCode::NOT_FOUND, "{path}");
@@ -380,7 +372,7 @@ mod tests {
     async fn engines_report_upstream_health_even_when_idoris_is_degraded() {
         use serde_json::{Value, json};
 
-        let (state, host, _) = crate::server::tests::capability_state().await;
+        let (state, host) = crate::server::tests::capability_state().await;
         let request = || {
             Request::builder()
                 .uri("/api/v1/idoris/engines")
@@ -440,7 +432,7 @@ mod tests {
     async fn core_connect_does_not_require_consent_and_plaintext_credentials_are_rejected() {
         use agent24_idoris::{idoris_host::IdorisHost, managed_idoris::ManagedIdoris};
         use std::sync::Arc;
-        let (mut state, host, creative) = crate::server::tests::capability_state().await;
+        let (mut state, host) = crate::server::tests::capability_state().await;
         let temp = tempfile::tempdir().unwrap();
         let managed = Arc::new(
             ManagedIdoris::new(state.router.clone(), temp.path().join("connection.json")).unwrap(),
@@ -469,8 +461,8 @@ mod tests {
                 "invalid_request",
             ),
         ] {
-            for (token, expected_status) in [(&host, expected), (&creative, StatusCode::FORBIDDEN)]
             {
+                let (token, expected_status) = (&host, expected);
                 let response = app
                     .clone()
                     .oneshot(

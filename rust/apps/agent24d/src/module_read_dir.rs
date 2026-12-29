@@ -255,7 +255,7 @@ mod tests {
     }
 
     async fn fixture(root: &std::path::Path) -> (crate::server::AppState, String) {
-        let (mut state, token, _) = crate::server::tests::capability_state().await;
+        let (mut state, token) = crate::server::tests::capability_state().await;
         state.os_data_root = Arc::new(root.join("os"));
         Arc::make_mut(&mut state.package_dirs)
             .insert("remote".into(), root.join("packages/remote"));

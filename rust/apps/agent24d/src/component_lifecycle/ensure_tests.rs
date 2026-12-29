@@ -228,7 +228,7 @@ struct Tokens {
 }
 
 async fn app(registry: ResidentRegistry) -> (axum::Router, Arc<ResidentRegistry>, Tokens) {
-    let (mut state, host, creative) = crate::server::tests::capability_state().await;
+    let (mut state, host) = crate::server::tests::capability_state().await;
     state.resident_components = Arc::new(registry);
     let issue = |role| {
         let mut peer = test_peer("daemon-test");
@@ -255,7 +255,6 @@ async fn app(registry: ResidentRegistry) -> (axum::Router, Arc<ResidentRegistry>
             ("acp-bridge", acp.secret.to_string()),
             ("mcp-bridge", mcp.secret.to_string()),
             ("component", module.to_string()),
-            ("creative", creative),
         ],
     };
     (crate::server::build_router(state), registry, tokens)

@@ -147,7 +147,6 @@ const POLICIES: &[RoutePolicy] = &[
     // cannot elevate, so the legacy gate refuses it.
     elevated("PUT", "/api/v1/models/default", Operation::ModelsAdmin, LegacyElevation::Forbidden),
     row("GET", "/api/v1/decide/profile", Operation::ConfigRead, AssuranceLevel::Everyday),
-    elevated("POST", "/api/v1/capabilities/creative", Operation::CapabilityMint, LegacyElevation::Downstream),
     elevated("POST", "/api/v1/capabilities/bridge", Operation::CapabilityMint, LegacyElevation::Downstream),
     elevated("POST", "/api/v1/capabilities/{capability_id}/revoke", Operation::CapabilityRevoke, LegacyElevation::Downstream),
     row("GET", "/api/v1/usage", Operation::UsageRead, AssuranceLevel::Everyday),
@@ -278,8 +277,7 @@ const POLICIES: &[RoutePolicy] = &[
     // [`component_route_permitted`], not "every row with this operation".
     // Without `A24_DEV_TOOL=1` the middleware answers 404.
     row("POST", "/api/v1/inbound/events", Operation::InboundIngest, AssuranceLevel::Everyday),
-    // Skill loader SL-3 and SL-4. These rows stay out of
-    // creative_route_permitted. Activate is Elevated and is not proxied.
+    // Skill loader SL-3 and SL-4. Activate is Elevated and is not proxied.
     row("GET", "/api/v1/skills", Operation::SkillsRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/skills/{id}", Operation::SkillsRead, AssuranceLevel::Everyday),
     row("GET", "/api/v1/skills/{id}/trajectory-consent", Operation::SkillsRead, AssuranceLevel::Everyday),
@@ -327,15 +325,6 @@ pub fn assurance_level(operation: Operation) -> Option<AssuranceLevel> {
 /// `None` if this method is not on the fixed table (module fallback is [`decide`]).
 pub fn required_operation(method: &Method, matched_route_template: &str) -> Option<Operation> {
     find_policy(method, matched_route_template).map(|policy| policy.operation)
-}
-
-/// Creative may still call only the route it could call before this mapping.
-/// Newly mapped routes stay closed even when their Operation is already on
-/// [`Operation::creative_allowlist`] (CORE-2 R5). HEAD is a different request:
-/// base answered `HEAD /api/v1/models` with 403, so a live Creative token still
-/// stops here after the bearer check.
-pub fn creative_route_permitted(method: &Method, template: &str) -> bool {
-    method == Method::GET && template == "/api/v1/models"
 }
 
 /// Component-runtime tokens may call only this list. A new route mapped to
