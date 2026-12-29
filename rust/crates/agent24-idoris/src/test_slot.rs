@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use crate::managed_idoris::{
     ConnectionCheck, GatewayLease, IdorisSlot, ModelError as HostError, PreparedGateway,
 };
-use agent24_models::IdorisGateway;
+use agent24_models::ModelGateway;
 use agent24_models::router::ModelRouter;
 
 fn host_error(error: agent24_models::ModelError) -> HostError {
@@ -27,38 +27,38 @@ fn not_our_gateway() -> HostError {
     HostError::Provider("iDoris slot received a gateway it did not build".into())
 }
 
-fn built_gateway(gateway: PreparedGateway) -> Result<IdorisGateway, HostError> {
+fn built_gateway(gateway: PreparedGateway) -> Result<ModelGateway, HostError> {
     let enabled = gateway.embedding_enabled;
     let built = gateway
-        .downcast::<IdorisGateway>()
+        .downcast::<ModelGateway>()
         .map_err(|_| not_our_gateway())?;
     built.set_embedding_enabled(enabled);
     Ok(built)
 }
 
-fn built_gateway_ref(gateway: &PreparedGateway) -> Result<&IdorisGateway, HostError> {
+fn built_gateway_ref(gateway: &PreparedGateway) -> Result<&ModelGateway, HostError> {
     gateway
-        .downcast_ref::<IdorisGateway>()
+        .downcast_ref::<ModelGateway>()
         .ok_or_else(not_our_gateway)
 }
 
 #[async_trait]
 impl IdorisSlot for ModelRouter {
     fn block_idoris(&self, reason: &str) {
-        ModelRouter::block_idoris(self, reason);
+        ModelRouter::block_gateway(self, reason);
     }
 
     fn starting_idoris(&self) {
-        ModelRouter::starting_idoris(self);
+        ModelRouter::starting_gateway(self);
     }
 
     fn replace_idoris(&self, gateway: PreparedGateway) -> Result<(), HostError> {
-        ModelRouter::replace_idoris(self, built_gateway(gateway)?);
+        ModelRouter::replace_gateway(self, built_gateway(gateway)?);
         Ok(())
     }
 
     fn published_lease(&self) -> Option<GatewayLease> {
-        let gateway = self.idoris_gateway().ok()?;
+        let gateway = self.model_gateway().ok()?;
         let weak = Arc::downgrade(&gateway);
         drop(gateway);
         Some(GatewayLease::new(move || weak.strong_count()))
@@ -70,7 +70,7 @@ impl IdorisSlot for ModelRouter {
         secret: Zeroizing<String>,
         cancel: &CancellationToken,
     ) -> Result<PreparedGateway, HostError> {
-        let gateway = IdorisGateway::from_credentials(url, secret).map_err(HostError::Provider)?;
+        let gateway = ModelGateway::from_credentials(url, secret).map_err(HostError::Provider)?;
         gateway.check_health(cancel).await.map_err(host_error)?;
         Ok(PreparedGateway::new(gateway))
     }
@@ -117,7 +117,7 @@ fn matches_the_production_impl_in_agent24_models() {
     }
     let test = body(include_str!("test_slot.rs"), "agent24_models::");
     let production = body(
-        include_str!("../../agent24-models/src/idoris_slot.rs"),
+        include_str!("../../agent24-models/src/gateway_slot.rs"),
         "crate::",
     );
     assert_eq!(test, production);

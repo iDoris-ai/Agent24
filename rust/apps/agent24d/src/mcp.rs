@@ -308,6 +308,26 @@ impl McpRoster {
         }
     }
 
+    /// D③-S3: ask the server behind component `id` to list its tools again.
+    /// Returns at once; the row shows `starting` and then `ready` or `failed`.
+    pub(crate) fn discover(&self, id: &str) -> DiscoverOutcome {
+        let server = {
+            let slots = self.lock();
+            match slots.iter().find(|s| s.record.id == id) {
+                None => return DiscoverOutcome::NotFound,
+                Some(slot) => match &slot.server {
+                    None => return DiscoverOutcome::Disabled,
+                    Some(server) => Arc::clone(server),
+                },
+            }
+        };
+        if server.discover() {
+            DiscoverOutcome::Started
+        } else {
+            DiscoverOutcome::AlreadyRunning
+        }
+    }
+
     fn register(&self, tool: Arc<dyn Tool>) {
         let name = tool.info().name;
         match self.registrar.get() {
@@ -321,12 +341,27 @@ impl McpRoster {
     }
 }
 
+/// What [`McpRoster::discover`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiscoverOutcome {
+    /// A discovery was started.
+    Started,
+    /// A start or discovery of this server was already under way.
+    AlreadyRunning,
+    /// The server is configured with `enabled: false`.
+    Disabled,
+    /// No MCP server has this component id.
+    NotFound,
+}
+
 /// The cached `tools/list` per server name: `(server identity, tools)`.
 pub type Catalog = BTreeMap<String, (String, Vec<ListedTool>)>;
 
 /// Read the catalog. A row that does not parse is left out (its server is
 /// then connected as if nothing were cached); a read failure means no cache.
-pub async fn load_catalog(store: &Store) -> Catalog {
+/// Rows of servers no longer in `targets` (removed from `mcp.json`) are
+/// deleted; a disabled server keeps its row.
+pub async fn load_catalog(store: &Store, targets: &[McpTarget]) -> Catalog {
     let rows = match store.list_mcp_tool_catalog().await {
         Ok(rows) => rows,
         Err(err) => {
@@ -334,7 +369,19 @@ pub async fn load_catalog(store: &Store) -> Catalog {
             return Catalog::new();
         }
     };
-    rows.into_iter()
+    let configured: BTreeSet<&str> = targets.iter().map(|t| t.spec.name.as_str()).collect();
+    let mut kept = Vec::new();
+    for row in rows {
+        if configured.contains(row.server.as_str()) {
+            kept.push(row);
+        } else if let Err(err) = store.delete_mcp_tool_catalog(&row.server).await {
+            tracing::warn!(
+                "could not drop the cached tool list of removed MCP server {}: {err}",
+                row.server
+            );
+        }
+    }
+    kept.into_iter()
         .filter_map(
             |row| match serde_json::from_str::<Vec<ListedTool>>(&row.tools) {
                 Ok(tools) => Some((row.server, (row.server_identity, tools))),
@@ -470,6 +517,7 @@ impl ConnectObserver for RosterObserver {
         server: &Arc<McpServer>,
         listed: &[ListedTool],
         added: Vec<Arc<dyn Tool>>,
+        new_process: bool,
     ) {
         let Some(roster) = self.roster.upgrade() else {
             return;
@@ -515,12 +563,14 @@ impl ConnectObserver for RosterObserver {
                 );
             }
         }
-        watch_liveness(
-            self.id.clone(),
-            Arc::clone(server),
-            roster,
-            self.cancel.clone(),
-        );
+        if new_process {
+            watch_liveness(
+                self.id.clone(),
+                Arc::clone(server),
+                roster,
+                self.cancel.clone(),
+            );
+        }
     }
 
     fn failed(&self, failure: &ConnectFailure) {
@@ -1638,7 +1688,7 @@ for line in sys.stdin:
         let fixture = LazyFixture::new(&lazy_tools("e", false));
         let target = fixture.target("3");
         let store = Store::open_memory().await.unwrap();
-        let catalog = load_catalog(&store).await;
+        let catalog = load_catalog(&store, std::slice::from_ref(&target)).await;
         assert!(catalog.is_empty());
         let started = std::time::Instant::now();
         let (_servers, tools, roster) = mount(
@@ -1668,7 +1718,7 @@ for line in sys.stdin:
         let ready = until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
         assert_eq!(ready.tools, vec!["mcp_lz_echo".to_owned()]);
         assert_eq!(*registered.lock().unwrap(), vec!["mcp_lz_echo".to_owned()]);
-        let cached = load_catalog(&store).await;
+        let cached = load_catalog(&store, std::slice::from_ref(&target)).await;
         let (identity, listed) = cached.get("lz").expect("cached after the first list");
         assert_eq!(
             identity,
@@ -1689,7 +1739,7 @@ for line in sys.stdin:
         prime(&store, &target, &lazy_tools("e", false)).await;
         let (_servers, tools, roster) = mount(
             std::slice::from_ref(&target),
-            &load_catalog(&store).await,
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
             Some(store.clone()),
             &CancellationToken::new(),
         );
@@ -1726,7 +1776,7 @@ for line in sys.stdin:
         let target = fixture.target("0");
         let (_servers, tools, roster) = mount(
             std::slice::from_ref(&target),
-            &load_catalog(&store).await,
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
             Some(store.clone()),
             &CancellationToken::new(),
         );
@@ -1737,7 +1787,7 @@ for line in sys.stdin:
         until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
         assert_eq!(*registered.lock().unwrap(), vec!["mcp_lz_echo".to_owned()]);
         assert_eq!(
-            load_catalog(&store).await["lz"].0,
+            load_catalog(&store, std::slice::from_ref(&target)).await["lz"].0,
             agent24_mcp::fingerprint::server_identity(&target.spec)
         );
     }
@@ -1755,7 +1805,7 @@ for line in sys.stdin:
         prime(&store, &target, &lazy_tools("old", false)).await;
         let (_servers, tools, roster) = mount(
             std::slice::from_ref(&target),
-            &load_catalog(&store).await,
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
             Some(store.clone()),
             &CancellationToken::new(),
         );
@@ -1777,7 +1827,7 @@ for line in sys.stdin:
             record.tools,
             vec!["mcp_lz_echo".to_owned(), "mcp_lz_ping".to_owned()]
         );
-        let cached = &load_catalog(&store).await["lz"].1;
+        let cached = &load_catalog(&store, std::slice::from_ref(&target)).await["lz"].1;
         assert_eq!(cached.len(), 2);
         assert_eq!(cached[0].description, "new");
 
@@ -1795,7 +1845,7 @@ for line in sys.stdin:
         prime(&store, &target, &lazy_tools("e", false)).await;
         let (_servers, tools, roster) = mount(
             std::slice::from_ref(&target),
-            &load_catalog(&store).await,
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
             Some(store.clone()),
             &CancellationToken::new(),
         );
@@ -1816,7 +1866,7 @@ for line in sys.stdin:
         prime(&store, &target, &lazy_tools("e", false)).await;
         let (_servers, tools, roster) = mount(
             std::slice::from_ref(&target),
-            &load_catalog(&store).await,
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
             Some(store),
             &CancellationToken::new(),
         );
@@ -1867,7 +1917,7 @@ for line in sys.stdin:
         prime(&store, &target, &lazy_tools("old", false)).await;
         let (_servers, tools, _roster) = mount(
             std::slice::from_ref(&target),
-            &load_catalog(&store).await,
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
             None,
             &CancellationToken::new(),
         );
@@ -1933,7 +1983,7 @@ for line in sys.stdin:
         prime(&store, &target, &lazy_tools("old", false)).await;
         let (_servers, tools, _roster) = mount(
             std::slice::from_ref(&target),
-            &load_catalog(&store).await,
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
             None,
             &CancellationToken::new(),
         );
@@ -1961,5 +2011,206 @@ for line in sys.stdin:
         let err = resume(old).await.unwrap_err().to_string();
         assert!(err.contains("definition of mcp_lz_echo changed"), "{err}");
         assert_eq!(resume(new).await.unwrap(), "ran echo");
+    }
+
+    type Admitted = Arc<Mutex<Vec<Arc<dyn Tool>>>>;
+
+    /// Every tool admitted at runtime, as the registry would hold it.
+    fn tool_sink() -> (Registrar, Admitted) {
+        let tools: Admitted = Arc::default();
+        let into = Arc::clone(&tools);
+        (
+            Box::new(move |tool: Arc<dyn Tool>| {
+                into.lock().unwrap().push(tool);
+                Ok(())
+            }),
+            tools,
+        )
+    }
+
+    /// D③-S3 ①: a server with nothing cached whose background start failed
+    /// stays `failed` with nothing registered. Once it is fixed, a discovery
+    /// brings it to `ready`, registers its tools, and they run.
+    #[tokio::test]
+    async fn discovery_registers_the_tools_of_an_uncached_server_that_had_failed() {
+        let fixture = LazyFixture::new(&lazy_tools("e", false));
+        let script = fixture.dir.path().join("server.py");
+        std::fs::remove_file(&script).unwrap();
+        let target = fixture.target("0");
+        let store = Store::open_memory().await.unwrap();
+        let (_servers, tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        assert!(tools.is_empty());
+        let (registrar, registered) = tool_sink();
+        roster.start_uncached(registrar);
+        let failed = until_state(&roster, ComponentState::Failed, Duration::from_secs(8)).await;
+        assert_eq!(failed.reason.as_deref(), Some("handshake_failed"));
+        // Nothing retries on its own.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(only(&roster).state, ComponentState::Failed);
+        assert!(registered.lock().unwrap().is_empty());
+
+        std::fs::write(&script, LAZY_FIXTURE).unwrap();
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::Started);
+        assert_eq!(only(&roster).state, ComponentState::Starting);
+        let ready = until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        assert_eq!(ready.tools, vec!["mcp_lz_echo".to_owned()]);
+        let echo = {
+            let registered = registered.lock().unwrap();
+            let names: Vec<String> = registered.iter().map(|t| t.info().name).collect();
+            assert_eq!(names, vec!["mcp_lz_echo".to_owned()]);
+            Arc::clone(&registered[0])
+        };
+        assert_eq!(call(&echo).await.unwrap(), "ran echo");
+        assert_eq!(fixture.starts(), 1, "the call reuses the discovered server");
+        assert_eq!(
+            load_catalog(&store, std::slice::from_ref(&target)).await["lz"]
+                .1
+                .len(),
+            1
+        );
+    }
+
+    /// D③-S3 ②: the server's tools changed behind a valid cache. A discovery
+    /// updates the definitions, the registry and the cache, so the next call
+    /// is decided on the new definition and runs the first time (without a
+    /// discovery that call is refused once, see
+    /// `a_changed_tool_list_replaces_the_cached_one_on_first_start`). A second
+    /// discovery on the running server lists again without a new process.
+    #[tokio::test]
+    async fn discovery_takes_a_changed_tool_list_before_the_next_call() {
+        let fixture = LazyFixture::new(&lazy_tools("new", true));
+        let target = fixture.target("0");
+        let store = Store::open_memory().await.unwrap();
+        prime(&store, &target, &lazy_tools("old", false)).await;
+        let (_servers, tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        let echo = &tools[0];
+        let before = echo.definition_fingerprint().unwrap();
+        let (registrar, registered) = sink();
+        roster.start_uncached(registrar);
+
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::Started);
+        let ready = until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        assert_eq!(
+            ready.tools,
+            vec!["mcp_lz_echo".to_owned(), "mcp_lz_ping".to_owned()]
+        );
+        assert_eq!(echo.info().description, "new");
+        assert_ne!(echo.definition_fingerprint().unwrap(), before);
+        assert_eq!(*registered.lock().unwrap(), vec!["mcp_lz_ping".to_owned()]);
+        let cached = &load_catalog(&store, std::slice::from_ref(&target)).await["lz"].1;
+        assert_eq!(cached.len(), 2);
+        assert_eq!(cached[0].description, "new");
+        assert_eq!(call(echo).await.unwrap(), "ran echo");
+        assert_eq!(fixture.starts(), 1);
+
+        fixture.serve(&lazy_tools("newer", false));
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::Started);
+        let ready = until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        assert_eq!(ready.tools, vec!["mcp_lz_echo".to_owned()]);
+        assert_eq!(echo.info().description, "newer");
+        assert_eq!(
+            fixture.starts(),
+            1,
+            "a running server is listed again, not restarted"
+        );
+        let cached = &load_catalog(&store, std::slice::from_ref(&target)).await["lz"].1;
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].description, "newer");
+        assert_eq!(call(echo).await.unwrap(), "ran echo");
+    }
+
+    /// D③-S3 ③: while a start is under way (the background one, or an
+    /// earlier discovery), a discovery does not start a second process.
+    #[tokio::test]
+    async fn discovery_during_a_start_does_not_spawn_a_second_process() {
+        let fixture = LazyFixture::new(&lazy_tools("e", false));
+        let target = fixture.target("2");
+        let store = Store::open_memory().await.unwrap();
+        let (_servers, _tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &Catalog::new(),
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        let (registrar, _registered) = sink();
+        roster.start_uncached(registrar);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while fixture.starts() == 0 {
+            assert!(tokio::time::Instant::now() < deadline, "never started");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::AlreadyRunning);
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::AlreadyRunning);
+        until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(fixture.starts(), 1);
+
+        // A cached, stopped server: the first discovery starts it, a second
+        // one while it is starting does not.
+        let fixture = LazyFixture::new(&lazy_tools("e", false));
+        let target = fixture.target("2");
+        prime(&store, &target, &lazy_tools("e", false)).await;
+        let (_servers, _tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        let (registrar, _registered) = sink();
+        roster.start_uncached(registrar);
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::Started);
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::AlreadyRunning);
+        until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(fixture.starts(), 1);
+    }
+
+    /// D③-S3 ④: cached lists of servers no longer in `mcp.json` are deleted
+    /// when the catalog is loaded; configured servers (enabled or not) keep
+    /// theirs.
+    #[tokio::test]
+    async fn loading_the_catalog_drops_rows_of_servers_no_longer_configured() {
+        let store = Store::open_memory().await.unwrap();
+        let kept = target("kept", "/bin/true", vec![], true);
+        let off = target("off", "/bin/true", vec![], false);
+        let gone = target("gone", "/bin/true", vec![], true);
+        for t in [&kept, &off, &gone] {
+            prime(&store, t, &lazy_tools("e", false)).await;
+        }
+        let catalog = load_catalog(&store, &[kept, off]).await;
+        assert_eq!(catalog.keys().collect::<Vec<_>>(), vec!["kept", "off"]);
+        let rows: Vec<String> = store
+            .list_mcp_tool_catalog()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.server)
+            .collect();
+        assert_eq!(rows, vec!["kept".to_owned(), "off".to_owned()]);
+    }
+
+    /// D③-S3 ⑤ (roster half; the route's 404 is in component_routes tests).
+    #[test]
+    fn discovery_of_an_unknown_or_disabled_server_starts_nothing() {
+        let cancel = CancellationToken::new();
+        let (_servers, _tools, roster) = mount(
+            &[target("off", "/bin/true", vec![], false)],
+            &Catalog::new(),
+            None,
+            &cancel,
+        );
+        assert_eq!(roster.discover("mcp-nope"), DiscoverOutcome::NotFound);
+        assert_eq!(roster.discover("off"), DiscoverOutcome::NotFound);
+        assert_eq!(roster.discover("mcp-off"), DiscoverOutcome::Disabled);
     }
 }

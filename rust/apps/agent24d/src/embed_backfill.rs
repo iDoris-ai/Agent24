@@ -216,14 +216,14 @@ mod tests {
     #[tokio::test]
     async fn backfill_without_embed_binding_does_not_send_requests() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = agent24_models::IdorisGateway::from_credentials(
+        let gateway = agent24_models::ModelGateway::from_credentials(
             &format!("http://{}", listener.local_addr().unwrap()),
             zeroize::Zeroizing::new("idk_test".into()),
         )
         .unwrap();
         gateway.set_embedding_enabled(false);
         let router = Arc::new(ModelRouter::with_defaults(vec![]));
-        router.replace_idoris(gateway);
+        router.replace_gateway(gateway);
         let cancel = CancellationToken::new();
         let summarizer = Arc::new(agent24_agent::RouterSummarizer::new(
             Arc::clone(&router),
@@ -242,12 +242,12 @@ mod tests {
                 .await
                 .is_err()
         );
-        let gateway = agent24_models::IdorisGateway::from_credentials(
+        let gateway = agent24_models::ModelGateway::from_credentials(
             &format!("http://{}", listener.local_addr().unwrap()),
             zeroize::Zeroizing::new("idk_reconnected".into()),
         )
         .unwrap();
-        router.replace_idoris(gateway);
+        router.replace_gateway(gateway);
         let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
         let app = axum::Router::new().route(
             "/v1/embeddings",
