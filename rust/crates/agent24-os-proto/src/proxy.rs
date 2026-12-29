@@ -957,9 +957,9 @@ pub(crate) fn mint_approval_token() -> Option<String> {
 ///
 /// The first segment a kernel keeps for itself, never forwarded to a module.
 const RESERVED_SEGMENT: &str = "_a24";
-/// Decoding rounds after the first (strict) one — enough for `%25`-nested
-/// encodings a module might peel one layer per framework hop.
-const EXTRA_DECODE_ROUNDS: usize = 3;
+// The segment reading itself is shared with the declared-operation match
+// (COMPONENT-SPEC-v1 甲.6 #8), so both read a path the same way.
+use agent24_domain::path_segment::{canonical_segments, segment_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PathVerdict {
@@ -993,30 +993,11 @@ fn judge(namespace: &str, raw_path: &str) -> PathVerdict {
     if !(rest.is_empty() || rest.starts_with('/')) {
         return PathVerdict::Rejected;
     }
-    // Design v3 (H-B): ANY dot segment is refused, not resolved. The kernel
-    // forwards the RAW path, so resolving `..` only in ITS OWN view let
-    // `/_a24/scheduler/fired/../../..` (first canonical segment: none) or
-    // `/_a24/..` through to a module that prefix-matches `/_a24/…`. A dot
-    // segment is judged in every form a server may fold to one: after
-    // decoding, after cutting at `;`/`?`/`#` (servlet path parameters:
-    // `..;`, `..;a=b`, `..%3B`; a decoded `..%3F`, `..%23frag`), and after
-    // dropping trailing spaces/dots (IIS: `..%20`, `...`) — i.e. a non-empty
-    // base made only of `.` and ` ` (design v3.1, L1/L2; also covers an
-    // all-space segment, which an IIS-style server collapses to empty).
-    let mut stack: Vec<String> = Vec::new();
-    for raw in rest.split('/') {
-        let Some(seg) = canonical_segment(raw) else {
-            return PathVerdict::Rejected;
-        };
-        let base = seg.split([';', '?', '#']).next().unwrap_or("");
-        if !base.is_empty() && base.chars().all(|c| c == '.' || c == ' ') {
-            return PathVerdict::Rejected;
-        }
-        if base.is_empty() {
-            continue; // `//`, a trailing `/`, or a segment that is only `;params`
-        }
-        stack.push(seg);
-    }
+    // Dot segments, decoding and empty segments: see
+    // `agent24_domain::path_segment::canonical_segments`.
+    let Some(stack) = canonical_segments(rest) else {
+        return PathVerdict::Rejected;
+    };
     match stack.first() {
         Some(first) if is_reserved(first) => PathVerdict::Reserved,
         _ => PathVerdict::Forward,
@@ -1028,75 +1009,7 @@ fn judge(namespace: &str, raw_path: &str) -> PathVerdict {
 /// might re-parse), and dropping trailing `.` / space (IIS-style servers
 /// strip them — design v2, H2).
 fn is_reserved(segment: &str) -> bool {
-    let head = segment.split([';', '?', '#']).next().unwrap_or("");
-    head.trim_end_matches(['.', ' '])
-        .eq_ignore_ascii_case(RESERVED_SEGMENT)
-}
-
-/// Round 1 strict (any `%` not followed by two hex digits → reject), later
-/// rounds lenient (decode valid `%XX`, leave the rest), until a fixed point.
-/// Every intermediate form must be valid UTF-8 and free of `/`, `\`, NUL and
-/// other control characters — an encoded slash at ANY depth is refused.
-fn canonical_segment(raw: &str) -> Option<String> {
-    if raw.bytes().any(|b| b == b'\\') {
-        return None;
-    }
-    let mut cur = decode_percent(raw, true)?;
-    reject_structural(&cur)?;
-    for _ in 0..EXTRA_DECODE_ROUNDS {
-        let next = decode_percent(&cur, false)?;
-        if next == cur {
-            return Some(cur);
-        }
-        reject_structural(&next)?;
-        cur = next;
-    }
-    // Still changing after the last round: pathological nesting.
-    (decode_percent(&cur, false)? == cur).then_some(cur)
-}
-
-fn reject_structural(s: &str) -> Option<()> {
-    let bad = s.chars().any(|c| c == '/' || c == '\\' || c.is_control());
-    (!bad).then_some(())
-}
-
-fn hex_digit(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-/// `strict`: any `%` not followed by two hex digits is a rejection (round 1).
-/// Otherwise (later rounds): decode valid `%XX`, leave everything else —
-/// including a lone `%` — untouched, so the fixed-point loop above can tell
-/// "nothing left to decode" from "this round changed something".
-fn decode_percent(s: &str, strict: bool) -> Option<String> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let pair = bytes
-                .get(i + 1)
-                .and_then(|&h| hex_digit(h))
-                .zip(bytes.get(i + 2).and_then(|&l| hex_digit(l)));
-            match pair {
-                Some((h, l)) => {
-                    out.push(h * 16 + l);
-                    i += 3;
-                    continue;
-                }
-                None if strict => return None,
-                None => {}
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).ok()
+    segment_key(segment).eq_ignore_ascii_case(RESERVED_SEGMENT)
 }
 
 /// At most this many "reserved/rejected path" debug lines per second, per
@@ -5113,6 +5026,9 @@ mod tests {
     // a forwarded one.
     mod reserved_path {
         use super::*;
+        use agent24_domain::path_segment::{
+            EXTRA_DECODE_ROUNDS, canonical_segment, decode_percent,
+        };
 
         // ---- C3.1: reserved variants — 404 `not_found`, never forwarded --
         const RESERVED: &[&str] = &[

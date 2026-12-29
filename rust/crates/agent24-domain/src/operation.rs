@@ -13,6 +13,7 @@
 use serde::Deserialize;
 
 use crate::DomainError;
+use crate::path_segment::{canonical_segments, segment_key};
 
 /// The first kernel protocol that reads `operations`. A manifest that declares
 /// the list must require at least this, so an older kernel refuses it as
@@ -121,60 +122,83 @@ impl ModuleOperation {
         }
     }
 
-    /// Literal segments matched, when `method` and `relative` match this entry.
-    /// HEAD matches a GET entry. `{param}` matches exactly one non-empty segment.
-    fn score(&self, method: &str, relative: &str) -> Option<usize> {
+    /// Literal segments matched, when `method` and the request's canonical
+    /// segments match this entry. HEAD matches a GET entry. `{param}` matches
+    /// exactly one segment. A literal matches by [`segment_key`], ASCII
+    /// case-insensitively: the route a lenient module would serve.
+    fn score(&self, method: &str, have: &[String]) -> Option<usize> {
         let method_ok = self.method == method || (method == "HEAD" && self.method == "GET");
         if !method_ok {
             return None;
         }
-        let relative = if relative.is_empty() { "/" } else { relative };
-        let mut literal = 0;
-        let mut want = self.path.split('/');
-        let mut have = relative.split('/');
-        loop {
-            match (want.next(), have.next()) {
-                (None, None) => return Some(literal),
-                (Some(w), Some(h)) => {
-                    if is_param(w) {
-                        if h.is_empty() {
-                            return None;
-                        }
-                    } else if w == h {
-                        literal += 1;
-                    } else {
-                        return None;
-                    }
-                }
-                _ => return None,
-            }
+        let want = declared_segments(&self.path);
+        if want.len() != have.len() {
+            return None;
         }
+        let mut literal = 0;
+        for (w, h) in want.iter().zip(have) {
+            if is_param(w) {
+                continue;
+            }
+            if !literal_eq(w, h) {
+                return None;
+            }
+            literal += 1;
+        }
+        Some(literal)
     }
+}
+
+fn declared_segments(path: &str) -> Vec<&str> {
+    path.split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect()
+}
+
+fn literal_eq(a: &str, b: &str) -> bool {
+    segment_key(a).eq_ignore_ascii_case(segment_key(b))
 }
 
 /// The entry a request matches: the one with the most literal segments, so
 /// `/items/archived` wins over `/items/{id}`. `relative` is the raw request
-/// path with the namespace removed (empty means `/`).
+/// path with the namespace removed (empty means `/`). It is read the way the
+/// proxy reads it ([`canonical_segments`]): decoded, so `/items/%70urge`
+/// is `/items/purge`; a path the proxy refuses matches nothing. Validation
+/// refuses two entries that could tie, so the pick never depends on order.
 #[must_use]
 pub fn find_operation<'a>(
     operations: &'a [ModuleOperation],
     method: &str,
     relative: &str,
 ) -> Option<&'a ModuleOperation> {
+    let have = canonical_segments(relative)?;
     operations
         .iter()
-        .filter_map(|op| op.score(method, relative).map(|score| (score, op)))
+        .filter_map(|op| op.score(method, &have).map(|score| (score, op)))
         .max_by_key(|(score, _)| *score)
         .map(|(_, op)| op)
 }
 
-/// Whether `relative` starts with the kernel's reserved `/_a24` segment.
+/// Whether `relative` starts with the kernel's reserved `/_a24` segment, read
+/// the way the proxy reads it (decoded, case-insensitive).
 #[must_use]
 pub fn is_reserved_path(relative: &str) -> bool {
-    relative
-        .strip_prefix('/')
-        .and_then(|rest| rest.split('/').next())
-        .is_some_and(|first| first == RESERVED_SEGMENT)
+    canonical_segments(relative)
+        .and_then(|segments| segments.into_iter().next())
+        .is_some_and(|first| segment_key(&first).eq_ignore_ascii_case(RESERVED_SEGMENT))
+}
+
+/// Two entries of one method that some path matches with the same number of
+/// literal segments: which one wins would depend on their order.
+fn tie(a: &ModuleOperation, b: &ModuleOperation) -> bool {
+    let (wa, wb) = (declared_segments(&a.path), declared_segments(&b.path));
+    a.method == b.method
+        && wa.len() == wb.len()
+        && wa
+            .iter()
+            .zip(&wb)
+            .all(|(x, y)| is_param(x) || is_param(y) || literal_eq(x, y))
+        && wa.iter().filter(|x| !is_param(x)).count() == wb.iter().filter(|y| !is_param(y)).count()
 }
 
 fn is_param(segment: &str) -> bool {
@@ -301,13 +325,21 @@ pub fn validate_operations(raw: Vec<RawOperation>) -> Result<Vec<ModuleOperation
                 entry.name
             )));
         }
-        out.push(ModuleOperation {
+        let op = ModuleOperation {
             name: entry.name,
             method: entry.method,
             path: entry.path,
             access,
             summary: entry.summary,
-        });
+        };
+        if let Some(other) = out.iter().find(|other| tie(other, &op)) {
+            return Err(bad(format!(
+                "{} and {} can match the same path with equal weight ({} {} / {}); \
+                 make one path more specific",
+                other.name, op.name, op.method, other.path, op.path
+            )));
+        }
+        out.push(op);
     }
     Ok(out)
 }
@@ -350,7 +382,7 @@ mod tests {
         assert_eq!(find("HEAD", "/notes/7"), Some("notes.get"));
         assert_eq!(find("GET", "/notes/archived"), Some("notes.archived"));
         assert_eq!(find("GET", "/notes/7/8"), None, "a param does not cross /");
-        assert_eq!(find("GET", "/notes/"), None, "a param is not empty");
+        assert_eq!(find("GET", "/notes/"), None, "an empty segment is dropped");
         assert_eq!(find("GET", "/notes"), None);
         assert_eq!(find("POST", "/notes/7"), None);
         assert_eq!(find("GET", ""), Some("root"));
@@ -411,12 +443,95 @@ mod tests {
         }
     }
 
+    /// B1: segments are read decoded, the way the proxy reads them.
+    #[test]
+    fn request_segments_are_decoded_before_matching() {
+        let ops = validate_operations(vec![
+            raw("items.delete", "DELETE", "/items/{id}", "write", None),
+            raw(
+                "items.purge",
+                "DELETE",
+                "/items/purge",
+                "confirm",
+                Some("purge"),
+            ),
+            raw("items.tag", "PUT", "/items/{id}/tags/{tag}", "write", None),
+        ])
+        .unwrap();
+        let find = |m: &str, p: &str| find_operation(&ops, m, p).map(ModuleOperation::name);
+        for path in [
+            "/items/purge",
+            "/items/%70urge", // lower-case hex
+            "/items/%50URGE", // upper-case hex, upper-case letters
+            "/items/%70%75rge",
+            "/items/%2570urge", // nested once
+            "/items/pur%67e",   // an encoded unreserved character mid-segment
+            "/items/purge;x=1",
+            "/items/purge.",
+            "/items//purge/",
+        ] {
+            assert_eq!(find("DELETE", path), Some("items.purge"), "{path}");
+        }
+        assert_eq!(find("DELETE", "/items/7"), Some("items.delete"));
+        // An encoded character inside a `{param}` is still one segment.
+        assert_eq!(find("PUT", "/items/a%20b/tags/x%2Dy"), Some("items.tag"));
+        assert_eq!(
+            find("PUT", "/items/a%2Fb/tags/x"),
+            None,
+            "an encoded slash is refused"
+        );
+        // What the proxy refuses matches nothing, not `{id}`.
+        for path in [
+            "/items/%zz",
+            "/items/%2e%2e",
+            "/items/..",
+            "/items/a%5Cb",
+            "/items/%00",
+        ] {
+            assert_eq!(find("DELETE", path), None, "{path}");
+        }
+    }
+
+    /// N1: two entries that could tie on some path are refused by name.
+    #[test]
+    fn entries_that_could_tie_are_refused() {
+        for (a, b) in [
+            ("/a/{x}", "/{y}/b"),
+            ("/items/Purge", "/items/purge"),
+            ("/{x}/{y}/c", "/a/{z}/{w}"),
+        ] {
+            let message = err(vec![
+                raw("first", "GET", a, "read", None),
+                raw("second", "GET", b, "confirm", Some("s")),
+            ]);
+            assert!(
+                message.contains("first and second can match the same path"),
+                "{a} {b}: {message}"
+            );
+        }
+        // Not a tie: more literal segments wins, other method, other length.
+        for (ma, a, mb, b) in [
+            ("GET", "/items/{id}", "GET", "/items/archived"),
+            ("GET", "/a/{x}", "POST", "/{y}/b"),
+            ("GET", "/a/{x}", "GET", "/a/{x}/{y}"),
+            ("GET", "/a/b", "GET", "/a/c"),
+        ] {
+            validate_operations(vec![
+                raw("first", ma, a, "read", None),
+                raw("second", mb, b, "read", None),
+            ])
+            .unwrap();
+        }
+    }
+
     #[test]
     fn reserved_path_is_first_segment_only() {
         assert!(is_reserved_path("/_a24"));
         assert!(is_reserved_path("/_a24/scheduler/fired"));
         assert!(!is_reserved_path("/x/_a24"));
         assert!(!is_reserved_path("/_a24x"));
+        assert!(is_reserved_path("/%5Fa24/x"), "decoded like the proxy");
+        assert!(is_reserved_path("/_A24"));
     }
 
     const BASE: &str = "name: notes\nversion: \"0.1.0\"\nroute_namespace: /api/v1/notes\n\

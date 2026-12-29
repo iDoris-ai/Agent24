@@ -22,7 +22,9 @@ const NOTES_YAML: &str = "name: notes\nversion: \"0.1.0\"\nroute_namespace: /api
      \x20 - {name: notes.get, method: GET, path: \"/items/{id}\", access: read}\n\
      \x20 - {name: notes.create, method: POST, path: /items, access: write}\n\
      \x20 - {name: notes.purge, method: DELETE, path: \"/items/{id}\", access: confirm, summary: 永久删除一条笔记}\n\
-     \x20 - {name: notes.wipe, method: POST, path: /wipe, access: confirm, summary: 清空全部笔记}\n";
+     \x20 - {name: notes.wipe, method: POST, path: /wipe, access: confirm, summary: 清空全部笔记}\n\
+     \x20 - {name: notes.archive, method: POST, path: \"/items/{id}\", access: write}\n\
+     \x20 - {name: notes.erase, method: POST, path: /items/erase, access: confirm, summary: 抹掉全部笔记}\n";
 
 struct Allow;
 #[async_trait::async_trait]
@@ -176,7 +178,9 @@ async fn undeclared_paths_are_404_and_declared_reads_carry_the_caller() {
         ("GET", "/api/v1/notes/items/1/2"),
         ("PUT", "/api/v1/notes/items/1"),
         ("GET", "/api/v1/notes"),
-        ("GET", "/api/v1/notes/items/"),
+        // A segment the proxy refuses matches nothing, not `{id}`.
+        ("GET", "/api/v1/notes/items/%2e%2e"),
+        ("GET", "/api/v1/notes/items/%zz"),
     ] {
         for token in [&host, &shell] {
             let (status, body) = call(&router, token, method, path).await;
@@ -415,7 +419,7 @@ async fn os_list_returns_the_declared_operations() {
     let notes = modules.iter().find(|m| m["name"] == "notes").unwrap();
     let plain = modules.iter().find(|m| m["name"] == "plain").unwrap();
     assert!(plain["operations"].is_null(), "{plain}");
-    assert_eq!(notes["operations"].as_array().unwrap().len(), 5);
+    assert_eq!(notes["operations"].as_array().unwrap().len(), 7);
     assert_eq!(
         notes["operations"][3],
         serde_json::json!({
@@ -428,4 +432,34 @@ async fn os_list_returns_the_declared_operations() {
         serde_json::json!({"name": "notes.list", "method": "GET", "path": "/items", "access": "read"})
     );
     let _ = host;
+}
+
+/// B1: a percent-encoded spelling of a `confirm` literal is still `confirm`,
+/// not its same-shaped `{param}` sibling (`write`).
+#[tokio::test]
+async fn an_encoded_confirm_path_is_not_downgraded_to_its_param_sibling() {
+    let (mut state, _host, shell, _dir) = shell_state().await;
+    let surface = with_modules(&mut state);
+    state.delegations.establish(&surface).unwrap();
+    let router = build_router_with_modules(state, modules());
+    // Positive control: the `{id}` sibling is a delegated write.
+    let (status, body) = call(&router, &shell, "POST", "/api/v1/notes/items/7").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["caller"],
+        "shell; audience=first_party_shell; assurance=delegated; op=notes.archive"
+    );
+    for path in [
+        "/api/v1/notes/items/erase",
+        "/api/v1/notes/items/%65rase",
+        "/api/v1/notes/items/%45RASE",
+        "/api/v1/notes/items/%2565rase",
+        "/api/v1/notes/items/erase;v=1",
+        "/api/v1/notes/items/erase.",
+        "/api/v1/notes//items/erase/",
+    ] {
+        let (status, body) = call(&router, &shell, "POST", path).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path} {body}");
+        assert_eq!(body["error"]["code"], "presence_required", "{path}");
+    }
 }

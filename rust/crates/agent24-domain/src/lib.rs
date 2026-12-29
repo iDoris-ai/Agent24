@@ -81,6 +81,7 @@
 pub mod http;
 pub mod memory;
 pub mod operation;
+pub mod path_segment;
 pub mod tool;
 
 use std::collections::BTreeSet;
