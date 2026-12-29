@@ -108,6 +108,7 @@
 | `content` | 可下载的数据文件：`[{id, file, url, bytes, sha256, default, lang?, name, summary}]`。内核下载、续传、校验、删除 |
 | `content_dir` | 单段相对名，默认 `content`。`args` 含 `{content_files}` 而一个已装内容都没有 → `start` 返回 `no_content`；运行中装删内容 → 状态置 `needs_restart` |
 | `ui` | `{path}`，可选。组件 ready 时，内核向已登记的第一方外壳与 ProductHost 的组件状态里多给一个 `ui.url`；桥角色（ACP、MCP）与模块令牌拿不到 |
+| 包体积上限 | 内核通用机制下载安装的包：压缩不超过 512 MiB、解包不超过 1 GiB（`comp/src/download.rs` `MAX_ARCHIVE_BYTES`、`comp/src/install.rs` `MAX_UNPACKED_BYTES`）；领域包仍为解包 512 MiB（`comp/src/integrity.rs` `MAX_PAYLOAD_BYTES`）（J-9） |
 
 ## 甲.6 经内核 HTTP 代理提供操作的模块
 
@@ -168,6 +169,7 @@ CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已
 | J-A8 | 2026-12-29 | 各模块 | 旧数据迁移 | 改模块 | 各模块新版首次以新数据目录启动时自己迁移旧数据（只复制不删），内核不加认领特例，同 J-4 | 乙.5、乙.9、乙.10 |
 | J-A9 | 2026-12-29 | Hyphae | 通信接口 | 技术决定（主会话代定） | `/comm/*` 留在内核作为通信能力的对外接口，形状不变，后端改为按能力协议调 Hyphae 的 HTTP；新消息仍由内核定时拉取 | 乙.10 |
 | J-A10 | 2026-12-29 | Hyphae | 锁的临时偏离 | 技术决定（主会话代定） | `locks/hyphae.lock.json` 的 `provides` 由 Agent24 侧加了 `message-in`（偏离 ADR-038 §7.4「原样复制」），等 Hyphae 发布的锁自带后撤掉 | 乙.10 |
+| J-9 | 2026-12-29 | 全部常驻服务 | 包体积上限 | 改标准 | 压缩 512 MiB、解包 1 GiB；领域包上限不变 | Open Design 是第一个用到的 |
 | J-11 | 2026-12-29 | 全部领域包 | 甲.6 第 8 条格式留白（乙.6） | 改标准（已写入甲.6） | 新增可选 `operations:`，`access` 三档 `read`/`write`/`confirm`；声明即关闭式（表外 404 `operation_not_declared`）；`confirm` 走现有在场确认（`Operation::ModuleConfirm`）；内核代理注入 `X-A24-Caller`；协议版本提到 5，声明者须 `min_daemon_protocol >= 5` | 没声明的模块不受影响；乙.6 Sin90、乙.8 Documents 按需改清单 |
 
 ## 甲.8 检查脚本（棘轮）
