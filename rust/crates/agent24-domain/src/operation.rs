@@ -188,17 +188,52 @@ pub fn is_reserved_path(relative: &str) -> bool {
         .is_some_and(|first| segment_key(&first).eq_ignore_ascii_case(RESERVED_SEGMENT))
 }
 
-/// Two entries of one method that some path matches with the same number of
-/// literal segments: which one wins would depend on their order.
-fn tie(a: &ModuleOperation, b: &ModuleOperation) -> bool {
+/// When some path matches both entries (same method, same segment count,
+/// every segment equal or a `{param}` on at least one side): the number of
+/// literal segments of each.
+fn overlap(a: &ModuleOperation, b: &ModuleOperation) -> Option<(usize, usize)> {
     let (wa, wb) = (declared_segments(&a.path), declared_segments(&b.path));
-    a.method == b.method
+    let compatible = a.method == b.method
         && wa.len() == wb.len()
         && wa
             .iter()
             .zip(&wb)
-            .all(|(x, y)| is_param(x) || is_param(y) || literal_eq(x, y))
-        && wa.iter().filter(|x| !is_param(x)).count() == wb.iter().filter(|y| !is_param(y)).count()
+            .all(|(x, y)| is_param(x) || is_param(y) || literal_eq(x, y));
+    let literals = |w: &[&str]| w.iter().filter(|x| !is_param(x)).count();
+    compatible.then(|| (literals(&wa), literals(&wb)))
+}
+
+/// Two entries that some path matches with the same number of literal
+/// segments: which one wins would depend on their order.
+fn tie(a: &ModuleOperation, b: &ModuleOperation) -> bool {
+    overlap(a, b).is_some_and(|(la, lb)| la == lb)
+}
+
+fn rank(access: OperationAccess) -> u8 {
+    match access {
+        OperationAccess::Read => 0,
+        OperationAccess::Write => 1,
+        OperationAccess::Confirm => 2,
+    }
+}
+
+/// Of two overlapping entries, the more specific one (more literal segments)
+/// needs less than the `{param}` entry it overlaps. The kernel judges the
+/// path decoded and folded (`/files/%74mp`, `/files/tmp;x` are `/files/tmp`)
+/// but forwards it raw, so a module that folds differently may serve such a
+/// request from the `{param}` route: the wider entry's level must hold.
+/// Returns `(specific, wider)`.
+fn weaker_specific<'a>(
+    a: &'a ModuleOperation,
+    b: &'a ModuleOperation,
+) -> Option<(&'a ModuleOperation, &'a ModuleOperation)> {
+    let (la, lb) = overlap(a, b)?;
+    let (specific, wider) = match la.cmp(&lb) {
+        std::cmp::Ordering::Greater => (a, b),
+        std::cmp::Ordering::Less => (b, a),
+        std::cmp::Ordering::Equal => return None,
+    };
+    (rank(specific.access) < rank(wider.access)).then_some((specific, wider))
 }
 
 fn is_param(segment: &str) -> bool {
@@ -223,9 +258,9 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn literal_segment(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment != "."
-        && segment != ".."
+    // All dots (`.`, `..`, `...`): the proxy refuses `.`/`..`, and any of
+    // them folds to empty under `segment_key`, so no request could match.
+    !segment_key(segment).is_empty()
         && segment
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~'))
@@ -250,7 +285,7 @@ fn path_error(path: &str) -> Option<String> {
         if !(is_param(segment) || literal_segment(segment)) {
             return Some(format!(
                 "has segment {segment:?}; a segment is {{param}} ([a-z_][a-z0-9_]*) or \
-                 non-empty [A-Za-z0-9._~-], not . or .."
+                 non-empty [A-Za-z0-9._~-], not only dots"
             ));
         }
     }
@@ -337,6 +372,20 @@ pub fn validate_operations(raw: Vec<RawOperation>) -> Result<Vec<ModuleOperation
                 "{} and {} can match the same path with equal weight ({} {} / {}); \
                  make one path more specific",
                 other.name, op.name, op.method, other.path, op.path
+            )));
+        }
+        if let Some((specific, wider)) = out.iter().find_map(|other| weaker_specific(other, &op)) {
+            return Err(bad(format!(
+                "{} ({} {}, {}) is more specific than {} ({}, {}) but needs less; \
+                 a more specific path may not have a lower access than the {{param}} \
+                 path it overlaps",
+                specific.name,
+                specific.method,
+                specific.path,
+                specific.access.as_str(),
+                wider.name,
+                wider.path,
+                wider.access.as_str()
             )));
         }
         out.push(op);
@@ -522,6 +571,79 @@ mod tests {
             ])
             .unwrap();
         }
+    }
+
+    /// F1: a more specific entry may not need less than the `{param}` entry
+    /// it overlaps — the module may serve a folded spelling from the wider one.
+    #[test]
+    fn a_specific_path_may_not_be_weaker_than_the_param_path_it_overlaps() {
+        let entry = |name: &str, path: &str, access: &str| {
+            let summary = (access == "confirm").then_some("s");
+            raw(name, "DELETE", path, access, summary)
+        };
+        for (wide, narrow, order_wide_first) in [
+            ("confirm", "write", true),
+            ("confirm", "read", false),
+            ("write", "read", true),
+        ] {
+            let (w, n) = (
+                entry("files.any", "/files/{name}", wide),
+                entry("files.tmp", "/files/tmp", narrow),
+            );
+            let list = if order_wide_first {
+                vec![w, n]
+            } else {
+                vec![n, w]
+            };
+            let message = err(list);
+            assert!(
+                message.contains("files.tmp (DELETE /files/tmp, ")
+                    && message.contains("more specific than files.any")
+                    && message.contains("may not have a lower access"),
+                "{wide}/{narrow}: {message}"
+            );
+        }
+        // Two params deep, still overlapping.
+        let message = err(vec![
+            entry("a", "/x/{p}/{q}", "confirm"),
+            entry("b", "/x/y/{q}", "write"),
+        ]);
+        assert!(
+            message.contains("b (DELETE /x/y/{q}, write) is more specific than a"),
+            "{message}"
+        );
+        // Allowed: the specific one is stronger or equal; or they never overlap.
+        for (wide, narrow, other_path) in [
+            ("write", "confirm", "/files/tmp"),
+            ("read", "write", "/files/tmp"),
+            ("write", "write", "/files/tmp"),
+            ("confirm", "confirm", "/files/tmp"),
+            ("confirm", "read", "/files/tmp/x"),
+            ("confirm", "read", "/other/tmp"),
+        ] {
+            validate_operations(vec![
+                entry("files.any", "/files/{name}", wide),
+                entry("files.tmp", other_path, narrow),
+            ])
+            .unwrap_or_else(|e| panic!("{wide}/{narrow} {other_path}: {e}"));
+        }
+        // Another method never overlaps.
+        validate_operations(vec![
+            entry("files.any", "/files/{name}", "confirm"),
+            raw("files.get", "GET", "/files/tmp", "read", None),
+        ])
+        .unwrap();
+    }
+
+    /// Nit: a literal segment made only of dots folds to empty; nothing
+    /// could match it.
+    #[test]
+    fn an_all_dot_segment_is_refused() {
+        for path in ["/.", "/..", "/...", "/a/....", "/a/.../b"] {
+            let message = err(vec![raw("a", "GET", path, "read", None)]);
+            assert!(message.contains("not only dots"), "{path}: {message}");
+        }
+        validate_operations(vec![raw("a", "GET", "/a.b/.c/d.", "read", None)]).unwrap();
     }
 
     #[test]
