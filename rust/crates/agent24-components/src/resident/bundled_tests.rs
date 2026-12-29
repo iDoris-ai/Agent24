@@ -311,9 +311,9 @@ async fn a_bundled_archive_is_held_to_the_download_limits() {
 
 /// ⑤ `start: background` and not installed: the kernel installs it from the bundled
 /// archive and starts it with nobody asking, without a request. Without such an archive
-/// it stays `absent` and nothing is downloaded. A bundled archive that fails leaves
-/// `failed` with its reason, without falling back to the network, and the kernel's call
-/// returned at once.
+/// it stays `absent` and nothing is downloaded. A bundled archive that does not pass
+/// is not used; with no verified cache either the install fails with that archive's own
+/// reason, without falling back to the network, and the kernel's call returned at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_background_service_is_installed_from_the_bundle_at_start_and_never_downloaded() {
     let bytes = archive(64 * 1024);
@@ -375,6 +375,11 @@ async fn a_background_service_is_installed_from_the_bundle_at_start_and_never_do
     assert_eq!(
         (status.state, status.reason.as_deref()),
         (ComponentState::Failed, Some("hash_mismatch"))
+    );
+    assert!(
+        log_of(&s.root).contains("bundled archive not used"),
+        "{}",
+        log_of(&s.root)
     );
     assert_eq!(requests.load(AtomicOrdering::SeqCst), 0);
     println!(
@@ -701,4 +706,66 @@ async fn a_stop_after_the_kernel_brought_it_up_is_kept() {
     // An explicit start still runs it.
     assert_eq!(demo.start().await.unwrap().state, ComponentState::Ready);
     demo.stop().await.unwrap();
+}
+
+fn spoil_with_symlink(path: &Path) {
+    fs::remove_file(path).unwrap();
+    std::os::unix::fs::symlink("/dev/null", path).unwrap();
+}
+
+fn spoil_unreadable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+}
+
+/// Install from a good bundled archive (so the verified cache exists), start, stop,
+/// then spoil the shipped file. A kernel start must reach ready from the cache.
+async fn kernel_start_after_the_bundle_is_spoiled(label: &str, spoil: fn(&Path)) {
+    let s = setup();
+    let bytes = archive(64 * 1024);
+    let sha = sha256_hex(&bytes);
+    let url = format!("https://127.0.0.1:1/bundle-unopenable-{label}/pkg.tar.gz");
+    let (requests, _server) = serve(&url, bytes.clone(), Duration::ZERO, None).await;
+    let shipped = ship(&s.bundle, &sha, &bytes);
+    let registry = bundled_registry(
+        &s.root,
+        parse(&lock_value(&url, &bytes, &sha)),
+        Some(&s.bundle),
+    );
+    let demo = registry.get("demo").unwrap();
+    demo.install().await.unwrap();
+    assert_eq!(requests.load(AtomicOrdering::SeqCst), 0, "{label}");
+    demo.start().await.unwrap();
+    demo.stop().await.unwrap();
+    let before = requests.load(AtomicOrdering::SeqCst);
+    spoil(&shipped);
+    let started = demo.start_by_kernel().await.unwrap();
+    assert_eq!(
+        started.state,
+        ComponentState::Ready,
+        "{label}\n{}",
+        log_of(&s.root)
+    );
+    assert_eq!(requests.load(AtomicOrdering::SeqCst), before, "{label}");
+    assert!(
+        log_of(&s.root).contains("bundled archive not used"),
+        "{label}\n{}",
+        log_of(&s.root)
+    );
+    demo.stop().await.unwrap();
+    println!("{label}: kernel start reached ready from the cache, requests {before}");
+}
+
+/// A bundled archive that is present but is a symlink is not opened. The kernel's
+/// start still uses the verified cache and makes no request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernel_start_uses_the_cache_when_the_bundled_archive_is_a_symlink() {
+    kernel_start_after_the_bundle_is_spoiled("symlink", spoil_with_symlink).await;
+}
+
+/// A bundled archive this process cannot read (mode 0000) is not opened. The kernel's
+/// start still uses the verified cache and makes no request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernel_start_uses_the_cache_when_the_bundled_archive_is_unreadable() {
+    kernel_start_after_the_bundle_is_spoiled("unreadable", spoil_unreadable).await;
 }
