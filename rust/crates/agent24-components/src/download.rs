@@ -18,9 +18,10 @@ use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-// The compressed launcher is much smaller; 256 MiB leaves release headroom
-// while bounding disk consumption even when Content-Length is absent or false.
-pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+// Compressed cap for a locked component archive (resident services, J-9 in
+// COMPONENT-SPEC-v1 甲.7). Bounds disk consumption even when Content-Length is
+// absent or false. Domain packages (form 1) never come through here.
+pub const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 // GitHub release asset hosts: https://docs.github.com/en/rest/releases/assets
 // and the iDoris v0.4.0 asset's observed 302 on 2026-10-28:
 // github.com/iDoris-ai/iDoris/releases/download/v0.4.0/
