@@ -208,11 +208,11 @@ pub struct AppState {
     /// `set_supervisors` on the SAME instance right after `mount_all` returns
     /// (design §4.6).
     pub deliverer: Arc<crate::scheduler_deliver::ModuleDeliverer>,
-    /// Live MCP server handles. This is an RAII guard, not data: dropping an
-    /// McpServer kills its child process, which would silently break every tool
-    /// it contributed. Never read on purpose — its job is to exist (M-E/E1b).
+    /// Configured MCP servers (D③-S2: started on first use). An RAII guard,
+    /// not data: dropping the last handle kills a running server's child
+    /// process. Never read on purpose — its job is to exist (M-E/E1b).
     #[allow(dead_code, reason = "RAII: keeps MCP child processes alive")]
-    pub mcp_servers: Arc<Vec<Arc<agent24_mcp::McpServer>>>,
+    pub mcp_servers: Arc<Vec<Arc<agent24_mcp::LazyServer>>>,
     /// D5/D9 for every configured MCP server, including ones that failed to
     /// start or were switched off (ADR-038 C7). Empty until `serve` replaces
     /// it, before the router clones this state.
@@ -264,7 +264,7 @@ pub struct AppDeps {
     pub guardian: Option<StdArc<agent24_policy::guardian::Guardian>>,
     pub memory: Option<agent24_agent::SessionMemory>,
     pub workspace_service: Option<StdArc<agent24_workspace::WorkspaceService>>,
-    pub mcp_servers: Vec<Arc<agent24_mcp::McpServer>>,
+    pub mcp_servers: Vec<Arc<agent24_mcp::LazyServer>>,
     /// Pre-loaded user overrides (H2). Injected rather than loaded here so
     /// tests can wire an empty or hand-built set.
     pub risk_overrides: StdArc<agent24_policy::overrides::RiskOverrideStore>,
@@ -372,6 +372,7 @@ impl AppState {
             memory,
             workspace_service,
         );
+        crate::inbound::install_inbound_sources(&runs);
         let sched_hub = events.clone();
         let deliverer = StdArc::new(crate::scheduler_deliver::ModuleDeliverer::new(
             crate::scheduler_deliver::PRODUCTION_LIMITS,

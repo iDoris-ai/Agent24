@@ -128,6 +128,7 @@ impl RunManager {
             inbound_origins: Mutex::new(HashMap::new()),
             knowledge_queries: Mutex::new(HashMap::new()),
             direct_thinking: Mutex::new(HashSet::new()),
+            inbound_channels: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             inbound_start_faults: AtomicU32::new(0),
         })
