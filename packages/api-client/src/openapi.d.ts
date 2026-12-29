@@ -4499,11 +4499,8 @@ export interface components {
             enabled: boolean;
         };
         InboundAllowEntry: {
-            /**
-             * @description External sources that go through admission. `scheduler` and `self` are not allowlist sources.
-             * @enum {string}
-             */
-            source: "hyphae" | "wechat" | "remote";
+            /** @description Inbound channel id that goes through admission: a built-in channel (`wechat`, `remote`) or the id of a loaded module whose lock declares the `message-in` capability. `scheduler` and `self` are not allowlist sources. */
+            source: string;
             actor: string;
             /** @description UTC timestamp `YYYY-MM-DDTHH:MM:SSZ`. Kept when the same `(source, actor)` is written again. A new pair is stamped at that write. */
             added_at: string;
@@ -4516,8 +4513,8 @@ export interface components {
         };
         InboundAllowlistWrite: {
             entries: {
-                /** @enum {string} */
-                source: "hyphae" | "wechat" | "remote";
+                /** @description Inbound channel id, as in `InboundAllowEntry.source`. Any other value is refused with 400. */
+                source: string;
                 actor: string;
                 note?: string | null;
             }[];

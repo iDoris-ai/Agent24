@@ -7,6 +7,7 @@ ADR-038 D9 与 ADR-039 的能力 id 登记表。能力 id 的字符集是 `[a-z0
 | 能力 id | 中文名 | English | ไทย | 提供方 | 形态 | 契约来源 | 状态 | 登记日期 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `model-gateway` | 本地模型网关 | Local model gateway | เกตเวย์โมเดลภายในเครื่อง | idoris | 常驻 HTTP（resident） | `locks/idoris.lock.json` | 已接入 | 2026-11-03 |
+| `message-in` | 入站消息来源 | Inbound message source | แหล่งข้อความขาเข้า | hyphae | 常驻 CLI（resident） | `locks/hyphae.lock.json`（Agent24 侧追加，见 COMPONENT-SPEC-v1 乙.10） | 已接入 | 2026-12-29 |
 | `nostr-dm` | Nostr 私信 | Nostr DM | ข้อความส่วนตัว Nostr | hyphae | 常驻 CLI（resident） | `locks/hyphae.lock.json` | 已接入 | 2026-11-03 |
 | `nostr-friend` | Nostr 好友 | Nostr friends | เพื่อน Nostr | hyphae | 常驻 CLI（resident） | `locks/hyphae.lock.json` | 已接入 | 2026-11-21 |
 | `nostr-group` | Nostr 群组 | Nostr group | กลุ่ม Nostr | hyphae | 常驻 CLI（resident） | `locks/hyphae.lock.json` | 已接入 | 2026-11-03 |

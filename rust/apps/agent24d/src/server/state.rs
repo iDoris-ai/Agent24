@@ -372,6 +372,7 @@ impl AppState {
             memory,
             workspace_service,
         );
+        crate::inbound::install_inbound_sources(&runs);
         let sched_hub = events.clone();
         let deliverer = StdArc::new(crate::scheduler_deliver::ModuleDeliverer::new(
             crate::scheduler_deliver::PRODUCTION_LIMITS,

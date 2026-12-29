@@ -13,6 +13,7 @@ mod hyphae_source;
 mod maintenance;
 mod routes;
 mod service;
+mod sources;
 
 pub(crate) use hyphae_source::{HyphaeCli, HyphaeCliError, start_hyphae_inbound};
 pub(crate) use routes::{
@@ -24,6 +25,11 @@ pub(crate) use service::reconcile_inbound_runs;
 use agent24_agent::RunManager;
 use agent24_store::Store;
 use tokio_util::sync::CancellationToken;
+
+/// Tell `runs` which session channels are inbound sources (`sources`).
+pub(crate) fn install_inbound_sources(runs: &RunManager) {
+    runs.set_inbound_source_channels(sources::inbound_source_ids().iter().cloned());
+}
 
 /// Start the 180-day text expiry task with the production clock and period.
 ///

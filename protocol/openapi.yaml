@@ -9159,9 +9159,10 @@ components:
       properties:
         source:
           type: string
-          enum: [hyphae, wechat, remote]
           description: >-
-            External sources that go through admission. `scheduler` and
+            Inbound channel id that goes through admission: a built-in
+            channel (`wechat`, `remote`) or the id of a loaded module whose
+            lock declares the `message-in` capability. `scheduler` and
             `self` are not allowlist sources.
         actor:
           type: string
@@ -9201,7 +9202,9 @@ components:
             properties:
               source:
                 type: string
-                enum: [hyphae, wechat, remote]
+                description: >-
+                  Inbound channel id, as in `InboundAllowEntry.source`. Any
+                  other value is refused with 400.
               actor:
                 type: string
               note:
