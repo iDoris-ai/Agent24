@@ -433,8 +433,9 @@ async fn a_crash_while_a_stop_waits_for_the_lock_is_not_restarted() {
 }
 
 /// Review of #2408, item 1 (J-18): the restart after a crash is the kernel's own start
-/// and never downloads. With the verified archive gone it fails as `download_failed`
-/// with the log line saying why, and the address is never dialled.
+/// and never downloads. With the verified archive gone it ends at once as `failed` +
+/// `download_failed` (no further tries: none would find an archive), with the log line
+/// saying why, and the address is never dialled.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_after_a_crash_does_not_download_a_lost_archive() {
     let fixture = restarting_fixture(
@@ -452,8 +453,21 @@ async fn a_restart_after_a_crash_does_not_download_a_lost_archive() {
     fs::remove_dir_all(fixture.root.join("bg/cache")).unwrap();
 
     kill9(first);
-    wait_reason(&component, RESTART_GAVE_UP).await;
+    wait_reason(&component, "download_failed").await;
+    tokio::time::sleep(QUIET).await;
+    let status = component.status();
+    assert_eq!(
+        (status.state, status.reason.as_deref()),
+        (ComponentState::Failed, Some("download_failed"))
+    );
     let log = fs::read_to_string(fixture.root.join("bg/component.log")).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.contains("start failed"))
+            .count(),
+        1,
+        "tried again without an archive: {log}"
+    );
     println!(
         "restart without the archive: {:?}",
         log.lines()

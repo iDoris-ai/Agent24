@@ -96,10 +96,13 @@ export function stageArchive({ lock, platform, out, archive }) {
   fs.mkdirSync(out, { recursive: true })
   const dest = path.join(out, bundledArchiveName(asset))
   const partial = `${dest}.partial-${process.pid}`
+  // Exclusive: an existing file or link of that name is an error, never written through,
+  // and not removed below (only a file made here is).
+  fs.copyFileSync(archive, partial, fs.constants.COPYFILE_EXCL)
   try {
-    // Exclusive: an existing file or link of that name is an error, never written through.
-    fs.copyFileSync(archive, partial, fs.constants.COPYFILE_EXCL)
     checkArchive(partial, asset)
+    // Readable by the kernel whichever user it runs as (a downloaded file is 0600).
+    fs.chmodSync(partial, 0o644)
     fs.renameSync(partial, dest)
   } finally {
     fs.rmSync(partial, { force: true })
@@ -136,7 +139,8 @@ export async function downloadArchive({ lock, platform, out, fetchImpl = fetch, 
       for await (const chunk of response.body ?? []) {
         received += chunk.length
         if (received > maxBytes) throw tooLarge()
-        fs.writeSync(fd, chunk)
+        // writeSync may write less than asked: until the whole chunk is out.
+        for (let done = 0; done < chunk.length; ) done += fs.writeSync(fd, chunk, done, chunk.length - done)
       }
     } finally {
       fs.closeSync(fd)

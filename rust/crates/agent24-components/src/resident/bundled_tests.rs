@@ -658,3 +658,47 @@ async fn an_install_that_meets_the_kernel_start_still_ends_running() {
     println!("install met the kernel start: {:?}", status.state);
     demo.stop().await.unwrap();
 }
+
+/// Review of #2408, F1: the kernel brings a component up once per run. Up to `ready`,
+/// then stopped by the user: a later kernel start (another `start_background`, the start
+/// after an install) leaves it `stopped`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_after_the_kernel_brought_it_up_is_kept() {
+    let s = setup();
+    let bytes = archive(64 * 1024);
+    let sha = sha256_hex(&bytes);
+    let url = "https://127.0.0.1:1/kept-stop/pkg.tar.gz";
+    let (_, _server) = serve(url, bytes.clone(), Duration::ZERO, None).await;
+    ship(&s.bundle, &sha, &bytes);
+    let registry = Arc::new(bundled_registry(
+        &s.root,
+        background_lock(url, &bytes, &sha),
+        Some(&s.bundle),
+    ));
+    for task in registry.start_background() {
+        task.await.unwrap();
+    }
+    let demo = registry.get("demo").unwrap().clone();
+    assert_eq!(demo.status().state, ComponentState::Ready);
+    demo.stop().await.unwrap();
+    assert_eq!(demo.status().state, ComponentState::Stopped);
+
+    for task in registry.start_background() {
+        task.await.unwrap();
+    }
+    let again = demo.start_by_kernel().await;
+    assert!(
+        matches!(
+            again,
+            Err(ResidentError::InvalidState(ComponentState::Stopped))
+        ),
+        "{again:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let status = demo.status();
+    assert_eq!(status.state, ComponentState::Stopped, "{status:?}");
+    println!("after the user's stop, kernel starts: {:?}", status.state);
+    // An explicit start still runs it.
+    assert_eq!(demo.start().await.unwrap().state, ComponentState::Ready);
+    demo.stop().await.unwrap();
+}

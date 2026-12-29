@@ -203,6 +203,9 @@ pub struct ResidentComponent {
     /// Set by [`ResidentRegistry::start_background`]: from then on a `background`
     /// component is started by the kernel after any install that finishes.
     background_on: Arc<AtomicBool>,
+    /// The kernel has brought this component up once in this run: a later kernel start
+    /// leaves a `stopped` one alone (the user's stop counts).
+    kernel_started: AtomicBool,
     downloads: Mutex<content::Downloads>,
     /// Serializes install, start and stop; holds the running process.
     op: tokio::sync::Mutex<Option<Running>>,
@@ -279,6 +282,7 @@ impl ResidentComponent {
             cancel,
             bundled,
             background_on,
+            kernel_started: AtomicBool::new(false),
             downloads: Mutex::default(),
             op: tokio::sync::Mutex::new(None),
         };
@@ -740,8 +744,19 @@ impl ResidentComponent {
         // Checked under the operation lock: a shutdown that began while this start was
         // queued refuses it, and one that begins later waits here and then stops it.
         self.refuse_when_closing()?;
+        if !network
+            && self.kernel_started.load(Ordering::SeqCst)
+            && self.shared().state == ComponentState::Stopped
+        {
+            // Brought up once already and stopped since: by the user, so it stays so.
+            return Err(ResidentError::InvalidState(ComponentState::Stopped));
+        }
         self.shared().restarts.explicit_start();
-        self.start_locked(&mut op, network).await
+        let started = self.start_locked(&mut op, network).await;
+        if !network && started.is_ok() {
+            self.kernel_started.store(true, Ordering::SeqCst);
+        }
+        started
     }
 
     /// The rest of a start, for a caller that holds the lifecycle lock.

@@ -217,6 +217,12 @@ impl ResidentComponent {
                     self.settle(epoch, code);
                     return;
                 }
+                // No verified archive, and this start may not download (J-18): trying
+                // again finds none either. Ends here as `download_failed`.
+                Err(super::ResidentError::Download(_)) => {
+                    self.settle(epoch, super::KERNEL_START_NO_ARCHIVE);
+                    return;
+                }
                 Err(_) => {}
             }
             let mut shared = self.shared();

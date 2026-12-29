@@ -177,3 +177,26 @@ test('--download never writes through an existing temporary file or link', async
   assert.equal(fs.readFileSync(victim, 'utf8'), 'keep')
   assert.ok(fs.lstatSync(partial).isSymbolicLink(), 'the existing link is left alone')
 })
+
+test('a staged archive is readable by every user, also a downloaded one', async (t) => {
+  const dir = tmp(t)
+  const archive = path.join(dir, 'in.tar.gz')
+  fs.writeFileSync(archive, BYTES, { mode: 0o600 })
+  const local = stageArchive({ lock: lockWith(), platform: 'darwin-arm64', out: path.join(dir, 'a'), archive })
+  assert.equal(fs.statSync(local).mode & 0o777, 0o644)
+  const fetched = await downloadArchive({ lock: lockWith(), platform: 'darwin-arm64', out: path.join(dir, 'b'),
+    fetchImpl: async () => new Response(BYTES) })
+  assert.equal(fs.statSync(fetched).mode & 0o777, 0o644)
+})
+
+test('an existing temporary file of the stage step is refused and left alone', (t) => {
+  const dir = tmp(t)
+  const out = path.join(dir, 'components')
+  fs.mkdirSync(out)
+  const archive = path.join(dir, 'in.tar.gz')
+  fs.writeFileSync(archive, BYTES)
+  const theirs = path.join(out, `${SHA}-demo-v1.0.0.tar.gz.partial-${process.pid}`)
+  fs.writeFileSync(theirs, 'not ours')
+  assert.throws(() => stageArchive({ lock: lockWith(), platform: 'darwin-arm64', out, archive }), /EEXIST/)
+  assert.equal(fs.readFileSync(theirs, 'utf8'), 'not ours')
+})
