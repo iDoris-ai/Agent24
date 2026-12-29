@@ -244,8 +244,7 @@ export interface paths {
         /**
          * Lifecycle state of every component (ADR-038 D5)
          * @description One status model for iDoris, Hyphae, attached modules, Documents, Knowledge and Open
-         *     Design (whose state the desktop reports). Needs `components.read`; Creative tokens are
-         *     refused (403). The ProductHost audience, and legacy mode (one shared token that already
+         *     Design (whose state the desktop reports). Needs `components.read`. The ProductHost audience, and legacy mode (one shared token that already
          *     reads every full status route), get `ComponentView`, including `kernel_grants` (what the
          *     mount actually handed out, `MountReport.granted`), `declared` (the `requires` declaration)
          *     and `denied` (`{item, code}` with a closed code). Hyphae's declared kernel items are
@@ -283,7 +282,7 @@ export interface paths {
         put?: never;
         /**
          * The desktop reports the state of a component it owns (ADR-038 D5)
-         * @description ProductHost audience only; legacy mode, first-party and Creative tokens get 403. Accepted
+         * @description ProductHost audience only; legacy mode and first-party tokens get 403. Accepted
          *     only for components whose state the desktop owns (today `open-design` and `weknora-lite`); any other id is
          *     404. The first report, or the first after the previous one expired, is taken as the
          *     baseline. Otherwise whatever legal state is reported is stored and refreshes the report
@@ -1750,7 +1749,7 @@ export interface paths {
         put?: never;
         /**
          * Record one development WeChat message
-         * @description Development transport for the wechat bridge. Mounted when the daemon was started with `A24_DEV_TOOL=1`, in legacy mode and in capabilities mode. Without that flag the answer is 404 (`No v1 route`). Legacy mode rejects this POST with 409 `capability_mode_required`: the shared bearer is not accepted, while that auth mode itself stays for the other routes. Capabilities mode accepts only a component-runtime token whose component id is `wechat-bridge` and whose only operation is `inbound.ingest`. ProductHost, a first-party shell, a creative token, and the legacy bearer are forbidden there. The legacy allowlist seed is not applied in capabilities mode. `source` is fixed to `wechat`: a body `source` other than `wechat` is 400, and the stored row is always `wechat` / `dev_bridge` / `direct` / `human=true`. The route does not copy `category`, `human`, or `addressed` from the body. Admission (allowlist, watermark, rate) still decides whether a run starts. A duplicate `id` does not start a second run. The response does not echo `text`. A storage failure is a generic `storage error`. A start failure is a generic `internal error`. Neither body includes the store text or the prompt. An allowlisted message with no text is 400 and is not stored. An unknown query parameter is 400. A body over the daemon limit is 413 `payload_too_large`.
+         * @description Development transport for the wechat bridge. Mounted when the daemon was started with `A24_DEV_TOOL=1`, in legacy mode and in capabilities mode. Without that flag the answer is 404 (`No v1 route`). Legacy mode rejects this POST with 409 `capability_mode_required`: the shared bearer is not accepted, while that auth mode itself stays for the other routes. Capabilities mode accepts only a component-runtime token whose component id is `wechat-bridge` and whose only operation is `inbound.ingest`. ProductHost, a first-party shell, and the legacy bearer are forbidden there. The legacy allowlist seed is not applied in capabilities mode. `source` is fixed to `wechat`: a body `source` other than `wechat` is 400, and the stored row is always `wechat` / `dev_bridge` / `direct` / `human=true`. The route does not copy `category`, `human`, or `addressed` from the body. Admission (allowlist, watermark, rate) still decides whether a run starts. A duplicate `id` does not start a second run. The response does not echo `text`. A storage failure is a generic `storage error`. A start failure is a generic `internal error`. Neither body includes the store text or the prompt. An allowlisted message with no text is 400 and is not stored. An unknown query parameter is 400. A body over the daemon limit is 413 `payload_too_large`.
          */
         post: operations["postWechatInboundEvent"];
         delete?: never;
@@ -2585,7 +2584,7 @@ export interface paths {
         };
         /**
          * Discover local oMLX endpoints without exposing credentials
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
+         * @description ProductHost capability or legacy host bearer required.
          *     Returns service identity, authentication classification and actual model IDs.
          *     Credentials read from local settings remain private; only their source flag is exposed.
          *     Credentials are sent only to an explicitly confirmed loopback endpoint after identity checks.
@@ -2608,7 +2607,7 @@ export interface paths {
         };
         /**
          * Read managed installation and runtime state
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
+         * @description ProductHost capability or legacy host bearer required.
          *     No caller-supplied executable, environment, path or credential is accepted.
          */
         get: operations["getIdorisStatus"];
@@ -2651,7 +2650,7 @@ export interface paths {
         put?: never;
         /**
          * Install the pinned iDoris release
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
+         * @description ProductHost capability or legacy host bearer required.
          *     Downloads, verifies and installs only the embedded lock. Revalidates an existing installation without downloading. Cancellation never activates a partial install.
          *     Idempotency-Key is required. Replays return the original operation across restarts.
          *     Reusing a key with different input returns invalid_request. Other concurrent mutations return busy.
@@ -2676,7 +2675,7 @@ export interface paths {
         put?: never;
         /**
          * Connect the managed installation to the oMLX that iDoris manages
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
+         * @description ProductHost capability or legacy host bearer required.
          *     The only source is the oMLX that iDoris starts and owns; any other source is rejected with invalid_request. Runs setup, issues a data key, starts iDoris, and verifies one minimal daily chat before committing. A connected installation requires replace=true; failures compensate the new key and process and retain the previous configuration. Credentials are never accepted in the request or returned. Unknown setup failures retain the frozen setup_code on the operation. The first connection requires explicit core_reserved_bytes; subsequent connections may reuse the saved allocation.
          *     Idempotency-Key is required. Replays return the original operation across restarts.
          *     Reusing a key with different input returns invalid_request. Other concurrent mutations return busy.
@@ -2701,7 +2700,7 @@ export interface paths {
         put?: never;
         /**
          * The embed-only iDoris key for the desktop's local WeKnora Lite
-         * @description ProductHost audience only; legacy mode, first-party and Creative tokens get 403.
+         * @description ProductHost audience only; legacy mode and first-party tokens get 403.
          *     Needs the managed iDoris running with the embed role (422 `not_configured` otherwise).
          *     The key may call the `embed` role only (no `daily`), `local_only`; it is issued once and
          *     reused (its id is kept, the secret stays in the keychain), and issued again only when the
@@ -2726,7 +2725,7 @@ export interface paths {
         put?: never;
         /**
          * Start the saved managed installation
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
+         * @description ProductHost capability or legacy host bearer required.
          *     No caller-supplied executable, environment, path or credential is accepted.
          *     Returns an operation even when the requested state is already reached.
          *     A different operation during an active operation returns 409 busy.
@@ -2752,7 +2751,7 @@ export interface paths {
         put?: never;
         /**
          * Stop the managed installation
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
+         * @description ProductHost capability or legacy host bearer required.
          *     No caller-supplied executable, environment, path or credential is accepted.
          *     Returns an operation even when the requested state is already reached.
          *     A different operation during an active operation returns 409 busy.
@@ -2776,7 +2775,7 @@ export interface paths {
         };
         /**
          * Read lifecycle operation progress
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
+         * @description ProductHost capability or legacy host bearer required.
          *     No caller-supplied executable, environment, path or credential is accepted.
          */
         get: operations["getIdorisOperation"];
@@ -2799,7 +2798,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel a pending lifecycle start
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
+         * @description ProductHost capability or legacy host bearer required.
          *     No caller-supplied executable, environment, path or credential is accepted.
          *     Start cancellation waits for child cleanup before completing. Stop is not cancellable once cleanup begins. Completed operation cancellation is idempotent.
          */
@@ -2901,8 +2900,8 @@ export interface paths {
          * @description Elevated `skills.trajectory_consent`. The consent stands until it is
          *     revoked, so a first-party shell token must confirm it: without
          *     `X-Agent24-Elevation` the answer is `403 presence_required`. The
-         *     desktop host token calls directly. Bridge, component and creative
-         *     tokens are refused, and so is the legacy shared token
+         *     desktop host token calls directly. Bridge and component tokens
+         *     are refused, and so is the legacy shared token
          *     (`403 elevation_unavailable`). No request body. The grant is written to the
          *     audit log (`skill.trajectory_consent.grant`). No data is sent off
          *     device.

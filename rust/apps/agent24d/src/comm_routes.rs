@@ -1072,7 +1072,7 @@ const CHECKER_UNAVAILABLE: &str = "Hyphae was not installed: the system signatur
 /// Map an installation failure to a stable code and a fixed, path-free message.
 ///
 /// `POST /comm/install` is host-only (ProductHost / legacy token; FirstPartyShell
-/// tokens cannot elevate it and Creative is excluded), but the host UI still gets no
+/// tokens cannot elevate it), but the host UI still gets no
 /// raw tool output: codesign stderr and I/O errors can carry absolute paths with the
 /// user name. The full error goes to the daemon log only.
 fn install_error(error: InstallError) -> (StatusCode, Json<Value>) {
@@ -1893,7 +1893,7 @@ mod hy1_regression_tests {
     /// first-party (redacted) caller, sharing `runtime`'s slot.
     async fn components(runtime: &Arc<CommRuntime>) -> (Value, Value) {
         use crate::enroll_api::EnrollAuthority;
-        let (mut state, host, _creative) = crate::server::tests::capability_state().await;
+        let (mut state, host) = crate::server::tests::capability_state().await;
         state.comm_slot = Some(runtime.slot.clone());
         let first_party = state
             .first_party
@@ -2335,12 +2335,11 @@ mod hy1_regression_tests {
         }
     }
 
-    /// The parent auth layer reads `MatchedPath` before `forward_comm`. A token
-    /// that cannot `comm.write` must still be forbidden on the real template,
-    /// and a host token must reach the handler (409), not the path-extractor 500.
+    /// The parent auth layer reads `MatchedPath` before `forward_comm`. A host
+    /// token must reach the handler (409), not the path-extractor 500.
     #[tokio::test]
-    async fn path_param_route_still_rejects_a_token_without_comm_write() {
-        let (state, host, creative) = crate::server::tests::capability_state().await;
+    async fn path_param_route_lets_the_host_reach_the_handler() {
+        let (state, host) = crate::server::tests::capability_state().await;
         let dir = tempfile::tempdir().unwrap();
         let app = crate::server::build_router_with_modules(
             state,
@@ -2348,18 +2347,13 @@ mod hy1_regression_tests {
         );
         let uri = "/api/v1/comm/outbox/evt-1/retry";
 
-        let (status, text) = raw_call(&app, "POST", uri, Some(&creative), None).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
-        let denied: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(denied["error"]["code"], "forbidden");
-
         let (status, text) = raw_call(&app, "POST", uri, Some(&host), None).await;
         assert_eq!(status, StatusCode::CONFLICT, "{text}");
         let allowed: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(allowed["error"], "not_configured");
     }
 
-    /// Same route, through `runtime_router`, for the two callers the creative/host
+    /// Same route, through `runtime_router`, for the two callers the host
     /// case does not cover. A docked shell has no `comm.write`, so the outer
     /// match must still classify the template and forbid it. A legacy token
     /// must reach the handler (409), not the path-extractor 500.
@@ -2371,7 +2365,7 @@ mod hy1_regression_tests {
         let dir = tempfile::tempdir().unwrap();
         let routes = runtime_router(runtime(dir.path()).await);
 
-        let (state, _host, _creative) = crate::server::tests::capability_state().await;
+        let (state, _host) = crate::server::tests::capability_state().await;
         let store = state.capabilities.clone().unwrap();
         let docked = crate::capabilities::first_party::FirstPartyAuthority::new_docked(store)
             .issue(&crate::capabilities::first_party::test_peer("daemon-test"))
