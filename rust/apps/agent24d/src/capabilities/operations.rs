@@ -51,8 +51,8 @@ pub enum Operation {
     IdorisRead,
     // CORE-5f-2: docked-router migration diagnostics (daily level).
     DiagnosticRead,
-    // ADR-038 D5: the status of every component. Read is Everyday and NOT on the creative
-    // allowlist; report is the desktop's (ProductHost only, enforced at the route).
+    // ADR-038 D5: the status of every component. Read is Everyday; report is the
+    // desktop's (ProductHost only, enforced at the route).
     ComponentsRead,
     ComponentsReport,
     // Loop 9 3c: the embed-only iDoris key for the desktop's local WeKnora Lite
@@ -69,7 +69,7 @@ pub enum Operation {
     SkillsRead,
     SkillsInstall,
     SkillsActivate,
-    /// C9-B dev-bridge ingest. Everyday, and not on a shell or creative token.
+    /// C9-B dev-bridge ingest. Everyday, and not on a shell token.
     /// Route admission is [`super::component_route_permitted`], not this variant.
     InboundIngest,
     /// Today's briefing: the daemon fetches the feed and asks Sin90 to distill it.
@@ -104,25 +104,6 @@ impl Operation {
             Self::ModelsRead => ResourceScope::Global,
             _ => ResourceScope::Principal,
         }
-    }
-
-    /// Historical Creative grant. CORE-2 R5: mapping a route does not add its
-    /// operation here. Route admission is a separate gate.
-    pub fn creative_allowlist() -> BTreeSet<Self> {
-        [
-            Self::ModelsRead,
-            Self::WorkspaceResolve,
-            Self::SessionCreate,
-            Self::SessionRead,
-            Self::SessionTranscript,
-            Self::RunCreate,
-            Self::RunRead,
-            Self::RunCancel,
-            Self::EventsRead,
-            Self::ApprovalStatusRead,
-        ]
-        .into_iter()
-        .collect()
     }
 
     pub const fn action(self) -> &'static str {

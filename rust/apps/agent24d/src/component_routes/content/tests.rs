@@ -72,7 +72,7 @@ async fn json(res: Response) -> serde_json::Value {
 #[tokio::test]
 async fn generic_content_routes_serve_a_fixture_component_by_role() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut state, host, creative) = crate::server::tests::capability_state().await;
+    let (mut state, host) = crate::server::tests::capability_state().await;
     state.resident_components = Arc::new(fixture_registry(dir.path()));
     let issue = |role| {
         let mut peer = test_peer("daemon-test");
@@ -123,7 +123,6 @@ async fn generic_content_routes_serve_a_fixture_component_by_role() {
         ("acp-bridge", acp.secret.as_str()),
         ("mcp-bridge", mcp.secret.as_str()),
         ("component", module.as_str()),
-        ("creative", creative.as_str()),
     ] {
         for (method, path) in [
             ("POST", "demo/content/item-1/download"),

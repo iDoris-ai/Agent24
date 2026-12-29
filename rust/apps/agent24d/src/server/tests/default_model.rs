@@ -17,20 +17,20 @@
             .unwrap()
     }
 
-    async fn memory_state() -> (AppState, String, String, tempfile::TempDir) {
+    async fn memory_state() -> (AppState, String, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let kv = agent24_memory::KvStore::open(&dir.path().join("memory.db"))
             .await
             .unwrap();
-        let (mut state, host, creative) = capability_state().await;
+        let (mut state, host) = capability_state().await;
         state.memory_kv = Some(kv);
         state.router.set_default_model("EnvFallback");
-        (state, host, creative, dir)
+        (state, host, dir)
     }
 
     #[tokio::test]
     async fn put_default_model_saves_and_takes_effect_then_survives_reopen() {
-        let (state, host, _creative, dir) = memory_state().await;
+        let (state, host, dir) = memory_state().await;
         let router = std::sync::Arc::clone(&state.router);
         let app = build_router(state);
         let saved = put_default(&app, &host, r#"{"model":"  Qwen3-30B  "}"#).await;
@@ -66,7 +66,7 @@
     /// although iDoris had already moved.
     #[tokio::test]
     async fn put_default_model_still_saves_when_the_caller_hangs_up() {
-        let (state, _host, _creative, _dir) = memory_state().await;
+        let (state, _host, _dir) = memory_state().await;
         let kv = state.memory_kv.clone().unwrap();
         let router = std::sync::Arc::clone(&state.router);
         let call = crate::routes::put_default_model(
@@ -99,7 +99,7 @@
 
     #[tokio::test]
     async fn put_default_model_rejects_invalid_ids() {
-        let (state, host, _, _dir) = memory_state().await;
+        let (state, host, _dir) = memory_state().await;
         let app = build_router(state);
         for body in [
             "{}",
@@ -118,14 +118,8 @@
 
     #[tokio::test]
     async fn put_default_model_refuses_non_host_audiences() {
-        let (host_state, host, creative, _) = memory_state().await;
+        let (host_state, host, _) = memory_state().await;
         let app = build_router(host_state);
-        let creative_res = put_default(&app, &creative, r#"{"model":"Qwen3-30B"}"#).await;
-        assert_eq!(creative_res.status(), StatusCode::FORBIDDEN);
-        assert_eq!(
-            body_json(creative_res).await["error"]["code"],
-            "forbidden"
-        );
 
         let legacy = build_router(state().await);
         let legacy_res = put_default(&legacy, "testtoken", r#"{"model":"Qwen3-30B"}"#).await;
@@ -137,7 +131,7 @@
 
     #[tokio::test]
     async fn put_default_model_is_unavailable_without_a_memory_base() {
-        let (state, host, _) = capability_state().await;
+        let (state, host) = capability_state().await;
         assert!(state.memory_kv.is_none());
         let app = build_router(state);
         let res = put_default(&app, &host, r#"{"model":"Qwen3-30B"}"#).await;
@@ -238,7 +232,7 @@
     async fn put_default_connected_replaces_before_saving_and_preserves_value_on_failure() {
         use agent24_idoris::{idoris_host::{ConnectRequest, IdorisHost, Installation}, managed_idoris::ManagedIdoris};
         use std::sync::Arc;
-        let (mut state, host, _creative, dir) = memory_state().await;
+        let (mut state, host, dir) = memory_state().await;
         let kv = state.memory_kv.clone().unwrap();
         crate::default_model::store_default(&kv, "old-model").await.unwrap();
         let managed = Arc::new(ManagedIdoris::new(state.router.clone(), dir.path().join("connection.json")).unwrap());
@@ -273,7 +267,7 @@
 
     #[tokio::test]
     async fn unavailable_daily_route_never_claims_a_saved_27b_model() {
-        let (state, bearer, _, _dir) = memory_state().await;
+        let (state, bearer, _dir) = memory_state().await;
         state.router.set_default_model(STALE_ROUTER_DEFAULT);
         state.router.block_gateway("idoris_unavailable");
         let body = get_models(&build_router(state), &bearer).await;
@@ -369,7 +363,7 @@
     /// preferred the saved router default (the user's old 27B).
     #[tokio::test]
     async fn ui22_get_reports_effective_daily_not_stale_router_default() {
-        let (mut state, bearer, _, dir) = memory_state().await;
+        let (mut state, bearer, dir) = memory_state().await;
         state.router.set_default_model(STALE_ROUTER_DEFAULT);
         publish_gateway(&state.router, "http://127.0.0.1:9/");
         let host =
@@ -386,7 +380,7 @@
 
     #[tokio::test]
     async fn put_default_requires_an_effective_daily_binding() {
-        let (mut state, bearer, _, dir) = memory_state().await;
+        let (mut state, bearer, dir) = memory_state().await;
         let router = state.router.clone();
         router.set_default_model(STALE_ROUTER_DEFAULT);
         publish_gateway(&router, "http://127.0.0.1:9/");

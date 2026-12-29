@@ -194,7 +194,7 @@
         assert!(deadlines.modules < deadlines.persist);
     }
 
-    pub(crate) async fn capability_state() -> (AppState, String, String) {
+    pub(crate) async fn capability_state() -> (AppState, String) {
         let mut state = state().await;
         let now = crate::capabilities::unix_now();
         let store = crate::capabilities::CapabilityStore::new("daemon-test");
@@ -202,36 +202,14 @@
             .mint_product_host("host-test", Duration::from_secs(3_600), now)
             .unwrap();
         let (host_bearer, _, _) = host.into_bearer_parts();
-        let host_authorization = store
-            .validate_bearer(
-                &host_bearer,
-                crate::capabilities::Operation::ModelsRead,
-                &crate::capabilities::Resource::global(),
-                now,
-            )
-            .unwrap();
-        let creative = store
-            .mint_creative_authorized(
-                &host_authorization,
-                crate::capabilities::CreativeMintRequest::new(
-                    "workspace-test",
-                    "attachment-test",
-                    "principal-test",
-                    "sidecar-test",
-                    Duration::from_secs(300),
-                    now,
-                ),
-            )
-            .unwrap();
-        let (creative_bearer, _, _) = creative.into_bearer_parts();
         state.enable_capability_auth(store);
         state.enable_desktop_presence();
-        (state, host_bearer, creative_bearer)
+        (state, host_bearer)
     }
 
     #[tokio::test]
     async fn component_install_requires_host_authority_before_dispatch() {
-        let (state, host, creative) = capability_state().await;
+        let (state, host) = capability_state().await;
         let modules = Router::new().route(
             "/api/v1/comm/install",
             axum::routing::post(|| async { StatusCode::NO_CONTENT }),
@@ -239,7 +217,6 @@
         let app = build_router_with_modules(state, modules);
         for (bearer, expected) in [
             (None, StatusCode::UNAUTHORIZED),
-            (Some(creative), StatusCode::FORBIDDEN),
             (Some(host), StatusCode::NO_CONTENT),
         ] {
             let mut req = Request::builder()
@@ -259,7 +236,7 @@
 
     #[tokio::test]
     async fn key_backup_is_product_host_only_in_capabilities_mode() {
-        let (state, host, creative) = capability_state().await;
+        let (state, host) = capability_state().await;
         let modules = Router::new()
             .route(
                 "/api/v1/comm/identity/export",
@@ -278,11 +255,6 @@
             ),
             (
                 "/api/v1/comm/identity/export",
-                Some(creative.clone()),
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "/api/v1/comm/identity/export",
                 Some(host.clone()),
                 StatusCode::NO_CONTENT,
             ),
@@ -290,11 +262,6 @@
                 "/api/v1/comm/identity/import",
                 None,
                 StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "/api/v1/comm/identity/import",
-                Some(creative),
-                StatusCode::FORBIDDEN,
             ),
             (
                 "/api/v1/comm/identity/import",
@@ -319,11 +286,10 @@
     /// ProductHost only; the host passes auth (no iDoris host here: 422).
     #[tokio::test]
     async fn lite_embedding_key_is_product_host_only() {
-        let (capabilities, host, creative) = capability_state().await;
+        let (capabilities, host) = capability_state().await;
         let app = build_router(capabilities);
         for (bearer, expected) in [
             (None, StatusCode::UNAUTHORIZED),
-            (Some(creative), StatusCode::FORBIDDEN),
             (Some(host), StatusCode::UNPROCESSABLE_ENTITY),
         ] {
             let mut req = Request::builder()
@@ -426,14 +392,12 @@
             let res = legacy.oneshot(post("testtoken")).await.unwrap();
             assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
-            // capabilities mode: Creative refused, ProductHost reaches the handler
+            // capabilities mode: ProductHost reaches the handler
             // (no Hyphae binary here, so it answers its own not_configured)
-            let (state, host, creative) = capability_state().await;
+            let (state, host) = capability_state().await;
             let comm =
                 crate::comm_routes::build(dir.path(), Duration::from_millis(500), &slot).await;
             let app = build_router_with_modules(state, comm);
-            let res = app.clone().oneshot(post(&creative)).await.unwrap();
-            assert_eq!(res.status(), StatusCode::FORBIDDEN);
             let res = app.oneshot(post(&host)).await.unwrap();
             assert_ne!(res.status(), StatusCode::FORBIDDEN);
             assert_eq!(res.status(), StatusCode::CONFLICT);
@@ -442,7 +406,7 @@
 
     #[tokio::test]
     async fn hot_comm_router_preserves_core2_matched_templates() {
-        let (state, host, _) = capability_state().await;
+        let (state, host) = capability_state().await;
         let dir = tempfile::tempdir().unwrap();
         let slot = Arc::new(crate::comm_routes::CommDaemonSlot::new());
         let comm = crate::comm_routes::build(dir.path(), Duration::from_millis(500), &slot).await;

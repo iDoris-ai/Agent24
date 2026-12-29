@@ -758,14 +758,10 @@ mod tests {
     const DENY: &str = r#"{"decision":"deny"}"#;
 
     #[tokio::test]
-    async fn non_product_host_audiences_get_403() {
-        let (state, host, creative) = crate::server::tests::capability_state().await;
+    async fn the_product_host_passes_the_gate() {
+        let (state, host) = crate::server::tests::capability_state().await;
         let router = build_router(state);
-        let (status, _) = call(&router, Method::GET, NEXT, &creative, None).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        let (status, _) = call(&router, Method::POST, DECIDE, &creative, Some(ALLOW)).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        // Control: the host passes the same gate (204 / 410, not 403).
+        // The host passes the gate (204 / 410, not 403).
         let (status, _) = call(&router, Method::GET, NEXT, &host, None).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (status, _) = call(&router, Method::POST, DECIDE, &host, Some(ALLOW)).await;
@@ -776,7 +772,7 @@ mod tests {
     /// authorization on its own, independent of the operation filter.
     #[tokio::test]
     async fn gate_refuses_a_first_party_authorization() {
-        let (state, _, _) = crate::server::tests::capability_state().await;
+        let (state, _) = crate::server::tests::capability_state().await;
         let token = state
             .first_party
             .as_ref()
@@ -832,7 +828,7 @@ mod tests {
 
     #[tokio::test]
     async fn active_long_polls_are_bounded_and_aborting_releases_slots() {
-        let (state, host, _) = crate::server::tests::capability_state().await;
+        let (state, host) = crate::server::tests::capability_state().await;
         let presence = state.presence_desktop.clone().unwrap();
         let router = build_router(state);
         let mut tasks = Vec::new();
@@ -873,7 +869,7 @@ mod tests {
 
     #[tokio::test]
     async fn http_round_trip_first_decision_wins_then_409_then_410() {
-        let (state, host, _) = crate::server::tests::capability_state().await;
+        let (state, host) = crate::server::tests::capability_state().await;
         let presence = state.presence_desktop.clone().unwrap();
         let router = build_router(state);
 
@@ -923,7 +919,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_expired_challenge_is_410_over_http() {
-        let (state, host, _) = crate::server::tests::capability_state().await;
+        let (state, host) = crate::server::tests::capability_state().await;
         let presence = state.presence_desktop.clone().unwrap();
         let router = build_router(state);
         assert!(presence.next(Duration::ZERO).await.is_none());
