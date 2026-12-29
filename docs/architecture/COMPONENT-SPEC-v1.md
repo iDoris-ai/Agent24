@@ -115,7 +115,34 @@
 
 **第 9 条**　模块 HTTP 操作适配统一的代理转发时限（首字节 10 秒、总 30 秒，`cr/agent24-os-proto/src/proxy.rs:116-124`），内核不为任何模块放宽。长任务做成「提交 + 查进度」（Sin90 0.12.1 的简报生成正按此改）。进程启动、协议握手、长连接和健康检查按各加载形态的协议执行，不受此限。
 
-操作声明的字段格式、访问要求怎样表达现有的权限边界，不在本版定，第一个需要它的模块（Sin90）时按甲.7 增补（卡点见乙.6）。在此之前，CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已撤回的 #2354 `cli/os_call.rs:12-36` 的 `OS_CALL_OPS`）。
+**操作声明格式**（甲.7 J-9，适用全部领域包）：`domain-os.yml` 可选的 `operations:` 列表，每项：
+
+| 字段 | 规则 |
+|---|---|
+| `name` | 模块内唯一，`[a-z][a-z0-9_.-]{0,63}` |
+| `method` | `GET` \| `POST` \| `PUT` \| `PATCH` \| `DELETE` |
+| `path` | 相对 `route_namespace`，以 `/` 开头（含 `{param}` 时 YAML 里要加引号）；`{param}` 恰好匹配一段（非空、不跨 `/`）；同一 `method` 下路径形状不得重复（`{id}` 与 `{key}` 算同一形状）；不得落在 `/_a24` 下 |
+| `access` | `read`：日常级，第一方外壳可直接调。`write`：日常级，第一方外壳须有模块委托。`confirm`：提权级，每次调用都要在场确认，确认文案由内核生成（模块名 + `summary` + 方法与路径） |
+| `summary` | `confirm` 必填，1–120 字符、无控制字符；其他可选 |
+
+语义：
+
+- 声明了 `operations` 的模块是**关闭式**：表外的 `method + path` 一律 404 `operation_not_declared`（`/_a24/*` 照旧由代理拒绝）。同一请求匹配多项时取字面段最多的一项。
+- 桥（ACP、MCP）、组件令牌对模块路由仍一律拒绝，声明不能放宽。ProductHost 全放行。旧令牌模式下表外照样 404，`confirm` 返回 `elevation_unavailable`。
+- 没声明 `operations` 的模块：行为不变（整个命名空间日常级，非 GET 写要委托）。
+- 声明了 `operations` 的清单必须写 `min_daemon_protocol: 5` 或更高，旧内核会以「内核版本太旧」拒绝。
+- 内核代理转发时给模块加请求头 `X-A24-Caller: shell; audience=<product_host|first_party_shell|legacy>; assurance=<everyday|delegated|elevated>[; op=<name>]`；没声明操作表时不带 `op`。客户端发来的 `X-A24-*` 一律剥掉。ProductHost 调 `confirm` 操作时记 `elevated`（宿主权限满足各级）。
+- `GET /api/v1/os` 每个模块返回 `operations`（没声明为 `null`）。
+
+```yaml
+min_daemon_protocol: 5
+operations:
+  - { name: notes.list,   method: GET,    path: /notes,      access: read }
+  - { name: notes.create, method: POST,   path: /notes,      access: write }
+  - { name: notes.purge,  method: DELETE, path: "/notes/{id}", access: confirm, summary: 永久删除一条笔记 }
+```
+
+CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已撤回的 #2354 `cli/os_call.rs:12-36` 的 `OS_CALL_OPS`），应读 `GET /api/v1/os` 的 `operations`。
 
 ## 甲.7 裁决记录
 
@@ -131,6 +158,7 @@
 | J-6 | 2026-12-28 | 外部团队签名的模块包 | 丁问题 3 | 按现标准（甲.3），不改 | 外部团队不能声明常驻服务，只能做领域包 | 无 |
 | J-7 | 2026-12-28 | 方舟、Open Design、WeKnora Lite | 甲.1 叫法、甲.9 | 改标准（已写入甲.1、甲.9） | 作者：方舟这类「用的时候打开，不用的时候关闭，不应该占内存」。形态 2 对人分两个名字：常驻服务（`background`）与按需服务（`on_demand`）；`on_demand` 增加「空闲 10 分钟自动停」。机制不变，仍是一种形态 | 乙.3、乙.5、乙.7；CS-4c 实现 |
 | J-8 | 2026-12-28 | AgentEar | E-1、E-2（乙.4） | 改标准（已写入甲.4、乙.4）。技术决定，由主会话代定并事后告知作者 | ① 附着模块的期望清单用精简声明，不锁清单摘要；② 能力 `speech-out` 预留给 AgentEar；③ 播报契约名 `speech-out.command/1`、耗时事件契约名 `module.timing/1`（字段见乙.4）；④ AgentEar 在内核里的存量 24 处命中一次性登记进检查脚本基线（分类 a，登记存量、非新增），按乙.4 的过渡安排删除；⑤「内部模型例外声明」（E-3）延后，单独成片 | 其他附着模块不能声明 `speech-out`；乙.4 |
+| J-9 | 2026-12-29 | 全部领域包 | 甲.6 第 8 条格式留白（乙.6） | 改标准（已写入甲.6） | 新增可选 `operations:`，`access` 三档 `read`/`write`/`confirm`；声明即关闭式（表外 404 `operation_not_declared`）；`confirm` 走现有在场确认（`Operation::ModuleConfirm`）；内核代理注入 `X-A24-Caller`；协议版本提到 5，声明者须 `min_daemon_protocol >= 5` | 没声明的模块不受影响；乙.6 Sin90、乙.8 Documents 按需改清单 |
 
 ## 甲.8 检查脚本（棘轮）
 

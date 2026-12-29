@@ -320,6 +320,29 @@ impl FirstPartyAuthority {
             None,
         );
     }
+    /// A module operation declared `access: confirm` (COMPONENT-SPEC-v1 甲.6
+    /// #8). The middleware builds `target` from the module's own table and
+    /// `summary` from the module name, its declared summary, method and path.
+    pub(crate) fn remember_module_confirm(&self, token_id: &str, target: Target, summary: String) {
+        if target.operation != Operation::ModuleConfirm {
+            return;
+        }
+        self.remember(token_id, target, summary, None);
+    }
+    /// The remembered module-confirm target for this exact request, if any.
+    /// Module paths are not on the fixed table, so `resolve_target` cannot
+    /// find them; only the middleware's own record can.
+    fn remembered_module_target(&self, token_id: &str, request: &ElevateRequest) -> Option<Target> {
+        let summaries = self.request_summaries.lock().ok()?;
+        let remembered = summaries.get(token_id)?;
+        let target = &remembered.target;
+        (remembered.expires_at > Instant::now()
+            && target.operation == Operation::ModuleConfirm
+            && target.method == request.method
+            && target.path == request.path
+            && target.body_sha256 == request.body_sha256)
+            .then(|| target.clone())
+    }
     /// Kernel consent: the summary lists the capabilities about to be stored.
     /// Kernel consent has its own precheck outside `DERIVED_ROUTES`.
     pub fn remember_kernel_consent(
@@ -397,16 +420,18 @@ impl FirstPartyAuthority {
         Some(dialog)
     }
     fn uses_remembered_summary(target: &Target) -> bool {
-        matches!(
-            target.template.as_str(),
-            "/api/v1/attached"
-                | "/api/v1/idoris/install"
-                | "/api/v1/idoris/connect"
-                | "/api/v1/skills/{id}/activate"
-                | "/api/v1/host/knowledge/bindings/{binding_id}"
-                | "/api/v1/host/knowledge/bindings/{binding_id}/credential"
-                | "/api/v1/os/{name}/kernel-consent"
-        ) || derived_route(&target.method, &target.template)
+        target.operation == Operation::ModuleConfirm
+            || matches!(
+                target.template.as_str(),
+                "/api/v1/attached"
+                    | "/api/v1/idoris/install"
+                    | "/api/v1/idoris/connect"
+                    | "/api/v1/skills/{id}/activate"
+                    | "/api/v1/host/knowledge/bindings/{binding_id}"
+                    | "/api/v1/host/knowledge/bindings/{binding_id}/credential"
+                    | "/api/v1/os/{name}/kernel-consent"
+            )
+            || derived_route(&target.method, &target.template)
     }
     pub fn set_module_surfaces(&self, surfaces: Arc<Vec<super::delegation::ModuleSurface>>) {
         if let Ok(mut slot) = self.module_surfaces.lock() {
@@ -687,7 +712,7 @@ impl FirstPartyAuthority {
                                     && *op != Operation::InboundWrite
                                     && *op != Operation::InboundIngest
                             })
-                            .chain([Operation::ModuleRoute])
+                            .chain([Operation::ModuleRoute, Operation::ModuleConfirm])
                             .collect()
                     },
                 },
@@ -961,7 +986,10 @@ impl EnrollAuthority for FirstPartyAuthority {
         if peer.bridge.is_some() {
             return Err(EnrollErrorCode::WrongRole);
         }
-        let target = resolve_target(&request)?;
+        let target = match self.remembered_module_target(id, &request) {
+            Some(target) => target,
+            None => resolve_target(&request)?,
+        };
         let challenge_id = random_capability_id()[..16].to_owned();
         let expires_at = unix_now() + GRANT_TTL;
         let deadline = Instant::now() + Duration::from_secs(GRANT_TTL);

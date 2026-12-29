@@ -6919,6 +6919,36 @@ components:
           description: "Open enum: ok | missing | unknown | not_checked."
         restart_required:
           type: boolean
+        operations:
+          description: >-
+            Operations the module manifest declares (COMPONENT-SPEC-v1 甲.6 #8).
+            null when it declares none and the whole namespace is open; a list
+            means the namespace is closed to everything else.
+          oneOf:
+            - type: array
+              items:
+                $ref: "#/components/schemas/ModuleOperation"
+            - type: "null"
+    ModuleOperation:
+      type: object
+      required: [name, method, path, access]
+      properties:
+        name:
+          type: string
+          pattern: "^[a-z][a-z0-9_.-]{0,63}$"
+        method:
+          type: string
+          enum: [GET, POST, PUT, PATCH, DELETE]
+        path:
+          type: string
+          description: "Relative to the module namespace; {param} matches exactly one path segment."
+        access:
+          type: string
+          enum: [read, write, confirm]
+          description: "read: everyday. write: everyday, a first-party shell needs the module delegation. confirm: elevated, presence confirmation on every call."
+        summary:
+          type: string
+          maxLength: 120
     TrustTeamError:
       type: object
       required: [code, message, retryable]

@@ -7,7 +7,9 @@
 //! actually mounted. Delegation records are 2b (R1); this slice only classifies.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
+use agent24_domain::operation::{ModuleOperation, OperationAccess};
 use axum::http::Method;
 
 use super::Operation;
@@ -56,7 +58,7 @@ impl LegacyElevation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RouteDecision {
     Mapped(RoutePolicy),
     /// Mounted module namespace. Level is everyday; 2a does not enforce delegation.
@@ -64,8 +66,37 @@ pub enum RouteDecision {
         operation: Operation,
         level: AssuranceLevel,
     },
+    /// A module that declares `operations`, and the entry this request matched
+    /// (COMPONENT-SPEC-v1 甲.6 #8).
+    ModuleOperation {
+        operation: Operation,
+        level: AssuranceLevel,
+        declared: DeclaredOperation,
+    },
+    /// A module that declares `operations`, and a request none of them matches.
+    OperationNotDeclared,
     UnknownPath,
     MethodNotAllowed,
+}
+
+/// The declared operations of the module that owns a namespace.
+#[derive(Clone, Debug)]
+pub struct ModuleOperations {
+    pub module: String,
+    pub namespace: String,
+    pub table: Arc<[ModuleOperation]>,
+}
+
+/// The declared entry one request matched.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeclaredOperation {
+    pub module: String,
+    pub name: String,
+    pub access: OperationAccess,
+    pub method: String,
+    /// Namespace plus the declared path, e.g. `/api/v1/notes/items/{id}`.
+    pub template: String,
+    pub summary: Option<String>,
 }
 
 const MODULE_LEVEL: AssuranceLevel = AssuranceLevel::Everyday;
@@ -309,6 +340,9 @@ pub fn assurance_level(operation: Operation) -> Option<AssuranceLevel> {
     if operation == Operation::ModuleRoute {
         return Some(MODULE_LEVEL);
     }
+    if operation == Operation::ModuleConfirm {
+        return Some(AssuranceLevel::Elevated);
+    }
     let mut level = None;
     for policy in POLICIES {
         if policy.operation != operation {
@@ -368,6 +402,51 @@ pub fn decide(
         return module_decision();
     }
     RouteDecision::UnknownPath
+}
+
+/// [`decide`], then the module's declared operations when it has them. A
+/// module without a table keeps the open namespace. `/_a24/*` is the kernel's
+/// own prefix and stays on the old decision (the proxy refuses it).
+pub fn decide_with_operations(
+    method: &Method,
+    matched_template: Option<&str>,
+    uri_path: &str,
+    module_namespaces: &BTreeSet<String>,
+    operations: Option<&ModuleOperations>,
+) -> RouteDecision {
+    let decision = decide(method, matched_template, uri_path, module_namespaces);
+    let (RouteDecision::Module { .. }, Some(ops)) = (&decision, operations) else {
+        return decision;
+    };
+    let Some(relative) = uri_path
+        .strip_prefix(ops.namespace.as_str())
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+    else {
+        return decision;
+    };
+    if agent24_domain::operation::is_reserved_path(relative) {
+        return decision;
+    }
+    let Some(op) = agent24_domain::operation::find_operation(&ops.table, method.as_str(), relative)
+    else {
+        return RouteDecision::OperationNotDeclared;
+    };
+    let (operation, level) = match op.access() {
+        OperationAccess::Confirm => (Operation::ModuleConfirm, AssuranceLevel::Elevated),
+        OperationAccess::Read | OperationAccess::Write => (Operation::ModuleRoute, MODULE_LEVEL),
+    };
+    RouteDecision::ModuleOperation {
+        operation,
+        level,
+        declared: DeclaredOperation {
+            module: ops.module.clone(),
+            name: op.name().to_owned(),
+            access: op.access(),
+            method: op.method().to_owned(),
+            template: format!("{}{}", ops.namespace, op.path()),
+            summary: op.summary().map(str::to_owned),
+        },
+    }
 }
 
 fn module_decision() -> RouteDecision {

@@ -3164,6 +3164,21 @@ export interface components {
             /** @description Open enum: ok | missing | unknown | not_checked. */
             resources: string;
             restart_required: boolean;
+            /** @description Operations the module manifest declares (COMPONENT-SPEC-v1 甲.6 #8). null when it declares none and the whole namespace is open; a list means the namespace is closed to everything else. */
+            operations?: components["schemas"]["ModuleOperation"][] | null;
+        };
+        ModuleOperation: {
+            name: string;
+            /** @enum {string} */
+            method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+            /** @description Relative to the module namespace; {param} matches exactly one path segment. */
+            path: string;
+            /**
+             * @description read: everyday. write: everyday, a first-party shell needs the module delegation. confirm: elevated, presence confirmation on every call.
+             * @enum {string}
+             */
+            access: "read" | "write" | "confirm";
+            summary?: string;
         };
         TrustTeamError: {
             /** @enum {string} */

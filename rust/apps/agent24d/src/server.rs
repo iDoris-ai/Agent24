@@ -228,6 +228,10 @@ async fn establish_module_delegation(
 mod first_party_http_tests;
 
 #[cfg(test)]
+#[path = "tests/module_operations_http.rs"]
+mod module_operations_http_tests;
+
+#[cfg(test)]
 #[path = "tests/elevation_summaries_http.rs"]
 mod elevation_summaries_http_tests;
 

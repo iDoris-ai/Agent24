@@ -84,6 +84,9 @@ pub enum Operation {
     /// Make sure an installed component is running, and hold or release a use lease
     /// on it. Everyday: it runs only what an embedded lock pins and never installs.
     ComponentEnsure,
+    /// A module operation declared `access: confirm` (COMPONENT-SPEC-v1 甲.6
+    /// #8). Elevated: every call needs a presence confirmation.
+    ModuleConfirm,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -171,6 +174,7 @@ impl Operation {
             Self::ConfigRead => "config.read",
             Self::ConsentRevoke => "consent.revoke",
             Self::ModuleRoute => "module.route",
+            Self::ModuleConfirm => "module.confirm",
             Self::PresenceRead => "presence.read",
             Self::PresenceDecide => "presence.decide",
             Self::IdorisRead => "idoris.read",
@@ -255,6 +259,7 @@ impl Operation {
             "comm.write" => Self::CommWrite,
             "module.read" => Self::ModuleRead,
             "module.route" => Self::ModuleRoute,
+            "module.confirm" => Self::ModuleConfirm,
             "presence.read" => Self::PresenceRead,
             "presence.decide" => Self::PresenceDecide,
             "idoris.read" => Self::IdorisRead,

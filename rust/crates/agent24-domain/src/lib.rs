@@ -80,6 +80,7 @@
 
 pub mod http;
 pub mod memory;
+pub mod operation;
 pub mod tool;
 
 use std::collections::BTreeSet;
@@ -436,7 +437,9 @@ pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 /// 3 (K1-6a-G §2.6): tools may declare `resource_kinds`. 4 (§2.5.1, A5c):
 /// the module stops by reference, so it may hold tool grants. `ab/kernel`
 /// had these as 2 and 3 until `main`'s 2 was merged into it.
-pub const DAEMON_PROTOCOL_VERSION: u32 = 4;
+/// 5 (COMPONENT-SPEC-v1 甲.6 #8): manifests may declare `operations`, and the
+/// kernel sends `X-A24-Caller` on proxied requests.
+pub const DAEMON_PROTOCOL_VERSION: u32 = 5;
 
 /// The first protocol whose kernels read `tools[].resource_kinds`. A manifest
 /// that declares the field must require at least this, so an older kernel
@@ -450,6 +453,9 @@ const _: () = assert!(RESOURCE_KINDS_PROTOCOL <= DAEMON_PROTOCOL_VERSION);
 /// `epoch` notice never stops work a newer grant let in (#1202 G6).
 pub const GRANT_END_REFS_PROTOCOL: u32 = 4;
 const _: () = assert!(GRANT_END_REFS_PROTOCOL <= DAEMON_PROTOCOL_VERSION);
+
+pub use operation::OPERATIONS_PROTOCOL;
+const _: () = assert!(OPERATIONS_PROTOCOL <= DAEMON_PROTOCOL_VERSION);
 
 /// The wire shape of `domain-os.yml`. PRIVATE, and the only MANIFEST type that
 /// derives `Deserialize`, so a caller cannot skip validation by deserializing
@@ -510,6 +516,10 @@ struct RawManifest {
     /// empty one.
     #[serde(default)]
     notifies: Option<Vec<String>>,
+    /// COMPONENT-SPEC-v1 甲.6 #8. `None` when the key is omitted: the
+    /// namespace stays open. Validated by [`operation::validate_operations`].
+    #[serde(default)]
+    operations: Option<Vec<operation::RawOperation>>,
     /// Declared here ONLY so `deny_unknown_fields` does not reject the very
     /// fields step one just read. Their values are consumed by
     /// [`ManifestEnvelope`]; re-reading them here would be reading the same
@@ -583,6 +593,8 @@ pub struct DomainOsManifest {
     provides: Vec<CapabilityProvide>,
     /// `None` when the manifest omitted `notifies`.
     notifies: Option<Vec<String>>,
+    /// `None` when the manifest omitted `operations` (open namespace).
+    operations: Option<Vec<operation::ModuleOperation>>,
     /// The kernel protocol the manifest requires; 0 when it names none.
     min_daemon_protocol: u64,
     integrity: Option<PackageIntegrity>,
@@ -1080,6 +1092,19 @@ impl DomainOsManifest {
             )));
         }
         let tools = tool::validate_tools(raw.tools)?;
+        // Same gate as `resource_kinds`: an older kernel must refuse the
+        // manifest by version, never by an unknown field.
+        if raw.operations.is_some() && min_protocol.unwrap_or(0) < u64::from(OPERATIONS_PROTOCOL) {
+            return Err(DomainError::Manifest(format!(
+                "operations requires min_daemon_protocol >= {OPERATIONS_PROTOCOL} \
+                 (this manifest says {})",
+                min_protocol.unwrap_or(0)
+            )));
+        }
+        let operations = raw
+            .operations
+            .map(operation::validate_operations)
+            .transpose()?;
         let qualified: std::collections::BTreeSet<String> = tools
             .iter()
             .map(|t| format!("{}.{}", raw.name, t.operation()))
@@ -1124,6 +1149,7 @@ impl DomainOsManifest {
             tools,
             provides,
             notifies: raw.notifies,
+            operations,
             min_daemon_protocol: min_protocol.unwrap_or(0),
             integrity: raw.integrity.map(|integrity| PackageIntegrity {
                 manifest: integrity.manifest,
@@ -1271,6 +1297,13 @@ impl DomainOsManifest {
     /// list; an empty slice declares none.
     pub fn notifies(&self) -> Option<&[String]> {
         self.notifies.as_deref()
+    }
+
+    /// Declared operations (COMPONENT-SPEC-v1 甲.6 #8). `None` means the
+    /// manifest omitted the key and the namespace stays open; `Some` is a
+    /// closed list.
+    pub fn operations(&self) -> Option<&[operation::ModuleOperation]> {
+        self.operations.as_deref()
     }
 
     /// Whether the module speaks the protocol that grants need (K1-6a-G
