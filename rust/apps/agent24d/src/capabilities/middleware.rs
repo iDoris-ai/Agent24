@@ -118,6 +118,34 @@ async fn legacy_auth(state: AppState, req: Request<Body>, next: Next) -> Respons
                 "Operation not allowed in this auth mode",
             );
         }
+        // Declared module operations apply here too: the table is closed, and
+        // the shared token cannot prove presence, so `confirm` is unavailable.
+        let caller = match legacy_module_decision(&state, &req) {
+            Some(crate::capabilities::RouteDecision::OperationNotDeclared) => {
+                return operation_not_declared();
+            }
+            Some(crate::capabilities::RouteDecision::ModuleOperation { declared, .. })
+                if declared.access == agent24_domain::operation::OperationAccess::Confirm =>
+            {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    "elevation_unavailable",
+                    "Legacy tokens cannot elevate. Use an enrolled first-party session or the desktop host.",
+                );
+            }
+            Some(crate::capabilities::RouteDecision::ModuleOperation { declared, .. }) => {
+                Some(caller_value("legacy", "everyday", Some(&declared.name)))
+            }
+            Some(crate::capabilities::RouteDecision::Module { .. }) => {
+                Some(caller_value("legacy", "everyday", None))
+            }
+            _ => None,
+        };
+        let mut req = req;
+        if let Some(caller) = caller {
+            req.extensions_mut()
+                .insert(agent24_os_proto::proxy::KernelCaller(caller));
+        }
         next.run(req).await
     } else {
         error_response(
@@ -125,6 +153,52 @@ async fn legacy_auth(state: AppState, req: Request<Body>, next: Next) -> Respons
             "unauthorized",
             "Missing or invalid bearer token",
         )
+    }
+}
+
+/// The route decision for a module path, with its declared operations, in
+/// legacy mode. `None` for a path that is not a module route.
+fn legacy_module_decision(
+    state: &AppState,
+    req: &Request<Body>,
+) -> Option<crate::capabilities::RouteDecision> {
+    let path = req.uri().path();
+    let matched = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|matched| matched.as_str());
+    let (matched, namespaces) =
+        crate::late_adopt::decide_view(&state.late_board, &state.module_namespaces, path, matched);
+    let operations = state.late_board.module_operations(&state.os_reports, path);
+    let decision = crate::capabilities::decide_with_operations(
+        req.method(),
+        matched,
+        path,
+        &namespaces,
+        operations.as_ref(),
+    );
+    matches!(
+        decision,
+        crate::capabilities::RouteDecision::Module { .. }
+            | crate::capabilities::RouteDecision::ModuleOperation { .. }
+            | crate::capabilities::RouteDecision::OperationNotDeclared
+    )
+    .then_some(decision)
+}
+
+fn operation_not_declared() -> Response {
+    error_response(
+        StatusCode::NOT_FOUND,
+        "operation_not_declared",
+        "This module does not declare that operation",
+    )
+}
+
+/// The `X-A24-Caller` value (COMPONENT-SPEC-v1 甲.6 #8).
+fn caller_value(audience: &str, assurance: &str, op: Option<&str>) -> String {
+    match op {
+        Some(op) => format!("shell; audience={audience}; assurance={assurance}; op={op}"),
+        None => format!("shell; audience={audience}; assurance={assurance}"),
     }
 }
 
@@ -168,7 +242,20 @@ async fn capability_auth(state: AppState, req: Request<Body>, next: Next) -> Res
         &path,
         matched.as_deref(),
     );
-    match crate::capabilities::decide(&method, matched_for_decide, &path, &namespaces) {
+    let operations = state.late_board.module_operations(&state.os_reports, &path);
+    match crate::capabilities::decide_with_operations(
+        &method,
+        matched_for_decide,
+        &path,
+        &namespaces,
+        operations.as_ref(),
+    ) {
+        crate::capabilities::RouteDecision::OperationNotDeclared => {
+            if let Some(denied) = capability_token_rejected(&state, &req) {
+                return finish_rejection(&state, denied).await;
+            }
+            operation_not_declared()
+        }
         crate::capabilities::RouteDecision::UnknownPath => {
             if let Some(denied) = capability_token_rejected(&state, &req) {
                 return finish_rejection(&state, denied).await;
@@ -194,12 +281,30 @@ async fn capability_auth(state: AppState, req: Request<Body>, next: Next) -> Res
                 policy.operation,
                 policy.template,
                 &method,
+                None,
             )
             .await
         }
         crate::capabilities::RouteDecision::Module { operation, .. } => {
             let template = matched.as_deref().unwrap_or("");
-            authorize(&state, req, next, operation, template, &method).await
+            authorize(&state, req, next, operation, template, &method, None).await
+        }
+        crate::capabilities::RouteDecision::ModuleOperation {
+            operation,
+            declared,
+            ..
+        } => {
+            let template = declared.template.clone();
+            authorize(
+                &state,
+                req,
+                next,
+                operation,
+                &template,
+                &method,
+                Some(&declared),
+            )
+            .await
         }
     }
 }
@@ -348,6 +453,8 @@ async fn finish_rejection(state: &AppState, rejection: TokenRejection) -> Respon
     rejection.response
 }
 
+/// `declared`: the module operation this request matched, when the module
+/// declares a table (COMPONENT-SPEC-v1 甲.6 #8).
 async fn authorize(
     state: &AppState,
     mut req: Request<Body>,
@@ -355,7 +462,24 @@ async fn authorize(
     operation: crate::capabilities::Operation,
     template: &str,
     method: &Method,
+    declared: Option<&crate::capabilities::DeclaredOperation>,
 ) -> Response {
+    use agent24_domain::operation::OperationAccess;
+    let module_route = matches!(
+        operation,
+        crate::capabilities::Operation::ModuleRoute | crate::capabilities::Operation::ModuleConfirm
+    );
+    // Delegation: a declared `write`, or any non-read method on a module
+    // without a table (today's rule, unchanged).
+    let needs_delegation = match declared {
+        Some(declared) => declared.access == OperationAccess::Write,
+        None => {
+            operation == crate::capabilities::Operation::ModuleRoute
+                && method != Method::GET
+                && method != Method::HEAD
+        }
+    };
+    let mut assurance = "everyday";
     let Some(store) = state.capabilities.as_ref() else {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -410,7 +534,7 @@ async fn authorize(
             // host-only / module routes are not on the list.
             if authorization.claims.audience == crate::capabilities::Audience::ComponentRuntime
                 && (host_only_route(method, req.uri().path())
-                    || operation == crate::capabilities::Operation::ModuleRoute
+                    || module_route
                     || !crate::capabilities::component_route_permitted(method, template))
             {
                 crate::capabilities::bridge::write_component_denial(
@@ -426,10 +550,9 @@ async fn authorize(
             // parent's full authority and must keep reaching module routes
             // (desktop documents/knowledge) without a delegation record.
             if authorization.claims.audience == crate::capabilities::Audience::FirstPartyShell
-                && operation == crate::capabilities::Operation::ModuleRoute
-                && method != Method::GET
-                && method != Method::HEAD
+                && needs_delegation
             {
+                assurance = "delegated";
                 let path = req.uri().path();
                 let delegated = if let Some(surface) =
                     state.module_surfaces.iter().find(|surface| {
@@ -668,6 +791,40 @@ async fn authorize(
                                 }
                             }
                         }
+                    } else if let Some(declared) =
+                        declared.filter(|declared| declared.access == OperationAccess::Confirm)
+                    {
+                        // A query is none of what a grant binds (refused
+                        // below), so none is remembered.
+                        let query = req.uri().query().is_some();
+                        let request_path = req.uri().path().to_owned();
+                        let Ok(bytes) = axum::body::to_bytes(
+                            req.into_body(),
+                            agent24_domain::http::MAX_BODY_BYTES,
+                        )
+                        .await
+                        else {
+                            return error_response(
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                "payload_too_large",
+                                "Request body exceeds limit",
+                            );
+                        };
+                        if !query && let Some(authority) = &state.first_party {
+                            authority.remember_module_confirm(
+                                &authorization.claims.capability_id,
+                                crate::capabilities::first_party::Target {
+                                    operation,
+                                    method: method.to_string(),
+                                    template: template.to_owned(),
+                                    path: request_path.clone(),
+                                    body_sha256: crate::capabilities::first_party::body_digest(
+                                        &bytes,
+                                    ),
+                                },
+                                module_confirm_summary(declared, method, &request_path),
+                            );
+                        }
                     } else if crate::capabilities::first_party::derived_route(
                         method.as_str(),
                         template,
@@ -807,7 +964,26 @@ async fn authorize(
                                 consumed.approved_scope,
                             ));
                     }
+                    assurance = "elevated";
                 }
+            }
+            if module_route {
+                let audience = match authorization.claims.audience {
+                    crate::capabilities::Audience::ProductHost => {
+                        // The host's own authority satisfies every level.
+                        if operation == crate::capabilities::Operation::ModuleConfirm {
+                            assurance = "elevated";
+                        }
+                        "product_host"
+                    }
+                    _ => "first_party_shell",
+                };
+                req.extensions_mut()
+                    .insert(agent24_os_proto::proxy::KernelCaller(caller_value(
+                        audience,
+                        assurance,
+                        declared.map(|declared| declared.name.as_str()),
+                    )));
             }
             req.extensions_mut().insert(authorization);
             next.run(req).await
@@ -845,6 +1021,27 @@ async fn authorize(
             .await
         }
     }
+}
+
+/// The dialog text for a `confirm` module operation: the module name, its
+/// declared summary, then method and quoted path. A path that cannot be shown
+/// as-is is shown as the declared template.
+fn module_confirm_summary(
+    declared: &crate::capabilities::DeclaredOperation,
+    method: &Method,
+    path: &str,
+) -> String {
+    // Quoted like every request value a dialog shows (`shown`). The template
+    // is the manifest's, already restricted to plain characters.
+    let shown = crate::capabilities::first_party::shown(path)
+        .unwrap_or_else(|| format!("\"{}\"", declared.template));
+    format!(
+        "{}: {} ({} {})",
+        declared.module,
+        declared.summary.as_deref().unwrap_or(&declared.name),
+        method,
+        shown
+    )
 }
 
 /// Constant-time comparison — a timing oracle on a localhost token is a small

@@ -397,6 +397,39 @@ impl LateBoard {
             .cloned()
     }
 
+    /// The declared operations of the module whose namespace holds `path`,
+    /// startup rows and adopted rows alike (a late row replaces a startup row
+    /// of the same name, as in [`Self::reports`]). `None`: no such module, or
+    /// it declares none.
+    #[must_use]
+    pub(crate) fn module_operations(
+        &self,
+        startup: &[crate::domain::MountReport],
+        path: &str,
+    ) -> Option<crate::capabilities::ModuleOperations> {
+        let routed = |report: &&crate::domain::MountReport| {
+            path_in_namespace(path, &report.namespace)
+                && !matches!(
+                    report.outcome,
+                    crate::domain::MountOutcome::Refused(_)
+                        | crate::domain::MountOutcome::RefusedFor(..)
+                )
+        };
+        let inner = self.lock();
+        let report = inner.reports.values().find(routed).or_else(|| {
+            startup
+                .iter()
+                .filter(|report| !inner.reports.contains_key(&report.name))
+                .find(routed)
+        })?;
+        let table = report.d9.as_ref()?.operations.clone()?;
+        Some(crate::capabilities::ModuleOperations {
+            module: report.name.clone(),
+            namespace: report.namespace.clone(),
+            table,
+        })
+    }
+
     #[must_use]
     pub fn surface_for_path(&self, path: &str) -> Option<ModuleSurface> {
         self.lock()
