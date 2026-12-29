@@ -32,7 +32,7 @@ use ComponentState::{
 pub enum Form {
     /// iDoris serve, Hyphae daemon, domain OS packages: the whole set.
     Resident,
-    /// Open Design: whole set; installation is reported by the desktop.
+    /// A sidecar the desktop owns (WeKnora Lite): whole set; the desktop reports the state.
     Sidecar,
     /// Per-call CLI: no running states.
     Cli,
@@ -119,21 +119,6 @@ pub fn from_sidecar(state: &str) -> Option<ComponentState> {
         "degraded" => Degraded,
         "stopping" => Stopping,
         "failed" => Failed,
-        _ => return None,
-    })
-}
-
-/// `OpenDesignComponentState` (`open-design-component.ts`), with the `reason` D5 attaches
-/// to `unavailable`. `downloading` and `verifying` are not in D5's table and map to nothing
-/// here; the desktop reports the D5 state itself.
-#[must_use]
-pub fn from_open_design(state: &str) -> Option<(ComponentState, Option<&'static str>)> {
-    Some(match state {
-        "not-installed" => (Absent, None),
-        "paused" => (Installing, None),
-        "installed" => (Installed, None),
-        "failed" => (Failed, None),
-        "unavailable" => (Absent, Some("unavailable")),
         _ => return None,
     })
 }

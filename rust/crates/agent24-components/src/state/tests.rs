@@ -141,16 +141,6 @@ fn the_mapping_table_rows() {
         assert_eq!(from_sidecar(s), Some(want), "{s}");
     }
     assert_eq!(from_sidecar("paused"), None);
-    // OpenDesignComponentState
-    assert_eq!(from_open_design("not-installed"), Some((Absent, None)));
-    assert_eq!(from_open_design("paused"), Some((Installing, None)));
-    assert_eq!(from_open_design("installed"), Some((Installed, None)));
-    assert_eq!(from_open_design("failed"), Some((Failed, None)));
-    assert_eq!(
-        from_open_design("unavailable"),
-        Some((Absent, Some("unavailable")))
-    );
-    assert_eq!(from_open_design("downloading"), None);
 }
 
 #[test]
