@@ -238,6 +238,40 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
     }
 }
 
+/// The desktop-reported rows come from the identity directory, not from names
+/// in the daemon: a fixture id reserved as `desktop_reported` gets its own row.
+#[tokio::test]
+async fn desktop_reported_rows_follow_the_identity_directory() {
+    use agent24_components::identity::Reserved;
+    let (mut state, ..) = server_tests::capability_state().await;
+    let fixture = Reserved::from_expected_json(
+        r#"{"id": "desktop-fixture", "origin": "desktop_reported"}"#,
+        "test fixture",
+    )
+    .unwrap();
+    state.identity = Arc::new(IdentityDirectory::from_sources(
+        state
+            .identity
+            .all_reserved()
+            .cloned()
+            .chain(std::iter::once(fixture)),
+    ));
+    let items = collect(&state, Instant::now()).await;
+    let sidecars: Vec<_> = items
+        .iter()
+        .filter(|i| i.form == Form::Sidecar)
+        .map(|i| (i.id.as_str(), i.reason.as_deref()))
+        .collect();
+    assert_eq!(
+        sidecars,
+        [
+            ("desktop-fixture", Some("not_reported")),
+            ("open-design", Some("not_reported")),
+            ("weknora-lite", Some("not_reported")),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn ark_rejects_desktop_reports_and_keeps_kernel_state() {
     let (app, host, ..) = app().await;

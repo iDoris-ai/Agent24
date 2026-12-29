@@ -1306,8 +1306,13 @@ async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
     items.push(documents_item(state, &reports));
     items.extend(os_module_items(state, &reports));
     items.push(knowledge_item(&state.knowledge_host, now).await);
-    items.push(desktop_item(state, "open-design", now));
-    items.push(desktop_item(state, "weknora-lite", now));
+    items.extend(
+        state
+            .identity
+            .ids_with_origin(OriginKind::DesktopReported)
+            .into_iter()
+            .map(|id| desktop_item(state, id, now)),
+    );
     items.extend(resident_items(state));
     items.extend(mcp_items(state));
     dedupe_component_ids(&mut items);

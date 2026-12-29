@@ -289,8 +289,6 @@
   {"file":"rust/apps/agent24d/src/component_routes.rs","rule":"identifier","id":"idoris","snippet":"let mut items = vec![idoris_item(state).await, hyphae_item(state)];","category":"a","reason":"乙.9 iDoris 组件状态与专用接口"},
   {"file":"rust/apps/agent24d/src/component_routes.rs","rule":"identifier","id":"hyphae","snippet":"let mut items = vec![idoris_item(state).await, hyphae_item(state)];","category":"a","reason":"乙.10 Hyphae 组件状态与专用接口"},
   {"file":"rust/apps/agent24d/src/component_routes.rs","rule":"identifier","id":"documents","snippet":"items.push(documents_item(state, &reports));","category":"a","reason":"乙.8 Documents 组件状态与专用接口"},
-  {"file":"rust/apps/agent24d/src/component_routes.rs","rule":"literal","id":"open-design","snippet":"items.push(desktop_item(state, \"open-design\", now));","category":"b1","reason":"乙.5 Open Design 组件目录按固定身份查找或补行"},
-  {"file":"rust/apps/agent24d/src/component_routes.rs","rule":"literal","id":"weknora-lite","snippet":"items.push(desktop_item(state, \"weknora-lite\", now));","category":"b1","reason":"乙.7 WeKnora Lite 组件目录按固定身份查找或补行"},
   {"file":"rust/apps/agent24d/src/default_model.rs","rule":"identifier","id":"idoris","snippet":"const IDORIS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);","category":"a","reason":"乙.9 iDoris 默认模型与宿主状态联动"},
   {"file":"rust/apps/agent24d/src/default_model.rs","rule":"identifier","id":"idoris","snippet":"const IDORIS_POLL_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);","category":"a","reason":"乙.9 iDoris 默认模型与宿主状态联动"},
   {"file":"rust/apps/agent24d/src/default_model.rs","rule":"identifier","id":"idoris","snippet":"pub(crate) async fn seed_from_idoris(","category":"a","reason":"乙.9 iDoris 默认模型与宿主状态联动"},
