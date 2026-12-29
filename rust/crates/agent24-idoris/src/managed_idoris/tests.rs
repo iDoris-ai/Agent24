@@ -260,7 +260,7 @@ async fn restart_waits_for_ready_before_loading_secret_and_building_gateway() {
     assert!(futures::poll!(&mut restore).is_pending());
     assert_eq!(secrets.reads.load(Ordering::SeqCst), 0);
     assert_eq!(server.1.health.load(Ordering::SeqCst), 1);
-    assert!(router.idoris_gateway().is_err());
+    assert!(router.model_gateway().is_err());
     ready.0.notify_one();
     assert!(restore.await.unwrap());
     assert_eq!(secrets.reads.load(Ordering::SeqCst), 1);
@@ -289,7 +289,7 @@ async fn cancelled_restart_stays_disconnected_without_secret_read() {
         Err(ModelError::Cancelled)
     ));
     assert_eq!(secrets.reads.load(Ordering::SeqCst), 0);
-    assert!(router.idoris_gateway().is_err());
+    assert!(router.model_gateway().is_err());
 }
 
 #[tokio::test]
@@ -342,5 +342,5 @@ async fn locked_keychain_on_restart_keeps_gateway_blocked() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("unlock Keychain"));
-    assert!(router.idoris_gateway().is_err());
+    assert!(router.model_gateway().is_err());
 }

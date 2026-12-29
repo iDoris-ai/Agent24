@@ -103,6 +103,44 @@ pub(super) async fn ensure(
     Ok(())
 }
 
+/// `components discover`: one line `id state started|already-starting`, or the JSON
+/// body. Everyday, so there is no presence prompt.
+pub(super) async fn discover(ep: &Endpoint, id: &str, json: bool) -> Result<(), String> {
+    let reply = super::send_elevating(
+        ep,
+        Method::POST,
+        &format!("/api/v1/components/{id}/discover"),
+        None,
+        Duration::from_secs(15),
+        false,
+    )
+    .await
+    .map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    let body = reply.json_value().await;
+    if !status.is_success() {
+        return Err(format!(
+            "daemon returned {status}: {}",
+            body["error"]["message"].as_str().unwrap_or("no message")
+        ));
+    }
+    if json {
+        println!("{body}");
+        return Ok(());
+    }
+    println!(
+        "{} {} {}",
+        body["id"].as_str().unwrap_or("?"),
+        body["state"].as_str().unwrap_or("?"),
+        if body["started"] == true {
+            "started"
+        } else {
+            "already-starting"
+        }
+    );
+    Ok(())
+}
+
 pub(super) async fn run(action: ContentAction, json: bool) -> Result<(), String> {
     let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
     let result = execute(&ep, action, json).await;

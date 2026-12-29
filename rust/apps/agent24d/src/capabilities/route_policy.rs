@@ -151,6 +151,10 @@ const POLICIES: &[RoutePolicy] = &[
     // Ensure takes a component id and a lease id, nothing else. It starts only an
     // installed component from its embedded lock; installing stays elevated.
     row("POST", "/api/v1/components/{id}/ensure", Operation::ComponentEnsure, AssuranceLevel::Everyday),
+    // D③-S3: re-runs what the daemon does unasked at boot for a server the user
+    // already configured in mcp.json (start it, tools/list). Takes only the
+    // component id; nothing is installed and no configuration changes.
+    row("POST", "/api/v1/components/{id}/discover", Operation::ComponentEnsure, AssuranceLevel::Everyday),
     row("GET", "/api/v1/components/{id}/content", Operation::ComponentsRead, AssuranceLevel::Everyday),
     // Download and cancel accept only a component id and a content id, never a URL.
     // The component's lock fixes the source URL and filename, and writes stay in

@@ -278,6 +278,8 @@ fn section_3_rows_match_operation_and_level() {
     // report. Read is everyday for any audience but Creative; report is host-only at the route.
     for (method, path, operation) in [
         ("POST", "/components/{id}/ensure", "ComponentEnsure"),
+        // D③-S3: an MCP server's discovery, the same class as ensure.
+        ("POST", "/components/{id}/discover", "ComponentEnsure"),
         ("GET", "/components/{id}/content", "ComponentsRead"),
         (
             "POST",
