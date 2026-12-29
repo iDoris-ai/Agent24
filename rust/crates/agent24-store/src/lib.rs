@@ -72,6 +72,7 @@ mod inbound;
 mod inbound_scrub;
 mod kernel_consents;
 mod legacy_recovery;
+mod mcp_tool_catalog;
 mod message_origin;
 mod model_call_timings;
 mod module_approvals;
@@ -157,6 +158,7 @@ pub use kernel_consents::KernelConsentRow;
 pub use legacy_recovery::{
     LegacyRecoveryHold, RecoveryDecisionEffect, RecoveryState, recovery_decision_effect,
 };
+pub use mcp_tool_catalog::McpCatalogRow;
 pub use message_origin::{
     MESSAGE_ORIGIN_SCHEMA_VERSION, MessageOrigin, MessageOriginLookup, OriginatedRunMessage,
     SnapshotRunMessage, StoredMessageOrigin, message_instance_digest,
