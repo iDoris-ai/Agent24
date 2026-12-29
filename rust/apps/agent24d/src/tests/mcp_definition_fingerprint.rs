@@ -100,7 +100,7 @@ struct World {
 /// One start of the daemon's tool side: the mounted server, a registry over
 /// the override set loaded from the database, and a fresh broker.
 struct Running {
-    _servers: Vec<Arc<agent24_mcp::McpServer>>,
+    _servers: Vec<Arc<agent24_mcp::LazyServer>>,
     tools: Arc<ToolRegistry>,
     broker: StdArc<ApprovalBroker>,
     cancel: CancellationToken,
@@ -222,7 +222,7 @@ impl World {
             enabled: true,
         };
         let (servers, mounted, _roster) =
-            crate::mcp::mount(std::slice::from_ref(&target), &cancel).await;
+            crate::mcp::mount_now(std::slice::from_ref(&target), &cancel).await;
         assert_eq!(servers.len(), 1, "the fixture server must start");
         let overrides = StdArc::new(RiskOverrideStore::load(&self.state.store).await.unwrap());
         let broker = ApprovalBroker::new(

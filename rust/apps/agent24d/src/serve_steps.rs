@@ -544,7 +544,7 @@ pub(super) async fn register_startup_tools(
     crate::consent_routes::ModuleToolCards,
     StdArc<dyn agent24_domain::tool::ModuleToolAdvertView>,
     StdArc<agent24_knowledge::host::KnowledgeHostRegistry>,
-    Vec<Arc<agent24_mcp::McpServer>>,
+    Vec<Arc<agent24_mcp::LazyServer>>,
     Arc<crate::mcp::McpRoster>,
 ) {
     // M-E/E1b: mount external MCP servers from ~/.agent24/mcp.json and register
@@ -685,7 +685,10 @@ pub(super) async fn register_startup_tools(
                 if targets.is_empty() {
                     (Vec::new(), Arc::new(crate::mcp::McpRoster::default()))
                 } else {
-                    let (servers, mcp_tools, roster) = crate::mcp::mount(&targets, &cancel).await;
+                    // D③-S2: never waits for a server; see `crate::mcp::mount`.
+                    let catalog = crate::mcp::load_catalog(store).await;
+                    let (servers, mcp_tools, roster) =
+                        crate::mcp::mount(&targets, &catalog, Some(store.clone()), &cancel);
                     for tool in mcp_tools {
                         tools = tools.with(tool);
                     }
@@ -851,7 +854,7 @@ pub(super) async fn assemble_app_state(
     shutdown: &Shutdown,
     guardian: Option<StdArc<agent24_policy::guardian::Guardian>>,
     memory: Option<agent24_agent::SessionMemory>,
-    mcp_servers: Vec<Arc<agent24_mcp::McpServer>>,
+    mcp_servers: Vec<Arc<agent24_mcp::LazyServer>>,
     packages_root: &Arc<std::path::PathBuf>,
     params: &crate::lifecycle::Params,
     config_warnings: &[String],
@@ -933,6 +936,12 @@ pub(super) async fn assemble_app_state(
     // Before any clone into the router. `AppState::new` starts this empty so
     // tests that never mount MCP keep an empty roster.
     state.mcp_roster = mcp_roster;
+    // D③-S2: servers with nothing cached connect in the background; tools a
+    // `tools/list` adds later are admitted to this same registry.
+    let registry = Arc::clone(&state.tools);
+    state.mcp_roster.start_uncached(Box::new(move |tool| {
+        registry.register_shared_module_tool(tool)
+    }));
     state.knowledge_host = knowledge_host;
     state.managed_idoris = managed_idoris;
     state.idoris_host = idoris_host;
