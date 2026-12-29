@@ -20,7 +20,13 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub const MAX_UNPACKED_BYTES: u64 = crate::integrity::MAX_PAYLOAD_BYTES;
+/// Unpacked cap for a locked component archive (resident services, J-9 in
+/// COMPONENT-SPEC-v1 甲.7). Domain packages keep `integrity::MAX_PAYLOAD_BYTES`.
+pub const MAX_UNPACKED_BYTES: u64 = 1024 * 1024 * 1024;
+/// The request carries the lock's whole `files` list and the reply a digest per
+/// file; a package of ~14k files needs about 1.3 MB and 2.5 MB respectively.
+const MAX_CHILD_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CHILD_REPLY_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
@@ -171,14 +177,13 @@ impl InstalledVersion {
             .ok_or(InstallError::UnsupportedPlatform)?;
         validate_files(asset)?;
         let cancel = CancellationToken::new();
-        let bytes = read_archive_bytes(open_regular(&archive.path)?, &asset.sha256, &cancel)?;
         let request = ChildRequest {
             sha256: asset.sha256.clone(),
             staging: PathBuf::new(),
             files: asset.files.clone(),
             limit: MAX_UNPACKED_BYTES,
         };
-        let expected = scan_archive(&request, &bytes, false, &cancel)?;
+        let expected = scan_pinned_archive(&archive.path, &request, &cancel)?;
         verify_tree(directory, &expected, &asset.executables, true, &cancel)?;
         verify_signatures_as(directory, lock, platform, asset, signature, mode, embedded)?;
         Ok(Self {
@@ -357,14 +362,10 @@ fn install_blocking(
     if !hash_matches(&archive.sha256, &asset.sha256) {
         return Err(InstallError::HashMismatch("archive".into()));
     }
-    // Open the untrusted path exactly once without following links, then keep
-    // a bounded immutable snapshot of that fd's bytes. Hashing, parent scanning
-    // and the child's pipe input all use this same snapshot, so path swaps or
-    // in-place writes cannot change the bytes extracted after verification.
-    let bytes = read_archive_bytes(open_regular(&archive.path)?, &asset.sha256, cancel)?;
     let version = root.join(version_name);
     if fs::symlink_metadata(&version).is_ok() {
-        let expected = scan_archive(&request, &bytes, false, cancel)?;
+        // Nothing is extracted: one streamed pass hashes and scans the same bytes.
+        let expected = scan_pinned_archive(&archive.path, &request, cancel)?;
         verify_tree(&version, &expected, &asset.executables, true, cancel)?;
         verify_signatures_as(
             &version,
@@ -382,6 +383,11 @@ fn install_blocking(
             manifest: expected,
         });
     }
+    // Open the untrusted path exactly once without following links, then keep
+    // a bounded immutable snapshot of that fd's bytes. Hashing, parent scanning
+    // and the child's pipe input all use this same snapshot, so path swaps or
+    // in-place writes cannot change the bytes extracted after verification.
+    let bytes = read_archive_bytes(open_regular(&archive.path)?, &asset.sha256, cancel)?;
     let available = (opts.available_space)(&root).map_err(InstallError::SpaceUnknown)?;
     check_cancel(cancel)?;
     let compressed = bytes.len() as u64;
@@ -404,7 +410,7 @@ fn install_blocking(
     };
     // Derive authoritative sizes and hashes from the pinned archive, never an
     // editable receipt in the installed directory or an untrusted child reply.
-    let expected = scan_archive(&request, &bytes, false, cancel)?;
+    let expected = scan_archive(&request, bytes.as_slice(), false, cancel)?;
     let extracted = invoke_child(opts, &request, &bytes, cancel)?;
     if extracted != expected {
         return Err(InstallError::HashMismatch("child manifest".into()));
@@ -511,7 +517,7 @@ fn invoke_child(
         .map_err(|e| InstallError::ChildFailed(e.to_string()))?;
     let written = (|| {
         let input = serde_json::to_vec(request).map_err(io::Error::other)?;
-        if input.len() > 64 * 1024 {
+        if input.len() > MAX_CHILD_REQUEST_BYTES {
             return Err(violation("child request too large"));
         }
         let mut stdin = child
@@ -553,7 +559,9 @@ fn invoke_child(
     check_cancel(cancel)?;
     reply_file.rewind()?;
     let mut output = Vec::new();
-    reply_file.take(128 * 1024).read_to_end(&mut output)?;
+    reply_file
+        .take(MAX_CHILD_REPLY_BYTES)
+        .read_to_end(&mut output)?;
     let reply = serde_json::from_slice::<ChildReply>(&output);
     match (status.success(), reply) {
         (true, Ok(ChildReply::Ok(manifest))) if written.is_ok() => Ok(manifest),
@@ -598,6 +606,68 @@ fn read_archive_bytes(
     Ok(bytes)
 }
 
+/// Hashes and counts every byte read through it, and refuses the read that
+/// passes [`MAX_ARCHIVE_BYTES`].
+struct HashingReader<R> {
+    inner: R,
+    hash: Sha256,
+    read: u64,
+    too_large: bool,
+}
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read += n as u64;
+        if self.read > MAX_ARCHIVE_BYTES {
+            self.too_large = true;
+            return Err(io::Error::other("compressed archive too large"));
+        }
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+/// The manifest of the pinned archive at `path`, without holding it in memory.
+///
+/// Same checks and the same order of errors as [`read_archive_bytes`] followed by
+/// [`scan_archive`]: the archive is opened once without following links, each
+/// byte is hashed and scanned in the same pass (so a concurrent write cannot make
+/// the scanned bytes differ from the hashed ones), the size cap and the archive
+/// hash are judged on every byte to the end of the file, and only then does a
+/// scan error count. For verification only: nothing is extracted.
+fn scan_pinned_archive(
+    path: &Path,
+    request: &ChildRequest,
+    cancel: &CancellationToken,
+) -> Result<Manifest, InstallError> {
+    let mut source = HashingReader {
+        inner: open_regular(path)?,
+        hash: Sha256::new(),
+        read: 0,
+        too_large: false,
+    };
+    let scanned = scan_archive(request, &mut source, false, cancel);
+    // Hash the rest of the file too: the scan may stop early, and trailing bytes
+    // are part of the pinned archive.
+    let drained = (|| {
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            check_cancel(cancel)?;
+            if source.read(&mut buffer)? == 0 {
+                return Ok::<(), InstallError>(());
+            }
+        }
+    })();
+    if source.too_large {
+        return Err(violation("compressed archive too large"));
+    }
+    drained?;
+    if !hash_matches(&format!("{:x}", source.hash.finalize()), &request.sha256) {
+        return Err(InstallError::HashMismatch("archive".into()));
+    }
+    scanned
+}
+
 /// Hidden-subcommand entry point. Reads length-prefixed JSON and archive bytes from stdin and
 /// writes a JSON result to stdout. All file writes happen after exec here; this
 /// path never spawns another process and inherits no environment credentials.
@@ -607,7 +677,7 @@ pub fn run_install_child() -> ExitCode {
         let mut length = [0; 4];
         input.read_exact(&mut length)?;
         let length = u32::from_be_bytes(length) as usize;
-        if length > 64 * 1024 {
+        if length > MAX_CHILD_REQUEST_BYTES {
             return Err(violation("child request too large"));
         }
         let mut bytes = vec![0; length];
@@ -624,7 +694,7 @@ pub fn run_install_child() -> ExitCode {
         }
         let cancel = CancellationToken::new();
         let bytes = read_archive_bytes(input, &request.sha256, &cancel)?;
-        let manifest = scan_archive(&request, &bytes, true, &cancel)?;
+        let manifest = scan_archive(&request, bytes.as_slice(), true, &cancel)?;
         sync_dirs(&request.staging)?;
         Ok(manifest)
     })();
@@ -683,7 +753,7 @@ fn parent_dirs(files: &[String]) -> BTreeSet<String> {
 
 fn scan_archive(
     request: &ChildRequest,
-    bytes: &[u8],
+    source: impl Read,
     extract: bool,
     cancel: &CancellationToken,
 ) -> Result<Manifest, InstallError> {
@@ -691,7 +761,7 @@ fn scan_archive(
     // payloads. raw(true) lets us validate PAX and reject GNU indirection
     // without interpreting path, size, link or sparse overrides.
     let budget = request.limit.saturating_add(64 * 1024);
-    let decoded = MultiGzDecoder::new(bytes).take(budget + 1);
+    let decoded = MultiGzDecoder::new(source).take(budget + 1);
     let mut tar = tar::Archive::new(decoded);
     let parents = parent_dirs(&request.files);
     let allowed: BTreeSet<_> = request.files.iter().cloned().collect();
@@ -1164,5 +1234,325 @@ mod tests {
         let exes = vec!["bin/tool".to_owned()];
         assert_eq!(file_mode(&exes, "bin/tool"), 0o500);
         assert_eq!(file_mode(&exes, "config/a.yaml"), 0o400);
+    }
+
+    // ---- Size caps of locked component packages (J-9) and the streamed check ----
+
+    const MIB: u64 = 1024 * 1024;
+    const PLATFORM: &str = "darwin-arm64";
+
+    fn gz_member(data: &[u8]) -> Vec<u8> {
+        use flate2::{Compression, write::GzEncoder};
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn header(name: &str, size: u64) -> [u8; 512] {
+        let mut header = tar::Header::new_gnu();
+        header.set_path(name).unwrap();
+        header.set_size(size);
+        header.set_mode(0o600);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_cksum();
+        *header.as_bytes()
+    }
+
+    /// A gzip stream of several members (as `MultiGzDecoder` reads): the small
+    /// files, then, if asked, a header for `big` whose zero body is the same
+    /// 1 MiB member repeated, so a body of hundreds of MiB costs about a KiB per
+    /// MiB to build. `big_body: false` leaves the body out (a header-only probe).
+    fn archive(small: &[(&str, &[u8])], big: Option<(u64, bool)>) -> Vec<u8> {
+        let mut plain = Vec::new();
+        for (name, data) in small {
+            plain.extend_from_slice(&header(name, data.len() as u64));
+            plain.extend_from_slice(data);
+            plain.resize(plain.len().next_multiple_of(512), 0);
+        }
+        if let Some((size, _)) = big {
+            plain.extend_from_slice(&header("big", size));
+        }
+        let mut out = gz_member(&plain);
+        if let Some((size, true)) = big {
+            assert_eq!(size % MIB, 0);
+            let zeros = gz_member(&vec![0; MIB as usize]);
+            for _ in 0..size / MIB {
+                out.extend_from_slice(&zeros);
+            }
+        }
+        out.extend_from_slice(&gz_member(&[0; 1024]));
+        out
+    }
+
+    /// `files` and `executables` of the test lock replaced, `sha256` pinned to `bytes`.
+    fn lock_for(files: &[&str], bytes: &[u8]) -> ComponentLock {
+        let mut lock = test_lock();
+        let asset = lock.assets.get_mut(PLATFORM).unwrap();
+        asset.files = files.iter().map(|f| (*f).to_owned()).collect();
+        asset.executables = vec!["demo".into()];
+        asset.sha256 = format!("{:x}", Sha256::digest(bytes));
+        lock
+    }
+
+    /// An installed tree as the installer leaves it; `big` is a sparse file of zeros.
+    fn lay_out(release: &Path, small: &[(&str, &[u8])], big: Option<u64>) {
+        let mut names: Vec<String> = small.iter().map(|(n, _)| (*n).to_owned()).collect();
+        for (name, data) in small {
+            let path = release.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, data).unwrap();
+        }
+        if let Some(size) = big {
+            File::create(release.join("big"))
+                .unwrap()
+                .set_len(size)
+                .unwrap();
+            names.push("big".into());
+        }
+        let exes = vec!["demo".to_owned()];
+        for name in &names {
+            set_mode(&release.join(name), file_mode(&exes, name)).unwrap();
+        }
+        set_mode(release, 0o700).unwrap();
+        for dir in parent_dirs(&names) {
+            set_mode(&release.join(dir), 0o700).unwrap();
+        }
+    }
+
+    fn verify(
+        release: &Path,
+        lock: &ComponentLock,
+        path: &Path,
+    ) -> Result<InstalledVersion, InstallError> {
+        let archive = VerifiedArchive {
+            path: path.to_owned(),
+            sha256: lock.assets[PLATFORM].sha256.clone(),
+        };
+        InstalledVersion::verify_existing(
+            release,
+            lock,
+            PLATFORM,
+            &archive,
+            &AcceptSignature,
+            VerifyMode::AtRest,
+        )
+    }
+
+    const SMALL: &[(&str, &[u8])] = &[("demo", b"#!/bin/sh\n"), ("config/a.yaml", b"a: 1\n")];
+
+    #[test]
+    fn caps_for_locked_packages_are_raised_and_domain_packages_keep_theirs() {
+        assert_eq!(crate::download::MAX_ARCHIVE_BYTES, 512 * MIB);
+        assert_eq!(MAX_UNPACKED_BYTES, 1024 * MIB);
+        assert_eq!(integrity::MAX_PAYLOAD_BYTES, 512 * MIB);
+    }
+
+    #[test]
+    fn unpacked_size_between_the_old_and_the_new_cap_verifies() {
+        let dir = tempfile::tempdir().unwrap();
+        let size = 600 * MIB; // over the old 512 MiB, under the new 1 GiB
+        let bytes = archive(SMALL, Some((size, true)));
+        let path = dir.path().join("archive.tar.gz");
+        fs::write(&path, &bytes).unwrap();
+        let lock = lock_for(&["demo", "config/a.yaml", "big"], &bytes);
+        let release = dir.path().join("release");
+        lay_out(&release, SMALL, Some(size));
+        let installed = verify(&release, &lock, &path).unwrap();
+        assert_eq!(installed.manifest["big"].size, size);
+    }
+
+    #[test]
+    fn unpacked_size_over_the_new_cap_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = archive(SMALL, Some((MAX_UNPACKED_BYTES + 1, false)));
+        let path = dir.path().join("archive.tar.gz");
+        fs::write(&path, &bytes).unwrap();
+        let lock = lock_for(&["demo", "config/a.yaml", "big"], &bytes);
+        let release = dir.path().join("release");
+        lay_out(&release, SMALL, None);
+        assert!(matches!(
+            verify(&release, &lock, &path),
+            Err(InstallError::ManifestViolation(m)) if m == "unpacked size limit exceeded"
+        ));
+    }
+
+    /// A sparse file reads as zeros without using the disk: it is no gzip, so the
+    /// verdict is the archive hash once every byte was read, or the size cap.
+    #[test]
+    fn compressed_size_between_the_old_and_the_new_cap_is_read_and_over_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_for(&["demo", "config/a.yaml"], b"pinned");
+        let release = dir.path().join("release");
+        lay_out(&release, SMALL, None);
+        let sparse = |name: &str, size: u64| {
+            let path = dir.path().join(name);
+            File::create(&path).unwrap().set_len(size).unwrap();
+            path
+        };
+        let under = sparse("under", 300 * MIB);
+        let over = sparse("over", crate::download::MAX_ARCHIVE_BYTES + 1);
+        let cancel = CancellationToken::new();
+        // Startup check (streamed) and install snapshot read the same cap.
+        assert!(matches!(
+            verify(&release, &lock, &under),
+            Err(InstallError::HashMismatch(m)) if m == "archive"
+        ));
+        assert!(matches!(
+            read_archive_bytes(File::open(&under).unwrap(), &"0".repeat(64), &cancel),
+            Err(InstallError::HashMismatch(_))
+        ));
+        assert!(matches!(
+            verify(&release, &lock, &over),
+            Err(InstallError::ManifestViolation(m)) if m == "compressed archive too large"
+        ));
+        assert!(matches!(
+            read_archive_bytes(File::open(&over).unwrap(), &"0".repeat(64), &cancel),
+            Err(InstallError::ManifestViolation(m)) if m == "compressed archive too large"
+        ));
+    }
+
+    #[test]
+    fn streamed_startup_check_rejects_a_changed_archive_or_tree() {
+        for change in [
+            "none", "archive", "trailing", "content", "extra", "missing", "symlink",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let bytes = archive(SMALL, None);
+            let path = dir.path().join("archive.tar.gz");
+            fs::write(&path, &bytes).unwrap();
+            let lock = lock_for(&["demo", "config/a.yaml"], &bytes);
+            let release = dir.path().join("release");
+            lay_out(&release, SMALL, None);
+            match change {
+                "none" => {}
+                "archive" => {
+                    let mut changed = bytes.clone();
+                    let middle = changed.len() / 2;
+                    changed[middle] ^= 1;
+                    fs::write(&path, changed).unwrap();
+                }
+                // Bytes after the gzip stream are part of the pinned file too.
+                "trailing" => {
+                    let mut changed = bytes.clone();
+                    changed.push(0);
+                    fs::write(&path, changed).unwrap();
+                }
+                "content" => {
+                    set_mode(&release.join("config/a.yaml"), 0o600).unwrap();
+                    fs::write(release.join("config/a.yaml"), b"a: 2\n").unwrap();
+                    set_mode(&release.join("config/a.yaml"), 0o400).unwrap();
+                }
+                "extra" => {
+                    fs::write(release.join("extra"), b"x").unwrap();
+                    set_mode(&release.join("extra"), 0o400).unwrap();
+                }
+                "missing" => fs::remove_file(release.join("config/a.yaml")).unwrap(),
+                "symlink" => {
+                    fs::remove_file(release.join("demo")).unwrap();
+                    std::os::unix::fs::symlink(&path, release.join("demo")).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let result = verify(&release, &lock, &path);
+            match change {
+                "none" => assert!(result.is_ok(), "{result:?}"),
+                "archive" | "trailing" => assert!(
+                    matches!(&result, Err(InstallError::HashMismatch(m)) if m == "archive"),
+                    "{change}: {result:?}"
+                ),
+                "content" => assert!(
+                    matches!(&result, Err(InstallError::HashMismatch(m)) if m == "config/a.yaml"),
+                    "{change}: {result:?}"
+                ),
+                _ => assert!(
+                    matches!(&result, Err(InstallError::ManifestViolation(_))),
+                    "{change}: {result:?}"
+                ),
+            }
+        }
+    }
+
+    /// The real child, found as `resident/lock_tests.rs` finds it.
+    fn install_child() -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        exe.ancestors()
+            .map(|dir| dir.join("component-install-child"))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| {
+                panic!("component-install-child is built by `cargo test -p agent24-components`")
+            })
+    }
+
+    /// Long names push the lock's `files` list past the old 64 KiB request cap
+    /// and the per-file digests past the old 128 KiB reply cap.
+    #[test]
+    fn a_package_with_many_files_installs_through_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<String> = (0..1500)
+            .map(|i| format!("lib/{i:05}-{}.js", "x".repeat(80)))
+            .collect();
+        let mut small: Vec<(&str, &[u8])> = vec![("demo", b"#!/bin/sh\n")];
+        small.extend(names.iter().map(|n| (n.as_str(), b"ok\n".as_slice())));
+        let bytes = archive(&small, None);
+        let path = dir.path().join("archive.tar.gz");
+        fs::write(&path, &bytes).unwrap();
+        let files: Vec<&str> = small.iter().map(|(n, _)| *n).collect();
+        let lock = lock_for(&files, &bytes);
+        let request = ChildRequest {
+            sha256: String::new(),
+            staging: PathBuf::new(),
+            files: lock.assets[PLATFORM].files.clone(),
+            limit: 0,
+        };
+        assert!(serde_json::to_vec(&request).unwrap().len() > 64 * 1024);
+        let archive = VerifiedArchive {
+            path,
+            sha256: lock.assets[PLATFORM].sha256.clone(),
+        };
+        let opts = InstallOptions::new(dir.path().join("releases"), install_child());
+        let installed = install_blocking(
+            &lock,
+            PLATFORM,
+            &archive,
+            &opts,
+            &AcceptSignature,
+            &CancellationToken::new(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(installed.manifest.len(), 1501);
+        assert!(serde_json::to_vec(&installed.manifest).unwrap().len() > 128 * 1024);
+        // The installed version is then re-checked by the streamed path.
+        verify(installed.directory(), &lock, &archive.path).unwrap();
+    }
+
+    /// A package the size of the one that prompted J-9 (~14k files with
+    /// node_modules-length paths) fits the request and reply caps.
+    #[test]
+    fn child_messages_for_fourteen_thousand_files_fit_their_caps() {
+        let files: Vec<String> = (0..14_000)
+            .map(|i| {
+                format!("app/node_modules/@scope/some-package-{i:05}/dist/esm/index.module.js")
+            })
+            .collect();
+        let request = ChildRequest {
+            sha256: "0".repeat(64),
+            staging: PathBuf::from("/a/long/staging/path/.staging-XXXXXX"),
+            files: files.clone(),
+            limit: MAX_UNPACKED_BYTES,
+        };
+        assert!(serde_json::to_vec(&request).unwrap().len() <= MAX_CHILD_REQUEST_BYTES);
+        let manifest: Manifest = files
+            .into_iter()
+            .map(|f| {
+                let digest = FileDigest {
+                    size: u64::MAX,
+                    sha256: "f".repeat(64),
+                };
+                (f, digest)
+            })
+            .collect();
+        let reply = serde_json::to_vec(&ChildReply::Ok(manifest)).unwrap();
+        assert!(reply.len() as u64 <= MAX_CHILD_REPLY_BYTES);
     }
 }
