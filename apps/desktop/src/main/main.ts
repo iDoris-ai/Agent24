@@ -1477,7 +1477,6 @@ function refreshTray(): void {
 const shutdown = createCreativeShutdown({
   prepare: () => {
     isQuitting = true
-    ark?.shutdown()
     void presencePoller?.stop()
     void presenceConnection?.stop()
     try {
@@ -1496,6 +1495,7 @@ const shutdown = createCreativeShutdown({
     await Promise.all([
       weknoraLite?.shutdown(),
       design?.shutdown(),
+      ark?.shutdown(),
     ])
   },
   cleanup: () => {

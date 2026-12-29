@@ -3,6 +3,7 @@
 索引：[架构总入口](architecture/README.md)・[ADR 索引](adr/README.md)
 
 > 初稿写于 2026-10-03（main `122fff7`）。**2026-11-05 重新生成：对应 main `f818b0bf`**（架构优化方案第 0 期 S0-5，[方案 §4.1](tracking/2026-11-04/ARCH-OPTIMIZATION-PLAN.md)）。依赖表由 `scripts/gen-layer-deps.py` 从 `cargo metadata` 生成；其余文字按 R1 / R3 两份梳理报告（`docs/architecture/review-2026-11-03/`，在分支 `docs/arch-review-r1-module-map`、`docs/arch-review-r3-adr-docs` 上）逐条订正，冲突处以 main 代码为准。上一版是 2026-11-01（`bb434b61`）。
+> **2026-12-29 OD-4b 起已过时的部分**：Open Design 改由内核按锁安装与托管（COMPONENT-SPEC-v1 乙.5），桌面的 `CreativeServeWeb`、`open-design-component.ts`、`open-design-sidecar.ts`、`open-design-report.ts` 已删除，`SidecarManager` 不再托管 OD。下文涉及这些的描述是 2026-11-05 的快照，以乙.5 为准。
 > 本文是**导航性总览**：解释各层是什么、彼此什么关系、将来扩展会互相影响到哪里。
 > 每一层的权威细节在文中链接的 ADR / spec / 设计文档里；两者冲突时，以那些文档和**代码**为准，并回来修正本文。
 

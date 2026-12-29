@@ -76,6 +76,8 @@ export class OnDemandService<H extends string> {
   private readonly holders = new Set<H>()
   private renewTimer: ReturnType<typeof setInterval> | null = null
   private rising: Promise<string> | null = null
+  /** 退出时已还过租约：之后才回来的 ensure 拿到的租约当场还掉，不再写回、不再续期。 */
+  private closed = false
   private startingNow = false
   private readonly ensurePath: string
 
@@ -163,6 +165,11 @@ export class OnDemandService<H extends string> {
   async ensure(): Promise<Ensured> {
     const result = await this.request<Ensured>('POST', this.ensurePath, this.lease ? { lease: this.lease } : {}, true)
     if (result.id !== this.id) throw new Error(`Unexpected ${this.names.label} response`)
+    if (this.closed) {
+      // 退出时这一轮还悬着，回来时租约已还过一次：这份新的也还掉，不写回，也不再往下等。
+      if (result.lease) await this.releaseLease(result.lease)
+      throw new Error(`${this.names.label} is shutting down`)
+    }
     this.lease = result.lease ?? null
     return result
   }
@@ -195,6 +202,7 @@ export class OnDemandService<H extends string> {
 
   /** 有人在用：持有租约并定期续期。 */
   hold(who: H): void {
+    if (this.closed) return
     this.holders.add(who)
     this.renewTimer ??= setInterval(() => {
       // 续期失败不打扰界面：下一轮再续，过期了内核按空闲处理。
@@ -218,9 +226,11 @@ export class OnDemandService<H extends string> {
     if (this.holders.size) return
     const lease = this.lease
     this.lease = null
-    if (lease) {
-      await this.request('POST', this.ensurePath, { lease, release: true }, true).catch(() => undefined)
-    }
+    if (lease) await this.releaseLease(lease)
+  }
+
+  private releaseLease(lease: string): Promise<unknown> {
+    return this.request('POST', this.ensurePath, { lease, release: true }, true).catch(() => undefined)
   }
 
   /** 退出时：停掉续期（租约到期后内核按空闲处理）。 */
@@ -231,6 +241,7 @@ export class OnDemandService<H extends string> {
 
   /** 退出时停掉续期并把租约还回去，最多等 `waitMs`（还不上就由内核按租约到期处理）。 */
   async shutdownReleasing(waitMs = QUIT_RELEASE_WAIT_MS): Promise<void> {
+    this.closed = true
     this.shutdown()
     this.holders.clear()
     const lease = this.lease
@@ -238,7 +249,7 @@ export class OnDemandService<H extends string> {
     if (!lease) return
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([
-      this.request('POST', this.ensurePath, { lease, release: true }, true).catch(() => undefined),
+      this.releaseLease(lease),
       new Promise<void>((resolve) => { timer = setTimeout(resolve, waitMs) }),
     ])
     clearTimeout(timer)

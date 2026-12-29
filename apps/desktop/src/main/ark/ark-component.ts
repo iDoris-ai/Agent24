@@ -245,9 +245,10 @@ export class ArkComponent {
     return run
   }
 
-  shutdown(): void {
+  /** 退出时：停掉进行中的下载，停续期并还租约（最多等 3 秒）。 */
+  shutdown(): Promise<void> {
     this.task?.abort(this.watching ? 'detach' : 'cancel')
-    this.service.shutdown()
+    return this.service.shutdownReleasing()
   }
 
   private start(items: WorkItem[]): void {

@@ -1,5 +1,10 @@
-// Packs the staged Open Design resources (produced by
-// stage-open-design-resources.mjs — `app/`, `open-design/`,
+// OD-4b: the desktop no longer bakes this manifest in or downloads the component
+// (src/main/open-design-component.ts and stage-open-design-resources.mjs are
+// gone; the kernel installs Open Design from locks/open-design.lock.json, packed
+// by pack-open-design-resident.mjs). This file stays for its pin constants and
+// the helpers other scripts import. The notes below describe the old flow.
+//
+// Packs the staged Open Design resources (`app/`, `open-design/`,
 // `open-design-web-standalone/`) into a single downloadable asset and writes
 // the manifest that gets baked into the Agent24 app bundle at build time.
 //

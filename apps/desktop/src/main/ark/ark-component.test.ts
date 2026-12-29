@@ -249,6 +249,46 @@ describe('ArkComponent', () => {
   }
   const released = (ensures: Array<{ body: unknown }>) => ensures.filter((e) => (e.body as { release?: boolean }).release)
 
+  it('shutdown on quit releases the lease and stops renewing', async () => {
+    vi.useFakeTimers()
+    try {
+      const { installed, comp, ensures } = harness({ state: 'ready' })
+      installed.add('water')
+      await comp.enter('page')
+      await vi.waitFor(() => expect(ensures.length).toBeGreaterThan(0))
+      await comp.shutdown()
+      expect(ensures.at(-1)?.body).toEqual({ lease: 'lease-1', release: true })
+      const count = ensures.length
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(ensures).toHaveLength(count)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an ensure still in flight at shutdown has its lease released when it returns; nothing is kept or renewed', async () => {
+    vi.useFakeTimers()
+    try {
+      const { comp, ensures, close, release } = gated('installed')
+      close()
+      const entering = comp.enter('page').catch(() => undefined)
+      await vi.waitFor(() => expect(ensures).toHaveLength(1))
+      // The first ensure is out (the kernel already handed out lease-1) but has not answered yet.
+      await comp.shutdown()
+      expect(released(ensures)).toEqual([])
+      release()
+      await entering
+      await vi.waitFor(() => expect(released(ensures).map((e) => e.body)).toEqual([{ lease: 'lease-1', release: true }]))
+      const count = ensures.length
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(ensures).toHaveLength(count)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('B1: a reader that joins while the page is leaving keeps the lease and keeps renewing it', async () => {
     vi.useFakeTimers()
     try {

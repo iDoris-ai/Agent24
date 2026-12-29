@@ -8,10 +8,9 @@
 //   node open-design-mac-release.mjs sign <staged-dir> <identity> <entitlements.plist>
 //
 // Why the component's native code must be signed: the component is downloaded
-// at runtime and its daemon runs INSIDE the app's own binary
-// (ELECTRON_RUN_AS_NODE, see CreativeServeWeb.startPackagedHeadless). The app is
-// Developer ID signed with Hardened Runtime and WITHOUT
-// com.apple.security.cs.disable-library-validation, so dlopen() of every
+// at runtime and runs on its own bundled Node; the kernel's generic component
+// mechanism requires every executable to carry our Team ID and Hardened Runtime,
+// and WITHOUT com.apple.security.cs.disable-library-validation dlopen() of every
 // .node/.dylib is only allowed if it carries the same Team ID. Standalone
 // executables the daemon spawns are signed too (consistent, and Hardened Runtime
 // rejects nothing for them, but an unsigned arm64 binary is not worth the risk).
