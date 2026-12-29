@@ -7,7 +7,7 @@
   "main": "src/index.ts",
   "types": "src/index.ts",
   "scripts": {
-    "gen": "openapi-typescript ../../protocol/openapi.yaml -o src/openapi.d.ts && json2ts -i ../../protocol/events.schema.json -o src/events.d.ts --cwd ../../protocol",
+    "gen": "openapi-typescript ../../protocol/openapi.yaml -o src/openapi.d.ts && openapi-typescript ../../rust/apps/agent24-documents/openapi.yaml -o src/openapi-documents.d.ts && json2ts -i ../../protocol/events.schema.json -o src/events.d.ts --cwd ../../protocol",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {

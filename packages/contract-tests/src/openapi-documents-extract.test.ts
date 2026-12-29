@@ -22,7 +22,7 @@ const EXTRACT = '/documents/documents/{document_id}/extractions'
 const GET = '/documents/extractions/{extraction_id}'
 
 beforeAll(() => {
-  openapi = parse(readFileSync(join(repoRoot, 'protocol', 'openapi.yaml'), 'utf8')) as Record<string, any>
+  openapi = parse(readFileSync(join(repoRoot, 'rust', 'apps', 'agent24-documents', 'openapi.yaml'), 'utf8')) as Record<string, any>
   const ajv = new Ajv2020.default({ strict: false, allErrors: true })
   addFormats.default(ajv)
   for (const name of ['DocumentsExtractRequest', 'DocumentsExtraction', 'DocumentsExtractedValue', 'DocumentsJob']) {

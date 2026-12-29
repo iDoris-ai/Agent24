@@ -21,7 +21,8 @@
 #     (team_id_consistency).
 #   Contract tests: docs/knowledge, docs/documenting/adr, rust/apps/agent24-cli
 #     (scripts/tui-coverage.mjs).
-#   Desktop / packages tests: rust/apps/agent24-documents/{tests/fixtures,domain-os.yml},
+#   Contract tests, codegen drift, OpenAPI lint: rust/apps/agent24-documents/openapi.yaml.
+#   Desktop / packages tests: rust/apps/agent24-documents/{tests/fixtures,domain-os.yml,openapi.yaml},
 #     rust/Cargo.toml, docs/capabilities, docs/adr, docs/documenting/samples, skills/**.
 set -euo pipefail
 
@@ -48,6 +49,10 @@ while IFS= read -r f; do
   case "$f" in
     rust/apps/agent24-cli/*)
       contract_node=true ;;
+    # The Documents module's own OpenAPI: lint, codegen drift and contract tests
+    # (contract_node); generated types and documents-accept read it (typecheck).
+    rust/apps/agent24-documents/openapi.yaml)
+      contract_node=true typecheck=true ;;
     rust/apps/agent24-documents/tests/fixtures/* | rust/apps/agent24-documents/domain-os.yml | rust/Cargo.toml)
       typecheck=true ;;
   esac
