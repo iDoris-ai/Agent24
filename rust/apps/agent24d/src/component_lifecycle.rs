@@ -148,7 +148,6 @@ fn respond(result: Result<ResidentStatus, ResidentError>) -> Response {
 }
 
 enum Action {
-    Install,
     Start,
     Stop,
 }
@@ -164,7 +163,6 @@ async fn run(state: &AppState, id: &str, action: Action) -> Response {
         );
     };
     respond(match action {
-        Action::Install => component.install().await,
         Action::Start => component.start().await,
         Action::Stop => component.stop().await,
     })
@@ -237,8 +235,23 @@ pub async fn ensure(
     }
 }
 
+/// `POST /api/v1/components/{id}/install`: starts the install in the background and
+/// answers at once, 202 with `installing` (and progress); 200 with the current state
+/// when the component is already installed. Follow it in `GET /api/v1/components`.
 pub async fn install(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
-    run(&state, &id, Action::Install).await
+    let Some(component) = state.resident_components.get(&id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "No component with a resident lock has this id",
+        );
+    };
+    match component.begin_install() {
+        Ok(status) if status.state == agent24_components::ComponentState::Installing => {
+            (StatusCode::ACCEPTED, Json(status)).into_response()
+        }
+        result => respond(result),
+    }
 }
 
 pub async fn start(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
@@ -251,6 +264,8 @@ pub async fn stop(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -
 
 #[cfg(test)]
 mod ensure_tests;
+#[cfg(test)]
+mod install_cli_run;
 
 #[cfg(test)]
 mod tests {
@@ -447,6 +462,120 @@ mod tests {
                 "{platform}: {row}"
             );
         }
+    }
+
+    /// J-14 at the route: `install` answers at once (202 `installing` with progress);
+    /// the list row follows the install and ends `failed` with a fixed reason; a failed
+    /// install can be asked for again; an installed component answers 200.
+    #[tokio::test]
+    async fn install_answers_at_once_and_the_row_follows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();
+        value["run"] = serde_json::json!({ "form": "resident", "ready_http_path": "/" });
+        // An address nothing answers: the download fails at once, without a network.
+        value["signing"] = serde_json::json!({ "unsigned": "fixture" });
+        value["assets"]["darwin-arm64"]["url"] = "https://127.0.0.1:1/demo.tar.gz".into();
+        value["assets"]["darwin-arm64"]["bytes"] = 1000.into();
+        let registry = || {
+            Arc::new(ResidentRegistry::new(
+                vec![VerifiedLock::for_test(
+                    agent24_components::ComponentLock::parse(&value.to_string()).unwrap(),
+                )],
+                &ResidentOptions {
+                    root: dir.path().join("components"),
+                    child_program: "/usr/bin/false".into(),
+                    child_args: Vec::new(),
+                    platform: "darwin-arm64".into(),
+                    verifier: Arc::new(agent24_components::sign::Unsigned),
+                    ready_timeout: Duration::from_secs(1),
+                },
+            ))
+        };
+        let mut state = crate::server::tests::state().await;
+        state.resident_components = registry();
+        let app = crate::server::build_router(state.clone());
+        let install = || async {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/components/demo/install")
+                        .header("authorization", format!("Bearer {}", state.token))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 65536)
+                .await
+                .unwrap();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            )
+        };
+        let row_until_done = |state: AppState| async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                let listed = crate::component_routes::host_components_json(&state).await;
+                let row = listed["components"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["id"] == "demo")
+                    .cloned()
+                    .unwrap();
+                if row["state"] != "installing" {
+                    return row;
+                }
+                assert!(row["progress"]["phase"].is_string(), "{row}");
+                assert!(std::time::Instant::now() < deadline, "{row}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        for _attempt in 0..2 {
+            let started = std::time::Instant::now();
+            let (status, body) = install().await;
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+            assert_eq!(body["state"], "installing", "{body}");
+            assert_eq!(
+                body["progress"],
+                serde_json::json!({ "phase": "downloading", "total_bytes": 1000 })
+            );
+            let row = row_until_done(state.clone()).await;
+            assert_eq!(
+                (row["state"].as_str(), row["reason"].as_str()),
+                (Some("failed"), Some("download_failed")),
+                "{row}"
+            );
+            assert!(row.get("progress").is_none(), "{row}");
+        }
+
+        // Already installed: nothing starts, 200 with the state.
+        std::fs::create_dir_all(dir.path().join("components/demo/releases/1.2.3")).unwrap();
+        state.resident_components = registry();
+        let app = crate::server::build_router(state.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/components/demo/install")
+                    .header("authorization", format!("Bearer {}", state.token))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["state"], "installed", "{body}");
     }
 
     #[test]

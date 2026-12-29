@@ -18,10 +18,13 @@
 //! they share is kept: the leader is not reaped until every signal has been sent.
 
 mod content;
+mod path_env;
 mod secret;
 mod supervise;
 mod usage;
 
+#[cfg(test)]
+mod install_tests;
 #[cfg(test)]
 mod lock_tests;
 
@@ -42,7 +45,9 @@ pub use usage::{
 use crate::{
     ComponentLock, ComponentState, DownloadError, DownloadOptions, Form, SignatureVerifier,
     SigningRequirement, VerifiedLock, VerifyMode, download_verified_asset,
-    install::{InstallError, InstallOptions, InstalledVersion, install_verified_asset},
+    install::{
+        InstallError, InstallOptions, InstallPhase, InstalledVersion, install_verified_asset,
+    },
     lock::{
         RUN_ARG_CONTENT_FILES, RUN_ARG_DATA_DIR, RUN_ARG_PORT, Run, RunForm, RunSecret, Start, Ui,
     },
@@ -81,7 +86,8 @@ pub struct ResidentOptions {
     /// `<state dir>/components`.
     pub root: PathBuf,
     /// The host binary and the hidden-subcommand arguments that reach
-    /// [`crate::run_install_child`].
+    /// [`crate::run_install_child`]. Its directory also goes first in a component's
+    /// `PATH` (see `path_env`).
     pub child_program: PathBuf,
     pub child_args: Vec<String>,
     /// Lock platform key (`darwin-arm64`).
@@ -104,7 +110,25 @@ pub struct ResidentStatus {
     /// declares one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui: Option<UiAddress>,
+    /// While the component is `installing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<InstallProgress>,
 }
+
+/// How far an install has got. A byte count is only given when it is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct InstallProgress {
+    pub phase: InstallPhase,
+    /// Archive bytes received so far (`downloading` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received_bytes: Option<u64>,
+    /// The archive's size, from the server or the lock (`downloading` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+}
+
+/// `reason` of a component whose install was stopped by a kernel shutdown.
+pub const INSTALL_CANCELLED: &str = "install_cancelled";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResidentError {
@@ -136,6 +160,7 @@ struct Shared {
     /// The secret of the running start; set and cleared together with `port`.
     secret: Option<LaunchSecret>,
     restarts: supervise::Restarts,
+    progress: Option<InstallProgress>,
 }
 
 struct Running {
@@ -159,6 +184,8 @@ pub struct ResidentComponent {
     shared: Arc<Mutex<Shared>>,
     /// Set by [`ResidentRegistry::shutdown`]: nothing is installed or started any more.
     closing: Arc<AtomicBool>,
+    /// Cancelled by [`ResidentRegistry::shutdown`]: an install under way stops.
+    cancel: CancellationToken,
     /// The downloadable data files the component declares, if any.
     content: Option<ContentCatalog>,
     downloads: Mutex<content::Downloads>,
@@ -193,13 +220,19 @@ impl ResidentComponent {
     /// `None` when the lock has no `run` section: such a component is not ours to start.
     /// Only an embedded lock is accepted: a parsed `ComponentLock` cannot get here.
     pub fn new(lock: VerifiedLock, opts: ResidentOptions) -> Option<Arc<Self>> {
-        Self::with_closing(Arc::new(lock), opts, Arc::default())
+        Self::with_closing(
+            Arc::new(lock),
+            opts,
+            Arc::default(),
+            CancellationToken::new(),
+        )
     }
 
     fn with_closing(
         lock: Arc<VerifiedLock>,
         opts: ResidentOptions,
         closing: Arc<AtomicBool>,
+        cancel: CancellationToken,
     ) -> Option<Arc<Self>> {
         let run = lock.run.clone()?;
         if run.form != RunForm::Resident {
@@ -221,8 +254,10 @@ impl ResidentComponent {
                 port: None,
                 secret: None,
                 restarts: supervise::Restarts::default(),
+                progress: None,
             })),
             closing,
+            cancel,
             downloads: Mutex::default(),
             op: tokio::sync::Mutex::new(None),
         };
@@ -274,14 +309,84 @@ impl ResidentComponent {
             reason: shared.reason.clone(),
             port: shared.port,
             ui: self.ui_address(shared.state, shared.port),
+            progress: shared
+                .progress
+                .filter(|_| shared.state == ComponentState::Installing),
         }
     }
 
-    /// Download (or reuse the verified cache), unpack and verify. Runs to the end even
-    /// if the caller stops waiting.
+    /// Download (or reuse the verified cache), unpack and verify, and wait for the end.
+    /// Runs to the end even if the caller stops waiting. From `installed` it installs
+    /// again (re-checks the release); while another install runs it is refused.
     pub async fn install(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
+        self.refuse_when_closing()?;
+        self.claim_install(true)?;
+        self.spawn_install()
+            .await
+            .map_err(|e| ResidentError::Start(e.to_string()))?
+    }
+
+    /// `POST .../install`: start an install in the background and return at once with
+    /// `installing`. An install already under way, or a component already installed,
+    /// is answered with its current state and nothing new is started. Follow the
+    /// install in [`Self::status`]; a failure leaves `failed` with a fixed `reason`.
+    pub fn begin_install(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
+        self.refuse_when_closing()?;
+        if self.claim_install(false)? {
+            drop(self.spawn_install());
+        }
+        Ok(self.status())
+    }
+
+    /// Run a claimed install on its own task. Should that task panic, the row would stay
+    /// `installing` for good: it is set to `failed` (`install_failed`) instead, so the
+    /// install can be started again (the lifecycle lock went with the task).
+    fn spawn_install(
+        self: &Arc<Self>,
+    ) -> tokio::task::JoinHandle<Result<ResidentStatus, ResidentError>> {
         let this = self.clone();
-        detached(async move { this.install_inner().await }).await
+        let work = tokio::spawn(async move { this.install_claimed().await });
+        let this = self.clone();
+        tokio::spawn(async move {
+            match work.await {
+                Ok(result) => result,
+                Err(e) => {
+                    this.log_line(&format!("install failed (install_failed): {e}"));
+                    this.shared().progress = None;
+                    this.set(ComponentState::Failed, Some("install_failed".into()), None);
+                    Err(ResidentError::Start(format!("the install task ended: {e}")))
+                }
+            }
+        })
+    }
+
+    /// Move to `installing` under the state lock, so one install runs at a time.
+    /// `Ok(false)`: nothing to start, the component is installing or installed.
+    /// `again`: `installed` is installed again rather than left as it is.
+    fn claim_install(&self, again: bool) -> Result<bool, ResidentError> {
+        use ComponentState as S;
+        let total_bytes = self
+            .lock
+            .asset_for(&self.opts.platform)
+            .and_then(|asset| asset.bytes);
+        let mut shared = self.shared();
+        match shared.state {
+            S::Absent | S::Failed | S::Incompatible => {}
+            S::Installed if again => {}
+            state if again => return Err(ResidentError::InvalidState(state)),
+            _ => return Ok(false),
+        }
+        shared.state = S::Installing;
+        shared.reason = None;
+        // Not running, so neither a port nor its secret (they are set and cleared together).
+        shared.port = None;
+        shared.secret = None;
+        shared.progress = Some(InstallProgress {
+            phase: InstallPhase::Downloading,
+            received_bytes: None,
+            total_bytes,
+        });
+        Ok(true)
     }
 
     /// Verify the installation, start the process and wait until it answers ready.
@@ -385,38 +490,99 @@ impl ResidentComponent {
         Ok(())
     }
 
-    async fn install_inner(&self) -> Result<ResidentStatus, ResidentError> {
+    /// The install itself, for a caller that has claimed `installing`.
+    async fn install_claimed(&self) -> Result<ResidentStatus, ResidentError> {
         let _op = self.op.lock().await;
-        self.refuse_when_closing()?;
-        self.transition(ComponentState::Installing)?;
+        #[cfg(test)]
+        if install_tests::PANIC_ON_INSTALL
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.base())
+        {
+            panic!("injected install panic");
+        }
         let result: Result<(), ResidentError> = async {
+            self.refuse_when_closing()?;
             let lock = &self.lock;
             self.close_base().map_err(DownloadError::Io)?;
-            let archive = self.archive(lock).await?;
+            let archive = {
+                let (sender, receiver) = tokio::sync::watch::channel(Default::default());
+                let forward =
+                    tokio::spawn(forward_download_progress(self.shared.clone(), receiver));
+                let options = DownloadOptions {
+                    progress: Some(sender),
+                    ..DownloadOptions::default()
+                };
+                let archive = download_verified_asset(
+                    lock,
+                    &self.opts.platform,
+                    &self.base().join("cache"),
+                    &options,
+                    &self.cancel,
+                )
+                .await;
+                drop(options);
+                let _ = forward.await;
+                archive?
+            };
             let mut options =
                 InstallOptions::new(self.base().join("releases"), &self.opts.child_program);
             options.child_args = self.opts.child_args.clone();
+            let shared = self.shared.clone();
+            options.phase = Some(Arc::new(move |phase| {
+                let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                shared.progress = Some(InstallProgress {
+                    phase,
+                    received_bytes: None,
+                    total_bytes: None,
+                });
+            }));
             install_verified_asset(
                 lock,
                 &self.opts.platform,
                 &archive,
                 &options,
                 ArcVerifier(self.opts.verifier.clone()),
-                &CancellationToken::new(),
+                &self.cancel,
             )
             .await?;
             Ok(())
         }
         .await;
+        self.shared().progress = None;
         match result {
             Ok(()) => {
                 self.set(ComponentState::Installed, None, None);
                 Ok(self.status())
             }
             Err(e) => {
-                self.set(ComponentState::Failed, Some(e.to_string()), None);
+                let reason = install_failure(&e);
+                self.log_line(&format!("install failed ({reason}): {e}"));
+                if reason == INSTALL_CANCELLED {
+                    // Nothing half-installed is left; a later start of the kernel retries.
+                    let back = if self.installed_on_disk() {
+                        ComponentState::Installed
+                    } else {
+                        ComponentState::Absent
+                    };
+                    self.set(back, Some(reason.into()), None);
+                } else {
+                    self.set(ComponentState::Failed, Some(reason.into()), None);
+                }
                 Err(e)
             }
+        }
+    }
+
+    /// One line in `component.log`, best effort: the full message behind a `reason`.
+    fn log_line(&self, line: &str) {
+        use std::io::Write;
+        if let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.base().join("component.log"))
+        {
+            let _ = writeln!(log, "agent24: {line}");
         }
     }
 
@@ -577,6 +743,11 @@ impl ResidentComponent {
                 ["PATH", "HOME", "TMPDIR", "LANG"]
                     .into_iter()
                     .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
+            )
+            // The kernel's own directory first, so `agent24` is found by name.
+            .envs(
+                path_env::module_path(&self.opts.child_program, std::env::var_os("PATH"))
+                    .map(|path| ("PATH", path)),
             )
             .stdin(if secret.is_some() {
                 Stdio::piped()
@@ -768,6 +939,56 @@ async fn stop_group(child: &mut Child, group: Pid, kill_at: Instant) -> bool {
     }
 }
 
+/// Copy the downloader's byte counts into the component's progress until the
+/// download ends (the sender is dropped).
+async fn forward_download_progress(
+    shared: Arc<Mutex<Shared>>,
+    mut receiver: tokio::sync::watch::Receiver<crate::DownloadProgress>,
+) {
+    while receiver.changed().await.is_ok() {
+        let done = *receiver.borrow_and_update();
+        let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(progress) = shared
+            .progress
+            .as_mut()
+            .filter(|p| p.phase == InstallPhase::Downloading)
+        {
+            progress.received_bytes = Some(done.bytes_done);
+            if done.bytes_total.is_some() {
+                progress.total_bytes = done.bytes_total;
+            }
+        }
+    }
+}
+
+/// The fixed `reason` a failed install leaves. The message goes to `component.log`.
+fn install_failure(error: &ResidentError) -> &'static str {
+    use DownloadError as D;
+    use InstallError as I;
+    match error {
+        ResidentError::Download(D::HashMismatch) | ResidentError::Install(I::HashMismatch(_)) => {
+            "hash_mismatch"
+        }
+        ResidentError::ShuttingDown
+        | ResidentError::Download(D::Cancelled)
+        | ResidentError::Install(I::Cancelled) => INSTALL_CANCELLED,
+        ResidentError::Download(D::UnsupportedPlatform)
+        | ResidentError::Install(I::UnsupportedPlatform) => "platform_unsupported",
+        ResidentError::Download(_) => "download_failed",
+        ResidentError::Install(
+            I::SignatureMismatch
+            | I::SignatureCheckFailed(_)
+            | I::HardenedRuntimeMissing
+            | I::NotNotarized
+            | I::NotarizationCheckFailed(_),
+        ) => "signature_rejected",
+        ResidentError::Install(I::InsufficientSpace { .. } | I::SpaceUnknown(_)) => {
+            "insufficient_space"
+        }
+        _ => "install_failed",
+    }
+}
+
 /// Run to completion on its own task: an HTTP caller that goes away must not leave the
 /// state machine in `installing` or `starting`.
 async fn detached<T: Send + 'static>(
@@ -785,6 +1006,7 @@ pub struct ResidentRegistry {
     /// Ids of resident locks that have no asset for this platform.
     unsupported: Vec<String>,
     closing: Arc<AtomicBool>,
+    cancel: CancellationToken,
     timing: UsageTiming,
 }
 
@@ -793,14 +1015,18 @@ impl ResidentRegistry {
     /// accepted: parsing a lock does not make it eligible to run.
     pub fn new(locks: Vec<VerifiedLock>, opts: &ResidentOptions) -> Self {
         let closing = Arc::<AtomicBool>::default();
+        let cancel = CancellationToken::new();
         let mut components = BTreeMap::new();
         let mut unsupported = Vec::new();
         for lock in locks {
             let has_asset = lock.asset_for(&opts.platform).is_some();
             let id = lock.id.clone();
-            let Some(component) =
-                ResidentComponent::with_closing(Arc::new(lock), opts.clone(), closing.clone())
-            else {
+            let Some(component) = ResidentComponent::with_closing(
+                Arc::new(lock),
+                opts.clone(),
+                closing.clone(),
+                cancel.clone(),
+            ) else {
                 continue;
             };
             if has_asset {
@@ -813,6 +1039,7 @@ impl ResidentRegistry {
             components,
             unsupported,
             closing,
+            cancel,
             timing: UsageTiming::default(),
         }
     }
@@ -837,11 +1064,13 @@ impl ResidentRegistry {
         self.components.values()
     }
 
-    /// Daemon shutdown: from now on installs and starts are refused, and everything
-    /// running is stopped, with SIGKILL due at `kill_by` at the latest. The stops run
-    /// to the end on their own tasks even if the caller stops waiting.
+    /// Daemon shutdown: from now on installs and starts are refused, an install under
+    /// way is cancelled (its staging is removed; the next kernel can install again), and
+    /// everything running is stopped, with SIGKILL due at `kill_by` at the latest. The
+    /// stops run to the end on their own tasks even if the caller stops waiting.
     pub async fn shutdown(&self, kill_by: Instant) {
         self.closing.store(true, Ordering::SeqCst);
+        self.cancel.cancel();
         for component in self.iter() {
             component.cancel_active_content();
         }

@@ -63,6 +63,22 @@ pub enum InstallError {
     Io(#[from] io::Error),
 }
 
+/// Where an install is, for a caller that shows progress. `Downloading` is the
+/// caller's own step before [`install_verified_asset`]; the installer reports the other
+/// two through [`InstallOptions::phase`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallPhase {
+    Downloading,
+    /// The writer process is unpacking the archive into staging.
+    Unpacking,
+    /// Hashing the unpacked files against the archive, making them durable and
+    /// checking signatures.
+    Verifying,
+}
+
+pub type PhaseReporter = std::sync::Arc<dyn Fn(InstallPhase) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct InstallOptions {
     pub root: PathBuf,
@@ -70,6 +86,8 @@ pub struct InstallOptions {
     pub child_args: Vec<String>,
     pub max_unpacked_bytes: u64,
     pub available_space: fn(&Path) -> io::Result<u64>,
+    /// Called as the installer enters each of its phases.
+    pub phase: Option<PhaseReporter>,
 }
 impl InstallOptions {
     pub fn new(root: impl Into<PathBuf>, child_program: impl Into<PathBuf>) -> Self {
@@ -79,6 +97,12 @@ impl InstallOptions {
             child_args: Vec::new(),
             max_unpacked_bytes: MAX_UNPACKED_BYTES,
             available_space: |path| fs2::available_space(path),
+            phase: None,
+        }
+    }
+    fn report(&self, phase: InstallPhase) {
+        if let Some(report) = &self.phase {
+            report(phase);
         }
     }
 }
@@ -364,6 +388,7 @@ fn install_blocking(
     }
     let version = root.join(version_name);
     if fs::symlink_metadata(&version).is_ok() {
+        opts.report(InstallPhase::Verifying);
         // Nothing is extracted: one streamed pass hashes and scans the same bytes.
         let expected = scan_pinned_archive(&archive.path, &request, cancel)?;
         verify_tree(&version, &expected, &asset.executables, true, cancel)?;
@@ -388,6 +413,8 @@ fn install_blocking(
     // and the child's pipe input all use this same snapshot, so path swaps or
     // in-place writes cannot change the bytes extracted after verification.
     let bytes = read_archive_bytes(open_regular(&archive.path)?, &asset.sha256, cancel)?;
+    // Before the space check: what an interrupted install left counts against the space.
+    remove_stale_staging(&root)?;
     let available = (opts.available_space)(&root).map_err(InstallError::SpaceUnknown)?;
     check_cancel(cancel)?;
     let compressed = bytes.len() as u64;
@@ -401,7 +428,7 @@ fn install_blocking(
         });
     }
     let staging = tempfile::Builder::new()
-        .prefix(".staging-")
+        .prefix(STAGING_PREFIX)
         .tempdir_in(&root)?;
     private_dir(staging.path())?;
     let request = ChildRequest {
@@ -410,19 +437,22 @@ fn install_blocking(
     };
     // Derive authoritative sizes and hashes from the pinned archive, never an
     // editable receipt in the installed directory or an untrusted child reply.
+    opts.report(InstallPhase::Unpacking);
     let expected = scan_archive(&request, bytes.as_slice(), false, cancel)?;
     let extracted = invoke_child(opts, &request, &bytes, cancel)?;
     if extracted != expected {
         return Err(InstallError::HashMismatch("child manifest".into()));
     }
+    opts.report(InstallPhase::Verifying);
     verify_tree(staging.path(), &expected, &asset.executables, false, cancel)?;
     for name in expected.keys() {
         // chmod does not open the executable inode for writing (#1429).
-        let path = staging.path().join(name);
-        set_mode(&path, file_mode(&asset.executables, name))?;
-        File::open(&path)?.sync_all()?;
+        set_mode(
+            &staging.path().join(name),
+            file_mode(&asset.executables, name),
+        )?;
     }
-    sync_dirs(staging.path())?;
+    sync_staged(staging.path(), &expected, cancel)?;
     // Verify before the final directory exists: a failing signature never leaves one.
     verify_signatures_as(
         staging.path(),
@@ -526,21 +556,12 @@ fn invoke_child(
             .ok_or_else(|| io::Error::other("missing child stdin"))?;
         rustix::fs::fcntl_setfl(&stdin, rustix::fs::OFlags::NONBLOCK).map_err(io::Error::from)?;
         let length = (input.len() as u32).to_be_bytes();
-        for mut data in [length.as_slice(), input.as_slice(), bytes] {
-            while !data.is_empty() {
-                check_cancel(cancel)?;
-                match stdin.write(data) {
-                    Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
-                    Ok(n) => data = &data[n..],
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(10))
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
-                    Err(e) => return Err(e.into()),
-                }
-            }
-        }
-        Ok(())
+        write_to_child(
+            &mut stdin,
+            &[length.as_slice(), input.as_slice(), bytes],
+            cancel,
+            CHILD_STALL,
+        )
     })();
     // Reap before removing staging, even when cancellation interrupted a pipe
     // write. Nonblocking stdin keeps an unresponsive child cancellable too.
@@ -570,6 +591,60 @@ fn invoke_child(
         (false, Ok(ChildReply::Io(message))) => Err(InstallError::Io(io::Error::other(message))),
         _ => Err(InstallError::ChildFailed(status.to_string())),
     }
+}
+
+/// The writer gives up on a child that has taken nothing for this long. The child reads
+/// its whole input before it writes a file, so a healthy one never pauses this long.
+const CHILD_STALL: Duration = Duration::from_secs(60);
+/// How long one wait for the pipe lasts before cancellation is looked at again.
+const PIPE_WAIT: Duration = Duration::from_millis(100);
+
+/// Write `parts` to the child's nonblocking stdin. A full pipe is waited on with `poll`
+/// until it is writable again, so the write resumes as soon as the child has read,
+/// rather than after a fixed sleep (a 10 ms sleep per full pipe made a 300 MB archive
+/// take over a minute). A blocking write is not used: it could not be cancelled, and a
+/// child that stops reading would hold it forever. Each wait lasts at most
+/// [`PIPE_WAIT`], so a cancellation is seen within that; a child that takes nothing for
+/// `stall` fails the install; a child that exited makes the write fail (`EPIPE`).
+fn write_to_child(
+    pipe: &mut (impl Write + std::os::fd::AsFd),
+    parts: &[&[u8]],
+    cancel: &CancellationToken,
+    stall: Duration,
+) -> Result<(), InstallError> {
+    let mut progressed = std::time::Instant::now();
+    for mut data in parts.iter().copied() {
+        while !data.is_empty() {
+            check_cancel(cancel)?;
+            match pipe.write(data) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
+                Ok(n) => {
+                    data = &data[n..];
+                    progressed = std::time::Instant::now();
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if progressed.elapsed() >= stall {
+                        return Err(InstallError::ChildFailed(
+                            "the installer stopped reading its input".into(),
+                        ));
+                    }
+                    let timeout = rustix::event::Timespec::try_from(PIPE_WAIT)
+                        .map_err(|_| io::Error::other("pipe wait"))?;
+                    let mut fds = [rustix::event::PollFd::new(
+                        &*pipe,
+                        rustix::event::PollFlags::OUT,
+                    )];
+                    match rustix::event::poll(&mut fds, Some(&timeout)) {
+                        Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                        Err(e) => return Err(io::Error::from(e).into()),
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_cancel(cancel: &CancellationToken) -> Result<(), InstallError> {
@@ -694,9 +769,7 @@ pub fn run_install_child() -> ExitCode {
         }
         let cancel = CancellationToken::new();
         let bytes = read_archive_bytes(input, &request.sha256, &cancel)?;
-        let manifest = scan_archive(&request, bytes.as_slice(), true, &cancel)?;
-        sync_dirs(&request.staging)?;
-        Ok(manifest)
+        scan_archive(&request, bytes.as_slice(), true, &cancel)
     })();
     let success = result.is_ok();
     let reply = match result {
@@ -871,9 +944,9 @@ fn scan_archive(
         if size != declared {
             return Err(violation("truncated tar entry"));
         }
-        if let Some(file) = output {
-            file.sync_all()?;
-        } // Closed before reply or exit.
+        // Closed before reply or exit. Not synced here: the parent makes the whole
+        // tree durable once, after it has set the modes (`sync_staged`).
+        drop(output);
         manifest.insert(
             name,
             FileDigest {
@@ -961,14 +1034,71 @@ pub fn private_dir(path: &Path) -> Result<(), InstallError> {
 fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     integrity::set_unix_mode(path, mode)
 }
-fn sync_dirs(root: &Path) -> io::Result<()> {
+/// Prefix of the directory an install unpacks into before it is renamed to the version.
+const STAGING_PREFIX: &str = ".staging-";
+/// How many files are synced at a time.
+const SYNC_THREADS: usize = 8;
+
+/// A staging directory left by an install that did not finish (the kernel was killed
+/// or the machine lost power): never a release, removed before the next install.
+/// Called under the operation lock, so no install of this component is using one.
+fn remove_stale_staging(root: &Path) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
-        let path = entry?.path();
-        if fs::symlink_metadata(&path)?.is_dir() {
-            sync_dirs(&path)?;
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(STAGING_PREFIX)
+            && entry.file_type()?.is_dir()
+        {
+            fs::remove_dir_all(entry.path())?;
         }
     }
-    File::open(root)?.sync_all()
+    Ok(())
+}
+
+/// Make the staged tree durable before it is renamed into place: each file's data and
+/// the mode just set, each directory, then the device's write cache.
+///
+/// Each file gets a plain `fsync` (several at a time), which on macOS hands the data to
+/// the drive without the drive-wide cache flush that `File::sync_all` (`F_FULLFSYNC`)
+/// does on every call. One `F_FULLFSYNC` at the end flushes that cache for everything
+/// handed over before it, so after it returns the whole tree is on stable storage, as
+/// it was with a full flush per file. On Linux `fsync` already includes the flush.
+fn sync_staged(
+    root: &Path,
+    files: &Manifest,
+    cancel: &CancellationToken,
+) -> Result<(), InstallError> {
+    let names: Vec<&String> = files.keys().collect();
+    let chunk = names.len().div_ceil(SYNC_THREADS).max(1);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = names
+            .chunks(chunk)
+            .map(|part| {
+                scope.spawn(move || -> Result<(), InstallError> {
+                    for name in part {
+                        check_cancel(cancel)?;
+                        rustix::fs::fsync(File::open(root.join(name))?).map_err(io::Error::from)?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        workers.into_iter().try_for_each(|worker| {
+            worker
+                .join()
+                .map_err(|_| io::Error::other("sync worker panicked"))?
+        })
+    })?;
+    let files: Vec<String> = names.into_iter().cloned().collect();
+    for dir in parent_dirs(&files) {
+        check_cancel(cancel)?;
+        rustix::fs::fsync(File::open(root.join(dir))?).map_err(io::Error::from)?;
+    }
+    // The root last, with the device flush.
+    File::open(root)?.sync_all()?;
+    Ok(())
 }
 fn violation(message: impl Into<String>) -> InstallError {
     InstallError::ManifestViolation(message.into())
@@ -1524,6 +1654,193 @@ mod tests {
         assert!(serde_json::to_vec(&installed.manifest).unwrap().len() > 128 * 1024);
         // The installed version is then re-checked by the streamed path.
         verify(installed.directory(), &lock, &archive.path).unwrap();
+    }
+
+    /// What an interrupted install left is cleared before the space is checked: the
+    /// space check here fails while any `.staging-*` is still in the releases directory.
+    #[test]
+    fn a_stale_staging_directory_is_cleared_before_the_space_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let small: Vec<(&str, &[u8])> = vec![("demo", b"#!/bin/sh\n")];
+        let bytes = archive(&small, None);
+        let path = dir.path().join("archive.tar.gz");
+        fs::write(&path, &bytes).unwrap();
+        let lock = lock_for(&["demo"], &bytes);
+        let archive = VerifiedArchive {
+            path,
+            sha256: lock.assets[PLATFORM].sha256.clone(),
+        };
+        let releases = dir.path().join("releases");
+        let stale = releases.join(".staging-killed");
+        std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
+            .create(stale.join("pkg"))
+            .unwrap();
+        fs::write(stale.join("pkg/big"), b"left behind").unwrap();
+        let mut opts = InstallOptions::new(releases, install_child());
+        opts.available_space = |root| {
+            let stale_left = fs::read_dir(root)?.any(|e| {
+                e.is_ok_and(|e| e.file_name().to_string_lossy().starts_with(STAGING_PREFIX))
+            });
+            Ok(if stale_left { 0 } else { u64::MAX })
+        };
+        let installed = install_blocking(
+            &lock,
+            PLATFORM,
+            &archive,
+            &opts,
+            &AcceptSignature,
+            &CancellationToken::new(),
+            false,
+        );
+        assert!(installed.is_ok(), "{:?}", installed.err());
+        assert!(!stale.exists());
+    }
+
+    /// A nonblocking pipe whose reader is handed to `read` on its own thread.
+    fn child_pipe(
+        read: impl FnOnce(io::PipeReader) -> u64 + Send + 'static,
+    ) -> (io::PipeWriter, std::thread::JoinHandle<u64>) {
+        let (reader, writer) = io::pipe().unwrap();
+        rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK).unwrap();
+        (writer, std::thread::spawn(move || read(reader)))
+    }
+
+    /// The write to the child resumes as soon as the child has read: 64 MiB through a
+    /// pipe to a reader that drains it takes well under a second. With the former fixed
+    /// 10 ms sleep per full pipe (16-64 KiB) it took 10-40 s.
+    #[test]
+    fn the_child_pipe_is_written_as_fast_as_the_child_reads() {
+        let data = vec![7u8; 64 * 1024 * 1024];
+        let (mut writer, reader) = child_pipe(|mut r| io::copy(&mut r, &mut io::sink()).unwrap());
+        let started = std::time::Instant::now();
+        write_to_child(
+            &mut writer,
+            &[b"head", &data],
+            &CancellationToken::new(),
+            CHILD_STALL,
+        )
+        .unwrap();
+        drop(writer);
+        assert_eq!(reader.join().unwrap(), data.len() as u64 + 4);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(3), "64 MiB took {took:?}");
+    }
+
+    /// A child that stops reading fails the write after the stall time; a cancellation
+    /// is seen within a pipe wait; a child that is gone fails the write at once.
+    #[test]
+    fn the_child_pipe_does_not_wait_forever() {
+        let data = vec![0u8; 4 * 1024 * 1024];
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let (mut writer, reader) = child_pipe(move |_r| {
+            let _ = stopped.recv();
+            0
+        });
+        let started = std::time::Instant::now();
+        let stalled = write_to_child(
+            &mut writer,
+            &[&data],
+            &CancellationToken::new(),
+            Duration::from_millis(300),
+        );
+        assert!(
+            matches!(&stalled, Err(InstallError::ChildFailed(_))),
+            "{stalled:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        let cancel = CancellationToken::new();
+        let later = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            later.cancel();
+        });
+        let started = std::time::Instant::now();
+        let cancelled = write_to_child(&mut writer, &[&data], &cancel, CHILD_STALL);
+        assert!(
+            matches!(&cancelled, Err(InstallError::Cancelled)),
+            "{cancelled:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        stop.send(()).unwrap();
+        reader.join().unwrap();
+        // The reader is gone now.
+        let gone = write_to_child(
+            &mut writer,
+            &[&data],
+            &CancellationToken::new(),
+            CHILD_STALL,
+        );
+        assert!(matches!(&gone, Err(InstallError::Io(_))), "{gone:?}");
+    }
+
+    /// Benchmark, not run by default: a synthetic package shaped like the one that
+    /// prompted J-14/J-15 (13 664 files, ~300 MB, incompressible) installed through
+    /// the real child, built under `TMPDIR` and removed after.
+    /// `cargo test --release -p agent24-components --lib -- --ignored synthetic_install_timing --nocapture`
+    #[test]
+    #[ignore = "benchmark: ~600 MB of disk, run by hand"]
+    fn synthetic_install_timing() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = 13_664;
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let started = std::time::Instant::now();
+        let names: Vec<String> = std::iter::once("demo".to_owned())
+            .chain(
+                (1..count).map(|i| format!("app/node_modules/pkg-{:03}/dist/f{i:05}.js", i / 50)),
+            )
+            .collect();
+        let mut plain = Vec::new();
+        let mut total = 0u64;
+        for name in &names {
+            let size = 1024 + (next() % 43_000) as usize;
+            let data: Vec<u8> = (0..size.div_ceil(8))
+                .flat_map(|_| next().to_le_bytes())
+                .take(size)
+                .collect();
+            total += size as u64;
+            plain.extend_from_slice(&header(name, size as u64));
+            plain.extend_from_slice(&data);
+            plain.resize(plain.len().next_multiple_of(512), 0);
+        }
+        plain.extend_from_slice(&[0; 1024]);
+        let bytes = gz_member(&plain);
+        drop(plain);
+        let path = dir.path().join("archive.tar.gz");
+        fs::write(&path, &bytes).unwrap();
+        let files: Vec<&str> = names.iter().map(String::as_str).collect();
+        let lock = lock_for(&files, &bytes);
+        let archive = VerifiedArchive {
+            path,
+            sha256: lock.assets[PLATFORM].sha256.clone(),
+        };
+        drop(bytes);
+        eprintln!(
+            "bench: {} files, {} MB unpacked, built in {:.1?}",
+            names.len(),
+            total / MIB,
+            started.elapsed()
+        );
+        let opts = InstallOptions::new(dir.path().join("releases"), install_child());
+        let started = std::time::Instant::now();
+        let installed = install_blocking(
+            &lock,
+            PLATFORM,
+            &archive,
+            &opts,
+            &AcceptSignature,
+            &CancellationToken::new(),
+            false,
+        )
+        .unwrap();
+        eprintln!("bench: install_blocking {:.2?}", started.elapsed());
+        assert_eq!(installed.manifest.len(), names.len());
     }
 
     /// A package the size of the one that prompted J-9 (~14k files with

@@ -249,7 +249,7 @@ export interface paths {
          *     mount actually handed out, `MountReport.granted`), `declared` (the `requires` declaration)
          *     and `denied` (`{item, code}` with a closed code). Hyphae's declared kernel items are
          *     `no_channel`: it has no kernel callback. Every other audience gets
-         *     `ComponentRedactedView`: id, version, state, provides and `isolation` only, with no install path, pid,
+         *     `ComponentRedactedView`: id, version, state, provides, `isolation` and, while installing, `progress` only, with no install path, pid,
          *     port, error message, team id, commit, denial, or Hyphae health probes. `isolation` is on both
          *     views: an OS module (`out_of_process_provider`, started by agent24-os-proto) on macOS is
          *     `isolated` / `seatbelt`; the same module on another platform is `not_isolated` /
@@ -465,8 +465,18 @@ export interface paths {
          * Download, verify and unpack a component by its lock (R-43)
          * @description Fetches the lock's asset for this platform (a verified copy already in the
          *     component's cache is reused without a download), checks its SHA-256, unpacks it
-         *     and checks the signature for signed releases. Waits until done. Allowed from `absent`, `installed`,
-         *     `failed` and `incompatible`.
+         *     and checks the signature for signed releases. Does not wait: the install runs in
+         *     the daemon and the call answers 202 with `installing` and `progress` (COMPONENT-SPEC-v1
+         *     甲.7 J-14). Follow it in `GET /components`: the row stays `installing` with `progress`
+         *     until it is `installed`, or `failed` with a fixed `reason` (`download_failed`,
+         *     `hash_mismatch`, `signature_rejected`, `insufficient_space`, `platform_unsupported`,
+         *     `install_failed`); a failed install can be asked for again. Idempotent: at most one
+         *     install runs per component. While one runs the call starts nothing and answers 202
+         *     `installing` again; once the component is installed (any state but `absent`,
+         *     `installing`, `failed` and `incompatible`) it starts nothing and answers 200 with
+         *     the current state.
+         *     An install the daemon's shutdown interrupts leaves nothing half-installed and the
+         *     state it had before (`absent`, reason `install_cancelled`).
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
          *     form `resident`. Unregistered ids return 404. iDoris and
          *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
@@ -3064,6 +3074,7 @@ export interface components {
             denied: components["schemas"]["ComponentDenial"][];
             isolation: components["schemas"]["ComponentIsolation"];
             ui?: components["schemas"]["ComponentUi"];
+            progress?: components["schemas"]["ComponentInstallProgress"];
             /**
              * @description Host only, and only on an OS package. `exempt`: the module name is on the bundled list (`documents`, `sin90`) and, on macOS, the package team is the built-in team; `kernel_grants` stays the mount list. `missing`: the card applies and there is no usable record, so `kernel_grants` is empty. `granted`: an unexpired record still matches the declaration; `kernel_grants` is the declaration, the ceiling, and the consented set. Absent on every other row and on the redacted view.
              * @enum {string}
@@ -3103,6 +3114,7 @@ export interface components {
             isolation: components["schemas"]["ComponentIsolation"];
             /** @description Only for a caller that may `ensureComponent` (first-party shells), and only while the component is ready. */
             ui?: components["schemas"]["ComponentUi"];
+            progress?: components["schemas"]["ComponentInstallProgress"];
         };
         ComponentList: {
             components: (components["schemas"]["ComponentView"] | components["schemas"]["ComponentRedactedView"])[];
@@ -3149,6 +3161,19 @@ export interface components {
             /** @description Loopback port while the component is running */
             port?: number;
             ui?: components["schemas"]["ComponentUi"];
+            progress?: components["schemas"]["ComponentInstallProgress"];
+        };
+        /** @description How far an install is; present only while the component is `installing`. A byte count is given only when it is known: `received_bytes` once the download reports, `total_bytes` from the server or the lock. Neither is given after `downloading`. */
+        ComponentInstallProgress: {
+            /**
+             * @description `verifying` covers hashing the unpacked files, making them durable and checking signatures
+             * @enum {string}
+             */
+            phase: "downloading" | "unpacking" | "verifying";
+            /** Format: int64 */
+            received_bytes?: number;
+            /** Format: int64 */
+            total_bytes?: number;
         };
         /** @description Where a component serves its own interface. Built by the daemon from the lock's `ui.path` and the port it gave the process; present only while the component is ready. */
         ComponentUi: {
@@ -5655,8 +5680,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The component's state after the call */
+            /** @description Nothing started; the component is already installed. Its current state */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentLifecycleResult"];
+                };
+            };
+            /** @description An install is running in the daemon (started by this call or already under way); `state` is `installing` */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5667,33 +5701,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description component_invalid_state (the call is not possible from the component's current state) */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description component_install_failed (the archive, the unpacked files or the signature do not match the lock) */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description component_download_failed (network, storage, or no asset for this platform) */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
             /** @description shutting_down (the daemon is stopping; nothing is installed or started any more) */
             503: {
                 headers: {

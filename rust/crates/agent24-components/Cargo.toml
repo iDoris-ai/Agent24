@@ -21,7 +21,7 @@ flate2 = "1"
 tar = { version = "0.4", default-features = false }
 fs2 = "0.4"
 tempfile = "3"
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "event"] }
 # The per-start secret of a resident component (run.secret).
 getrandom = { version = "0.3", features = ["std"] }
 

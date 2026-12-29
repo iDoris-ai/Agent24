@@ -11,7 +11,7 @@ use std::{fs, os::unix::fs::DirBuilderExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[path = "../../tests/support/python.rs"]
-mod python;
+pub(super) mod python;
 
 const ID: &str = "demo";
 const ASSET: &str = "pkg-1.0.0.tar.gz";

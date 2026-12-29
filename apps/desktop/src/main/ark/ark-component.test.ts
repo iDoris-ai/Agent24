@@ -10,7 +10,8 @@ const defaults = ['zh-medicine', 'post-disaster', 'medicine', 'water', 'survivor
 
 const ensurePath = '/api/v1/components/ark/ensure'
 
-function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; active?: string; slow?: number } = {}) {
+/** `install`: how the kernel's background install ends (default: installed at once, as a 200). */
+function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; active?: string; slow?: number; install?: 'installed' | 'failed' | 'stuck' } = {}) {
   const installed = new Set<string>()
   const calls: string[] = []
   const posts: string[] = []
@@ -24,6 +25,7 @@ function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; act
   let state = opts.state ?? 'absent'
   let port = 52810
   let changed = false
+  let installPolls = 0
   const catalog = () => ({
     items: [...defaults, 'extra'].map(id => ({
       id, file: `${id}.zim`, default: defaults.includes(id), bytes: 123, installed: installed.has(id),
@@ -57,8 +59,16 @@ function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; act
     }
     if (req.method === 'GET') {
       expect(req.path).toBe('/api/v1/components')
+      // 后台安装：第一次查还在下载，第二次查已结束。
+      let progress: Record<string, unknown> | undefined
+      if (state === 'installing') {
+        if (installPolls++ === 0 || opts.install === 'stuck') progress = { phase: 'downloading', received_bytes: 60, total_bytes: 120 }
+        else state = opts.install ?? 'installed'
+      }
       return ok({ components: [{
         id: 'ark', form: 'resident', state, detail: { port },
+        ...(progress ? { progress } : {}),
+        ...(state === 'failed' ? { reason: 'hash_mismatch' } : {}),
         ...(state === 'ready' ? { ui: { url: `http://127.0.0.1:${port}/` } } : {}),
       }] })
     }
@@ -86,7 +96,9 @@ function harness(opts: { state?: string; hold?: boolean; failOnce?: boolean; act
     }
     posts.push(req.path)
     switch (req.path) {
-      case '/api/v1/components/ark/install': state = 'installed'; break
+      case '/api/v1/components/ark/install':
+        state = opts.install ? 'installing' : 'installed'
+        return { ok: true, status: opts.install ? 202 : 200, data: { id: 'ark', state, ...(opts.install ? { progress: { phase: 'downloading' } } : {}) } }
       case '/api/v1/components/ark/stop': state = 'stopped'; break
       default: throw new Error(req.path)
     }
@@ -304,6 +316,43 @@ describe('ArkComponent', () => {
       await comp.leave('page')
       expect(ensures).toEqual([])
     }
+  })
+
+  it('follows a background runtime install until the kernel reports it installed', async () => {
+    const { comp, calls, posts } = harness({ install: 'installed' })
+    const seen: ArkStatus[] = []
+    comp.onProgress((status) => seen.push(status))
+    await comp.installDefault()
+    const done = await settled(comp)
+    expect(done).toMatchObject({ state: 'ready', runtimeInstalled: true, error: null })
+    expect(posts).toEqual(['/api/v1/components/ark/install'])
+    expect(calls).toEqual(defaults)
+    expect(seen.some((status) => status.progress?.item === 'runtime' && status.progress.receivedBytes === 60 && status.progress.totalBytes === 120)).toBe(true)
+  })
+
+  it('stops following a background install whose progress stays the same for 10 minutes', async () => {
+    vi.useFakeTimers()
+    try {
+      const { comp, calls } = harness({ install: 'stuck' })
+      await comp.installDefault()
+      await vi.advanceTimersByTimeAsync(9 * 60_000)
+      expect((await comp.status()).state).toBe('downloading')
+      await vi.advanceTimersByTimeAsync(2 * 60_000)
+      const done = await comp.status()
+      expect(done.state).toBe('error')
+      expect(done.error).toContain('may still be running in the background')
+      expect(calls).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports a failed background runtime install with the kernel reason and downloads no pack', async () => {
+    const { comp, calls } = harness({ install: 'failed' })
+    await comp.installDefault()
+    const done = await settled(comp)
+    expect(done).toMatchObject({ state: 'error', runtimeInstalled: false, error: 'Ark install failed: hash_mismatch' })
+    expect(calls).toEqual([])
   })
 
   it('starts absent, then installDefault installs the runtime and only the default packs', async () => {
