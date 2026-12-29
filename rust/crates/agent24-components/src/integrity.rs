@@ -12,7 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use tokio_util::sync::CancellationToken;
 
 /// Payload cap for domain packages (form 1, `files.json`). Locked component
@@ -337,21 +340,39 @@ pub fn digest_reader(
     reader: &mut impl Read,
     cancel: &CancellationToken,
 ) -> Result<FileDigest, TreeError> {
+    let mut buffer = [0u8; 64 * 1024];
+    // `None` is only a peer-stop inside `verify_tree`. This path has no peer.
+    digest_reader_with(reader, cancel, &mut buffer, None)?.ok_or(TreeError::Cancelled)
+}
+
+/// `stop` is set when another file in the same tree already failed. `Ok(None)`
+/// means this read was abandoned; the caller keeps the error already recorded.
+fn digest_reader_with(
+    reader: &mut impl Read,
+    cancel: &CancellationToken,
+    buffer: &mut [u8],
+    stop: Option<&AtomicBool>,
+) -> Result<Option<FileDigest>, TreeError> {
     if cancel.is_cancelled() {
         return Err(TreeError::Cancelled);
     }
     let mut hash = Sha256::new();
     let mut size = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
     loop {
         if cancel.is_cancelled() {
             return Err(TreeError::Cancelled);
         }
-        let n = reader.read(&mut buffer)?;
+        if stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Ok(None);
+        }
+        let n = reader.read(buffer)?;
         // The token can fire inside the read that returns EOF. Checking only
         // before `read` then compares a digest the caller did not finish.
         if cancel.is_cancelled() {
             return Err(TreeError::Cancelled);
+        }
+        if stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Ok(None);
         }
         if n == 0 {
             break;
@@ -363,10 +384,10 @@ pub fn digest_reader(
         #[cfg(any(test, feature = "test-support"))]
         hash_progress::note_hash_progress();
     }
-    Ok(FileDigest {
+    Ok(Some(FileDigest {
         size,
         sha256: format!("{:x}", hash.finalize()),
-    })
+    }))
 }
 
 /// Pause hook for tests. Production builds do not contain it: every static,
@@ -436,6 +457,23 @@ mod hash_progress {
             return None;
         }
         HASH_SESSIONS.fetch_add(1, Ordering::AcqRel);
+        HASH_PROGRESS_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+        Some(HashProgressBind)
+    }
+
+    /// Marks a worker that hashes for a tree the walker already bound.
+    /// Does not increment [`hash_sessions`]: that counter is one per tree.
+    pub(super) fn inherit_hash_progress(root: &Path) -> Option<HashProgressBind> {
+        if !HASH_PROGRESS_ON.load(Ordering::Acquire) {
+            return None;
+        }
+        let prefix = HASH_PAUSE_PREFIX
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()?;
+        if !root.starts_with(&prefix) {
+            return None;
+        }
         HASH_PROGRESS_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
         Some(HashProgressBind)
     }
@@ -730,9 +768,153 @@ fn relative_name(root: &Path, path: &Path) -> Result<String, TreeError> {
         .ok_or_else(|| TreeError::Violation(format!("non-UTF-8 path: {}", relative.display())))
 }
 
+/// Upper bound on files hashed at once during a tree recheck.
+const VERIFY_HASH_THREADS: usize = 8;
+/// Read size for that recheck. Smaller files still take one read.
+const VERIFY_READ_BYTES: usize = 1024 * 1024;
+
+struct PendingFile {
+    name: String,
+    path: PathBuf,
+    /// Mode was already read from the same `symlink_metadata` as the type and
+    /// size. Checked after the digest so a content mismatch stays `HashMismatch`.
+    mode_violation: bool,
+}
+
+struct VerifyStop {
+    stop: AtomicBool,
+    error: Mutex<Option<TreeError>>,
+}
+
+impl VerifyStop {
+    fn new() -> Self {
+        Self {
+            stop: AtomicBool::new(false),
+            error: Mutex::new(None),
+        }
+    }
+
+    fn record(&self, err: TreeError) {
+        self.stop.store(true, Ordering::Release);
+        let mut slot = self.error.lock().unwrap_or_else(|err| err.into_inner());
+        match (&*slot, &err) {
+            (Some(TreeError::Cancelled), _) => {}
+            (_, TreeError::Cancelled) | (None, _) => *slot = Some(err),
+            (Some(_), _) => {}
+        }
+    }
+}
+
+/// `min(8, available_parallelism)`, and never more threads than files.
+fn verify_worker_limit(files: usize) -> usize {
+    if files <= 1 {
+        return 1;
+    }
+    let cores = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    cores.min(VERIFY_HASH_THREADS).min(files).max(1)
+}
+
+fn mode_matches(metadata: &fs::Metadata, mode: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o7777 == mode
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (metadata, mode);
+        true
+    }
+}
+
+fn open_nofollow(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        let fd = rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )?;
+        Ok(File::from(fd))
+    }
+    #[cfg(not(unix))]
+    {
+        File::open(path)
+    }
+}
+
+fn hash_one_file(
+    job: &PendingFile,
+    expected: &BTreeMap<String, FileDigest>,
+    cancel: &CancellationToken,
+    buffer: &mut [u8],
+    stop: &AtomicBool,
+) -> Result<(), TreeError> {
+    if cancel.is_cancelled() {
+        return Err(TreeError::Cancelled);
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let wanted = expected
+        .get(&job.name)
+        .ok_or_else(|| TreeError::Violation(format!("unexpected installed file: {}", job.name)))?;
+    let mut file = open_nofollow(&job.path)?;
+    let Some(digest) = digest_reader_with(&mut file, cancel, buffer, Some(stop))? else {
+        return Ok(());
+    };
+    if &digest != wanted {
+        return Err(TreeError::HashMismatch(job.name.clone()));
+    }
+    if job.mode_violation {
+        return Err(TreeError::Violation(format!(
+            "installed permissions changed: {}",
+            job.name
+        )));
+    }
+    Ok(())
+}
+
+fn hash_slice(
+    root: &Path,
+    jobs: &[PendingFile],
+    expected: &BTreeMap<String, FileDigest>,
+    cancel: &CancellationToken,
+    stop: &VerifyStop,
+) {
+    #[cfg(any(test, feature = "test-support"))]
+    let _progress = hash_progress::inherit_hash_progress(root);
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = root;
+    let mut buffer = vec![0u8; VERIFY_READ_BYTES];
+    for job in jobs {
+        if stop.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        if cancel.is_cancelled() {
+            stop.record(TreeError::Cancelled);
+            return;
+        }
+        if let Err(err) = hash_one_file(job, expected, cancel, &mut buffer, &stop.stop) {
+            stop.record(err);
+            return;
+        }
+    }
+}
+
 /// Walk `root` against `expected`. `control_files` are regular root files that
 /// are not payload (OS packages: `domain-os.yml` and `files.json`). Component
 /// installs pass an empty list. `check_modes` is the D2 immutable flag.
+///
+/// Payload bytes are hashed on `min(8, available_parallelism)` workers. The
+/// file list is split by index into contiguous slices. The walk still rejects
+/// a symlink, an extra or missing path, a bad type, and a size mismatch before
+/// that file is hashed. Each file is `lstat`ed once; mode bits come from that
+/// metadata and are enforced after the digest. A mismatch fails the tree and
+/// the other workers stop at their next read.
 pub fn verify_tree(
     root: &Path,
     expected: &BTreeMap<String, FileDigest>,
@@ -741,6 +923,30 @@ pub fn verify_tree(
     control_files: &[&str],
     cancel: &CancellationToken,
 ) -> Result<(), TreeError> {
+    verify_tree_workers(
+        root,
+        expected,
+        executables,
+        check_modes,
+        control_files,
+        cancel,
+        None,
+    )
+}
+
+/// `workers` overrides the thread count. `None` uses [`verify_worker_limit`].
+fn verify_tree_workers(
+    root: &Path,
+    expected: &BTreeMap<String, FileDigest>,
+    executables: &[String],
+    check_modes: bool,
+    control_files: &[&str],
+    cancel: &CancellationToken,
+    workers: Option<usize>,
+) -> Result<(), TreeError> {
+    if cancel.is_cancelled() {
+        return Err(TreeError::Cancelled);
+    }
     #[cfg(any(test, feature = "test-support"))]
     let _hash_progress = hash_progress::bind_hash_progress(root);
     let root_meta = fs::symlink_metadata(root.components().collect::<std::path::PathBuf>())?;
@@ -749,25 +955,67 @@ pub fn verify_tree(
             "version is not a directory".to_owned(),
         ));
     }
+    if check_modes && !mode_matches(&root_meta, DIR_MODE) {
+        return Err(TreeError::Violation(
+            "installed permissions changed: .".to_owned(),
+        ));
+    }
+    let jobs = walk_tree(
+        root,
+        expected,
+        executables,
+        check_modes,
+        control_files,
+        cancel,
+    )?;
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let workers = workers
+        .unwrap_or_else(|| verify_worker_limit(jobs.len()))
+        .clamp(1, jobs.len());
+    let stop = VerifyStop::new();
+    let jobs = &jobs;
+    let stop_ref = &stop;
+    thread::scope(|scope| {
+        for worker in 0..workers {
+            let start = worker * jobs.len() / workers;
+            let end = (worker + 1) * jobs.len() / workers;
+            if start == end {
+                continue;
+            }
+            scope.spawn(move || {
+                hash_slice(root, &jobs[start..end], expected, cancel, stop_ref);
+            });
+        }
+    });
+    match stop
+        .error
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .take()
+    {
+        Some(err) => Err(err),
+        None if cancel.is_cancelled() => Err(TreeError::Cancelled),
+        None => Ok(()),
+    }
+}
+
+fn walk_tree(
+    root: &Path,
+    expected: &BTreeMap<String, FileDigest>,
+    executables: &[String],
+    check_modes: bool,
+    control_files: &[&str],
+    cancel: &CancellationToken,
+) -> Result<Vec<PendingFile>, TreeError> {
     let file_names: Vec<String> = expected.keys().cloned().collect();
     let parents = parent_dirs(&file_names);
     let mut pending = vec![root.to_path_buf()];
     let mut seen = BTreeSet::new();
     let mut seen_controls = BTreeSet::new();
+    let mut jobs = Vec::new();
     while let Some(dir) = pending.pop() {
-        if check_modes {
-            let label = if dir == root {
-                ".".to_owned()
-            } else {
-                relative_name(root, &dir)?
-            };
-            check_unix_mode(&dir, DIR_MODE).map_err(|err| match err {
-                TreeError::Violation(_) => {
-                    TreeError::Violation(format!("installed permissions changed: {label}"))
-                }
-                other => other,
-            })?;
-        }
         for entry in fs::read_dir(&dir)? {
             if cancel.is_cancelled() {
                 return Err(TreeError::Cancelled);
@@ -788,19 +1036,21 @@ pub fn verify_tree(
                         return Err(TreeError::Violation(format!("{why}: {name}")));
                     }
                 }
-                if check_modes {
-                    check_unix_mode(&path, DATA_MODE).map_err(|err| match err {
-                        TreeError::Violation(_) => {
-                            TreeError::Violation(format!("installed permissions changed: {name}"))
-                        }
-                        other => other,
-                    })?;
+                if check_modes && !mode_matches(&metadata, DATA_MODE) {
+                    return Err(TreeError::Violation(format!(
+                        "installed permissions changed: {name}"
+                    )));
                 }
                 seen_controls.insert(name);
                 continue;
             }
             match classify(&metadata) {
                 Ok(EntryKind::Dir) if parents.contains(&name) => {
+                    if check_modes && !mode_matches(&metadata, DIR_MODE) {
+                        return Err(TreeError::Violation(format!(
+                            "installed permissions changed: {name}"
+                        )));
+                    }
                     pending.push(path);
                     continue;
                 }
@@ -820,20 +1070,13 @@ pub fn verify_tree(
             if metadata.len() != wanted.size {
                 return Err(TreeError::HashMismatch(name));
             }
-            let mut file = File::open(&path)?;
-            if digest_reader(&mut file, cancel)? != *wanted {
-                return Err(TreeError::HashMismatch(name));
-            }
-            if check_modes {
-                check_unix_mode(&path, unix_file_mode(executables, &name)).map_err(
-                    |err| match err {
-                        TreeError::Violation(_) => {
-                            TreeError::Violation(format!("installed permissions changed: {name}"))
-                        }
-                        other => other,
-                    },
-                )?;
-            }
+            let mode_violation =
+                check_modes && !mode_matches(&metadata, unix_file_mode(executables, &name));
+            jobs.push(PendingFile {
+                name: name.clone(),
+                path,
+                mode_violation,
+            });
             seen.insert(name);
         }
     }
@@ -849,7 +1092,7 @@ pub fn verify_tree(
             "missing installed file: {missing}"
         )));
     }
-    Ok(())
+    Ok(jobs)
 }
 
 /// Hash every payload file under `root`. `skip_root_files` are control files:
@@ -1291,5 +1534,351 @@ mod tests {
         let mapped = map_tree_error(err);
         assert!(matches!(mapped, IntegrityError::Cancelled), "{mapped}");
         assert!(!mapped.to_string().contains("hash_mismatch"), "{mapped}");
+    }
+
+    fn sample_tree(
+        dir: &Path,
+        files: &[(&str, bool, &[u8])],
+    ) -> (BTreeMap<String, FileDigest>, Vec<String>) {
+        let mut expected = BTreeMap::new();
+        let mut executables = Vec::new();
+        for (name, executable, bytes) in files {
+            let path = dir.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, bytes).unwrap();
+            set_unix_mode(&path, if *executable { EXEC_MODE } else { DATA_MODE }).unwrap();
+            if *executable {
+                executables.push((*name).to_owned());
+            }
+            expected.insert(
+                (*name).to_owned(),
+                FileDigest {
+                    size: bytes.len() as u64,
+                    sha256: sha256_hex(bytes),
+                },
+            );
+        }
+        let names: Vec<String> = expected.keys().cloned().collect();
+        for parent in parent_dirs(&names) {
+            set_unix_mode(&dir.join(parent), DIR_MODE).unwrap();
+        }
+        set_unix_mode(dir, DIR_MODE).unwrap();
+        (expected, executables)
+    }
+
+    fn recheck(
+        dir: &Path,
+        expected: &BTreeMap<String, FileDigest>,
+        executables: &[String],
+    ) -> Result<(), TreeError> {
+        verify_tree(
+            dir,
+            expected,
+            executables,
+            true,
+            &[],
+            &CancellationToken::new(),
+        )
+    }
+
+    fn assert_code(err: TreeError, code: &str) {
+        let mapped = map_tree_error(err);
+        assert_eq!(mapped.reason().unwrap().code(), code, "{mapped}");
+    }
+
+    /// Sixteen files so the recheck actually fans out across the hash workers.
+    #[test]
+    fn parallel_verify_accepts_an_intact_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for i in 0..16 {
+            files.push((
+                format!("pkg/mod-{i:02}/f.bin"),
+                format!("byte-{i}-ok").into_bytes(),
+            ));
+        }
+        files.push(("bin/tool".to_owned(), b"#!/tool\n".to_vec()));
+        let specs: Vec<(&str, bool, &[u8])> = files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), name == "bin/tool", bytes.as_slice()))
+            .collect();
+        let (expected, executables) = sample_tree(dir.path(), &specs);
+        recheck(dir.path(), &expected, &executables).unwrap();
+    }
+
+    #[test]
+    fn parallel_verify_rejects_changed_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let owned: Vec<(String, Vec<u8>)> = (0..16)
+            .map(|i| (format!("pkg/m{i}/a.txt"), b"same-size-body".to_vec()))
+            .collect();
+        let specs: Vec<(&str, bool, &[u8])> = owned
+            .iter()
+            .map(|(n, b)| (n.as_str(), false, b.as_slice()))
+            .collect();
+        let (expected, executables) = sample_tree(dir.path(), &specs);
+        let target = dir.path().join(&owned[7].0);
+        let mut flipped = owned[7].1.clone();
+        flipped[0] ^= 0x5a;
+        assert_eq!(flipped.len(), owned[7].1.len());
+        let mut permissions = fs::symlink_metadata(&target).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o600);
+        }
+        fs::set_permissions(&target, permissions).unwrap();
+        fs::write(&target, &flipped).unwrap();
+        set_unix_mode(&target, DATA_MODE).unwrap();
+        let err = recheck(dir.path(), &expected, &executables).unwrap_err();
+        assert!(
+            matches!(err, TreeError::HashMismatch(ref name) if name == &owned[7].0),
+            "{err:?}"
+        );
+        assert_code(err, "hash_mismatch");
+    }
+
+    #[test]
+    fn parallel_verify_rejects_changed_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let (expected, executables) =
+            sample_tree(dir.path(), &[("lib/data.txt", false, b"abcdef")]);
+        let path = dir.path().join("lib/data.txt");
+        let mut permissions = fs::symlink_metadata(&path).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o600);
+        }
+        fs::set_permissions(&path, permissions).unwrap();
+        fs::write(&path, b"abcdef!").unwrap();
+        set_unix_mode(&path, DATA_MODE).unwrap();
+        let err = recheck(dir.path(), &expected, &executables).unwrap_err();
+        assert!(
+            matches!(err, TreeError::HashMismatch(ref name) if name == "lib/data.txt"),
+            "{err:?}"
+        );
+        assert_code(err, "hash_mismatch");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parallel_verify_rejects_changed_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (expected, executables) = sample_tree(
+            dir.path(),
+            &[
+                ("bin/tool", true, b"#!/tool\n"),
+                ("lib/data.txt", false, b"abc"),
+            ],
+        );
+        let path = dir.path().join("lib/data.txt");
+        let mut permissions = fs::symlink_metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o644);
+        fs::set_permissions(&path, permissions).unwrap();
+        let err = recheck(dir.path(), &expected, &executables).unwrap_err();
+        match err {
+            TreeError::Violation(detail) => {
+                assert_eq!(detail, "installed permissions changed: lib/data.txt");
+                assert_code(TreeError::Violation(detail), "integrity_manifest_invalid");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parallel_verify_rejects_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (expected, executables) = sample_tree(
+            dir.path(),
+            &[
+                ("bin/tool", true, b"#!/tool\n"),
+                ("lib/data.txt", false, b"abc"),
+            ],
+        );
+        fs::remove_file(dir.path().join("lib/data.txt")).unwrap();
+        let err = recheck(dir.path(), &expected, &executables).unwrap_err();
+        match err {
+            TreeError::Violation(detail) => {
+                assert_eq!(detail, "missing installed file: lib/data.txt");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parallel_verify_rejects_extra_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (expected, executables) = sample_tree(dir.path(), &[("lib/data.txt", false, b"abc")]);
+        fs::write(dir.path().join("lib/extra.txt"), b"nope").unwrap();
+        set_unix_mode(&dir.path().join("lib/extra.txt"), DATA_MODE).unwrap();
+        let err = recheck(dir.path(), &expected, &executables).unwrap_err();
+        match err {
+            TreeError::Violation(detail) => {
+                assert_eq!(detail, "unexpected installed file: lib/extra.txt");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The link target's bytes match the manifest. Following it would pass.
+    #[cfg(unix)]
+    #[test]
+    fn parallel_verify_rejects_leaf_symlink() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let (expected, executables) = sample_tree(dir.path(), &[("lib/data.txt", false, b"abc")]);
+        let target = outside.path().join("data.txt");
+        fs::write(&target, b"abc").unwrap();
+        set_unix_mode(&target, DATA_MODE).unwrap();
+        fs::remove_file(dir.path().join("lib/data.txt")).unwrap();
+        symlink(&target, dir.path().join("lib/data.txt")).unwrap();
+        let err = recheck(dir.path(), &expected, &executables).unwrap_err();
+        match err {
+            TreeError::Violation(detail) => assert_eq!(detail, "symlink: lib/data.txt"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A middle directory that is a symlink is not walked, even when the
+    /// target tree would hash and mode-check clean.
+    #[cfg(unix)]
+    #[test]
+    fn parallel_verify_rejects_intermediate_symlink() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("payload"), b"abc").unwrap();
+        set_unix_mode(&outside.path().join("payload"), DATA_MODE).unwrap();
+        set_unix_mode(outside.path(), DIR_MODE).unwrap();
+        set_unix_mode(dir.path(), DIR_MODE).unwrap();
+        symlink(outside.path(), dir.path().join("nested")).unwrap();
+        let expected = BTreeMap::from([(
+            "nested/payload".to_owned(),
+            FileDigest {
+                size: 3,
+                sha256: sha256_hex(b"abc"),
+            },
+        )]);
+        let err = recheck(dir.path(), &expected, &[]).unwrap_err();
+        match err {
+            TreeError::Violation(detail) => assert_eq!(detail, "symlink: nested"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Release timing of the pre-start recheck only (`verify_tree`: path, type,
+    /// mode, size, sha256, no symlink follow) on 13 664 incompressible files,
+    /// about 700 MB, in a temporary directory: one run on a single worker, then
+    /// three on the usual workers.
+    /// `cargo test --release -p agent24-components --lib -- --ignored synthetic_verify_tree_timing --nocapture`
+    #[test]
+    #[ignore = "benchmark: ~700 MB of disk, run by hand"]
+    fn synthetic_verify_tree_timing() {
+        use std::io::Write;
+
+        let bench_root = tempfile::tempdir().unwrap();
+        let root = bench_root.path().join("installed");
+        let count = 13_664usize;
+        let executables = ["bin/tool".to_owned(), "bin/helper".to_owned()];
+        let (expected, total) = {
+            let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+            let mut next = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed
+            };
+            let mut expected = BTreeMap::new();
+            let mut total = 0u64;
+            let mut chunk = vec![0u8; 256 * 1024];
+            let started = std::time::Instant::now();
+            for i in 0..count {
+                let name = if i == 0 {
+                    "bin/tool".to_owned()
+                } else if i == 1 {
+                    "bin/helper".to_owned()
+                } else {
+                    format!("app/node_modules/pkg-{:03}/dist/f{i:05}.js", i / 50)
+                };
+                let path = root.join(&name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let size = 4_096 + (next() % 99_368) as usize;
+                let mut file = File::create(&path).unwrap();
+                let mut hasher = Sha256::new();
+                let mut left = size;
+                while left > 0 {
+                    let n = left.min(chunk.len());
+                    let mut filled = 0;
+                    while filled + 8 <= n {
+                        chunk[filled..filled + 8].copy_from_slice(&next().to_le_bytes());
+                        filled += 8;
+                    }
+                    if filled < n {
+                        chunk[filled..n].copy_from_slice(&next().to_le_bytes()[..n - filled]);
+                    }
+                    file.write_all(&chunk[..n]).unwrap();
+                    hasher.update(&chunk[..n]);
+                    left -= n;
+                }
+                drop(file);
+                let mode = if executables.iter().any(|e| e == &name) {
+                    EXEC_MODE
+                } else {
+                    DATA_MODE
+                };
+                set_unix_mode(&path, mode).unwrap();
+                total += size as u64;
+                expected.insert(
+                    name,
+                    FileDigest {
+                        size: size as u64,
+                        sha256: format!("{:x}", hasher.finalize()),
+                    },
+                );
+            }
+            let names: Vec<String> = expected.keys().cloned().collect();
+            for dir in parent_dirs(&names) {
+                set_unix_mode(&root.join(dir), DIR_MODE).unwrap();
+            }
+            set_unix_mode(&root, DIR_MODE).unwrap();
+            eprintln!(
+                "bench: generated {} files, {} MB in {:.1?}",
+                count,
+                total / (1024 * 1024),
+                started.elapsed()
+            );
+            (expected, total)
+        };
+        eprintln!(
+            "bench: corpus {} files, {} MB, workers={}",
+            expected.len(),
+            total / (1024 * 1024),
+            verify_worker_limit(expected.len())
+        );
+        for (kind, workers) in [
+            ("serial", Some(1)),
+            ("parallel", None),
+            ("parallel", None),
+            ("parallel", None),
+        ] {
+            let started = std::time::Instant::now();
+            verify_tree_workers(
+                &root,
+                &expected,
+                &executables,
+                true,
+                &[],
+                &CancellationToken::new(),
+                workers,
+            )
+            .unwrap();
+            eprintln!(
+                "bench: verify_tree {kind}: {:.3}s",
+                started.elapsed().as_secs_f64()
+            );
+        }
     }
 }
