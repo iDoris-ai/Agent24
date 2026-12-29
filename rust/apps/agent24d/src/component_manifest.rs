@@ -93,10 +93,6 @@ fn identity_sources() -> Vec<Reserved> {
     sources.extend([
         package(compiled_catalog(), "component.json"),
         expected(
-            include_str!("../../../../locks/expected/open-design.json"),
-            "locks/expected/open-design.json",
-        ),
-        expected(
             include_str!("../../../../locks/expected/weknora-lite.json"),
             "locks/expected/weknora-lite.json",
         ),

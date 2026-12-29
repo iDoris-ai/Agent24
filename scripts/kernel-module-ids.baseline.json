@@ -711,7 +711,6 @@
   {"file":"rust/crates/agent24-comm/src/router.rs","rule":"identifier","id":"hyphae","snippet":"async fn relay_count_for_retry(runner: &HyphaeRunner, entry: &Value) -> usize {","category":"a","reason":"乙.10 Hyphae 通信桥与进程适配"},
   {"file":"rust/crates/agent24-comm/src/runner.rs","rule":"identifier","id":"hyphae","snippet":"pub struct HyphaeRunner {","category":"a","reason":"乙.10 Hyphae 通信桥与进程适配"},
   {"file":"rust/crates/agent24-comm/src/runner.rs","rule":"identifier","id":"hyphae","snippet":"impl HyphaeRunner {","category":"a","reason":"乙.10 Hyphae 通信桥与进程适配"},
-  {"file":"rust/crates/agent24-components/src/state.rs","rule":"identifier","id":"open-design","snippet":"pub fn from_open_design(state: &str) -> Option<(ComponentState, Option<&'static str>)> {","category":"a","reason":"乙.5 Open Design 桌面组件状态转换"},
   {"file":"rust/crates/agent24-documents-client/src/import.rs","rule":"path","id":"documents","snippet":"pub(crate) const BASE: &str = \"/api/v1/documents\";","category":"a","reason":"乙.8 Documents CLI 依赖的专用客户端与请求路径"},
   {"file":"rust/crates/agent24-documents-client/src/ops.rs","rule":"path","id":"documents","snippet":"get(with_query(format!(\"{BASE}/documents\"), &query))","category":"a","reason":"乙.8 Documents CLI 依赖的专用客户端与请求路径"},
   {"file":"rust/crates/agent24-documents-client/src/ops.rs","rule":"path","id":"documents","snippet":"\"get\" => get(format!(\"{BASE}/documents/{}\", k.id(\"documentId\", \"doc_\")?)),","category":"a","reason":"乙.8 Documents CLI 依赖的专用客户端与请求路径"},

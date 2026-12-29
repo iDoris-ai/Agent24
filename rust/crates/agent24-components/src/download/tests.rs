@@ -269,6 +269,64 @@ async fn total_timeout_cleans_partial() {
     assert_clean(dir.path()).await;
 }
 
+/// The total limit follows the lock's size: 256 KiB/s with the caller's limit as the
+/// floor and 512 MiB's worth as the ceiling. Open Design's 293 141 952 bytes get
+/// 1118 s instead of the default 300 s.
+#[test]
+fn total_timeout_follows_the_locked_size() {
+    let floor = Duration::from_secs(300);
+    assert_eq!(total_timeout_for(None, floor), floor);
+    assert_eq!(total_timeout_for(Some(9_962_585), floor), floor);
+    assert_eq!(
+        total_timeout_for(Some(293_141_952), floor),
+        Duration::from_millis(1_118_247)
+    );
+    assert_eq!(
+        total_timeout_for(Some(u64::MAX), floor),
+        Duration::from_secs(2048)
+    );
+    assert_eq!(
+        total_timeout_for(Some(293_141_952), Duration::from_secs(4000)),
+        Duration::from_secs(4000)
+    );
+}
+
+/// A stalled download of a large pinned asset is given the size-based limit, not
+/// the caller's floor; the same asset without a size times out at the floor.
+#[tokio::test(start_paused = true)]
+async fn a_large_pinned_asset_gets_the_size_based_total_limit() {
+    let lock = lock();
+    let opts = DownloadOptions {
+        total_timeout: Duration::from_millis(10),
+        ..Default::default()
+    };
+    for (bytes, want) in [
+        (Some(293_141_952), Duration::from_millis(1_118_247)),
+        (None, Duration::from_millis(10)),
+    ] {
+        let dir = CacheDir::new();
+        let mut asset = pinned(&lock, TRIPLE);
+        asset.bytes = bytes;
+        let mut body = Body::new(PAYLOAD);
+        body.stall = true;
+        let started = tokio::time::Instant::now();
+        let result = download_with(&asset, dir.path(), &opts, &CancellationToken::new(), |_| {
+            ready(Ok(body))
+        })
+        .await;
+        assert!(
+            matches!(result, Err(DownloadError::Network("total timeout"))),
+            "{result:?}"
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= want && elapsed < want + Duration::from_secs(1),
+            "{bytes:?}: timed out after {elapsed:?}, want {want:?}"
+        );
+        assert_clean(dir.path()).await;
+    }
+}
+
 #[tokio::test]
 async fn interrupted_body_cleans_partial() {
     let dir = CacheDir::new();
