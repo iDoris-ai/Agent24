@@ -1,4 +1,4 @@
-//! Minimal ACP-over-stdio bridge for the Open Design prototype.
+//! Minimal ACP-over-stdio bridge for modules that drive an agent session.
 //!
 //! stdout is reserved for newline-delimited JSON-RPC. Agent24 execution stays
 //! in `agent24d`: this module only maps ACP sessions/prompts onto the existing
@@ -145,12 +145,22 @@ pub(super) async fn serve(ep: &Endpoint) -> Result<(), String> {
     Ok(())
 }
 
-async fn create_session(ep: &Endpoint, params: &Value) -> Result<Session, String> {
-    let title = params
+const DEFAULT_SESSION_TITLE: &str = "ACP session";
+
+/// Title for a new ACP session. A missing or blank title stays neutral so the
+/// bridge does not name a particular module.
+fn session_title(params: &Value) -> String {
+    params
         .get("title")
         .and_then(Value::as_str)
-        .unwrap_or("Open Design")
-        .to_owned();
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .unwrap_or(DEFAULT_SESSION_TITLE)
+        .to_owned()
+}
+
+async fn create_session(ep: &Endpoint, params: &Value) -> Result<Session, String> {
+    let title = session_title(params);
     let create = SessionCreate {
         title,
         channel: "creative".to_owned(),
@@ -410,6 +420,13 @@ mod tests {
         RunStatus, Usage,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn session_title_defaults_and_trims() {
+        assert_eq!(session_title(&json!({})), "ACP session");
+        assert_eq!(session_title(&json!({ "title": "   " })), "ACP session");
+        assert_eq!(session_title(&json!({ "title": "  My deck  " })), "My deck");
+    }
 
     // ── K1-6b.5c-2: deltas and failures wait for the peer view ──────────────
 

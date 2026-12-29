@@ -49,20 +49,38 @@ describe('bridge cursor account', () => {
     expect(spawnSync('mkfifo', [fifo]).status).toBe(0)
     const config = fileURLToPath(new URL('./config.ts', import.meta.url))
     const probe = path.join(dir, 'probe.ts')
+    // writeSync(1, …) instead of console.log: a blocking open() freezes the
+    // event loop, and console.log to a pipe is flushed by the event loop, so
+    // the START marker must be written synchronously to survive a block.
     fs.writeFileSync(
       probe,
-      `import { loadBridgeCredential } from ${JSON.stringify(config)}\n` +
-        `try { loadBridgeCredential(1); console.log('OPENED') } catch (err) { console.log('ERR ' + (err instanceof Error ? err.message : err)) }\n`,
+      `import fs from 'node:fs'\n` +
+        `import { loadBridgeCredential } from ${JSON.stringify(config)}\n` +
+        `fs.writeSync(1, 'START\\n')\n` +
+        `try { loadBridgeCredential(1); fs.writeSync(1, 'OPENED\\n') } catch (err) { fs.writeSync(1, 'ERR ' + (err instanceof Error ? err.message : err) + '\\n') }\n`,
     )
+    // The verdict comes from the child's output, never from a tight
+    // wall-clock timeout: under heavy load, booting node + tsx alone can
+    // take seconds. 60 s is only a backstop for a genuinely blocking open
+    // (the child then never exits); START tells "blocked inside the call"
+    // apart from "never even started".
     const result = spawnSync(process.execPath, ['--import', 'tsx', probe], {
       cwd: fileURLToPath(new URL('..', import.meta.url)),
       env: { ...process.env, AGENT24_DATA_DIR: dir },
       encoding: 'utf8',
-      timeout: 2000,
+      timeout: 60_000,
     })
     const code = result.error && 'code' in result.error ? result.error.code : undefined
-    expect(code).not.toBe('ETIMEDOUT')
+    if (code === 'ETIMEDOUT') {
+      const started = (result.stdout ?? '').includes('START')
+      throw new Error(
+        started
+          ? 'probe printed START but did not exit within 60 s: loadBridgeCredential blocked on the FIFO open'
+          : 'probe did not even print START within 60 s (process startup alone timed out); cannot judge blocking',
+      )
+    }
     expect(result.status).toBe(0)
+    expect(result.stdout).toContain('START')
     expect(result.stdout).toContain('ERR')
     expect(result.stdout).not.toContain('OPENED')
   })
