@@ -1486,6 +1486,10 @@ spawn:
             ),
             trampoline: shell_trampoline(tmp.path()),
             timings: agent24_os_proto::supervisor::Timings {
+                // Pass means the handshake reached Running. This ceiling only
+                // stops a module that never speaks; the production 10s would
+                // count a slow python start on a loaded machine as a crash.
+                startup: std::time::Duration::from_secs(120),
                 stop_grace: std::time::Duration::from_secs(1),
                 ..agent24_os_proto::supervisor::Timings::default()
             },
