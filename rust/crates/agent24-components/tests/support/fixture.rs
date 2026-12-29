@@ -58,6 +58,14 @@ pub fn stubborn() -> Vec<u8> {
     python::script("#!/bin/sh\necho $$ >> pids\ntrap '' TERM\n@HTTP_SERVER@ \"$2\"\n")
 }
 
+/// Ready (its server child answers), then the leader exits after `seconds`: a crash
+/// every time it runs.
+pub fn crash_after(seconds: u32) -> Vec<u8> {
+    python::script(&format!(
+        "#!/bin/sh\necho $$ >> pids\n@HTTP_SERVER@ \"$2\" &\nsleep {seconds}\nexit 1\n"
+    ))
+}
+
 /// Exits before it is ready.
 pub fn failing() -> Vec<u8> {
     b"#!/bin/sh\necho $$ >> pids\nexit 1\n".to_vec()
@@ -143,6 +151,24 @@ pub async fn fixture_with(
 ) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(dir.path()).unwrap().join("components");
+    let mut registry = registry_at(&root, specs);
+    if let Some(timing) = timing {
+        registry.set_usage_timing(timing);
+    }
+    mutate(&mut registry);
+    for spec in specs.iter().filter(|spec| spec.install) {
+        registry.get(spec.id).unwrap().install().await.unwrap();
+    }
+    Fixture {
+        dir,
+        root,
+        registry: Arc::new(registry),
+    }
+}
+
+/// A registry over `root` for `specs`, installing nothing: what a new kernel sees.
+pub fn registry_at(root: &Path, specs: &[Spec]) -> ResidentRegistry {
+    let root = root.to_path_buf();
     let platform = platform_key(std::env::consts::OS, std::env::consts::ARCH).unwrap();
     let mut locks = Vec::new();
     for spec in specs {
@@ -164,29 +190,17 @@ pub async fn fixture_with(
             &format!("{:x}", Sha256::digest(&bytes)),
         ));
     }
-    let mut registry = ResidentRegistry::new(
+    ResidentRegistry::new(
         locks,
         &ResidentOptions {
-            root: root.clone(),
+            root,
             child_program: env!("CARGO_BIN_EXE_component-install-child").into(),
             child_args: Vec::new(),
             platform,
             verifier: Arc::new(Unsigned),
             ready_timeout: Duration::from_secs(60),
         },
-    );
-    if let Some(timing) = timing {
-        registry.set_usage_timing(timing);
-    }
-    mutate(&mut registry);
-    for spec in specs.iter().filter(|spec| spec.install) {
-        registry.get(spec.id).unwrap().install().await.unwrap();
-    }
-    Fixture {
-        dir,
-        root,
-        registry: Arc::new(registry),
-    }
+    )
 }
 
 pub async fn fixture(specs: &[Spec], timing: Option<UsageTiming>) -> Fixture {

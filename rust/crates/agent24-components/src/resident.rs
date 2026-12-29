@@ -7,7 +7,8 @@
 //! Layout under `<root>/<id>/`: `cache/` (verified archive), `releases/<version>/`
 //! (immutable install), `data/` (the component's own files), `component.log`.
 //!
-//! Not here yet: restart after a crash, `degraded` health sampling, the contract check
+//! Restart after a crash and the cleanup of a process a previous kernel left are in
+//! [`supervise`]. Not here yet: `degraded` health sampling, the contract check
 //! (`incompatible`), bare-binary assets.
 //!
 //! Stopping is by process group ([`stop_group`]). The kernel's other group-stop code
@@ -17,6 +18,7 @@
 //! they share is kept: the leader is not reaped until every signal has been sent.
 
 mod content;
+mod supervise;
 mod usage;
 
 #[cfg(test)]
@@ -25,6 +27,10 @@ mod lock_tests;
 pub use content::{
     ContentCatalog, ContentDownload, ContentError, ContentFailure, ContentItem, ContentItemView,
     ContentStatus,
+};
+pub use supervise::{
+    RESTART_BACKOFF_FIRST, RESTART_BACKOFF_MAX, RESTART_GAVE_UP, RESTART_MAX_FAILURES,
+    RESTART_STABLE_AFTER, RESTARTING, RestartPolicy,
 };
 pub use usage::{
     CallGuard, CallRefused, EnsureState, Ensured, IDLE_STOP_AFTER, IDLE_STOPPED, LEASE_TTL,
@@ -62,7 +68,7 @@ const READY_POLL: Duration = Duration::from_millis(200);
 /// How often a running leader is checked for an exit nobody asked for.
 const EXIT_POLL: Duration = Duration::from_millis(500);
 /// After SIGKILL, how long the group may take to disappear before the stop is a failure.
-const GONE_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const GONE_WAIT: Duration = Duration::from_secs(5);
 /// `reason` of a component whose start was refused for lack of content.
 pub const NO_CONTENT: &str = "no_content";
 
@@ -119,6 +125,7 @@ struct Shared {
     state: ComponentState,
     reason: Option<String>,
     port: Option<u16>,
+    restarts: supervise::Restarts,
 }
 
 struct Running {
@@ -136,6 +143,7 @@ pub struct ResidentComponent {
     /// The interface the lock declares, if any.
     ui: Option<Ui>,
     timing: UsageTiming,
+    restart: RestartPolicy,
     usage: Mutex<usage::Usage>,
     opts: ResidentOptions,
     shared: Arc<Mutex<Shared>>,
@@ -146,6 +154,12 @@ pub struct ResidentComponent {
     downloads: Mutex<content::Downloads>,
     /// Serializes install, start and stop; holds the running process.
     op: tokio::sync::Mutex<Option<Running>>,
+}
+
+/// The lifecycle lock held by a test, so it can queue a stop behind it.
+#[cfg(feature = "test-support")]
+pub struct LifecycleHold<'a> {
+    _guard: tokio::sync::MutexGuard<'a, Option<Running>>,
 }
 
 struct ArcVerifier(SharedVerifier);
@@ -188,12 +202,14 @@ impl ResidentComponent {
             content: ContentCatalog::from_lock(&lock),
             lock,
             timing: UsageTiming::default(),
+            restart: RestartPolicy::default(),
             usage: Mutex::default(),
             opts,
             shared: Arc::new(Mutex::new(Shared {
                 state: ComponentState::Absent,
                 reason: None,
                 port: None,
+                restarts: supervise::Restarts::default(),
             })),
             closing,
             downloads: Mutex::default(),
@@ -202,7 +218,16 @@ impl ResidentComponent {
         if this.installed_on_disk() {
             this.shared().state = ComponentState::Installed;
         }
+        this.clean_leftover();
         Some(Arc::new(this))
+    }
+
+    /// Hold the lifecycle lock until the result is dropped. Tests only.
+    #[cfg(feature = "test-support")]
+    pub async fn hold_lifecycle_for_test(&self) -> LifecycleHold<'_> {
+        LifecycleHold {
+            _guard: self.op.lock().await,
+        }
     }
 
     fn installed_on_disk(&self) -> bool {
@@ -266,6 +291,12 @@ impl ResidentComponent {
 
     fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stop_grace(&self) -> Duration {
+        self.lock
+            .stop_grace_ms
+            .map_or(DEFAULT_STOP_GRACE, Duration::from_millis)
     }
 
     fn base(&self) -> PathBuf {
@@ -366,10 +397,21 @@ impl ResidentComponent {
         }
     }
 
-    async fn start_inner(&self) -> Result<ResidentStatus, ResidentError> {
+    /// An explicit start (`start` or `ensure`).
+    async fn start_inner(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
         let mut op = self.op.lock().await;
         // Checked under the operation lock: a shutdown that began while this start was
         // queued refuses it, and one that begins later waits here and then stops it.
+        self.refuse_when_closing()?;
+        self.shared().restarts.explicit_start();
+        self.start_locked(&mut op).await
+    }
+
+    /// The rest of a start, for a caller that holds the lifecycle lock.
+    async fn start_locked(
+        self: &Arc<Self>,
+        op: &mut Option<Running>,
+    ) -> Result<ResidentStatus, ResidentError> {
         self.refuse_when_closing()?;
         let previous = self.shared().state;
         self.transition(ComponentState::Starting)?;
@@ -384,7 +426,14 @@ impl ResidentComponent {
         match self.launch().await {
             Ok((running, port)) => {
                 *op = Some(running);
-                self.set(ComponentState::Ready, None, Some(port));
+                {
+                    // One lock: a crash the watcher sees right after must stay pending.
+                    let mut shared = self.shared();
+                    shared.state = ComponentState::Ready;
+                    shared.reason = None;
+                    shared.port = Some(port);
+                    shared.restarts.ready();
+                }
                 // The idle time counts from ready, not from the request to start.
                 self.touch_usage();
                 Ok(self.status())
@@ -398,6 +447,14 @@ impl ResidentComponent {
 
     async fn stop_inner(&self, kill_by: Option<Instant>) -> Result<ResidentStatus, ResidentError> {
         let mut op = self.op.lock().await;
+        // Crashed with a restart due: the process is already gone, so the stop is to call
+        // the restart off (also at shutdown).
+        if self.call_off_restart() {
+            if let Some(running) = op.take() {
+                let _ = running.task.await;
+            }
+            return Ok(self.status());
+        }
         self.transition(ComponentState::Stopping)?;
         self.finish_stop(&mut op, kill_by, None).await
     }
@@ -451,9 +508,15 @@ impl ResidentComponent {
         Ok(installed.binary())
     }
 
-    async fn launch(&self) -> Result<(Running, u16), ResidentError> {
+    async fn launch(self: &Arc<Self>) -> Result<(Running, u16), ResidentError> {
         let start = |e: std::io::Error| ResidentError::Start(e.to_string());
-        let data = self.base().join("data");
+        // A record still here means a stop that did not see the group go.
+        if self.has_leftover_record() {
+            let this = self.clone();
+            let _ = tokio::task::spawn_blocking(move || this.clean_leftover()).await;
+        }
+        let base = self.base();
+        let data = base.join("data");
         crate::storage::private_directory(&data).map_err(start)?;
         let binary = self.release_binary(&self.lock).await?;
         // Content is read at startup: what is on disk now is what the process sees.
@@ -467,7 +530,7 @@ impl ResidentComponent {
             .append(true)
             .open(self.base().join("component.log"))
             .map_err(start)?;
-        let mut command = tokio::process::Command::new(binary);
+        let mut command = tokio::process::Command::new(&binary);
         command
             .args(self.launch_args(port, &data))
             .current_dir(&data)
@@ -489,28 +552,43 @@ impl ResidentComponent {
             .and_then(|id| i32::try_from(id).ok())
             .and_then(Pid::from_raw)
             .ok_or_else(|| ResidentError::Start("the spawned process has no pid".into()))?;
+        supervise::write_record(&base, group.as_raw_nonzero().get(), &binary);
 
         if let Err(reason) = self.wait_ready(group, port).await {
-            stop_group(&mut child, group, Instant::now()).await;
+            if stop_group(&mut child, group, Instant::now()).await {
+                supervise::remove_record(&base);
+            }
             return Err(ResidentError::Start(reason));
         }
 
         let (stop, stopped) = oneshot::channel::<Option<Instant>>();
         let shared = self.shared.clone();
-        let grace = self
-            .lock
-            .stop_grace_ms
-            .map_or(DEFAULT_STOP_GRACE, Duration::from_millis);
+        let grace = self.stop_grace();
+        let component = Arc::downgrade(self);
         let task = tokio::spawn(async move {
             tokio::select! {
                 // The leader ended on its own. Whatever it left in the group goes too.
                 () = leader_exit(group) => {
-                    stop_group(&mut child, group, Instant::now()).await;
-                    let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                    if matches!(shared.state, ComponentState::Ready | ComponentState::Degraded) {
-                        shared.state = ComponentState::Failed;
-                        shared.reason = Some("the process exited".into());
-                        shared.port = None;
+                    if stop_group(&mut child, group, Instant::now()).await {
+                        supervise::remove_record(&base);
+                    }
+                    let crashed = {
+                        let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        let crashed = matches!(
+                            shared.state,
+                            ComponentState::Ready | ComponentState::Degraded
+                        );
+                        if crashed {
+                            shared.state = ComponentState::Failed;
+                            shared.reason = Some(supervise::EXITED.into());
+                            shared.port = None;
+                            shared.restarts.crashed();
+                        }
+                        crashed
+                    };
+                    // Not while a stop is under way: then the state is `stopping`.
+                    if let Some(component) = component.upgrade().filter(|_| crashed) {
+                        tokio::spawn(component.after_crash());
                     }
                     true
                 }
@@ -518,7 +596,11 @@ impl ResidentComponent {
                 kill_by = stopped => {
                     let grace_ends = Instant::now() + grace;
                     let kill_at = kill_by.ok().flatten().map_or(grace_ends, |at| at.min(grace_ends));
-                    stop_group(&mut child, group, kill_at).await
+                    let gone = stop_group(&mut child, group, kill_at).await;
+                    if gone {
+                        supervise::remove_record(&base);
+                    }
+                    gone
                 }
             }
         });

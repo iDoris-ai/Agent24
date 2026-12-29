@@ -37,7 +37,7 @@
 | # | 形态 | 谁起进程 | 内核做什么 | 模块必须声明 | 内核不做 | 声明载体 |
 |---|---|---|---|---|---|---|
 | 1 | 领域包 | 内核 | 验包签名与 `files.json`；macOS 上沙箱内按 `spawn` 起进程（其他平台报 `platform_unsupported`）；模块协议握手；转发 `route_namespace`；登记工具、事件、回调；同意卡 | `name`、`version`、`impl_kind`、`spawn`、`route_namespace`、`kernel_capabilities`、`tools`、`provides` | 不按锁下载；不为模块放宽 HTTP 转发时限（甲.6） | `domain-os.yml` |
-| 2 | 常驻服务 | 内核 | 按锁下载、校验、解包；独立进程组、清空环境后起进程；HTTP 就绪判定；停止；报状态；可下载内容；界面地址投影 | 锁：`assets`、`signing`、`run`；可选 `content`、`content_dir`、`ui`（甲.5） | 不说模块私有协议，不解析模块私有输出；不为某个模块改超时、信号、路径 | 内嵌锁 `locks/<id>.lock.json` |
+| 2 | 常驻服务 | 内核 | 按锁下载、校验、解包；独立进程组、清空环境后起进程；HTTP 就绪判定；停止；崩溃后自动重启、清理上次遗留的进程（J-10）；报状态；可下载内容；界面地址投影 | 锁：`assets`、`signing`、`run`；可选 `content`、`content_dir`、`ui`（甲.5） | 不说模块私有协议，不解析模块私有输出；不为某个模块改超时、信号、路径 | 内嵌锁 `locks/<id>.lock.json` |
 | 3 | 附着 | 模块自己 | 接受登记与长连接；按清单授权；`host_commands` 反向调用 | `impl_kind: attached_process`、`host_commands`、`provides`、`kernel_capabilities` | 不安装、不启动、不停止 | 登记时提交的 `domain-os.yml`；第一方的期望副本放 `locks/expected/` |
 | 4 | 远端服务 | 不起进程 | 按用户给的地址与凭据连接；按能力协议调用 | 能力协议 id（现有 `knowledge/v1`） | 不下载、不启动 | 用户绑定 |
 | 5 | MCP server | 内核（stdio）；远程传输不起进程 | 按配置起 stdio 进程（远程传输见乙.1 卡点 M-1）；`tools/list` 生成工具；工具风险按外部处理并走统一审批 | `command`、`args`、`env` | 不下载、不校验 | `~/.agent24/mcp.json` |
@@ -172,6 +172,7 @@ CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已
 | J-A10 | 2026-12-29 | Hyphae | 锁的临时偏离 | 技术决定（主会话代定） | `locks/hyphae.lock.json` 的 `provides` 由 Agent24 侧加了 `message-in`（偏离 ADR-038 §7.4「原样复制」），等 Hyphae 发布的锁自带后撤掉 | 乙.10 |
 | J-9 | 2026-12-29 | 全部常驻服务 | 包体积上限 | 改标准 | 压缩 512 MiB、解包 1 GiB；领域包上限不变 | Open Design 是第一个用到的 |
 | J-11 | 2026-12-29 | 全部领域包 | 甲.6 第 8 条格式留白（乙.6） | 改标准（已写入甲.6） | 新增可选 `operations:`，`access` 三档 `read`/`write`/`confirm`；声明即关闭式（表外 404 `operation_not_declared`）；`confirm` 走现有在场确认（`Operation::ModuleConfirm`）；内核代理注入 `X-A24-Caller`；协议版本提到 5，声明者须 `min_daemon_protocol >= 5` | 没声明的模块不受影响；乙.6 Sin90、乙.8 Documents 按需改清单 |
+| J-10 | 2026-12-29 | 全部常驻服务（`background` 与 `on_demand`） | 甲.1 形态 2「内核做什么」 | 改标准（已写入甲.1） | 作者裁决为对所有常驻服务都成立的通用机制，内核不按模块名区分。① **崩溃后自动重启**：进程到 `ready` 之后不是内核让它停而退出，内核按指数退避重启（首次 1 秒，翻倍，最长 60 秒）；连续失败 5 次（崩溃与重启失败都算；平稳运行满 5 分钟后再崩溃从 1 重新计）停止重试、保持 `failed`（reason `crashed_repeatedly`），直到下一次显式 `start`/`ensure`；等待重启期间为 `failed`、reason `restarting`。不重启：内核主动停（手动、空闲 10 分钟、内核关停）；内核关停过程中；没有租约也没有转发中调用的 `on_demand`（下次 `ensure` 再起）。② **清理上次遗留的进程**：起进程后在模块基目录写 `process.json`（pid、进程组、启动时间、可执行文件绝对路径），组结束即删；注册表建立时若记录仍在，且该 pid 存活、启动时间与进程组一致、正在运行的就是记录里那个位于本模块 `releases/` 下的可执行文件，就对其进程组 TERM→锁的宽限→KILL；任一项对不上只删记录、不杀。只按 PID/PGID 操作，不按名字找进程。重启参数为内核统一常量，**不可按模块配置**（锁里的 `health_failures_before_degraded` 管健康采样，不挪作重启上限）。**不做**接管仍在跑的旧进程 | 全部常驻服务；方舟（按需）同样适用 |
 
 ## 甲.8 检查脚本（棘轮）
 
