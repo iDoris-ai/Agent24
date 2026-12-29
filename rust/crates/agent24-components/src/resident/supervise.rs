@@ -11,7 +11,9 @@
 //! component is `failed` with reason [`RESTARTING`]. Not restarted: a stop the kernel
 //! asked for (by hand, idle, or at shutdown: the state is `stopping` then, not `ready`),
 //! anything once the kernel is shutting down, and an `on_demand` component nothing holds
-//! a lease on or forwards a call to (the next `ensure` starts it). A stop (by hand or at
+//! a lease on or forwards a call to (the next `ensure` starts it), and a start whose ready
+//! answer does not match the lock's `contract` (reason `service_mismatch` or
+//! `contract_mismatch`, see [`super::secret`]). A stop (by hand or at
 //! shutdown) while a restart is still due calls that restart off and leaves the component
 //! `stopped`; nothing is running then, so there is nothing to signal.
 //!
@@ -152,6 +154,7 @@ impl ResidentComponent {
         shared.state = ComponentState::Stopped;
         shared.reason = None;
         shared.port = None;
+        shared.secret = None;
         true
     }
 
@@ -205,8 +208,15 @@ impl ResidentComponent {
                 self.settle(epoch, EXITED);
                 return;
             }
-            if self.start_locked(&mut op).await.is_ok() {
-                return;
+            match self.start_locked(&mut op).await {
+                Ok(_) => return,
+                // The service answered but speaks another contract: starting it again
+                // would not change that.
+                Err(super::ResidentError::Contract(code)) => {
+                    self.settle(epoch, code);
+                    return;
+                }
+                Err(_) => {}
             }
             let mut shared = self.shared();
             if shared.restarts.epoch != epoch {

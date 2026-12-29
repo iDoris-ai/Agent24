@@ -153,11 +153,19 @@ impl CallRefused {
 pub struct CallGuard {
     component: Arc<ResidentComponent>,
     port: u16,
+    /// The secret of the start `port` belongs to, taken under the same lock.
+    secret: Option<super::LaunchSecret>,
 }
 
 impl CallGuard {
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Put the kernel's `Authorization: Bearer` on a forwarded request when the lock
+    /// declares `run.secret`, replacing any the client sent. Unchanged otherwise.
+    pub fn authorize(&self, headers: &mut reqwest::header::HeaderMap) {
+        super::secret::authorize(self.secret.as_ref(), headers);
     }
 }
 
@@ -321,6 +329,7 @@ impl ResidentComponent {
                 Ok(CallGuard {
                     component: self.clone(),
                     port,
+                    secret: shared.secret.clone(),
                 })
             }
             (ComponentState::Starting, _) => Err(CallRefused::Starting),

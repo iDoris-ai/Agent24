@@ -18,18 +18,21 @@ use tower::ServiceExt;
 const PLATFORM: &str = "darwin-arm64";
 const ASSET: &str = "demo-v1.2.3-darwin-arm64.tar.gz";
 
-/// Answers ready only after one second, so `starting` can be observed.
+/// Answers ready only after one second, so `starting` can be observed. The answer
+/// names the component (the directory above its working directory) and a contract
+/// version `TEST_LOCK` accepts.
 const SERVER: &str = r#"#!/bin/sh
 sleep 1
 exec python3 - "$2" <<'PY'
-import http.server, socketserver, sys
+import http.server, json, os, socketserver, sys
+BODY = json.dumps({"service": os.path.basename(os.path.dirname(os.getcwd())), "contract_version": "1.2.0"}).encode()
 class Server(socketserver.TCPServer):
     allow_reuse_address = True
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b"ok")
+        self.wfile.write(BODY)
     def log_message(self, *args):
         pass
 Server(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
@@ -40,6 +43,17 @@ PY
 /// a `start`. `installed` puts the verified archive in the cache and the unpacked tree
 /// where the installer would.
 fn fixture_lock(root: &Path, id: &str, start: Option<&str>, installed: bool) -> VerifiedLock {
+    fixture_lock_run(root, id, start, installed, false)
+}
+
+/// [`fixture_lock`], and with `secret` the lock declares `run.secret: stdin`.
+fn fixture_lock_run(
+    root: &Path,
+    id: &str,
+    start: Option<&str>,
+    installed: bool,
+    secret: bool,
+) -> VerifiedLock {
     let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
     let mut header = tar::Header::new_gnu();
     header.set_path("demo").unwrap();
@@ -62,6 +76,9 @@ fn fixture_lock(root: &Path, id: &str, start: Option<&str>, installed: bool) -> 
         "form": "resident", "args": ["--port", "{port}"], "ready_http_path": "/"
     });
     value["ui"] = serde_json::json!({ "path": "/viewer/" });
+    if secret {
+        value["run"]["secret"] = "stdin".into();
+    }
     if let Some(start) = start {
         value["start"] = start.into();
     }
@@ -410,4 +427,88 @@ async fn ensure_starts_an_installed_component_and_ui_url_appears_only_when_ready
     let stopped = list(tokens.host.clone()).await;
     assert_eq!(row(&stopped)["state"], "stopped");
     assert!(row(&stopped).get("ui").is_none());
+}
+
+#[derive(Clone, Default)]
+struct CapturedLog(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// J-12 ⑤, the daemon's part: a component whose lock declares `run.secret`, started
+/// through `ensure`, listed for the host and the shell, then stopped. Every log line at
+/// every level (one thread: the runtime is single-threaded, so the spawned start is
+/// captured too), both component lists and the run record are free of the secret the
+/// kernel holds for it.
+#[tokio::test]
+async fn the_launch_secret_stays_out_of_logs_component_lists_and_the_run_record() {
+    let log = CapturedLog::default();
+    let writer = log.clone();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let registry = ResidentRegistry::new(
+        vec![fixture_lock_run(&root, "demo", None, true, true)],
+        &options(&root),
+    );
+    let (app, registry, tokens) = app(registry).await;
+    let demo = registry.get("demo").unwrap().clone();
+
+    let first = json(call(&app, &tokens.shell, "POST", "/demo/ensure", "").await).await;
+    assert_eq!(first["state"], "starting");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while demo.status().state != ComponentState::Ready {
+        assert!(std::time::Instant::now() < deadline, "{:?}", demo.status());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let secret = registry
+        .endpoint("demo")
+        .unwrap()
+        .secret()
+        .unwrap()
+        .expose()
+        .to_owned();
+    let mut texts = vec![("ensure", first.to_string())];
+    for (who, token) in [("shell", &tokens.shell), ("host", &tokens.host)] {
+        let listed = json(call(&app, token, "GET", "", "").await).await;
+        texts.push((who, listed.to_string()));
+    }
+    let renewed = format!(r#"{{"lease":"{}"}}"#, first["lease"].as_str().unwrap());
+    let ready = json(call(&app, &tokens.shell, "POST", "/demo/ensure", &renewed).await).await;
+    assert_eq!(ready["state"], "ready");
+    texts.push(("ensure ready", ready.to_string()));
+    let record = fs::read_to_string(root.join("components/demo/process.json")).unwrap();
+    texts.push(("process.json", record));
+    tracing::info!("capture check: the subscriber is receiving events");
+    demo.stop().await.unwrap();
+
+    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    texts.push(("log", logged));
+    // Controls: the host list carries the port, the log the line above.
+    let port = demo_port_in(&texts[2].1);
+    assert!(port.is_some(), "{}", texts[2].1);
+    assert!(texts.last().unwrap().1.contains("capture check"));
+    for (what, text) in &texts {
+        assert!(!text.contains(&secret), "{what} carries the secret: {text}");
+    }
+}
+
+/// The `detail.port` of the `demo` row in a host component list.
+fn demo_port_in(list: &str) -> Option<u64> {
+    let list: serde_json::Value = serde_json::from_str(list).ok()?;
+    row(&list)["detail"]["port"].as_u64()
 }
