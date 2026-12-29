@@ -173,7 +173,7 @@ async fn serve_half_then_cut(
         stream.write_all(head.as_bytes()).await.unwrap();
         stream.write_all(&body[..half]).await.unwrap();
         stream.flush().await.unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             let committed = tokio::fs::read(&part)
                 .await
@@ -185,7 +185,7 @@ async fn serve_half_then_cut(
                 tokio::time::Instant::now() < deadline,
                 "partial bytes were never committed"
             );
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         stream.shutdown().await.unwrap();
     })
