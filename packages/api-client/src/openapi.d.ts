@@ -6584,7 +6584,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Recommendation source and iDoris response, or fallback recommendation */
+            /** @description The iDoris recommendation passed through (`ready`), or why there is none: `starting` while iDoris installs, connects or starts (ask again), `unavailable` with a `reason` code otherwise. Agent24 never names a model of its own. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6592,10 +6592,14 @@ export interface operations {
                 content: {
                     "application/json": {
                         /** @enum {string} */
-                        source: "idoris_http" | "idoris_cli" | "fallback";
+                        status: "ready" | "starting" | "unavailable";
+                        /** @enum {string|null} */
+                        source: "idoris_http" | null;
                         recommendation: {
                             [key: string]: unknown;
-                        };
+                        } | null;
+                        /** @description Only with `unavailable`: not_installed, not_configured, stopped, failed, instance_conflict, circuit_open or request_failed. */
+                        reason?: string;
                     };
                 };
             };

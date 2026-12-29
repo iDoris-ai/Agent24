@@ -27,11 +27,88 @@ where
     cli().await.map(|value| ("idoris_cli", value))
 }
 
-/// Machine-local chat model recommendation. HTTP is preferred while the
-/// managed daemon is ready; the verified executable is the offline fallback.
+/// Machine-local chat model recommendation. iDoris's `/v1/recommendation` is
+/// the only source: Agent24 keeps no model table, runs no CLI for it and never
+/// names a model of its own when iDoris is not serving.
 #[derive(serde::Deserialize)]
 pub struct RecommendationQuery {
     role: String,
+}
+
+/// The three answers of `GET /api/v1/models/recommendation`.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Recommendation {
+    /// iDoris answered; its document is passed through untouched.
+    Ready(serde_json::Value),
+    /// iDoris is installing, connecting, starting or recovering: ask again.
+    Starting,
+    /// iDoris is not serving and is not on its way there. The reason code
+    /// says why (`not_installed`, `failed`, `request_failed`, …).
+    Unavailable(&'static str),
+}
+
+impl Recommendation {
+    pub(crate) fn body(self) -> serde_json::Value {
+        match self {
+            Self::Ready(recommendation) => serde_json::json!({
+                "status": "ready", "source": "idoris_http", "recommendation": recommendation,
+            }),
+            Self::Starting => serde_json::json!({
+                "status": "starting", "source": null, "recommendation": null,
+            }),
+            Self::Unavailable(reason) => serde_json::json!({
+                "status": "unavailable", "source": null, "recommendation": null, "reason": reason,
+            }),
+        }
+    }
+}
+
+/// Why iDoris did not answer, from its lifecycle status. A setup operation in
+/// flight (first-run install, connect, start) counts as starting.
+pub(crate) fn not_serving(status: &Status) -> Recommendation {
+    let busy = status.current_operation.is_some();
+    match status.state {
+        LifecycleState::Starting => Recommendation::Starting,
+        LifecycleState::NotInstalled | LifecycleState::NotConfigured | LifecycleState::Stopped
+            if busy =>
+        {
+            Recommendation::Starting
+        }
+        LifecycleState::Degraded if !status.circuit_open => Recommendation::Starting,
+        LifecycleState::Degraded => Recommendation::Unavailable("circuit_open"),
+        LifecycleState::NotInstalled => Recommendation::Unavailable("not_installed"),
+        LifecycleState::NotConfigured => Recommendation::Unavailable("not_configured"),
+        LifecycleState::Stopped => Recommendation::Unavailable("stopped"),
+        LifecycleState::Failed => Recommendation::Unavailable("failed"),
+        LifecycleState::InstanceConflict => Recommendation::Unavailable("instance_conflict"),
+        // Running, but the data API did not answer with a document.
+        LifecycleState::Running => Recommendation::Unavailable("request_failed"),
+    }
+}
+
+/// Ask iDoris over HTTP; only when that fails is its status read to say why.
+pub(crate) async fn recommend<R, RFut, S, SFut>(read: R, status: S) -> Recommendation
+where
+    R: FnOnce() -> RFut,
+    RFut: std::future::Future<Output = Option<serde_json::Value>>,
+    S: FnOnce() -> SFut,
+    SFut: std::future::Future<Output = Status>,
+{
+    match read().await {
+        Some(recommendation) => Recommendation::Ready(recommendation),
+        None => not_serving(&status().await),
+    }
+}
+
+/// The chat recommendation from the managed iDoris, or why there is none.
+pub(crate) async fn chat_recommendation(state: &AppState) -> Recommendation {
+    let read = || async {
+        match &state.idoris_host {
+            Some(host) => host.read_data_json("/v1/recommendation?role=chat").await,
+            None => None,
+        }
+    };
+    recommend(read, || lifecycle_status(state)).await
 }
 
 pub async fn model_recommendation(
@@ -45,24 +122,7 @@ pub async fn model_recommendation(
             "only chat is supported",
         );
     }
-    if let Some(host) = state.idoris_host
-        && let Some((source, recommendation)) = query_idoris(
-            || host.read_data_json("/v1/recommendation?role=chat"),
-            || host.read_model_cli(&["recommend", "--role", "chat", "--json"]),
-        )
-        .await
-    {
-        return Json(serde_json::json!({"source":source, "recommendation":recommendation}))
-            .into_response();
-    }
-    let model = "Qwen3-8B-4bit";
-    // Without an iDoris response, installation is unknown.
-    Json(serde_json::json!({"source":"fallback", "recommendation":{
-        "role":"chat", "model_id":model, "installed":null, "size_bytes":null,
-        "est_memory_bytes":null, "fits":null, "reason":"idoris_unavailable", "host":null,
-        "alternatives":[]
-    }}))
-    .into_response()
+    Json(chat_recommendation(&state).await.body()).into_response()
 }
 
 pub async fn local_models(State(state): State<AppState>) -> Response {
@@ -150,7 +210,12 @@ pub async fn lite_embedding(State(state): State<AppState>) -> Response {
 const LITE_EMBED_MODEL: &str = "idoris/embed";
 const LITE_EMBED_DIMENSION: usize = agent24_models::EMBED_DIMS;
 pub async fn status(State(state): State<AppState>) -> Response {
-    let status = match state.idoris_host {
+    Json(lifecycle_status(&state).await).into_response()
+}
+/// The managed instance's status, or the not-installed / failed stand-in when
+/// the daemon has no host.
+async fn lifecycle_status(state: &AppState) -> Status {
+    match &state.idoris_host {
         Some(host) => host.status().await,
         None => Status {
             registered: false,
@@ -177,8 +242,7 @@ pub async fn status(State(state): State<AppState>) -> Response {
             migration_pending: false,
             last_migration_error: None,
         },
-    };
-    Json(status).into_response()
+    }
 }
 pub async fn engines(State(state): State<AppState>) -> Response {
     if let Ok(gateway) = state.router.idoris_gateway()
@@ -301,8 +365,89 @@ mod tests {
     };
     use tower::ServiceExt;
 
+    /// Model names Agent24 used to write in itself. None may appear in a
+    /// recommendation iDoris did not send.
+    const BUILT_IN_NAMES: [&str; 4] = ["Qwen3", "MiniCPM", "Ornith", "model_id"];
+
+    fn assert_names_no_model(body: &serde_json::Value) {
+        let text = body.to_string();
+        for name in BUILT_IN_NAMES {
+            assert!(!text.contains(name), "{name} in {text}");
+        }
+    }
+
+    fn status(state: &str, operation: Option<&str>, circuit_open: bool) -> super::Status {
+        serde_json::from_value(serde_json::json!({
+            "state": state, "roles": [], "current_operation": operation,
+            "circuit_open": circuit_open,
+        }))
+        .unwrap()
+    }
+
+    async fn answer(
+        read: Option<serde_json::Value>,
+        status: super::Status,
+    ) -> super::Recommendation {
+        super::recommend(|| async move { read }, || async move { status }).await
+    }
+
     #[tokio::test]
-    async fn fallback_recommendation_leaves_installation_unknown() {
+    async fn ready_idoris_recommendation_is_passed_through_untouched() {
+        let document = serde_json::json!({
+            "role":"chat", "model_id":"from-idoris", "installed":true,
+            "alternatives":[{"model_id":"alt", "installed":false}], "extra":{"kept":1}
+        });
+        // The status is never consulted once iDoris answered.
+        let body = answer(Some(document.clone()), status("failed", None, false))
+            .await
+            .body();
+        assert_eq!(body["status"], "ready");
+        assert_eq!(body["source"], "idoris_http");
+        assert_eq!(body["recommendation"], document);
+    }
+
+    #[tokio::test]
+    async fn starting_idoris_answers_starting_without_any_model() {
+        for status in [
+            status("starting", None, false),
+            status("not_installed", Some("op-install"), false),
+            status("not_configured", Some("op-connect"), false),
+            status("stopped", Some("op-start"), false),
+            status("degraded", None, false),
+        ] {
+            let body = answer(None, status).await.body();
+            assert_eq!(body["status"], "starting", "{body}");
+            assert!(body["recommendation"].is_null());
+            assert!(body["source"].is_null());
+            assert!(body.get("reason").is_none());
+            assert_names_no_model(&body);
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_idoris_answers_unavailable_with_a_reason() {
+        for (status, reason) in [
+            (status("not_installed", None, false), "not_installed"),
+            (status("not_configured", None, false), "not_configured"),
+            (status("stopped", None, false), "stopped"),
+            (status("failed", None, false), "failed"),
+            (
+                status("instance_conflict", None, false),
+                "instance_conflict",
+            ),
+            (status("degraded", None, true), "circuit_open"),
+            (status("running", None, false), "request_failed"),
+        ] {
+            let body = answer(None, status).await.body();
+            assert_eq!(body["status"], "unavailable", "{body}");
+            assert_eq!(body["reason"], reason);
+            assert!(body["recommendation"].is_null());
+            assert_names_no_model(&body);
+        }
+    }
+
+    #[tokio::test]
+    async fn route_without_a_managed_idoris_names_no_model() {
         let (state, _, _) = crate::server::tests::capability_state().await;
         let response = super::model_recommendation(
             axum::extract::State(state),
@@ -311,12 +456,13 @@ mod tests {
             }),
         )
         .await;
+        assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), 8192)
             .await
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["source"], "fallback");
-        assert!(value["recommendation"]["installed"].is_null());
+        assert_eq!(value["status"], "unavailable");
+        assert_names_no_model(&value);
     }
 
     #[tokio::test]

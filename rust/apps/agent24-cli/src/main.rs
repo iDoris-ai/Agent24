@@ -2203,6 +2203,8 @@ async fn cmd_model_read(json: bool, chat_role: bool) -> Result<(), String> {
                     "{}",
                     serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?
                 );
+            } else if chat_role {
+                println!("{}", recommendation_line(&body));
             } else {
                 println!("{}", body);
             }
@@ -2213,6 +2215,23 @@ async fn cmd_model_read(json: bool, chat_role: bool) -> Result<(), String> {
     };
     finish(ep).await;
     out
+}
+
+/// One line for `models recommend`: iDoris's pick, or why there is none yet.
+/// The daemon names no model of its own while iDoris is not serving.
+fn recommendation_line(body: &serde_json::Value) -> String {
+    match body["status"].as_str() {
+        Some("ready") => match body["recommendation"]["model_id"].as_str() {
+            Some(model) => model.to_owned(),
+            None => format!("iDoris has no recommendation: {}", body["recommendation"]),
+        },
+        Some("starting") => "iDoris is starting; try again shortly".to_owned(),
+        Some("unavailable") => format!(
+            "iDoris is unavailable ({})",
+            body["reason"].as_str().unwrap_or("unknown")
+        ),
+        _ => body.to_string(),
+    }
 }
 
 /// Where installed packages live, honoring `A24_OS_PACKAGES` over `$HOME`.
@@ -4599,6 +4618,24 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn recommendation_line_names_only_what_idoris_sent() {
+        let ready = serde_json::json!({"status":"ready","source":"idoris_http",
+            "recommendation":{"model_id":"from-idoris","installed":true}});
+        assert_eq!(recommendation_line(&ready), "from-idoris");
+        let starting = serde_json::json!({"status":"starting","source":null,"recommendation":null});
+        assert_eq!(
+            recommendation_line(&starting),
+            "iDoris is starting; try again shortly"
+        );
+        let unavailable = serde_json::json!({"status":"unavailable","source":null,
+            "recommendation":null,"reason":"not_installed"});
+        assert_eq!(
+            recommendation_line(&unavailable),
+            "iDoris is unavailable (not_installed)"
+        );
+    }
 
     #[test]
     fn restart_hints_kickstart_when_the_launch_agent_is_installed() {
