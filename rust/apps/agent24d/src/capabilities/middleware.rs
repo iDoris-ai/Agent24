@@ -45,7 +45,7 @@ pub(crate) async fn auth(
 /// writes (X11-2f). Export lets the caller choose the password that encrypts
 /// the key, and restore plants a key of the caller's choosing as one of the
 /// user's identities, so a bearer that merely proves "same user, same
-/// machine" (the legacy shared token, any FirstPartyShell or Creative token)
+/// machine" (the legacy shared token or any FirstPartyShell token)
 /// must not reach it: it would let any local process produce a backup it can
 /// decrypt. The Lite's embed-only iDoris key (Loop 9 3c) is a secret of the
 /// same kind: only the desktop that launches the Lite receives it. The inbound writes are the same kind of host action: a shell
@@ -530,15 +530,8 @@ async fn authorize(
                 }
                 return error_response(StatusCode::FORBIDDEN, "forbidden", "Operation not allowed");
             }
-            // R5: a Creative token that validates still cannot call a route
-            // this mapping newly exposed. Resource scope is not this gate.
-            if authorization.claims.audience == crate::capabilities::Audience::CreativeRuntime
-                && !crate::capabilities::creative_route_permitted(method, template)
-            {
-                return error_response(StatusCode::FORBIDDEN, "forbidden", "Operation not allowed");
-            }
-            // Same shape as the creative gate: operation equality is not
-            // enough, and host-only / module routes are not on the list.
+            // Component tokens: operation equality is not enough, and
+            // host-only / module routes are not on the list.
             if authorization.claims.audience == crate::capabilities::Audience::ComponentRuntime
                 && (host_only_route(method, req.uri().path())
                     || module_route
@@ -1117,13 +1110,13 @@ mod legacy_tests {
     #[tokio::test]
     async fn legacy_elevation_catalog() {
         check_catalog(policies());
-        assert_eq!(with_legacy(LegacyElevation::is_denied).len(), 24);
+        assert_eq!(with_legacy(LegacyElevation::is_denied).len(), 23);
         assert_eq!(
             policies()
                 .iter()
                 .filter(|p| p.level == AssuranceLevel::Elevated)
                 .count(),
-            73
+            72
         );
         let historical = with_legacy(|l| l == LegacyElevation::Historical);
         let exempt = with_legacy(|l| l == LegacyElevation::Exempt);
@@ -1177,7 +1170,7 @@ mod legacy_tests {
                 | "/api/v1/skills/{id}/trajectory-consent" => {
                     (StatusCode::FORBIDDEN, "elevation_unavailable")
                 }
-                "/api/v1/capabilities/creative" | "/api/v1/capabilities/{capability_id}/revoke" => {
+                "/api/v1/capabilities/{capability_id}/revoke" => {
                     (StatusCode::CONFLICT, "capability_mode_required")
                 }
                 "/api/v1/capabilities/bridge"

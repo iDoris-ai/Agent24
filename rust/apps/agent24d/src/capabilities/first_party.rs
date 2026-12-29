@@ -500,7 +500,7 @@ impl FirstPartyAuthority {
             }
             "/api/v1/capabilities/{capability_id}/revoke" => {
                 // Elevation is only for a live or already-revoked dev-bridge
-                // token. A shell token, a creative token, or a missing id
+                // token. A shell token or a missing id
                 // has no summary, so the grant is refused.
                 let id = target
                     .path
@@ -1603,12 +1603,6 @@ mod tests {
             })
             .unwrap();
         let shell = authority.issue(&test_peer("g")).unwrap();
-        let mut creative = store.claims_by_id(bridge_id).unwrap();
-        creative.capability_id = "cc11223344556677889900aabbccddee".into();
-        creative.audience = Audience::CreativeRuntime;
-        creative.component_id = None;
-        creative.allowed_operations = BTreeSet::from([Operation::ModelsRead]);
-        store.insert(creative).unwrap();
 
         let request = |id: &str| ElevateRequest {
             method: "POST".into(),
@@ -1621,11 +1615,7 @@ mod tests {
         assert_eq!(details, "撤销微信桥开发令牌 aabbccdd");
         assert!(!details.contains("客户端"));
         assert!(details.contains(&bridge_id[..8]));
-        for id in [
-            shell.token_id.as_str(),
-            "cc11223344556677889900aabbccddee",
-            "deadbeefdeadbeefdeadbeefdeadbeef",
-        ] {
+        for id in [shell.token_id.as_str(), "deadbeefdeadbeefdeadbeefdeadbeef"] {
             let target = resolve_target(&request(id)).unwrap();
             assert!(
                 authority.target_summary("absent", &target).is_none(),

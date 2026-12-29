@@ -177,8 +177,7 @@ mod handlers;
 
 use crate::capabilities::middleware::auth;
 use handlers::{
-    health, mint_bridge_capability, mint_creative_capability, revoke_capability, shutdown_handler,
-    shutdown_report,
+    health, mint_bridge_capability, revoke_capability, shutdown_handler, shutdown_report,
 };
 
 async fn fallback() -> Response {
@@ -372,10 +371,6 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         .route(
             "/api/v1/decide/profile",
             get(crate::decide_routes::get_decide_profile),
-        )
-        .route(
-            "/api/v1/capabilities/creative",
-            post(mint_creative_capability),
         )
         .route("/api/v1/capabilities/bridge", post(mint_bridge_capability))
         .route(

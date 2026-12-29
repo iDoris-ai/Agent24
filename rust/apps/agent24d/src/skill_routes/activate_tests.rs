@@ -632,7 +632,7 @@ async fn the_audit_actor_is_the_callers_audience_and_token_id() {
     let b1 = body(&store, SkillOrigin::Imported, "1.0.0", "hello world").await;
     let e1 = evals(&store, SkillOrigin::Imported, "1.0.0", &["hello world"]).await;
     let (_, _) = post(&state, SKILL, pair(0, &b1, &e1)).await;
-    let (cap_state, host, _) = crate::server::tests::capability_state().await;
+    let (cap_state, host) = crate::server::tests::capability_state().await;
     let store = cap_state.store.clone();
     let b = body(&store, SkillOrigin::Imported, "1.0.0", "hello world").await;
     let e = evals(&store, SkillOrigin::Imported, "1.0.0", &["hello world"]).await;
