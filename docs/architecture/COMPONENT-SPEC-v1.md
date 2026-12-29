@@ -171,7 +171,7 @@ CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已
 | J-A4 | 2026-12-29 | iDoris | I-3 | 按通用机制 | 内核重启时 iDoris 跟着重启一次（模型重新加载），不做「接管仍在跑的旧进程」 | 乙.9 |
 | J-A5 | 2026-12-29 | iDoris | 模型推荐 | 改内核 | iDoris 不可用时不再回退到写死的模型，接口明确报「启动中/不可用」；模型档位与推荐只跟 iDoris 的 recommend 接口走 | 乙.9 |
 | J-A6 | 2026-12-29 | Documents | 分工 | —— | 只改内核与外壳、不改模块取值的分片可以不等模块维护者回复先做；生产代码走不到的「草稿免逐次审批」分支删除 | 乙.8 |
-| J-A7 | 2026-12-29 | Sin90 | 访问档位 | 按新标准 | 清空数据、恢复备份、导入、导出全部数据为 `confirm`（每次在场确认），其余写入为 `write`（首次授权）。Sin90 0.13.0 已按此声明 84 条（33 read / 47 write / 4 confirm），但它内嵌的 SDK v0.3.0 不认 `operations`，模块启动即退出，随包仍为 0.12.1 | 乙.6 |
+| J-A7 | 2026-12-29 | Sin90 | 访问档位 | 按新标准 | 清空数据、恢复备份、导入、导出全部数据为 `confirm`（每次在场确认），其余写入为 `write`（首次授权）。Sin90 0.13.0 已按此声明 84 条（33 read / 47 write / 4 confirm）；0.13.0 启动不了，0.13.1 修复，随包为 0.13.1 | 乙.6 |
 | J-A8 | 2026-12-29 | 各模块 | 旧数据迁移 | 改模块 | 各模块新版首次以新数据目录启动时自己迁移旧数据（只复制不删），内核不加认领特例，同 J-4 | 乙.5、乙.9、乙.10 |
 | J-A9 | 2026-12-29 | Hyphae | 通信接口 | 技术决定（主会话代定） | `/comm/*` 留在内核作为通信能力的对外接口，形状不变，后端改为按能力协议调 Hyphae 的 HTTP；新消息仍由内核定时拉取 | 乙.10 |
 | J-A10 | 2026-12-29 | Hyphae | 锁的临时偏离 | 技术决定（主会话代定） | `locks/hyphae.lock.json` 的 `provides` 由 Agent24 侧加了 `message-in`（偏离 ADR-038 §7.4「原样复制」），等 Hyphae 发布的锁自带后撤掉 | 乙.10 |
@@ -361,7 +361,7 @@ CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已
 | 形态 | 1 领域包。作者 2026-12-28 裁决（甲.7 J-2）：没点开页面时提醒也照常工作。领域包清单没有 `start` 字段，也不加：随包的领域包在内核就绪后就被拉起且不因空闲停止，提醒由内核调度器到点投递并在投递前确保模块已启动，现有行为已满足这条裁决（2026-12-29 读代码核对：`component_activation.rs` 的 `run_boot`、`scheduler_deliver.rs`） |
 | 今天的专用代码 | 内核与 CLI 已无（`d/briefing.rs` 与 `/api/v1/briefings/*`、CLI `briefing progress` 已由 R-20 删除；`d/module_notify.rs` 的 `LEGACY_MODULE` 由 R-19 删除）；`openapi.yaml` 的 `/sin90/*` 与 `cli/main.rs` 的 `BUNDLED_OS_NAMES` 已由 #2384 删除；外壳 `desk/sin90-key.ts:26-73`（读模块私钥）、`desk/sin90-write.ts`（写操作表）、`desk/backend-proxy.ts:74-82,131-189`（操作白名单） |
 | 按标准要改什么 | 待裁决后定。方向：模块声明操作（甲.6 第 8 条），内核与外壳删写死的表；写授权改用内核令牌与委托 |
-| 现状（2026-12-29） | 内核命中 102 → 19（#2384 删掉 CLI 的 `BUNDLED_OS_NAMES` 与契约文件里的 `/sin90/*`）；剩 19 处全在 `d/briefing.rs`，R-20 已删，现为 0。随包 Sin90 仍为 0.12.1：0.13.0 的声明覆盖桌面今天发往 `/api/v1/sin90/*` 的全部 66 种请求，但它编进的 `agent24-os-sdk-v0.3.0` 解析不了自带的 `operations`（协议 4、拒未知字段），启动即报 `ManifestCheck(InvalidYaml)` 退出，要等 Agent24 打带协议 5 的 SDK 标签、Sin90 重出一版。外壳的 `sin90-write.ts`、`sin90-key.ts`、`backend-proxy.ts` 白名单改成读声明是下一片 |
+| 现状（2026-12-29） | 内核命中 102 → 19（#2384 删掉 CLI 的 `BUNDLED_OS_NAMES` 与契约文件里的 `/sin90/*`）；剩 19 处全在 `d/briefing.rs`，R-20 已删，现为 0。随包 Sin90 为 0.13.1（2026-12-30）：声明 84 条操作，覆盖桌面今天发往 `/api/v1/sin90/*` 的全部 66 种请求。0.13.0 启动不了（它编进的 `agent24-os-sdk-v0.3.0` 解析不了自带的 `operations`），0.13.1 把 SDK 指到带协议 5 的提交后修复，发布前用签名包和发布版内核做过真实挂载。外壳的 `sin90-write.ts`、`sin90-key.ts`、`backend-proxy.ts` 白名单改成读声明是下一片 |
 | 已知卡点 | **S-1**（N1）操作访问要求怎样表达现有权限边界：风险枚举是 `Read/WriteLocal/Exec/External`（`cr/agent24-protocol/src/types.rs:1193-1218`），没有「不可逆」；现有路由另有提权 GET、仅 ProductHost、需模块委托等区别（`d/capabilities/route_policy.rs:83,201`、`middleware.rs:42-65,394-407,432-459`）。**S-2**（N2）`{name, method, path, risk}` 不足以描述复合写操作与授权信息（`desk/sin90-write.ts:72-108`）。**S-3**（N6）旧版 Sin90 没有操作声明时桌面如何兼容。**S-4** 写授权依赖桌面读出的 actor key（`x-sin90-actor-key`，`desk/sin90-key.ts`） |
 | 验收 | 待裁决后定；至少：`sin90` 在内核与 CLI 非测试零命中 |
 
