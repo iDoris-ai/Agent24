@@ -94,6 +94,11 @@ pub const RESERVED_KERNEL_SEGMENTS: &[&str] = &[
     // against `server::build_router_with_modules` the same way.
     "attached",
     "approvals",
+    // The kernel no longer routes `/api/v1/briefings/*` (R-20 moved briefings
+    // into the module that owns them). The name stays reserved so an attached
+    // module cannot claim it and receive requests an older client still sends
+    // there. Listed in agent24d's `EXTRA_RESERVED_NOT_IN_BUILD_ROUTER`.
+    "briefings",
     "capabilities",
     "chat",
     // COMM-2a: `/api/v1/comm/*` (`comm_routes::build`) is kernel code,

@@ -1,8 +1,9 @@
 //! `_a24/net/fetch`: one HTTPS request made by the kernel for a sandboxed
 //! module. Default deny: the module must hold the `net` capability, and the
 //! URL's origin must be one of the manifest's `requires_apis`. Floor: 15 s
-//! timeout including DNS, no redirects, a response body cap. No streaming, no cache. Every call that reaches the handler with
-//! an audit store is audited (origin and path only, never the query or body).
+//! timeout including DNS, no redirects, a response body cap. No streaming,
+//! no cache. Every call that reaches the handler with an audit store is
+//! audited (origin and path only, never the query or body).
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
