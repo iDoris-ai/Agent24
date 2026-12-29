@@ -163,7 +163,7 @@ mod tests {
             );
             assert_eq!(raw.split_once("\r\n\r\n").unwrap().1, "{}");
             let value = reply.json::<Value>().await.unwrap();
-            consume_late_package(kind, canonical, &value).unwrap();
+            consume_late_package(kind, &canonical, &value).unwrap();
         }
     }
 
@@ -177,27 +177,24 @@ mod tests {
     }
 
     #[test]
-    fn a_name_outside_the_four_packages_builds_no_request() {
-        for name in ["sin90", "documents", "email", "forms"] {
-            assert_eq!(bundled_os_name(name).unwrap(), name);
-        }
-        for name in [
-            "",
-            "other",
-            "SIN90",
-            "sin90 ",
-            "documents/../email",
-            "sin90/adopt",
-            "..",
-            "email/bundled-install",
-            "forms?x=1",
+    fn a_valid_module_name_builds_its_path_and_anything_else_builds_no_request() {
+        for (name, adopt, install) in [
+            (
+                "some-pkg_2",
+                "/api/v1/os/some-pkg_2/adopt",
+                "/api/v1/os/some-pkg_2/bundled-install",
+            ),
+            ("x", "/api/v1/os/x/adopt", "/api/v1/os/x/bundled-install"),
         ] {
+            let (_, path, _, canonical) = late_package_request(LatePackage::Adopt, name).unwrap();
+            assert_eq!((path.as_str(), canonical.as_str()), (adopt, name));
+            let (_, path, _, _) = late_package_request(LatePackage::Install, name).unwrap();
+            assert_eq!(path, install);
+        }
+        for name in ["", "a/../b", "UPPER", "pkg ", "pkg/adopt", "..", "pkg?x=1"] {
             for kind in [LatePackage::Adopt, LatePackage::Install] {
                 let err = late_package_request(kind, name).unwrap_err();
-                assert!(
-                    err.contains("sin90, documents, email, forms"),
-                    "{name}: {err}"
-                );
+                assert!(err.contains("module name"), "{name}: {err}");
             }
         }
         assert!(Cli::try_parse_from(["agent24", "os", "adopt"]).is_err());
