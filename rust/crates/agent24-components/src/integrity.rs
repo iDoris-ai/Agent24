@@ -1770,152 +1770,113 @@ mod tests {
     }
 
     /// Release timing of the pre-start recheck only (`verify_tree`: path, type,
-    /// mode, size, sha256, no symlink follow). The corpus is 13 664 incompressible
-    /// files, about 700 MB, under the scratchpad so repeat runs share one tree.
+    /// mode, size, sha256, no symlink follow) on 13 664 incompressible files,
+    /// about 700 MB, in a temporary directory: one run on a single worker, then
+    /// three on the usual workers.
     /// `cargo test --release -p agent24-components --lib -- --ignored synthetic_verify_tree_timing --nocapture`
     #[test]
     #[ignore = "benchmark: ~700 MB of disk, run by hand"]
     fn synthetic_verify_tree_timing() {
         use std::io::Write;
 
-        let bench_root = Path::new("/private/tmp/claude-502/s/594447255190/scratchpad/par-bench");
-        let root = bench_root.join("installed");
-        let stamp_path = bench_root.join("stamp.json");
+        let bench_root = tempfile::tempdir().unwrap();
+        let root = bench_root.path().join("installed");
         let count = 13_664usize;
         let executables = ["bin/tool".to_owned(), "bin/helper".to_owned()];
-
-        let (expected, total, generated) =
-            if stamp_path.is_file() && root.join("bin/tool").is_file() {
-                let stamp: BTreeMap<String, FileDigest> =
-                    serde_json::from_reader(File::open(&stamp_path).unwrap()).unwrap();
-                assert_eq!(
-                    stamp.len(),
-                    count,
-                    "stamp does not match the 13664-file corpus"
-                );
-                let total: u64 = stamp.values().map(|d| d.size).sum();
-                (stamp, total, false)
-            } else {
-                let _ = fs::remove_dir_all(&root);
-                fs::create_dir_all(bench_root).unwrap();
-                let mut seed = 0x9E37_79B9_7F4A_7C15u64;
-                let mut next = || {
-                    seed ^= seed << 13;
-                    seed ^= seed >> 7;
-                    seed ^= seed << 17;
-                    seed
-                };
-                let mut expected = BTreeMap::new();
-                let mut total = 0u64;
-                let mut chunk = vec![0u8; 256 * 1024];
-                let started = std::time::Instant::now();
-                for i in 0..count {
-                    let name = if i == 0 {
-                        "bin/tool".to_owned()
-                    } else if i == 1 {
-                        "bin/helper".to_owned()
-                    } else {
-                        format!("app/node_modules/pkg-{:03}/dist/f{i:05}.js", i / 50)
-                    };
-                    let path = root.join(&name);
-                    fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    let size = 4_096 + (next() % 99_368) as usize;
-                    let mut file = File::create(&path).unwrap();
-                    let mut hasher = Sha256::new();
-                    let mut left = size;
-                    while left > 0 {
-                        let n = left.min(chunk.len());
-                        let mut filled = 0;
-                        while filled + 8 <= n {
-                            chunk[filled..filled + 8].copy_from_slice(&next().to_le_bytes());
-                            filled += 8;
-                        }
-                        if filled < n {
-                            chunk[filled..n].copy_from_slice(&next().to_le_bytes()[..n - filled]);
-                        }
-                        file.write_all(&chunk[..n]).unwrap();
-                        hasher.update(&chunk[..n]);
-                        left -= n;
-                    }
-                    drop(file);
-                    let mode = if executables.iter().any(|e| e == &name) {
-                        EXEC_MODE
-                    } else {
-                        DATA_MODE
-                    };
-                    set_unix_mode(&path, mode).unwrap();
-                    total += size as u64;
-                    expected.insert(
-                        name,
-                        FileDigest {
-                            size: size as u64,
-                            sha256: format!("{:x}", hasher.finalize()),
-                        },
-                    );
-                }
-                let names: Vec<String> = expected.keys().cloned().collect();
-                for dir in parent_dirs(&names) {
-                    set_unix_mode(&root.join(dir), DIR_MODE).unwrap();
-                }
-                set_unix_mode(&root, DIR_MODE).unwrap();
-                let mut stamp = File::create(&stamp_path).unwrap();
-                stamp
-                    .write_all(&serde_json::to_vec(&expected).unwrap())
-                    .unwrap();
-                eprintln!(
-                    "bench: generated {} files, {} MB in {:.1?}",
-                    count,
-                    total / (1024 * 1024),
-                    started.elapsed()
-                );
-                (expected, total, true)
+        let (expected, total) = {
+            let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+            let mut next = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed
             };
-        let bench_mode = std::env::var("A24_VERIFY_BENCH").unwrap_or_default();
-        let serial = bench_mode == "serial";
-        let runs = if bench_mode == "once" || serial { 1 } else { 3 };
+            let mut expected = BTreeMap::new();
+            let mut total = 0u64;
+            let mut chunk = vec![0u8; 256 * 1024];
+            let started = std::time::Instant::now();
+            for i in 0..count {
+                let name = if i == 0 {
+                    "bin/tool".to_owned()
+                } else if i == 1 {
+                    "bin/helper".to_owned()
+                } else {
+                    format!("app/node_modules/pkg-{:03}/dist/f{i:05}.js", i / 50)
+                };
+                let path = root.join(&name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let size = 4_096 + (next() % 99_368) as usize;
+                let mut file = File::create(&path).unwrap();
+                let mut hasher = Sha256::new();
+                let mut left = size;
+                while left > 0 {
+                    let n = left.min(chunk.len());
+                    let mut filled = 0;
+                    while filled + 8 <= n {
+                        chunk[filled..filled + 8].copy_from_slice(&next().to_le_bytes());
+                        filled += 8;
+                    }
+                    if filled < n {
+                        chunk[filled..n].copy_from_slice(&next().to_le_bytes()[..n - filled]);
+                    }
+                    file.write_all(&chunk[..n]).unwrap();
+                    hasher.update(&chunk[..n]);
+                    left -= n;
+                }
+                drop(file);
+                let mode = if executables.iter().any(|e| e == &name) {
+                    EXEC_MODE
+                } else {
+                    DATA_MODE
+                };
+                set_unix_mode(&path, mode).unwrap();
+                total += size as u64;
+                expected.insert(
+                    name,
+                    FileDigest {
+                        size: size as u64,
+                        sha256: format!("{:x}", hasher.finalize()),
+                    },
+                );
+            }
+            let names: Vec<String> = expected.keys().cloned().collect();
+            for dir in parent_dirs(&names) {
+                set_unix_mode(&root.join(dir), DIR_MODE).unwrap();
+            }
+            set_unix_mode(&root, DIR_MODE).unwrap();
+            eprintln!(
+                "bench: generated {} files, {} MB in {:.1?}",
+                count,
+                total / (1024 * 1024),
+                started.elapsed()
+            );
+            (expected, total)
+        };
         eprintln!(
-            "bench: corpus {} files, {} MB, generated_this_process={generated}, mode={bench_mode}, workers={}",
+            "bench: corpus {} files, {} MB, workers={}",
             expected.len(),
             total / (1024 * 1024),
-            if serial {
-                1
-            } else {
-                verify_worker_limit(expected.len())
-            }
+            verify_worker_limit(expected.len())
         );
-        for i in 1..=runs {
+        for (kind, workers) in [
+            ("serial", Some(1)),
+            ("parallel", None),
+            ("parallel", None),
+            ("parallel", None),
+        ] {
             let started = std::time::Instant::now();
-            let result = if serial {
-                verify_tree_workers(
-                    &root,
-                    &expected,
-                    &executables,
-                    true,
-                    &[],
-                    &CancellationToken::new(),
-                    Some(1),
-                )
-            } else {
-                verify_tree(
-                    &root,
-                    &expected,
-                    &executables,
-                    true,
-                    &[],
-                    &CancellationToken::new(),
-                )
-            };
-            result.unwrap();
-            let cache = if i == 1 && generated {
-                "warm from the write that just finished"
-            } else if i == 1 {
-                "first read this process (cache may still hold the tree)"
-            } else {
-                "hot cache"
-            };
-            let kind = if serial { "serial" } else { "parallel" };
+            verify_tree_workers(
+                &root,
+                &expected,
+                &executables,
+                true,
+                &[],
+                &CancellationToken::new(),
+                workers,
+            )
+            .unwrap();
             eprintln!(
-                "bench: verify_tree {kind} run {i}: {:.3}s ({cache})",
+                "bench: verify_tree {kind}: {:.3}s",
                 started.elapsed().as_secs_f64()
             );
         }
