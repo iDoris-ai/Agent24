@@ -470,9 +470,11 @@ impl ResidentComponent {
             .filter(|path| path.is_file())
     }
 
-    /// The verified archive: from the bundled directory if it has one that passes, from
-    /// the network otherwise (`network`), always through the verified cache. A bundled
-    /// file that does not pass is not used and is noted in `component.log`.
+    /// The verified archive: a bundled file that passes, otherwise the verified cache.
+    /// A bundled file that is present and does not pass (it cannot be opened, or its
+    /// size or hash is wrong) is not used; that is noted in `component.log` and the
+    /// cache is tried next. Only when neither serves does this download (`network`)
+    /// or fail.
     async fn verified_archive(
         &self,
         network: bool,
@@ -480,6 +482,7 @@ impl ResidentComponent {
         cancel: &CancellationToken,
     ) -> Result<crate::VerifiedArchive, DownloadError> {
         let cache = self.base().join("cache");
+        let mut rejected = None;
         if let Some(dir) = &self.bundled {
             match copy_bundled_asset(
                 &self.lock,
@@ -497,21 +500,25 @@ impl ResidentComponent {
                 Err(e) => {
                     let line = format!("bundled archive not used: {e}");
                     self.log_line(&line);
-                    if !network {
-                        return Err(e);
-                    }
+                    rejected = Some(e);
                 }
             }
         }
         if !network {
-            // The verified cache still serves; nothing is downloaded.
-            return crate::download::cached_verified_asset(
+            // The verified cache still serves; nothing is downloaded. With no
+            // cache either, a rejected bundled archive is the reason to report.
+            return match crate::download::cached_verified_asset(
                 &self.lock,
                 &self.opts.platform,
                 &cache,
                 cancel,
             )
-            .await;
+            .await
+            {
+                Err(DownloadError::Cancelled) => Err(DownloadError::Cancelled),
+                Err(missing) => Err(rejected.unwrap_or(missing)),
+                found => found,
+            };
         }
         {
             // A bundled archive was expected and not used: the install now downloads.
