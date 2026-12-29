@@ -1373,7 +1373,7 @@ async fn real_v060_install_reverify_and_connect_when_omlx_available() {
     let data = Arc::new(Store::default());
     let upstream = Arc::new(Store::default());
     let secrets: Arc<dyn SecretSource> = Arc::new(KeychainSource(data.clone()));
-    let router = Arc::new(ModelRouter::idoris_unavailable("real smoke"));
+    let router = Arc::new(ModelRouter::gateway_unavailable("real smoke"));
     let managed =
         Arc::new(ManagedIdoris::new(router.clone(), root.join("connection.json")).unwrap());
     let host = IdorisHost::open(
@@ -2668,7 +2668,7 @@ async fn ui26_old_auto_connect_is_calibrated_without_repeating_or_keeping_the_sm
     assert!(record.omlx_key_id.is_none());
     assert!(
         x.f.router
-            .idoris_gateway()
+            .model_gateway()
             .unwrap()
             .embedding_available()
             .is_ok()

@@ -132,6 +132,16 @@
 | J-6 | 2026-12-28 | 外部团队签名的模块包 | 丁问题 3 | 按现标准（甲.3），不改 | 外部团队不能声明常驻服务，只能做领域包 | 无 |
 | J-7 | 2026-12-28 | 方舟、Open Design、WeKnora Lite | 甲.1 叫法、甲.9 | 改标准（已写入甲.1、甲.9） | 作者：方舟这类「用的时候打开，不用的时候关闭，不应该占内存」。形态 2 对人分两个名字：常驻服务（`background`）与按需服务（`on_demand`）；`on_demand` 增加「空闲 10 分钟自动停」。机制不变，仍是一种形态 | 乙.3、乙.5、乙.7；CS-4c 实现 |
 | J-8 | 2026-12-28 | AgentEar | E-1、E-2（乙.4） | 改标准（已写入甲.4、乙.4）。技术决定，由主会话代定并事后告知作者 | ① 附着模块的期望清单用精简声明，不锁清单摘要；② 能力 `speech-out` 预留给 AgentEar；③ 播报契约名 `speech-out.command/1`、耗时事件契约名 `module.timing/1`（字段见乙.4）；④ AgentEar 在内核里的存量 24 处命中一次性登记进检查脚本基线（分类 a，登记存量、非新增），按乙.4 的过渡安排删除；⑤「内部模型例外声明」（E-3）延后，单独成片 | 其他附着模块不能声明 `speech-out`；乙.4 |
+| J-A1 | 2026-12-29 | Open Design | O-1 | 改模块 | 模块包里自带 Node，由 node 二进制作 `executables[0]`；不借用桌面程序的运行环境，标准不为此改 | 无 |
+| J-A2 | 2026-12-29 | Open Design | 平台 | 改模块侧 | 本轮只出 darwin-arm64；Linux 各版本显示「本平台暂不支持」（通用的 `platform_unsupported`）。作者原话「linux所有版本都写暂不支持」 | 无 |
+| J-A3 | 2026-12-29 | iDoris、Hyphae | 切换前提 | 改模块 | 两个模块各出一个能被通用常驻机制加载的新版（单端口 HTTP、`--port`/`--data-dir` 启动、自己保管凭据与完成首次配置、自己迁移旧数据），内核不保留新旧两条路；由主会话直接与两个模块的会话沟通 | 乙.9、乙.10 |
+| J-A4 | 2026-12-29 | iDoris | I-3 | 按通用机制 | 内核重启时 iDoris 跟着重启一次（模型重新加载），不做「接管仍在跑的旧进程」 | 乙.9 |
+| J-A5 | 2026-12-29 | iDoris | 模型推荐 | 改内核 | iDoris 不可用时不再回退到写死的模型，接口明确报「启动中/不可用」；模型档位与推荐只跟 iDoris 的 recommend 接口走 | 乙.9 |
+| J-A6 | 2026-12-29 | Documents | 分工 | —— | 只改内核与外壳、不改模块取值的分片可以不等模块维护者回复先做；生产代码走不到的「草稿免逐次审批」分支删除 | 乙.8 |
+| J-A7 | 2026-12-29 | Sin90 | 访问档位 | 按新标准 | 清空数据、恢复备份、导入、导出全部数据为 `confirm`（每次在场确认），其余写入为 `write`（首次授权） | 乙.6 |
+| J-A8 | 2026-12-29 | 各模块 | 旧数据迁移 | 改模块 | 各模块新版首次以新数据目录启动时自己迁移旧数据（只复制不删），内核不加认领特例，同 J-4 | 乙.5、乙.9、乙.10 |
+| J-A9 | 2026-12-29 | Hyphae | 通信接口 | 技术决定（主会话代定） | `/comm/*` 留在内核作为通信能力的对外接口，形状不变，后端改为按能力协议调 Hyphae 的 HTTP；新消息仍由内核定时拉取 | 乙.10 |
+| J-A10 | 2026-12-29 | Hyphae | 锁的临时偏离 | 技术决定（主会话代定） | `locks/hyphae.lock.json` 的 `provides` 由 Agent24 侧加了 `message-in`（偏离 ADR-038 §7.4「原样复制」），等 Hyphae 发布的锁自带后撤掉 | 乙.10 |
 | J-9 | 2026-12-29 | 全部常驻服务 | 包体积上限 | 改标准 | 压缩 512 MiB、解包 1 GiB；领域包上限不变 | Open Design 是第一个用到的 |
 
 ## 甲.8 检查脚本（棘轮）
@@ -145,6 +155,7 @@
 | 基线 | `scripts/kernel-module-ids.baseline.json`，每条 = 文件 + 规则 + id + 命中处的一段稳定代码 + 分类 + 理由。`--enforce`：基线外的命中失败；**实际命中少于基线也失败**（同片必须删掉对应条目）；新增条目必须写理由 |
 | CI | `.github/workflows/ci.yml` 带 `--enforce` |
 | 边界 | 只识别已知模块名。没有模块名的专用代码（如 `creative` 令牌、`/comm/*`、`office_pipe`）靠架构评审 |
+| 已知问题 | `--update` 在文件改名时会把不相干条目的分类与理由套给新条目，需人工按原条目恢复（#2388 遇到） |
 
 ## 甲.9 启动时机（懒加载）
 
@@ -168,7 +179,7 @@
 | 4 远端服务 | 不起进程；连接与探测按需 |
 | 5 MCP | stdio 进程与远程连接都按需建立；`tools/list` 结果可缓存供对话列工具 |
 
-现状（违反本条）：`d/server/serve.rs` 的启动流程里依次 `await` 了 iDoris 恢复（`d/serve_steps.rs:415-428`，`host.restore().await`）、领域包发现（`d/serve_steps.rs:488` 起的 `discover_packages`，由 `d/server/serve.rs:114` 调用）、MCP 挂载（`d/serve_steps.rs:681-700`，`crate::mcp::mount(...).await`）、Hyphae 自动启动（`d/server/serve.rs:263` 的 `comm_routes::build`，其停止槽在 `d/serve_steps.rs:1286-1296` 预先登记）。这些改成按档位，归到各模块的改造片；通用机制见丙 CS-2（字段）与 CS-4（调度与 `starting` 状态）。
+现状（违反本条）：`d/server/serve.rs` 的启动流程里依次 `await` 了 iDoris 恢复（`d/serve_steps.rs:415-428`，`host.restore().await`）、领域包发现（`d/serve_steps.rs:488` 起的 `discover_packages`，由 `d/server/serve.rs:114` 调用）、Hyphae 自动启动（`d/server/serve.rs:263` 的 `comm_routes::build`，其停止槽在 `d/serve_steps.rs:1286-1296` 预先登记）。这些改成按档位，归到各模块的改造片（MCP 挂载原在此列，2026-12-29 起已不再等待，见乙.1 现状）；通用机制见丙 CS-2（字段）与 CS-4（调度与 `starting` 状态）。
 
 ---
 
@@ -181,7 +192,8 @@
 | 行 | 内容 |
 |---|---|
 | 形态 | 5 MCP server。建议档位：`on_demand` |
-| 今天的专用代码 | 没有按某个 server 名写的分支（`d/mcp.rs`、`cr/agent24-mcp` 按 `mcp.json` 通用发现），这部分合规。功能差距（已核实）：`cr/agent24-mcp` 只有 stdio 子进程一种传输（rmcp 3.12.1，features `client`/`server`/`transport-child-process`/`transport-io`）；只接了 tools，没有 resources、prompts、服务端通知；`protocolVersion` 只记录不比较。启动时同步挂载（甲.9 现状） |
+| 今天的专用代码 | 没有按某个 server 名写的分支（`d/mcp.rs`、`cr/agent24-mcp` 按 `mcp.json` 通用发现），这部分合规。功能差距（已核实）：`cr/agent24-mcp` 只有 stdio 子进程一种传输（rmcp 3.17.0，`Cargo.toml` 写 `3.17`，features `client`/`server`/`transport-child-process`/`transport-io`）；只接了 tools，没有 resources、prompts、服务端通知；`protocolVersion` 只记录不比较 |
+| 现状（2026-12-29） | 工具定义指纹（#2381）、工具目录缓存与惰性连接（#2385）已合入；重新发现入口（#2389）在审。内核启动不再等 MCP：`d/serve_steps.rs:681-700` 先读存储里的工具目录缓存，再调用不 `await` 的 `crate::mcp::mount`，连接在用到时建立（`agent24_mcp::LazyServer`） |
 | 按标准要改什么 | 作者要求支持 2026-07-28 版协议与服务端事件通知。**MCP-1** 调研已完成（`MCP-1-GAP-2026-12-28.md`，勘误见文首）。分片与顺序以 [MCP-DECISIONS-2026-12-28](MCP-DECISIONS-2026-12-28.md) 第⑥节为准：**D①** 对外接口（`agent24 mcp` / `agent24 acp` 两个转接程序）只能看自己发起的运行 + 禁止 SDK 自动重发（安全修复，进行中，`ab/ui-peerscope`）；**D②** rmcp 升级、保持现有行为，取消语义，服务端身份字段；**D③** 连接改按需（甲.9）：冷启动发现入口、工具快照、授权绑定工具定义指纹；**D④** 新版探测 + 旧版回退 + 缓存 + 个别服务手动指定旧版。重构之后再排：调用期间的进度通知、工具列表订阅与动态替换、远程客户端（令牌）、补输入交互。任何通知都不能绕过工具流水线直接执行 |
 | `mcp.json` 扩展 | 现在只加 D④ 需要的「手动指定旧版」。远程客户端（重构之后）时每个 server 二选一：`{command, args, env}`（stdio，现状）或 `{url, auth?}`；`auth` 只存钥匙串引用（如 `{"type": "bearer", "keychain": "<条目名>"}`），不落明文。作者裁决只用令牌，不接 OAuth |
 | 已知卡点 | **M-1** 已裁决（甲.7 J-3）：远程 MCP 属「MCP」形态的另一种传输 |
@@ -295,6 +307,7 @@
 | 形态 | 2 常驻服务。建议档位：`on_demand` |
 | 今天的专用代码 | 内核：`d/handlers.rs:64-`、`d/capabilities/mint.rs:14-80`、`operations.rs:104`、`server.rs:356`、`route_policy.rs:98`（Creative 令牌）；`cli/acp.rs:152-156`（默认标题 `"Open Design"`、channel `"creative"`）；`d/component_routes.rs` 的 `DESKTOP_OWNED`、`desktop_item`。外壳托管：`desk/open-design-component.ts`、`open-design-sidecar.ts`、`open-design-report.ts`、`creative-serve-web.ts`。草稿 #2340（`origin/ab/ui-r46a`）约 900 行专用代码，按本标准应关闭 |
 | 按标准要改什么 | 待裁决后定。方向：OD 启动器适配常驻服务协议，内核删 Creative 令牌与桌面托管 |
+| 现状（2026-12-29） | 内核命中 3 → 2（#2386 把桌面上报的行改为按身份目录遍历）。分支仓库已有常驻入口 `agent24-resident`（iDoris-ai/open-design-agent24 #15，在审）：`node <入口> --port --data-dir`，web 监听内核端口、daemon 由 web 转发；用系统 node 实测首次启动约 12 秒就绪、整组 TERM 约 1.2 秒退出。打包脚本已写出未签名包并实跑通过（约 4 秒就绪），体积：含内置 opencode 压缩 281.6 MiB / 解包 682.6 MiB，不含则 238.0 / 549.1 MiB。**卡点结论**：O-1 见 J-A1（平台见 J-A2）；O-2 OD 包与桌面发版拆开，单独构建、签名公证、上传后把锁提交进 `locks/`，不需要「App 内封存锁」；O-3 入口用内核给的 `{port}`，`ready_http_path: /api/ready`；O-4 打包时把 pnpm 链接展开为真实目录并删 `.pnpm`，断言零符号链接；O-5 入口从 PATH 找 `agent24`，数据根由 `{data_dir}` 往上三级推出；O-6 入口首次启动沿用旧数据目录（记在 `data-root.json`，不搬不删），旧安装树不认领、重新下载（J-A8）；O-7 不再双写，内核读编进去的锁；O-8 加锁的同一片删掉桌面上报行与 `locks/expected/open-design.json`。另：Creative 令牌经核实无调用方，单独一片删除（进行中）。尚未做：正式签名包、内核加锁、桌面切换、CLI 默认标题中性化 |
 | 已知卡点 | **O-1** 用哪个 Node 跑：借 App 内 Electron Helper（今天做法，#2340 `:487-496`）需要一个「宿主运行时」概念，标准里没有；或 OD 包自带 Node。**O-2** 签名与来源：OD 资产随 App 出包，sha256 烘进 App；需要「App 内封存锁」这一来源，按甲.3 预期身份要来自内核信任根（复核 H1：#2340 `comp/open-design.lock.json:1-8`、`open_design.rs:306-316,539-551`）。**O-3**（H5）就绪：OD 自选端口，就绪要轮询 web 的 `/api/ready`（#2340 `comp/open-design.lock.json:8-10`、`desk/open-design-sidecar.ts:240-249,404-407,476`），甲.5 只有内核分配端口的 `ready_http_path`；现有两阶段各 60 秒（`open-design-sidecar.ts:29-54`）。**O-4** 包内有符号链接（#2340 `:193-268`），甲.5 不允许。**O-5** `AGENT24_BIN` 三级回退（#2340 `:526-534`）与服务模式找 App（`<data>/desktop/app-bundle.path`，`desk/resident-service.ts:526-530`、`desk/main.ts:1452`）。**O-6**（H6）旧安装：安装在 `<data>/components/open-design/<odSha7>-<平台>-<架构>`（`desk/open-design-component.ts:186-202`），用户数据在 `<userData>/creative/open-design/data`，pgid 在 `…/runtime/`（`creative-serve-web.ts:608-626`）；旧进程按旧入口与 `--config` 识别（#2340 `open_design.rs:427-445`），数据迁移不能只保留一个版本。**O-7**（H7）旧桌面读平铺的 `open-design-component.json`（`pack-open-design-component.mjs:149-159`、`desk/open-design-component.ts:145-184`），切换期必须双写。**O-8** 状态去重会把后出现的同名项改名（`d/component_routes.rs:1209-1224`） |
 | 验收 | 待裁决后定；至少：不开桌面能起到 ready，服务模式一次，已有项目升级后可见、旧进程不复活 |
 
@@ -303,8 +316,9 @@
 | 行 | 内容 |
 |---|---|
 | 形态 | 1 领域包。建议档位：`background`（作者 2026-12-28 已裁决，见甲.7 J-2） |
-| 今天的专用代码 | `d/briefing.rs`（579，简报，R-20）、`d/module_notify.rs:39`（`LEGACY_MODULE`，R-19）；`openapi.yaml` 7 个 `/sin90/*` 路径与 schema；`cli/main.rs:3592` `BUNDLED_OS_NAMES`；外壳 `desk/sin90-key.ts:26-73`（读模块私钥）、`desk/sin90-write.ts`（写操作表）、`desk/backend-proxy.ts:74-82,131-189`（操作白名单） |
+| 今天的专用代码 | `d/briefing.rs`（1224 行，简报，R-20）；`d/module_notify.rs` 的 `LEGACY_MODULE`（R-19）已删；`openapi.yaml` 的 `/sin90/*` 与 `cli/main.rs` 的 `BUNDLED_OS_NAMES` 已由 #2384 删除；外壳 `desk/sin90-key.ts:26-73`（读模块私钥）、`desk/sin90-write.ts`（写操作表）、`desk/backend-proxy.ts:74-82,131-189`（操作白名单） |
 | 按标准要改什么 | 待裁决后定。方向：模块声明操作（甲.6 第 8 条），内核与外壳删写死的表；写授权改用内核令牌与委托 |
+| 现状（2026-12-29） | 内核命中 102 → 19（#2384 删掉 CLI 的 `BUNDLED_OS_NAMES` 与契约文件里的 `/sin90/*`）；剩 19 处全在 `d/briefing.rs`（R-20，等含 R-19 的版本发布后删）。操作声明格式见甲.6；访问档位见 J-A7。外壳的 `sin90-write.ts`、`sin90-key.ts`、`backend-proxy.ts` 白名单要等 Sin90 发带操作声明的版本后切换 |
 | 已知卡点 | **S-1**（N1）操作访问要求怎样表达现有权限边界：风险枚举是 `Read/WriteLocal/Exec/External`（`cr/agent24-protocol/src/types.rs:1193-1218`），没有「不可逆」；现有路由另有提权 GET、仅 ProductHost、需模块委托等区别（`d/capabilities/route_policy.rs:83,201`、`middleware.rs:42-65,394-407,432-459`）。**S-2**（N2）`{name, method, path, risk}` 不足以描述复合写操作与授权信息（`desk/sin90-write.ts:72-108`）。**S-3**（N6）旧版 Sin90 没有操作声明时桌面如何兼容。**S-4** 写授权依赖桌面读出的 actor key（`x-sin90-actor-key`，`d/briefing.rs:35`） |
 | 验收 | 待裁决后定；至少：`sin90` 在内核与 CLI 非测试零命中 |
 
@@ -315,6 +329,7 @@
 | 形态 | 2 常驻服务。建议档位：`on_demand` |
 | 今天的专用代码 | `cr/agent24-idoris/src/idoris_host/provision.rs:1345-1416`（`LITE_EMBED_OWNER`、单个 `lite-embed-key.json`）、`d/idoris_routes.rs:130-154`、`d/capabilities/middleware.rs:52-65`、`server.rs:320`、`route_policy.rs:88`；`d/component_routes.rs` 的 `desktop_item("weknora-lite")`；外壳 `desk/weknora-lite-*.ts`、`sidecar-manager.ts`、`sidecar-contract.ts` |
 | 按标准要改什么 | 待裁决后定。前置：与 David 对一份 Lite 模块侧协议 |
+| 现状（2026-12-29） | 内核命中 2 → 1（#2386）；剩 `provision.rs` 的 `LITE_EMBED_OWNER`。外壳托管改按需服务需要模块侧配合五项：接受内核分配的端口与实例密钥、无鉴权健康路由、默认知识库 id 可固定或可查、发布地址、配置改由内核按锁注入；已列入给模块维护者的问题 |
 | 已知卡点 | **W-1**（H2）嵌入密钥撤销：`d/kernel_consent_routes.rs:209-235` 撤销的是同意记录，不撤已交给进程的 iDoris 密钥（`cr/agent24-idoris/src/keys.rs:186-191,321-340`）。**W-2**（H9）运行中密钥轮换没有传输路径（`cr/agent24-knowledge/src/provider/host/sidecar.rs:52-72`）。**W-3** 健康与知识库可用不同：现有探测带密钥和 KB id（`desk/weknora-lite-sidecar.ts:206-227,291-294`）。**W-4** UI 会话要申请 ticket（`desk/knowledge-ui-client.ts:1-12`）。**W-5** KB 身份不在 `knowledge/v1` 能力里（`cr/agent24-knowledge/src/capabilities.rs:22-31`）。**W-6** 发布来源 `url: null`（`desk/weknora-lite-pin.ts:41-53`）。**W-7** fd 3 私有握手、fd 4 生命线、健康重启（`weknora-lite-host.ts:280-314`）标准里都没有。**W-8** Lite 直连 iDoris（审计 R22）需按 5.2 第 7 条声明嵌入例外 |
 | 验收 | 待裁决后定；至少：`weknora` 内核非测试零命中，不开桌面 `agent24 knowledge search` 能检索到 Lite |
 
@@ -325,6 +340,7 @@
 | 形态 | 1 领域包。建议档位：`on_demand` |
 | 今天的专用代码 | `documents` 字面量 14 处（`d/component_manifest.rs:139`、`component_routes.rs:156,204,208,916,989,1006,1057`、`domain.rs:503,597,606`、`first_party_reads.rs:29`，R-24）；`d/component_routes/documents_catalog.rs` 与 `rust/apps/agent24-documents/component.json`（第二份清单，ML-2）；`d/first_party_reads.rs`（111）；`d/runs.rs:905-976`（`RunDocuments`、`DOCUMENT_READS`，契约同名 schema）；`cr/agent24-policy/src/consent_gate.rs:61,469-486`（草稿审批例外）；`cr/agent24-os-proto/src/launch.rs:705-713`、`sandbox.rs:154-163`（LibreOffice 沙箱特权）；`openapi.yaml` 14 个 `/documents/*`；外壳 `desk/office-engine.ts`、`pdf-word-engine.ts`（引擎下载）、`documents-module.ts` |
 | 按标准要改什么 | 待裁决后定 |
+| 现状（2026-12-29） | 命中 397。分类（条数为调研估计）：OpenAPI 约 279、CLI 与专用客户端约 62、组件行与目录约 39、`runs.rs` 约 12、首方读取 3、沙箱 1、审批 1、`data_dir.rs` 1（是用户主目录下的 `Documents` 文件夹，属误报）。D-1 看来已由 CS-3 解决（`domain.rs` 在基线里无命中，未跑测试验证）。分工见 J-A6。进行中：组件行通用化、写操作按清单 `risk` 判断并删不可达的审批例外、OpenAPI 搬到模块自己的契约文件。要等模块方：CLI 子命令与专用客户端、`RunDocuments` 结果协议、两份清单合并（`component.json` 15 个工具、`domain-os.yml` 10 个）、引擎下载 |
 | 已知卡点 | **D-1**（H10）模块本人登记与预留身份（`d/domain.rs:498-506,582-606`）——甲.4 已修正，实现时验证。**D-2**（N2）分块上传要二进制请求体与请求头（`openapi.yaml:4075-4114`），页面渲染返回 PNG（`:4254-4296`），长文档分页（`:4315-4341`）。**D-3**（N2）写入结果（实际提交、修订号、导入任务）不能按风险等级推出（`d/runs.rs:905-956`），需要模块产出的结果协议。**D-4** 草稿免逐次审批依赖已记录的同意与宿主验证（`consent_gate.rs:464-489`），哪些可由声明表达、哪些必须宿主验证。**D-5** LibreOffice 沙箱权限（`launch.rs:705-713`）。**D-6** 引擎（LibreOffice、pdf2docx）由桌面下载写进模块目录（审计 R20），可执行依赖与数据文件签名语义不同，不预设走 `content` |
 | 验收 | 待裁决后定；至少：`documents` 在内核与 CLI 非测试零命中，`scripts/doc1-r6-accept.sh` 通过 |
 
@@ -335,6 +351,7 @@
 | 形态 | 2 常驻服务（模型调用路径本身合规：ARCHITECTURE 第 4 节第 5 条）。建议档位：`background`（对话要用，纯按需会让第一句话等模型加载） |
 | 今天的专用代码 | 约 7400 行：`cr/agent24-idoris` 的 `supervisor*`、`setup.rs`、`install.rs`、`managed_idoris.rs`、`idoris_host/provision.rs` 安装部分；`d/idoris_routes.rs`（含 `:48-66` 写死 Qwen 推荐）；`d/main.rs:219-220`、`serve_steps.rs:331-419`、`server/serve.rs:75-105`、`server/shutdown.rs`、`first_party.rs:169-212`、`middleware.rs:484-501`、`default_model.rs`、`routes.rs:61-65,128-156`；`cr/agent24-hw/src/lib.rs:108-128`、`cr/agent24-protocol/src/shutdown_bounds.rs`；`openapi.yaml` 10 个 `/idoris/*`；`cli/idoris.rs`（620）；`d/component_routes.rs:633` `idoris_item` |
 | 按标准要改什么 | 待裁决后定。iDoris 锁已声明 `model-gateway`（`cr/agent24-idoris/idoris.lock.json:25-29`）；「唯一模型出口」= 内嵌锁 + 该能力 |
+| 现状（2026-12-29） | 命中 764（#2388 在审，合入后 653：模型网关一侧的标识符改为按角色命名）。分类（调研估计）：约 215 处是正当的模型网关代码，只是按名字写；约 520 处是安装与监管这个程序的专用代码，其中 OpenAPI `/idoris/*` 约 154。**卡点结论**：I-1 通用机制加随包归档离线安装；I-2 模块自己导入旧状态（J-A8）；I-3 通用机制加崩溃重启与遗留进程清理，不做接管（J-A4）；I-4 通用机制按锁的 `contract` 在就绪时核对；I-5 模块改单端口，通用机制每次启动经 stdin 交付一次性密钥，就绪后把地址与密钥交给使用该能力的一方；I-6 三阶段：模块发兼容入口 → 同片切监管方与调用者 → 删旧实现。切换前提见 J-A3，模型推荐见 J-A5。已向 iDoris 提出新版需求。最后的切换片需要新写一个在隔离环境真跑 iDoris、覆盖模型来回切换的验收脚本，现有脚本没有覆盖模型切换 |
 | 已知卡点 | **I-1**（N4）从 App 随附归档安装、无网络启动（`desk/main.ts:675-677`、`provision.rs:124-148`）。**I-2** 状态目录与安装目录分离（`cr/agent24-idoris/src/install.rs:20-30`）。**I-3** 恢复旧实例、加载已选模型、自动初始化（`d/serve_steps.rs:418-429,2555-2599`）。**I-4** 校验服务身份、版本、实例、契约、认证（`supervisor.rs:1333-1352`）。**I-5**（N3）data、admin 双端口与管理凭据（`supervisor.rs:778-791`），操作转发要选端点与鉴权。**I-6**（N6）切换必须三阶段：模块发兼容入口 → 同片切监管方与调用者 → 删旧实现 |
 | 验收 | 待裁决后定；至少：iDoris 起不来时内核照常启动、模型请求报不可用（现有测试 `from_env_without_idoris_errors`）；签名包真机切换模型端到端 |
 
@@ -345,7 +362,8 @@
 | 形态 | 2 常驻服务。建议档位：`background`（作者 2026-12-28 已裁决，见甲.7 J-2） |
 | 今天的专用代码 | 约 1.15 万行：`d/hyphae_install.rs`（238）、`cr/agent24-comm`（约 9000）、`d/comm_routes.rs`（1151）、`d/inbound/hyphae_source.rs`（998）、`d/inbound/service.rs:545-551`、`admit.rs:31,41,51`、`inbound/routes.rs:48-49`、`cr/agent24-agent/src/run_manager/session.rs:372`（`INBOUND_SOURCE_CHANNELS = ["hyphae","wechat","remote"]`）、`d/server/serve.rs:261-274`、`serve_steps.rs:1222-1227`、`elevation_summaries.rs:636-640`、`cli/service.rs:321`；`openapi.yaml` 28 个 `/comm/*`；`cli/comm_groups.rs`；`d/component_routes.rs:673` `hyphae_item` |
 | 按标准要改什么 | 待裁决后定 |
-| 已知卡点 | **H-1**（N5）发布物是裸二进制（`d/hyphae_install.rs:19,54-67,186-212`、`cr/agent24-comm/hyphae.lock.json:2-22`），通用安装器只解 tar.gz（`comp/src/install.rs:621-624`）；复核建议 Hyphae 改发 tar.gz。**H-2** 专属 HOME、密码、启动偏好（`d/comm_routes.rs:796-802`、`cr/agent24-comm/src/daemon.rs:748-786`）。**H-3** 自动启动前契约握手（`comm_routes.rs:529-554`）。**H-4**（N3）入站来源要绑定已验证模块身份并签发受限回调能力（`d/capabilities/bridge.rs:1-3`、`d/inbound/routes.rs:179-198`）。**H-5**（N1）身份导出导入仅 ProductHost（`middleware.rs:42-65,394-407`）、发消息需提权（`route_policy.rs:201`）。**H-6**（N6）`/comm/*` 的桌面与 CLI 调用方需要同片切换（`desk/backend-proxy.ts:74-82,131-149`、`cli/comm_groups.rs:91-215`） |
+| 现状（2026-12-29） | 命中 260 → 249（#2387：入站来源名单改为由声明了 `message-in` 能力的模块 id 加内置渠道给出；锁的临时偏离见 J-A10）。分类：安装与锁 34、进程监管与探针 47、`/comm` 转 CLI 参数 18、身份导入导出 68、入站轮询适配 70、状态投影 12（入站来源名单 11 已清）。`agent24-comm` 约 9000 行是 Hyphae 的客户端适配（每次调用起 CLI 子进程，另有 `hyphae daemon`，无 HTTP），检查脚本抓不到其中不带名字的子命令串。`/comm/*` 的去向见 J-A9，切换前提见 J-A3。Hyphae 已给出 HTTP 接口草案 v0（`hyphae serve --port --data-dir`、`/health`、`/v1/*`、契约 2.0） |
+| 已知卡点 | **H-1**（N5）发布物是裸二进制（`d/hyphae_install.rs:19,54-67,186-212`、`cr/agent24-comm/hyphae.lock.json:2-22`），通用安装器只解 tar.gz（`comp/src/install.rs:621-624`）；复核建议 Hyphae 改发 tar.gz。**H-2** 专属 HOME、密码、启动偏好（`d/comm_routes.rs:796-802`、`cr/agent24-comm/src/daemon.rs:748-786`）。**H-3** 自动启动前契约握手（`comm_routes.rs:529-554`）。**H-4**（N3）入站来源要绑定已验证模块身份并签发受限回调能力（`d/capabilities/bridge.rs:1-3`、`d/inbound/routes.rs:179-198`）。**H-5**（N1）身份导出导入仅 ProductHost（`middleware.rs:42-65,394-407`）、发消息需提权（`route_policy.rs:201`）。**H-6**（N6）`/comm/*` 的桌面与 CLI 调用方需要同片切换（`desk/backend-proxy.ts:74-82,131-149`、`cli/comm_groups.rs:91-215`）。**H-7**（2026-12-29 新增）无 HTTP 就绪。**H-8** 崩溃重启与降级，归通用机制。**H-9** 私有文件布局的导入导出移回模块。**H-10** 旧数据迁移（J-A8）。**H-11** 密钥保管：模块自己存钥匙串；「钥匙串不可用时退回明文密码文件」未被接受，待真机验证后再定 |
 | 验收 | 待裁决后定；至少：升级后身份、联系人、历史都在，测试联系人 `a24e2e` 可收发 |
 
 ---

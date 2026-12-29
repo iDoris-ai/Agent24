@@ -17,10 +17,10 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 mod embedding;
-mod idoris;
-mod idoris_slot;
+mod gateway;
+mod gateway_slot;
 pub use embedding::{DEFAULT_EMBED_MODEL, EMBED_DIMS, EmbeddingClient};
-pub use idoris::{ConnectionVerification, IdorisEvidence, IdorisGateway, UpstreamHealth};
+pub use gateway::{ConnectionVerification, GatewayEvidence, ModelGateway, UpstreamHealth};
 pub mod router;
 mod stream;
 
@@ -211,13 +211,13 @@ pub enum ModelError {
     #[error(
         "idoris_headroom_confirmation_required: {role} needs reserved memory headroom; confirm before resending"
     )]
-    IdorisHeadroomConfirmationRequired {
+    GatewayHeadroomConfirmationRequired {
         role: String,
         remediation: Option<String>,
     },
     /// Transient lifecycle contention; the gateway's bounded retries are exhausted.
     #[error("idoris_supervisor_busy: iDoris model lifecycle is busy; retry later")]
-    IdorisSupervisorBusy,
+    GatewaySupervisorBusy,
     #[error("cancelled")]
     Cancelled,
 }
