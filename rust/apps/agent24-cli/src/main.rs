@@ -78,7 +78,7 @@ enum Command {
         action: Option<ModelsAction>,
     },
     /// Lifecycle state of every component: iDoris, Hyphae, attached modules, Documents,
-    /// Knowledge, Open Design (ADR-038 D5)
+    /// and Knowledge (ADR-038 D5)
     Components {
         #[command(subcommand)]
         action: ComponentsAction,
@@ -125,7 +125,7 @@ enum Command {
     /// Risky actions are still approved on THIS host, never by the caller (E4).
     Mcp,
     /// Serve Agent24 as an ACP agent over newline-delimited JSON-RPC on stdio.
-    /// Open Design uses this bridge for its Creative runtime.
+    /// Modules that drive an agent session use this bridge.
     Acp,
     /// Export/delete the local decision log (D0-2; `docs/agent/PLAN-DECIDE.md`
     /// §2.1-§2.3). No export/delete route exists, so these use the offline
