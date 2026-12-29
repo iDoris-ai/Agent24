@@ -151,6 +151,23 @@ impl InstalledVersion {
         Ok(())
     }
 
+    /// Digests of `names` as pinned when this tree was verified. `None` if any name
+    /// was not in that manifest.
+    pub(crate) fn digests_of(&self, names: &[String]) -> Option<Vec<(String, FileDigest)>> {
+        names
+            .iter()
+            .map(|name| {
+                self.manifest
+                    .get(name)
+                    .map(|digest| (name.clone(), digest.clone()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn entry_name(&self) -> &str {
+        &self.primary
+    }
+
     /// Setup tests only run the binary; they never go through launch verification.
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_test_directory(directory: PathBuf, primary: &str) -> Self {
@@ -977,6 +994,41 @@ fn scan_archive(
         return Err(violation("missing release files"));
     }
     Ok(manifest)
+}
+
+/// A release this process already checked in full. Confirms `version_dir` is still a
+/// real directory, the lock's entry executable exists in the verified tree, and every
+/// locked executable still has its pinned size and sha256. Any error means the caller
+/// runs the full check; the error itself is not what the user sees.
+pub(crate) fn recheck_cached_release(
+    version_dir: &Path,
+    directory: &Path,
+    entry: &str,
+    executables: &[(String, FileDigest)],
+) -> Result<(), InstallError> {
+    match fs::symlink_metadata(version_dir) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        Ok(_) => return Err(violation("version is not a directory")),
+        Err(err) => return Err(err.into()),
+    }
+    let entry_path = directory.join(entry);
+    match fs::symlink_metadata(&entry_path) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {}
+        Ok(_) => return Err(violation(format!("missing installed file: {entry}"))),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(violation(format!("missing installed file: {entry}")));
+        }
+        Err(err) => return Err(err.into()),
+    }
+    for (name, expected) in executables {
+        let file = open_regular(&directory.join(name))?;
+        if file.metadata()?.len() != expected.size
+            || digest(&mut file.take(expected.size + 1), &CancellationToken::new())? != *expected
+        {
+            return Err(InstallError::HashMismatch(name.clone()));
+        }
+    }
+    Ok(())
 }
 
 fn verify_tree(

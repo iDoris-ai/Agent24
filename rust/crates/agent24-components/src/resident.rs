@@ -47,7 +47,9 @@ use crate::{
     SigningRequirement, VerifiedLock, VerifyMode, download_verified_asset,
     install::{
         InstallError, InstallOptions, InstallPhase, InstalledVersion, install_verified_asset,
+        recheck_cached_release,
     },
+    integrity::FileDigest,
     lock::{
         RUN_ARG_CONTENT_FILES, RUN_ARG_DATA_DIR, RUN_ARG_PORT, Run, RunForm, RunSecret, Start, Ui,
     },
@@ -191,6 +193,22 @@ pub struct ResidentComponent {
     downloads: Mutex<content::Downloads>,
     /// Serializes install, start and stop; holds the running process.
     op: tokio::sync::Mutex<Option<Running>>,
+    /// Full pre-start check that succeeded in this registry. Not written to disk.
+    /// Keyed by component id, the lock asset's sha256, and the version directory.
+    launch_verification: Mutex<Option<LaunchVerification>>,
+}
+
+/// One successful full check of an installed release, kept for later starts.
+#[derive(Clone)]
+struct LaunchVerification {
+    id: String,
+    asset_sha256: String,
+    version_dir: PathBuf,
+    /// Canonical tree the full check accepted.
+    directory: PathBuf,
+    entry: String,
+    binary: PathBuf,
+    executables: Vec<(String, FileDigest)>,
 }
 
 /// The lifecycle lock held by a test, so it can queue a stop behind it.
@@ -260,6 +278,7 @@ impl ResidentComponent {
             cancel,
             downloads: Mutex::default(),
             op: tokio::sync::Mutex::new(None),
+            launch_verification: Mutex::new(None),
         };
         if this.installed_on_disk() {
             this.shared().state = ComponentState::Installed;
@@ -493,6 +512,9 @@ impl ResidentComponent {
     /// The install itself, for a caller that has claimed `installing`.
     async fn install_claimed(&self) -> Result<ResidentStatus, ResidentError> {
         let _op = self.op.lock().await;
+        // Reinstall, upgrade and repair all come through here. The tree may be rewritten,
+        // so the next start checks every file again.
+        self.clear_launch_verification();
         #[cfg(test)]
         if install_tests::PANIC_ON_INSTALL
             .lock()
@@ -679,10 +701,41 @@ impl ResidentComponent {
     }
 
     async fn release_binary(&self, lock: &Arc<VerifiedLock>) -> Result<PathBuf, ResidentError> {
-        // The installed tree is re-checked against the pinned archive on every start.
+        // A full check compares the installed tree with the pinned archive. Remember a
+        // success for this registry only: the same id, asset sha256 and version directory
+        // next time only needs the directory, the lock's entry file, and a hash of each
+        // executable. A miss, a failed check, or a reinstall runs the full check again.
+        // An ordinary file changed while this registry is alive is not noticed until then.
+        let version_dir = self.version_dir(lock);
+        let id = lock.id.clone();
+        let pinned = lock
+            .asset_for(&self.opts.platform)
+            .map(|asset| (asset.sha256.clone(), asset.executables.clone()));
+        if let Some((sha, _)) = &pinned
+            && let Some(cached) = self.cached_launch(&id, sha, &version_dir)
+        {
+            let check = cached.clone();
+            let passed = tokio::task::spawn_blocking(move || {
+                recheck_cached_release(
+                    &check.version_dir,
+                    &check.directory,
+                    &check.entry,
+                    &check.executables,
+                )
+            })
+            .await
+            .map_err(|e| ResidentError::Start(e.to_string()))?;
+            if passed.is_ok() {
+                return Ok(cached.binary);
+            }
+        }
+
+        #[cfg(any(test, feature = "test-support"))]
+        launch_verify_count::note(&version_dir);
+        self.clear_launch_verification();
         let archive = self.archive(lock).await?;
         let (directory, lock, platform, verifier) = (
-            self.version_dir(lock),
+            version_dir.clone(),
             lock.clone(),
             self.opts.platform.clone(),
             self.opts.verifier.clone(),
@@ -699,8 +752,56 @@ impl ResidentComponent {
         })
         .await
         .map_err(|e| ResidentError::Start(e.to_string()))??;
-
+        if let Some((sha, executables)) = &pinned {
+            self.remember_launch(&id, sha, &version_dir, executables, &installed);
+        }
         Ok(installed.binary())
+    }
+
+    fn cached_launch(&self, id: &str, sha: &str, version_dir: &Path) -> Option<LaunchVerification> {
+        self.launch_verification
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|cached| {
+                cached.id == id && cached.asset_sha256 == sha && cached.version_dir == version_dir
+            })
+    }
+
+    fn clear_launch_verification(&self) {
+        *self
+            .launch_verification
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn remember_launch(
+        &self,
+        id: &str,
+        sha: &str,
+        version_dir: &Path,
+        executables: &[String],
+        installed: &InstalledVersion,
+    ) {
+        let Some(digests) = installed.digests_of(executables) else {
+            return;
+        };
+        let entry = executables
+            .first()
+            .cloned()
+            .unwrap_or_else(|| installed.entry_name().to_owned());
+        *self
+            .launch_verification
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(LaunchVerification {
+            id: id.to_owned(),
+            asset_sha256: sha.to_owned(),
+            version_dir: version_dir.to_path_buf(),
+            directory: installed.directory().to_path_buf(),
+            entry,
+            binary: installed.binary(),
+            executables: digests,
+        });
     }
 
     async fn launch(
@@ -997,6 +1098,35 @@ async fn detached<T: Send + 'static>(
     tokio::spawn(work)
         .await
         .map_err(|e| ResidentError::Start(e.to_string()))?
+}
+
+/// How many times a start of `version_dir` ran the full file check. Tests only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn full_launch_verifications(version_dir: &Path) -> u64 {
+    launch_verify_count::get(version_dir)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+mod launch_verify_count {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    static COUNTS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+    pub(super) fn note(dir: &Path) {
+        let mut counts = COUNTS.lock().unwrap_or_else(PoisonError::into_inner);
+        *counts.entry(dir.to_path_buf()).or_insert(0) += 1;
+    }
+
+    pub(super) fn get(dir: &Path) -> u64 {
+        COUNTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(dir)
+            .copied()
+            .unwrap_or(0)
+    }
 }
 
 /// Every resident component the kernel manages by lock, by id.
