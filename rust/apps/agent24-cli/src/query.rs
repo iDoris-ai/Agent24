@@ -277,20 +277,10 @@ pub enum MigrationAction {
     Space,
 }
 
-#[derive(clap::Subcommand)]
-pub enum BriefingAction {
-    #[command(about = "查看最近一次简报生成进度")]
-    Progress {
-        #[arg(long, help = JSON_HELP)]
-        json: bool,
-    },
-}
-
 #[derive(Debug)]
 enum Read {
     Inbound(InboundAction),
     Migration(MigrationAction),
-    BriefingProgress,
     SourceFloor {
         id: String,
         runs: Vec<String>,
@@ -802,10 +792,6 @@ pub async fn migration(action: MigrationAction, json: bool) -> Result<(), String
     run(Read::Migration(action), json).await
 }
 
-pub async fn briefing_progress(json: bool) -> Result<(), String> {
-    run(Read::BriefingProgress, json).await
-}
-
 async fn resident(diagnostics: bool) -> Result<crate::Endpoint, String> {
     if let Some(ep) = super::attach_only_with_enrollment(true).await? {
         return Ok(ep);
@@ -843,9 +829,7 @@ async fn resident(diagnostics: bool) -> Result<crate::Endpoint, String> {
 async fn run(read: Read, json: bool) -> Result<(), String> {
     let ep = match read {
         Read::Migration(_) => resident(true).await?,
-        Read::Inbound(_) | Read::SourceFloor { .. } | Read::BriefingProgress => {
-            resident(false).await?
-        }
+        Read::Inbound(_) | Read::SourceFloor { .. } => resident(false).await?,
         _ => super::connect().await?,
     };
     let result = execute(&ep, &read, json).await;
@@ -938,11 +922,6 @@ fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
             reqwest::Method::GET,
             "/api/v1/diagnostics/migration/space".into(),
             View::one(&["available_bytes", "budget_bytes", "failures"]),
-        ),
-        Read::BriefingProgress => (
-            reqwest::Method::GET,
-            "/api/v1/briefings/progress".into(),
-            View::one(&["progress"]),
         ),
         Read::SourceFloor { id, runs } => {
             let id = crate::runs::segment(id)?;
@@ -1765,7 +1744,7 @@ mod tests {
     /// Exhaustive on purpose (no wildcard): adding a `Read` variant is a
     /// compile error here until its contract is declared. Returns a stable
     /// variant id (0..VARIANTS) used by the completeness check below.
-    const VARIANTS: usize = 29;
+    const VARIANTS: usize = 28;
     fn variant_id(read: &Read) -> usize {
         match read {
             Read::Sessions => 0,
@@ -1794,9 +1773,8 @@ mod tests {
             Read::Migration(MigrationAction::Diagnostics) => 23,
             Read::Migration(MigrationAction::Snapshots) => 24,
             Read::Migration(MigrationAction::Space) => 25,
-            Read::BriefingProgress => 26,
-            Read::SourceFloor { .. } => 27,
-            Read::Approvals { .. } => 28,
+            Read::SourceFloor { .. } => 26,
+            Read::Approvals { .. } => 27,
         }
     }
 
@@ -1916,11 +1894,6 @@ mod tests {
             (
                 Read::Migration(MigrationAction::Space),
                 "SpaceDiagnostics",
-                Wrap::None,
-            ),
-            (
-                Read::BriefingProgress,
-                "BriefingProgressResponse",
                 Wrap::None,
             ),
             (

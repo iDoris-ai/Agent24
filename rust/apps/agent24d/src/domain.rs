@@ -5708,7 +5708,9 @@ raise SystemExit(3)
         // (`RESERVED_KERNEL_SEGMENTS`'s own doc comment), just not through
         // this heuristic; excluded from the "stale" side only, so a REAL
         // stale entry elsewhere is still caught.
-        const EXTRA_RESERVED_NOT_IN_BUILD_ROUTER: &[&str] = &["comm"];
+        // `briefings` is reserved for a different reason: the kernel routed it
+        // until R-20 and keeps the name so no attached module can take it.
+        const EXTRA_RESERVED_NOT_IN_BUILD_ROUTER: &[&str] = &["comm", "briefings"];
 
         // Checked FIRST: if the scan broke, every reservation would otherwise be
         // reported as stale and bury the real cause.
