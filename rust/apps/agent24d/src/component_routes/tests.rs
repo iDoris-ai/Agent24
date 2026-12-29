@@ -46,9 +46,9 @@ async fn call(
     )
 }
 
-/// `(app, host, creative, first_party)` with capability auth.
-async fn app() -> (axum::Router, String, String, String) {
-    let (state, host, creative) = server_tests::capability_state().await;
+/// `(app, host, first_party)` with capability auth.
+async fn app() -> (axum::Router, String, String) {
+    let (state, host) = server_tests::capability_state().await;
     let first_party = state
         .first_party
         .as_ref()
@@ -57,7 +57,7 @@ async fn app() -> (axum::Router, String, String, String) {
         .unwrap()
         .secret
         .to_string();
-    (build_router(state), host, creative, first_party)
+    (build_router(state), host, first_party)
 }
 
 fn find<'a>(body: &'a Value, id: &str) -> &'a Value {
@@ -320,7 +320,7 @@ async fn ark_rejects_desktop_reports_and_keeps_kernel_state() {
 async fn components_show_the_mount_grant_not_the_resolver() {
     use crate::capabilities::requires::{self, Consent, GrantForm};
 
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["sin90"]);
     let first_party = state
         .first_party
@@ -393,7 +393,7 @@ fn bundled_board(names: &[&str]) -> Arc<crate::late_adopt::LateBoard> {
 
 #[tokio::test]
 async fn kernel_consent_origin_and_exemption_follow_the_installer_catalog() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["widget"]);
     let builtin = agent24_os_proc::DEVELOPER_ID_TEAM_ID.to_owned();
     state.os_signing_teams = Arc::new(RwLock::new(HashMap::from([
@@ -423,7 +423,7 @@ async fn kernel_consent_origin_and_exemption_follow_the_installer_catalog() {
 /// does not carry the field. Grants are still the mount list.
 #[tokio::test]
 async fn kernel_consent_classifies_bundled_packages_without_changing_grants() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["documents", "sin90"]);
     let first_party = state
         .first_party
@@ -534,7 +534,7 @@ async fn a_trusted_foreign_team_holds_nothing_until_it_is_granted() {
 
 #[tokio::test]
 async fn an_expired_record_is_dropped_and_a_shrink_keeps_the_rest() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let store = state.store.clone();
     state.os_signing_teams = Arc::new(RwLock::new(HashMap::from([(
         "widget".into(),
@@ -698,7 +698,7 @@ async fn a_denied_or_empty_or_mismatched_consent_writes_nothing() {
 
 #[tokio::test]
 async fn an_exempt_module_does_not_open_a_dialog() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["documents"]);
     let calls = Arc::new(AtomicUsize::new(0));
     state.presence_provider = Some(Arc::new(ScriptedPresence {
@@ -726,7 +726,7 @@ async fn an_exempt_module_does_not_open_a_dialog() {
 
 #[tokio::test]
 async fn revoke_of_an_exempt_module_is_conflict_and_a_missing_module_is_not_found() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["documents"]);
     let store = state.store.clone();
     state.os_signing_teams = Arc::new(RwLock::new(HashMap::from([(
@@ -764,7 +764,7 @@ async fn revoke_of_an_exempt_module_is_conflict_and_a_missing_module_is_not_foun
 #[tokio::test]
 async fn delete_of_an_unreported_name_removes_the_kernel_consent_row() {
     let name = "kc-unreported";
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let store = state.store.clone();
     state.os_reports = Arc::new(vec![]);
     store
@@ -789,7 +789,7 @@ async fn delete_of_an_unreported_name_removes_the_kernel_consent_row() {
 #[tokio::test]
 async fn delete_of_a_degraded_report_without_d9_removes_the_kernel_consent_row() {
     let name = "kc-degraded";
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let store = state.store.clone();
     let mut report = os_report(
         name,
@@ -849,7 +849,7 @@ async fn a_grant_stores_only_the_intersection_with_the_declaration() {
 #[tokio::test]
 async fn revoke_clears_the_live_grant() {
     let name = "kc-live-revoke";
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let calls = Arc::new(AtomicUsize::new(0));
     state.presence_provider = Some(Arc::new(ScriptedPresence {
         outcome: PresenceOutcome::Allowed,
@@ -895,7 +895,7 @@ async fn revoke_clears_the_live_grant() {
 #[tokio::test]
 async fn grant_revoke_grant_shows_granted_and_does_not_deny_live() {
     let name = "kc-regrant";
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let calls = Arc::new(AtomicUsize::new(0));
     state.presence_provider = Some(Arc::new(ScriptedPresence {
         outcome: PresenceOutcome::Allowed,
@@ -950,7 +950,7 @@ async fn grant_revoke_grant_shows_granted_and_does_not_deny_live() {
 #[tokio::test]
 async fn an_expired_view_clears_the_live_grant() {
     let name = "kc-view-expire";
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let store = state.store.clone();
     state.os_signing_teams = Arc::new(RwLock::new(HashMap::from([(
         name.into(),
@@ -992,7 +992,7 @@ async fn an_expired_view_clears_the_live_grant() {
 
 #[tokio::test]
 async fn a_shell_cannot_store_consent_without_the_native_dialog() {
-    let (mut state, _host, _) = server_tests::capability_state().await;
+    let (mut state, _host) = server_tests::capability_state().await;
     let shell = state
         .first_party
         .as_ref()
@@ -1040,7 +1040,7 @@ async fn widget_app(
     Arc<AtomicUsize>,
     Arc<std::sync::Mutex<String>>,
 ) {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let store = state.store.clone();
     let calls = Arc::new(AtomicUsize::new(0));
     let summary = Arc::new(std::sync::Mutex::new(String::new()));
@@ -1088,7 +1088,7 @@ impl crate::capabilities::presence::PresenceProvider for ScriptedPresence {
 #[tokio::test]
 #[cfg(target_os = "macos")]
 async fn a_bundled_name_signed_by_another_team_is_not_exempt() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["sin90"]);
     state.os_signing_teams = std::sync::Arc::new(std::sync::RwLock::new(
         std::collections::HashMap::from([("sin90".into(), Some("OTHERTEAM1".into()))]),
@@ -1107,7 +1107,7 @@ async fn a_bundled_name_signed_by_another_team_is_not_exempt() {
 #[tokio::test]
 #[cfg(not(target_os = "macos"))]
 async fn a_bundled_name_is_exempt_by_name_where_there_is_no_team() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["sin90"]);
     state.os_signing_teams = std::sync::Arc::new(std::sync::RwLock::new(
         std::collections::HashMap::from([("sin90".into(), Some("OTHERTEAM1".into()))]),
@@ -1144,7 +1144,7 @@ fn has_no_channel(row: &Value) -> bool {
 /// not grow an out-of-process denial list, and `declared` is null.
 #[tokio::test]
 async fn no_channel_tracks_the_effective_outcome_not_the_startup_report() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let mut was_mounted = os_report(
         "wasmounted",
         MountOutcome::Mounted,
@@ -1376,7 +1376,7 @@ async fn admission_builder(with_models: bool) -> crate::attach_grant::DaemonAtta
 
 #[tokio::test]
 async fn other_audiences_get_only_id_version_state_provides() {
-    let (app, host, creative, first_party) = app().await;
+    let (app, host, first_party) = app().await;
     // Make the host view carry every sensitive kind of field, so absence below means something.
     let body = r#"{"state":"failed","version":"od1234567","reason":"crash at /Users/x/od ws://relay.example"}"#;
     assert_eq!(
@@ -1433,11 +1433,7 @@ async fn other_audiences_get_only_id_version_state_provides() {
         "model-gateway"
     );
 
-    // Creative is refused (not on its allowlist); no token is 401.
-    assert_eq!(
-        call(&app, Method::GET, GET, Some(&creative), "").await.0,
-        StatusCode::FORBIDDEN
-    );
+    // No token is 401.
     assert_eq!(
         call(&app, Method::GET, GET, None, "").await.0,
         StatusCode::UNAUTHORIZED
@@ -1471,14 +1467,12 @@ async fn legacy_mode_reads_the_full_view_but_cannot_report() {
 
 #[tokio::test]
 async fn only_the_host_reports_and_only_for_desktop_owned_components() {
-    let (app, host, creative, first_party) = app().await;
+    let (app, host, first_party) = app().await;
     let ok = r#"{"state":"installed","version":"od1234567"}"#;
-    for token in [&creative, &first_party] {
-        assert_eq!(
-            call(&app, Method::POST, OD, Some(token), ok).await.0,
-            StatusCode::FORBIDDEN
-        );
-    }
+    assert_eq!(
+        call(&app, Method::POST, OD, Some(&first_party), ok).await.0,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         call(&app, Method::POST, OD, None, ok).await.0,
         StatusCode::UNAUTHORIZED
@@ -1534,7 +1528,7 @@ async fn only_the_host_reports_and_only_for_desktop_owned_components() {
 
 #[tokio::test]
 async fn any_legal_state_is_stored_and_an_unexpected_edge_is_marked() {
-    let (app, host, _, first_party) = app().await;
+    let (app, host, first_party) = app().await;
     let post = |body: &'static str| {
         let (app, host) = (app.clone(), host.clone());
         async move { call(&app, Method::POST, OD, Some(&host), body).await }
@@ -1692,8 +1686,6 @@ fn only_a_host_or_legacy_authorization_sees_the_full_view() {
     let mut shell = auth.clone();
     shell.claims.audience = Audience::FirstPartyShell;
     assert!(!sees_everything(AuthMode::Capabilities, Some(&shell)));
-    shell.claims.audience = Audience::CreativeRuntime;
-    assert!(!sees_everything(AuthMode::Capabilities, Some(&shell)));
     assert!(
         !sees_everything(AuthMode::Capabilities, None),
         "fail closed"
@@ -1702,11 +1694,8 @@ fn only_a_host_or_legacy_authorization_sees_the_full_view() {
 }
 
 #[test]
-fn creative_may_neither_read_nor_report_components() {
+fn components_read_is_everyday() {
     use crate::capabilities::Operation;
-    let allowed = Operation::creative_allowlist();
-    assert!(!allowed.contains(&Operation::ComponentsRead));
-    assert!(!allowed.contains(&Operation::ComponentsReport));
     assert_eq!(
         Operation::ComponentsRead.assurance_level(),
         Some(crate::capabilities::AssuranceLevel::Everyday)
@@ -1905,7 +1894,7 @@ fn d9(
 #[tokio::test]
 async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
     use agent24_os_proto::supervisor::Status;
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let (_tx, rx) = tokio::sync::watch::channel(Status::Stopped);
     state.module_status = Arc::new(std::collections::HashMap::from([("sin90".to_owned(), rx)]));
     state.os_reports = Arc::new(vec![
@@ -2061,7 +2050,7 @@ async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
 /// `mcp-bad-<hash>` id. The package keeps the name it was installed under.
 #[tokio::test]
 async fn a_package_named_mcp_files_does_not_share_its_id_with_the_mcp_server() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.os_reports = Arc::new(vec![os_report(
         "mcp-files",
         MountOutcome::Mounted,
@@ -2212,7 +2201,7 @@ async fn component_ids_are_unique_across_builtin_attach_os_and_mcp() {
 #[tokio::test]
 async fn a_refused_package_is_failed_with_its_own_reason() {
     use crate::domain::RefusalReason::{DuplicateCapabilityId, ReservedCapabilityId};
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let bad = d9("squatter", false, "model-gateway", &[]);
     state.os_reports = Arc::new(vec![
         os_report(
@@ -2247,7 +2236,7 @@ async fn a_refused_package_is_failed_with_its_own_reason() {
 #[tokio::test]
 async fn a_package_squatting_a_builtin_name_is_listed_under_a_fallback_id() {
     use crate::domain::RefusalReason::ReservedComponentName;
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let reports: Vec<_> = ["hyphae", "documents"]
         .into_iter()
         .map(|name| {
@@ -2292,7 +2281,7 @@ async fn a_package_squatting_a_builtin_name_is_listed_under_a_fallback_id() {
 #[tokio::test]
 async fn every_refused_package_has_a_row_even_with_a_builtin_name() {
     use crate::domain::RefusalReason::ReservedComponentName;
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.os_reports = Arc::new(vec![
         os_report(
             "hyphae",
@@ -2351,7 +2340,7 @@ async fn every_refused_package_has_a_row_even_with_a_builtin_name() {
 #[tokio::test]
 async fn a_refused_documents_package_is_not_listed_twice() {
     use crate::domain::RefusalReason::ReservedCapabilityId;
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.os_reports = Arc::new(vec![os_report(
         "documents",
         MountOutcome::RefusedFor(ReservedCapabilityId, "x".into()),
@@ -2371,7 +2360,7 @@ async fn a_refused_documents_package_is_not_listed_twice() {
 
 #[tokio::test]
 async fn os_and_mcp_detail_stays_off_the_redacted_view() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let first_party = state
         .first_party
         .as_ref()
@@ -4979,7 +4968,7 @@ fn documents_d9_states_stay_in_the_resident_subset() {
 
 #[tokio::test]
 async fn documents_d9_entry_lists_provides_and_redacts() {
-    let (app, host, _, first_party) = app().await;
+    let (app, host, first_party) = app().await;
     let (status, full) = call(&app, Method::GET, GET, Some(&host), "").await;
     assert_eq!(status, StatusCode::OK);
     let doc = find(&full, "documents");
@@ -5744,7 +5733,7 @@ fn the_shipped_documents_manifest_matches_the_catalog() {
 
 #[tokio::test]
 async fn documents_expected_vs_actual_reaches_the_list_and_hides_detail_from_others() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let first_party = state
         .first_party
         .as_ref()
@@ -6137,7 +6126,7 @@ fn t8_each_integrity_reason_is_host_only() {
 /// enabled one (here one that cannot start, so nothing real is spawned).
 #[tokio::test]
 async fn mcp_discovery_route_answers_404_409_and_202() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let cancel = CancellationToken::new();
     let targets = [
         crate::mcp::McpTarget {

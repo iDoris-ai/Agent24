@@ -81,7 +81,7 @@ fn issue_bridge(state: &AppState, role: BridgeRole) -> IssuedToken {
 
 async fn check_bridge_trajectory(role: BridgeRole) {
     use Operation::*;
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let token = issue_bridge(&state, role);
     let store = state.capabilities.as_ref().unwrap();
@@ -116,7 +116,7 @@ async fn append_message(router: &Router, token: &str) -> StatusCode {
 #[tokio::test]
 async fn desktop_messages_require_append_and_read() {
     use Operation::{SessionAppend, SessionRead};
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     let limited = limited_tokens(&state, enrolled_shell(&state));
     let router = build_router(state.clone());
     let mut admitted = Vec::new();
@@ -133,7 +133,7 @@ async fn desktop_messages_require_append_and_read() {
 
 #[tokio::test]
 async fn desktop_messages_exclude_bridges() {
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     let router = build_router(state.clone());
     for role in [BridgeRole::Acp, BridgeRole::Mcp] {
         let token = issue_bridge(&state, role);
@@ -186,7 +186,7 @@ async fn session_delete_requires_delete_and_each_read() {
 
 #[tokio::test]
 async fn session_delete_excludes_both_bridges() {
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     let router = build_router(state.clone());
     for role in [BridgeRole::Acp, BridgeRole::Mcp] {
         let token = issue_bridge(&state, role);
@@ -315,7 +315,7 @@ async fn session_delete_is_everyday_for_host_and_denied_to_bridges_and_modules()
 
 #[tokio::test]
 async fn a_bridge_cannot_read_raw_runs_only_the_peer_view() {
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let router = build_router(state.clone());
     for role in [BridgeRole::Acp, BridgeRole::Mcp] {
@@ -367,7 +367,7 @@ fn limited_tokens(
 #[tokio::test]
 async fn trajectory_checks_operation_and_redacts_sections_independently() {
     use Operation::{ApprovalStatusRead, RunRead, RunTrajectoryRead, SkillsRead};
-    let (state, _, creative) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let store = state.capabilities.as_ref().unwrap();
     let shell_auth = enrolled_shell(&state);
@@ -377,8 +377,6 @@ async fn trajectory_checks_operation_and_redacts_sections_independently() {
             .unwrap()
             .into_bearer_parts();
     let router = build_router(state.clone());
-    assert!(!Operation::creative_allowlist().contains(&RunTrajectoryRead));
-    assert_forbidden(&router, "Creative", &creative).await;
     assert_forbidden(&router, "wechat-bridge", &bridge).await;
 
     let limited = limited_tokens(&state, shell_auth);
@@ -415,7 +413,7 @@ async fn trajectory_requires_skills_read_for_pinned_snapshot_text() {
         MessageOrigin, OriginatedRunMessage, PendingRunMessage, SnapshotRunMessage, SourceRef,
     };
 
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let pinned = state
         .store
@@ -481,7 +479,7 @@ async fn trajectory_legacy_shared_token_reads_full_content() {
 
 #[tokio::test]
 async fn trajectory_enrolled_shell_and_host_read_only_this_runs_data() {
-    let (state, host, _) = tests::capability_state().await;
+    let (state, host) = tests::capability_state().await;
     seed_runs(&state).await;
     sqlx::query("UPDATE approvals SET payload = 'invalid' WHERE run_id = 'run_b'")
         .execute(agent24_store::test_hooks::pool(&state.store))
@@ -555,7 +553,7 @@ async fn outcome_put_then_get() {
 
 #[tokio::test]
 async fn outcome_get_put_and_export_preserve_the_delivery_receipt() {
-    let (state, host, _) = tests::capability_state().await;
+    let (state, host) = tests::capability_state().await;
     seed_runs(&state).await;
     state
         .store
@@ -612,7 +610,7 @@ async fn outcome_change_is_audited() {
 
 #[tokio::test]
 async fn outcome_audit_identifies_the_writing_capability() {
-    let (state, host, _) = tests::capability_state().await;
+    let (state, host) = tests::capability_state().await;
     seed_runs(&state).await;
     let host_auth = state
         .capabilities
@@ -757,7 +755,7 @@ async fn outcome_requires_existing_run() {
 
 #[tokio::test]
 async fn outcome_requires_run_read() {
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let limited = limited_tokens(&state, enrolled_shell(&state));
     let token = limited("export", &[Operation::RunTrajectoryRead]);
@@ -772,7 +770,7 @@ async fn outcome_requires_run_read() {
 
 #[tokio::test]
 async fn outcome_requires_dedicated_write() {
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let limited = limited_tokens(&state, enrolled_shell(&state));
     let token = limited("reader", &[Operation::RunRead, Operation::RunCancel]);
@@ -786,7 +784,7 @@ async fn outcome_requires_dedicated_write() {
 
 #[tokio::test]
 async fn trajectory_carries_outcome() {
-    let (state, host, _) = tests::capability_state().await;
+    let (state, host) = tests::capability_state().await;
     seed_runs(&state).await;
     let router = build_router(state.clone());
     let (status, label) = outcome(&router, &host, "PUT", ADOPTED).await;
@@ -833,7 +831,7 @@ async fn call(
 
 #[tokio::test]
 async fn redacted_export_is_refused_without_consent() {
-    let (state, token, _) = tests::capability_state().await;
+    let (state, token) = tests::capability_state().await;
     seed_runs(&state).await;
     let router = build_router(state);
     assert_eq!(
@@ -847,7 +845,7 @@ async fn redacted_export_is_refused_without_consent() {
 
 #[tokio::test]
 async fn consent_only_covers_the_pinned_skill() {
-    let (state, token, _) = tests::capability_state().await;
+    let (state, token) = tests::capability_state().await;
     seed_runs(&state).await;
     sqlx::query(
         "INSERT INTO skill_revision (revision_id, skill_id, origin, semver, kind, content_digest, content, created_at) \
@@ -864,7 +862,7 @@ async fn consent_only_covers_the_pinned_skill() {
 
 #[tokio::test]
 async fn redacted_export_contains_no_corpus_secret() {
-    let (state, token, _) = tests::capability_state().await;
+    let (state, token) = tests::capability_state().await;
     seed_runs(&state).await;
     // Synthetic credential from agent24-redact/tests/shared_corpus.json.
     let probe = "sk-aaaaaaaaaaaaaaaa";
@@ -924,7 +922,7 @@ async fn redacted_export_masks_json_arguments() {
         .enumerate()
         .map(|(i, (args, _))| json!({"id": format!("tc_{i}"), "name": "demo", "arguments": args}))
         .collect();
-    let (state, token, _) = tests::capability_state().await;
+    let (state, token) = tests::capability_state().await;
     seed_runs(&state).await;
     sqlx::query("UPDATE run_messages SET role = 'assistant', tool_calls = ?")
         .bind(json!(calls).to_string())
@@ -953,7 +951,7 @@ async fn redacted_export_masks_json_arguments() {
 
 #[tokio::test]
 async fn redacted_export_masks_json_in_tool_results_and_copies() {
-    let (state, token, _) = tests::capability_state().await;
+    let (state, token) = tests::capability_state().await;
     seed_runs(&state).await;
     sqlx::raw_sql(
         r#"UPDATE run_messages SET role = 'tool', tool_call_id = 'tc_a',
@@ -986,7 +984,7 @@ async fn redacted_export_masks_json_in_tool_results_and_copies() {
 
 #[tokio::test]
 async fn redaction_failure_never_returns_the_local_view() {
-    let (state, token, _) = tests::capability_state().await;
+    let (state, token) = tests::capability_state().await;
     seed_runs(&state).await;
     sqlx::query("UPDATE run_messages SET content = ?")
         .bind("x".repeat(agent24_redact::MAX_REDACT_INPUT + 1))
@@ -1010,7 +1008,7 @@ async fn redaction_failure_never_returns_the_local_view() {
 // The shell's own grant (elevation and audit) is covered in first_party_http.
 #[tokio::test]
 async fn consent_can_be_revoked() {
-    let (state, token, _) = tests::capability_state().await;
+    let (state, token) = tests::capability_state().await;
     seed_runs(&state).await;
     let router = build_router(state);
     let token = &token;

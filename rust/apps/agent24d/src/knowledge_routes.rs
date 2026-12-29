@@ -72,8 +72,7 @@ impl HostKey {
 }
 
 /// The host key of this request. Legacy mode has no such authority (its
-/// shared token also reaches every other route), and a Creative runtime is
-/// not a host, so both get `None`. A ProductHost is `product:{capability_id}`.
+/// shared token also reaches every other route), so it gets `None`. A ProductHost is `product:{capability_id}`.
 /// A desktop FirstPartyShell is `shell:ai.auraai.agent24`, and only when its
 /// peer identifier is exactly [`DESKTOP_SHELL_IDENTIFIER`]. Any other
 /// audience, including a CLI shell, is not a host. FirstPartyShell is accepted

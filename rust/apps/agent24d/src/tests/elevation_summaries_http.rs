@@ -52,7 +52,7 @@ async fn daemon() -> Daemon {
 }
 
 async fn daemon_with(configure: impl FnOnce(&mut AppState)) -> Daemon {
-    let (mut state, _, _) = tests::capability_state().await;
+    let (mut state, _) = tests::capability_state().await;
     let capture = Arc::new(Capture(Mutex::new(Vec::new())));
     state.presence_provider = Some(capture.clone());
     configure(&mut state);
