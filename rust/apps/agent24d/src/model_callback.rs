@@ -633,11 +633,11 @@ pub fn map_model_error(module: &str, e: &ModelError) -> RpcError {
                 "the model backend failed this request",
             )
         }
-        ModelError::IdorisSupervisorBusy => unavailable(
+        ModelError::GatewaySupervisorBusy => unavailable(
             UnavailableCause::NoProvider,
             "the model lifecycle is busy; retry later",
         ),
-        ModelError::IdorisHeadroomConfirmationRequired { .. } => unavailable(
+        ModelError::GatewayHeadroomConfirmationRequired { .. } => unavailable(
             UnavailableCause::RequestRejected,
             "the model needs user confirmation to use reserved memory headroom",
         ),

@@ -738,6 +738,48 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+  /components/{id}/discover:
+    post:
+      operationId: discoverMcpComponent
+      tags: [components]
+      summary: Have a configured MCP server list its tools again (D③-S3)
+      x-cli: agent24 components discover <id> --json
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      description: |
+        Only for an MCP server configured in `mcp.json`; `id` is its component id as
+        `GET /components` lists it (`mcp-<server>`, or `mcp-bad-<hash>`). Returns at once
+        with 202 and never waits for the server. A server that is not running is started
+        and asked for `tools/list`; one that is running is asked again, without a new
+        process. The cached tool list and the registered tools follow the answer: tools
+        new to the list are registered, a changed definition takes effect for the next
+        call and gets a new fingerprint (grants made for the old one no longer apply).
+        Follow the outcome in `GET /components`: the row reads `starting`, then `ready`,
+        or `failed` with a reason. `started` is false when a start or discovery of this
+        server was already under way; that one is left to finish and no second process
+        is started. No request body. Everyday, operation `component.ensure`.
+      responses:
+        "202":
+          description: Discovery started, or one already under way
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/McpDiscoverResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: component_invalid_state (the server is configured with `enabled` false)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /components/{id}/content:
     get:
       operationId: listComponentContent
@@ -7323,6 +7365,14 @@ components:
         lease: { type: string }
         lease_ttl_seconds: { type: integer, minimum: 1 }
         ui: { $ref: "#/components/schemas/ComponentUi" }
+    McpDiscoverResult:
+      type: object
+      additionalProperties: false
+      required: [id, state, started]
+      properties:
+        id: { type: string }
+        state: { $ref: "#/components/schemas/ComponentState" }
+        started: { type: boolean, description: This call started the discovery }
     ComponentReport:
       type: object
       additionalProperties: false

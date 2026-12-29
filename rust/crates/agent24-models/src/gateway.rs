@@ -5,7 +5,7 @@ use reqwest::header::{AUTHORIZATION, HeaderValue};
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IdorisEvidence {
+pub struct GatewayEvidence {
     pub record_id: String,
     pub served_locality: String,
     pub cached: bool,
@@ -13,7 +13,7 @@ pub struct IdorisEvidence {
 }
 
 /// Validated, memory-only credentials and transport for a loopback iDoris origin.
-pub struct IdorisGateway {
+pub struct ModelGateway {
     base: reqwest::Url,
     key: HeaderValue,
     client: reqwest::Client,
@@ -140,7 +140,7 @@ async fn read_gateway_json<T: serde::de::DeserializeOwned>(
 /// iDoris `correlation.rs` rejects a trace id that is blank (`trim` empty),
 /// longer than 128 UTF-16 code units, or contains a control character
 /// (`INVALID_CORRELATION_TRACE_ID`). Omit the header instead of sending one.
-const IDORIS_TRACE_ID_MAX_UTF16_UNITS: usize = 128;
+const GATEWAY_TRACE_ID_MAX_UTF16_UNITS: usize = 128;
 
 /// 一次性取回整段回答（非流式）的上限。模块回调（如 Sin90 生成简报）走这里：
 /// 27B 模型冷启动要先装回内存，加上生成常常超过 2 分钟（2026-12 实测首次总在 120 s 被切）。
@@ -149,7 +149,7 @@ const BUFFERED_REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 fn correlation_trace_id(raw: &str) -> Option<&str> {
     if raw.trim().is_empty()
-        || raw.encode_utf16().count() > IDORIS_TRACE_ID_MAX_UTF16_UNITS
+        || raw.encode_utf16().count() > GATEWAY_TRACE_ID_MAX_UTF16_UNITS
         || raw.chars().any(char::is_control)
     {
         None
@@ -228,7 +228,7 @@ fn wire_code(raw: &str) -> Option<String> {
     .then(|| raw.to_owned())
 }
 
-impl IdorisGateway {
+impl ModelGateway {
     pub fn set_embedding_enabled(&self, enabled: bool) {
         self.embedding_enabled
             .store(enabled, std::sync::atomic::Ordering::Relaxed);
@@ -362,13 +362,13 @@ impl IdorisGateway {
                     fields.reason_code.as_deref(),
                 ) {
                     (503, Some("headroom_confirmation_required"), _) => {
-                        return Err(ModelError::IdorisHeadroomConfirmationRequired {
+                        return Err(ModelError::GatewayHeadroomConfirmationRequired {
                             role: role.to_owned(),
                             remediation: fields.remediation,
                         });
                     }
                     (503, Some("local_only_unavailable"), Some("supervisor_busy")) => {
-                        return Err(ModelError::IdorisSupervisorBusy);
+                        return Err(ModelError::GatewaySupervisorBusy);
                     }
                     (503, _, Some("local_only_unavailable")) => {
                         return Err(ModelError::Unavailable(
@@ -514,7 +514,7 @@ impl IdorisGateway {
             )
             .await?;
         let evidence = served
-            .idoris
+            .gateway
             .ok_or_else(|| invalid("missing iDoris evidence"))?;
         Ok(ConnectionVerification {
             model_id: served
@@ -677,7 +677,7 @@ impl IdorisGateway {
                 self.send(attempt, cancel, role).await
             };
             match result {
-                Err(ModelError::IdorisSupervisorBusy) if retries < 3 => {
+                Err(ModelError::GatewaySupervisorBusy) if retries < 3 => {
                     let delay = Duration::from_secs(1 << retries);
                     retries += 1;
                     tokio::select! {
@@ -731,7 +731,7 @@ impl IdorisGateway {
             provider: "idoris-local".into(),
             tier: Tier::Local,
             response,
-            idoris: Some(evidence),
+            gateway: Some(evidence),
         })
     }
 
@@ -779,7 +779,7 @@ enum ChatDelivery<'a> {
 
 /// Evidence headers must be unambiguous: absent, or exactly one valid UTF-8
 /// value. Repeated or non-UTF-8 values are contradictory evidence and fail closed.
-fn attested(response: &reqwest::Response) -> Result<IdorisEvidence, ModelError> {
+fn attested(response: &reqwest::Response) -> Result<GatewayEvidence, ModelError> {
     let header = |name: &str| -> Result<Option<&str>, ModelError> {
         let mut values = response.headers().get_all(name).iter();
         let Some(first) = values.next() else {
@@ -822,7 +822,7 @@ fn attested(response: &reqwest::Response) -> Result<IdorisEvidence, ModelError> 
     } else {
         None
     };
-    Ok(IdorisEvidence {
+    Ok(GatewayEvidence {
         record_id,
         served_locality: "loopback".into(),
         cached,
@@ -894,7 +894,7 @@ mod tests {
     #[test]
     fn buffered_calls_outlive_a_cold_model_load() {
         // 2026-12：简报首次生成要先把 27B 装回内存，总在 120 s 被切；整段回答的上限不能再是 2 分钟。
-        let gateway = IdorisGateway::from_credentials(
+        let gateway = ModelGateway::from_credentials(
             "http://127.0.0.1:9/",
             Zeroizing::new("idk_test".to_owned()),
         )
@@ -905,7 +905,7 @@ mod tests {
     async fn hanging_gateway(
         busy: bool,
     ) -> (
-        IdorisGateway,
+        ModelGateway,
         tokio::sync::oneshot::Receiver<()>,
         tokio::task::JoinHandle<()>,
     ) {
@@ -954,7 +954,7 @@ mod tests {
                 socket.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
             }
         });
-        let gateway = IdorisGateway {
+        let gateway = ModelGateway {
             base,
             key: HeaderValue::from_static("Bearer idk_fixture"),
             client: base_client_builder()
@@ -970,7 +970,7 @@ mod tests {
 
     async fn pending_call(
         cancel: CancellationToken,
-        gateway: IdorisGateway,
+        gateway: ModelGateway,
     ) -> Result<Served, ModelError> {
         let request = CompletionRequest {
             messages: vec![Msg::user("fixture")],
@@ -1124,7 +1124,7 @@ mod tests {
 
     async fn error_for(status: u16, body: &'static str) -> ModelError {
         let url = status_server(status, body).await;
-        let gateway = IdorisGateway {
+        let gateway = ModelGateway {
             base: reqwest::Url::parse(&url).unwrap(),
             key: HeaderValue::from_static("Bearer idk_secret_fixture_key"),
             client: base_client_builder().no_proxy().build().unwrap(),
@@ -1239,7 +1239,7 @@ mod tests {
                 .unwrap();
             std::future::pending::<()>().await;
         });
-        let gateway = IdorisGateway {
+        let gateway = ModelGateway {
             base: reqwest::Url::parse(&url).unwrap(),
             key: HeaderValue::from_static("Bearer idk_fixture"),
             client: base_client_builder().no_proxy().build().unwrap(),
@@ -1319,7 +1319,7 @@ mod tests {
                 .unwrap();
             std::future::pending::<()>().await;
         });
-        let gateway = IdorisGateway {
+        let gateway = ModelGateway {
             base: reqwest::Url::parse(&url).unwrap(),
             key: HeaderValue::from_static("Bearer idk_fixture"),
             client: base_client_builder().no_proxy().build().unwrap(),
@@ -1414,7 +1414,7 @@ mod tests {
     async fn streaming_gateway(
         contract: &'static str,
         chat: ChatScript,
-    ) -> (IdorisGateway, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    ) -> (ModelGateway, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base =
             reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -1495,7 +1495,7 @@ mod tests {
                 });
             }
         });
-        let gateway = IdorisGateway {
+        let gateway = ModelGateway {
             base,
             key: HeaderValue::from_static("Bearer idk_fixture"),
             client: base_client_builder()
@@ -1524,7 +1524,7 @@ mod tests {
     }
 
     async fn take_stream(
-        gateway: &IdorisGateway,
+        gateway: &ModelGateway,
         req: &CompletionRequest,
     ) -> (Result<Served, ModelError>, Vec<String>) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1575,7 +1575,7 @@ mod tests {
             ),
             (4, 2, 6)
         );
-        assert_eq!(served.idoris.unwrap().record_id, "rec-1");
+        assert_eq!(served.gateway.unwrap().record_id, "rec-1");
     }
 
     #[tokio::test]

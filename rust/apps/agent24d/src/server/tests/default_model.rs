@@ -275,7 +275,7 @@
     async fn unavailable_daily_route_never_claims_a_saved_27b_model() {
         let (state, bearer, _, _dir) = memory_state().await;
         state.router.set_default_model(STALE_ROUTER_DEFAULT);
-        state.router.block_idoris("idoris_unavailable");
+        state.router.block_gateway("idoris_unavailable");
         let body = get_models(&build_router(state), &bearer).await;
         assert!(body["default_model"].is_null());
     }
@@ -284,8 +284,8 @@
     const EFFECTIVE_DAILY: &str = "Qwen3-0.6B-4bit";
 
     fn publish_gateway(router: &ModelRouter, origin: &str) {
-        router.replace_idoris(
-            agent24_models::IdorisGateway::from_credentials(
+        router.replace_gateway(
+            agent24_models::ModelGateway::from_credentials(
                 origin,
                 zeroize::Zeroizing::new("idk_ui22_fixture".to_owned()),
             )

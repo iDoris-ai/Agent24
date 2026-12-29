@@ -59,10 +59,10 @@ pub async fn get_models(State(state): State<AppState>) -> Response {
 }
 
 async fn effective_chat_default(state: &AppState) -> Option<String> {
-    if !state.router.routes_chat_via_idoris() {
+    if !state.router.routes_chat_via_gateway() {
         state.router.default_model()
     } else if let Some(host) = &state.idoris_host
-        && state.router.idoris_gateway().is_ok()
+        && state.router.model_gateway().is_ok()
     {
         host.daily_model().await
     } else {
@@ -136,7 +136,7 @@ async fn switch_default_model(
     {
         return crate::idoris_routes::failure(code);
     }
-    if state.router.routes_chat_via_idoris()
+    if state.router.routes_chat_via_gateway()
         && effective_chat_default(&state).await.as_deref() != Some(&model)
     {
         return error_response(
@@ -902,7 +902,7 @@ async fn settle_turn(
     let prompt = latest_user_message.as_deref();
     match outcome {
         Ok(served) => {
-            let gateway_record_id = served.idoris.map(|evidence| evidence.record_id);
+            let gateway_record_id = served.gateway.map(|evidence| evidence.record_id);
             let provider = served.provider;
             let res = served.response;
             let tier = if served.tier.is_local() {
@@ -1056,7 +1056,7 @@ async fn settle_turn(
                         }),
                     )]))
                 }
-                ModelError::IdorisHeadroomConfirmationRequired { role, remediation } => {
+                ModelError::GatewayHeadroomConfirmationRequired { role, remediation } => {
                     Some(serde_json::Map::from_iter([
                         ("role".into(), serde_json::json!(role)),
                         ("remediation".into(), serde_json::json!(remediation)),
@@ -1073,12 +1073,12 @@ async fn settle_turn(
                     "provider_unavailable",
                     format!("All LLM providers unavailable. Last error: {msg}"),
                 ),
-                ModelError::IdorisHeadroomConfirmationRequired { .. } => (
+                ModelError::GatewayHeadroomConfirmationRequired { .. } => (
                     StatusCode::CONFLICT,
                     "idoris_headroom_confirmation_required",
                     err.to_string(),
                 ),
-                ModelError::IdorisSupervisorBusy => (
+                ModelError::GatewaySupervisorBusy => (
                     StatusCode::SERVICE_UNAVAILABLE,
                     "idoris_supervisor_busy",
                     err.to_string(),
@@ -1576,7 +1576,7 @@ mod tests {
         use http_body_util::BodyExt;
         for (reason, retry_after) in [("idoris_unavailable: circuit_open", 60), ("stopped", 5)] {
             let mut state = state_with_stub().await;
-            state.router = std::sync::Arc::new(ModelRouter::idoris_unavailable(reason));
+            state.router = std::sync::Arc::new(ModelRouter::gateway_unavailable(reason));
             let response = tokio::time::timeout(
                 std::time::Duration::from_millis(500),
                 router(state).oneshot(
@@ -1624,10 +1624,10 @@ mod tests {
                     .unwrap()
                     .push(req.idoris_headroom_confirmed);
                 if self.busy {
-                    return Err(ModelError::IdorisSupervisorBusy);
+                    return Err(ModelError::GatewaySupervisorBusy);
                 }
                 if !req.idoris_headroom_confirmed {
-                    return Err(ModelError::IdorisHeadroomConfirmationRequired {
+                    return Err(ModelError::GatewayHeadroomConfirmationRequired {
                         role: "idoris/daily".into(),
                         remediation: Some("Confirm reserved memory headroom.".into()),
                     });
