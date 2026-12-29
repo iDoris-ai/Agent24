@@ -911,4 +911,35 @@ mod tests {
         assert_eq!(line(r#"{"progress":{"phase":"unpacking"}}"#), "unpacking");
         assert_eq!(line(r#"{"state":"installing"}"#), "installing");
     }
+
+    /// The same progress for the stall time: stop waiting, and say how to look again.
+    /// A row whose progress moves is followed on.
+    #[tokio::test]
+    async fn component_install_stops_waiting_when_the_progress_stalls() {
+        let same = r#"{"components":[{"id":"demo","state":"installing","progress":{"phase":"downloading","received_bytes":1,"total_bytes":9}}]}"#;
+        let mut responses = vec![(
+            "202 Accepted",
+            r#"{"id":"demo","state":"installing","progress":{"phase":"downloading"}}"#,
+        )];
+        responses.extend(std::iter::repeat_n(("200 OK", same), 12));
+        let (base, _hits) = stub_sequence(responses);
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: None,
+        };
+        let started = std::time::Instant::now();
+        let err = follow_install_every(
+            &ep,
+            "demo",
+            Duration::from_millis(20),
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("may still be installing demo"), "{err}");
+        assert!(err.contains("agent24 components list"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 }

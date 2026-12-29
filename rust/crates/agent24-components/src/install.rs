@@ -413,6 +413,8 @@ fn install_blocking(
     // and the child's pipe input all use this same snapshot, so path swaps or
     // in-place writes cannot change the bytes extracted after verification.
     let bytes = read_archive_bytes(open_regular(&archive.path)?, &asset.sha256, cancel)?;
+    // Before the space check: what an interrupted install left counts against the space.
+    remove_stale_staging(&root)?;
     let available = (opts.available_space)(&root).map_err(InstallError::SpaceUnknown)?;
     check_cancel(cancel)?;
     let compressed = bytes.len() as u64;
@@ -425,7 +427,6 @@ fn install_blocking(
             available,
         });
     }
-    remove_stale_staging(&root)?;
     let staging = tempfile::Builder::new()
         .prefix(STAGING_PREFIX)
         .tempdir_in(&root)?;
@@ -1653,6 +1654,46 @@ mod tests {
         assert!(serde_json::to_vec(&installed.manifest).unwrap().len() > 128 * 1024);
         // The installed version is then re-checked by the streamed path.
         verify(installed.directory(), &lock, &archive.path).unwrap();
+    }
+
+    /// What an interrupted install left is cleared before the space is checked: the
+    /// space check here fails while any `.staging-*` is still in the releases directory.
+    #[test]
+    fn a_stale_staging_directory_is_cleared_before_the_space_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let small: Vec<(&str, &[u8])> = vec![("demo", b"#!/bin/sh\n")];
+        let bytes = archive(&small, None);
+        let path = dir.path().join("archive.tar.gz");
+        fs::write(&path, &bytes).unwrap();
+        let lock = lock_for(&["demo"], &bytes);
+        let archive = VerifiedArchive {
+            path,
+            sha256: lock.assets[PLATFORM].sha256.clone(),
+        };
+        let releases = dir.path().join("releases");
+        let stale = releases.join(".staging-killed");
+        std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
+            .create(stale.join("pkg"))
+            .unwrap();
+        fs::write(stale.join("pkg/big"), b"left behind").unwrap();
+        let mut opts = InstallOptions::new(releases, install_child());
+        opts.available_space = |root| {
+            let stale_left = fs::read_dir(root)?.any(|e| {
+                e.is_ok_and(|e| e.file_name().to_string_lossy().starts_with(STAGING_PREFIX))
+            });
+            Ok(if stale_left { 0 } else { u64::MAX })
+        };
+        let installed = install_blocking(
+            &lock,
+            PLATFORM,
+            &archive,
+            &opts,
+            &AcceptSignature,
+            &CancellationToken::new(),
+            false,
+        );
+        assert!(installed.is_ok(), "{:?}", installed.err());
+        assert!(!stale.exists());
     }
 
     /// A nonblocking pipe whose reader is handed to `read` on its own thread.

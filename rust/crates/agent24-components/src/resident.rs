@@ -321,8 +321,9 @@ impl ResidentComponent {
     pub async fn install(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
         self.refuse_when_closing()?;
         self.claim_install(true)?;
-        let this = self.clone();
-        detached(async move { this.install_claimed().await }).await
+        self.spawn_install()
+            .await
+            .map_err(|e| ResidentError::Start(e.to_string()))?
     }
 
     /// `POST .../install`: start an install in the background and return at once with
@@ -332,10 +333,31 @@ impl ResidentComponent {
     pub fn begin_install(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
         self.refuse_when_closing()?;
         if self.claim_install(false)? {
-            let this = self.clone();
-            drop(tokio::spawn(async move { this.install_claimed().await }));
+            drop(self.spawn_install());
         }
         Ok(self.status())
+    }
+
+    /// Run a claimed install on its own task. Should that task panic, the row would stay
+    /// `installing` for good: it is set to `failed` (`install_failed`) instead, so the
+    /// install can be started again (the lifecycle lock went with the task).
+    fn spawn_install(
+        self: &Arc<Self>,
+    ) -> tokio::task::JoinHandle<Result<ResidentStatus, ResidentError>> {
+        let this = self.clone();
+        let work = tokio::spawn(async move { this.install_claimed().await });
+        let this = self.clone();
+        tokio::spawn(async move {
+            match work.await {
+                Ok(result) => result,
+                Err(e) => {
+                    this.log_line(&format!("install failed (install_failed): {e}"));
+                    this.shared().progress = None;
+                    this.set(ComponentState::Failed, Some("install_failed".into()), None);
+                    Err(ResidentError::Start(format!("the install task ended: {e}")))
+                }
+            }
+        })
     }
 
     /// Move to `installing` under the state lock, so one install runs at a time.
@@ -471,6 +493,14 @@ impl ResidentComponent {
     /// The install itself, for a caller that has claimed `installing`.
     async fn install_claimed(&self) -> Result<ResidentStatus, ResidentError> {
         let _op = self.op.lock().await;
+        #[cfg(test)]
+        if install_tests::PANIC_ON_INSTALL
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.base())
+        {
+            panic!("injected install panic");
+        }
         let result: Result<(), ResidentError> = async {
             self.refuse_when_closing()?;
             let lock = &self.lock;

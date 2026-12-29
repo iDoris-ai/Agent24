@@ -20,6 +20,8 @@ const READY_POLL_MS = 300
 const READY_WAIT_MS = 90_000
 /** 内核在后台安装（POST install 立即返回 installing），这里按此间隔查组件行。 */
 const INSTALL_POLL_MS = 500
+/** 组件行的安装进度（阶段与字节数）连续这么久完全不变，就不再等（不是总时长上限）。 */
+export const INSTALL_STALL_MS = 10 * 60_000
 /** 运行时已装好的组件状态。 */
 const INSTALLED_STATES: readonly string[] = ['installed', 'starting', 'ready', 'stopping', 'stopped']
 
@@ -145,6 +147,8 @@ export class ArkComponent {
 
   /** 安装在内核后台进行：查组件行直到不再是 installing；失败时带上内核的 reason。 */
   private async untilInstalled(state: string): Promise<void> {
+    let seen = ''
+    let changedAt = Date.now()
     for (;;) {
       if (INSTALLED_STATES.includes(state)) return
       if (state !== 'installing') throw new Error('Ark install failed')
@@ -154,6 +158,13 @@ export class ArkComponent {
       if (!ark) throw new Error('Ark is unavailable')
       if (ark.state === 'failed' && 'reason' in ark && ark.reason) throw new Error(`Ark install failed: ${ark.reason}`)
       const progress = ark.progress
+      const now = `${ark.state}/${progress?.phase}/${progress?.received_bytes}/${progress?.total_bytes}`
+      if (now !== seen) {
+        seen = now
+        changedAt = Date.now()
+      } else if (ark.state === 'installing' && Date.now() - changedAt >= INSTALL_STALL_MS) {
+        throw new Error('Ark install made no progress for 10 minutes; it may still be running in the background. Open Ark again later to see where it is')
+      }
       if (this.progress && progress?.received_bytes !== undefined) {
         this.progress = { ...this.progress, receivedBytes: progress.received_bytes, totalBytes: progress.total_bytes ?? 0 }
         this.emit()

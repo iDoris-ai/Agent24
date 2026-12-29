@@ -130,12 +130,15 @@ pub const CLI_BINARY: &str = "agent24";
 /// Puts the `agent24` beside `exec` beside the daemon copy `copy`, the way the daemon
 /// itself is copied, so each install brings it up to date. Never fails the install: with
 /// no CLI beside `exec` (a dev layout) or a copy that fails, a note goes to stderr and
-/// the daemon is installed without it. The same bytes already there (also through a
-/// link, such as the one the desktop puts at `~/.agent24/bin/agent24`) are left alone.
-/// Not removed on uninstall: the desktop's own CLI link can live at that path.
+/// the daemon is installed without it. A link already at that path (such as the one
+/// the desktop puts at `~/.agent24/bin/agent24`) is left as it is, whatever it points
+/// to, and so are the same bytes. Not removed on uninstall, for the same link.
 pub fn copy_cli(exec: &Path, copy: &Path) {
     let source = exec.with_file_name(CLI_BINARY);
     let dest = copy.with_file_name(CLI_BINARY);
+    if std::fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
     let Ok(bytes) = std::fs::read(&source) else {
         eprintln!(
             "note: no {CLI_BINARY} beside {}; components that call it by name will not find it",
@@ -878,10 +881,12 @@ mod tests {
         copy_cli(&exec, &copy);
         assert_eq!(std::fs::read(&cli).unwrap(), b"cli v2");
 
-        // A link to the same bytes (the desktop's CLI link) is left a link.
+        // A link (the desktop's CLI link) is left a link, even to other bytes.
         std::fs::remove_file(&cli).unwrap();
-        std::os::unix::fs::symlink(root.join("app").join(CLI_BINARY), &cli).unwrap();
+        std::fs::write(root.join("elsewhere"), b"desktop cli").unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), &cli).unwrap();
         copy_cli(&exec, &copy);
+        assert_eq!(std::fs::read(&cli).unwrap(), b"desktop cli");
         assert!(
             std::fs::symlink_metadata(&cli)
                 .unwrap()
