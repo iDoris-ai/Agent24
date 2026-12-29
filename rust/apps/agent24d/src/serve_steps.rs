@@ -682,11 +682,12 @@ pub(super) async fn register_startup_tools(
         Some(path) => match crate::mcp::load_config(&path) {
             Ok(cfg) => {
                 let targets = cfg.targets();
+                // Also drops cached lists of servers no longer configured.
+                let catalog = crate::mcp::load_catalog(store, &targets).await;
                 if targets.is_empty() {
                     (Vec::new(), Arc::new(crate::mcp::McpRoster::default()))
                 } else {
                     // D③-S2: never waits for a server; see `crate::mcp::mount`.
-                    let catalog = crate::mcp::load_catalog(store).await;
                     let (servers, mcp_tools, roster) =
                         crate::mcp::mount(&targets, &catalog, Some(store.clone()), &cancel);
                     for tool in mcp_tools {
