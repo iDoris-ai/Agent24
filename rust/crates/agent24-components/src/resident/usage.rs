@@ -283,7 +283,7 @@ impl ResidentComponent {
         // On its own task and not awaited. A failure is left in the component's status.
         let this = self.clone();
         tokio::spawn(async move {
-            let _ = this.start_inner().await;
+            let _ = this.start_inner(true).await;
             this.usage().start_pending = false;
         });
         Ok(self.ensured(EnsureState::Starting, true, Some(lease)))
@@ -418,6 +418,7 @@ impl ResidentRegistry {
     /// without such an archive it stays `absent`. Components that declare nothing are
     /// `on_demand` and are left alone.
     pub fn start_background(&self) -> Vec<JoinHandle<()>> {
+        self.background_on.store(true, Ordering::SeqCst);
         self.components
             .values()
             .filter(|component| component.start == Start::Background)
@@ -427,12 +428,15 @@ impl ResidentRegistry {
             .cloned()
             .map(|component| {
                 tokio::spawn(async move {
-                    // A failure is left in the component's status.
+                    // A failure is left in the component's status. Neither step uses the
+                    // network. An install that someone else started meanwhile starts the
+                    // component when it ends (`background_on`), so a refused start here
+                    // loses nothing.
                     if !component.installed_on_disk() && component.install_bundled().await.is_err()
                     {
                         return;
                     }
-                    let _ = component.start().await;
+                    let _ = component.start_by_kernel().await;
                 })
             })
             .collect()

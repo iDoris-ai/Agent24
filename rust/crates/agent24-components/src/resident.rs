@@ -130,6 +130,12 @@ pub struct InstallProgress {
     pub total_bytes: Option<u64>,
 }
 
+/// `reason` of a kernel-made start (at kernel start, after a crash) that found neither
+/// the verified archive nor a bundled one that passes, and may not use the network: the
+/// install code `download_failed`, since what is missing is the archive a download
+/// would bring, and an explicit start (which may download) is what recovers.
+const KERNEL_START_NO_ARCHIVE: &str = "download_failed";
+
 /// `reason` of a component whose install was stopped by a kernel shutdown.
 pub const INSTALL_CANCELLED: &str = "install_cancelled";
 
@@ -194,6 +200,9 @@ pub struct ResidentComponent {
     /// The directory of archives shipped with the app (J-18), looked in before the
     /// network. `None`: there is none.
     bundled: Option<PathBuf>,
+    /// Set by [`ResidentRegistry::start_background`]: from then on a `background`
+    /// component is started by the kernel after any install that finishes.
+    background_on: Arc<AtomicBool>,
     downloads: Mutex<content::Downloads>,
     /// Serializes install, start and stop; holds the running process.
     op: tokio::sync::Mutex<Option<Running>>,
@@ -231,6 +240,8 @@ impl ResidentComponent {
             opts,
             Arc::default(),
             CancellationToken::new(),
+            None,
+            Arc::default(),
         )
     }
 
@@ -239,6 +250,8 @@ impl ResidentComponent {
         opts: ResidentOptions,
         closing: Arc<AtomicBool>,
         cancel: CancellationToken,
+        bundled: Option<PathBuf>,
+        background_on: Arc<AtomicBool>,
     ) -> Option<Arc<Self>> {
         let run = lock.run.clone()?;
         if run.form != RunForm::Resident {
@@ -264,7 +277,8 @@ impl ResidentComponent {
             })),
             closing,
             cancel,
-            bundled: None,
+            bundled,
+            background_on,
             downloads: Mutex::default(),
             op: tokio::sync::Mutex::new(None),
         };
@@ -377,7 +391,20 @@ impl ResidentComponent {
         let this = self.clone();
         tokio::spawn(async move {
             match work.await {
-                Ok(result) => result,
+                Ok(result) => {
+                    // A `background` component runs once installed, however the install
+                    // was started: a kernel start that met this install could not.
+                    if result.is_ok()
+                        && this.start == crate::lock::Start::Background
+                        && this.background_on.load(Ordering::SeqCst)
+                    {
+                        let starter = this.clone();
+                        tokio::spawn(async move {
+                            let _ = starter.start_by_kernel().await;
+                        });
+                    }
+                    result
+                }
                 Err(e) => {
                     this.log_line(&format!("install failed (install_failed): {e}"));
                     this.shared().progress = None;
@@ -473,7 +500,14 @@ impl ResidentComponent {
             }
         }
         if !network {
-            return Err(DownloadError::Network("no bundled archive"));
+            // The verified cache still serves; nothing is downloaded.
+            return crate::download::cached_verified_asset(
+                &self.lock,
+                &self.opts.platform,
+                &cache,
+                cancel,
+            )
+            .await;
         }
         {
             // A bundled archive was expected and not used: the install now downloads.
@@ -498,10 +532,19 @@ impl ResidentComponent {
         download_verified_asset(&self.lock, &self.opts.platform, &cache, &options, cancel).await
     }
 
-    /// Verify the installation, start the process and wait until it answers ready.
+    /// Verify the installation, start the process and wait until it answers ready. An
+    /// explicit start: a verified archive that is gone may be downloaded again.
     pub async fn start(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
         let this = self.clone();
-        detached(async move { this.start_inner().await }).await
+        detached(async move { this.start_inner(true).await }).await
+    }
+
+    /// A start the kernel makes by itself (`start_background`, after an install): never
+    /// from the network (J-18). Without its verified archive, and with no bundled one
+    /// that passes, it fails as `download_failed`; an explicit start recovers.
+    pub(crate) async fn start_by_kernel(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
+        let this = self.clone();
+        detached(async move { this.start_inner(false).await }).await
     }
 
     /// SIGTERM to the process group, SIGKILL to the group once the leader is gone or
@@ -565,9 +608,18 @@ impl ResidentComponent {
 
     /// The pinned archive a start re-checks the installation against: the verified
     /// cache, else the bundled archive, else a download.
-    async fn archive(&self) -> Result<crate::VerifiedArchive, DownloadError> {
-        self.verified_archive(true, None, &CancellationToken::new())
-            .await
+    async fn archive(&self, network: bool) -> Result<crate::VerifiedArchive, ResidentError> {
+        let archive = self
+            .verified_archive(network, None, &CancellationToken::new())
+            .await;
+        if let Err(e) = &archive
+            && !network
+        {
+            self.log_line(&format!(
+                "start failed ({KERNEL_START_NO_ARCHIVE}, not downloaded: nobody asked): {e}"
+            ));
+        }
+        Ok(archive?)
     }
 
     /// The installer only works in a component directory that is ours with mode 0700.
@@ -682,20 +734,21 @@ impl ResidentComponent {
         }
     }
 
-    /// An explicit start (`start` or `ensure`).
-    async fn start_inner(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
+    /// A start asked for by a caller (`start` or `ensure`, `network`) or by the kernel.
+    async fn start_inner(self: &Arc<Self>, network: bool) -> Result<ResidentStatus, ResidentError> {
         let mut op = self.op.lock().await;
         // Checked under the operation lock: a shutdown that began while this start was
         // queued refuses it, and one that begins later waits here and then stops it.
         self.refuse_when_closing()?;
         self.shared().restarts.explicit_start();
-        self.start_locked(&mut op).await
+        self.start_locked(&mut op, network).await
     }
 
     /// The rest of a start, for a caller that holds the lifecycle lock.
     async fn start_locked(
         self: &Arc<Self>,
         op: &mut Option<Running>,
+        network: bool,
     ) -> Result<ResidentStatus, ResidentError> {
         self.refuse_when_closing()?;
         let previous = self.shared().state;
@@ -708,7 +761,7 @@ impl ResidentComponent {
             self.set(previous, Some(NO_CONTENT.into()), None);
             return Err(error);
         }
-        match self.launch().await {
+        match self.launch(network).await {
             Ok((running, port, secret)) => {
                 *op = Some(running);
                 {
@@ -728,6 +781,8 @@ impl ResidentComponent {
             Err(e) => {
                 let reason = match &e {
                     ResidentError::Contract(code) => (*code).to_owned(),
+                    // A kernel-made start that may not download (J-18): a fixed code.
+                    ResidentError::Download(_) if !network => KERNEL_START_NO_ARCHIVE.to_owned(),
                     e => e.to_string(),
                 };
                 self.set(ComponentState::Failed, Some(reason), None);
@@ -774,9 +829,13 @@ impl ResidentComponent {
         Ok(self.status())
     }
 
-    async fn release_binary(&self, lock: &Arc<VerifiedLock>) -> Result<PathBuf, ResidentError> {
+    async fn release_binary(
+        &self,
+        lock: &Arc<VerifiedLock>,
+        network: bool,
+    ) -> Result<PathBuf, ResidentError> {
         // The installed tree is re-checked against the pinned archive on every start.
-        let archive = self.archive().await?;
+        let archive = self.archive(network).await?;
         let (directory, lock, platform, verifier) = (
             self.version_dir(lock),
             lock.clone(),
@@ -801,6 +860,7 @@ impl ResidentComponent {
 
     async fn launch(
         self: &Arc<Self>,
+        network: bool,
     ) -> Result<(Running, u16, Option<LaunchSecret>), ResidentError> {
         let start = |e: std::io::Error| ResidentError::Start(e.to_string());
         // A record still here means a stop that did not see the group go.
@@ -811,7 +871,7 @@ impl ResidentComponent {
         let base = self.base();
         let data = base.join("data");
         crate::storage::private_directory(&data).map_err(start)?;
-        let binary = self.release_binary(&self.lock).await?;
+        let binary = self.release_binary(&self.lock, network).await?;
         // Content is read at startup: what is on disk now is what the process sees.
         self.downloads().needs_restart = false;
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -1105,6 +1165,8 @@ pub struct ResidentRegistry {
     unsupported: Vec<String>,
     closing: Arc<AtomicBool>,
     cancel: CancellationToken,
+    /// See [`ResidentComponent::background_on`].
+    background_on: Arc<AtomicBool>,
     timing: UsageTiming,
 }
 
@@ -1112,7 +1174,18 @@ impl ResidentRegistry {
     /// Locks without a resident `run` section are skipped. Only embedded locks are
     /// accepted: parsing a lock does not make it eligible to run.
     pub fn new(locks: Vec<VerifiedLock>, opts: &ResidentOptions) -> Self {
+        Self::with_bundled_dir(locks, opts, None)
+    }
+
+    /// [`Self::new`], looking for archives shipped with the app in `bundled` (J-18)
+    /// before the network. `None` is [`Self::new`].
+    pub fn with_bundled_dir(
+        locks: Vec<VerifiedLock>,
+        opts: &ResidentOptions,
+        bundled: Option<PathBuf>,
+    ) -> Self {
         let closing = Arc::<AtomicBool>::default();
+        let background_on = Arc::<AtomicBool>::default();
         let cancel = CancellationToken::new();
         let mut components = BTreeMap::new();
         let mut unsupported = Vec::new();
@@ -1124,6 +1197,8 @@ impl ResidentRegistry {
                 opts.clone(),
                 closing.clone(),
                 cancel.clone(),
+                bundled.clone(),
+                background_on.clone(),
             ) else {
                 continue;
             };
@@ -1138,17 +1213,8 @@ impl ResidentRegistry {
             unsupported,
             closing,
             cancel,
+            background_on,
             timing: UsageTiming::default(),
-        }
-    }
-
-    /// Where the archives shipped with the app are (J-18). Must be called while the
-    /// registry is being built; `None` (the default) looks nowhere but the network.
-    pub fn set_bundled_dir(&mut self, dir: Option<PathBuf>) {
-        for component in self.components.values_mut() {
-            if let Some(component) = Arc::get_mut(component) {
-                component.bundled = dir.clone();
-            }
         }
     }
 

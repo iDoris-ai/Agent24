@@ -208,7 +208,8 @@ impl ResidentComponent {
                 self.settle(epoch, EXITED);
                 return;
             }
-            match self.start_locked(&mut op).await {
+            // Never from the network: nobody asked for this start (J-18).
+            match self.start_locked(&mut op, false).await {
                 Ok(_) => return,
                 // The service answered but speaks another contract: starting it again
                 // would not change that.

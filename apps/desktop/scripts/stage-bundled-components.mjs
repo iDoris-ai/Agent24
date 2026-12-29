@@ -41,9 +41,13 @@ export function hostPlatform(platform = process.platform, arch = process.arch) {
 export function lockAsset(lock, platform) {
   if (!lock || lock.schema !== 2) throw new Error('not a schema 2 component lock')
   const asset = lock.assets?.[platform]
-  if (!asset) throw new Error(`the lock has no asset for ${platform}`)
-  if (!/^[a-f0-9]{64}$/.test(asset.sha256 ?? '')) throw new Error('the asset sha256 is not 64 lowercase hex')
-  const name = asset.name ?? ''
+  if (!asset || typeof asset !== 'object') throw new Error(`the lock has no asset for ${platform}`)
+  for (const field of ['name', 'sha256']) {
+    if (typeof asset[field] !== 'string') throw new Error(`the asset ${field} is not a string`)
+  }
+  if (asset.url !== undefined && typeof asset.url !== 'string') throw new Error('the asset url is not a string')
+  if (!/^[a-f0-9]{64}$/.test(asset.sha256)) throw new Error('the asset sha256 is not 64 lowercase hex')
+  const name = asset.name
   if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
     throw new Error(`the asset name ${JSON.stringify(name)} is not a file name`)
   }
@@ -56,7 +60,7 @@ export function lockAsset(lock, platform) {
 /** Where the lock says the asset is published (`ComponentLock::asset_url`). */
 export function assetUrl(lock, asset) {
   if (asset.url) return asset.url
-  if (!lock.release_url_base) throw new Error('the lock has neither an asset url nor release_url_base')
+  if (typeof lock.release_url_base !== 'string' || !lock.release_url_base) throw new Error('the lock has neither an asset url nor release_url_base')
   return `${lock.release_url_base.replace(/\/+$/, '')}/${lock.version}/${asset.name}`
 }
 
@@ -93,7 +97,8 @@ export function stageArchive({ lock, platform, out, archive }) {
   const dest = path.join(out, bundledArchiveName(asset))
   const partial = `${dest}.partial-${process.pid}`
   try {
-    fs.copyFileSync(archive, partial)
+    // Exclusive: an existing file or link of that name is an error, never written through.
+    fs.copyFileSync(archive, partial, fs.constants.COPYFILE_EXCL)
     checkArchive(partial, asset)
     fs.renameSync(partial, dest)
   } finally {
@@ -102,19 +107,40 @@ export function stageArchive({ lock, platform, out, archive }) {
   return dest
 }
 
-/** Fetch the asset from the lock's address into `out`, checked; returns the new path. */
-export async function downloadArchive({ lock, platform, out, fetchImpl = fetch }) {
+/**
+ * Fetch the asset from the lock's address into `out`, checked; returns the new path.
+ * A declared `content-length` over the cap is refused before the body is read; the body
+ * is streamed to an exclusively created file and refused as soon as it passes the cap.
+ * `maxBytes` is for tests only.
+ */
+export async function downloadArchive({ lock, platform, out, fetchImpl = fetch, maxBytes = MAX_ARCHIVE_BYTES }) {
   const asset = lockAsset(lock, platform)
   const url = assetUrl(lock, asset)
   if (!url.startsWith('https://')) throw new Error(`the asset url is not https: ${url}`)
   const response = await fetchImpl(url, { redirect: 'follow' })
   if (!response.ok) throw new Error(`downloading ${url}: HTTP ${response.status}`)
-  const bytes = Buffer.from(await response.arrayBuffer())
-  if (bytes.length > MAX_ARCHIVE_BYTES) throw new Error(`${url} is larger than ${MAX_ARCHIVE_BYTES} bytes`)
+  const tooLarge = () => new Error(`${url} is larger than ${maxBytes} bytes`)
+  const declared = Number(response.headers?.get?.('content-length') ?? NaN)
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel?.().catch(() => {})
+    throw tooLarge()
+  }
   fs.mkdirSync(out, { recursive: true })
   const partial = path.join(out, `.download-${process.pid}-${asset.name}`)
+  // `wx`: created here or an error; an existing file or link of that name is not followed.
+  const fd = fs.openSync(partial, 'wx', 0o600)
+  // Only a file made here is removed: an existing one of that name was refused above.
   try {
-    fs.writeFileSync(partial, bytes)
+    let received = 0
+    try {
+      for await (const chunk of response.body ?? []) {
+        received += chunk.length
+        if (received > maxBytes) throw tooLarge()
+        fs.writeSync(fd, chunk)
+      }
+    } finally {
+      fs.closeSync(fd)
+    }
     return stageArchive({ lock, platform, out, archive: partial })
   } finally {
     fs.rmSync(partial, { force: true })

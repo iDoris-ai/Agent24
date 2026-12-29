@@ -431,3 +431,44 @@ async fn a_crash_while_a_stop_waits_for_the_lock_is_not_restarted() {
     assert!(fixture.alive("bg").is_empty());
     shutdown(&fixture).await;
 }
+
+/// Review of #2408, item 1 (J-18): the restart after a crash is the kernel's own start
+/// and never downloads. With the verified archive gone it fails as `download_failed`
+/// with the log line saying why, and the address is never dialled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_after_a_crash_does_not_download_a_lost_archive() {
+    let fixture = restarting_fixture(
+        &[Spec {
+            start: Some("background"),
+            contract: fixture::LockContract::Absent,
+            ..Spec::new("bg", server())
+        }],
+        None,
+    )
+    .await;
+    let component = fixture.get("bg");
+    component.start().await.unwrap();
+    let first = fixture.pids("bg")[0];
+    fs::remove_dir_all(fixture.root.join("bg/cache")).unwrap();
+
+    kill9(first);
+    wait_reason(&component, RESTART_GAVE_UP).await;
+    let log = fs::read_to_string(fixture.root.join("bg/component.log")).unwrap();
+    println!(
+        "restart without the archive: {:?}",
+        log.lines()
+            .filter(|line| line.contains("start failed"))
+            .collect::<Vec<_>>()
+    );
+    assert!(log.contains("not downloaded: nobody asked"), "{log}");
+    assert_eq!(fixture.pids("bg").len(), 1, "restarted without its archive");
+    assert!(
+        !fixture
+            .root
+            .join("bg/cache")
+            .join("bg-v1.0.0.tar.gz.part")
+            .exists()
+    );
+
+    shutdown(&fixture).await;
+}

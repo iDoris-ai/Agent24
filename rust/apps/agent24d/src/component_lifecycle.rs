@@ -118,9 +118,7 @@ pub fn registry(state_dir: &Path) -> ResidentRegistry {
         verifier,
         ready_timeout: Duration::from_secs(60),
     };
-    let mut registry = ResidentRegistry::new(locks, &options);
-    registry.set_bundled_dir(bundled_components_dir());
-    registry
+    ResidentRegistry::with_bundled_dir(locks, &options, bundled_components_dir())
 }
 
 /// What the presence dialog shows for an elevated lifecycle call. The id is only

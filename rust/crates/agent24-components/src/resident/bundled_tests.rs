@@ -4,8 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::install_tests::{
-    archive, archive_with, follow, install_child, lock_value, platform, registry_of, serve,
-    sha256_hex,
+    archive, archive_with, follow, install_child, lock_value, platform, serve, sha256_hex,
 };
 use super::lock_tests::python;
 use super::*;
@@ -38,9 +37,18 @@ fn parse(value: &serde_json::Value) -> VerifiedLock {
 
 /// The registry over `root`, looking for bundled archives in `bundle`.
 fn bundled_registry(root: &Path, lock: VerifiedLock, bundle: Option<&Path>) -> ResidentRegistry {
-    let mut registry = registry_of(root, lock);
-    registry.set_bundled_dir(bundle.map(Path::to_path_buf));
-    registry
+    ResidentRegistry::with_bundled_dir(
+        vec![lock],
+        &ResidentOptions {
+            root: root.into(),
+            child_program: install_child(),
+            child_args: Vec::new(),
+            platform: platform(),
+            verifier: Arc::new(crate::sign::Unsigned),
+            ready_timeout: Duration::from_secs(30),
+        },
+        bundle.map(Path::to_path_buf),
+    )
 }
 
 /// Put `bytes` where the packaging step puts the archive of the asset pinned to `sha256`.
@@ -260,7 +268,7 @@ async fn a_bundled_archive_is_held_to_the_download_limits() {
     let last = follow(demo).await.pop().unwrap();
     assert_eq!(last.reason.as_deref(), Some("download_failed"));
     let log = log_of(&s.root);
-    assert!(log.contains("exceeds the size limit"), "{log}");
+    assert!(log.contains("the lock pins"), "{log}");
     println!(
         "longer than the lock's size: {}",
         log.lines().next().unwrap()
@@ -376,11 +384,18 @@ async fn a_background_service_is_installed_from_the_bundle_at_start_and_never_do
     // The explicit install may still go to the network.
     let demo = registry.get("demo").unwrap();
     demo.begin_install().unwrap();
-    assert_eq!(
-        follow(demo).await.pop().unwrap().state,
-        ComponentState::Installed
+    let after = follow(demo).await.pop().unwrap().state;
+    assert!(
+        matches!(
+            after,
+            ComponentState::Installed | ComponentState::Starting | ComponentState::Ready
+        ),
+        "{after:?}"
     );
     assert_eq!(requests.load(AtomicOrdering::SeqCst), 1);
+    // A `background` component runs once installed (review of #2408, item 4).
+    wait_for(demo, ComponentState::Ready).await;
+    demo.stop().await.unwrap();
 }
 
 /// Writes its environment as JSON to `env.json` in its data directory, then serves.
@@ -474,4 +489,172 @@ fn bundled_name_is_the_pinned_sha_and_asset_name() {
         crate::bundled_archive_name(asset),
         format!("{}-{ASSET}", "a".repeat(64))
     );
+}
+
+fn background_lock(url: &str, bytes: &[u8], sha: &str) -> VerifiedLock {
+    let mut value = lock_value(url, bytes, sha);
+    value["start"] = "background".into();
+    parse(&value)
+}
+
+async fn wait_for(component: &ResidentComponent, state: ComponentState) -> ResidentStatus {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let status = component.status();
+        if status.state == state {
+            return status;
+        }
+        assert!(std::time::Instant::now() < deadline, "{status:?}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+/// Review of #2408, item 1: a start the kernel makes by itself never downloads. An
+/// installed `background` component whose verified archive is gone, with no bundled
+/// archive or a bad one, fails at kernel start as `download_failed` without a
+/// request; an explicit start may download and recovers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernel_start_without_its_archive_does_not_download() {
+    let bytes = archive(64 * 1024);
+    let sha = sha256_hex(&bytes);
+    let mut other = bytes.clone();
+    *other.last_mut().unwrap() ^= 1;
+    for bad_bundle in [false, true] {
+        let s = setup();
+        let url = format!("https://127.0.0.1:1/kernel-start-{bad_bundle}/pkg.tar.gz");
+        let (requests, _server) = serve(&url, bytes.clone(), Duration::ZERO, None).await;
+        // Installed earlier (one request), then the verified cache was lost.
+        let first = bundled_registry(&s.root, background_lock(&url, &bytes, &sha), None);
+        first.get("demo").unwrap().install().await.unwrap();
+        assert_eq!(requests.load(AtomicOrdering::SeqCst), 1);
+        fs::remove_dir_all(s.root.join("demo/cache")).unwrap();
+        if bad_bundle {
+            ship(&s.bundle, &sha, &other);
+        }
+
+        let registry = Arc::new(bundled_registry(
+            &s.root,
+            background_lock(&url, &bytes, &sha),
+            Some(&s.bundle),
+        ));
+        for task in registry.start_background() {
+            task.await.unwrap();
+        }
+        let demo = registry.get("demo").unwrap();
+        let status = demo.status();
+        assert_eq!(
+            (status.state, status.reason.as_deref()),
+            (ComponentState::Failed, Some("download_failed")),
+            "{}",
+            log_of(&s.root)
+        );
+        assert_eq!(
+            requests.load(AtomicOrdering::SeqCst),
+            1,
+            "the kernel downloaded"
+        );
+        let log = log_of(&s.root);
+        assert!(log.contains("not downloaded: nobody asked"), "{log}");
+        println!(
+            "kernel start, cache gone, bad bundle {bad_bundle}: {:?} {:?}, requests still 1",
+            status.state, status.reason
+        );
+
+        // An explicit start may use the network.
+        demo.start().await.unwrap();
+        assert_eq!(requests.load(AtomicOrdering::SeqCst), 2);
+        demo.stop().await.unwrap();
+    }
+}
+
+/// Review of #2408, item 3: the bundled file must have the lock's `bytes` exactly, also
+/// for a GitHub release asset (no `url`, so no external size): shorter and longer are
+/// refused before they are read, nothing reaches the cache.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundled_github_asset_is_held_to_the_locks_exact_size() {
+    let bytes = archive(16 * 1024);
+    let sha = sha256_hex(&bytes);
+    let mut value = lock_value("https://127.0.0.1:1/unused", &bytes, &sha);
+    let asset = value["assets"][platform()].as_object_mut().unwrap();
+    asset.remove("url");
+    value["release_url_base"] = "https://github.com/example/demo/releases/download".into();
+    value["contract"] =
+        serde_json::json!({ "name": "demo-http", "major": 1, "min_minor": 0, "tested": "1.0" });
+    let lock = parse(&value);
+    assert!(
+        crate::download::PinnedAsset::from_verified(&lock, &platform())
+            .unwrap()
+            .external_bytes
+            .is_none(),
+        "the fixture must be a GitHub-shaped asset"
+    );
+    let mut longer = bytes.clone();
+    longer.extend_from_slice(b"tail");
+    let shorter = bytes[..bytes.len() - 1].to_vec();
+    for (case, shipped) in [("longer", longer), ("shorter", shorter)] {
+        let s = setup();
+        ship(&s.bundle, &sha, &shipped);
+        let cache = s.root.join("demo/cache");
+        std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
+            .create(&cache)
+            .unwrap();
+        let refused = crate::copy_bundled_asset(
+            &lock,
+            &platform(),
+            &s.bundle,
+            &cache,
+            &DownloadOptions::default(),
+            &CancellationToken::new(),
+        )
+        .await;
+        match &refused {
+            Err(DownloadError::BundledSize { found, pinned }) => {
+                assert_eq!(
+                    (*found, *pinned),
+                    (shipped.len() as u64, bytes.len() as u64)
+                );
+            }
+            other => panic!("{case}: {other:?}"),
+        }
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0, "{case}");
+        println!("{case}: {}", refused.unwrap_err());
+    }
+}
+
+/// Review of #2408, item 4: an explicit install that is under way when the kernel starts
+/// its `background` components no longer leaves the component installed and not running.
+/// The kernel's start reaches the lifecycle first and is refused (`installing`); the
+/// install, when it ends, starts it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_install_that_meets_the_kernel_start_still_ends_running() {
+    let s = setup();
+    let bytes = archive(64 * 1024);
+    let sha = sha256_hex(&bytes);
+    let url = "https://127.0.0.1:1/race/pkg.tar.gz";
+    let (_, _server) = serve(url, bytes.clone(), Duration::ZERO, None).await;
+    let registry = Arc::new(bundled_registry(
+        &s.root,
+        background_lock(url, &bytes, &sha),
+        None,
+    ));
+    let demo = registry.get("demo").unwrap().clone();
+    demo.install().await.unwrap();
+
+    // Hold the lifecycle so the order is fixed: the kernel's start queues first, then an
+    // explicit install claims `installing` and queues behind it.
+    let hold = demo.op.lock().await;
+    let tasks = registry.start_background();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let installer = demo.clone();
+    let install = tokio::spawn(async move { installer.install().await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(demo.status().state, ComponentState::Installing);
+    drop(hold);
+    for task in tasks {
+        task.await.unwrap();
+    }
+    install.await.unwrap().unwrap();
+    let status = wait_for(&demo, ComponentState::Ready).await;
+    println!("install met the kernel start: {:?}", status.state);
+    demo.stop().await.unwrap();
 }

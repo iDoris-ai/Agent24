@@ -133,6 +133,9 @@ pub enum DownloadError {
     UnsupportedPlatform,
     #[error("component installation is already in progress")]
     Busy,
+    /// A bundled archive whose length is not the lock's `bytes` (J-18).
+    #[error("bundled archive has {found} bytes, the lock pins {pinned}")]
+    BundledSize { found: u64, pinned: u64 },
 }
 
 /// One pinned release file: where it lives, its file name and the digest it must have.
@@ -241,6 +244,9 @@ pub fn bundled_archive_path(lock: &ComponentLock, platform: &str, dir: &Path) ->
 /// Take the locked asset from a bundled-archive directory instead of the network: the
 /// file named by [`bundled_archive_name`] goes through the same cache, size cap, exact
 /// size and SHA-256 checks as a download, and ends up as the same verified cache file.
+/// When the lock records `bytes`, any other length is refused before a byte is read
+/// ([`DownloadError::BundledSize`]), for a GitHub release asset as for any other. The
+/// file may belong to another user ([`crate::storage::open_bundled`]).
 /// `Ok(None)`: there is no such file (or the verified cache already serves it, then
 /// `Some`). A file that is there and does not pass is the downloader's error
 /// ([`DownloadError::HashMismatch`], [`DownloadError::TooLarge`], ...); nothing of it is
@@ -257,7 +263,7 @@ pub async fn copy_bundled_asset(
     let Some(path) = bundled_archive_path(lock, platform, bundled_dir) else {
         return Err(DownloadError::UnsupportedPlatform);
     };
-    let file = match blocking(move || match open_regular(&path) {
+    let file = match blocking(move || match crate::storage::open_bundled(&path) {
         Ok(file) => Ok(Some(file)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
@@ -268,19 +274,45 @@ pub async fn copy_bundled_asset(
         None => return Ok(None),
     };
     let length = file.metadata()?.len();
+    let pinned = lock.asset_for(platform).and_then(|asset| asset.bytes);
     let source = LocalFile {
         file: tokio::fs::File::from_std(file),
         length,
     };
+    download_with(&asset, cache_dir, opts, cancel, |_url| async move {
+        // Asked only when the verified cache does not serve it. The lock's size, whatever
+        // the asset's address: a bundled file of another length is not the pinned one and
+        // is not read at all.
+        match pinned {
+            Some(pinned) if pinned != length => Err(DownloadError::BundledSize {
+                found: length,
+                pinned,
+            }),
+            _ => Ok(source),
+        }
+    })
+    .await
+    .map(Some)
+}
+
+/// The locked asset from the verified cache only (J-18: a start the kernel makes by
+/// itself never downloads). Not cached, or the cache no longer matches the lock: an error,
+/// and no request is made.
+pub async fn cached_verified_asset(
+    lock: &VerifiedLock,
+    platform: &str,
+    cache_dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<VerifiedArchive, DownloadError> {
+    let asset = PinnedAsset::from_verified(lock, platform)?;
     download_with(
         &asset,
         cache_dir,
-        opts,
+        &DownloadOptions::default(),
         cancel,
-        |_url| async move { Ok(source) },
+        |_url| async { Err::<LocalFile, _>(DownloadError::Network("not in the verified cache")) },
     )
     .await
-    .map(Some)
 }
 
 /// A bundled archive read in place of a response body.

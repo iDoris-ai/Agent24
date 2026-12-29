@@ -125,3 +125,55 @@ test('the command line stages a local archive and fails on a wrong one', (t) => 
     [SCRIPT, '--lock', lockFile, '--out', path.join(dir, 'other'), '--platform', 'darwin-arm64', '--archive', archive],
     { encoding: 'utf8', stdio: 'pipe' }), /the lock pins/)
 })
+
+test('asset name, sha256 and url must be strings', (t) => {
+  const dir = tmp(t)
+  const out = path.join(dir, 'components')
+  const archive = path.join(dir, 'in.tar.gz')
+  fs.writeFileSync(archive, BYTES)
+  const stage = (asset) => () => stageArchive({ lock: lockWith(asset), platform: 'darwin-arm64', out, archive })
+  assert.throws(stage({ name: 7 }), /the asset name is not a string/)
+  assert.throws(stage({ name: ['demo.tar.gz'] }), /the asset name is not a string/)
+  assert.throws(stage({ sha256: { hex: SHA } }), /the asset sha256 is not a string/)
+  assert.throws(stage({ url: 42 }), /the asset url is not a string/)
+  assert.deepEqual(fs.existsSync(out) ? fs.readdirSync(out) : [], [])
+})
+
+test('--download refuses a declared or streamed size over the cap', async (t) => {
+  const dir = tmp(t)
+  const out = path.join(dir, 'components')
+  const lock = lockWith()
+  // Declared too large: refused before a byte is read.
+  let pulled = 0
+  const body = new ReadableStream({ pull(controller) { pulled++; controller.enqueue(new Uint8Array(8)) } })
+  const declared = async () => new Response(body, { headers: { 'content-length': String(BYTES.length + 1) } })
+  await assert.rejects(downloadArchive({ lock, platform: 'darwin-arm64', out, fetchImpl: declared, maxBytes: BYTES.length }),
+    /is larger than/)
+  assert.ok(pulled <= 1, `read ${pulled} chunks of a body declared too large`)
+  // No length declared, body over the cap: refused while streaming, nothing left behind.
+  const chunks = [BYTES, BYTES]
+  const streamed = async () => new Response(new ReadableStream({
+    pull(controller) { const next = chunks.shift(); if (next) controller.enqueue(next); else controller.close() },
+  }))
+  await assert.rejects(downloadArchive({ lock, platform: 'darwin-arm64', out, fetchImpl: streamed, maxBytes: BYTES.length }),
+    /is larger than/)
+  assert.deepEqual(fs.readdirSync(out), [])
+  // Within the cap: staged.
+  const dest = await downloadArchive({ lock, platform: 'darwin-arm64', out, fetchImpl: async () => new Response(BYTES),
+    maxBytes: BYTES.length })
+  assert.deepEqual(fs.readFileSync(dest), BYTES)
+})
+
+test('--download never writes through an existing temporary file or link', async (t) => {
+  const dir = tmp(t)
+  const out = path.join(dir, 'components')
+  fs.mkdirSync(out)
+  const victim = path.join(dir, 'victim')
+  fs.writeFileSync(victim, 'keep')
+  const partial = path.join(out, `.download-${process.pid}-demo-v1.0.0.tar.gz`)
+  fs.symlinkSync(victim, partial)
+  await assert.rejects(downloadArchive({ lock: lockWith(), platform: 'darwin-arm64', out, fetchImpl: async () => new Response(BYTES) }),
+    /EEXIST/)
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'keep')
+  assert.ok(fs.lstatSync(partial).isSymbolicLink(), 'the existing link is left alone')
+})
