@@ -6176,11 +6176,118 @@ async fn mcp_discovery_route_answers_404_409_and_202() {
 
 // ---- DK-1: the built-in package row, consent fingerprint and card, frozen ----
 
+/// Card `isolated` and row `isolation` for this package on the current host.
+/// Both come from [`isolation_here`] for an OS module (seatbelt only on macOS).
+fn package_sandbox_here() -> (bool, Value) {
+    let isolated = matches!(
+        isolation_here(ComponentClass::OsModule),
+        Isolation::Isolated { .. }
+    );
+    let isolation =
+        serde_json::to_value(component_isolation(ComponentClass::OsModule, isolated)).unwrap();
+    (isolated, isolation)
+}
+
+/// The snapshot freezes the macOS sandbox. Check each live `isolated` flag and
+/// `isolation` object against this host, then rewrite them to that macOS value
+/// so the rest of the document is still compared byte for byte.
+fn freeze_package_sandbox(actual: &mut Value, expected: &Value) {
+    let (isolated_here, live) = package_sandbox_here();
+    let frozen = serde_json::to_value(component_isolation(ComponentClass::OsModule, true)).unwrap();
+    let (cards, rows) = rewrite_package_sandbox(actual, isolated_here, &live, &frozen);
+    let (expected_cards, expected_rows) = count_frozen_sandbox(expected, &frozen);
+    assert_eq!(cards, expected_cards, "consent-card isolated flags");
+    assert_eq!(rows, expected_rows, "package-row isolation objects");
+    assert!(cards > 0, "no consent-card isolated flags");
+    assert!(rows > 0, "no package-row isolation objects");
+}
+
+fn rewrite_package_sandbox(
+    value: &mut Value,
+    isolated_here: bool,
+    live: &Value,
+    frozen: &Value,
+) -> (usize, usize) {
+    let mut cards = 0;
+    let mut rows = 0;
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                let (nested_cards, nested_rows) =
+                    rewrite_package_sandbox(item, isolated_here, live, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Object(map) => {
+            if let Some(flag) = map.get_mut("isolated") {
+                assert_eq!(flag, &Value::Bool(isolated_here));
+                *flag = Value::Bool(true);
+                cards += 1;
+            }
+            if let Some(isolation) = map.get_mut("isolation") {
+                assert_eq!(isolation, live);
+                *isolation = frozen.clone();
+                rows += 1;
+            }
+            for (key, child) in map.iter_mut() {
+                if key == "isolated" || key == "isolation" {
+                    continue;
+                }
+                let (nested_cards, nested_rows) =
+                    rewrite_package_sandbox(child, isolated_here, live, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+    (cards, rows)
+}
+
+/// Every snapshotted `isolated` is `true` and every `isolation` is the macOS
+/// seatbelt object. Returns how many of each the snapshot holds.
+fn count_frozen_sandbox(value: &Value, frozen: &Value) -> (usize, usize) {
+    let mut cards = 0;
+    let mut rows = 0;
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                let (nested_cards, nested_rows) = count_frozen_sandbox(item, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Object(map) => {
+            if let Some(flag) = map.get("isolated") {
+                assert_eq!(flag, &Value::Bool(true));
+                cards += 1;
+            }
+            if let Some(isolation) = map.get("isolation") {
+                assert_eq!(isolation, frozen);
+                rows += 1;
+            }
+            for (key, child) in map {
+                if key == "isolated" || key == "isolation" {
+                    continue;
+                }
+                let (nested_cards, nested_rows) = count_frozen_sandbox(child, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+    (cards, rows)
+}
+
 /// What `GET /components`, the consent card and the fingerprint inputs show
 /// for the built-in package, across absent / mounted / refused / squatted.
 /// Captured before the row code was made generic (DK-1) and compared byte for
 /// byte since. Regenerate with `A24_WRITE_PACKAGE_SNAPSHOT=<path>` only when the
-/// output is meant to change.
+/// output is meant to change. The card's `isolated` and the row's `isolation`
+/// follow this host's sandbox, so they are checked and then rewritten to the
+/// macOS snapshot before the byte compare.
 #[tokio::test]
 async fn builtin_package_row_card_and_fingerprint_are_frozen() {
     let mut scenarios = Vec::new();
@@ -6259,7 +6366,7 @@ async fn builtin_package_row_card_and_fingerprint_are_frozen() {
             "card": card,
         }));
     }
-    let actual = json!({
+    let mut actual = json!({
         "operations": kernel_consent_operations("documents"),
         "operations_other": kernel_consent_operations("sin90"),
         "scenarios": scenarios,
@@ -6269,6 +6376,7 @@ async fn builtin_package_row_card_and_fingerprint_are_frozen() {
         return;
     }
     let expected: Value = serde_json::from_str(include_str!("snapshots/package_row.json")).unwrap();
+    freeze_package_sandbox(&mut actual, &expected);
     assert_eq!(actual, expected);
 }
 
