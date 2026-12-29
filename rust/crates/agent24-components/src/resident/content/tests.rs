@@ -132,7 +132,7 @@ async fn serve_once(
                 .await;
             }
             "unavailable" => respond(&mut stream, "503 Service Unavailable", &[]).await,
-            "hold" | "disconnect" => {
+            "hold" => {
                 // First half, then silence: the client must stay cancellable
                 // while the body is stalled.
                 let head = format!(
@@ -141,12 +141,53 @@ async fn serve_once(
                 );
                 stream.write_all(head.as_bytes()).await.unwrap();
                 stream.write_all(&body[..body.len() / 2]).await.unwrap();
-                if case == "hold" {
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
             }
             _ => respond(&mut stream, "200 OK", &body).await,
         }
+    })
+}
+
+/// Send the first half of `body`, wait until those bytes are in `part`, then
+/// shut the write side down. The client is already blocked in its next read,
+/// so the close is the interruption — not an idle timeout, and not a frame
+/// that can arrive in the same read as the bytes.
+async fn serve_half_then_cut(
+    pack: &mut ContentItem,
+    body: Vec<u8>,
+    part: std::path::PathBuf,
+) -> tokio::task::JoinHandle<()> {
+    let half = body.len() / 2;
+    pack.bytes = body.len() as u64;
+    pack.sha256 = sha256_hex(&body);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    pack.url = format!("http://{}/item.bin", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        stream.set_nodelay(true).unwrap();
+        let _head = read_head(&mut stream).await;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&body[..half]).await.unwrap();
+        stream.flush().await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let committed = tokio::fs::read(&part)
+                .await
+                .is_ok_and(|got| got.len() >= half);
+            if committed {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "partial bytes were never committed"
+            );
+            tokio::task::yield_now().await;
+        }
+        stream.shutdown().await.unwrap();
     })
 }
 
@@ -514,7 +555,8 @@ async fn network_interruption_keeps_partial_bytes_for_retry() {
     let dir = tempfile::tempdir().unwrap();
     let mut catalog = fixture();
     let pack = &mut catalog.items[0];
-    let server = serve_once(pack, vec![9; 1000], "disconnect").await;
+    let part = pack.part(dir.path());
+    let server = serve_half_then_cut(pack, vec![9; 1000], part).await;
     let received = AtomicU64::default();
     let cancel = CancellationToken::new();
     let result = download_item(dir.path(), DIR, pack, &received, &cancel).await;
