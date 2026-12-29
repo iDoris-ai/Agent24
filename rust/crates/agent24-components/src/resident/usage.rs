@@ -411,19 +411,27 @@ impl ResidentRegistry {
         }
     }
 
-    /// Start every installed component whose lock declares `start: background`, each on
-    /// its own task, so a slow or failing one holds up nothing else. The kernel calls
-    /// this after it is ready; nothing here is awaited by it. Components that declare
-    /// nothing are `on_demand` and are left alone.
+    /// Start every component whose lock declares `start: background`, each on its own
+    /// task, so a slow or failing one holds up nothing else. The kernel calls this after
+    /// it is ready; nothing here is awaited by it. One that is not installed is first
+    /// installed from the archive shipped with the app (J-18), never from the network;
+    /// without such an archive it stays `absent`. Components that declare nothing are
+    /// `on_demand` and are left alone.
     pub fn start_background(&self) -> Vec<JoinHandle<()>> {
         self.components
             .values()
             .filter(|component| component.start == Start::Background)
-            .filter(|component| component.installed_on_disk())
+            .filter(|component| {
+                component.installed_on_disk() || component.bundled_archive().is_some()
+            })
             .cloned()
             .map(|component| {
                 tokio::spawn(async move {
                     // A failure is left in the component's status.
+                    if !component.installed_on_disk() && component.install_bundled().await.is_err()
+                    {
+                        return;
+                    }
                     let _ = component.start().await;
                 })
             })

@@ -245,6 +245,112 @@ fn run_section_is_optional_and_checked() {
     assert!(matches!(parse(&value), Err(LockError::Json(_))));
 }
 
+// ---- J-19 `run.env` ----
+
+fn with_env(env: Value) -> Value {
+    let mut value = base();
+    value["run"] = json!({ "form": "resident", "ready_http_path": "/", "env": env });
+    value
+}
+
+fn env_error(env: Value) -> String {
+    match parse(&with_env(env)) {
+        Err(error @ LockError::RunEnv(_)) => error.to_string(),
+        other => panic!("expected a run.env refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn run_env_is_optional_and_takes_names_and_template_values() {
+    let mut value = base();
+    value["run"] = json!({ "form": "resident", "ready_http_path": "/" });
+    assert!(parse(&value).unwrap().run.unwrap().env.is_empty());
+    let run = parse(&with_env(json!({
+        "A24_URL": "http://127.0.0.1:{port}/", "_X": "{data_dir}/a", "PLAIN9": ""
+    })))
+    .unwrap()
+    .run
+    .unwrap();
+    assert_eq!(run.env["A24_URL"], "http://127.0.0.1:{port}/");
+    assert_eq!(run.env.len(), 3);
+    // Exactly at the limits.
+    let full: serde_json::Map<String, Value> = (0..RUN_ENV_MAX_ENTRIES)
+        .map(|i| (format!("K{i:02}"), json!("")))
+        .collect();
+    assert!(parse(&with_env(Value::Object(full))).is_ok());
+    assert!(parse(&with_env(json!({ "K": "v".repeat(RUN_ENV_MAX_BYTES - 1) }))).is_ok());
+    // Not a string map: the JSON shape is refused.
+    assert!(matches!(
+        parse(&with_env(json!({ "K": 1 }))),
+        Err(LockError::Json(_))
+    ));
+    assert!(matches!(
+        parse(&with_env(json!(["K"]))),
+        Err(LockError::Json(_))
+    ));
+}
+
+#[test]
+fn run_env_refuses_reserved_names_of_every_kind() {
+    for name in [
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "LANG",
+        "NODE_OPTIONS",
+        "path",
+        "Home",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "dyld_x",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+    ] {
+        let message = env_error(json!({ name: "x" }));
+        assert!(message.contains("is reserved"), "{name}: {message}");
+        assert!(message.contains(name), "{name}: {message}");
+        println!("{name}: {message}");
+    }
+    // Close but not reserved.
+    assert!(
+        parse(&with_env(
+            json!({ "PATHS": "x", "LDX": "x", "MY_LANG": "x" })
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
+fn run_env_refuses_bad_names_values_and_sizes() {
+    for name in ["", "1ABC", "A-B", "A B", "A=B", "Ä", "A.B"] {
+        let message = env_error(json!({ name: "x" }));
+        assert!(
+            message.contains("is not an environment variable name"),
+            "{name:?}: {message}"
+        );
+        println!("{name:?}: {message}");
+    }
+    for value in ["{content_files}", "a{secret}b", "{PORT}"] {
+        let message = env_error(json!({ "K": value }));
+        assert!(message.contains("template variable"), "{value}: {message}");
+        println!("{value}: {message}");
+    }
+    let message = env_error(json!({ "K": "a\u{0}b" }));
+    assert!(message.contains("NUL"), "{message}");
+    let many: serde_json::Map<String, Value> = (0..=RUN_ENV_MAX_ENTRIES)
+        .map(|i| (format!("K{i:02}"), json!("")))
+        .collect();
+    let message = env_error(Value::Object(many));
+    assert!(message.contains("entries, at most 32"), "{message}");
+    println!("{message}");
+    let message = env_error(json!({ "K": "v".repeat(RUN_ENV_MAX_BYTES) }));
+    assert!(
+        message.contains("bytes of names and values, at most 8192"),
+        "{message}"
+    );
+    println!("{message}");
+}
+
 // ---- CS-2 (COMPONENT-SPEC-v1 甲.3 / 甲.5 / 甲.9) ----
 
 const ARK_LOCK: &str = include_str!("../../../../../locks/ark.lock.json");

@@ -194,8 +194,14 @@ fn expected_package_name(dir: &Path) -> Option<&str> {
     }
 }
 
-fn installer_resources_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+/// `Contents/Resources` when this daemon runs from the app (`Resources/backend/`);
+/// `None` for the service-mode copy at `<data dir>/bin/agent24d`.
+pub(crate) fn installer_resources_dir() -> Option<PathBuf> {
+    resources_dir_of(&std::env::current_exe().ok()?.canonicalize().ok()?)
+}
+
+/// Pure form of [`installer_resources_dir`] for an already resolved executable path.
+pub(crate) fn resources_dir_of(exe: &Path) -> Option<PathBuf> {
     let backend = exe.parent()?;
     if backend.file_name() != Some(std::ffi::OsStr::new("backend")) {
         return None;

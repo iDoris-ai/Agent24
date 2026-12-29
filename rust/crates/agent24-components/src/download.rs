@@ -222,6 +222,89 @@ pub async fn download_verified_asset(
     .await
 }
 
+/// File name of a locked asset in a bundled-archive directory (COMPONENT-SPEC-v1 甲.5,
+/// J-18): `<sha256>-<name>`, both from the lock. The packaging step writes this name and
+/// the kernel looks only for it.
+#[must_use]
+pub fn bundled_archive_name(asset: &crate::lock::Asset) -> String {
+    format!("{}-{}", asset.sha256, asset.name)
+}
+
+/// Where the bundled archive for `lock` on `platform` would be in `dir`, whether or not
+/// it is there.
+#[must_use]
+pub fn bundled_archive_path(lock: &ComponentLock, platform: &str, dir: &Path) -> Option<PathBuf> {
+    lock.asset_for(platform)
+        .map(|asset| dir.join(bundled_archive_name(asset)))
+}
+
+/// Take the locked asset from a bundled-archive directory instead of the network: the
+/// file named by [`bundled_archive_name`] goes through the same cache, size cap, exact
+/// size and SHA-256 checks as a download, and ends up as the same verified cache file.
+/// `Ok(None)`: there is no such file (or the verified cache already serves it, then
+/// `Some`). A file that is there and does not pass is the downloader's error
+/// ([`DownloadError::HashMismatch`], [`DownloadError::TooLarge`], ...); nothing of it is
+/// kept. No network request is made.
+pub async fn copy_bundled_asset(
+    lock: &VerifiedLock,
+    platform: &str,
+    bundled_dir: &Path,
+    cache_dir: &Path,
+    opts: &DownloadOptions,
+    cancel: &CancellationToken,
+) -> Result<Option<VerifiedArchive>, DownloadError> {
+    let asset = PinnedAsset::from_verified(lock, platform)?;
+    let Some(path) = bundled_archive_path(lock, platform, bundled_dir) else {
+        return Err(DownloadError::UnsupportedPlatform);
+    };
+    let file = match blocking(move || match open_regular(&path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    })
+    .await?
+    {
+        Some(file) => file,
+        None => return Ok(None),
+    };
+    let length = file.metadata()?.len();
+    let source = LocalFile {
+        file: tokio::fs::File::from_std(file),
+        length,
+    };
+    download_with(
+        &asset,
+        cache_dir,
+        opts,
+        cancel,
+        |_url| async move { Ok(source) },
+    )
+    .await
+    .map(Some)
+}
+
+/// A bundled archive read in place of a response body.
+struct LocalFile {
+    file: tokio::fs::File,
+    length: u64,
+}
+
+impl Source for LocalFile {
+    fn content_length(&self) -> Option<u64> {
+        Some(self.length)
+    }
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, DownloadError> {
+        use tokio::io::AsyncReadExt;
+        let mut buffer = vec![0u8; 64 * 1024];
+        let count = self.file.read(&mut buffer).await?;
+        if count == 0 {
+            return Ok(None);
+        }
+        buffer.truncate(count);
+        Ok(Some(buffer))
+    }
+}
+
 /// Tests only (never in a release build): a locked asset address answered by a
 /// plain-HTTP server on loopback.
 #[cfg(any(test, feature = "test-support"))]

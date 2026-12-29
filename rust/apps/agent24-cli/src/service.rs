@@ -307,7 +307,7 @@ pub fn render_plist(
 /// Config the daemon reads from the environment. launchd gives a LaunchAgent
 /// NONE of the login shell's environment, so without capturing these the 24/7
 /// daemon silently behaves differently from a manually started one.
-pub const PASSTHROUGH_VARS: [&str; 22] = [
+pub const PASSTHROUGH_VARS: [&str; 23] = [
     // MAINT-03: the data root (`daemon.json`, `agent24.db`, `logs/`, the tool
     // workspace). Without it a LaunchAgent-started daemon keeps using
     // `~/.agent24` while the CLI that ran `service install` and the desktop app
@@ -316,6 +316,9 @@ pub const PASSTHROUGH_VARS: [&str; 22] = [
     "AGENT24_DATA_DIR",
     // The packaged desktop gives the resident daemon its app-carried core archive.
     "AGENT24_IDORIS_BUNDLE",
+    // COMPONENT-SPEC-v1 J-18: the archives shipped with the app for the generic
+    // resident services. The daemon copy this plist runs has no app beside it.
+    "AGENT24_BUNDLED_COMPONENTS",
     // Keep exclusive gateway selection after service installation. The data key
     // is never written to a plist; v0.3.1 supports manual startup until separate
     // credential delivery is implemented. Missing key fails closed.

@@ -18,11 +18,14 @@
 //! they share is kept: the leader is not reaped until every signal has been sent.
 
 mod content;
+mod launch_env;
 mod path_env;
 mod secret;
 mod supervise;
 mod usage;
 
+#[cfg(test)]
+mod bundled_tests;
 #[cfg(test)]
 mod install_tests;
 #[cfg(test)]
@@ -44,7 +47,7 @@ pub use usage::{
 
 use crate::{
     ComponentLock, ComponentState, DownloadError, DownloadOptions, Form, SignatureVerifier,
-    SigningRequirement, VerifiedLock, VerifyMode, download_verified_asset,
+    SigningRequirement, VerifiedLock, VerifyMode, copy_bundled_asset, download_verified_asset,
     install::{
         InstallError, InstallOptions, InstallPhase, InstalledVersion, install_verified_asset,
     },
@@ -188,6 +191,9 @@ pub struct ResidentComponent {
     cancel: CancellationToken,
     /// The downloadable data files the component declares, if any.
     content: Option<ContentCatalog>,
+    /// The directory of archives shipped with the app (J-18), looked in before the
+    /// network. `None`: there is none.
+    bundled: Option<PathBuf>,
     downloads: Mutex<content::Downloads>,
     /// Serializes install, start and stop; holds the running process.
     op: tokio::sync::Mutex<Option<Running>>,
@@ -258,6 +264,7 @@ impl ResidentComponent {
             })),
             closing,
             cancel,
+            bundled: None,
             downloads: Mutex::default(),
             op: tokio::sync::Mutex::new(None),
         };
@@ -326,6 +333,19 @@ impl ResidentComponent {
             .map_err(|e| ResidentError::Start(e.to_string()))?
     }
 
+    /// The kernel's own install (J-18): from the bundled archive only, never from the
+    /// network, waited for. A component that is installing or installed is left as it
+    /// is. A failure leaves `failed` with a fixed `reason`, and `install` can retry.
+    pub async fn install_bundled(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
+        self.refuse_when_closing()?;
+        if !self.claim_install(false)? {
+            return Ok(self.status());
+        }
+        self.spawn_install_from(false)
+            .await
+            .map_err(|e| ResidentError::Start(e.to_string()))?
+    }
+
     /// `POST .../install`: start an install in the background and return at once with
     /// `installing`. An install already under way, or a component already installed,
     /// is answered with its current state and nothing new is started. Follow the
@@ -344,8 +364,16 @@ impl ResidentComponent {
     fn spawn_install(
         self: &Arc<Self>,
     ) -> tokio::task::JoinHandle<Result<ResidentStatus, ResidentError>> {
+        self.spawn_install_from(true)
+    }
+
+    /// [`Self::spawn_install`]; without `network` only the bundled archive is used.
+    fn spawn_install_from(
+        self: &Arc<Self>,
+        network: bool,
+    ) -> tokio::task::JoinHandle<Result<ResidentStatus, ResidentError>> {
         let this = self.clone();
-        let work = tokio::spawn(async move { this.install_claimed().await });
+        let work = tokio::spawn(async move { this.install_claimed(network).await });
         let this = self.clone();
         tokio::spawn(async move {
             match work.await {
@@ -365,10 +393,7 @@ impl ResidentComponent {
     /// `again`: `installed` is installed again rather than left as it is.
     fn claim_install(&self, again: bool) -> Result<bool, ResidentError> {
         use ComponentState as S;
-        let total_bytes = self
-            .lock
-            .asset_for(&self.opts.platform)
-            .and_then(|asset| asset.bytes);
+        let first = self.first_install_phase();
         let mut shared = self.shared();
         match shared.state {
             S::Absent | S::Failed | S::Incompatible => {}
@@ -381,12 +406,96 @@ impl ResidentComponent {
         // Not running, so neither a port nor its secret (they are set and cleared together).
         shared.port = None;
         shared.secret = None;
-        shared.progress = Some(InstallProgress {
-            phase: InstallPhase::Downloading,
-            received_bytes: None,
-            total_bytes,
-        });
+        shared.progress = Some(first);
         Ok(true)
+    }
+
+    /// Where an install begins: `verifying` the bundled archive when the app carries one
+    /// for this asset (J-18), `downloading` otherwise.
+    fn first_install_phase(&self) -> InstallProgress {
+        if self.bundled_archive().is_some() {
+            InstallProgress {
+                phase: InstallPhase::Verifying,
+                received_bytes: None,
+                total_bytes: None,
+            }
+        } else {
+            InstallProgress {
+                phase: InstallPhase::Downloading,
+                received_bytes: None,
+                total_bytes: self
+                    .lock
+                    .asset_for(&self.opts.platform)
+                    .and_then(|asset| asset.bytes),
+            }
+        }
+    }
+
+    /// The bundled archive for this lock's asset, when the app carries a file of that
+    /// name. Whether it is the right one is decided by the checks it then goes through.
+    pub(crate) fn bundled_archive(&self) -> Option<PathBuf> {
+        let dir = self.bundled.as_deref()?;
+        crate::download::bundled_archive_path(&self.lock, &self.opts.platform, dir)
+            .filter(|path| path.is_file())
+    }
+
+    /// The verified archive: from the bundled directory if it has one that passes, from
+    /// the network otherwise (`network`), always through the verified cache. A bundled
+    /// file that does not pass is not used and is noted in `component.log`.
+    async fn verified_archive(
+        &self,
+        network: bool,
+        progress: Option<tokio::sync::watch::Sender<crate::DownloadProgress>>,
+        cancel: &CancellationToken,
+    ) -> Result<crate::VerifiedArchive, DownloadError> {
+        let cache = self.base().join("cache");
+        if let Some(dir) = &self.bundled {
+            match copy_bundled_asset(
+                &self.lock,
+                &self.opts.platform,
+                dir,
+                &cache,
+                &DownloadOptions::default(),
+                cancel,
+            )
+            .await
+            {
+                Ok(Some(archive)) => return Ok(archive),
+                Ok(None) => {}
+                Err(e @ (DownloadError::Cancelled | DownloadError::Busy)) => return Err(e),
+                Err(e) => {
+                    let line = format!("bundled archive not used: {e}");
+                    self.log_line(&line);
+                    if !network {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        if !network {
+            return Err(DownloadError::Network("no bundled archive"));
+        }
+        {
+            // A bundled archive was expected and not used: the install now downloads.
+            let mut shared = self.shared();
+            if let Some(progress) = shared.progress.as_mut()
+                && progress.phase != InstallPhase::Downloading
+            {
+                *progress = InstallProgress {
+                    phase: InstallPhase::Downloading,
+                    received_bytes: None,
+                    total_bytes: self
+                        .lock
+                        .asset_for(&self.opts.platform)
+                        .and_then(|asset| asset.bytes),
+                };
+            }
+        }
+        let options = DownloadOptions {
+            progress,
+            ..DownloadOptions::default()
+        };
+        download_verified_asset(&self.lock, &self.opts.platform, &cache, &options, cancel).await
     }
 
     /// Verify the installation, start the process and wait until it answers ready.
@@ -454,15 +563,11 @@ impl ResidentComponent {
         shared.secret = None;
     }
 
-    async fn archive(&self, lock: &VerifiedLock) -> Result<crate::VerifiedArchive, DownloadError> {
-        download_verified_asset(
-            lock,
-            &self.opts.platform,
-            &self.base().join("cache"),
-            &DownloadOptions::default(),
-            &CancellationToken::new(),
-        )
-        .await
+    /// The pinned archive a start re-checks the installation against: the verified
+    /// cache, else the bundled archive, else a download.
+    async fn archive(&self) -> Result<crate::VerifiedArchive, DownloadError> {
+        self.verified_archive(true, None, &CancellationToken::new())
+            .await
     }
 
     /// The installer only works in a component directory that is ours with mode 0700.
@@ -490,8 +595,9 @@ impl ResidentComponent {
         Ok(())
     }
 
-    /// The install itself, for a caller that has claimed `installing`.
-    async fn install_claimed(&self) -> Result<ResidentStatus, ResidentError> {
+    /// The install itself, for a caller that has claimed `installing`. Without
+    /// `network` only the bundled archive is used (the kernel's own install at start).
+    async fn install_claimed(&self, network: bool) -> Result<ResidentStatus, ResidentError> {
         let _op = self.op.lock().await;
         #[cfg(test)]
         if install_tests::PANIC_ON_INSTALL
@@ -509,19 +615,9 @@ impl ResidentComponent {
                 let (sender, receiver) = tokio::sync::watch::channel(Default::default());
                 let forward =
                     tokio::spawn(forward_download_progress(self.shared.clone(), receiver));
-                let options = DownloadOptions {
-                    progress: Some(sender),
-                    ..DownloadOptions::default()
-                };
-                let archive = download_verified_asset(
-                    lock,
-                    &self.opts.platform,
-                    &self.base().join("cache"),
-                    &options,
-                    &self.cancel,
-                )
-                .await;
-                drop(options);
+                let archive = self
+                    .verified_archive(network, Some(sender), &self.cancel)
+                    .await;
                 let _ = forward.await;
                 archive?
             };
@@ -680,7 +776,7 @@ impl ResidentComponent {
 
     async fn release_binary(&self, lock: &Arc<VerifiedLock>) -> Result<PathBuf, ResidentError> {
         // The installed tree is re-checked against the pinned archive on every start.
-        let archive = self.archive(lock).await?;
+        let archive = self.archive().await?;
         let (directory, lock, platform, verifier) = (
             self.version_dir(lock),
             lock.clone(),
@@ -749,6 +845,8 @@ impl ResidentComponent {
                 path_env::module_path(&self.opts.child_program, std::env::var_os("PATH"))
                     .map(|path| ("PATH", path)),
             )
+            // The lock's own fixed variables; none of them can be one of the above.
+            .envs(launch_env::expand(&self.run.env, port, &data))
             .stdin(if secret.is_some() {
                 Stdio::piped()
             } else {
@@ -1041,6 +1139,16 @@ impl ResidentRegistry {
             closing,
             cancel,
             timing: UsageTiming::default(),
+        }
+    }
+
+    /// Where the archives shipped with the app are (J-18). Must be called while the
+    /// registry is being built; `None` (the default) looks nowhere but the network.
+    pub fn set_bundled_dir(&mut self, dir: Option<PathBuf>) {
+        for component in self.components.values_mut() {
+            if let Some(component) = Arc::get_mut(component) {
+                component.bundled = dir.clone();
+            }
         }
     }
 
