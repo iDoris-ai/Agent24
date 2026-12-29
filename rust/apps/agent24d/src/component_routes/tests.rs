@@ -6176,6 +6176,7 @@ async fn mcp_discovery_route_answers_404_409_and_202() {
     assert_eq!(body["state"], "starting");
     assert_eq!(body["started"], true);
     cancel.cancel();
+}
 
 // ---- DK-1: the built-in package row, consent fingerprint and card, frozen ----
 
