@@ -1,62 +1,15 @@
 use super::super::*;
-use super::{creative, host};
+use super::{host, scoped};
 use std::time::Duration;
 
 #[test]
-fn host_revoke_and_mint_have_a_single_linearization_order() {
-    let revoked_first = CapabilityStore::new("daemon-1");
-    let revoked_host = host(&revoked_first);
-    let authorization = revoked_first
-        .validate(
-            revoked_host.token(),
-            Operation::CapabilityMint,
-            &Resource::global(),
-            101,
-        )
-        .unwrap();
-    assert!(revoked_first.revoke_by_id(revoked_host.id()));
-    assert!(
-        revoked_first
-            .mint_creative_authorized(
-                &authorization,
-                CreativeMintRequest::new(
-                    "ws-a",
-                    "att-a",
-                    "principal-a",
-                    "sidecar-1",
-                    Duration::from_secs(100),
-                    101,
-                ),
-            )
-            .is_err()
-    );
-
-    let minted_first = CapabilityStore::new("daemon-1");
-    let host = host(&minted_first);
-    let authorization = minted_first
-        .validate(
-            host.token(),
-            Operation::CapabilityMint,
-            &Resource::global(),
-            101,
-        )
-        .unwrap();
-    let child = minted_first
-        .mint_creative_authorized(
-            &authorization,
-            CreativeMintRequest::new(
-                "ws-a",
-                "att-a",
-                "principal-a",
-                "sidecar-1",
-                Duration::from_secs(100),
-                101,
-            ),
-        )
-        .unwrap();
-    assert_eq!(minted_first.revoke_by_host_generation("host-1"), 2);
+fn host_generation_revoke_covers_children() {
+    let store = CapabilityStore::new("daemon-1");
+    let _host = host(&store);
+    let child = scoped(&store);
+    assert_eq!(store.revoke_by_host_generation("host-1"), 2);
     assert_eq!(
-        minted_first.validate(
+        store.validate(
             child.token(),
             Operation::RunRead,
             &Resource::principal("ws-a", "att-a", "principal-a"),
@@ -104,12 +57,11 @@ fn revoke_changes_epoch_and_stream_revalidation_fails() {
 #[test]
 fn generation_revoke_covers_sidecars() {
     let store = CapabilityStore::new("daemon-1");
-    let host = host(&store);
-    let creative = creative(&store, &host);
+    let scoped = scoped(&store);
     assert_eq!(store.revoke_by_sidecar_generation("sidecar-1"), 1);
     assert_eq!(
         store.validate(
-            creative.token(),
+            scoped.token(),
             Operation::RunRead,
             &Resource::principal("ws-a", "att-a", "principal-a"),
             101,
@@ -121,9 +73,8 @@ fn generation_revoke_covers_sidecars() {
 #[test]
 fn token_rotation_preserves_durable_principal_but_changes_token() {
     let store = CapabilityStore::new("daemon-1");
-    let host = host(&store);
-    let first = creative(&store, &host);
-    let second = creative(&store, &host);
+    let first = scoped(&store);
+    let second = scoped(&store);
     assert!(first.token() != second.token());
     assert_eq!(first.claims().principal_id, second.claims().principal_id);
     assert!(

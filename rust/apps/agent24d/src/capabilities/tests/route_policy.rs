@@ -275,7 +275,7 @@ fn section_3_rows_match_operation_and_level() {
     });
 
     // ADR-038 C3 (the table is frozen; this extends it): component status and the desktop's
-    // report. Read is everyday for any audience but Creative; report is host-only at the route.
+    // report. Read is everyday; report is host-only at the route.
     for (method, path, operation) in [
         ("POST", "/components/{id}/ensure", "ComponentEnsure"),
         // D③-S3: an MCP server's discovery, the same class as ensure.
@@ -465,6 +465,9 @@ fn section_3_rows_match_operation_and_level() {
         level: AssuranceLevel::Everyday,
     });
 
+    // OD-6 removed the unused Creative mint route from the frozen table.
+    fixed.retain(|row| !(row.method == "POST" && row.path == "/capabilities/creative"));
+
     let mut catalog = BTreeSet::new();
     for policy in policies() {
         assert!(
@@ -526,48 +529,13 @@ fn unmapped_operations_have_no_level_and_only_models_are_global() {
                 .any(|policy| policy.operation == operation)
         );
     }
-    for operation in Operation::creative_allowlist() {
-        let global = operation == Operation::ModelsRead;
-        assert_eq!(operation.scope() == ResourceScope::Global, global);
-    }
+    assert_eq!(Operation::ModelsRead.scope(), ResourceScope::Global);
     assert_eq!(Operation::ChatCreate.scope(), ResourceScope::Principal);
     assert_eq!(Operation::ModuleRoute.scope(), ResourceScope::Principal);
 }
 
 #[test]
-fn creative_allowlist_is_unchanged_and_new_routes_stay_closed() {
-    assert_eq!(
-        Operation::creative_allowlist(),
-        BTreeSet::from([
-            Operation::ModelsRead,
-            Operation::WorkspaceResolve,
-            Operation::SessionCreate,
-            Operation::SessionRead,
-            Operation::SessionTranscript,
-            Operation::RunCreate,
-            Operation::RunRead,
-            Operation::RunCancel,
-            Operation::EventsRead,
-            Operation::ApprovalStatusRead,
-        ])
-    );
-    for policy in policies() {
-        let permitted = policy.method == "GET" && policy.template == "/api/v1/models";
-        assert_eq!(
-            creative_route_permitted(&method(policy.method), policy.template),
-            permitted,
-            "{} {}",
-            policy.method,
-            policy.template
-        );
-        if policy.method == "GET" {
-            assert!(
-                !creative_route_permitted(&Method::HEAD, policy.template),
-                "HEAD {} must stay closed for Creative",
-                policy.template
-            );
-        }
-    }
+fn operation_action_names_parse() {
     for action in [
         "models/read",
         "workspace/resolve",

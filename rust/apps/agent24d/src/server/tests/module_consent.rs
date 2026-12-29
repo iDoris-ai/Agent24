@@ -713,55 +713,6 @@
         assert!(grant_settings(Some("yes"), None, false, path()).is_err());
     }
 
-    #[tokio::test]
-    async fn module_consent_routes_reject_creative_identity() {
-        let (state, _host, creative) = capability_state().await;
-        let state_again = state.clone();
-        // Decisions open, so only the host-authority check can answer 403.
-        let state_post = AppState {
-            module_grants: Some(crate::consent_routes::GrantSettings {
-                max_days: 30,
-                os_config: "/nonexistent/os.json".into(),
-            }),
-            ..state.clone()
-        };
-        let router = build_router(state);
-        let response = router
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/module-consents")
-                    .header("Authorization", format!("Bearer {creative}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let response = build_router(state_again)
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/module-consents/modules/doc-module/tools/read_document/card")
-                    .header("Authorization", format!("Bearer {creative}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let response = build_router(state_post)
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(DECIDE)
-                    .header("Authorization", format!("Bearer {creative}"))
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    }
-
     #[test]
     fn capability_startup_requires_the_trusted_host_bootstrap_transport() {
         assert_eq!(
@@ -817,75 +768,6 @@
 
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(body_json(res).await["error"]["code"], "unauthorized");
-    }
-
-    #[tokio::test]
-    async fn creative_bearer_can_read_models_but_not_the_closed_default_route() {
-        let store = crate::capabilities::CapabilityStore::new("capability-generation");
-        let host = store
-            .mint_product_host(
-                "host-generation",
-                Duration::from_secs(60),
-                crate::capabilities::unix_now(),
-            )
-            .unwrap();
-        let creative = store
-            .mint_creative(
-                host.token(),
-                crate::capabilities::CreativeMintRequest::new(
-                    "workspace",
-                    "attachment",
-                    "principal",
-                    "sidecar-generation",
-                    Duration::from_secs(60),
-                    crate::capabilities::unix_now(),
-                ),
-            )
-            .unwrap();
-        let (creative_bearer, _, _) = creative.into_bearer_parts();
-        let mut capability_state = state().await;
-        capability_state.enable_capability_auth(store);
-        let router = build_router(capability_state);
-
-        let models = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/models")
-                    .header(header::AUTHORIZATION, format!("Bearer {creative_bearer}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(models.status(), StatusCode::OK);
-
-        let unknown = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/not-a-route")
-                    .header(header::AUTHORIZATION, format!("Bearer {creative_bearer}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
-        assert_eq!(body_json(unknown).await["error"]["code"], "not_found");
-
-        let closed = router
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/usage")
-                    .header(header::AUTHORIZATION, format!("Bearer {creative_bearer}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(closed.status(), StatusCode::FORBIDDEN);
-        assert_eq!(body_json(closed).await["error"]["code"], "forbidden");
     }
 
     #[tokio::test]

@@ -152,61 +152,6 @@
         assert_eq!(json["error"]["code"], "not_found");
     }
 
-    #[tokio::test]
-    async fn creative_is_default_denied_except_for_models() {
-        let (state, _, creative) = capability_state().await;
-        let router = build_router(state);
-        let models = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/models")
-                    .header("Authorization", format!("Bearer {creative}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(models.status(), StatusCode::OK);
-
-        for (method, path) in [
-            ("POST", "/api/v1/chat"),
-            ("GET", "/api/v1/sessions"),
-            ("POST", "/api/v1/runs"),
-            ("GET", "/api/v1/peer/runs"),
-            ("GET", "/api/v1/events"),
-            ("GET", "/api/v1/approvals"),
-            ("GET", "/api/v1/tools"),
-            ("POST", "/api/v1/shutdown"),
-        ] {
-            let response = router
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(method)
-                        .uri(path)
-                        .header("Authorization", format!("Bearer {creative}"))
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
-        }
-
-        let unknown = router
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/future-unregistered-route")
-                    .header("Authorization", format!("Bearer {creative}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
-    }
-
     async fn attached_probe() -> StatusCode {
         StatusCode::NO_CONTENT
     }
@@ -225,52 +170,8 @@
     }
 
     #[tokio::test]
-    async fn creative_is_refused_on_every_mapped_route_except_models() {
-        let (state, _host, creative) = capability_state().await;
-        let router = router_with_comm(state);
-        for policy in crate::capabilities::policies() {
-            // Docked-only routes are not on the business router; the docked
-            // router's own tests cover Creative there.
-            if policy.operation == crate::capabilities::Operation::DiagnosticRead {
-                continue;
-            }
-            // X11-2g: this POST is on the catalog so the route scan matches,
-            // and capabilities mode answers 404 instead of the creative 403.
-            if policy.method == "POST" && policy.template == "/api/v1/inbound/events" {
-                continue;
-            }
-            // The bridge mint route is dark unless A24_DEV_TOOL=1. A live
-            // token then gets 404, same as the wechat POST above.
-            if policy.method == "POST" && policy.template == "/api/v1/capabilities/bridge" {
-                continue;
-            }
-            let path = concrete_path(policy.template);
-            let response = router
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(policy.method)
-                        .uri(&path)
-                        .header(header::AUTHORIZATION, format!("Bearer {creative}"))
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            let expect = if policy.template == "/api/v1/models"
-                || policy.level == crate::capabilities::AssuranceLevel::Public
-            {
-                StatusCode::OK
-            } else {
-                StatusCode::FORBIDDEN
-            };
-            assert_eq!(response.status(), expect, "{} {path}", policy.method);
-        }
-    }
-
-    #[tokio::test]
     async fn capability_head_follows_get_and_does_not_skip_auth() {
-        let (state, _host, creative) = capability_state().await;
+        let (state, _host) = capability_state().await;
         let router = build_router(state);
 
         let health = router
@@ -298,34 +199,6 @@
             .await
             .unwrap();
         assert_eq!(models.status(), StatusCode::UNAUTHORIZED);
-
-        let creative_models = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::HEAD)
-                    .uri("/api/v1/models")
-                    .header(header::AUTHORIZATION, format!("Bearer {creative}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(creative_models.status(), StatusCode::FORBIDDEN);
-
-        let usage = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::HEAD)
-                    .uri("/api/v1/usage")
-                    .header(header::AUTHORIZATION, format!("Bearer {creative}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(usage.status(), StatusCode::FORBIDDEN);
 
         let post_only = router
             .oneshot(
@@ -435,7 +308,7 @@
 
     #[tokio::test]
     async fn capability_unknown_method_is_405_and_unknown_path_does_not_run_fallback() {
-        let (mut state, host, creative) = capability_state().await;
+        let (mut state, host) = capability_state().await;
         let post_health = build_router(state.clone())
             .oneshot(
                 Request::builder()
@@ -467,19 +340,6 @@
             .await
             .unwrap();
         assert_eq!(mounted.status(), StatusCode::NO_CONTENT);
-        let creative_mounted = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/mounted/secret")
-                    .header(header::AUTHORIZATION, format!("Bearer {creative}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(creative_mounted.status(), StatusCode::FORBIDDEN);
-
         let namespace = router
             .clone()
             .oneshot(

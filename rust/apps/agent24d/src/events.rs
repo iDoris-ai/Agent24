@@ -444,7 +444,7 @@ mod tests {
     }
 
     use crate::capabilities::first_party::{FirstPartyAuthority, TOKEN_TTL, test_peer};
-    use crate::capabilities::{Audience, CreativeMintRequest, Operation, Resource, unix_now};
+    use crate::capabilities::{Audience, Operation, Resource, unix_now};
     use crate::enroll_api::EnrollAuthority;
     use axum::http::Method;
 
@@ -482,10 +482,6 @@ mod tests {
             crate::capabilities::required_operation(&Method::GET, "/api/v1/events"),
             Some(Operation::EventsRead)
         );
-        assert!(!crate::capabilities::creative_route_permitted(
-            &Method::GET,
-            "/api/v1/events"
-        ));
         assert!(!crate::capabilities::component_route_permitted(
             &Method::GET,
             "/api/v1/events"
@@ -524,26 +520,6 @@ mod tests {
             "docked shell has no events.read"
         );
 
-        let creative = store
-            .mint_creative(
-                host.token(),
-                CreativeMintRequest::new(
-                    "ws-a",
-                    "att-a",
-                    "principal-a",
-                    "sidecar-1",
-                    Duration::from_secs(100),
-                    unix_now(),
-                ),
-            )
-            .expect("creative");
-        assert!(
-            store
-                .events_subscription_open(creative.token(), unix_now(), false, None)
-                .is_err(),
-            "creative resource is not the events global resource"
-        );
-        assert!(HeldAuth::open(store.clone(), creative.token().clone()).is_err());
         assert!(HeldAuth::open(store, docked).is_err());
     }
 
