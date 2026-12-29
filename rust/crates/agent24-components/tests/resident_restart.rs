@@ -234,13 +234,27 @@ struct Leftover {
 }
 
 fn spawn_leftover(exe: &Path) -> Leftover {
-    let mut child = Command::new(exe)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .unwrap();
+    // Linux refuses to exec a file some process still holds open for writing
+    // (ETXTBSY). A test running in parallel that forks while this test's copy of
+    // `exe` was being written inherits that descriptor until its own exec, so
+    // the first attempts here can fail; the window is a few milliseconds.
+    let mut attempt = 0;
+    let mut child = loop {
+        match Command::new(exe)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+        {
+            Ok(child) => break child,
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 50 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => panic!("spawn {}: {err}", exe.display()),
+        }
+    };
     let stdin = child.stdin.take().unwrap();
     let pid = i32::try_from(child.id()).unwrap();
     // Reaped here once it exits, the way init reaps an orphan.
