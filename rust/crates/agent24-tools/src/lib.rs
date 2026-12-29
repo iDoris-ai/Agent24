@@ -474,6 +474,10 @@ impl ModuleInvocationCapability {
 pub struct ToolInvocation {
     module: Option<Arc<ModuleInvocationCapability>>,
     approval: ApprovalBinding,
+    /// D③-S2: the definition fingerprint the decision to run this call was
+    /// made on (the gate's, an override's, or a durable approval's). `None`
+    /// when the registry did not record one.
+    decided_definition: Option<String>,
 }
 
 impl ToolInvocation {
@@ -481,12 +485,23 @@ impl ToolInvocation {
         Self {
             module: None,
             approval: ApprovalBinding::NotAsked,
+            decided_definition: None,
         }
+    }
+
+    /// The definition fingerprint this call was approved or allowed under,
+    /// when the registry recorded one. A tool whose definition can change
+    /// while the call waits compares it with its definition right before it
+    /// runs, and refuses on a difference.
+    #[must_use]
+    pub fn decided_definition(&self) -> Option<&str> {
+        self.decided_definition.as_deref()
     }
 
     fn module(owner_token: ModuleToolOwnerToken) -> Result<Self, ToolError> {
         Ok(Self {
             approval: ApprovalBinding::NotAsked,
+            decided_definition: None,
             module: Some(Arc::new(ModuleInvocationCapability {
                 owner_token,
                 attempt_id: fresh_attempt_id()?,
@@ -2434,7 +2449,8 @@ impl ToolRegistry {
             }
 
             // 4. execute under the tool's budget, cancellable at any point
-            match Self::run_budgeted(&tool, &call_ctx, input, cancel, approval).await {
+            let decided = info.definition_fingerprint.clone();
+            match Self::run_budgeted(&tool, &call_ctx, input, cancel, approval, decided).await {
                 Err(ToolError::ApprovalStale) if effective.requires_approval() => {}
                 Err(ToolError::ApprovalStale) => {
                     return Err(ToolError::Denied(format!("tool {name} was never approved")));
@@ -2469,7 +2485,24 @@ impl ToolRegistry {
         input: &Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<String, ToolError> {
-        self.execute_bound(name, ctx, input, cancel, None).await
+        self.execute_bound(name, ctx, input, cancel, None, None)
+            .await
+    }
+
+    /// [`Self::execute_preapproved`] for an approval recorded with the
+    /// definition fingerprint `approved` (D③-S1): the tool is told which
+    /// definition was approved, so one that changes while the call waits
+    /// refuses to run (D③-S2).
+    pub async fn execute_preapproved_definition(
+        &self,
+        name: &str,
+        ctx: &ToolContext,
+        input: &Map<String, Value>,
+        cancel: &CancellationToken,
+        approved: Option<&str>,
+    ) -> Result<String, ToolError> {
+        self.execute_bound(name, ctx, input, cancel, None, approved.map(str::to_owned))
+            .await
     }
 
     pub async fn execute_bound(
@@ -2479,6 +2512,7 @@ impl ToolRegistry {
         input: &Map<String, Value>,
         cancel: &CancellationToken,
         draft: Option<agent24_store::DraftBinding>,
+        decided_definition: Option<String>,
     ) -> Result<String, ToolError> {
         let name = name.trim();
         let tool = self
@@ -2504,7 +2538,7 @@ impl ToolRegistry {
         let binding = draft
             .and_then(agent24_store::DraftBinding::into_authorization_ref)
             .map_or(ApprovalBinding::Unbound, ApprovalBinding::Bound);
-        Self::run_budgeted(&tool, &call_ctx, input, cancel, binding).await
+        Self::run_budgeted(&tool, &call_ctx, input, cancel, binding, decided_definition).await
     }
 
     /// Restore grant side-effects for a durable approval without asking again.
@@ -2564,6 +2598,7 @@ impl ToolRegistry {
         input: &Map<String, Value>,
         cancel: &CancellationToken,
         approval: ApprovalBinding,
+        decided_definition: Option<String>,
     ) -> Result<String, ToolError> {
         if let Some(guard) = &ctx.execution_guard {
             guard.permit().await.map_err(ToolError::Denied)?;
@@ -2572,6 +2607,7 @@ impl ToolRegistry {
         // Authorization receives only the reusable ToolContext.
         let mut invocation = tool.prepare_invocation(ctx)?;
         invocation.approval = approval;
+        invocation.decided_definition = decided_definition;
         let budget = tool.timeout();
         const CANCELLATION_SETTLE_GRACE: Duration = Duration::from_secs(5);
         const INTERRUPTED_AUDIT_BUDGET: Duration = Duration::from_secs(5);

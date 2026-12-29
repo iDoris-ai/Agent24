@@ -310,7 +310,14 @@ impl RunManager {
             .await?;
         let result = self
             .tools
-            .execute_bound(&tool, &ctx, &draft.payload, &self.shutdown, Some(grant))
+            .execute_bound(
+                &tool,
+                &ctx,
+                &draft.payload,
+                &self.shutdown,
+                Some(grant),
+                None,
+            )
             .await;
         let status = if result.is_ok() {
             ToolCallStatus::Completed
@@ -709,8 +716,16 @@ impl RunManager {
                         // the thread's rebuilt input), so using it directly
                         // makes "run A, not B" structural rather than a
                         // re-parse we must trust.
+                        // D③-S2: and run it only under the definition that was
+                        // approved, even if it changes during the waits above.
                         self.tools
-                            .execute_preapproved(&call.name, &ctx, &approval.payload, cancel)
+                            .execute_preapproved_definition(
+                                &call.name,
+                                &ctx,
+                                &approval.payload,
+                                cancel,
+                                approval.tool_fingerprint.as_deref(),
+                            )
                             .await
                     }
                 };

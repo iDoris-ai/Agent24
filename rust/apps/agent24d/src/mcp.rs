@@ -1830,4 +1830,136 @@ for line in sys.stdin:
         assert_eq!(record.state, ComponentState::Failed);
         assert_eq!(record.reason.as_deref(), Some("spawn_failed"));
     }
+
+    /// Lets a dispatch through its approval only when the test says so, and
+    /// records the definition fingerprint the decision was made on.
+    struct HoldGate {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        seen: Mutex<Option<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl agent24_tools::ApprovalGate for HoldGate {
+        async fn check(
+            &self,
+            info: &agent24_protocol::ToolInfo,
+            _ctx: &agent24_tools::ToolContext,
+            _input: &serde_json::Map<String, serde_json::Value>,
+            _standing_target: Option<&str>,
+            _cancel: &CancellationToken,
+        ) -> agent24_tools::GateDecision {
+            *self.seen.lock().unwrap() = info.definition_fingerprint.clone();
+            self.entered.notify_one();
+            self.release.notified().await;
+            agent24_tools::GateDecision::Allow
+        }
+    }
+
+    /// B1: call A is approved under the cached definition and waits; call B on
+    /// the same server starts it and finds a new definition. A must not run:
+    /// it was approved for the old one.
+    #[tokio::test]
+    async fn a_call_approved_before_another_call_changed_the_definition_does_not_run() {
+        let fixture = LazyFixture::new(&lazy_tools("new", false));
+        let target = fixture.target("0");
+        let store = Store::open_memory().await.unwrap();
+        prime(&store, &target, &lazy_tools("old", false)).await;
+        let (_servers, tools, _roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store).await,
+            None,
+            &CancellationToken::new(),
+        );
+        let old = tools[0].definition_fingerprint().unwrap();
+        let gate = Arc::new(HoldGate {
+            entered: Arc::default(),
+            release: Arc::default(),
+            seen: Mutex::new(None),
+        });
+        let registry = Arc::new(
+            agent24_tools::ToolRegistry::new()
+                .with(Arc::clone(&tools[0]))
+                .with_gate(Arc::clone(&gate) as Arc<dyn agent24_tools::ApprovalGate>),
+        );
+        let a = {
+            let registry = Arc::clone(&registry);
+            tokio::spawn(async move {
+                let ctx = agent24_tools::ToolContext::legacy("run_a", None, None, "tc_a");
+                registry
+                    .dispatch(
+                        "mcp_lz_echo",
+                        &ctx,
+                        &serde_json::Map::new(),
+                        &CancellationToken::new(),
+                    )
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
+            .await
+            .expect("call A reaches its approval");
+        assert_eq!(gate.seen.lock().unwrap().as_deref(), Some(old.as_str()));
+        assert_eq!(fixture.starts(), 0);
+
+        // B starts the server, which now lists another definition.
+        let b = call(&tools[0]).await.unwrap_err().to_string();
+        assert!(b.contains("definition of mcp_lz_echo changed"), "{b}");
+        assert_eq!(fixture.starts(), 1);
+        assert_ne!(tools[0].definition_fingerprint().unwrap(), old);
+
+        gate.release.notify_one();
+        let a = tokio::time::timeout(Duration::from_secs(5), a)
+            .await
+            .expect("call A finishes")
+            .unwrap();
+        let err = a.expect_err("A was approved for the old definition and must not run");
+        assert!(
+            err.to_string()
+                .contains("definition of mcp_lz_echo changed"),
+            "{err}"
+        );
+        assert_eq!(fixture.starts(), 1);
+    }
+
+    /// B1, durable-resume path: an approval recorded with the old fingerprint
+    /// does not run the call once the definition changed; one recorded with
+    /// the current fingerprint does.
+    #[tokio::test]
+    async fn a_resumed_approval_runs_only_under_the_definition_it_recorded() {
+        let fixture = LazyFixture::new(&lazy_tools("new", false));
+        let target = fixture.target("0");
+        let store = Store::open_memory().await.unwrap();
+        prime(&store, &target, &lazy_tools("old", false)).await;
+        let (_servers, tools, _roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store).await,
+            None,
+            &CancellationToken::new(),
+        );
+        let old = tools[0].definition_fingerprint().unwrap();
+        let registry = agent24_tools::ToolRegistry::new().with(Arc::clone(&tools[0]));
+        // Another call starts the server and finds the new definition.
+        assert!(call(&tools[0]).await.is_err());
+        let new = tools[0].definition_fingerprint().unwrap();
+        assert_ne!(new, old);
+        let resume = |approved: String| {
+            let registry = &registry;
+            async move {
+                let ctx = agent24_tools::ToolContext::legacy("run_r", None, None, "tc_r");
+                registry
+                    .execute_preapproved_definition(
+                        "mcp_lz_echo",
+                        &ctx,
+                        &serde_json::Map::new(),
+                        &CancellationToken::new(),
+                        Some(&approved),
+                    )
+                    .await
+            }
+        };
+        let err = resume(old).await.unwrap_err().to_string();
+        assert!(err.contains("definition of mcp_lz_echo changed"), "{err}");
+        assert_eq!(resume(new).await.unwrap(), "ran echo");
+    }
 }

@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use agent24_domain::{EgressDestination, EgressPurpose};
 use agent24_protocol::{RiskClass, ToolInfo};
-use agent24_tools::{Tool, ToolContext, ToolError};
+use agent24_tools::{Tool, ToolContext, ToolError, ToolInvocation};
 use async_trait::async_trait;
 use rmcp::ServiceExt;
 use rmcp::model::{
@@ -368,13 +368,38 @@ impl Tool for McpTool {
         input: &Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<String, ToolError> {
+        self.run(ctx, input, cancel, None).await
+    }
+
+    async fn call_with_invocation(
+        &self,
+        ctx: &ToolContext,
+        invocation: &ToolInvocation,
+        input: &Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<String, ToolError> {
+        let decided = invocation.decided_definition().map(str::to_owned);
+        self.run(ctx, input, cancel, decided).await
+    }
+}
+
+impl McpTool {
+    /// One `tools/call`, run only while the tool's definition is still
+    /// `decided`: the fingerprint the registry approved or allowed the call
+    /// under. Without one (a direct call), the definition at entry stands in.
+    async fn run(
+        &self,
+        ctx: &ToolContext,
+        input: &Map<String, Value>,
+        cancel: &CancellationToken,
+        decided: Option<String>,
+    ) -> Result<String, ToolError> {
+        let decided = decided.or_else(|| self.server.def(&self.remote_name).map(|d| d.fingerprint));
         ctx.authorize_egress_if_restricted(
             EgressPurpose::McpTool,
             EgressDestination::exact(format!("mcp:{}:{}", self.server.name(), self.remote_name)),
         )
         .await?;
-        // What this call was dispatched (and, if asked, approved) under.
-        let dispatched = self.server.def(&self.remote_name).map(|d| d.fingerprint);
         let live = tokio::select! {
             r = self.server.ensure_connected() => r,
             () = cancel.cancelled() => return Err(tool_error_for(McpError::Cancelled)),
@@ -385,9 +410,10 @@ impl Tool for McpTool {
                 self.server.name()
             ))
         })?;
-        // Starting the server may have replaced the cached definition. The
-        // approval gate saw the old one, so this call does not run; the next
-        // dispatch is judged against the new definition (D③-S1).
+        // Starting the server (this call's start or another call's) may have
+        // replaced the definition the call was decided on. That decision does
+        // not cover the new one, so this call does not run; the next dispatch
+        // is judged against the new definition (D③-S1).
         match self.server.def(&self.remote_name).map(|d| d.fingerprint) {
             None => {
                 return Err(ToolError::Failed(format!(
@@ -396,7 +422,7 @@ impl Tool for McpTool {
                     self.remote_name
                 )));
             }
-            Some(now) if Some(&now) != dispatched.as_ref() => {
+            Some(now) if Some(&now) != decided.as_ref() => {
                 return Err(ToolError::Failed(format!(
                     "the definition of {} changed when its MCP server started; call it again \
                      to be asked under the new definition",
