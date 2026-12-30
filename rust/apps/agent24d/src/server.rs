@@ -336,6 +336,14 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             put(crate::routes::put_default_model),
         )
         .route(
+            "/api/v1/models/embeddings",
+            post(crate::embedding_routes::embeddings),
+        )
+        .route(
+            "/api/v1/models/embeddings/tokens",
+            post(crate::embedding_routes::mint_token),
+        )
+        .route(
             "/api/v1/decide/profile",
             get(crate::decide_routes::get_decide_profile),
         )

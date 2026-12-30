@@ -77,6 +77,12 @@ pub enum Operation {
     /// A module operation declared `access: confirm` (COMPONENT-SPEC-v1 甲.6
     /// #8). Elevated: every call needs a presence confirmation.
     ModuleConfirm,
+    /// SW-4b: the OpenAI-compatible embeddings forward to the model gateway's
+    /// embed role. The only operation an embedding client token holds.
+    ModelsEmbed,
+    /// SW-4b: mint an embedding client token. The route also requires the
+    /// desktop host (ProductHost or the desktop's shell).
+    ModelsEmbedGrant,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -157,6 +163,8 @@ impl Operation {
             Self::SkillsInstall => "skills.install",
             Self::SkillsActivate => "skills.activate",
             Self::InboundIngest => "inbound.ingest",
+            Self::ModelsEmbed => "models.embed",
+            Self::ModelsEmbedGrant => "models.embed.grant",
         }
     }
 
@@ -238,6 +246,8 @@ impl Operation {
             "skills.install" => Self::SkillsInstall,
             "skills.activate" => Self::SkillsActivate,
             "inbound.ingest" => Self::InboundIngest,
+            "models.embed" => Self::ModelsEmbed,
+            "models.embed.grant" => Self::ModelsEmbedGrant,
             "schedule.read" => Self::ScheduleRead,
             "usage.read" => Self::UsageRead,
             "config.read" => Self::ConfigRead,
