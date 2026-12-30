@@ -444,9 +444,15 @@ function sensitiveReadDir(dir: string): boolean {
     || ['.ssh', '.gnupg', '.aws', 'Library/Keychains'].some(name => fs.existsSync(path.join(dir, name)))
 }
 
+/** A module name safe to splice into `/api/v1/modules/<name>/…`: no `/`, `.`, or `%`. */
+const MODULE_NAME = /^[a-z0-9-]{1,64}$/
+
 async function changeReadDir(event: IpcMainInvokeEvent, method: 'PUT' | 'DELETE', args: unknown[]): Promise<ModuleReadDirResult> {
-  if (args.length !== 1 || args[0] !== 'sin90') return { code: 'invalid_request' }
-  const route = '/api/v1/modules/sin90/read-dir'
+  const name = args.length === 1 ? args[0] : undefined
+  if (typeof name !== 'string' || !MODULE_NAME.test(name)) return { code: 'invalid_request' }
+  const modules = await daemonModuleOperations.list()
+  if (!modules?.some((mod) => mod.name === name && mod.enabled)) return { code: 'invalid_request' }
+  const route = `/api/v1/modules/${name}/read-dir`
   const result = await exclusive(async () => {
     if (method === 'DELETE') {
       if (!await confirmNative(event, mt('readDir.revoke'), '')) return cancelled()
