@@ -421,12 +421,24 @@ impl ResidentRegistry {
         }
     }
 
+    /// Replace the waits before the kernel retries its own background install or start.
+    /// For tests; must be called while the registry is being built. Production keeps
+    /// [`super::BringUpPolicy::default`].
+    pub fn set_bring_up_policy(&mut self, policy: super::BringUpPolicy) {
+        for component in self.components.values_mut() {
+            if let Some(component) = Arc::get_mut(component) {
+                component.bring_up_policy = policy;
+            }
+        }
+    }
+
     /// Start every component whose lock declares `start: background`, each on its own
     /// task, so a slow or failing one holds up nothing else. The kernel calls this after
     /// it is ready; nothing here is awaited by it. One that is not installed is first
     /// installed from the archive shipped with the app (J-18), never from the network;
-    /// without such an archive it stays `absent`. Components that declare nothing are
-    /// `on_demand` and are left alone.
+    /// without such an archive it stays `absent`. A failed attempt is tried again
+    /// (see `supervise`, bring-up); neither the attempt nor the retry uses the network.
+    /// Components that declare nothing are `on_demand` and are left alone.
     pub fn start_background(&self) -> Vec<JoinHandle<()>> {
         self.background_on.store(true, Ordering::SeqCst);
         self.components
@@ -438,15 +450,23 @@ impl ResidentRegistry {
             .cloned()
             .map(|component| {
                 tokio::spawn(async move {
-                    // A failure is left in the component's status. Neither step uses the
-                    // network. An install that someone else started meanwhile starts the
-                    // component when it ends (`background_on`), so a refused start here
-                    // loses nothing.
+                    // A failure is left in the component's status and retried on the
+                    // bring-up waits. Neither step uses the network. An install that
+                    // someone else started meanwhile starts the component when it ends
+                    // (`background_on`), so a refused start here loses nothing.
                     if !component.installed_on_disk() && component.install_bundled().await.is_err()
                     {
+                        component.spawn_bring_up_retry();
                         return;
                     }
-                    let _ = component.start_by_kernel().await;
+                    if component.start_by_kernel().await.is_err()
+                        && matches!(
+                            component.status().state,
+                            ComponentState::Failed | ComponentState::Absent
+                        )
+                    {
+                        component.spawn_bring_up_retry();
+                    }
                 })
             })
             .collect()
