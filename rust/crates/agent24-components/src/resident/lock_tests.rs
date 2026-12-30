@@ -694,3 +694,107 @@ async fn install_closes_an_owned_directory_and_refuses_one_others_can_write() {
         }
     }
 }
+
+/// A resident fixture lock called `id` that provides `capabilities`.
+fn providing(id: &str, capabilities: &[&str]) -> VerifiedLock {
+    let archive = archive();
+    let mut lock = fixture_lock(&host_platform(), &archive, &sha256_hex(&archive), &[]);
+    lock.id = id.to_owned();
+    lock.provides = capabilities
+        .iter()
+        .map(|c| serde_json::from_value(serde_json::json!({ "id": c })).unwrap())
+        .collect();
+    VerifiedLock::for_test(lock)
+}
+
+#[test]
+fn a_provider_is_found_by_capability_not_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = ResidentRegistry::new(
+        vec![
+            providing("zeta", &["chat-in", "shared"]),
+            providing("alpha", &["shared"]),
+            providing("mid", &[]),
+        ],
+        &options_without_child(dir.path(), &host_platform()),
+    );
+    let id = |cap: &str| registry.provider(cap).map(|c| c.lock().id.clone());
+    assert_eq!(id("chat-in").as_deref(), Some("zeta"));
+    // Declared by two: the first by id.
+    assert_eq!(id("shared").as_deref(), Some("alpha"));
+    // Declared by none, and a component's own id is not a capability.
+    assert_eq!(id("nothing"), None);
+    assert_eq!(id("mid"), None);
+}
+
+/// A loopback server that records the head of one request and answers `answer`.
+async fn record_one(answer: &'static str) -> (u16, tokio::task::JoinHandle<String>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).await.unwrap_or(0) == 1 {
+            head.push(byte[0]);
+        }
+        let _ = stream.write_all(answer.as_bytes()).await;
+        String::from_utf8_lossy(&head).into_owned()
+    });
+    (port, task)
+}
+
+#[tokio::test]
+async fn an_endpoint_call_carries_the_secret_and_a_loopback_host() {
+    let (port, head) =
+        record_one("HTTP/1.1 418 I'm a teapot\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno")
+            .await;
+    let endpoint = Endpoint::for_test(port, Some("s3cret"));
+    let answer = endpoint
+        .call("GET", "/v1/x?a=1", None, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        (answer.status, answer.body.as_slice()),
+        (418, b"no".as_slice())
+    );
+    let head = head.await.unwrap().to_ascii_lowercase();
+    assert!(head.starts_with("get /v1/x?a=1 http/1.1\r\n"), "{head}");
+    assert!(
+        head.contains(&format!("host: 127.0.0.1:{port}\r\n")),
+        "{head}"
+    );
+    assert!(head.contains("authorization: bearer s3cret\r\n"), "{head}");
+}
+
+#[tokio::test]
+async fn an_endpoint_call_tells_unreachable_from_timeout() {
+    // A port nothing listens on.
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let err = Endpoint::for_test(port, None)
+        .call("GET", "/", None, Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CallError::Unreachable(_)), "{err:?}");
+
+    // Accepts but never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let _hold = tokio::spawn(async move {
+        let _conn = listener.accept().await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+    let err = Endpoint::for_test(port, None)
+        .call(
+            "POST",
+            "/",
+            Some(b"{}".to_vec()),
+            Duration::from_millis(300),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err, CallError::Timeout);
+}

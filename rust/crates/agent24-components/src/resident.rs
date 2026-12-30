@@ -17,6 +17,7 @@
 //! to `agent24-comm`, and iDoris's lives in a crate that depends on this one. The rule
 //! they share is kept: the leader is not reaped until every signal has been sent.
 
+mod call;
 mod content;
 mod launch_env;
 mod path_env;
@@ -31,6 +32,7 @@ mod install_tests;
 #[cfg(test)]
 mod lock_tests;
 
+pub use call::{CallAnswer, CallError};
 pub use content::{
     ContentCatalog, ContentDownload, ContentError, ContentFailure, ContentItem, ContentItemView,
     ContentStatus,
@@ -1258,6 +1260,26 @@ impl ResidentRegistry {
 
     pub fn iter(&self) -> impl Iterator<Item = &Arc<ResidentComponent>> {
         self.components.values()
+    }
+
+    /// The component whose lock lists `capability` in `provides`, found by capability
+    /// and never by name. Several: the first by id, with a warning.
+    pub fn provider(&self, capability: &str) -> Option<&Arc<ResidentComponent>> {
+        let mut found = self
+            .components
+            .values()
+            .filter(|c| c.lock.provides.iter().any(|p| p.id == capability));
+        let first = found.next()?;
+        let others: Vec<&str> = found.map(|c| c.lock.id.as_str()).collect();
+        if !others.is_empty() {
+            tracing::warn!(
+                capability,
+                chosen = %first.lock.id,
+                ?others,
+                "more than one resident component provides this capability; using the first by id"
+            );
+        }
+        Some(first)
     }
 
     /// Daemon shutdown: from now on installs and starts are refused, an install under

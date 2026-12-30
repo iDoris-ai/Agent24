@@ -92,6 +92,15 @@ impl Endpoint {
         Self { port, secret }
     }
 
+    /// An endpoint for a test server on `port` that expects `secret`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(port: u16, secret: Option<&str>) -> Self {
+        Self {
+            port,
+            secret: secret.map(|s| LaunchSecret(s.into())),
+        }
+    }
+
     /// `http://127.0.0.1:<port>`.
     pub fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)

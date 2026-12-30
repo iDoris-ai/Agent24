@@ -53,8 +53,8 @@ type CommResult = Result<Json<Value>, CommError>;
 
 /// Largest `--body` accepted. Hyphae passes it through argv, which the OS
 /// caps well below the runner's output cap.
-const MAX_BODY_BYTES: usize = 32 * 1024;
-const MAX_INVITEES: usize = 100;
+pub(crate) const MAX_BODY_BYTES: usize = 32 * 1024;
+pub(crate) const MAX_INVITEES: usize = 100;
 
 pub(crate) fn routes() -> Router<CommState> {
     Router::new()
@@ -78,7 +78,7 @@ pub(crate) fn routes() -> Router<CommState> {
 // ---------------------------------------------------------------------
 
 /// 32 lowercase hex chars: group ids, logical (message) ids, invite ids.
-fn hex32(field: &'static str, value: &str) -> Result<(), CommError> {
+pub(crate) fn hex32(field: &'static str, value: &str) -> Result<(), CommError> {
     if value.len() == 32
         && value
             .bytes()
@@ -92,7 +92,7 @@ fn hex32(field: &'static str, value: &str) -> Result<(), CommError> {
     }
 }
 
-fn text(field: &'static str, value: &str, max: usize) -> Result<(), CommError> {
+pub(crate) fn text(field: &'static str, value: &str, max: usize) -> Result<(), CommError> {
     if value.trim().is_empty() {
         Err(CommError::Invalid(format!("{field} must not be empty")))
     } else if value.len() > max || value.contains('\0') {
@@ -104,7 +104,7 @@ fn text(field: &'static str, value: &str, max: usize) -> Result<(), CommError> {
     }
 }
 
-fn npub(field: &'static str, value: &str) -> Result<(), CommError> {
+pub(crate) fn npub(field: &'static str, value: &str) -> Result<(), CommError> {
     if is_valid_npub(value) {
         Ok(())
     } else {

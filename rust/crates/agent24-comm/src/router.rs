@@ -283,7 +283,7 @@ async fn run_read(runner: &HyphaeRunner, argv: &[&str]) -> CommResult {
     envelope_response(envelope)
 }
 
-fn invalid_if_blank(field: &'static str, value: &str) -> Result<(), CommError> {
+pub(crate) fn invalid_if_blank(field: &'static str, value: &str) -> Result<(), CommError> {
     if value.trim().is_empty() {
         Err(CommError::Invalid(format!("{field} must not be empty")))
     } else {
@@ -708,7 +708,7 @@ pub(crate) fn is_format_control(c: char) -> bool {
 pub(crate) const NICKNAME_MAX_CHARS: usize = 128;
 pub(crate) const NICKNAME_MAX_BYTES: usize = 512;
 
-fn check_nickname_len(value: &str) -> Result<(), CommError> {
+pub(crate) fn check_nickname_len(value: &str) -> Result<(), CommError> {
     if value.chars().count() > NICKNAME_MAX_CHARS || value.len() > NICKNAME_MAX_BYTES {
         return Err(CommError::Coded(
             axum::http::StatusCode::BAD_REQUEST,
@@ -723,7 +723,7 @@ fn check_nickname_len(value: &str) -> Result<(), CommError> {
 
 /// Identity and contact names end up in Hyphae's line-oriented output and in
 /// argv; a control character (a newline above all) has no legitimate use.
-fn invalid_if_bad_name(field: &'static str, value: &str) -> Result<(), CommError> {
+pub(crate) fn invalid_if_bad_name(field: &'static str, value: &str) -> Result<(), CommError> {
     invalid_if_blank(field, value)?;
     if value
         .chars()
@@ -1021,7 +1021,7 @@ async fn already_present(runner: &HyphaeRunner, message: &str) -> CommResult {
     }})))
 }
 
-struct UnlockSecret(Zeroizing<String>);
+pub(crate) struct UnlockSecret(pub(crate) Zeroizing<String>);
 
 impl<'de> serde::Deserialize<'de> for UnlockSecret {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -1169,7 +1169,7 @@ struct ContactRenameReq {
     nickname: String,
 }
 
-fn validate_contact_target(name: &str) -> Result<(), CommError> {
+pub(crate) fn validate_contact_target(name: &str) -> Result<(), CommError> {
     invalid_if_bad_name("name", name)?;
     if name.starts_with("npub1") && !is_valid_npub(name) {
         return Err(CommError::Invalid(
@@ -1278,7 +1278,7 @@ async fn list_relay(State(state): State<CommState>) -> CommResult {
     relay_envelope_response(envelope)
 }
 
-const MAX_RELAYS: usize = 8;
+pub(crate) const MAX_RELAYS: usize = 8;
 
 #[derive(Deserialize)]
 struct RelaySetReq {
@@ -1292,7 +1292,7 @@ const MAX_RELAY_URL_BYTES: usize = 256;
 /// A relay URL the daemon will hand to Hyphae: printable ASCII only (no
 /// homoglyph, bidi or zero-width trick can hide in it), `wss://`, or `ws://`
 /// only for loopback; a host, no userinfo, no query, no fragment.
-fn check_relay_url(url: &str) -> Result<(), CommError> {
+pub(crate) fn check_relay_url(url: &str) -> Result<(), CommError> {
     let bad = |why: &str| CommError::Invalid(format!("relay url rejected: {why}"));
     if url.is_empty() || url.len() > MAX_RELAY_URL_BYTES {
         return Err(bad("length must be 1..=256 bytes"));
@@ -1688,7 +1688,7 @@ fn default_encrypt() -> bool {
 /// different (`attempted`/`sent`/`queued`/`marked_failed`) and is never run
 /// through this. `Ok(data)` carries an added `"layer"` field ("L1"/"L2",
 /// §5.1); `Err` is the `partial` row of §4's closed set, data kept intact.
-fn classify_send_result(data: Value) -> Result<Value, CommError> {
+pub(crate) fn classify_send_result(data: Value) -> Result<Value, CommError> {
     let published_to = data
         .get("published_to")
         .and_then(Value::as_i64)
@@ -1823,6 +1823,26 @@ async fn get_history(
     run_read(runner, &argv).await
 }
 
+/// The `with` of a conversation query: a plain nickname or an npub.
+pub(crate) fn conversation_peer_ok(name: &str) -> bool {
+    (!name.is_empty()
+        && !name.starts_with('-')
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+        || (name.len() == 63
+            && name.starts_with("npub1")
+            && name[5..].bytes().all(|b| {
+                b == b'0'
+                    || (b'2'..=b'9').contains(&b)
+                    || (b'a'..=b'c').contains(&b)
+                    || (b'h'..=b'j').contains(&b)
+                    || b == b'n'
+                    || (b'p'..=b'z').contains(&b)
+            }))
+}
+
 /// `GET /comm/history/conversation?with=W&as=&limit=` → bidirectional history.
 async fn get_conversation_history(
     State(state): State<CommState>,
@@ -1832,24 +1852,7 @@ async fn get_conversation_history(
     let Query(q) = query.map_err(|e| CommError::Invalid(e.body_text()))?;
     let with = q
         .with
-        .filter(|name| {
-            (!name.is_empty()
-                && !name.starts_with('-')
-                && name.len() <= 64
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-                || (name.len() == 63
-                    && name.starts_with("npub1")
-                    && name[5..].bytes().all(|b| {
-                        b == b'0'
-                            || (b'2'..=b'9').contains(&b)
-                            || (b'a'..=b'c').contains(&b)
-                            || (b'h'..=b'j').contains(&b)
-                            || b == b'n'
-                            || (b'p'..=b'z').contains(&b)
-                    }))
-        })
+        .filter(|name| conversation_peer_ok(name))
         .ok_or_else(|| CommError::Invalid("with must be a nickname or valid npub".to_owned()))?;
     if let Some(limit) = q.limit
         && !(1..=200).contains(&limit)
@@ -1988,7 +1991,7 @@ async fn relay_count_for_retry(runner: &HyphaeRunner, entry: &Value) -> usize {
 /// echoed back (or omitted) — the structural guarantee behind "重试必须沿用
 /// 原 event_id" (§4, §5.3): the id this router hands back is always the one
 /// the caller asked to retry, never derived from trusting the subprocess.
-fn with_event_id(mut data: Value, event_id: &str) -> Value {
+pub(crate) fn with_event_id(mut data: Value, event_id: &str) -> Value {
     if let Value::Object(map) = &mut data {
         map.insert("event_id".to_owned(), Value::String(event_id.to_owned()));
     }
