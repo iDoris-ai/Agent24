@@ -1131,5 +1131,5 @@ async fn group_accept(
 }
 
 #[cfg(test)]
-#[path = "forward_tests.rs"]
+#[path = "tests/forward.rs"]
 mod tests;

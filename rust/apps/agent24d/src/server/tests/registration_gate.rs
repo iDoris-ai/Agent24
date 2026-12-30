@@ -644,6 +644,7 @@
             "apps/agent24d/src/server.rs" => "pub fn build_router_with_modules",
             "crates/agent24-comm/src/router.rs" => "pub fn router(",
             "crates/agent24-comm/src/groupchat.rs" => "pub(crate) fn routes(",
+            "crates/agent24-comm/src/forward.rs" => "pub fn http_router(",
             "apps/agent24d/src/comm_routes.rs" => "fn runtime_router(",
             "apps/agent24d/src/docked_router.rs" => "pub fn docked_router",
             _ => return None,
@@ -821,6 +822,17 @@ pub fn build_router_with_modules() {
             "fn runtime_router(",
             "/api/v1/comm",
         ));
+        // The forwarding router is the same comm surface with another back
+        // end; it is not mounted, and must not register a route the catalog
+        // does not already have.
+        let forwarded = parsed_routes(
+            source_of(&files, "crates/agent24-comm/src/forward.rs"),
+            "pub fn http_router(",
+            "/api/v1/comm",
+        );
+        assert!(forwarded.len() >= 16, "forward scan saw only {}", forwarded.len());
+        let extra = forwarded.difference(&comm).collect::<Vec<_>>();
+        assert!(extra.is_empty(), "forwarded routes not in the comm catalog: {extra:?}");
         let violations = registration_violations(&files);
         assert!(
             violations.is_empty(),
