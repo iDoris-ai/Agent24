@@ -93,6 +93,12 @@ describe('resolveOperation', () => {
     const mods = parseOsModules(osBody({ operations: [...SIN90_0131_OPERATIONS, { name: 'x', method: 'GET' }] })) as DeclaredModule[]
     expect(mods[0]?.operations).toBeNull()
   })
+
+  it('reads enabled only when the list says true', () => {
+    expect(parseOsModules(osBody())?.[0]?.enabled).toBe(false)
+    expect(parseOsModules(osBody({ enabled: true }))?.[0]?.enabled).toBe(true)
+    expect(parseOsModules(osBody({ enabled: 'true' }))?.[0]?.enabled).toBe(false)
+  })
 })
 
 describe('createModuleOperations', () => {
@@ -104,6 +110,7 @@ describe('createModuleOperations', () => {
     const ops = createModuleOperations(fetchOs, { ttlMs: 1000, now: () => t })
     expect(await ops.resolve('GET', '/api/v1/sin90/today')).toEqual({ ok: false, reason: 'unavailable' })
     expect((await ops.resolve('GET', '/api/v1/sin90/today')).ok).toBe(true)
+    expect(await ops.list()).toEqual([expect.objectContaining({ name: 'sin90', enabled: false })])
     expect((await ops.resolve('GET', '/api/v1/sin90/weeks')).ok).toBe(true)
     expect(fetchOs).toHaveBeenCalledTimes(2)
     t = 1000
@@ -114,5 +121,20 @@ describe('createModuleOperations', () => {
   it('a rejected fetch is unavailable', async () => {
     const ops = createModuleOperations(() => Promise.reject(new Error('down')))
     expect(await ops.resolve('GET', '/api/v1/sin90/today')).toEqual({ ok: false, reason: 'unavailable' })
+    expect(await ops.list()).toBeNull()
+  })
+
+  it('list() does not keep a failed read and then shares the cached list', async () => {
+    let calls = 0
+    const fetchOs = vi.fn(async () => {
+      calls += 1
+      if (calls === 1) return { ok: false as const, status: 503, data: null }
+      return { ok: true as const, status: 200, data: osBody({ enabled: true }) }
+    })
+    const ops = createModuleOperations(fetchOs, { ttlMs: 1000, now: () => 0 })
+    expect(await ops.list()).toBeNull()
+    expect(await ops.list()).toEqual([expect.objectContaining({ name: 'sin90', enabled: true })])
+    expect(await ops.list()).toEqual([expect.objectContaining({ name: 'sin90', enabled: true })])
+    expect(fetchOs).toHaveBeenCalledTimes(2)
   })
 })
