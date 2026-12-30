@@ -16,7 +16,8 @@ import { daemonCliEndpoint, daemonConnection, daemonElevation, getBackendEndpoin
 import { tryDataDir } from '../data-dir'
 import { revealDaemonLog } from '../startup-log'
 import { startupSnapshot } from '../../shared/startup-gate'
-import { findAllowedRoute, proxyError, timeoutFor, withKnowledgeBinding } from '../backend-proxy'
+import { admitProxyRequest, proxyError, timeoutFor, withKnowledgeBinding } from '../backend-proxy'
+import { daemonModuleOperations } from '../daemon-module-operations'
 import { openChatStream } from '../chat-stream'
 import { daemonFloorReader } from '../knowledge-entry-floor'
 import { defaultPublicWebExec, installedAgentReach, parsePublicWebSearchInput, searchPublicWeb } from '../public-web-search'
@@ -707,7 +708,7 @@ export function registerIpcHandlers(options: {
     console.info('[public-web-search]', { elapsed_ms: Math.round(performance.now() - started), result: result.ok ? 'ok' : result.reason })
     return result
   })
-  handle(IpcChannels.BackendProxy, (_event, req: unknown) => {
+  handle(IpcChannels.BackendProxy, async (_event, req: unknown) => {
     if (!isBackendProxyRequest(req)) {
       return proxyError('forbidden', 'valid method and absolute path required')
     }
@@ -725,11 +726,10 @@ export function registerIpcHandlers(options: {
         data: { error: { code: 'presence_channel_private', message: 'The presence channel is not reachable from the renderer' } },
       }
     }
-    // A1: only allowlisted (method, path-template) pairs are forwarded.
-    const route = findAllowedRoute(req.method, req.path)
-    if (!route) {
-      return proxyError('forbidden', `${req.method} ${req.path.split('?')[0]} is not available through the renderer proxy`)
-    }
+    // A1: allowlisted kernel routes, and what the owning module declares.
+    const admitted = await admitProxyRequest(req.method, req.path, daemonModuleOperations)
+    if (!admitted.ok) return admitted.response
+    const route = admitted.route
     // M1: starting or stopping the service while a backup, restore or unlock is
     // in flight would pull the daemon from under it.
     if (sensitiveBusy && req.method === 'POST' && /^\/api\/v1\/comm\/daemon\/(start|stop)$/.test(route.template)) {
