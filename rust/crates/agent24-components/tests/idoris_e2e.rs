@@ -1,4 +1,4 @@
-//! End to end with the real iDoris v0.8.0 release, through the generic resident mechanism
+//! End to end with the real iDoris v0.8.1 release, through the generic resident mechanism
 //! only. Ignored by default; needs `IDORIS0_LOCK` (the full lock, kept outside `locks/`),
 //! `IDORIS0_ARCHIVE` (the release asset) and `IDORIS0_ROOT` (a new, empty scratch
 //! directory). `HOME` and `TMPDIR` of the test process must lie under `IDORIS0_ROOT`: the
@@ -29,15 +29,15 @@ use std::{
 
 const PLATFORM: &str = "darwin-arm64";
 const ID: &str = "idoris";
-const VERSION_DIR: &str = "0.8.0";
+const VERSION_DIR: &str = "0.8.1";
 
 /// The release's files as published (path, bytes, mode, sha256).
 const EXPECTED: &[(&str, u64, u32, &str)] = &[
     (
         "idoris",
-        24_505_184,
+        24_969_424,
         0o755,
-        "48f9da74bee88cf3eafff68da09c9f94ec79a0e07c163689841a5977d91bf75a",
+        "eef6eebdfb3f51a6e7406cda9c6cf0e5c9e95ee31b63afc486d58c87e632dd73",
     ),
     (
         "config/components/omlx.yaml",
