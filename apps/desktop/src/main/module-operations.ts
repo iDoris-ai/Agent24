@@ -33,6 +33,8 @@ export interface DeclaredModule {
   namespace: string
   /** Only `mounted` modules serve requests. */
   mounted: boolean
+  /** What `os.json` says. Absent on the wire counts as off. */
+  enabled: boolean
   /** `null` when the module declares none. */
   operations: DeclaredOperation[] | null
 }
@@ -210,14 +212,14 @@ export function parseOsModules(data: unknown): DeclaredModule[] | null {
   for (const value of modules) {
     if (typeof value !== 'object' || value === null) continue
     const row = value as Record<string, unknown>
-    const { name, namespace, state, operations } = row
+    const { name, namespace, state, enabled, operations } = row
     if (typeof name !== 'string' || typeof namespace !== 'string') continue
     let ops: DeclaredOperation[] | null = null
     if (Array.isArray(operations)) {
       const parsed = operations.map(parseOperation)
       ops = parsed.every((op): op is DeclaredOperation => op !== null) ? parsed : null
     }
-    out.push({ name, namespace, mounted: state === 'mounted', operations: ops })
+    out.push({ name, namespace, mounted: state === 'mounted', enabled: enabled === true, operations: ops })
   }
   return out
 }
@@ -269,6 +271,8 @@ export const OPERATIONS_TTL_MS = 5_000
 
 export interface ModuleOperations {
   resolve: (method: string, requestPath: string) => Promise<ResolvedOperation>
+  /** The cached module list, or null when this read failed. Same cache as `resolve`. */
+  list: () => Promise<DeclaredModule[] | null>
   invalidate: () => void
 }
 
@@ -303,6 +307,7 @@ export function createModuleOperations(
       if (!modules) return { ok: false, reason: 'unavailable' }
       return resolveOperation(modules, method, requestPath)
     },
+    list: () => load(),
     invalidate: () => { cached = null },
   }
 }
