@@ -73,6 +73,7 @@ import type { CreativeViewBounds, CreativeViewResult, DocumentsResults } from '.
 import { CREATIVE_SESSION_PARTITION, CreativeViewRequestFence, classifyCreativeUrl, loadCreativeView } from './creative-view'
 import { DesignService } from './design-service'
 import { createCreativeShutdown } from './creative-quit'
+import { createSignalQuit } from './signal-quit'
 import { AppUpdater } from './app-update'
 import { WeknoraLiteHost, installedWeknoraLiteProgram } from './weknora-lite-host'
 import { WeknoraLiteInstaller } from './weknora-lite-component'
@@ -1477,7 +1478,15 @@ function refreshTray(): void {
         : { label: item.label, enabled: false })]))
 }
 
-const shutdown = createCreativeShutdown({
+function releaseQuitResources(): void {
+  if (trayTimer) { clearInterval(trayTimer); trayTimer = null }
+  stopDaemonReady?.()
+  stopDaemonReady = null
+  agentEarBridge.stop()
+  agentEarLog.stop()
+}
+
+const quitSteps = {
   prepare: () => {
     isQuitting = true
     void presencePoller?.stop()
@@ -1502,20 +1511,37 @@ const shutdown = createCreativeShutdown({
     ])
   },
   cleanup: () => {
-    if (trayTimer) { clearInterval(trayTimer); trayTimer = null }
-    stopDaemonReady?.()
-    stopDaemonReady = null
-    agentEarBridge.stop()
-    agentEarLog.stop()
+    releaseQuitResources()
+    // Own child only. An external / LaunchAgent daemon is disconnected, not killed.
     backendManager.stop()
   },
+}
+
+// SIGTERM / SIGINT: leave the desktop process. Do not run 「完全退出」 (that
+// uninstalls the LaunchAgent). A service daemon stays; only a child this
+// process spawned is reaped, and before-quit must not veto this quit.
+const signalQuit = createSignalQuit({
+  markQuitting: () => { isQuitting = true },
+  prepare: () => quitSteps.prepare(),
+  stopHosted: () => quitSteps.stop(),
+  stopOwnedDaemon: () => backendManager.stop(),
+  serviceMode: () => backendManager.isExternalDaemon(),
+  releaseResources: releaseQuitResources,
   quit: () => app.quit(),
+  exit: (code) => app.exit(code),
 })
+const shutdown = createCreativeShutdown({
+  prepare: () => quitSteps.prepare(),
+  stop: () => quitSteps.stop(),
+  cleanup: () => quitSteps.cleanup(),
+  quit: () => app.quit(),
+}, { bypass: () => signalQuit.exiting() })
 app.on('before-quit', shutdown.beforeQuit)
 // KB-C2-03: app quit is binding-level destruction for the KnowledgeView (U4.8);
 // from here on it refuses to open again (ADR §4: stop new calls, then destroy).
 app.on('before-quit', () => knowledgeView?.shutdown())
 app.on('will-quit', shutdown.willQuit)
+signalQuit.install(process)
 // 准备好的新版本在这里交给换包脚本；退出被取消时不会走到。
 app.on('quit', () => appUpdater?.onQuit())
 
