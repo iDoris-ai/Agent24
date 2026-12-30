@@ -29,6 +29,8 @@ pub struct Spec {
     /// The lock declares `run.secret: stdin`.
     pub secret: bool,
     pub contract: LockContract,
+    /// The lock's `run.ready_flag` and `run.ready_reasons` (J-20).
+    pub ready: Option<(&'static str, &'static [&'static str])>,
 }
 
 /// The lock's `contract`.
@@ -50,6 +52,7 @@ impl Spec {
             install: true,
             secret: false,
             contract: LockContract::Fixture,
+            ready: None,
         }
     }
 }
@@ -159,6 +162,10 @@ fn lock(spec: &Spec, platform: &str, sha256: &str, bytes: usize) -> VerifiedLock
     }
     if spec.secret {
         value["run"]["secret"] = "stdin".into();
+    }
+    if let Some((flag, reasons)) = spec.ready {
+        value["run"]["ready_flag"] = flag.into();
+        value["run"]["ready_reasons"] = reasons.into();
     }
     match &spec.contract {
         LockContract::Fixture => {}

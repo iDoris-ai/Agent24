@@ -8,8 +8,9 @@
 //! (immutable install), `data/` (the component's own files), `component.log`.
 //!
 //! Restart after a crash and the cleanup of a process a previous kernel left are in
-//! [`supervise`]; the launch secret and the contract check at ready in [`secret`]. Not
-//! here yet: `degraded` health sampling, bare-binary assets.
+//! [`supervise`]; the launch secret and the contract check at ready in [`secret`]; the
+//! `ready`/`degraded` breakdown a lock can declare in [`health`]. Not here yet:
+//! bare-binary assets.
 //!
 //! Stopping is by process group ([`stop_group`]). The kernel's other group-stop code
 //! cannot be called from here: `agent24-os-proto`'s `ModuleProcess` only exists for a
@@ -19,6 +20,7 @@
 
 mod call;
 mod content;
+mod health;
 mod launch_env;
 mod path_env;
 mod secret;
@@ -37,6 +39,7 @@ pub use content::{
     ContentCatalog, ContentDownload, ContentError, ContentFailure, ContentItem, ContentItemView,
     ContentStatus,
 };
+pub use health::NOT_READY;
 pub use secret::{CONTRACT_MISMATCH, Endpoint, LaunchSecret, SERVICE_MISMATCH};
 pub use supervise::{
     RESTART_BACKOFF_FIRST, RESTART_BACKOFF_MAX, RESTART_GAVE_UP, RESTART_MAX_FAILURES,
@@ -190,6 +193,8 @@ pub struct ResidentComponent {
     ui: Option<Ui>,
     timing: UsageTiming,
     restart: RestartPolicy,
+    /// How often a running component's ready answer is asked again (J-20).
+    health_poll: Duration,
     usage: Mutex<usage::Usage>,
     opts: ResidentOptions,
     shared: Arc<Mutex<Shared>>,
@@ -270,6 +275,7 @@ impl ResidentComponent {
             lock,
             timing: UsageTiming::default(),
             restart: RestartPolicy::default(),
+            health_poll: health::HEALTH_POLL,
             usage: Mutex::default(),
             opts,
             shared: Arc::new(Mutex::new(Shared {
@@ -786,14 +792,19 @@ impl ResidentComponent {
             return Err(error);
         }
         match self.launch(network).await {
-            Ok((running, port, secret)) => {
+            Ok((running, port, secret, first)) => {
                 *op = Some(running);
                 {
                     // One lock: a crash the watcher sees right after must stay pending,
                     // and the port and the secret of this start appear together.
                     let mut shared = self.shared();
-                    shared.state = ComponentState::Ready;
-                    shared.reason = None;
+                    // The first 2xx answer already says ready or degraded (J-20).
+                    (shared.state, shared.reason) = match first {
+                        Some(health::Health::Degraded(reason)) => {
+                            (ComponentState::Degraded, Some(reason))
+                        }
+                        Some(health::Health::Ready) | None => (ComponentState::Ready, None),
+                    };
                     shared.port = Some(port);
                     shared.secret = secret;
                     shared.restarts.ready();
@@ -885,7 +896,7 @@ impl ResidentComponent {
     async fn launch(
         self: &Arc<Self>,
         network: bool,
-    ) -> Result<(Running, u16, Option<LaunchSecret>), ResidentError> {
+    ) -> Result<(Running, u16, Option<LaunchSecret>, Option<health::Health>), ResidentError> {
         let start = |e: std::io::Error| ResidentError::Start(e.to_string());
         // A record still here means a stop that did not see the group go.
         if self.has_leftover_record() {
@@ -957,12 +968,21 @@ impl ResidentComponent {
             Ok(()) => self.wait_ready(group, port).await,
             Err(e) => Err(e),
         };
-        if let Err(error) = ready {
-            if stop_group(&mut child, group, Instant::now()).await {
-                supervise::remove_record(&base);
+        let first = match ready {
+            Ok(first) => first,
+            Err(error) => {
+                if stop_group(&mut child, group, Instant::now()).await {
+                    supervise::remove_record(&base);
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
+        let health = health::sample(
+            self.shared.clone(),
+            self.run.clone(),
+            port,
+            self.health_poll,
+        );
 
         let (stop, stopped) = oneshot::channel::<Option<Instant>>();
         let shared = self.shared.clone();
@@ -970,6 +990,8 @@ impl ResidentComponent {
         let component = Arc::downgrade(self);
         let task = tokio::spawn(async move {
             tokio::select! {
+                // Never ends by itself; dropped with the process (J-20).
+                () = health => true,
                 // The leader ended on its own. Whatever it left in the group goes too.
                 () = leader_exit(group) => {
                     if stop_group(&mut child, group, Instant::now()).await {
@@ -1008,7 +1030,7 @@ impl ResidentComponent {
                 }
             }
         });
-        Ok((Running { stop, task }, port, secret))
+        Ok((Running { stop, task }, port, secret, first))
     }
 
     /// `run.args` with the lock's template variables filled in. `{content_files}` is
@@ -1035,8 +1057,13 @@ impl ResidentComponent {
     }
 
     /// Poll `ready_http_path` without credentials until 2xx, then check the answer
-    /// against the lock's `contract` (once: a wrong answer does not get better).
-    async fn wait_ready(&self, group: Pid, port: u16) -> Result<(), ResidentError> {
+    /// against the lock's `contract` (once: a wrong answer does not get better). Returns
+    /// what that answer says under the lock's `run.ready_flag` (J-20), if anything.
+    async fn wait_ready(
+        &self,
+        group: Pid,
+        port: u16,
+    ) -> Result<Option<health::Health>, ResidentError> {
         let failed = |reason: &str| ResidentError::Start(reason.to_owned());
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -1052,9 +1079,15 @@ impl ResidentComponent {
             if let Ok(response) = client.get(&url).send().await
                 && response.status().is_success()
             {
-                return secret::check_ready_answer(&self.lock, response)
-                    .await
-                    .map_err(ResidentError::Contract);
+                if self.lock.contract.is_none() && self.run.ready_flag.is_none() {
+                    return Ok(None);
+                }
+                let body = secret::read_capped(response).await;
+                if self.lock.contract.is_some() {
+                    secret::check_ready_body(&self.lock, body.as_deref().unwrap_or_default())
+                        .map_err(ResidentError::Contract)?;
+                }
+                return Ok(body.and_then(|body| health::verdict(&self.run, &body)));
             }
             if Instant::now() >= deadline {
                 return Err(failed("the process did not become ready in time"));

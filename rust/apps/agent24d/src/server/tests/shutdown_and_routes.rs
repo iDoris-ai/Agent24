@@ -37,6 +37,7 @@
         let short = crate::lifecycle::Params {
             drain: Duration::from_millis(100),
             stop_grace: Duration::from_millis(500),
+            ..crate::lifecycle::Params::default()
         };
         assert_eq!(
             short.deadlines(began).calls - began,

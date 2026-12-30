@@ -245,6 +245,50 @@ fn run_section_is_optional_and_checked() {
     assert!(matches!(parse(&value), Err(LockError::Json(_))));
 }
 
+// ---- J-20 ready breakdown, J-21 stop grace cap ----
+
+#[test]
+fn ready_flag_and_reasons_are_optional_and_checked() {
+    let mut value = base();
+    value["run"] = json!({ "form": "resident", "ready_http_path": "/health" });
+    let run = parse(&value).unwrap().run.unwrap();
+    assert_eq!((run.ready_flag, run.ready_reasons.len()), (None, 0));
+    value["run"]["ready_flag"] = json!("ready");
+    value["run"]["ready_reasons"] = json!(["daily_unbound_reason", "phase"]);
+    let run = parse(&value).unwrap().run.unwrap();
+    assert_eq!(run.ready_flag.as_deref(), Some("ready"));
+    assert_eq!(run.ready_reasons, ["daily_unbound_reason", "phase"]);
+    for flag in [json!(""), json!("a b"), json!("a.b"), json!("x".repeat(65))] {
+        let mut bad = value.clone();
+        bad["run"]["ready_flag"] = flag;
+        invalid(&bad, "run.ready_flag");
+    }
+    for reasons in [
+        json!(["a", "b", "c", "d", "e"]),
+        json!([""]),
+        json!(["a/b"]),
+    ] {
+        let mut bad = value.clone();
+        bad["run"]["ready_reasons"] = reasons;
+        invalid(&bad, "run.ready_reasons");
+    }
+    // Reasons without a flag mean nothing.
+    let mut bad = value.clone();
+    bad["run"].as_object_mut().unwrap().remove("ready_flag");
+    invalid(&bad, "run.ready_reasons");
+    value["run"]["ready_flag"] = json!(true);
+    assert!(matches!(parse(&value), Err(LockError::Json(_))));
+}
+
+#[test]
+fn stop_grace_is_at_most_thirty_seconds() {
+    let mut value = base();
+    value["stop_grace_ms"] = json!(STOP_GRACE_MAX_MS);
+    assert_eq!(parse(&value).unwrap().stop_grace_ms, Some(30_000));
+    value["stop_grace_ms"] = json!(STOP_GRACE_MAX_MS + 1);
+    invalid(&value, "stop_grace_ms");
+}
+
 // ---- J-19 `run.env` ----
 
 fn with_env(env: Value) -> Value {

@@ -71,7 +71,14 @@ pub(super) fn install_shutdown_controller(
     // to a supervisor such as launchd (review of SUP-4, round 6).
     // The modules' budgets, read first — no I/O, and a bad value is only a
     // warning (SHUT-1b): the shutdown controller's deadlines follow them.
-    let (params, config_warnings) = crate::lifecycle::Params::from_process_env();
+    let (mut params, config_warnings) = crate::lifecycle::Params::from_process_env();
+    // J-21: a component lock may ask for a longer stop grace than the default. A grace
+    // set in the environment is an explicit override (tests, tuning) and is kept as is.
+    if std::env::var_os(crate::lifecycle::GRACE_ENV).is_none()
+        && std::env::var_os(crate::lifecycle::GRACE_ENV_LEGACY).is_none()
+    {
+        params.lock_stop_grace = crate::component_lifecycle::max_stop_grace();
+    }
     let shutdown = Shutdown::with_params(cancel.clone(), params);
     let idoris_root =
         agent24_idoris::install::default_install_root().map_err(std::io::Error::other)?;
@@ -2682,5 +2689,169 @@ mod resident_shutdown_tests {
             demo.install().await,
             Err(ResidentError::ShuttingDown)
         ));
+    }
+
+    /// The kernel binary next to this test binary (built for this package's own
+    /// integration tests): its hidden subcommand is the install child, as in production.
+    fn kernel_binary() -> std::path::PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        exe.ancestors()
+            .map(|dir| dir.join("agent24d"))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "agent24d is not built above {} (`cargo test -p agent24d` builds it; \
+                     `--bin agent24d` alone does not)",
+                    exe.display()
+                )
+            })
+    }
+
+    /// A stand-in service: records its pid in its data directory, answers 200 `{}`. A
+    /// plain `socketserver.TCPServer` (HTTPServer looks up the host name first, which
+    /// can take seconds on macOS).
+    fn service_archive() -> Vec<u8> {
+        const STUB: &str = r#"import http.server, socketserver, sys
+
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *args):
+        pass
+
+with Server(("127.0.0.1", int(sys.argv[1])), Handler) as server:
+    server.serve_forever()
+"#;
+        // Resolved here: the component's environment is filtered.
+        let python = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import os, sys; print(os.path.realpath(sys.executable))",
+            ])
+            .output()
+            .unwrap();
+        assert!(python.status.success());
+        let python = String::from_utf8(python.stdout).unwrap();
+        let script = format!(
+            "#!/bin/sh\necho $$ >> pids\nexec '{}' -c '{}' \"$2\"\n",
+            python.trim_end(),
+            STUB.replace('\'', "'\\''")
+        );
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        let mut header = tar::Header::new_gnu();
+        header.set_path("service").unwrap();
+        header.set_size(script.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append(&header, script.as_bytes()).unwrap();
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// What one kernel run sees: the compiled-in lock list (here one `background`
+    /// stand-in) over the same data directory, with the archive shipped beside it.
+    fn kernel_registry(root: &std::path::Path, archive: &[u8]) -> Arc<ResidentRegistry> {
+        use sha2::Digest;
+        let platform = agent24_comm::current_platform();
+        let lock = serde_json::json!({
+            "schema": 2, "id": "standin", "version": "v1.0.0",
+            "source": { "repo": "https://github.com/example/standin", "commit": "0123456789abcdef0123456789abcdef01234567" },
+            "signing": { "unsigned": "fixture stand-in" },
+            "assets": { platform.clone(): {
+                "name": "standin-1.0.0.tar.gz", "url": "https://127.0.0.1:1/standin-1.0.0.tar.gz",
+                "bytes": archive.len(), "sha256": format!("{:x}", sha2::Sha256::digest(archive)),
+                "files": ["service"], "executables": ["service"],
+            } },
+            "stop_grace_ms": 2000,
+            "run": { "form": "resident", "args": ["--port", "{port}"], "ready_http_path": "/" },
+            "start": "background",
+            "provides": [], "requires": {},
+        });
+        let lock = VerifiedLock::for_test(ComponentLock::parse(&lock.to_string()).unwrap());
+        let bundled = root.join("bundled");
+        std::fs::create_dir_all(&bundled).unwrap();
+        let name =
+            agent24_components::download::bundled_archive_name(lock.asset_for(&platform).unwrap());
+        std::fs::write(bundled.join(name), archive).unwrap();
+        Arc::new(ResidentRegistry::with_bundled_dir(
+            vec![lock],
+            &ResidentOptions {
+                root: root.join("components"),
+                child_program: kernel_binary(),
+                child_args: vec![crate::component_lifecycle::INSTALL_CHILD_ARG.to_owned()],
+                platform,
+                verifier: Arc::new(agent24_components::sign::Unsigned),
+                ready_timeout: Duration::from_secs(30),
+            },
+            Some(bundled),
+        ))
+    }
+
+    async fn ready_pid(registry: &ResidentRegistry, root: &std::path::Path, runs: usize) -> i32 {
+        let component = registry.get("standin").unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let pids: Vec<i32> = std::fs::read_to_string(root.join("components/standin/data/pids"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| line.trim().parse().unwrap())
+                .collect();
+            if component.status().state == agent24_components::ComponentState::Ready
+                && pids.len() == runs
+            {
+                return pids[runs - 1];
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{:?}, runs {pids:?}",
+                component.status()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn alive(pid: i32) -> bool {
+        rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap()).is_ok()
+    }
+
+    /// SW §4.3: a kernel run brings a `background` component up after ready, its
+    /// shutdown step stops it, and the next kernel run over the same data directory
+    /// brings it up again: a new process, ready. Processes are signalled by pid only.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_background_component_comes_back_with_a_new_process_after_a_kernel_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let archive = service_archive();
+
+        let first = kernel_registry(&root, &archive);
+        let cancel = CancellationToken::new();
+        crate::component_lifecycle::spawn_after_ready(&first, cancel.clone());
+        let old = ready_pid(&first, &root, 1).await;
+        assert!(alive(old));
+        cancel.cancel();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert!(stop_resident_components(&first, deadline).await);
+        assert!(!alive(old), "the shutdown step ended the old process");
+        drop(first);
+
+        let second = kernel_registry(&root, &archive);
+        let cancel = CancellationToken::new();
+        crate::component_lifecycle::spawn_after_ready(&second, cancel.clone());
+        let new = ready_pid(&second, &root, 2).await;
+        assert_ne!(new, old);
+        assert!(alive(new));
+        assert!(second.endpoint("standin").is_some());
+        cancel.cancel();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert!(stop_resident_components(&second, deadline).await);
+        assert!(!alive(new));
     }
 }
