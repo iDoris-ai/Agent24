@@ -1,8 +1,9 @@
 //! Ready breakdown (COMPONENT-SPEC-v1 甲.5, J-20): for a lock that declares
 //! `run.ready_flag`, the `ready_http_path` answer says whether a running component is
 //! `ready` or `degraded`, and why. Asked once at start (the first 2xx answer) and then
-//! every [`HEALTH_POLL`] while the process runs, without credentials. An answer that
-//! cannot be had or read changes nothing: a crash is the process exiting, not this.
+//! every [`HEALTH_POLL`] while the process runs, without credentials. A sample judges
+//! only a 2xx body. A status that is not 2xx, or an answer that cannot be had or read,
+//! changes nothing: a crash is the process exiting, not this.
 //! `degraded` is still running: [`super::ResidentComponent::endpoint`] and calls are
 //! not affected, and it never leads to a restart.
 
@@ -95,6 +96,9 @@ pub(super) async fn sample(shared: Arc<Mutex<Shared>>, run: Run, port: u16, ever
         let Ok(response) = client.get(&url).send().await else {
             continue;
         };
+        if !response.status().is_success() {
+            continue;
+        }
         let Some(body) = super::secret::read_capped(response).await else {
             continue;
         };

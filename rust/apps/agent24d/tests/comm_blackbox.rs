@@ -85,12 +85,17 @@ impl Counter {
                 let mut stream = reader.into_inner();
                 let line = request.lines().next().unwrap_or("");
                 let (status, body, evidence) = if line.starts_with("GET /health ") {
-                    let version = agent24_idoris::IdorisLock::embedded()
-                        .tested_contract_version
-                        .as_str();
+                    // The test's own readiness probe; the gateway no longer reads it.
+                    ("200 OK", json!({"status":"ok"}).to_string(), "")
+                } else if line.starts_with("GET /admin/api/v1/roles ") {
                     (
                         "200 OK",
-                        json!({"service":"idoris","version":"0.5.0-fixture","contract_version":version,"instance_id":"comm","dev_no_key_enabled":false}).to_string(),
+                        json!([
+                            {"role":"daily","aliases":["stub/daily"],"bound_model":"comm5b-stub"},
+                            {"role":"deep","aliases":["stub/deep"],"bound_model":"comm5b-stub"},
+                            {"role":"embed","aliases":["stub/embed"],"bound_model":null}
+                        ])
+                        .to_string(),
                         "",
                     )
                 } else if line.starts_with("GET /counts ") {

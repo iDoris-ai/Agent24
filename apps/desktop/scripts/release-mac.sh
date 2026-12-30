@@ -87,9 +87,12 @@ for f in domain-os.yml bin/sin90; do
 done
 [[ ! -e "$DESKTOP_DIR/.sin90-module/files.json" ]] || die "sin90 模块不应带 files.json（重签后哈希会对不上）"
 
-step "2a3/6 iDoris 核心组件归档（Resources/idoris-component，由 daemon 校验并安装）"
-bash "$DESKTOP_DIR/scripts/stage-idoris-component.sh" "$ARCH"
-[[ "$(find "$DESKTOP_DIR/.idoris-component" -maxdepth 1 -name 'idoris-*.tar.gz' -type f | wc -l | tr -d ' ')" == 1 ]] || die "iDoris staged archive missing"
+step "2a3/6 iDoris 随包归档（Resources/components，按锁校验后给内核安装）"
+node "$DESKTOP_DIR/scripts/stage-bundled-components.mjs" \
+  --lock "$REPO_ROOT/locks/idoris.lock.json" \
+  --platform "darwin-${ARCH}" \
+  --download \
+  --out "$DESKTOP_DIR/.bundled-components"
 
 step "3/6 electron-builder 打包 + 签名（${ARCH}，Hardened Runtime）"
 rm -rf "$DESKTOP_DIR/release"

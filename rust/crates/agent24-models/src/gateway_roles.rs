@@ -144,6 +144,9 @@ pub enum SwitchError {
     /// No answer within [`ROLE_SWITCH_TIMEOUT`] → 504. The switch may still have
     /// happened: read the roles again to learn the binding.
     Timeout,
+    /// The PUT was sent but its answer was lost (connection reset, or a 2xx
+    /// whose body did not arrive whole) → 502 `interrupted`. Read the roles again.
+    Interrupted,
     /// The provider is starting → 503 `starting`.
     Starting(String),
     /// No provider, or it cannot be reached → 503 `unavailable`.
@@ -162,6 +165,7 @@ impl SwitchError {
             Self::LoadFailed { status, .. } => *status,
             Self::PersistFailed | Self::Internal(_) => 500,
             Self::Timeout => 504,
+            Self::Interrupted => 502,
             Self::SupervisorBusy | Self::Starting(_) | Self::Unavailable(_) | Self::Cancelled => {
                 503
             }
@@ -176,6 +180,7 @@ impl SwitchError {
             Self::LoadFailed { code, .. } => code,
             Self::PersistFailed => "role_persist_failed",
             Self::Timeout => "timeout",
+            Self::Interrupted => "interrupted",
             Self::Starting(_) => STARTING,
             Self::Unavailable(_) => UNAVAILABLE,
             Self::Internal(_) => "internal",
@@ -190,7 +195,7 @@ impl SwitchError {
 
     /// The outcome is unknown: read the roles again before telling the user.
     pub fn reread_roles(&self) -> bool {
-        matches!(self, Self::Timeout)
+        matches!(self, Self::Timeout | Self::Interrupted)
     }
 
     fn from_model(error: ModelError) -> Self {
@@ -205,56 +210,106 @@ impl SwitchError {
     }
 }
 
-/// The aliases a chat names its role by.
+/// The aliases calls name their role by. `embed` is set only while the embed
+/// role has a model bound (`bound_model` not null): an alias alone is no model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChatAliases {
     pub(crate) daily: String,
     pub(crate) deep: String,
+    pub(crate) embed: Option<String>,
 }
 
-/// Chat aliases of the last provider origin they were read from. Another origin
-/// (a restart on a new port) reads them again.
+/// What the cached aliases were read from: the provider origin, its label and
+/// a hash of the authorization this start uses. A restart on the same port
+/// comes with a new secret, so its roles are read again.
+fn cache_key(target: &Target) -> CacheKey {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    target.key_bytes().hash(&mut hasher);
+    (
+        target.origin_key(),
+        target.label().to_owned(),
+        hasher.finish(),
+    )
+}
+
+/// Origin, label and authorization hash (see [`cache_key`]).
+type CacheKey = (String, String, u64);
+
+/// Aliases of the last provider they were read from (see [`cache_key`]).
 #[derive(Default)]
-pub(crate) struct AliasCache(Mutex<Option<(String, ChatAliases)>>);
+pub(crate) struct AliasCache(Mutex<Option<(CacheKey, ChatAliases)>>);
 
 impl AliasCache {
-    fn cached(&self, origin: &str) -> Option<ChatAliases> {
-        let guard = self
-            .0
+    fn guard(&self) -> std::sync::MutexGuard<'_, Option<(CacheKey, ChatAliases)>> {
+        self.0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn cached(&self, key: &CacheKey) -> Option<ChatAliases> {
+        self.guard()
             .as_ref()
-            .filter(|(at, _)| at == origin)
+            .filter(|(at, _)| at == key)
             .map(|(_, aliases)| aliases.clone())
     }
 
-    fn store(&self, origin: String, aliases: ChatAliases) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((origin, aliases));
+    fn store(&self, key: CacheKey, aliases: ChatAliases) {
+        *self.guard() = Some((key, aliases));
     }
 
-    /// The aliases for `target`'s origin, read once per origin. Roles that cannot
-    /// be read make this call `starting`.
+    /// Read the roles again on the next call.
+    pub(crate) fn forget(&self) {
+        *self.guard() = None;
+    }
+
+    /// Test seam for [`ModelGateway::preset_aliases`]: any label and authorization
+    /// at `origin` use these aliases.
+    #[cfg(test)]
+    pub(crate) fn preset(&self, origin: &str, aliases: ChatAliases) {
+        *self.guard() = Some(((origin.to_owned(), String::new(), 0), aliases));
+    }
+
+    #[cfg(test)]
+    fn preset_matches(&self, origin: &str) -> Option<ChatAliases> {
+        self.guard()
+            .as_ref()
+            .filter(|((at, label, hash), _)| at == origin && label.is_empty() && *hash == 0)
+            .map(|(_, aliases)| aliases.clone())
+    }
+
+    /// The aliases for `target`, read once per provider start. A roles read
+    /// that the provider refuses or cannot answer is reported as what it is:
+    /// `starting` only when the provider says so.
     pub(crate) async fn resolve(
         &self,
         gateway: &ModelGateway,
         target: &Target,
         cancel: &CancellationToken,
     ) -> Result<ChatAliases, ModelError> {
-        let origin = target.origin_key();
-        if let Some(aliases) = self.cached(&origin) {
+        let key = cache_key(target);
+        if let Some(aliases) = self.cached(&key) {
+            return Ok(aliases);
+        }
+        #[cfg(test)]
+        if let Some(aliases) = self.preset_matches(&key.0) {
             return Ok(aliases);
         }
         let roles = match gateway.roles_at(target, cancel).await {
             Ok(roles) => roles,
             Err(ModelError::Cancelled) => return Err(ModelError::Cancelled),
-            Err(error) if is_starting(&error) => return Err(error),
+            // `starting: …`, `unavailable: unauthorized` and a lost connection
+            // (settled by the caller) keep their meaning.
+            Err(ModelError::Unavailable(message))
+                if starting_message(&message)
+                    || message.starts_with(UNAVAILABLE)
+                    || message == crate::gateway::CONNECTION_LOST =>
+            {
+                return Err(ModelError::Unavailable(message));
+            }
             Err(error) => {
                 tracing::warn!(%error, "model gateway roles could not be read");
-                return Err(starting("roles_unreadable"));
+                return Err(unavailable("roles_unreadable"));
             }
         };
         let alias = |role: &str| {
@@ -268,8 +323,9 @@ impl AliasCache {
         let (Some(daily), Some(deep)) = (alias("daily"), alias("deep")) else {
             return Err(unavailable("role_alias_missing"));
         };
-        let aliases = ChatAliases { daily, deep };
-        self.store(origin, aliases.clone());
+        let embed = bound_model(&roles, "embed").and(alias("embed"));
+        let aliases = ChatAliases { daily, deep, embed };
+        self.store(key, aliases.clone());
         Ok(aliases)
     }
 }
@@ -304,10 +360,13 @@ impl ModelGateway {
                 .get(target.url(path, query))
                 .timeout(GATEWAY_READ_TIMEOUT),
         );
-        let response = self.send_for(request, cancel, "", true).await?;
+        let response = self
+            .send_for(request, cancel, "")
+            .await
+            .map_err(|e| self.settle(e))?;
         read_gateway_json(response, cap, cancel)
             .await
-            .map_err(bad_answer)
+            .map_err(|e| bad_answer(self.settle(e)))
     }
 
     /// `GET /admin/api/v1/roles`: every role with its aliases and bound model.
@@ -368,13 +427,19 @@ impl ModelGateway {
                 .timeout(timeout)
                 .json(&serde_json::json!({ "model": model })),
         );
+        // Whether the PUT reached the provider decides what a failure means: one
+        // that never connected changed nothing; one sent and then lost (timeout,
+        // reset, an unreadable answer) may have switched, so the caller rereads.
         let response = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(SwitchError::Cancelled),
             response = request.send() => match response {
                 Ok(response) => response,
+                Err(error) if error.is_connect() => {
+                    return Err(SwitchError::Unavailable(format!("{UNAVAILABLE}: connection_failed")));
+                }
                 Err(error) if error.is_timeout() => return Err(SwitchError::Timeout),
-                Err(_) => return Err(SwitchError::Unavailable(format!("{UNAVAILABLE}: connection_failed"))),
+                Err(_) => return Err(SwitchError::Interrupted),
             },
         };
         let status = response.status().as_u16();
@@ -383,12 +448,15 @@ impl ModelGateway {
                 .await
                 .map_err(|error| match error {
                     ModelError::Cancelled => SwitchError::Cancelled,
-                    _ => SwitchError::Internal("invalid role switch answer".into()),
+                    // Accepted, but the answer did not arrive whole.
+                    _ => SwitchError::Interrupted,
                 });
         }
-        let fields = error_fields(response, cancel)
-            .await
-            .map_err(|_| SwitchError::Cancelled)?;
+        let fields = match error_fields(response, cancel).await {
+            Ok(fields) => fields,
+            Err(ModelError::Cancelled) => return Err(SwitchError::Cancelled),
+            Err(_) => GatewayError::default(),
+        };
         Err(switch_failure(status, &fields))
     }
 }

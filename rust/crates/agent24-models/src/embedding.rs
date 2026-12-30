@@ -1,21 +1,22 @@
 //! Loopback embedding client (VR-1).
 //!
-//! Production embeddings go to the iDoris slot's current gateway:
-//! `{origin}/v1/embeddings`, with that snapshot's data key. The address and
-//! key are read on every request, so a gateway restart is picked up without
-//! rebuilding the client. An empty or blocked slot fails the call. There is
+//! Production embeddings go to the router's model gateway, found by capability:
+//! `{origin}/v1/embeddings` with this start's authorization and the embed role's
+//! alias. The provider is asked again on every request, so a restart is picked
+//! up without rebuilding the client. A provider that is not ready, or whose embed
+//! role has no model bound, fails the call ("embeddings unavailable"). There is
 //! no direct model path.
 //!
 //! [`EmbeddingClient::direct`] remains for in-process tests of batching. It
 //! is local only because the URL is loopback (no proxy, no redirects). It
 //! does not require a served-locality header.
 //!
-//! iDoris requires `x-idoris-served-locality: loopback` on the response and
-//! sends `X-iDoris-Privacy: local_only`. A missing or different header fails
-//! the call.
+//! The gateway must send `x-idoris-served-locality: loopback` on the response
+//! and is sent `X-iDoris-Privacy: local_only`. A missing or different header
+//! fails the call.
 //!
-//! The model name is `A24_EMBED_MODEL`, default [`DEFAULT_EMBED_MODEL`].
-//! A non-loopback URL fails construction. It is not relabeled and not used.
+//! The model name of the direct path is `A24_EMBED_MODEL`, default
+//! [`DEFAULT_EMBED_MODEL`]. A non-loopback URL fails construction.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,7 +58,7 @@ enum Backend {
         base_url: String,
         api_key: Option<Zeroizing<String>>,
     },
-    /// Live iDoris slot. Resolved on each request.
+    /// The router's model gateway. Resolved on each request.
     Router(Arc<ModelRouter>),
 }
 
@@ -80,26 +81,7 @@ impl EmbeddingClient {
         Self::build(Route::Direct, base_url, Some(api_key.into()), model)
     }
 
-    /// iDoris `/v1/embeddings`. The URL must be a loopback origin (the same
-    /// shape chat accepts) and `api_key` must be a virtual data key (`idk_…`).
-    pub fn gateway(
-        base_url: impl Into<String>,
-        api_key: impl Into<String>,
-        model: impl Into<String>,
-    ) -> Result<Self, ModelError> {
-        let base_url = base_url.into();
-        ensure_gateway_origin(&base_url)?;
-        let api_key = api_key.into();
-        if !api_key.starts_with("idk_") || api_key.len() <= 4 {
-            return Err(ModelError::Provider(
-                "iDoris requires a virtual data key, not an Admin token".into(),
-            ));
-        }
-        Self::build(Route::Gateway, base_url, Some(api_key), model)
-    }
-
-    /// Embeddings follow the router's current iDoris gateway. The slot is
-    /// read again on every request.
+    /// Embeddings follow the router's model gateway, asked again on every request.
     pub fn from_router(router: Arc<ModelRouter>) -> Result<Self, ModelError> {
         let model = resolve_model(std::env::var("A24_EMBED_MODEL"))?;
         let client = http_client()?;
@@ -139,37 +121,37 @@ impl EmbeddingClient {
         Ok(out)
     }
 
-    /// Checks the live gateway without sending an inference request.
-    pub fn check_available(&self) -> Result<(), ModelError> {
+    /// Whether the gateway would take an embedding now: ready, and its embed
+    /// role has a model bound. Sends no inference request (the roles are read
+    /// once per provider start).
+    pub async fn check_available(&self) -> Result<(), ModelError> {
         if let Backend::Router(router) = &self.backend {
-            router.model_gateway()?.embedding_available()?;
+            let cancel = tokio_util::sync::CancellationToken::new();
+            router.model_gateway()?.embed_target(&cancel).await?;
         }
         Ok(())
     }
 
     async fn embed_batch(&self, input: &[&str]) -> Result<Vec<Vec<f32>>, ModelError> {
-        let gateway = match &self.backend {
-            Backend::Router(router) => Some(router.model_gateway()?),
-            Backend::Fixed { .. } => None,
-        };
-        let (route, base_url, api_key) = match (&self.backend, &gateway) {
-            (_, Some(gateway)) => {
-                gateway.embedding_available()?;
-                (
-                    Route::Gateway,
-                    gateway.origin(),
-                    Some(Zeroizing::new(gateway.data_key()?.to_owned())),
-                )
+        let (route, request, model) = match &self.backend {
+            Backend::Router(router) => {
+                let gateway = router.model_gateway()?;
+                let cancel = tokio_util::sync::CancellationToken::new();
+                let (target, alias) = gateway.embed_target(&cancel).await?;
+                let request = target
+                    .authorize(gateway.client().post(target.url("/v1/embeddings", None)))
+                    .header("X-iDoris-Privacy", "local_only");
+                (Route::Gateway, request, alias)
             }
-            (
-                Backend::Fixed {
-                    route,
-                    base_url,
-                    api_key,
-                },
-                _,
-            ) => (*route, base_url.clone(), api_key.clone()),
-            _ => unreachable!("router gateway was acquired above"),
+            Backend::Fixed {
+                route,
+                base_url,
+                api_key,
+            } => (
+                *route,
+                authed(self.client.post(embeddings_url(base_url)), api_key.as_ref()),
+                self.model.clone(),
+            ),
         };
         let input_value = if input.len() == 1 {
             serde_json::Value::String(input[0].to_owned())
@@ -181,20 +163,9 @@ impl EmbeddingClient {
                     .collect(),
             )
         };
-        let model = if route == Route::Gateway {
-            "idoris/embed"
-        } else {
-            self.model.as_str()
-        };
         let body = serde_json::json!({ "model": model, "input": input_value });
-        let mut request = self
-            .client
-            .post(embeddings_url(&base_url))
-            .timeout(self.timeout);
-        if route == Route::Gateway {
-            request = request.header("X-iDoris-Privacy", "local_only");
-        }
-        let response = authed(request, api_key.as_ref())
+        let response = request
+            .timeout(self.timeout)
             .json(&body)
             .send()
             .await
@@ -202,22 +173,18 @@ impl EmbeddingClient {
         if !response.status().is_success() {
             let status = response.status();
             let fields = embed_error_fields(response).await;
-            if status == reqwest::StatusCode::FORBIDDEN
-                && [fields.reason_code.as_deref(), fields.error_type.as_deref()]
-                    .contains(&Some("VIRTUAL_KEY_ROLE_FORBIDDEN"))
-            {
-                if let Some(gateway) = &gateway {
-                    gateway.set_embedding_enabled(false);
-                }
-                return Err(ModelError::Unavailable(
-                    "missing embedding model bge-m3 (VIRTUAL_KEY_ROLE_FORBIDDEN)".into(),
-                ));
+            // A gateway with no embedding engine ready answers 503: embeddings
+            // are unavailable for now, as when no model is bound.
+            if route == Route::Gateway && status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                return Err(crate::gateway_roles::unavailable(&embed_http_error(
+                    status, &fields,
+                )));
             }
             return Err(ModelError::Provider(embed_http_error(status, &fields)));
         }
         if route == Route::Gateway && locality_header(&response)? != Some("loopback") {
             return Err(ModelError::Provider(
-                "iDoris did not attest loopback inference".into(),
+                "the model gateway did not attest loopback inference".into(),
             ));
         }
         let parsed: EmbedResponse = read_embed_json(response).await?;
@@ -382,25 +349,6 @@ fn embeddings_url(base: &str) -> String {
     format!("{}/v1/embeddings", base.trim_end_matches('/'))
 }
 
-/// Chat's iDoris client refuses anything that is not an HTTP(S) origin.
-/// Embeddings use the same rule so a path or query cannot aim the request
-/// somewhere chat would have rejected.
-fn ensure_gateway_origin(url: &str) -> Result<(), ModelError> {
-    let base = reqwest::Url::parse(url)
-        .map_err(|_| ModelError::Provider("invalid iDoris gateway URL".into()))?;
-    if !base.username().is_empty()
-        || base.password().is_some()
-        || base.query().is_some()
-        || base.fragment().is_some()
-        || base.path() != "/"
-    {
-        return Err(ModelError::Provider(
-            "iDoris gateway URL must be a loopback HTTP(S) origin".into(),
-        ));
-    }
-    Ok(())
-}
-
 fn locality_header(response: &reqwest::Response) -> Result<Option<&str>, ModelError> {
     let mut values = response
         .headers()
@@ -411,12 +359,13 @@ fn locality_header(response: &reqwest::Response) -> Result<Option<&str>, ModelEr
     };
     if values.next().is_some() {
         return Err(ModelError::Provider(
-            "iDoris sent a duplicated served-locality header".into(),
+            "the model gateway sent a duplicated served-locality header".into(),
         ));
     }
-    first.to_str().map(Some).map_err(|_| {
-        ModelError::Provider("iDoris served-locality header is not valid UTF-8".into())
-    })
+    first
+        .to_str()
+        .map(Some)
+        .map_err(|_| ModelError::Provider("the served-locality header is not valid UTF-8".into()))
 }
 
 #[derive(Deserialize)]
@@ -502,29 +451,6 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains("not loopback"), "{message}");
         assert!(message.contains("10.0.0.2"), "{message}");
-    }
-
-    #[test]
-    fn idoris_refuses_a_non_origin_and_a_non_virtual_key() {
-        let err = must_fail(
-            EmbeddingClient::gateway("http://10.0.0.2", "idk_fixture", DEFAULT_EMBED_MODEL),
-            "remote iDoris URL",
-        );
-        assert!(err.to_string().contains("not loopback"), "{err}");
-        let err = must_fail(
-            EmbeddingClient::gateway(
-                "http://127.0.0.1:9/extra",
-                "idk_fixture",
-                DEFAULT_EMBED_MODEL,
-            ),
-            "path on the gateway URL",
-        );
-        assert!(err.to_string().contains("origin"), "{err}");
-        let err = must_fail(
-            EmbeddingClient::gateway("http://127.0.0.1:9", "admin-token", DEFAULT_EMBED_MODEL),
-            "admin token",
-        );
-        assert!(err.to_string().contains("virtual data key"), "{err}");
     }
 
     #[test]
@@ -665,8 +591,19 @@ mod tests {
         assert_eq!(batch_json["input"], serde_json::json!(["a", "b"]));
     }
 
+    /// An embedding client on a router whose gateway is at `url` with the embed
+    /// role bound (`fx/embed`).
+    fn gateway_client(url: &str) -> (EmbeddingClient, Arc<ModelRouter>) {
+        let router = Arc::new(ModelRouter::with_defaults(vec![]));
+        publish(&router, url, Some("fx/embed"));
+        let client = EmbeddingClient::from_router(Arc::clone(&router))
+            .unwrap()
+            .with_timeout(Duration::from_secs(5));
+        (client, router)
+    }
+
     #[tokio::test]
-    async fn idoris_requires_the_loopback_locality_header() {
+    async fn the_gateway_requires_the_loopback_locality_header() {
         let vector = embed_json(&[axis(0)], &[0]);
         let (url, server) = serve(vec![
             Scripted {
@@ -686,9 +623,7 @@ mod tests {
             },
         ])
         .await;
-        let client = EmbeddingClient::gateway(&url, "idk_fixture", DEFAULT_EMBED_MODEL)
-            .unwrap()
-            .with_timeout(Duration::from_secs(5));
+        let (client, _router) = gateway_client(&url);
         let missing = client.embed(&["q"]).await.expect_err("no locality header");
         assert!(
             missing.to_string().contains("did not attest loopback"),
@@ -707,33 +642,30 @@ mod tests {
             headers.contains("x-idoris-privacy: local_only"),
             "{headers}"
         );
-        assert!(
-            headers.contains("authorization: bearer idk_fixture"),
-            "{headers}"
-        );
+        assert!(headers.contains("authorization: bearer x"), "{headers}");
+        let body: serde_json::Value = serde_json::from_str(&captured[2].1).unwrap();
+        assert_eq!(body["model"], "fx/embed", "the embed role's alias");
     }
 
-    fn publish(router: &ModelRouter, url: &str) {
-        router.replace_gateway(
-            crate::ModelGateway::from_credentials(
-                url,
-                zeroize::Zeroizing::new("idk_embed_slot".to_owned()),
-            )
-            .unwrap(),
-        );
+    fn publish(router: &ModelRouter, url: &str, embed: Option<&str>) {
+        router.replace_gateway(crate::gateway::tests::fixture_gateway(url, embed));
     }
 
     #[tokio::test]
-    async fn missing_embed_binding_sends_nothing_and_reconnect_recovers() {
+    async fn missing_embed_binding_sends_nothing_and_a_bound_provider_recovers() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let router = Arc::new(ModelRouter::with_defaults(vec![]));
-        publish(&router, &url);
-        router.model_gateway().unwrap().set_embedding_enabled(false);
+        publish(&router, &url, None);
         let client = EmbeddingClient::from_router(Arc::clone(&router)).unwrap();
+        let unbound = client.check_available().await.unwrap_err();
+        assert!(
+            matches!(&unbound, ModelError::Unavailable(message) if message == "unavailable: embedding_unbound"),
+            "{unbound:?}"
+        );
         for _ in 0..3 {
             assert!(
-                matches!(client.embed(&["q"]).await, Err(ModelError::Unavailable(message)) if message.contains("bge-m3"))
+                matches!(client.embed(&["q"]).await, Err(ModelError::Unavailable(message)) if message == "unavailable: embedding_unbound")
             );
         }
         assert!(
@@ -747,40 +679,31 @@ mod tests {
             body: embed_json(&[axis(0)], &[0]),
         }])
         .await;
-        publish(&router, &url);
-        client.check_available().unwrap();
+        publish(&router, &url, Some("fx/embed"));
+        client.check_available().await.unwrap();
         assert_eq!(client.embed(&["q"]).await.unwrap()[0][0], 1.0);
         assert_eq!(server.await.unwrap().len(), 1);
     }
 
     #[tokio::test]
-    async fn forbidden_embed_role_blocks_further_requests_until_reconnect() {
-        for field in ["code", "reason_code", "type"] {
-            let (url, server) = serve(vec![Scripted {
-                status: "403 Forbidden",
-                extra_headers: "",
-                body: serde_json::json!({"error":{field:"VIRTUAL_KEY_ROLE_FORBIDDEN"}}).to_string(),
-            }])
-            .await;
-            let router = Arc::new(ModelRouter::with_defaults(vec![]));
-            publish(&router, &url);
-            let client = EmbeddingClient::from_router(Arc::clone(&router)).unwrap();
-            assert!(matches!(
-                client.embed(&["q"]).await,
-                Err(ModelError::Unavailable(_))
-            ));
-            assert_eq!(server.await.unwrap().len(), 1);
-            // The server is gone: another HTTP call would produce a transport error.
-            assert!(
-                matches!(client.embed(&["q"]).await, Err(ModelError::Unavailable(message)) if message.contains("bge-m3"))
-            );
-            publish(&router, &url);
-            client.check_available().unwrap();
-        }
+    async fn a_gateway_503_means_embeddings_are_unavailable() {
+        let (url, server) = serve(vec![Scripted {
+            status: "503 Service Unavailable",
+            extra_headers: "",
+            body: serde_json::json!({"error":{"type":"local_only_unavailable","reason_code":"engine_not_ready"}}).to_string(),
+        }])
+        .await;
+        let (client, _router) = gateway_client(&url);
+        let error = client.embed(&["q"]).await.unwrap_err();
+        assert!(
+            matches!(&error, ModelError::Unavailable(message) if message.starts_with("unavailable: embeddings HTTP 503")),
+            "{error:?}"
+        );
+        assert_eq!(server.await.unwrap().len(), 1);
     }
 
     #[tokio::test]
-    async fn embeddings_follow_the_current_idoris_slot_and_stop_when_it_is_empty() {
+    async fn embeddings_follow_the_current_gateway_slot_and_stop_when_it_is_empty() {
         let vector = embed_json(&[axis(0)], &[0]);
         let reply = |body: String| Scripted {
             status: "200 OK",
@@ -795,12 +718,12 @@ mod tests {
             .with_timeout(Duration::from_secs(5));
 
         let missing = client.embed(&["q"]).await.expect_err("empty slot");
-        assert!(missing.to_string().contains("iDoris"), "{missing}");
+        assert!(missing.to_string().contains("model gateway"), "{missing}");
 
-        publish(&router, &url_a);
+        publish(&router, &url_a, Some("fx/embed"));
         let first = client.embed(&["q"]).await.unwrap();
         assert_eq!(first[0][0], 1.0);
-        publish(&router, &url_b);
+        publish(&router, &url_b, Some("fx/embed"));
         let second = client.embed(&["q"]).await.unwrap();
         assert_eq!(second[0][0], 1.0);
 
@@ -820,17 +743,17 @@ mod tests {
             captured_a[0]
                 .0
                 .to_ascii_lowercase()
-                .contains("authorization: bearer idk_embed_slot"),
+                .contains("authorization: bearer x"),
             "{}",
             captured_a[0].0
         );
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&captured_a[0].1).unwrap()["model"],
-            "idoris/embed"
+            "fx/embed"
         );
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&captured_b[0].1).unwrap()["model"],
-            "idoris/embed"
+            "fx/embed"
         );
 
         router.block_gateway("gateway blocked");
@@ -927,9 +850,7 @@ mod tests {
             body: vector,
         }])
         .await;
-        let client = EmbeddingClient::gateway(&url, "idk_fixture", DEFAULT_EMBED_MODEL)
-            .unwrap()
-            .with_timeout(Duration::from_secs(5));
+        let (client, _router) = gateway_client(&url);
         let err = client.embed(&["q"]).await.expect_err("duplicate locality");
         assert!(
             err.to_string().contains("duplicated served-locality"),

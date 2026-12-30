@@ -4,7 +4,9 @@ import { useComponentList } from '../components/useComponentList'
 import type { ComponentIsolation, ComponentView } from '../components/componentApi'
 import type { KernelConsentClass } from '../kernel-consent/kernelConsentApi'
 import { packageIntegrityHint } from '../components/packageIntegrity'
+import { findModelGateway } from '../components/idoris/api'
 import { idorisMessages } from '../components/idoris/IdorisPanel.i18n'
+import { gatewayLabelKey } from '../components/idoris/setupHint'
 import { settingsMessages } from '../pages/Settings.i18n'
 import { communicationMessages } from '../pages/comm/Communication.i18n'
 import { voicePanelMessages } from '../pages/voice/VoicePanel.i18n'
@@ -15,10 +17,11 @@ function findComponent(components: readonly ComponentView[], id: string): Compon
   return components.find((item) => item.id === id)
 }
 
-/** Capability card id → the component row that carries its kernel grants. */
+/** Capability card id → the component row that carries its kernel grants.
+ *  localModels is not here: its provider is found by the model-gateway
+ *  capability (SW-5), never by component id. */
 function componentId(id: string): string {
   switch (id) {
-    case 'localModels': return 'idoris'
     case 'communication': return 'hyphae'
     case 'voice': return 'agentear'
     case 'design': return 'open-design'
@@ -48,27 +51,12 @@ export function useCapabilityStatus(active: boolean): CapabilityStatusFn {
 
   const localModels = (component: ComponentView | undefined): string => {
     if (!component) return cap('status.missing')
-    switch (component.state) {
-      case 'absent': return idorisText('state.not_installed')
-      case 'installing': return idorisText('phase.installing')
-      case 'installed': return component.reason === 'not_configured'
-        ? idorisText('state.not_configured')
-        : idorisText('state.installed')
-      case 'starting': return idorisText('state.starting')
-      case 'ready': return `iDoris · ${settingsText('status.connected')}`
-      case 'degraded': return idorisText('state.degraded')
-      case 'stopping': return idorisText('state.stopping')
-      case 'stopped': return idorisText('state.stopped')
-      case 'incompatible': return idorisText('state.incompatible')
-      case 'failed': {
-        const integrity = packageIntegrityHint(component.reason)
-        if (integrity) return integrity
-        return component.reason === 'instance_conflict'
-          ? idorisText('state.instance_conflict')
-          : idorisText('state.failed')
-      }
-      default: return cap('status.state', { state: component.state })
+    if (component.state === 'ready') return settingsText('status.connected')
+    if (component.state === 'failed') {
+      const integrity = packageIntegrityHint(component.reason)
+      if (integrity) return integrity
     }
+    return idorisText(gatewayLabelKey(component))
   }
 
   const communication = (component: ComponentView | undefined): string => {
@@ -141,16 +129,23 @@ export function useCapabilityStatus(active: boolean): CapabilityStatusFn {
     if (!TRACKED.has(id)) return osPackage(id)
     if (list.status === 'idle' || list.status === 'loading') return cap('status.loading')
     if (list.status === 'error') return cap('status.unavailable')
-    if (id === 'localModels') return localModels(findComponent(list.components, 'idoris'))
+    if (id === 'localModels') return localModels(findModelGateway(list.components))
     if (id === 'communication') return communication(findComponent(list.components, 'hyphae'))
     return voice(findComponent(list.components, 'agentear'))
+  }
+
+  // The row a card reads its grants, isolation and consent from. localModels
+  // goes by capability (SW-5); every other card by its component id.
+  const componentFor = (id: string): ComponentView | undefined => {
+    if (list.status !== 'ready') return undefined
+    return id === 'localModels' ? findModelGateway(list.components) : findComponent(list.components, componentId(id))
   }
 
   // Read-only. Empty when the component declared a kernel capability and the
   // mount handed nothing out (Hyphae). Hidden when the row says nothing.
   const grantsFor = (id: string): readonly string[] | undefined => {
     if (!active || list.status !== 'ready') return undefined
-    const component = findComponent(list.components, componentId(id))
+    const component = componentFor(id)
     if (!component || component.kernel_grants === undefined) return undefined
     const declared = component.declared?.kernel ?? []
     if (component.kernel_grants.length === 0 && declared.length === 0) return undefined
@@ -159,12 +154,12 @@ export function useCapabilityStatus(active: boolean): CapabilityStatusFn {
 
   const isolationFor = (id: string): ComponentIsolation | undefined => {
     if (!active || list.status !== 'ready') return undefined
-    return findComponent(list.components, componentId(id))?.isolation
+    return componentFor(id)?.isolation
   }
 
   const consentFor = (id: string): KernelConsentClass | undefined => {
     if (!active || list.status !== 'ready') return undefined
-    return findComponent(list.components, componentId(id))?.kernel_consent
+    return componentFor(id)?.kernel_consent
   }
 
   return Object.assign(status, { grantsFor, isolationFor, consentFor })

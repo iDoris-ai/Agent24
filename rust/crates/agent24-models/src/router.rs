@@ -123,18 +123,14 @@ pub struct Served {
     pub response: CompletionResponse,
 }
 
+/// Why the gateway slot holds no gateway (the development switch was set wrong,
+/// or a test closed it).
 #[derive(Clone)]
-enum GatewayBlocked {
-    Starting,
-    Unavailable(String),
-}
+struct GatewayBlocked(String);
 
 impl GatewayBlocked {
     fn reason(&self) -> &str {
-        match self {
-            Self::Starting => "managed iDoris starting",
-            Self::Unavailable(reason) => reason,
-        }
+        &self.0
     }
 }
 
@@ -142,7 +138,7 @@ type GatewaySnapshot = Option<Result<Arc<crate::ModelGateway>, GatewayBlocked>>;
 
 /// Chat and embeddings have one exit. Shown when that exit is not published.
 pub(crate) fn gateway_not_connected() -> &'static str {
-    "iDoris is not connected. Agent24 sends chat and embeddings only through iDoris. Start the bundled model service, or for development set AGENT24_DEV_IDORIS_URL and AGENT24_DEV_IDORIS_KEY to one iDoris gateway."
+    "unavailable: no model gateway. Agent24 sends chat and embeddings only through the component that provides the model gateway; install and start it, or for development set AGENT24_DEV_IDORIS_URL and AGENT24_DEV_IDORIS_KEY to one gateway."
 }
 
 /// Routes completions across tiered providers with a health/cooldown loop.
@@ -161,7 +157,7 @@ pub struct ModelRouter {
     /// the saved model. Embeddings and deep calls stay on this same gateway.
     ordinary_chat_hold: Arc<Mutex<Option<String>>>,
     /// `from_env` has no direct model chain. An empty provider list then means
-    /// iDoris is missing. [`Self::with_defaults`] stays false so in-process
+    /// the gateway is missing. [`Self::with_defaults`] stays false so in-process
     /// doubles keep the old empty-list behavior.
     gateway_only: bool,
 }
@@ -265,15 +261,7 @@ fn tier_label(t: Tier) -> &'static str {
 }
 
 impl ModelRouter {
-    /// Build from memory credentials; uses exactly the environment-path checks.
-    pub fn from_gateway(url: &str, key: zeroize::Zeroizing<String>) -> Result<Self, String> {
-        let gateway = crate::ModelGateway::from_credentials(url, key)?;
-        let router = Self::with_defaults(Vec::new());
-        router.replace_gateway(gateway);
-        Ok(router)
-    }
-
-    /// Keep managed startup fail-closed until its supervisor and credentials are ready.
+    /// A router whose gateway slot is closed with `reason`.
     pub fn gateway_unavailable(reason: &str) -> Self {
         let router = Self::with_defaults(Vec::new());
         router.block_gateway(reason);
@@ -282,16 +270,10 @@ impl ModelRouter {
 
     pub fn block_gateway(&self, reason: &str) {
         *self.gateway.write().unwrap_or_else(|p| p.into_inner()) =
-            Some(Err(GatewayBlocked::Unavailable(reason.into())));
+            Some(Err(GatewayBlocked(reason.into())));
     }
 
-    /// Wait only while the managed service is starting or restarting.
-    pub fn starting_gateway(&self) {
-        *self.gateway.write().unwrap_or_else(|p| p.into_inner()) =
-            Some(Err(GatewayBlocked::Starting));
-    }
-
-    /// The caller validates health before publishing. Readers retain their own Arc.
+    /// Publish the gateway. Readers retain their own Arc.
     pub fn replace_gateway(&self, gateway: crate::ModelGateway) {
         *self.gateway.write().unwrap_or_else(|p| p.into_inner()) = Some(Ok(Arc::new(gateway)));
     }
@@ -314,45 +296,13 @@ impl ModelRouter {
             .map_err(|blocked| ModelError::Provider(blocked.reason().into()))
     }
 
-    async fn wait_gateway(
-        &self,
-        cancel: &CancellationToken,
-        limit: Duration,
-        probe: bool,
-    ) -> Result<Arc<crate::ModelGateway>, ModelError> {
-        let wait = async {
-            loop {
-                match self.gateway_snapshot() {
-                    Some(Ok(gateway)) => {
-                        if !probe || gateway.check_health(cancel).await.is_ok() {
-                            return Ok(gateway);
-                        }
-                    }
-                    Some(Err(GatewayBlocked::Unavailable(reason)))
-                        if reason.contains("circuit_open") =>
-                    {
-                        return Err(ModelError::Unavailable(
-                            "idoris_unavailable: circuit_open; retry_after=60".into(),
-                        ));
-                    }
-                    Some(Err(GatewayBlocked::Starting)) => {}
-                    Some(Err(GatewayBlocked::Unavailable(reason))) => {
-                        return Err(ModelError::Unavailable(format!(
-                            "idoris_unavailable: {reason}"
-                        )));
-                    }
-                    None => return Err(ModelError::Unavailable("idoris_unavailable".into())),
-                }
-                tokio::select! {
-                    _ = cancel.cancelled() => return Err(ModelError::Cancelled),
-                    _ = tokio::time::sleep(Duration::from_millis(50)) => {},
-                }
-            }
-        };
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err(ModelError::Cancelled),
-            result = tokio::time::timeout(limit, wait) => result.unwrap_or_else(|_| Err(ModelError::Unavailable("idoris_unavailable: readiness_timeout; retry_after=5".into()))),
+    /// The published gateway now, or why there is none. Never waits: the
+    /// gateway itself answers `starting` while its provider is on its way.
+    fn current_gateway(&self) -> Result<Arc<crate::ModelGateway>, ModelError> {
+        match self.gateway_snapshot() {
+            Some(Ok(gateway)) => Ok(gateway),
+            Some(Err(blocked)) => Err(crate::gateway_roles::unavailable(blocked.reason())),
+            None => Err(ModelError::Unavailable(gateway_not_connected().into())),
         }
     }
 
@@ -469,14 +419,14 @@ impl ModelRouter {
         Self::new(providers, Duration::from_secs(2), DEFAULT_MAX_COOLDOWN)
     }
 
-    /// The only production model exit is the iDoris slot.
+    /// The only production model exit is the gateway slot.
     ///
     /// A non-empty `DEFAULT_MODEL` is the saved chat model. It is written onto
     /// a request that does not name one, including through the gateway. Unset,
-    /// the gateway sends the iDoris role name.
+    /// the gateway sends the role alias.
     ///
     /// `AGENT24_DEV_IDORIS_URL` and `AGENT24_DEV_IDORIS_KEY` publish that one
-    /// gateway into the same slot a managed iDoris uses. There is no direct
+    /// gateway into the slot the component registry otherwise fills. There is no direct
     /// provider and no fallback when the slot is empty.
     pub fn from_env() -> Self {
         let mut router = Self::with_defaults(Vec::new());
@@ -592,10 +542,10 @@ impl ModelRouter {
             .await
     }
 
-    /// Carry an admitted lifecycle id on `X-iDoris-Trace-Id` when iDoris accepts it.
+    /// Carry an admitted lifecycle id on `X-iDoris-Trace-Id` when the gateway accepts it.
     /// `X-iDoris-Request-Id` is a fresh idempotency key on every call, with or
     /// without that id. A missing or rejected id omits the trace header.
-    /// Remote providers stay closed (deny-all egress); the iDoris gateway is
+    /// Remote providers stay closed (deny-all egress); the model gateway is
     /// loopback-only, so it never needs an egress grant.
     pub async fn complete_served_with_request_id(
         &self,
@@ -617,7 +567,7 @@ impl ModelRouter {
         .await
     }
 
-    /// Same route as [`Self::complete_served`]. The iDoris gateway streams
+    /// Same route as [`Self::complete_served`]. The model gateway streams
     /// when its contract allows; every other provider emits its whole answer
     /// as one delta. The caller times the first delta on `deltas`.
     pub async fn complete_served_streamed(
@@ -683,10 +633,8 @@ impl ModelRouter {
         }
         if self.gateway_snapshot().is_some() {
             let inference_id = uuid::Uuid::new_v4().to_string();
-            let gateway = self
-                .wait_gateway(cancel, Duration::from_secs(30), false)
-                .await?;
-            let result = call_gateway(
+            let gateway = self.current_gateway()?;
+            return call_gateway(
                 &gateway,
                 profile,
                 req,
@@ -696,37 +644,13 @@ impl ModelRouter {
                 deltas,
             )
             .await;
-            if matches!(&result, Err(ModelError::Unavailable(reason)) if reason == "idoris_connection_lost")
-            {
-                let gateway = self
-                    .wait_gateway(cancel, Duration::from_secs(30), true)
-                    .await?;
-                return call_gateway(
-                    &gateway,
-                    profile,
-                    req,
-                    cancel,
-                    request_id,
-                    &inference_id,
-                    deltas,
-                )
-                .await
-                .map_err(|error| {
-                    if matches!(&error, ModelError::Unavailable(reason) if reason == "idoris_connection_lost") {
-                        ModelError::Unavailable("idoris_unavailable: connection_lost; retry_after=5".into())
-                    } else { error }
-                });
-            }
-            return result;
         }
         if self.gateway_only {
             return Err(ModelError::Unavailable(gateway_not_connected().into()));
         }
-        // iDoris data keys are role-scoped: a concrete model name on the wire
-        // is a role-less request and is refused (403). The gateway therefore
-        // always sends the role alias; the saved default reaches iDoris as the
-        // daily role's binding, not as a per-request model. Only the non-iDoris
-        // path below stamps it.
+        // The gateway always sends the role alias; the saved default reaches it
+        // as the daily role's binding, not as a per-request model. Only the
+        // direct-provider path below stamps it.
         let stamped;
         let req = match (req.model.is_none(), self.default_model()) {
             (true, Some(model)) => {
@@ -851,14 +775,14 @@ impl ModelRouter {
                 },
                 Err(error) => ModelInventory {
                     models: Vec::new(),
-                    failures: vec![format!("idoris-local: {error}")],
+                    failures: vec![format!("model-gateway: {error}")],
                 },
             };
         }
         if self.gateway_only {
             return ModelInventory {
                 models: Vec::new(),
-                failures: vec![format!("idoris-local: {}", gateway_not_connected())],
+                failures: vec![format!("model-gateway: {}", gateway_not_connected())],
             };
         }
         let mut inv = ModelInventory::default();
@@ -1749,11 +1673,11 @@ mod tests {
         }
     }
 
-    /// Child of `from_env_without_idoris_errors`. The parent strips the dev
+    /// Child of `from_env_without_a_gateway_errors`. The parent strips the dev
     /// gateway so this process cannot publish a slot or inherit a laptop URL.
     #[tokio::test]
-    #[ignore = "child process of from_env_without_idoris_errors"]
-    async fn child_from_env_without_idoris() {
+    #[ignore = "child process of from_env_without_a_gateway_errors"]
+    async fn child_from_env_without_a_gateway() {
         let router = ModelRouter::from_env();
         assert!(router.providers.is_empty());
         let err = router
@@ -1768,7 +1692,7 @@ mod tests {
             .await
             .unwrap_err();
         let message = err.to_string();
-        assert!(message.contains("iDoris"), "{message}");
+        assert!(message.contains("no model gateway"), "{message}");
         assert!(matches!(err, ModelError::Unavailable(_)), "{err:?}");
         let inventory = router.models_detailed(&CancellationToken::new()).await;
         assert!(inventory.models.is_empty());
@@ -1777,17 +1701,17 @@ mod tests {
             inventory
                 .failures
                 .iter()
-                .any(|line| line.contains("iDoris")),
+                .any(|line| line.starts_with("model-gateway:")),
             "{inventory:?}"
         );
     }
 
     #[test]
-    fn from_env_without_idoris_errors() {
+    fn from_env_without_a_gateway_errors() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "router::tests::child_from_env_without_idoris",
+                "router::tests::child_from_env_without_a_gateway",
                 "--ignored",
                 "--nocapture",
             ])
@@ -1799,22 +1723,12 @@ mod tests {
         assert!(status.success());
     }
 
-    fn idoris_health_body() -> String {
-        let version = agent24_idoris::IdorisLock::embedded()
-            .tested_contract_version
-            .as_str();
-        format!(
-            r#"{{"service":"idoris","version":"0.5.0","contract_version":"{version}","instance_id":"fixture","dev_no_key_enabled":false}}"#
-        )
-    }
-
-    /// One loopback iDoris: health, then chat. Returns the chat body.
-    fn idoris_chat_stub() -> (String, std::sync::mpsc::Receiver<String>) {
+    /// One loopback gateway that answers chat. Returns the chat body.
+    fn gateway_chat_stub() -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = std::sync::mpsc::channel();
-        let health = idoris_health_body();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -1831,15 +1745,6 @@ mod tests {
                     }
                 }
                 let text = String::from_utf8_lossy(&got);
-                let line = text.lines().next().unwrap_or("");
-                if line.starts_with("GET /health") {
-                    let raw = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{health}",
-                        health.len()
-                    );
-                    let _ = stream.write_all(raw.as_bytes());
-                    continue;
-                }
                 let body = text
                     .split_once("\r\n\r\n")
                     .map(|(_, body)| body.to_owned())
@@ -1857,16 +1762,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_idoris_gateway_sends_the_role_alias_not_the_saved_default() {
-        let (url, bodies) = idoris_chat_stub();
+    async fn the_gateway_sends_the_role_alias_not_the_saved_default() {
+        let (url, bodies) = gateway_chat_stub();
         let router = ModelRouter::with_defaults(vec![]);
-        router.replace_gateway(
-            crate::ModelGateway::from_credentials(
-                &url,
-                zeroize::Zeroizing::new("idk_default_model_fixture".to_owned()),
-            )
-            .unwrap(),
-        );
+        router.replace_gateway(crate::gateway::tests::fixture_gateway(&url, None));
         router.set_default_model("Qwen3-30B");
         let profile = TaskProfile {
             privacy: Privacy::LocalOnly,
@@ -1878,9 +1777,9 @@ mod tests {
             .unwrap();
         let body: serde_json::Value =
             serde_json::from_str(&bodies.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
-        // A concrete name would be a role-less request and a role-scoped key
-        // gets 403; the default reaches iDoris as the daily binding instead.
-        assert_eq!(body["model"], "idoris/daily", "{body}");
+        // A concrete name would be a role-less request; the default reaches
+        // the gateway as the daily binding instead.
+        assert_eq!(body["model"], "fx/daily", "{body}");
 
         let explicit = CompletionRequest {
             model: Some("named-by-caller".to_owned()),
@@ -1893,7 +1792,7 @@ mod tests {
         let body: serde_json::Value =
             serde_json::from_str(&bodies.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
         // Even an explicitly named model goes out as the role alias.
-        assert_eq!(body["model"], "idoris/daily", "{body}");
+        assert_eq!(body["model"], "fx/daily", "{body}");
     }
 
     #[tokio::test]
@@ -2535,159 +2434,5 @@ mod tests {
             .await;
         assert!(inventory.failures.is_empty(), "{:?}", inventory.failures);
         assert_eq!(remote.listings(), 1);
-    }
-}
-
-#[cfg(test)]
-mod ic3a_tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-    #[tokio::test]
-    async fn slot_wait_is_bounded_and_circuit_fails_immediately() {
-        let router = ModelRouter::gateway_unavailable("stopped");
-        router.starting_gateway();
-        let error = router
-            .wait_gateway(&CancellationToken::new(), Duration::from_millis(15), false)
-            .await
-            .err()
-            .unwrap();
-        assert!(
-            matches!(error, ModelError::Unavailable(reason) if reason.contains("readiness_timeout"))
-        );
-        router.block_gateway("idoris_unavailable: circuit_open");
-        let error = tokio::time::timeout(
-            Duration::from_millis(100),
-            router.wait_gateway(&CancellationToken::new(), Duration::from_secs(30), false),
-        )
-        .await
-        .unwrap()
-        .err()
-        .unwrap();
-        assert!(
-            matches!(error, ModelError::Unavailable(reason) if reason.contains("circuit_open"))
-        );
-    }
-
-    #[tokio::test]
-    async fn waiting_request_observes_replacement_and_cancellation() {
-        let router = Arc::new(ModelRouter::gateway_unavailable("stopped"));
-        router.starting_gateway();
-        let waiting = router.clone();
-        let task = tokio::spawn(async move {
-            waiting
-                .wait_gateway(&CancellationToken::new(), Duration::from_secs(1), false)
-                .await
-        });
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        assert!(!task.is_finished(), "restarting must wait for a gateway");
-        router.replace_gateway(
-            crate::ModelGateway::from_credentials(
-                "http://127.0.0.1:9999",
-                zeroize::Zeroizing::new("idk_key".into()),
-            )
-            .unwrap(),
-        );
-        assert!(task.await.unwrap().is_ok());
-        router.starting_gateway();
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        assert!(matches!(
-            router
-                .wait_gateway(&cancel, Duration::from_secs(30), false)
-                .await,
-            Err(ModelError::Cancelled)
-        ));
-    }
-    #[tokio::test]
-    async fn nonstream_connection_close_retries_exactly_once() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        for recover in [true, false] {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
-            let chats = Arc::new(AtomicUsize::new(0));
-            let seen = chats.clone();
-            let request_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let captured = request_ids.clone();
-            let server = tokio::spawn(async move {
-                loop {
-                    let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut bytes = Vec::new();
-                    let mut buf = [0; 4096];
-                    loop {
-                        let n = socket.read(&mut buf).await.unwrap();
-                        if n == 0 {
-                            break;
-                        }
-                        bytes.extend_from_slice(&buf[..n]);
-                        if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                            let headers = String::from_utf8_lossy(&bytes[..end]);
-                            let size = headers
-                                .lines()
-                                .find_map(|l| {
-                                    l.to_ascii_lowercase()
-                                        .strip_prefix("content-length: ")
-                                        .and_then(|s| s.parse::<usize>().ok())
-                                })
-                                .unwrap_or(0);
-                            if bytes.len() >= end + 4 + size {
-                                break;
-                            }
-                        }
-                    }
-                    let health = bytes.starts_with(b"GET /health ");
-                    let body = if health {
-                        serde_json::json!({"service":"idoris","version":"0.5.0","contract_version":"1.2.0","instance_id":"fixture","dev_no_key_enabled":false}).to_string()
-                    } else {
-                        let headers = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
-                        let id = headers
-                            .lines()
-                            .find_map(|line| line.strip_prefix("x-idoris-request-id: "))
-                            .unwrap()
-                            .to_owned();
-                        captured.lock().unwrap().push(id);
-                        let call = seen.fetch_add(1, Ordering::SeqCst);
-                        if call == 0 || !recover {
-                            continue;
-                        }
-                        serde_json::json!({"model":"fixture","choices":[{"message":{"role":"assistant","content":"recovered"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}).to_string()
-                    };
-                    let reply = format!(
-                        "HTTP/1.1 200 OK\r\nx-idoris-served-locality: loopback\r\nx-idoris-record-id: recovered\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    socket.write_all(reply.as_bytes()).await.unwrap();
-                }
-            });
-            let router =
-                ModelRouter::from_gateway(&url, zeroize::Zeroizing::new("idk_retry".into()))
-                    .unwrap();
-            let request = CompletionRequest {
-                messages: vec![crate::Msg::user("test")],
-                model: None,
-                tools: vec![],
-                response_format: None,
-                max_tokens: None,
-                temperature: None,
-                disable_thinking: false,
-                headroom_confirmed: false,
-                progress: None,
-            };
-            let result = tokio::time::timeout(
-                Duration::from_secs(5),
-                router.complete(TaskProfile::default(), &request, &CancellationToken::new()),
-            )
-            .await
-            .unwrap();
-            assert_eq!(result.is_ok(), recover);
-            assert_eq!(chats.load(Ordering::SeqCst), 2);
-            let ids = request_ids.lock().unwrap();
-            assert!(!ids[0].is_empty());
-            assert_eq!(
-                ids[0], ids[1],
-                "retry must reuse the inference idempotency key"
-            );
-            server.abort();
-        }
     }
 }

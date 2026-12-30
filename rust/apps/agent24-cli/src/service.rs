@@ -307,15 +307,13 @@ pub fn render_plist(
 /// Config the daemon reads from the environment. launchd gives a LaunchAgent
 /// NONE of the login shell's environment, so without capturing these the 24/7
 /// daemon silently behaves differently from a manually started one.
-pub const PASSTHROUGH_VARS: [&str; 24] = [
+pub const PASSTHROUGH_VARS: [&str; 23] = [
     // MAINT-03: the data root (`daemon.json`, `agent24.db`, `logs/`, the tool
     // workspace). Without it a LaunchAgent-started daemon keeps using
     // `~/.agent24` while the CLI that ran `service install` and the desktop app
     // look in the override directory, so neither ever finds the daemon. Caught
     // by `passthrough_list_matches_what_the_daemon_actually_reads`.
     "AGENT24_DATA_DIR",
-    // The packaged desktop gives the resident daemon its app-carried core archive.
-    "AGENT24_IDORIS_BUNDLE",
     // COMPONENT-SPEC-v1 J-18: the archives shipped with the app for the generic
     // resident services. The daemon copy this plist runs has no app beside it.
     "AGENT24_BUNDLED_COMPONENTS",
@@ -1212,10 +1210,6 @@ mod tests {
         let env = vec![
             ("PATH".to_owned(), "/opt/homebrew/bin:/usr/bin".to_owned()),
             (
-                "AGENT24_IDORIS_BUNDLE".to_owned(),
-                "/App/Resources/idoris-component".to_owned(),
-            ),
-            (
                 "AGENT24_BUNDLED_RESOURCES".to_owned(),
                 "/App/Resources".to_owned(),
             ),
@@ -1224,7 +1218,6 @@ mod tests {
         assert!(p.contains("<key>EnvironmentVariables</key>"));
         assert!(p.contains("<key>PATH</key>"));
         assert!(p.contains("<string>/opt/homebrew/bin:/usr/bin</string>"));
-        assert!(p.contains("<key>AGENT24_IDORIS_BUNDLE</key>"));
         assert!(p.contains("<key>AGENT24_BUNDLED_RESOURCES</key>"));
         assert!(p.contains("<string>/App/Resources</string>"));
         assert!(PASSTHROUGH_VARS.contains(&"AGENT24_BUNDLED_RESOURCES"));
@@ -1398,9 +1391,6 @@ mod tests {
                                 // a LaunchAgent plist (the key is a secret).
                                     | "AGENT24_DEV_IDORIS_URL"
                                     | "AGENT24_DEV_IDORIS_KEY"
-                                // Unsigned development registration settings.
-                                    | "AGENT24_DEV_ALLOW_UNSIGNED_IDORIS"
-                                    | "AGENT24_IDORIS_S2_BIN"
                             )
                         {
                             found.push(name);

@@ -280,8 +280,7 @@ enum ChildReply {
 
 /// The host supplies its own executable and hidden-subcommand arguments.
 /// The host binary (agent24d) dispatches that subcommand directly to
-/// `run_install_child`, before starting threads or loading credentials; the
-/// tiny binary in agent24-idoris is the integration-test adapter, not a launcher.
+/// `run_install_child`, before starting threads or loading credentials.
 pub async fn install_locked_asset(
     lock: &ComponentLock,
     platform: &str,

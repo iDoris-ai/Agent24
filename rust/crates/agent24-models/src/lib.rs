@@ -19,9 +19,8 @@ use tokio_util::sync::CancellationToken;
 mod embedding;
 mod gateway;
 mod gateway_roles;
-mod gateway_slot;
 pub use embedding::{DEFAULT_EMBED_MODEL, EMBED_DIMS, EmbeddingClient};
-pub use gateway::{ConnectionVerification, GatewayEvidence, ModelGateway, UpstreamHealth};
+pub use gateway::{EMBEDDING_UNBOUND, GatewayEvidence, ModelGateway};
 pub use gateway_roles::{
     GATEWAY_READ_TIMEOUT, GatewayRole, GatewaySource, GatewayTarget, MODEL_GATEWAY,
     ROLE_SWITCH_TIMEOUT, RoleSwitched, STARTING, SwitchError, UNAVAILABLE, UPSTREAM_STARTING,

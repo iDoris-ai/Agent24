@@ -1,20 +1,19 @@
 //! `GET /api/v1/components` and `POST /api/v1/components/{id}/report` (ADR-038 D5, C3a).
 //!
-//! One status model for every component. The daemon reads the sources it owns (iDoris, the
+//! One status model for every component. The daemon reads the sources it owns (the
 //! Hyphae daemon, attached modules, the Documents package, other domain OS modules, Knowledge,
 //! configured MCP servers and the resident locks). Only ids the identity directory reserves as
 //! desktop-reported accept desktop reports (WeKnora Lite today). WeKnora Lite has no reporter
 //! yet, so that row reads `not_reported`.
-//! The old status routes stay as they are and are not called from here; for iDoris, Hyphae,
-//! attached modules and Documents this route reads the same objects (`IdorisHost`, the comm
-//! daemon supervisor, `AttachRegistry`, `os_reports` + `module_status`) at request time.
+//! The old status routes stay as they are and are not called from here; for Hyphae,
+//! attached modules and Documents this route reads the same objects (the comm daemon
+//! supervisor, `AttachRegistry`, `os_reports` + `module_status`) at request time.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use agent24_domain::http::{error_response, read_body_or_response};
-use agent24_idoris::idoris_host::{Action, State as IdorisState};
 use agent24_os_proto::drain::DrainState;
 use agent24_os_proto::supervisor::Status as Supervised;
 use axum::Json;
@@ -495,38 +494,6 @@ fn render_for(items: &[Item], full: bool, ui: bool) -> Value {
 
 // ---- mappings from the states that existed before D5 ----------------------------------
 
-/// iDoris's lifecycle state. D5's table does not list it; the same definitions apply. An
-/// install in flight is `installing` whatever the stored state says.
-fn from_idoris(
-    state: IdorisState,
-    installing: bool,
-    error: Option<agent24_idoris::idoris_host::Code>,
-) -> (ComponentState, Option<&'static str>) {
-    use ComponentState as S;
-    if installing {
-        return (S::Installing, None);
-    }
-    match state {
-        IdorisState::NotInstalled => (S::Absent, None),
-        IdorisState::NotConfigured => (S::Installed, Some("not_configured")),
-        IdorisState::Stopped => (S::Stopped, None),
-        IdorisState::Starting => (S::Starting, None),
-        IdorisState::Degraded => (S::Degraded, Some("idoris_recovering")),
-        IdorisState::Running => (S::Ready, None),
-        // `ContractMismatch` comes from the supervisor's `/health` check as a whole: a wrong
-        // contract version, but also a wrong `service`, an empty `instance_id` or dev-no-key.
-        // Each means the installed binary is not the one this daemon can drive, so all are
-        // `incompatible` rather than a crash.
-        IdorisState::Failed
-            if error == Some(agent24_idoris::idoris_host::Code::ContractMismatch) =>
-        {
-            (S::Incompatible, Some("component_contract_mismatch"))
-        }
-        IdorisState::Failed => (S::Failed, None),
-        IdorisState::InstanceConflict => (S::Failed, Some("instance_conflict")),
-    }
-}
-
 /// D5's `DrainState` rows, exactly.
 fn from_drain(state: DrainState) -> ComponentState {
     match state {
@@ -670,46 +637,6 @@ fn apply_hyphae_runtime(
 }
 
 // ---- sources ---------------------------------------------------------------------------
-
-async fn idoris_item(state: &AppState) -> Item {
-    let provides = Item::provides_of(&agent24_idoris::IdorisLock::embedded().to_component());
-    let item = Item::new("idoris", Form::Resident, ComponentState::Absent);
-    let Some(host) = state.idoris_host.as_ref() else {
-        return item.with(|i| {
-            i.provides = provides;
-            i.detail = Some(json!({"core": true, "uninstallable": false}));
-            if state.idoris_unavailable {
-                i.state = ComponentState::Failed;
-                i.reason = Some("persistence_failed".into());
-            }
-        });
-    };
-    let status = host.status().await;
-    let installing = match &status.current_operation {
-        Some(id) => host
-            .operation(id)
-            .await
-            .is_ok_and(|op| op.action == Action::Install),
-        None => false,
-    };
-    let (mapped, reason) = from_idoris(status.state, installing, status.last_error);
-    item.with(|i| {
-        i.provides = provides;
-        i.state = mapped;
-        i.version = status.version.clone();
-        i.reason = reason.map(str::to_owned).or_else(|| {
-            status
-                .last_error
-                .and_then(|c| serde_json::to_value(c).ok()?.as_str().map(str::to_owned))
-        });
-        i.detail = Some(json!({
-            "core": true, "uninstallable": false,
-            "data_port": status.data_port, "admin_port": status.admin_port,
-            "roles": status.roles, "current_operation": status.current_operation,
-            "migration_pending": status.migration_pending,
-        }));
-    })
-}
 
 fn hyphae_item(state: &AppState) -> Item {
     // C1b: contract and provides come from the embedded schema-2 lock (ADR-038 §7.4).
@@ -1348,7 +1275,7 @@ fn resident_items(state: &AppState) -> Vec<Item> {
 }
 
 async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
-    let mut items = vec![idoris_item(state).await, hyphae_item(state)];
+    let mut items = vec![hyphae_item(state)];
     items.extend(attach_items(state));
     let reports = state.late_board.reports(&state.os_reports);
     let packages = builtin_packages(&state.identity, has_embedded_catalog);
@@ -1448,7 +1375,9 @@ impl agent24_agent::SkillProviderSource for ComponentProviders<'_> {
             .await;
         items
             .iter()
-            .filter(|item| item.state == ComponentState::Ready)
+            // Degraded still serves: a call it cannot take yet is answered by the
+            // provider itself ("starting"), as for a direct model call (SW-4).
+            .filter(|item| matches!(item.state, ComponentState::Ready | ComponentState::Degraded))
             .filter(|item| {
                 item.provides
                     .iter()

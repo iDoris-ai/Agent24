@@ -28,7 +28,6 @@ agent24-core = { path = "../../crates/agent24-core" }
 # D0-3: `GET /api/v1/decide/profile` only — hardware probe + tier policy,
 # not the decision cascade itself (that is D1, still unwired).
 agent24-decide = { path = "../../crates/agent24-decide" }
-agent24-idoris = { path = "../../crates/agent24-idoris" }
 uuid = { version = "1", features = ["v4"] }
 agent24-hw = { path = "../../crates/agent24-hw" }
 agent24-domain = { path = "../../crates/agent24-domain" }

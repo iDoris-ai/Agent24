@@ -78,15 +78,12 @@ pub struct AppState {
     /// so a downed local provider backs off and a LocalOnly task never leaks.
     pub router: Arc<ModelRouter>,
     pub assistant_admission: Arc<crate::model_callback::ModelAdmission>,
-    pub idoris_host: Option<Arc<agent24_idoris::idoris_host::IdorisHost>>,
-    pub idoris_unavailable: bool,
     /// Where the Hyphae daemon supervisor lives, once `serve` has one (`/api/v1/components`).
     pub comm_slot: Option<Arc<crate::comm_routes::CommDaemonSlot>>,
     /// What the desktop reported about the components it owns (ADR-038 D5).
     pub component_reports: Arc<crate::component_routes::ComponentReports>,
     /// Components the kernel installs, starts and stops by lock (R-43).
     pub resident_components: Arc<agent24_components::ResidentRegistry>,
-    pub managed_idoris: Option<Arc<agent24_idoris::managed_idoris::ManagedIdoris>>,
     pub tools: Arc<agent24_tools::ToolRegistry>,
     /// H2: the user's risk overrides. Held here as well as inside the registry
     /// because the two need the SAME object — the registry resolves against it
@@ -431,9 +428,6 @@ impl AppState {
             mcp_servers: Arc::new(mcp_servers),
             mcp_roster: Arc::new(crate::mcp::McpRoster::default()),
             router,
-            managed_idoris: None,
-            idoris_host: None,
-            idoris_unavailable: false,
             comm_slot: None,
             component_reports: Arc::default(),
             resident_components: Arc::default(),

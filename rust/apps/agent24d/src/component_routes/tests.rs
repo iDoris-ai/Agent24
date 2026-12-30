@@ -163,18 +163,15 @@ async fn the_host_sees_everything_and_desktop_rows_are_absent_until_reported() {
     assert_eq!(
         ids,
         [
-            "idoris",
             "hyphae",
             "documents",
             "knowledge",
             "weknora-lite",
             "ark",
+            "idoris",
             "open-design"
         ]
     );
-    let idoris = find(&body, "idoris");
-    assert_eq!(idoris["form"], "resident");
-    assert_eq!(idoris["provides"][0]["id"], "model-gateway");
     // C1b: the lock's contract travels in the detail. No supervisor means no health book.
     let hyphae = find(&body, "hyphae");
     assert_eq!(hyphae["state"], "absent");
@@ -209,8 +206,9 @@ async fn the_host_sees_everything_and_desktop_rows_are_absent_until_reported() {
         ),
         (Some("absent"), Some("sidecar"), Some("not_reported"))
     );
-    // Both resident locks, on a platform neither has an asset for: listed, not runnable.
-    for id in ["ark", "open-design"] {
+    // The resident locks (SW-4: iDoris is one of them, on the generic row), on a
+    // platform none has an asset for: listed, not runnable.
+    for id in ["ark", "idoris", "open-design"] {
         let row = find(&body, id);
         assert_eq!(
             (
@@ -236,6 +234,48 @@ async fn the_host_sees_everything_and_desktop_rows_are_absent_until_reported() {
     for id in ["knowledge", "open-design", "idoris", "ark"] {
         assert!(find(&body, id)["declared"].is_null(), "{id}");
     }
+}
+
+/// SW-4: iDoris has no row of its own. Where its lock has an asset it is a generic
+/// resident row: state from the registry, provides from the lock (`model-gateway`).
+/// Without the lock in the registry there is no `idoris` row at all.
+#[tokio::test]
+async fn idoris_is_a_generic_resident_row_from_its_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(crate::component_lifecycle::registry_on(
+        "darwin-arm64",
+        dir.path().join("components"),
+    ));
+    let expected = registry.get("idoris").unwrap().status();
+    let (mut state, host) = server_tests::capability_state().await;
+    state.resident_components = Arc::clone(&registry);
+    let app = build_router(state);
+    let (status, body) = call(&app, Method::GET, GET, Some(&host), "").await;
+    assert_eq!(status, StatusCode::OK);
+    let idoris = find(&body, "idoris");
+    assert_eq!(idoris["form"], "resident");
+    assert_eq!(idoris["state"], json!(expected.state), "{idoris}");
+    assert_eq!(idoris["version"], expected.version.as_str());
+    let provides: Vec<_> = idoris["provides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert!(provides.contains(&"model-gateway"), "{idoris}");
+
+    let (mut state, host) = server_tests::capability_state().await;
+    state.resident_components = Arc::default();
+    let app = build_router(state);
+    let (_, body) = call(&app, Method::GET, GET, Some(&host), "").await;
+    assert!(
+        body["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["id"] != "idoris"),
+        "{body}"
+    );
 }
 
 /// The desktop-reported rows come from the identity directory, not from names
@@ -1426,10 +1466,7 @@ async fn other_audiences_get_only_id_version_state_provides() {
         (od["state"].as_str(), od["version"].as_str()),
         (Some("failed"), Some("od1234567"))
     );
-    assert_eq!(
-        find(&redacted, "idoris")["provides"][0]["id"],
-        "model-gateway"
-    );
+    assert_eq!(find(&redacted, "idoris")["state"], "absent");
 
     // No token is 401.
     assert_eq!(
@@ -1744,23 +1781,6 @@ fn the_mapping_rows() {
         assert_eq!(mapped, want, "{process}");
         assert_ne!(mapped, S::Degraded);
     }
-    // iDoris
-    for (state, want) in [
-        (IdorisState::NotInstalled, S::Absent),
-        (IdorisState::NotConfigured, S::Installed),
-        (IdorisState::Stopped, S::Stopped),
-        (IdorisState::Starting, S::Starting),
-        (IdorisState::Running, S::Ready),
-        (IdorisState::Failed, S::Failed),
-        (IdorisState::InstanceConflict, S::Failed),
-    ] {
-        assert_eq!(from_idoris(state, false, None).0, want);
-        assert_eq!(
-            from_idoris(state, true, None).0,
-            S::Installing,
-            "an install in flight wins"
-        );
-    }
     // supervised packages
     assert_eq!(from_supervised(&Supervised::Running).0, S::Ready);
     assert_eq!(from_supervised(&Supervised::Stopped).0, S::Stopped);
@@ -1962,7 +1982,6 @@ async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
     assert_eq!(
         ids,
         [
-            "idoris",
             "hyphae",
             "documents",
             "broken",
@@ -1972,6 +1991,7 @@ async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
             "knowledge",
             "weknora-lite",
             "ark",
+            "idoris",
             "open-design",
             "mcp-bad-00000001",
             "mcp-files",
@@ -2838,6 +2858,40 @@ fn failed_first_samples_stay_starting_then_degrade_on_the_nth() {
     let item = hyphae_with("running", None, armed_probe_of(Some(n)));
     assert_eq!(item.state, S::Degraded);
     assert_eq!(item.reason.as_deref(), Some("relays"));
+}
+
+/// SW-4: a skill run counts a degraded provider as well as a ready one (the
+/// provider answers "starting" itself for a call it cannot take yet); a
+/// stopped one is not counted.
+#[tokio::test]
+async fn skill_providers_count_ready_and_degraded_components() {
+    use ComponentState as S;
+    use agent24_agent::SkillProviderSource as _;
+    let (state, _) = server_tests::capability_state().await;
+    let mut book = health_book(true, 3, false);
+    book.confirmed = false;
+    let mut degraded = hyphae_with("running", None, armed_probe_of(Some(book)));
+    assert_eq!(degraded.state, S::Degraded);
+    degraded.id = "degraded-one".into();
+    let mut ready = hyphae_with("running", None, armed_probe_of(None));
+    ready.state = S::Ready;
+    ready.id = "ready-one".into();
+    let mut stopped = hyphae_with("stopped", None, armed_probe_of(None));
+    assert_eq!(stopped.state, S::Stopped);
+    stopped.id = "stopped-one".into();
+    let capability = degraded.provides[0].id.clone();
+    let providers = ComponentProviders {
+        state: &state,
+        items: tokio::sync::OnceCell::new_with(Some(vec![degraded, ready, stopped])),
+    };
+    let mut chosen: Vec<_> = providers
+        .providers(&capability)
+        .await
+        .into_iter()
+        .map(|p| p.component)
+        .collect();
+    chosen.sort();
+    assert_eq!(chosen, ["degraded-one", "ready-one"]);
 }
 
 #[test]
@@ -5875,26 +5929,6 @@ async fn an_envelope_code_that_underflows_to_zero_is_not_success() {
         let item = knowledge_item(&configured(&fake.base), Instant::now()).await;
         assert_eq!(shown(&item)["state"], "ready", "code {code}");
     }
-}
-
-#[test]
-fn s1_4_idoris_contract_mismatch_is_incompatible() {
-    use agent24_idoris::idoris_host::Code;
-    assert_eq!(
-        from_idoris(IdorisState::Failed, false, Some(Code::ContractMismatch)),
-        (
-            ComponentState::Incompatible,
-            Some("component_contract_mismatch")
-        )
-    );
-    assert_eq!(
-        from_idoris(IdorisState::Failed, true, Some(Code::ContractMismatch)).0,
-        ComponentState::Installing
-    );
-    assert_eq!(
-        from_idoris(IdorisState::Stopped, false, Some(Code::ContractMismatch)).0,
-        ComponentState::Stopped
-    );
 }
 
 #[test]

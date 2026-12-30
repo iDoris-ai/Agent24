@@ -4,7 +4,6 @@ import { render, screen, fireEvent, waitFor, act, within } from '@testing-librar
 import { App, extractDaemonDefaultModel } from './App'
 import { LOCALE_STORAGE_KEY, setLocale } from './i18n'
 import { SETTINGS_TAB_STORAGE_KEY } from './pages/Settings'
-import type { IdorisStatus } from './components/idoris/api'
 
 const mockBackendProxy = vi.fn()
 const mockGetAppVersion = vi.fn()
@@ -588,20 +587,15 @@ describe('App navigation integration', () => {
     }
   })
 
-  it('shows known iDoris and Hyphae status in the center', async () => {
+  it('shows known model-gateway and Hyphae status in the center', async () => {
     mockBackendProxy.mockImplementation(({ path }: { path: string }) => Promise.resolve({ ok: true, status: 200, data:
       path.includes('/approvals?') ? { approvals: [{ id: 'one' }, { id: 'two' }] }
         : path === '/api/v1/components' ? {
           components: [
-            { id: 'idoris', version: '0.4.0', state: 'installed', reason: 'not_configured', form: 'cli', provides: [] },
+            { id: 'idoris', version: '0.4.0', state: 'installed', form: 'cli', provides: [{ id: 'model-gateway' }] },
             { id: 'hyphae', version: '1', state: 'ready', form: 'resident', provides: [] },
           ],
         }
-        : path === '/api/v1/idoris/status' ? {
-          state: 'not_configured', version: '0.4.0', data_port: null, admin_port: null,
-          roles: [], last_error: null, migration_pending: false, last_migration_error: null, current_operation: null, verification: null,
-          budget_suggestion: null, budget_unavailable_reason: 'hardware_memory_unavailable',
-        } satisfies IdorisStatus
         : path === '/api/v1/comm/daemon' ? { ok: true, data: {
           process: { state: 'running', generation: 1, consecutive_failures: 0, reason: null },
           relay_probe: null, catch_up: { state: 'unknown', last_incomplete_at_ms: null },
@@ -612,7 +606,7 @@ describe('App navigation integration', () => {
     // daemon's pending approvals (pages/chat/proactive.test.tsx).
     expect(nav().getByRole('button', { name: 'Assistant' })).toBeInTheDocument()
     center()
-    await waitFor(() => expect(row('Local models').getByText('Installed · not connected')).toBeInTheDocument())
+    await waitFor(() => expect(row('Local models').getByText('Installed')).toBeInTheDocument())
     expect(row('Communication').getByText('Running')).toBeInTheDocument()
   })
 })

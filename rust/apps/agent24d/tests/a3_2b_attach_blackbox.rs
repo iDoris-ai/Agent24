@@ -1324,10 +1324,14 @@ while True:
             out = b'{"error":{"message":"no embeddings","type":"not_found"}}'
             conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: %d\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n%s" % (len(out), out))
             continue
-        # Health and inventory are not chat. Logging them would inflate
+        # Roles and inventory are not chat. Logging them would inflate
         # request_count, and hanging them would freeze the call before chat.
-        if request_line.startswith("GET /health"):
-            out = b'{"service":"idoris","version":"0.5.0-fixture","contract_version":"__CONTRACT__","instance_id":"stub","dev_no_key_enabled":false}'
+        if request_line.startswith("GET /admin/api/v1/roles"):
+            out = json.dumps([
+                {"role": "daily", "aliases": ["stub/daily"], "bound_model": model_id},
+                {"role": "deep", "aliases": ["stub/deep"], "bound_model": model_id},
+                {"role": "embed", "aliases": ["stub/embed"], "bound_model": None},
+            ]).encode()
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n%s" % (len(out), out))
             continue
         if request_line.startswith("GET /v1/models"):
@@ -1397,15 +1401,9 @@ impl Stub {
 
 fn start_stub(control_dir: &Path, model_id: &str) -> Stub {
     std::fs::create_dir_all(control_dir).unwrap();
-    let script = STUB_SCRIPT.replace(
-        "__CONTRACT__",
-        agent24_idoris::IdorisLock::embedded()
-            .tested_contract_version
-            .as_str(),
-    );
     let mut child = Command::new("python3")
         .args(["-I", "-S", "-c"])
-        .arg(script)
+        .arg(STUB_SCRIPT)
         .arg(control_dir)
         .arg(model_id)
         .env_clear()

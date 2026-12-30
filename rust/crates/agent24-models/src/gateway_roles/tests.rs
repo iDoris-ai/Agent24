@@ -20,6 +20,8 @@ use crate::router::{Complexity, TaskProfile};
 use crate::{CompletionRequest, Msg, ToolSpec};
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// The secret of a later start on the same port (the fake takes both).
+const SECRET2: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
 #[derive(Clone)]
 enum Chat {
@@ -40,6 +42,7 @@ struct Fake {
     put_delay: Arc<Mutex<Duration>>,
     puts: Arc<Mutex<Vec<(String, Value)>>>,
     queries: Arc<Mutex<Vec<String>>>,
+    embed_bodies: Arc<Mutex<Vec<Value>>>,
 }
 
 fn roles_body(prefix: &str) -> Value {
@@ -60,7 +63,7 @@ async fn guard(State(fake): State<Fake>, request: Request, next: Next) -> Respon
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    if auth != format!("Bearer {SECRET}") {
+    if auth != format!("Bearer {SECRET}") && auth != format!("Bearer {SECRET2}") {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let host = headers
@@ -125,6 +128,23 @@ async fn switch(State(fake): State<Fake>, uri: Uri, body: Bytes) -> Response {
     json_response(status, &body)
 }
 
+async fn embeddings(State(fake): State<Fake>, body: Bytes) -> Response {
+    fake.embed_bodies
+        .lock()
+        .unwrap()
+        .push(serde_json::from_slice(&body).unwrap());
+    let mut vector = vec![0.0_f64; crate::EMBED_DIMS];
+    vector[0] = 1.0;
+    (
+        [
+            ("x-idoris-served-locality", "loopback"),
+            ("content-type", "application/json"),
+        ],
+        json!({"data":[{"index":0,"embedding":vector}]}).to_string(),
+    )
+        .into_response()
+}
+
 async fn data(State(fake): State<Fake>, uri: Uri, _headers: HeaderMap) -> Response {
     fake.queries
         .lock()
@@ -150,6 +170,7 @@ async fn fake(prefix: &str) -> Fake {
         put_delay: Arc::new(Mutex::new(Duration::ZERO)),
         puts: Arc::default(),
         queries: Arc::default(),
+        embed_bodies: Arc::default(),
     };
     let app = Router::new()
         .route("/admin/api/v1/roles", get(roles))
@@ -157,6 +178,7 @@ async fn fake(prefix: &str) -> Fake {
         .route("/v1/chat/completions", post(chat))
         .route("/v1/recommendation", get(data))
         .route("/v1/models/local", get(data))
+        .route("/v1/embeddings", post(embeddings))
         .layer(middleware::from_fn_with_state(fake.clone(), guard))
         .with_state(fake.clone());
     tokio::spawn(async move {
@@ -174,12 +196,16 @@ impl GatewaySource for Switchable {
 }
 
 fn ready_at(port: u16, secret: &str) -> GatewayTarget {
+    ready_labelled(port, secret, "fixture-gw")
+}
+
+fn ready_labelled(port: u16, secret: &str, label: &str) -> GatewayTarget {
     let mut value = HeaderValue::from_str(&format!("Bearer {secret}")).unwrap();
     value.set_sensitive(true);
     GatewayTarget::Ready {
         base_url: format!("http://127.0.0.1:{port}"),
         authorization: Some(value),
-        label: "fixture-gw".into(),
+        label: label.into(),
     }
 }
 
@@ -578,10 +604,203 @@ async fn streaming_sends_each_piece_with_the_alias() {
     assert_eq!(a.chat_bodies.lock().unwrap()[1]["stream"], false);
 }
 
-#[test]
-fn embeddings_stay_off_and_the_capability_has_its_name() {
-    let (gateway, _) = capability_gateway(GatewayTarget::Starting("x".into()));
-    assert!(gateway.embedding_available().is_err());
-    assert!(gateway.data_key().is_err());
+#[tokio::test]
+async fn the_capability_has_its_name_and_embeddings_follow_the_provider_state() {
     assert_eq!(MODEL_GATEWAY, "model-gateway");
+    let (gateway, _) = capability_gateway(GatewayTarget::Starting("x".into()));
+    match gateway.embed_target(&CancellationToken::new()).await {
+        Err(error) => assert!(is_starting(&error), "{error:?}"),
+        Ok(_) => panic!("a starting provider takes no embedding"),
+    }
+}
+
+/// G1: the cached aliases belong to one start of one provider. A new secret or
+/// label on the same port reads the roles again, and so does a refused chat.
+#[tokio::test]
+async fn roles_are_read_again_for_a_new_start_on_the_same_port_and_after_a_refusal() {
+    let a = fake("pa").await;
+    let (gateway, source) = capability_gateway(ready_at(a.port, SECRET));
+    chat_once(&gateway, Complexity::Simple).await.unwrap();
+    chat_once(&gateway, Complexity::Simple).await.unwrap();
+    assert_eq!(a.roles_hits.load(Ordering::SeqCst), 1);
+
+    // Restarted on the same port with a new secret.
+    *source.0.lock().unwrap() = ready_at(a.port, SECRET2);
+    chat_once(&gateway, Complexity::Simple).await.unwrap();
+    assert_eq!(a.roles_hits.load(Ordering::SeqCst), 2);
+
+    // Another provider label at the same address.
+    *source.0.lock().unwrap() = ready_labelled(a.port, SECRET2, "other-gw");
+    let served = chat_once(&gateway, Complexity::Simple).await.unwrap();
+    assert_eq!(served.provider, "other-gw-local");
+    assert_eq!(a.roles_hits.load(Ordering::SeqCst), 3);
+
+    // A refused chat may name an alias the provider no longer lists.
+    *a.chat.lock().unwrap() = Chat::Status(400, json!({"error":{"type":"model_not_found"}}));
+    let error = chat_once(&gateway, Complexity::Simple).await.unwrap_err();
+    assert!(
+        matches!(error, ModelError::Rejected { status: 400, .. }),
+        "{error:?}"
+    );
+    assert_eq!(a.roles_hits.load(Ordering::SeqCst), 3);
+    *a.chat.lock().unwrap() = Chat::Json(ANSWER);
+    chat_once(&gateway, Complexity::Simple).await.unwrap();
+    assert_eq!(a.roles_hits.load(Ordering::SeqCst), 4);
+    chat_once(&gateway, Complexity::Simple).await.unwrap();
+    assert_eq!(a.roles_hits.load(Ordering::SeqCst), 4);
+}
+
+/// G2: a provider that restarts during the supervisor_busy backoff is followed:
+/// the retry asks the source again and goes to the new port with the new secret.
+#[tokio::test]
+async fn supervisor_busy_retries_go_where_the_provider_is_now() {
+    let a = fake("pa").await;
+    let b = fake("pb").await;
+    *a.chat.lock().unwrap() = Chat::Status(
+        503,
+        json!({"error":{"type":"local_only_unavailable","reason_code":"supervisor_busy"}}),
+    );
+    let (gateway, source) = capability_gateway(ready_at(a.port, SECRET));
+    let restart = async {
+        while a.chat_bodies.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        *source.0.lock().unwrap() = ready_at(b.port, SECRET2);
+    };
+    let (result, ()) = tokio::join!(chat_once(&gateway, Complexity::Simple), restart);
+    let served = result.unwrap();
+    assert_eq!(served.response.model_id.as_deref(), Some("served-model"));
+    assert_eq!(a.chat_bodies.lock().unwrap().len(), 1);
+    assert_eq!(b.roles_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(b.chat_bodies.lock().unwrap()[0]["model"], "pb/daily");
+}
+
+/// G3: a roles read the provider refuses or cannot answer is unavailable; only
+/// the provider's own "starting" answer is starting.
+#[tokio::test]
+async fn a_roles_read_refused_or_failing_is_unavailable_not_starting() {
+    let a = fake("pa").await;
+    let (gateway, _) = capability_gateway(ready_at(a.port, SECRET));
+    *a.roles.lock().unwrap() = (401, json!({}));
+    let error = chat_once(&gateway, Complexity::Simple).await.unwrap_err();
+    assert!(
+        matches!(&error, ModelError::Unavailable(message) if message == "unavailable: unauthorized"),
+        "{error:?}"
+    );
+    for (status, body) in [
+        (503, json!({})),
+        (
+            503,
+            json!({"error":{"type":"internal","reason_code":"other"}}),
+        ),
+        (500, json!({})),
+        (200, json!({"not": "a list"})),
+    ] {
+        *a.roles.lock().unwrap() = (status, body.clone());
+        let error = chat_once(&gateway, Complexity::Simple).await.unwrap_err();
+        assert!(
+            matches!(&error, ModelError::Unavailable(message) if message == "unavailable: roles_unreadable"),
+            "{status} {body}: {error:?}"
+        );
+        assert!(!is_starting(&error));
+    }
+    assert!(a.chat_bodies.lock().unwrap().is_empty());
+}
+
+/// Reads one HTTP request, then answers `reply` or, with none, hangs up.
+async fn raw_server(reply: Option<&'static [u8]>) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut data = Vec::new();
+        let mut buf = [0_u8; 4096];
+        loop {
+            let n = socket.read(&mut buf).await.unwrap();
+            if n == 0 {
+                return;
+            }
+            data.extend_from_slice(&buf[..n]);
+            if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
+                let len = headers
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if data.len() >= end + 4 + len {
+                    break;
+                }
+            }
+        }
+        if let Some(reply) = reply {
+            socket.write_all(reply).await.unwrap();
+        }
+    });
+    port
+}
+
+/// G4: a PUT that never connected changed nothing; one sent and then lost may
+/// have switched, so the caller reads the roles again.
+#[tokio::test]
+async fn role_switch_tells_a_put_never_sent_from_one_lost() {
+    let cancel = CancellationToken::new();
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = socket.local_addr().unwrap().port();
+    drop(socket);
+    let (gateway, _) = capability_gateway(ready_at(dead, SECRET));
+    let error = gateway.switch_daily("m", &cancel).await.unwrap_err();
+    assert!(matches!(error, SwitchError::Unavailable(_)), "{error:?}");
+    assert!(!error.reread_roles());
+    assert_eq!((error.status(), error.code()), (503, "unavailable"));
+
+    let hangs_up = raw_server(None).await;
+    let (gateway, _) = capability_gateway(ready_at(hangs_up, SECRET));
+    let error = gateway.switch_daily("m", &cancel).await.unwrap_err();
+    assert_eq!(error, SwitchError::Interrupted);
+    assert!(error.reread_roles());
+    assert_eq!((error.status(), error.code()), (502, "interrupted"));
+
+    let garbled = raw_server(Some(
+        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 8\r\nconnection: close\r\n\r\nnot json",
+    ))
+    .await;
+    let (gateway, _) = capability_gateway(ready_at(garbled, SECRET));
+    let error = gateway.switch_daily("m", &cancel).await.unwrap_err();
+    assert_eq!(error, SwitchError::Interrupted);
+    assert!(error.reread_roles());
+}
+
+/// Embeddings need the embed role bound to a model, and name the role's alias.
+#[tokio::test]
+async fn embeddings_need_a_bound_embed_role_and_name_its_alias() {
+    let a = fake("pa").await;
+    let mut roles = roles_body("pa");
+    roles.as_array_mut().unwrap().push(
+        json!({"role":"embed","aliases":["pa/embed"],"catalog_role":true,"bound_model":null}),
+    );
+    *a.roles.lock().unwrap() = (200, roles.clone());
+    let (gateway, source) = capability_gateway(ready_at(a.port, SECRET));
+    let router = Arc::new(crate::router::ModelRouter::with_defaults(vec![]));
+    router.replace_gateway(gateway);
+    let client = crate::EmbeddingClient::from_router(Arc::clone(&router)).unwrap();
+
+    let unbound = |error: &ModelError| matches!(error, ModelError::Unavailable(message) if message == "unavailable: embedding_unbound");
+    let error = client.check_available().await.unwrap_err();
+    assert!(unbound(&error), "{error:?}");
+    let error = client.embed(&["q"]).await.unwrap_err();
+    assert!(unbound(&error), "{error:?}");
+    assert!(a.embed_bodies.lock().unwrap().is_empty());
+
+    // Bound after a restart (a new start reads the roles again).
+    roles[3]["bound_model"] = json!("bge-m3");
+    *a.roles.lock().unwrap() = (200, roles);
+    *source.0.lock().unwrap() = ready_at(a.port, SECRET2);
+    client.check_available().await.unwrap();
+    let vectors = client.embed(&["q"]).await.unwrap();
+    assert_eq!(vectors[0][0], 1.0);
+    let bodies = a.embed_bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["model"], "pa/embed");
 }

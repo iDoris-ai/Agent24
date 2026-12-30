@@ -408,13 +408,31 @@ describe('ChatPage', () => {
     expect(screen.getByText('未发送')).toBeInTheDocument()
   })
 
+  it('treats the kernel\'s starting / unavailable codes as the model service not ready (SW-5)', async () => {
+    mockBackendProxy.mockResolvedValue({
+      ok: false,
+      status: 503,
+      data: { error: { code: 'unavailable', message: 'model service starting' } },
+    })
+
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: 'test' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+
+    await screen.findByText(chatMessages.zh['fail.model'])
+    expect(screen.queryByText(/对话请求失败/)).not.toBeInTheDocument()
+    expect(document.querySelector('.message-detail')).toHaveTextContent('unavailable: model service starting')
+    expect(screen.getByText('未发送')).toBeInTheDocument()
+  })
+
   it('shows the readiness line above the messages when the page is shown', async () => {
-    mockBackendProxy.mockImplementation(async (req: { path: string }) => req.path === '/api/v1/idoris/status'
-      ? { ok: true, status: 200, data: { state: 'failed', version: null, data_port: null, admin_port: null, roles: [], last_error: 'verify_failed', current_operation: null, verification: null, budget_suggestion: null, budget_unavailable_reason: null } }
+    mockBackendProxy.mockImplementation(async (req: { path: string }) => req.path === '/api/v1/components'
+      ? { ok: true, status: 200, data: { components: [{ id: 'gw-1', version: null, state: 'stopped', provides: [{ id: 'model-gateway' }] }] } }
       : { ok: false, status: 404, data: { error: { code: 'not_found' } } })
     const onOpenSettings = vi.fn()
     render(<ChatPage shown onOpenSettings={onOpenSettings} />)
-    expect(await screen.findByText(/本地模型服务还没准备好：本地模型没有通过对话检查。/)).toBeInTheDocument()
+    expect(await screen.findByText(/已停止/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '打开模型设置' }))
     expect(onOpenSettings).toHaveBeenCalledTimes(1)
   })

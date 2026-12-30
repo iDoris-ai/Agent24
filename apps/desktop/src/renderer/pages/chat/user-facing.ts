@@ -41,6 +41,6 @@ export function failureKind(code: string): FailureKind {
   if (code === 'run_cancelled' || code === 'cancelled') return 'cancelled'
   if (code === 'run_timeout' || code === 'timeout') return 'timeout'
   if (code === 'run_not_started' || code === 'backend_not_ready' || code === 'session_unavailable') return 'notStarted'
-  if (/provider|idoris|model/.test(code)) return 'model'
+  if (/provider|idoris|model/.test(code) || code === 'starting' || code === 'unavailable') return 'model'
   return 'other'
 }

@@ -11,7 +11,7 @@ interface Row {
   version: string | null
   state: ComponentState
   reason?: string
-  provides: []
+  provides: { id: string }[]
   kernel_grants?: string[]
   declared?: { kernel: string[]; operations: string[] }
   isolation?: unknown
@@ -31,10 +31,16 @@ function row(id: string, state: ComponentState, reason?: string): Row {
   return { id, version: '1', state, ...(reason ? { reason } : {}), provides: [] }
 }
 
+/** The model-gateway provider row: found by capability (SW-5), so the fixture
+ *  carries the provide whatever id it has. */
+function gatewayRow(state: ComponentState, reason?: string): Row {
+  return { ...row('idoris', state, reason), provides: [{ id: 'model-gateway' }] }
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   setLocale('zh')
-  rows = [row('idoris', 'absent'), row('hyphae', 'stopped'), row('agentear', 'stopped')]
+  rows = [gatewayRow('absent'), row('hyphae', 'stopped'), row('agentear', 'stopped')]
   fail = false
   proxy.mockClear()
   Object.defineProperty(window, 'agent24', {
@@ -45,12 +51,12 @@ afterEach(() => { cleanup(); vi.useRealTimers() })
 
 describe('local model capability status', () => {
   it.each<{ locale: Locale; label: string }>([
-    { locale: 'zh', label: 'iDoris · 已连接' },
-    { locale: 'en', label: 'iDoris · Connected' },
-    { locale: 'th', label: 'iDoris · เชื่อมต่อแล้ว' },
+    { locale: 'zh', label: '已连接' },
+    { locale: 'en', label: 'Connected' },
+    { locale: 'th', label: 'เชื่อมต่อแล้ว' },
   ])('shows ready as connected in $locale through /components', async ({ locale, label }) => {
     setLocale(locale)
-    rows = [row('idoris', 'ready')]
+    rows = [gatewayRow('ready')]
     const { result } = renderHook(() => useCapabilityStatus(true))
     await act(async () => {})
     expect(proxy).toHaveBeenCalledWith({ method: 'GET', path: '/api/v1/components' })
@@ -70,18 +76,19 @@ describe('local model capability status', () => {
   })
 
   it.each<{ state: ComponentState; reason?: string; label: string }>([
-    { state: 'installed', reason: 'not_configured', label: '已安装 · 未连接' },
+    { state: 'installed', reason: 'not_configured', label: '已安装' },
     { state: 'installed', label: '已安装' },
     { state: 'stopped', label: '已停止' },
-    { state: 'starting', label: '正在启动' },
+    { state: 'starting', label: '准备中' },
     { state: 'failed', label: '故障' },
-    { state: 'failed', reason: 'instance_conflict', label: '实例冲突' },
-    { state: 'installing', label: '安装中' },
-    { state: 'degraded', label: '降级运行' },
+    { state: 'failed', reason: 'instance_conflict', label: '故障' },
+    { state: 'installing', label: '准备中' },
+    { state: 'degraded', label: '准备中' },
+    { state: 'degraded', reason: 'engine_not_installed', label: '未安装 oMLX' },
     { state: 'stopping', label: '正在停止' },
     { state: 'incompatible', label: '不兼容' },
   ])('shows the component state $state $reason', async ({ state, reason, label }) => {
-    rows = [row('idoris', state, reason)]
+    rows = [gatewayRow(state, reason)]
     const { result } = renderHook(() => useCapabilityStatus(true))
     await act(async () => {})
     expect(result.current('localModels')).toBe(label)
@@ -94,7 +101,7 @@ describe('local model capability status', () => {
     ['signature_rejected', '发布签名验证失败，请安装可信版本'],
     ['integrity_check_failed', '无法校验包，请检查访问权限后重试'],
   ])('shows the OS package prompt for %s', async (reason, prompt) => {
-    rows = [row('idoris', 'failed', reason)]
+    rows = [gatewayRow('failed', reason)]
     const { result } = renderHook(() => useCapabilityStatus(true))
     await act(async () => {})
     expect(result.current('localModels')).toBe(prompt)
@@ -102,7 +109,7 @@ describe('local model capability status', () => {
 
   it('names every component state instead of falling through', async () => {
     for (const state of COMPONENT_STATES) {
-      rows = [row('idoris', state)]
+      rows = [gatewayRow(state)]
       const { result, unmount } = renderHook(() => useCapabilityStatus(true))
       await act(async () => {})
       expect(result.current('localModels'), state).toEqual(expect.any(String))
@@ -121,10 +128,10 @@ describe('local model capability status', () => {
   })
 
   it('replaces a previous status when a later poll fails', async () => {
-    rows = [row('idoris', 'ready')]
+    rows = [gatewayRow('ready')]
     const { result } = renderHook(() => useCapabilityStatus(true))
     await act(async () => {})
-    expect(result.current('localModels')).toBe('iDoris · 已连接')
+    expect(result.current('localModels')).toBe('已连接')
     fail = true
     await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
     expect(result.current('localModels')).toBe('无法读取状态')

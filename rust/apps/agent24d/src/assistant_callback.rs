@@ -167,7 +167,7 @@ async fn response_value(response: axum::response::Response) -> Result<Value, Rpc
     }
     if value["error"]["code"]
         .as_str()
-        .is_some_and(|c| matches!(c, "idoris_unavailable" | "provider_unavailable"))
+        .is_some_and(|c| matches!(c, "starting" | "unavailable" | "provider_unavailable"))
     {
         return Err(RpcError::application(
             ErrorKind::Unavailable,

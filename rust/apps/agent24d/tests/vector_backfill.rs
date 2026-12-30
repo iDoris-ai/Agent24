@@ -185,8 +185,8 @@ fn handle_conn(
     }
     let request = format!("{header_text}{}", String::from_utf8_lossy(&body));
     let line = request.lines().next().unwrap_or("");
-    if line.starts_with("GET /health ") {
-        let payload = idoris_health();
+    if line.starts_with("GET /admin/api/v1/roles ") {
+        let payload = gateway_roles();
         let _ = write!(
             stream,
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
@@ -256,13 +256,13 @@ fn handle_conn(
     );
 }
 
-fn idoris_health() -> String {
-    let version = agent24_idoris::IdorisLock::embedded()
-        .tested_contract_version
-        .as_str();
-    format!(
-        r#"{{"service":"idoris","version":"0.5.0-fixture","contract_version":"{version}","instance_id":"vector-backfill","dev_no_key_enabled":false}}"#
-    )
+fn gateway_roles() -> String {
+    serde_json::json!([
+        {"role": "daily", "aliases": ["stub/daily"], "bound_model": "stub"},
+        {"role": "deep", "aliases": ["stub/deep"], "bound_model": "stub"},
+        {"role": "embed", "aliases": ["stub/embed"], "bound_model": "bge-m3-mlx-fp16"}
+    ])
+    .to_string()
 }
 
 fn chat_ok() -> String {
@@ -530,7 +530,7 @@ fn without_an_embedding_service_recall_stays_on_keywords() {
     let daemon = start_daemon(&home, stub.port, Duration::from_secs(30));
     wait_stderr(
         &daemon,
-        "vector recall waiting for iDoris",
+        "vector recall waiting for the model gateway",
         Duration::from_secs(10),
     );
     let log = stderr_text(&daemon);

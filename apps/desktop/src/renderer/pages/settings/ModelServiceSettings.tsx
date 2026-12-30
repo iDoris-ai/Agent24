@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useT } from '../../i18n'
-import { localChatModelIds, type IdorisStatus } from '../../components/idoris/api'
+import { localChatModelIds } from '../../components/idoris/api'
+import type { ComponentView } from '../../components/componentApi'
 import { idorisMessages } from '../../components/idoris/IdorisPanel.i18n'
+import { gatewayLabelKey, gatewayTone } from '../../components/idoris/setupHint'
 import { settingsMessages } from '../Settings.i18n'
 import { isChatModelId } from './chatModels'
 import { CHAT_DEFAULT_MODEL_EVENT } from '../../shell-status'
@@ -9,29 +11,6 @@ import IdorisReadiness from '../../components/idoris/IdorisReadiness'
 import { Icon } from '../../components/Icon'
 import { Badge } from '../../ui'
 import { SettingRow, SettingsCard, SettingsGroup, SettingsNotice } from './parts'
-
-const IDORIS_STATE: Record<IdorisStatus['state'], 'state.not_installed' | 'state.not_configured' | 'state.stopped' | 'state.starting' | 'state.recovering' | 'state.running' | 'state.failed' | 'state.instance_conflict'> = {
-  not_installed: 'state.not_installed',
-  not_configured: 'state.not_configured',
-  stopped: 'state.stopped',
-  starting: 'state.starting',
-  degraded: 'state.recovering',
-  running: 'state.running',
-  failed: 'state.failed',
-  instance_conflict: 'state.instance_conflict',
-}
-
-// The status as a tag: state colour on a neutral ground, never gold.
-const IDORIS_TONE: Record<IdorisStatus['state'], 'neutral' | 'success' | 'warning' | 'danger'> = {
-  not_installed: 'neutral',
-  not_configured: 'neutral',
-  stopped: 'neutral',
-  starting: 'warning',
-  degraded: 'warning',
-  running: 'success',
-  failed: 'danger',
-  instance_conflict: 'danger',
-}
 
 const REASONS = {
   tier_below_16gib: 'models.reason.tier_below_16gib',
@@ -93,7 +72,7 @@ export function ModelServiceSettings(): JSX.Element {
   // The daemon rebinds iDoris and waits for the model: up to minutes for a large one, and it
   // answers 409 to a second change meanwhile. One at a time, and say so.
   const [saving, setSaving] = useState<string | null>(null)
-  const [idorisState, setIdorisState] = useState<IdorisStatus['state'] | null>(null)
+  const [gateway, setGateway] = useState<ComponentView | null>(null)
 
   useEffect(() => { void load() }, [])
 
@@ -159,14 +138,14 @@ export function ModelServiceSettings(): JSX.Element {
 
   return (
     <>
-      <IdorisReadiness onState={setIdorisState} />
+      <IdorisReadiness onState={setGateway} />
       <SettingsGroup title={t('service.title')} description={t('service.hint')}>
         <SettingsCard>
           <SettingRow title={t('idoris.heading')}
             control={(
               <span role="status">
-                <Badge tone={idorisState === null ? 'neutral' : IDORIS_TONE[idorisState]}>
-                  {idorisState === null ? t('idoris.unavailable') : idorisT(IDORIS_STATE[idorisState])}
+                <Badge tone={gateway === null ? 'neutral' : gatewayTone(gateway)}>
+                  {gateway === null ? t('idoris.unavailable') : idorisT(gatewayLabelKey(gateway))}
                 </Badge>
               </span>
             )} />
@@ -181,7 +160,7 @@ export function ModelServiceSettings(): JSX.Element {
           </SettingsNotice>
         )}
         <SettingsCard>
-          {listedModels.length === 0 && idorisState !== 'failed' && <p className="set-empty">{t('models.empty')}</p>}
+          {listedModels.length === 0 && gateway?.state !== 'failed' && <p className="set-empty">{t('models.empty')}</p>}
           {listedModels.map((model) => {
             const isActive = active === model
             const recommended = recommendation?.modelId === model ? recommendation : null

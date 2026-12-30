@@ -14,8 +14,8 @@
 //   --download        fetch it from the lock's address and check it the same way
 //   --platform        lock platform key; default: this machine's
 //
-// No release flow calls this yet. To ship a component, run it into a staging directory
-// and add that directory to the mac `extraResources` as `components`.
+// release-mac.sh runs this per lock into apps/desktop/.bundled-components. electron-builder
+// copies that directory to Contents/Resources/components.
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
