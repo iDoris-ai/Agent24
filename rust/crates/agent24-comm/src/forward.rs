@@ -1,15 +1,19 @@
 //! `/comm/*` answered by the provider of the messaging capability over HTTP
-//! ([`crate::client`]) instead of by single-shot CLI runs. Same routes, request
-//! bodies and answers as [`crate::router`], minus `/install` and `/daemon*`
-//! (those stay with the kernel's generic component lifecycle).
+//! ([`crate::client`]) instead of by single-shot CLI runs. Same routes and request
+//! bodies as [`crate::router`], and the same answer shapes, minus `/install` and
+//! `/daemon*` (those stay with the kernel's generic component lifecycle). Where
+//! the provider behaves differently the answer follows the provider (e.g.
+//! `/inbox/pull` is a no-op).
 //!
-//! What is done here and nowhere else: the request checks the CLI router already
-//! made (names, npubs, relay URLs, ids, confirm flags), the renames
-//! (`as`/`from` → `identity`), and the few answer conversions listed per route
-//! (`/history`, `/unlock`, `/relay`, `/identity/import`, `/import`, `/send`).
-//! The key backup is still written by the kernel ([`crate::export`]): the
-//! provider only returns the encrypted text. Fields the provider does not have
-//! are not made up here.
+//! What this file adds on top of forwarding: the request checks the CLI router
+//! already made (names, npubs, relay URLs, ids, confirm flags; the provider has
+//! its own as well), the renames (`as`/`from` → `identity`), and the few answer
+//! conversions listed per route (`/history`, `/unlock`, `/relay`,
+//! `/identity/import`, `/import`, `/send`). The key backup is still written by
+//! the kernel ([`crate::export`]): the provider only returns the encrypted text.
+//! No message, identity or contact data is made up here; the only fixed values
+//! are the old shape's `outbox: 0` / `db_files: []` in `/import`, which the
+//! provider does not report.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

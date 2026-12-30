@@ -939,9 +939,11 @@ pub(crate) fn map_export_failure(error: &str, message: &str, data: Option<Value>
     if message.contains("not found") {
         CommError::NotFound("identity not found".to_owned())
     } else if error == "user_error" {
-        // Hyphae >= 0.28.1 answers a `user_error` WITHOUT reading stdin
-        // for an unencrypted keystore (we only ever have an encrypted
-        // one, so this is unexpected) -- say what it means.
+        // CLI path: Hyphae >= 0.28.1 answers a `user_error` WITHOUT reading
+        // stdin for an unencrypted keystore (the CLI path only ever has an
+        // encrypted one, so this is unexpected) -- say what it means. The HTTP
+        // path checks the request before sending it, so a `user_error` there
+        // is unexpected too; the same text is shown.
         CommError::Invalid(
             "Hyphae refused the export: the keystore must be encrypted for a password-protected backup"
                 .to_owned(),
