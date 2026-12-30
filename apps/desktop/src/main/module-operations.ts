@@ -1,7 +1,8 @@
 // Declared module operations (COMPONENT-SPEC-v1 甲.6 #8), as the desktop reads
 // them from `GET /api/v1/os`. Which module request may be sent, and at which
-// access level, comes from the module's own manifest here, never from a table
-// in the desktop.
+// access level, comes from the module's own manifest here. The one table left
+// in the desktop is the six player writes in backend-proxy.ts, and each of
+// those also needs the module to declare it.
 //
 // The match is a port of the kernel's: `find_operation` and `is_reserved_path`
 // in rust/crates/agent24-domain/src/operation.rs, `canonical_segments` and
