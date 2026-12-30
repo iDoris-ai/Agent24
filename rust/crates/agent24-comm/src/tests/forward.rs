@@ -279,11 +279,13 @@ async fn an_error_envelope_maps_per_the_provider_table() {
     let (status, body) = call(&h.app, "POST", "/identity", Some(json!({"nickname": "me"}))).await;
     assert_eq!((status, body["error"].as_str()), (400, Some("invalid")));
     // A refused kernel bearer is an internal error, not "locked".
-    h.fake.fail("GET /v1/contacts", 401, "auth_error", "bad bearer");
+    h.fake
+        .fail("GET /v1/contacts", 401, "auth_error", "bad bearer");
     let (status, body) = call(&h.app, "GET", "/contact", None).await;
     assert_eq!((status, body["error"].as_str()), (503, Some("unavailable")));
     // A wrong password is 403 upstream and keeps the contract's `locked`.
-    h.fake.fail("POST /v1/unlock", 403, "auth_error", "wrong password");
+    h.fake
+        .fail("POST /v1/unlock", 403, "auth_error", "wrong password");
     let (status, body) = call(
         &h.app,
         "POST",
@@ -293,10 +295,17 @@ async fn an_error_envelope_maps_per_the_provider_table() {
     .await;
     assert_eq!((status, body["error"].as_str()), (423, Some("locked")));
     // No identity and no default one.
-    h.fake
-        .fail("GET /v1/history/conversation", 409, "no_identity", "no default");
+    h.fake.fail(
+        "GET /v1/history/conversation",
+        409,
+        "no_identity",
+        "no default",
+    );
     let (status, body) = call(&h.app, "GET", "/history/conversation?with=bob", None).await;
-    assert_eq!((status, body["error"].as_str()), (409, Some("not_configured")));
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("not_configured"))
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -461,9 +470,7 @@ async fn the_export_gate_stays_held_after_an_upstream_timeout() {
     );
     let out = tempfile::tempdir().unwrap();
     let dest = out.path().join("b.txt");
-    let request = || {
-        json!({"nickname": "me", "path": dest.to_str().unwrap(), "backup_password": "correct horse"})
-    };
+    let request = || json!({"nickname": "me", "path": dest.to_str().unwrap(), "backup_password": "correct horse"});
 
     // The export itself times out (504)...
     let (status, _) = call(&app, "POST", "/identity/export", Some(request())).await;
@@ -569,7 +576,9 @@ async fn import_of_a_first_identity_falls_back_to_default_when_the_readback_fail
         &h.app,
         "POST",
         "/identity/import",
-        Some(json!({"nickname": "me2", "ncryptsec": ncryptsec, "backup_password": "correct horse"})),
+        Some(
+            json!({"nickname": "me2", "ncryptsec": ncryptsec, "backup_password": "correct horse"}),
+        ),
     )
     .await;
     assert_eq!(status, 200, "{body}");
@@ -947,7 +956,10 @@ async fn history_without_any_identity_is_not_configured() {
         json!([{"nickname": "me", "npub": npub_a(), "default": false}]),
     );
     let (status, body) = call(&h.app, "GET", "/history", None).await;
-    assert_eq!((status, body["error"].as_str()), (409, Some("not_configured")));
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("not_configured"))
+    );
     // The inbox is never asked.
     assert!(
         h.fake.seen().iter().all(|s| s.path != "/v1/inbox"),

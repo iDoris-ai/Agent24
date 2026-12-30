@@ -399,7 +399,9 @@ async fn import_identity(
                 .await
                 .ok()
                 .flatten()
-                .map_or(req.default || is_first_identity, |(_, is_default)| is_default);
+                .map_or(req.default || is_first_identity, |(_, is_default)| {
+                    is_default
+                });
             ok(json!({
                 "status": "imported",
                 "nickname": nickname,
@@ -430,7 +432,9 @@ async fn import_identity(
                                 None => None,
                             };
                             let nickname = npub.as_ref().and(named);
-                            ok(json!({"status": "already_present", "nickname": nickname, "npub": npub}))
+                            ok(
+                                json!({"status": "already_present", "nickname": nickname, "npub": npub}),
+                            )
                         }
                         crate::export::ImportFailure::Failed(e) => Err(e),
                     }

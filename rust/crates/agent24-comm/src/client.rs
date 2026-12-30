@@ -175,11 +175,9 @@ pub(crate) fn map_upstream_failure(
         ),
         (409, "no_identity") => CommError::NotConfigured(message.to_owned()),
         (404, "identity_not_found") => CommError::NotFound(message.to_owned()),
-        (409, "nickname_exists") => CommError::Coded(
-            StatusCode::CONFLICT,
-            "nickname_exists",
-            message.to_owned(),
-        ),
+        (409, "nickname_exists") => {
+            CommError::Coded(StatusCode::CONFLICT, "nickname_exists", message.to_owned())
+        }
         _ => map_envelope_failure(error, message, data),
     }
 }
@@ -247,8 +245,8 @@ impl Upstream {
         };
         let body = body
             .map(|mut value| -> Result<Zeroizing<Vec<u8>>, CommError> {
-                let bytes = serde_json::to_vec(&value)
-                    .map_err(|e| CommError::Upstream(e.to_string()))?;
+                let bytes =
+                    serde_json::to_vec(&value).map_err(|e| CommError::Upstream(e.to_string()))?;
                 // `json!` copied every string into the tree; zero those copies
                 // now that the bytes are serialized, so no password copy
                 // outlives the request inside this crate.
