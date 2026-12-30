@@ -651,10 +651,13 @@ app.on('second-instance', () => {
 app.whenReady().then(async () => {
   startupTiming.mark('whenReady')
   if (app.isPackaged && process.platform === 'darwin') {
-    process.env['AGENT24_IDORIS_BUNDLE'] = path.join(process.resourcesPath, 'idoris-component')
     // Archives shipped for the generic resident services (COMPONENT-SPEC-v1 J-18); the
     // service-mode daemon copy only finds them through this.
     process.env['AGENT24_BUNDLED_COMPONENTS'] = path.join(process.resourcesPath, 'components')
+    // Domain packages live in this directory. The service-mode copy is outside
+    // the app and only finds them through this absolute path (`service install`
+    // snapshots it into the LaunchAgent).
+    process.env['AGENT24_BUNDLED_RESOURCES'] = process.resourcesPath
   }
   if (!isPrimaryInstance) return
   // UI language for the tray and native dialogs: English unless the user chose
@@ -821,8 +824,9 @@ app.whenReady().then(async () => {
       ark = null
     }
   }
-  // Loop 9 3c: one installer per process (PR-Daemon #2104); the embedding is the
-  // daemon's embed-only iDoris key, asked for at every launch and kept in memory.
+  // Loop 9 3c: one installer per process (PR-Daemon #2104); the embedding is
+  // asked for at every launch and kept in memory (SW-5: explicitly unavailable
+  // until the kernel's generic embedding forward lands, SW-4b).
   const weknoraLiteInstaller = new WeknoraLiteInstaller()
   let liteEmbeddingProblem: string | null = null
   weknoraLite = new WeknoraLiteHost({
@@ -830,7 +834,7 @@ app.whenReady().then(async () => {
     pageDir: () => knowledgePageDir(app.isPackaged, process.resourcesPath, app.getAppPath()),
     embedding: async () => {
       try {
-        const embedding = await fetchLiteEmbedding(daemonConnection())
+        const embedding = await fetchLiteEmbedding()
         liteEmbeddingProblem = null
         return embedding
       } catch (error) {

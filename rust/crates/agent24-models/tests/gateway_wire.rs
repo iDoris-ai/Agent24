@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+//! The model gateway on the wire, through the development switch
+//! (`AGENT24_DEV_IDORIS_URL` / `_KEY`), which finds the provider the same way
+//! the component registry does: roles first, then the call.
 use agent24_models::{
-    CompletionRequest, ModelGateway, Msg, ResponseFormat, ToolSpec,
+    CompletionRequest, Msg, ResponseFormat, ToolSpec,
     router::{Complexity, ModelRouter, Privacy, TaskProfile},
 };
 use std::{
@@ -51,17 +54,17 @@ async fn endpoint_with_redirect(
                     }
                 }
                 let request = String::from_utf8(bytes).unwrap();
-                let health = request.starts_with("GET /health ");
-                // iDoris enforces key scope: Agent24's key holds roles only, so a
-                // concrete (role-less) model name is 403 VIRTUAL_KEY_ROLE_FORBIDDEN.
+                // The provider's roles: every case answers them, so each case
+                // is about the call alone.
+                let roles = request.starts_with("GET /admin/api/v1/roles ");
+                // Only role aliases are served: a concrete (role-less) model
+                // name is refused.
                 let role_forbidden = request.starts_with("POST ")
                     && request
                         .split_once("\r\n\r\n")
                         .and_then(|(_, b)| serde_json::from_str::<serde_json::Value>(b).ok())
                         .is_some_and(|b| {
-                            !b["model"]
-                                .as_str()
-                                .is_some_and(|m| m.starts_with("idoris/"))
+                            !b["model"].as_str().is_some_and(|m| m.starts_with("gw/"))
                         });
                 let confirmed = request
                     .to_ascii_lowercase()
@@ -73,32 +76,30 @@ async fn endpoint_with_redirect(
                     requests.push(request);
                     requests.iter().filter(|r| r.starts_with("POST ")).count()
                 };
-                let mut body = if health {
-                    serde_json::json!({"service":"idoris","version":"0.3.0","contract_version":agent24_idoris::IdorisLock::embedded().tested_contract_version,"instance_id":"00000000-0000-4000-8000-000000000001","dev_no_key_enabled":false})
-                } else {
-                    serde_json::json!({"model":"fixture-model","choices":[{"message":{"role":"assistant","content":content}}],"usage":{"prompt_tokens":1,"completion_tokens":4,"total_tokens":5}})
-                };
-                if health {
-                    match content {
-                        "wrong-service" => body["service"] = serde_json::json!("unrelated"),
-                        "wrong-contract" => body["contract_version"] = serde_json::json!("0"),
-                        "1.0.0" | "1.0.1" | "1.0.99" => {
-                            body["contract_version"] = serde_json::json!(content)
-                        }
-                        "dev-mode" => body["dev_no_key_enabled"] = serde_json::json!(true),
-                        _ => {}
-                    }
-                } else if content == "missing-model" {
+                if roles {
+                    let body = serde_json::json!([
+                        {"role":"daily","aliases":["gw/daily"],"bound_model":"daily-model"},
+                        {"role":"deep","aliases":["gw/deep"],"bound_model":"deep-model"},
+                    ])
+                    .to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                    return;
+                }
+                let mut body = serde_json::json!({"model":"fixture-model","choices":[{"message":{"role":"assistant","content":content}}],"usage":{"prompt_tokens":1,"completion_tokens":4,"total_tokens":5}});
+                if content == "missing-model" {
                     body.as_object_mut().unwrap().remove("model");
                 }
                 let busy =
                     content.starts_with("busy-") && (content != "busy-success" || attempt <= 2);
-                if !health
-                    && (headroom
-                        || content.starts_with("allocation-")
-                        || content == "wrong-busy-type"
-                        || busy)
-                {
+                let lifecycle_refusal = headroom
+                    || content.starts_with("allocation-")
+                    || content == "wrong-busy-type"
+                    || busy;
+                if lifecycle_refusal {
                     let reason = if busy {
                         "supervisor_busy"
                     } else {
@@ -157,17 +158,10 @@ async fn endpoint_with_redirect(
                 };
                 let status = if role_forbidden {
                     "403 Forbidden"
-                } else if content == "redirect" && !health {
+                } else if content == "redirect" {
                     "307 Temporary Redirect"
-                } else if !health
-                    && (headroom
-                        || content.starts_with("allocation-")
-                        || content == "wrong-busy-type"
-                        || busy)
-                {
+                } else if lifecycle_refusal {
                     "503 Unavailable"
-                } else if health {
-                    "200 OK"
                 } else {
                     match content {
                         "unavailable" => "503 Unavailable",
@@ -218,15 +212,7 @@ async fn configured_gateway_is_the_only_http_target() {
         if case == "cancelled" {
             cancel.cancel();
         }
-        let router = if std::env::var_os("A24_IDORIS_MEMORY").is_some() {
-            ModelRouter::from_gateway(
-                &std::env::var("IDORIS_URL").unwrap(),
-                zeroize::Zeroizing::new(std::env::var("IDORIS_API_KEY").unwrap_or_default()),
-            )
-            .unwrap_or_else(|_| ModelRouter::gateway_unavailable("invalid credentials"))
-        } else {
-            ModelRouter::from_env()
-        };
+        let router = ModelRouter::from_env();
         let result = router
             .complete_served(
                 TaskProfile {
@@ -248,7 +234,7 @@ async fn configured_gateway_is_the_only_http_target() {
                         role,
                         remediation,
                     } => {
-                        assert_eq!(role, "idoris/deep");
+                        assert_eq!(role, "gw/deep");
                         assert_eq!(
                             remediation.as_deref(),
                             Some("Ask the user to confirm reserved memory headroom.")
@@ -256,9 +242,9 @@ async fn configured_gateway_is_the_only_http_target() {
                     }
                     other => panic!("{other:?}"),
                 },
-                // A degraded iDoris's failed-card reason reaches the caller.
+                // A degraded gateway's failed-card reason reaches the caller.
                 "allocation-exceeded" => assert!(
-                    matches!(&result, Err(agent24_models::ModelError::Unavailable(m)) if m == "idoris_unavailable: future_allocation_reason"),
+                    matches!(&result, Err(agent24_models::ModelError::Unavailable(m)) if m == "unavailable: future_allocation_reason"),
                     "{result:?}"
                 ),
                 "allocation-reason-only" | "wrong-busy-type" => assert!(
@@ -294,7 +280,7 @@ async fn configured_gateway_is_the_only_http_target() {
             return;
         }
         let served = result.unwrap();
-        assert_eq!(served.provider, "idoris-local");
+        assert_eq!(served.provider, "dev-local");
         let evidence = served.gateway.as_ref().unwrap();
         assert_eq!(evidence.record_id, "00000000-0000-4000-8000-000000000002");
         assert_eq!(evidence.served_locality, "loopback");
@@ -318,16 +304,8 @@ async fn configured_gateway_is_the_only_http_target() {
             ])
             .env("A24_IDORIS_PROBE_CHILD", "1")
             .env_remove("A24_IDORIS_CASE")
-            .env("IDORIS_URL", gateway.clone())
-            .env(
-                "IDORIS_API_KEY",
-                "idk_1111111111111111111111111111111111111111111111111111111111111111",
-            )
             .env("AGENT24_DEV_IDORIS_URL", gateway.clone())
-            .env(
-                "AGENT24_DEV_IDORIS_KEY",
-                "idk_1111111111111111111111111111111111111111111111111111111111111111",
-            )
+            .env("AGENT24_DEV_IDORIS_KEY", "dev-fixture-secret")
             .env("OMLX_URL", &direct)
             .env("OLLAMA_URL", &direct)
             .env_remove("DEFAULT_MODEL")
@@ -366,15 +344,20 @@ async fn configured_gateway_is_the_only_http_target() {
     assert!(lower.contains("x-idoris-privacy: local_only"));
     assert!(lower.contains("x-idoris-complexity: complex"));
     assert!(lower.contains("x-idoris-request-id:"));
-    assert!(lower.contains("authorization: bearer idk_"));
+    assert!(lower.contains("authorization: bearer dev-fixture-secret"));
+    // The roles were read once, with the same authorization, before the call.
+    let roles: Vec<_> = requests
+        .iter()
+        .filter(|r| r.starts_with("GET /admin/api/v1/roles "))
+        .collect();
+    assert_eq!(roles.len(), 1);
     assert!(
-        requests
-            .iter()
-            .filter(|r| r.starts_with("GET /health "))
-            .all(|r| !r.to_ascii_lowercase().contains("authorization:"))
+        roles[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer dev-fixture-secret")
     );
     let body: serde_json::Value = serde_json::from_str(body).unwrap();
-    assert_eq!(body["model"], "idoris/deep");
+    assert_eq!(body["model"], "gw/deep");
     assert_eq!(body["max_tokens"], 512);
     assert_eq!(body["tools"][0]["function"]["name"], "probe_tool");
     assert_eq!(body["response_format"]["type"], "json_schema");
@@ -383,17 +366,11 @@ async fn configured_gateway_is_the_only_http_target() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalid_evidence_and_credentials_never_fall_back() {
-    for (case, memory) in [
+    for case in [
         "non-loopback",
         "userinfo",
         "path",
         "redirect",
-        "wrong-service",
-        "wrong-contract",
-        "1.0.0",
-        "1.0.1",
-        "1.0.99",
-        "dev-mode",
         "missing-model",
         "invalid-cache",
         "proxy",
@@ -409,12 +386,8 @@ async fn invalid_evidence_and_credentials_never_fall_back() {
         "refused",
         "disconnected",
         "missing-key",
-        "admin-key",
         "cancelled",
-    ]
-    .into_iter()
-    .flat_map(|case| [false, true].map(|memory| (case, memory)))
-    {
+    ] {
         let (trap, trapped) = endpoint("forbidden").await;
         let (mut gateway, received) = endpoint_with_redirect(case, Some(trap.clone())).await;
         match case {
@@ -443,9 +416,6 @@ async fn invalid_evidence_and_credentials_never_fall_back() {
             ] {
                 cmd.env_remove(name);
             }
-            if memory {
-                cmd.env("A24_IDORIS_MEMORY", "1");
-            }
             if case == "proxy" {
                 cmd.env("HTTP_PROXY", &trap).env("ALL_PROXY", &trap);
             }
@@ -456,27 +426,13 @@ async fn invalid_evidence_and_credentials_never_fall_back() {
             ])
             .env("A24_IDORIS_PROBE_CHILD", "1")
             .env("A24_IDORIS_CASE", case)
-            .env("IDORIS_URL", gateway.clone())
-            .env(
-                "IDORIS_API_KEY",
-                "idk_1111111111111111111111111111111111111111111111111111111111111111",
-            )
             .env("AGENT24_DEV_IDORIS_URL", gateway.clone())
-            .env(
-                "AGENT24_DEV_IDORIS_KEY",
-                "idk_1111111111111111111111111111111111111111111111111111111111111111",
-            )
+            .env("AGENT24_DEV_IDORIS_KEY", "dev-fixture-secret")
             .env("OMLX_URL", &direct)
             .env("OLLAMA_URL", &direct)
             .env_remove("DEFAULT_MODEL");
             if case == "missing-key" {
-                cmd.env_remove("IDORIS_API_KEY");
                 cmd.env_remove("AGENT24_DEV_IDORIS_KEY");
-            }
-            if case == "admin-key" {
-                let admin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-                cmd.env("IDORIS_API_KEY", admin);
-                cmd.env("AGENT24_DEV_IDORIS_KEY", admin);
             }
             cmd.output().unwrap()
         })
@@ -496,7 +452,6 @@ async fn invalid_evidence_and_credentials_never_fall_back() {
         let requests = received.lock().unwrap();
         if [
             "missing-key",
-            "admin-key",
             "cancelled",
             "disconnected",
             "non-loopback",
@@ -506,22 +461,6 @@ async fn invalid_evidence_and_credentials_never_fall_back() {
         .contains(&case)
         {
             assert!(requests.is_empty(), "{case}");
-        } else if [
-            "wrong-service",
-            "wrong-contract",
-            "dev-mode",
-            "1.0.0",
-            "1.0.1",
-            "1.0.99",
-        ]
-        .contains(&case)
-        {
-            assert_eq!(requests.len(), 1, "{case}");
-            assert!(requests[0].starts_with("GET /health "));
-            assert!(
-                !requests[0].to_ascii_lowercase().contains("authorization:"),
-                "{case}"
-            );
         } else {
             assert_eq!(
                 requests.iter().filter(|r| r.starts_with("POST ")).count(),
@@ -559,10 +498,8 @@ async fn headroom_gateway_contract() {
                 .env("A24_IDORIS_PROBE_CHILD", "1")
                 .env("A24_IDORIS_CASE", case)
                 .env("A24_IDORIS_CONFIRMED", confirmed.to_string())
-                .env("IDORIS_URL", gateway.clone())
-                .env("IDORIS_API_KEY", "idk_headroom_fixture")
                 .env("AGENT24_DEV_IDORIS_URL", gateway.clone())
-                .env("AGENT24_DEV_IDORIS_KEY", "idk_headroom_fixture")
+                .env("AGENT24_DEV_IDORIS_KEY", "headroom-fixture-secret")
                 .env("OMLX_URL", &direct)
                 .env("OLLAMA_URL", &direct)
                 .env_remove("DEFAULT_MODEL")
@@ -599,88 +536,4 @@ async fn headroom_gateway_contract() {
             .collect();
         assert!(request_ids.iter().all(|id| id == &request_ids[0]));
     }
-}
-
-#[test]
-fn memory_credentials_reject_invalid_urls_and_keys() {
-    for url in [
-        "http://example.com",
-        "http://0.0.0.0",
-        "http://127.0.0.1/path",
-        "http://user@localhost",
-        "http://localhost?key=secret",
-        "http://localhost#fragment",
-        "ftp://127.0.0.1",
-        "http://[::ffff:127.0.0.1]",
-    ] {
-        assert!(
-            ModelGateway::from_credentials(url, zeroize::Zeroizing::new("idk_fixture".into()))
-                .is_err()
-        );
-    }
-    for key in ["", "idk_", "admin_token", "idk_bad\nheader"] {
-        assert!(
-            ModelGateway::from_credentials("http://127.0.0.1", zeroize::Zeroizing::new(key.into()))
-                .is_err()
-        );
-    }
-}
-
-#[tokio::test]
-async fn memory_credentials_validate_and_verify_daily_chat() {
-    let (url, requests) = endpoint("verified").await;
-    let gateway =
-        ModelGateway::from_credentials(&url, zeroize::Zeroizing::new("idk_fixture".into()))
-            .unwrap();
-    gateway
-        .check_health(&CancellationToken::new())
-        .await
-        .unwrap();
-    let verified = gateway
-        .verify_connection(false, &CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(verified.model_id, "fixture-model");
-    assert_eq!(verified.record_id, "00000000-0000-4000-8000-000000000002");
-    assert_eq!(verified.locality, "loopback");
-    let requests = requests.lock().unwrap();
-    let chat = requests.iter().find(|r| r.starts_with("POST ")).unwrap();
-    let body: serde_json::Value =
-        serde_json::from_str(chat.split_once("\r\n\r\n").unwrap().1).unwrap();
-    assert_eq!(body["model"], "idoris/daily");
-    assert_eq!(body["max_tokens"], 16);
-    assert!(
-        !chat
-            .to_ascii_lowercase()
-            .contains("x-idoris-headroom-breach")
-    );
-}
-
-#[tokio::test]
-async fn verify_connection_requires_explicit_headroom_confirmation() {
-    let (url, requests) = endpoint("headroom-confirmable").await;
-    let gateway =
-        ModelGateway::from_credentials(&url, zeroize::Zeroizing::new("idk_fixture".into()))
-            .unwrap();
-    for confirmed in [false, true, false] {
-        let result = gateway
-            .verify_connection(confirmed, &CancellationToken::new())
-            .await;
-        if confirmed {
-            assert_eq!(result.unwrap().locality, "loopback");
-        } else {
-            assert!(
-                matches!(result, Err(agent24_models::ModelError::GatewayHeadroomConfirmationRequired {role, ..}) if role == "idoris/daily")
-            );
-        }
-    }
-    assert_eq!(
-        requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|r| r.starts_with("POST "))
-            .count(),
-        3
-    );
 }

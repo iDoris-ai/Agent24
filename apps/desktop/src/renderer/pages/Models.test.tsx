@@ -63,9 +63,9 @@ describe('ModelsPage', () => {
     expect(screen.queryByText('暂无可用模型 — iDoris 接入后此处显示实时模型状态')).not.toBeInTheDocument()
   })
 
-  it('mounts the reusable iDoris daemon panel', async () => {
+  it('mounts the reusable model gateway panel', async () => {
     render(<ModelsPage />)
-    await waitFor(() => expect(window.agent24.backendProxy).toHaveBeenCalledWith({ method: 'GET', path: '/api/v1/idoris/status' }))
+    await waitFor(() => expect(window.agent24.backendProxy).toHaveBeenCalledWith({ method: 'GET', path: '/api/v1/components' }))
     expect(screen.getByRole('heading', { name: '本地模型（iDoris）' })).toBeInTheDocument()
   })
 })

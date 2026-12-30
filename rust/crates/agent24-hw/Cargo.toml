@@ -8,7 +8,6 @@ description = "Agent24 hardware probe + memory budget (HW-1): HardwareProfile v2
 
 [dependencies]
 serde = { workspace = true }
-serde_json = { workspace = true }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system", "disk"] }
 
 [lints]

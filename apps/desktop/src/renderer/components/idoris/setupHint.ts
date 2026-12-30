@@ -1,50 +1,77 @@
-import { useEffect, useState } from 'react'
-import { getLocalChatModels, type IdorisEngine, type IdorisStatus } from './api'
+// SW-5: everything the desktop shows about the model gateway comes from its
+// component row (GET /api/v1/components). The engine list, the connect-time
+// inventory probe and the operation polling are gone; the row's own state and
+// reason decide the label, the tone and the one offered action.
 
-export function engineRetryHint(reason?: string) {
-  if (reason === 'engine_verify_timeout') return 'engines.verifyTimeout'
-  if (reason === 'startup_timeout') return 'engines.startupTimeout'
-  return null
+import type { ComponentView } from '../componentApi'
+
+/** The notice the gateway row calls for, if any. */
+export type GatewayHint = 'preparing' | 'engineMissing'
+
+export function gatewayHint(component: ComponentView): GatewayHint | null {
+  switch (component.state) {
+    case 'starting':
+    case 'installing':
+      return 'preparing'
+    case 'degraded':
+      return component.reason === 'engine_not_installed' ? 'engineMissing' : 'preparing'
+    default:
+      return null
+  }
 }
 
-/** Only the initial, unconfigured bootstrap can stop before setup because
- *  the iDoris inventory contains no chat model. Never infer this from a
- *  lifecycle failure or from the absence of a gateway. */
-export function useSetupHint(status: IdorisStatus, engines?: IdorisEngine[] | null) {
-  const preparing = status.state === 'starting' || Boolean(status.current_operation)
-  const checkInventory = !preparing && status.state === 'not_configured'
-    && status.roles.length === 0 && status.last_error === 'omlx_unreachable'
-  const [empty, setEmpty] = useState(false)
-  useEffect(() => {
-    if (!checkInventory) { setEmpty(false); return }
-    let alive = true
-    void getLocalChatModels().then(ids => {
-      if (alive) setEmpty(ids?.length === 0)
-    }, () => { if (alive) setEmpty(false) })
-    return () => { alive = false }
-  }, [checkInventory, status])
+export type GatewayLabelKey =
+  | 'state.not_installed'
+  | 'state.preparing'
+  | 'state.engineMissing'
+  | 'state.installed'
+  | 'state.running'
+  | 'state.stopped'
+  | 'state.failed'
+  | 'state.stopping'
+  | 'state.incompatible'
 
-  if (preparing) return { key: status.state === 'starting' ? 'readiness.starting' : 'readiness.preparing' } as const
-  if (status.state === 'stopped') return { key: 'readiness.stopped' } as const
-  if (status.state === 'running' || status.state === 'degraded') {
-    if (!engines?.length || engines.some(engine => engine.state === 'ready')) return null
-    if (engines.some(engine => ['starting', 'restarting'].includes(engine.state))) return { key: 'readiness.preparing' } as const
-    for (const { reason } of engines) {
-      const key = engineRetryHint(reason)
-      if (key) return { key, reason, retrying: true } as const
-    }
-    const reason = engines.find(engine => engine.reason)?.reason
-    if (reason === 'engine_not_found') {
-      return { key: 'setup.engineMissing', reason } as const
-    }
-    if (reason === 'model_not_installed') return { key: 'setup.modelMissing', reason } as const
-    return { key: 'readiness.notReady', reason } as const
+/** The short state label: ready reads as running; starting / installing and
+ *  a degraded row with an unrecognised reason read as 「准备中」; a degraded
+ *  row whose reason is engine_not_installed prompts the missing oMLX. */
+export function gatewayLabelKey(component: ComponentView): GatewayLabelKey {
+  switch (component.state) {
+    case 'absent': return 'state.not_installed'
+    case 'installing':
+    case 'starting': return 'state.preparing'
+    case 'installed': return 'state.installed'
+    case 'ready': return 'state.running'
+    case 'degraded': return component.reason === 'engine_not_installed' ? 'state.engineMissing' : 'state.preparing'
+    case 'stopping': return 'state.stopping'
+    case 'stopped': return 'state.stopped'
+    case 'failed': return 'state.failed'
+    case 'incompatible': return 'state.incompatible'
   }
-  // last_setup_code belongs to the last connect, not a subsequent start.
-  if (status.last_error === 'setup_failed') {
-    if (status.last_setup_code === 'engine_not_installed') return { key: 'setup.engineMissing' } as const
-    if (status.last_setup_code === 'model_not_installed') return { key: 'setup.modelMissing' } as const
+}
+
+export type GatewayTone = 'neutral' | 'success' | 'warning' | 'danger'
+
+// State colour on a neutral tag; never gold (VI「状态」).
+export function gatewayTone(component: ComponentView): GatewayTone {
+  switch (component.state) {
+    case 'ready': return 'success'
+    case 'installing':
+    case 'starting':
+    case 'degraded': return 'warning'
+    case 'failed': return 'danger'
+    default: return 'neutral'
   }
-  if (checkInventory && empty) return { key: 'setup.noChatModel' } as const
-  return null
+}
+
+/** The one action offered for a row that is not running: install when
+ *  absent, start when installed / stopped / failed (the kernel allows start
+ *  from exactly those states). */
+export function gatewayAction(component: ComponentView): 'install' | 'start' | null {
+  switch (component.state) {
+    case 'absent': return 'install'
+    case 'installed':
+    case 'stopped':
+    case 'failed': return 'start'
+    default: return null
+  }
 }

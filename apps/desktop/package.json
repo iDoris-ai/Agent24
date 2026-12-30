@@ -24,14 +24,13 @@
     "test:pack-open-design": "node --test scripts/pack-open-design-component.test.mjs",
     "test:open-design-mac-release": "node --test scripts/open-design-mac-release.test.mjs scripts/prepare-open-design-linux-resources.test.mjs",
     "build:sysauth": "bash ../../rust/apps/agent24d/helpers/sysauth/build.sh ../../rust/target/release",
-    "build:mac": "pnpm build:rust && pnpm build:sysauth && pnpm build:rust:documents && pnpm stage:documents && pnpm stage:sin90 && pnpm stage:idoris && pnpm build && electron-builder --mac",
+    "build:mac": "pnpm build:rust && pnpm build:sysauth && pnpm build:rust:documents && pnpm stage:documents && pnpm stage:sin90 && node scripts/stage-bundled-components.mjs --lock ../../locks/idoris.lock.json --out .bundled-components --download && pnpm build && electron-builder --mac",
     "build:win": "pnpm build:rust && pnpm build && electron-builder --win",
     "build:linux": "pnpm build:rust && pnpm build && electron-builder --linux",
     "typecheck": "pnpm --filter @agent24/data-dir build && tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.electron.json",
     "test": "pnpm --filter @agent24/data-dir build && node --test scripts/open-design-pin.test.mjs scripts/rebuild-open-design-native.test.mjs && vitest run",
     "test:watch": "vitest",
-    "release:mac": "bash scripts/release-mac.sh",
-    "stage:idoris": "bash scripts/stage-idoris-component.sh"
+    "release:mac": "bash scripts/release-mac.sh"
   },
   "dependencies": {
     "@agent24/api-client": "workspace:*",
@@ -109,10 +108,10 @@
           ]
         },
         {
-          "from": ".idoris-component",
-          "to": "idoris-component",
+          "from": ".bundled-components",
+          "to": "components",
           "filter": [
-            "idoris-*.tar.gz"
+            "*.tar.gz"
           ]
         },
         {

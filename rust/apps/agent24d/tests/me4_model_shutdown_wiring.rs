@@ -278,13 +278,8 @@ fn start_hanging_provider() -> StubProvider {
                 let _ = stream.write_all(resp.as_bytes());
                 continue;
             }
-            if line.contains("GET /health") {
-                let version = agent24_idoris::IdorisLock::embedded()
-                    .tested_contract_version
-                    .as_str();
-                let body = format!(
-                    r#"{{"service":"idoris","version":"0.5.0-fixture","contract_version":"{version}","instance_id":"shutdown","dev_no_key_enabled":false}}"#
-                );
+            if line.contains("GET /admin/api/v1/roles") {
+                let body = r#"[{"role":"daily","aliases":["stub/daily"],"bound_model":"probe-model"},{"role":"deep","aliases":["stub/deep"],"bound_model":"probe-model"},{"role":"embed","aliases":["stub/embed"],"bound_model":null}]"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()

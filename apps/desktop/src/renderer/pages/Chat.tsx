@@ -1184,8 +1184,10 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
       // daemon-startup message, everything else the generic request failure.
       const code = (e as { code?: string } | null)?.code
       const raw = e instanceof Error ? e.message : String(e)
-      if (code?.startsWith('idoris') || raw.startsWith('idoris')) {
+      if (code?.startsWith('idoris') || raw.startsWith('idoris') || code === 'starting' || code === 'unavailable') {
         // The model service is not ready: the user's words, the code under 「详情」, as a run's failure reads.
+        // SW-5: the kernel now answers `starting` / `unavailable` (503); the old
+        // idoris_* codes may still appear and keep matching above.
         setMessages(prev => [...prev, { role: 'assistant', content: t('fail.model'), detail: code && code !== raw ? `${code}: ${raw}` : raw, warning: true }])
         return
       }

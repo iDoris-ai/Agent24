@@ -41,8 +41,6 @@ security:
   - bearerAuth: []
 
 tags:
-  - name: idoris
-    description: Host-only managed iDoris lifecycle (IL-10). CLI coverage deferred to IL-12.
   - name: skills
     description: Skill import and user-directory scan (skill loader SL-3). Activation is SL-4. CLI coverage is SL-7.
   - name: system
@@ -55,11 +53,11 @@ tags:
     description: Model-call timing rows and summaries.
   - name: chat
     description: >-
-      One-shot LLM chat completion. HTTP 503 idoris_unavailable may report
-      stopped (start the managed service), failed (start, restart or reconnect
-      failed; see the iDoris status), readiness_timeout, connection_lost, or
-      circuit_open (retry later). A stopped service fails immediately;
-      starting or restarting waits up to 30 seconds for readiness.
+      One-shot LLM chat completion. While the component that provides
+      `model-gateway` installs, starts or restarts, chat answers HTTP 503 with
+      code `starting` at once (no waiting); retry after `details.retry_after`
+      seconds. When it cannot serve (stopped, failed, unauthorized, no
+      provider), 503 code `unavailable` with the reason in the message.
   - name: sessions
     description: Conversation sessions — the container runs belong to.
   - name: runs
@@ -604,7 +602,7 @@ paths:
       tags: [components]
       summary: Lifecycle state of every component (ADR-038 D5)
       description: |
-        One status model for iDoris, Hyphae, attached modules, Documents, Knowledge and Open
+        One status model for resident services (iDoris among them), Hyphae, attached modules, Documents, Knowledge and Open
         Design (whose state the desktop reports). Needs `components.read`. The ProductHost audience, and legacy mode (one shared token that already
         reads every full status route), get `ComponentView`, including `kernel_grants` (what the
         mount actually handed out, `MountReport.granted`), `declared` (the `requires` declaration)
@@ -620,8 +618,8 @@ paths:
         Three consecutive failures set state `degraded` and `reason` to those probe names; one
         success returns to `ready`. A contract mismatch is state `incompatible` with reason
         `contract_mismatch`, and the daemon is not started. A first-party token carries only the operations it
-        was issued with, so one issued by an older daemon gets 403 here until it is re-issued. The older status routes (`/idoris/status`,
-        `/comm/daemon`, `/os`) are unchanged.
+        was issued with, so one issued by an older daemon gets 403 here until it is re-issued. The older status routes (`/comm/daemon`,
+        `/os`) are unchanged.
       responses:
         "200":
           description: Components; each item is the full or the redacted variant by audience
@@ -950,8 +948,8 @@ paths:
         An install the daemon's shutdown interrupts leaves nothing half-installed and the
         state it had before (`absent`, reason `install_cancelled`).
         Only for a component the daemon manages by lock: the lock has a `run` section of
-        form `resident`. Unregistered ids return 404. iDoris and
-        Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+        form `resident`. Unregistered ids return 404. Hyphae keeps
+        `/comm/*`. No request body. Elevated, operation
         `component.install`.
       parameters:
         - name: id
@@ -999,8 +997,8 @@ paths:
         installed, nothing is started: 409 `no_content`, the state stays what it was and
         its `reason` reads `no_content`.
         Only for a component the daemon manages by lock: the lock has a `run` section of
-        form `resident`. Unregistered ids return 404. iDoris and
-        Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+        form `resident`. Unregistered ids return 404. Hyphae keeps
+        `/comm/*`. No request body. Elevated, operation
         `component.install`.
       parameters:
         - name: id
@@ -1059,8 +1057,8 @@ paths:
         `component_stop_failed` and state `failed`. Allowed from `ready` and `degraded`.
         The daemon stops every running component the same way when it shuts down.
         Only for a component the daemon manages by lock: the lock has a `run` section of
-        form `resident`. Unregistered ids return 404. iDoris and
-        Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+        form `resident`. Unregistered ids return 404. Hyphae keeps
+        `/comm/*`. No request body. Elevated, operation
         `component.install`.
       parameters:
         - name: id
@@ -1136,8 +1134,9 @@ paths:
                   default_model:
                     type: [string, "null"]
                     description: >
-                      Default for daily chat on the active route. With iDoris, this is
-                      the effective daily role model, or null when unknown. Other
+                      Default for daily chat on the active route. Through the model
+                      gateway, this is the model bound to its daily role, or null
+                      when unknown or unbound. Other
                       routes report the router default. Individual completions
                       report their serving model separately.
 
@@ -1154,8 +1153,8 @@ paths:
       responses:
         "200":
           description: >-
-            The iDoris recommendation passed through (`ready`), or why there is
-            none: `starting` while iDoris installs, connects or starts (ask
+            The model gateway's recommendation passed through (`ready`), or why
+            there is none: `starting` while its provider installs or starts (ask
             again), `unavailable` with a `reason` code otherwise. Agent24 never
             names a model of its own.
           content:
@@ -1165,7 +1164,11 @@ paths:
                 required: [status, source, recommendation]
                 properties:
                   status: { type: string, enum: [ready, starting, unavailable] }
-                  source: { type: [string, "null"], enum: [idoris_http, null] }
+                  source:
+                    type: [string, "null"]
+                    description: >-
+                      Id of the provider that served the recommendation (the
+                      component lock id); null when none did.
                   recommendation:
                     type: [object, "null"]
                     additionalProperties: true
@@ -1182,17 +1185,21 @@ paths:
     get:
       operationId: listLocalModels
       tags: [system]
-      summary: List locally installed models reported by iDoris
+      summary: List locally installed models reported by the model gateway
       responses:
         "200":
-          description: Local model inventory, or null when iDoris is unavailable
+          description: Local model inventory, or null when the model gateway is unavailable
           content:
             application/json:
               schema:
                 type: object
                 required: [source, models]
                 properties:
-                  source: { type: string, enum: [idoris_http, idoris_cli, fallback] }
+                  source:
+                    type: [string, "null"]
+                    description: >-
+                      Id of the provider that reported the inventory (the
+                      component lock id); null when unavailable.
                   models:
                     type: [array, "null"]
                     items:
@@ -1213,12 +1220,14 @@ paths:
       description: >
         ProductHost only. The id is stored in the daemon's existing settings
         kv and used on the next local completion that does not name a model.
-        If iDoris is connected, first replace its daily role binding using the
-        current source and preserving other bindings. A failed connect returns
-        an IdorisFailure and leaves the saved value unchanged. If the daily
-        model cannot be confirmed, returns 409 without saving the preference.
+        Through the model gateway, the daily role is bound first (skipped when it
+        already names this model) and the id is saved only after the binding
+        succeeded; a failed switch leaves the saved value unchanged. When the
+        outcome is unknown (timeout or an interrupted request), the roles are
+        read again and a binding that did land counts as success.
         Empty, longer than 128 characters, or containing a control character
-        is 400. The memory base missing is 503.
+        is 400, as is a model the provider has not installed (`model_not_installed`).
+        The memory base missing is 503.
       requestBody:
         required: true
         content:
@@ -1247,17 +1256,34 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          $ref: "#/components/responses/IdorisFailure"
-        "422":
-          $ref: "#/components/responses/IdorisFailure"
+          description: Another model switch is in progress (code `busy`); the saved value is unchanged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
-          $ref: "#/components/responses/IdorisFailure"
+          description: The provider failed to persist the binding (`role_persist_failed`) or answered unreadably (`internal`); the saved value is unchanged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "502":
-          $ref: "#/components/responses/IdorisFailure"
+          description: The switch request was interrupted and a re-read did not show the model bound (`interrupted`); the saved value is unchanged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "504":
-          $ref: "#/components/responses/IdorisFailure"
+          description: The provider did not answer in time and a re-read did not show the model bound (`timeout`); the saved value is unchanged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
-          description: The settings store is not available on this daemon
+          description: >-
+            The settings store is not available, or the model gateway cannot bind
+            now: `starting`, `unavailable`, `supervisor_busy`, or the model failed
+            to load (provider code passed through). The saved value is unchanged.
           content:
             application/json:
               schema:
@@ -5104,419 +5130,6 @@ paths:
         "504":
           $ref: "#/components/responses/CommTimeout"
 
-  /idoris/omlx/candidates:
-    get:
-      operationId: getIdorisOmlxCandidates
-      tags: [idoris]
-      summary: Discover local oMLX endpoints without exposing credentials
-      x-tui-exemption: "IL-12: CLI lifecycle commands are implemented after IL-11."
-      description: |
-        ProductHost capability or legacy host bearer required.
-        Returns service identity, authentication classification and actual model IDs.
-        Credentials read from local settings remain private; only their source flag is exposed.
-        Credentials are sent only to an explicitly confirmed loopback endpoint after identity checks.
-      parameters:
-        - name: endpoint
-          in: query
-          required: false
-          schema: { type: string }
-      responses:
-        "200":
-          description: Current non-sensitive projection
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/IdorisCandidates"
-        "400":
-          $ref: "#/components/responses/IdorisFailure"
-        "401":
-          $ref: "#/components/responses/IdorisFailure"
-        "403":
-          $ref: "#/components/responses/IdorisFailure"
-        "409":
-          $ref: "#/components/responses/IdorisFailure"
-        "422":
-          $ref: "#/components/responses/IdorisFailure"
-        "502":
-          $ref: "#/components/responses/IdorisFailure"
-        "503":
-          $ref: "#/components/responses/IdorisFailure"
-        "504":
-          $ref: "#/components/responses/IdorisFailure"
-        "500":
-          $ref: "#/components/responses/IdorisFailure"
-
-  /idoris/status:
-    get:
-      operationId: getIdorisStatus
-      tags: [idoris]
-      summary: Read managed installation and runtime state
-      x-tui-exemption: "IL-12: CLI lifecycle commands are implemented after IL-11."
-      description: |
-        ProductHost capability or legacy host bearer required.
-        No caller-supplied executable, environment, path or credential is accepted.
-      responses:
-        "200":
-          description: Current non-sensitive projection
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/IdorisStatus"
-        "400":
-          $ref: "#/components/responses/IdorisFailure"
-        "401":
-          $ref: "#/components/responses/IdorisFailure"
-        "403":
-          $ref: "#/components/responses/IdorisFailure"
-        "409":
-          $ref: "#/components/responses/IdorisFailure"
-        "422":
-          $ref: "#/components/responses/IdorisFailure"
-        "502":
-          $ref: "#/components/responses/IdorisFailure"
-        "503":
-          $ref: "#/components/responses/IdorisFailure"
-        "504":
-          $ref: "#/components/responses/IdorisFailure"
-        "500":
-          $ref: "#/components/responses/IdorisFailure"
-
-  /idoris/engines:
-    get:
-      operationId: getIdorisEngines
-      tags: [idoris]
-      summary: Read live iDoris engine health
-      description: Requires the same host authorization as /idoris/status. Engine states come from the gateway's per-upstream health.
-      responses:
-        "200":
-          description: Current engine states
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/IdorisEngines"
-        "401":
-          $ref: "#/components/responses/IdorisFailure"
-        "403":
-          $ref: "#/components/responses/IdorisFailure"
-        "503":
-          $ref: "#/components/responses/IdorisFailure"
-
-  /idoris/install:
-    post:
-      operationId: installIdoris
-      tags: [idoris]
-      summary: Install the pinned iDoris release
-      x-tui-exemption: "IL-12: CLI lifecycle commands are implemented after IL-11."
-      description: |
-        ProductHost capability or legacy host bearer required.
-        Downloads, verifies and installs only the embedded lock. Revalidates an existing installation without downloading. Cancellation never activates a partial install.
-        Idempotency-Key is required. Replays return the original operation across restarts.
-        Reusing a key with different input returns invalid_request. Other concurrent mutations return busy.
-        The server records consent with its own timestamp. HTTP disconnect does not cancel an operation.
-        Cancellation is accepted before the commit boundary; rollback and commit cannot be interrupted.
-      parameters:
-        - name: Idempotency-Key
-          in: header
-          required: true
-          schema: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/IdorisInstallRequest" }
-      responses:
-        "202":
-          description: Lifecycle operation accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/IdorisOperation"
-        "400":
-          $ref: "#/components/responses/IdorisFailure"
-        "401":
-          $ref: "#/components/responses/IdorisFailure"
-        "403":
-          $ref: "#/components/responses/IdorisFailure"
-        "409":
-          $ref: "#/components/responses/IdorisFailure"
-        "422":
-          $ref: "#/components/responses/IdorisFailure"
-        "502":
-          $ref: "#/components/responses/IdorisFailure"
-        "503":
-          $ref: "#/components/responses/IdorisFailure"
-        "504":
-          $ref: "#/components/responses/IdorisFailure"
-        "500":
-          $ref: "#/components/responses/IdorisFailure"
-
-  /idoris/connect:
-    post:
-      operationId: connectIdoris
-      tags: [idoris]
-      summary: Connect the managed installation to the oMLX that iDoris manages
-      x-tui-exemption: "IL-12: CLI lifecycle commands are implemented after IL-11."
-      description: |
-        ProductHost capability or legacy host bearer required.
-        The only source is the oMLX that iDoris starts and owns; any other source is rejected with invalid_request. Runs setup, issues a data key, starts iDoris, and verifies one minimal daily chat before committing. A connected installation requires replace=true; failures compensate the new key and process and retain the previous configuration. Credentials are never accepted in the request or returned. Unknown setup failures retain the frozen setup_code on the operation. The first connection requires explicit core_reserved_bytes; subsequent connections may reuse the saved allocation.
-        Idempotency-Key is required. Replays return the original operation across restarts.
-        Reusing a key with different input returns invalid_request. Other concurrent mutations return busy.
-        The server records consent with its own timestamp. HTTP disconnect does not cancel an operation.
-        Cancellation is accepted before the commit boundary; rollback and commit cannot be interrupted.
-      parameters:
-        - name: Idempotency-Key
-          in: header
-          required: true
-          schema: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/IdorisConnectRequest" }
-      responses:
-        "202":
-          description: Lifecycle operation accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/IdorisOperation"
-        "400":
-          $ref: "#/components/responses/IdorisFailure"
-        "401":
-          $ref: "#/components/responses/IdorisFailure"
-        "403":
-          $ref: "#/components/responses/IdorisFailure"
-        "409":
-          $ref: "#/components/responses/IdorisFailure"
-        "422":
-          $ref: "#/components/responses/IdorisFailure"
-        "502":
-          $ref: "#/components/responses/IdorisFailure"
-        "503":
-          $ref: "#/components/responses/IdorisFailure"
-        "504":
-          $ref: "#/components/responses/IdorisFailure"
-        "500":
-          $ref: "#/components/responses/IdorisFailure"
-
-  /idoris/lite-embedding:
-    post:
-      operationId: liteEmbeddingKey
-      x-milestone: L9-3c
-      tags: [idoris]
-      summary: The embed-only iDoris key for the desktop's local WeKnora Lite
-      x-tui-exemption: "L9-3c: only the desktop that launches the local Lite asks for this key."
-      description: |
-        ProductHost audience only; legacy mode and first-party tokens get 403.
-        Needs the managed iDoris running with the embed role (422 `not_configured` otherwise).
-        The key may call the `embed` role only (no `daily`), `local_only`; it is issued once and
-        reused (its id is kept, the secret stays in the keychain), and issued again only when the
-        keychain no longer has it. 409 `busy` while an install or connect is under way.
-        The answer is never cached (`Cache-Control: no-store`) and the key is never logged.
-      responses:
-        "200":
-          description: The running gateway and the key
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [base_url, api_key, model, dimension]
-                properties:
-                  base_url: { type: string, description: "http://127.0.0.1:<data port>/v1" }
-                  api_key: { type: string }
-                  model: { type: string, enum: ["idoris/embed"] }
-                  dimension: { type: integer, enum: [1024] }
-        "401":
-          $ref: "#/components/responses/IdorisFailure"
-        "403":
-          $ref: "#/components/responses/IdorisFailure"
-        "409":
-          $ref: "#/components/responses/IdorisFailure"
-        "422":
-          $ref: "#/components/responses/IdorisFailure"
-        "500":
-          $ref: "#/components/responses/IdorisFailure"
-        "502":
-          $ref: "#/components/responses/IdorisFailure"
-        "503":
-          $ref: "#/components/responses/IdorisFailure"
-
-  /idoris/start:
-    post:
-      operationId: startIdoris
-      tags: [idoris]
-      summary: Start the saved managed installation
-      x-tui-exemption: "IL-12: CLI lifecycle commands are implemented after IL-11."
-      description: |
-        ProductHost capability or legacy host bearer required.
-        No caller-supplied executable, environment, path or credential is accepted.
-        Returns an operation even when the requested state is already reached.
-        A different operation during an active operation returns 409 busy.
-        An Idempotency-Key replay returns the original operation across daemon restarts.
-        A start interrupted by a daemon restart is recorded as cancelled; desired running state is restored separately.
-        Omit Idempotency-Key to create a fresh request identity.
-      parameters:
-        - name: Idempotency-Key
-          in: header
-          required: false
-          schema: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" }
-      responses:
-        "202":
-          description: Lifecycle operation accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/IdorisOperation"
-        "400":
-          $ref: "#/components/responses/IdorisFailure"
-        "401":
-          $ref: "#/components/responses/IdorisFailure"
-        "403":
-          $ref: "#/components/responses/IdorisFailure"
-        "409":
-          $ref: "#/components/responses/IdorisFailure"
-        "422":
-          $ref: "#/components/responses/IdorisFailure"
-        "502":
-          $ref: "#/components/responses/IdorisFailure"
-        "503":
-          $ref: "#/components/responses/IdorisFailure"
-        "504":
-          $ref: "#/components/responses/IdorisFailure"
-        "500":
-          $ref: "#/components/responses/IdorisFailure"
-
-  /idoris/stop:
-    post:
-      operationId: stopIdoris
-      tags: [idoris]
-      summary: Stop the managed installation
-      x-tui-exemption: "IL-12: CLI lifecycle commands are implemented after IL-11."
-      description: |
-        ProductHost capability or legacy host bearer required.
-        No caller-supplied executable, environment, path or credential is accepted.
-        Returns an operation even when the requested state is already reached.
-        A different operation during an active operation returns 409 busy.
-        An Idempotency-Key replay returns the original operation across daemon restarts.
-        A start interrupted by a daemon restart is recorded as cancelled; desired running state is restored separately.
-        Omit Idempotency-Key to create a fresh request identity.
-      parameters:
-        - name: Idempotency-Key
-          in: header
-          required: false
-          schema: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9_-]+$" }
-      responses:
-        "202":
-          description: Lifecycle operation accepted
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/IdorisOperation"
-        "400":
-          $ref: "#/components/responses/IdorisFailure"
-        "401":
-          $ref: "#/components/responses/IdorisFailure"
-        "403":
-          $ref: "#/components/responses/IdorisFailure"
-        "409":
-          $ref: "#/components/responses/IdorisFailure"
-        "422":
-          $ref: "#/components/responses/IdorisFailure"
-        "502":
-          $ref: "#/components/responses/IdorisFailure"
-        "503":
-          $ref: "#/components/responses/IdorisFailure"
-        "504":
-          $ref: "#/components/responses/IdorisFailure"
-        "500":
-          $ref: "#/components/responses/IdorisFailure"
-
-  /idoris/operations/{id}:
-    get:
-      operationId: getIdorisOperation
-      tags: [idoris]
-      summary: Read lifecycle operation progress
-      x-tui-exemption: "IL-12: CLI lifecycle commands are implemented after IL-11."
-      description: |
-        ProductHost capability or legacy host bearer required.
-        No caller-supplied executable, environment, path or credential is accepted.
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "200":
-          description: Current non-sensitive projection
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/IdorisOperation"
-        "400":
-          $ref: "#/components/responses/IdorisFailure"
-        "401":
-          $ref: "#/components/responses/IdorisFailure"
-        "403":
-          $ref: "#/components/responses/IdorisFailure"
-        "409":
-          $ref: "#/components/responses/IdorisFailure"
-        "422":
-          $ref: "#/components/responses/IdorisFailure"
-        "502":
-          $ref: "#/components/responses/IdorisFailure"
-        "503":
-          $ref: "#/components/responses/IdorisFailure"
-        "504":
-          $ref: "#/components/responses/IdorisFailure"
-        "500":
-          $ref: "#/components/responses/IdorisFailure"
-        "404":
-          $ref: "#/components/responses/IdorisFailure"
-
-  /idoris/operations/{id}/cancel:
-    post:
-      operationId: cancelIdorisOperation
-      tags: [idoris]
-      summary: Cancel a pending lifecycle start
-      x-tui-exemption: "IL-12: CLI lifecycle commands are implemented after IL-11."
-      description: |
-        ProductHost capability or legacy host bearer required.
-        No caller-supplied executable, environment, path or credential is accepted.
-        Start cancellation waits for child cleanup before completing. Stop is not cancellable once cleanup begins. Completed operation cancellation is idempotent.
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: { type: string }
-      responses:
-        "200":
-          description: Current non-sensitive projection
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/IdorisOperation"
-        "400":
-          $ref: "#/components/responses/IdorisFailure"
-        "401":
-          $ref: "#/components/responses/IdorisFailure"
-        "403":
-          $ref: "#/components/responses/IdorisFailure"
-        "409":
-          $ref: "#/components/responses/IdorisFailure"
-        "422":
-          $ref: "#/components/responses/IdorisFailure"
-        "502":
-          $ref: "#/components/responses/IdorisFailure"
-        "503":
-          $ref: "#/components/responses/IdorisFailure"
-        "504":
-          $ref: "#/components/responses/IdorisFailure"
-        "500":
-          $ref: "#/components/responses/IdorisFailure"
-        "404":
-          $ref: "#/components/responses/IdorisFailure"
-
   /skills:
     get:
       operationId: listSkills
@@ -5837,12 +5450,6 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/SkillTrajectoryConsent" }
-    IdorisFailure:
-      description: Host authorization or lifecycle failure; stable error.code
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/IdorisError"
     CommInvalid:
       description: "invalid / confirm_required (400): bad input, or Hyphae user_error such as an unknown history cursor"
       content:
@@ -5928,231 +5535,13 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     ProviderUnavailable:
-      description: No LLM provider reachable, or iDoris lifecycle contention exhausted bounded retries (idoris_supervisor_busy); retry later.
+      description: No LLM provider reachable, or the model gateway's lifecycle contention exhausted bounded retries (idoris_supervisor_busy); retry later.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
 
   schemas:
-    IdorisInstallRequest:
-      type: object
-      additionalProperties: false
-      required: [consent]
-      properties:
-        consent:
-          type: boolean
-          description: Confirms the displayed source, pinned version and installation risks.
-    IdorisConnectConsent:
-      type: object
-      additionalProperties: false
-      required: [daily_model]
-      properties:
-        share_omlx_key: { type: boolean, deprecated: true, description: Ignored. Agent24 hands no oMLX key over. }
-        daily_model: { type: string }
-        deep_model: { type: [string, "null"] }
-    IdorisConnectRequest:
-      type: object
-      additionalProperties: false
-      required: [daily_model]
-      properties:
-        source:
-          type: string
-          enum: [omlx, openai_compat]
-          deprecated: true
-          description: Omit it. Only omlx (the default) is accepted; openai_compat is rejected with invalid_request.
-        endpoint:
-          type: string
-          deprecated: true
-          description: Ignored. iDoris chooses the endpoint of the oMLX it manages.
-        daily_model: { type: string, minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._:/-]+$" }
-        deep_model: { type: [string, "null"], minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._:/-]+$" }
-        save_omlx_key: { type: boolean, default: false, deprecated: true, description: Ignored. }
-        replace: { type: boolean, default: false }
-        core_reserved_bytes:
-          type: [integer, "null"]
-          minimum: 0
-          description: Explicit core reservation required on first connect. Zero is an explicit choice.
-        consent:
-          anyOf:
-            - $ref: "#/components/schemas/IdorisConnectConsent"
-            - type: "null"
-    IdorisOmlxSetup:
-      type: object
-      additionalProperties: false
-      required: [endpoint, mode, engine]
-      properties:
-        endpoint: { type: string }
-        mode: { type: string, enum: [adopt, managed] }
-        engine:
-          type: object
-          additionalProperties: false
-          required: [engine_kind, installed, executable]
-          properties:
-            engine_kind: { type: string, enum: [omlx] }
-            installed: { type: boolean }
-            executable: { type: [string, "null"] }
-            version: { type: string }
-    IdorisCandidates:
-      type: object
-      additionalProperties: false
-      required: [candidates, key_from_local_settings]
-      properties:
-        setup:
-          $ref: "#/components/schemas/IdorisOmlxSetup"
-        key_from_local_settings: { type: boolean }
-        candidates:
-          type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [endpoint, identity, authentication, models]
-            properties:
-              endpoint: { type: string }
-              identity: { type: string, enum: [omlx, unknown_service] }
-              authentication: { type: string, enum: [ready, auth_required, auth_rejected, unreachable, unknown_service, invalid_response] }
-              models:
-                type: array
-                items: { type: string }
-    IdorisErrorCode:
-      type: string
-      enum: [not_installed, not_configured, instance_conflict, keychain_locked, key_unavailable, contract_mismatch, start_failed, stop_timeout, busy, cancelled, not_found, not_cancellable, shutting_down, invalid_request, persistence_failed, omlx_unreachable, omlx_auth_required, omlx_auth_rejected, unknown_service, model_not_found, consent_required, setup_failed, verify_failed, engine_busy, replace_required]
-    IdorisError:
-      type: object
-      required: [error]
-      properties:
-        error:
-          type: object
-          required: [code, message]
-          properties:
-            code:
-              anyOf:
-                - $ref: "#/components/schemas/IdorisErrorCode"
-                - type: string
-                  enum: [unauthorized, forbidden, idoris_unavailable]
-            message: { type: string }
-            retryable: { type: boolean }
-            next_action: { type: string }
-    IdorisDownloadProgress:
-      type: object
-      additionalProperties: false
-      required: [bytes_done]
-      properties:
-        bytes_done: { type: integer, minimum: 0 }
-        bytes_total: { type: integer, minimum: 0 }
-    IdorisVerification:
-      type: object
-      additionalProperties: false
-      required: [model_id, record_id, locality, verified_at]
-      properties:
-        model_id: { type: string }
-        record_id: { type: string }
-        locality: { type: string, enum: [loopback] }
-        verified_at: { type: string, format: date-time }
-    IdorisBudgetSuggestion:
-      type: object
-      additionalProperties: false
-      description: Estimated core reserve capped at 4 GiB or usable memory. Requires explicit user confirmation; iDoris budget uses the hw idoris-env calculation.
-      required: [core_reserved_bytes, idoris_budget_bytes]
-      properties:
-        core_reserved_bytes: { type: integer, minimum: 0 }
-        idoris_budget_bytes: { type: integer, minimum: 0 }
-    IdorisEngine:
-      type: object
-      additionalProperties: false
-      required: [id, engine_kind, state, managed, owned]
-      properties:
-        id: { type: string }
-        engine_kind: { type: string }
-        state:
-          type: string
-          description: Gateway state such as starting, restarting, ready, absent, failed, unavailable, or stopped.
-        reason: { type: string }
-        managed: { type: boolean }
-        owned: { type: boolean }
-    IdorisEngines:
-      type: object
-      additionalProperties: false
-      required: [engines]
-      properties:
-        engines:
-          type: array
-          items:
-            $ref: "#/components/schemas/IdorisEngine"
-    IdorisStatus:
-      type: object
-      additionalProperties: false
-      required: [state, version, data_port, admin_port, roles, last_error, current_operation, verification, budget_suggestion, budget_unavailable_reason, migration_pending, last_migration_error]
-      properties:
-        registered: { type: boolean }
-        instance_id: { type: [string, "null"] }
-        crashes: { type: integer, minimum: 0 }
-        hangs: { type: integer, minimum: 0 }
-        circuit_open: { type: boolean }
-        next_retry_at:
-          type: string
-          format: date-time
-          description: UTC time of the next automatic restart attempt, present only during backoff.
-        state:
-          type: string
-          enum: [not_installed, not_configured, stopped, starting, degraded, running, failed, instance_conflict]
-        version: { type: [string, "null"] }
-        data_port: { type: [integer, "null"], minimum: 1, maximum: 65535 }
-        admin_port: { type: [integer, "null"], minimum: 1, maximum: 65535 }
-        roles:
-          type: array
-          items: { type: string, enum: [daily, deep, embed] }
-        last_error:
-          anyOf:
-            - $ref: "#/components/schemas/IdorisErrorCode"
-            - type: "null"
-        last_setup_code:
-          type: [string, "null"]
-          enum: [unreachable, auth_required, auth_failed, not_omlx, model_not_found, invalid_endpoint, invalid_role, out_dir_not_empty, validation_failed, write_failed, invalid_api_key_input, engine_not_installed, port_in_use, model_not_installed, null]
-          description: Why iDoris setup rejected the latest connect operation (same values as the operation's setup_code). Null once a connect gets past setup or the service is running. Kept in memory only; after a daemon restart the next automatic retry sets it again.
-        current_operation: { type: [string, "null"] }
-        verification:
-          anyOf:
-            - $ref: "#/components/schemas/IdorisVerification"
-            - type: "null"
-        budget_suggestion:
-          anyOf:
-            - $ref: "#/components/schemas/IdorisBudgetSuggestion"
-            - type: "null"
-        budget_unavailable_reason:
-          type: [string, "null"]
-          enum: [hardware_memory_unavailable, hardware_probe_failed, host_unavailable, null]
-        migration_pending:
-          type: boolean
-          description: The installed release is outside the ADR-038 managed root; the next Install re-downloads it there. The current install keeps working meanwhile.
-        last_migration_error:
-          anyOf:
-            - $ref: "#/components/schemas/IdorisErrorCode"
-            - type: "null"
-    IdorisOperation:
-      type: object
-      additionalProperties: false
-      required: [operation_id, action, phase, result, error_code, cancellable]
-      properties:
-        operation_id: { type: string }
-        action: { type: string, enum: [install, connect, start, stop] }
-        phase: { type: string, enum: [queued, downloading, verifying, installing, setup, issuing_key, starting, connecting, verifying_connection, rolling_back, done, stopping, completed] }
-        result: { type: [string, "null"], enum: [succeeded, failed, cancelled, null] }
-        error_code:
-          anyOf:
-            - $ref: "#/components/schemas/IdorisErrorCode"
-            - type: "null"
-        cancellable: { type: boolean }
-        download_progress:
-          $ref: "#/components/schemas/IdorisDownloadProgress"
-        verification:
-          $ref: "#/components/schemas/IdorisVerification"
-        setup_endpoint:
-          type: string
-          description: Loopback endpoint reported by iDoris when authentication is required.
-        setup_code:
-          type: string
-          enum: [unreachable, auth_required, auth_failed, not_omlx, model_not_found, invalid_endpoint, invalid_role, out_dir_not_empty, validation_failed, write_failed, invalid_api_key_input, engine_not_installed, port_in_use, model_not_installed]
     CommInstallResult:
       type: object
       additionalProperties: false
@@ -6724,7 +6113,7 @@ components:
           type: integer
           minimum: 0
           maximum: 60000
-          description: From SIGTERM to the process gone, at the latest (16500 at the defaults, with no managed iDoris holding the shutdown open).
+          description: From SIGTERM to the process gone, at the latest (16500 at the defaults; a component lock's longer stop grace raises it).
         config_warnings:
           type: array
           items:
@@ -8452,6 +7841,8 @@ components:
           description: |
             Open enum: invalid_request, unauthorized, not_found, conflict,
             approval_already_resolved, provider_unavailable,
+            starting, unavailable (the model gateway is not serving; 503 with
+            `details.retry_after`),
             run_not_cancellable (reserved), internal,
             admission_refused, module_panicked, module_killed,
             module_owned_schedule, not_a_module_schedule, schedule_conflict.

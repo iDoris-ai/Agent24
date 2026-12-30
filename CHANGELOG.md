@@ -133,6 +133,11 @@ All notable changes to Agent24 are documented here. This project adheres to
 
 ## [Unreleased]
 
+- **iDoris 改由内核通用组件机制管理，成为必装核心**：iDoris 现在是常驻组件，随 Mac 安装包附带，内核启动后自动安装并拉起；iDoris v0.8.0 首次启动时自己发现本机 oMLX 并完成配置，不再有手动「连接 oMLX / 选择候选引擎」的步骤。本版把内核与模块的关系统一到一套标准：模块按锁和清单加载，内核里不再有针对单个模块的专用代码（iDoris 已切换；Sin90、方舟、Open Design 此前已完成）。
+- **删除的命令与接口**：`agent24 idoris status|engines|install|start|stop|candidates|connect`、`agent24 hw idoris-env` 与内核接口 `/api/v1/idoris/*` 不再存在。替代为通用组件命令 `agent24 components list [--json]`（状态、版本、能力；未就绪时带原因）、`agent24 components install|start|stop <id>`（iDoris 的 id 是 `idoris`）与 `GET /api/v1/components`、`POST /api/v1/components/{id}/install|start|stop`；模型相关接口不变（`/api/v1/models`、`PUT /api/v1/models/default`、`/api/v1/models/recommendation`、`/api/v1/models/local`）。环境变量 `AGENT24_IDORIS_BUNDLE` 废弃，统一为 `AGENT24_BUNDLED_COMPONENTS`；请求体字段 `idoris_headroom_confirmed` 改名 `headroom_confirmed`（旧名兼容一版）。
+- **发布范围**：只提供 Mac 安装包；Linux 不提供预编译包，按 `docs/BUILD-LINUX.md` 自行构建。
+- **已知限制**：全新安装的机器上，嵌入模型目前不会自动绑定，记忆的向量召回与本地知识库的嵌入不可用；从旧版本升级的机器保留原有绑定。
+
 - 随包 iDoris 升到 0.7.3。找不到本地引擎、签名校验超时或启动超时时，iDoris 约每 60 秒在后台重试一次。桌面和命令行会区分签名校验超时和引擎缺失。
 - **内核迁移 0031–0033（升级后不能回退）**：升级到带这三条 store 迁移的版本以后，之前的版本会拒绝打开这个库
   （`migration 31 was previously applied but is missing`），库本身不动。要回退，只能恢复升级前的备份，光换回旧二进制不行，

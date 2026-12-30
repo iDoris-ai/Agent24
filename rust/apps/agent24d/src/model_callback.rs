@@ -2206,8 +2206,8 @@ mod handler_tests {
     // ---- J8: lifecycle binding ----
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn admitted_request_id_reaches_the_actual_idoris_http_request() {
-        const TEST: &str = "model_callback::handler_tests::admitted_request_id_reaches_the_actual_idoris_http_request";
+    async fn admitted_request_id_reaches_the_actual_gateway_http_request() {
+        const TEST: &str = "model_callback::handler_tests::admitted_request_id_reaches_the_actual_gateway_http_request";
         const REQUEST_ID: &str = "req_idoris_lifecycle_09";
         const FIXTURE_KEY: &str = "idk_fixture_only_09";
         if std::env::var("IDORIS_API_KEY").as_deref() == Ok(FIXTURE_KEY) {
@@ -2246,9 +2246,12 @@ mod handler_tests {
         let seen = Arc::new(Mutex::new(Vec::<SeenCall>::new()));
         let captured = seen.clone();
         let app = axum::Router::new()
-            .route("/health", axum::routing::get(|| async {
-                axum::Json(json!({"service":"idoris", "version":"0.3.1",
-                    "contract_version":agent24_idoris::IdorisLock::embedded().tested_contract_version, "instance_id":"fixture", "dev_no_key_enabled":false}))
+            .route("/admin/api/v1/roles", axum::routing::get(|| async {
+                axum::Json(json!([
+                    {"role":"daily", "aliases":["fx/daily"], "bound_model":"fixture-model"},
+                    {"role":"deep", "aliases":["fx/deep"], "bound_model":"fixture-model"},
+                    {"role":"embed", "aliases":["fx/embed"], "bound_model":null}
+                ]))
             }))
             .route("/v1/chat/completions", axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| {
                 let captured = captured.clone();

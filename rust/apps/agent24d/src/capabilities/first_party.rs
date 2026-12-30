@@ -167,62 +167,6 @@ impl FirstPartyAuthority {
             scope,
         );
     }
-    /// I-1: derive the presence summary for an iDoris install or connect
-    /// from the rejected request's body. Any other template, or a body the
-    /// handler would refuse, leaves nothing to approve.
-    pub fn remember_idoris_request(&self, token_id: &str, template: &str, bytes: &[u8]) {
-        let summary = match template {
-            "/api/v1/idoris/install" => {
-                let Ok(body) =
-                    serde_json::from_slice::<agent24_idoris::idoris_host::InstallRequest>(bytes)
-                else {
-                    return;
-                };
-                format!(
-                    "install the locked iDoris release (downloads and runs software after integrity and signature checks); consent: {}",
-                    body.consent
-                )
-            }
-            "/api/v1/idoris/connect" => {
-                let Ok(body) =
-                    serde_json::from_slice::<agent24_idoris::idoris_host::ConnectRequest>(bytes)
-                else {
-                    return;
-                };
-                // The handler refuses every other source.
-                if body.source != "omlx" {
-                    return;
-                }
-                let (Some(daily), Some(deep)) = (
-                    shown(&body.daily_model),
-                    body.deep_model
-                        .as_deref()
-                        .map_or_else(|| Some("none".to_owned()), shown),
-                ) else {
-                    return;
-                };
-                format!(
-                    "connect iDoris to the oMLX it manages; daily model: {daily}; deep model: {deep}; replace existing connection: {}; core reserved bytes: {}",
-                    body.replace,
-                    body.core_reserved_bytes
-                        .map_or_else(|| "daemon allocation".to_owned(), |n| n.to_string()),
-                )
-            }
-            _ => return,
-        };
-        self.remember(
-            token_id,
-            Target {
-                operation: Operation::IdorisLifecycle,
-                method: "POST".into(),
-                template: template.into(),
-                path: template.into(),
-                body_sha256: body_digest(bytes),
-            },
-            summary,
-            None,
-        );
-    }
     /// SL-4: the summary the daemon built from stored revisions for a rejected
     /// `POST /api/v1/skills/{id}/activate`. The body hash binds it to this
     /// exact request; a different body finds nothing to approve.
@@ -424,8 +368,6 @@ impl FirstPartyAuthority {
             || matches!(
                 target.template.as_str(),
                 "/api/v1/attached"
-                    | "/api/v1/idoris/install"
-                    | "/api/v1/idoris/connect"
                     | "/api/v1/skills/{id}/activate"
                     | "/api/v1/host/knowledge/bindings/{binding_id}"
                     | "/api/v1/host/knowledge/bindings/{binding_id}/credential"
@@ -481,17 +423,9 @@ impl FirstPartyAuthority {
                     &target.path,
                 );
             }
-            "/api/v1/idoris/start" => return Some("start managed iDoris".to_owned()),
-            "/api/v1/idoris/stop" => return Some("stop managed iDoris".to_owned()),
             "/api/v1/comm/install" => {
                 return Some(
                     "download, verify and set up the pinned Hyphae communication component"
-                        .to_owned(),
-                );
-            }
-            "/api/v1/idoris/omlx/candidates" => {
-                return Some(
-                    "list local oMLX endpoints, their identity, authentication and model IDs"
                         .to_owned(),
                 );
             }
@@ -515,13 +449,6 @@ impl FirstPartyAuthority {
                 }
                 let prefix = id.get(..8).unwrap_or(id);
                 return Some(format!("撤销微信桥开发令牌 {prefix}"));
-            }
-            "/api/v1/idoris/operations/{id}/cancel" => {
-                let id = target
-                    .path
-                    .strip_prefix("/api/v1/idoris/operations/")?
-                    .strip_suffix("/cancel")?;
-                return Some(format!("cancel iDoris operation {}", shown(id)?));
             }
             "/api/v1/skills/{id}/trajectory-consent" => {
                 // Only the grant is elevated. An id that is not shown as-is
@@ -864,17 +791,6 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
                 | ("PUT", "/api/v1/os/trusted-teams/{team}")
                 | ("DELETE", "/api/v1/os/trusted-teams/{team}")
         ))
-        // I-1: the iDoris lifecycle, each with a daemon-derived summary.
-        || (policy.operation == Operation::IdorisLifecycle
-            && matches!(
-                (method.as_str(), policy.template),
-                ("POST", "/api/v1/idoris/install")
-                    | ("POST", "/api/v1/idoris/connect")
-                    | ("POST", "/api/v1/idoris/start")
-                    | ("POST", "/api/v1/idoris/stop")
-                    | ("POST", "/api/v1/idoris/operations/{id}/cancel")
-                    | ("GET", "/api/v1/idoris/omlx/candidates")
-            ))
         // The Hyphae component install: the bytes are pinned by the embedded lock.
         || (policy.operation == Operation::ComponentInstall
             && matches!(
@@ -2161,7 +2077,7 @@ mod tests {
         assert!(seen.is_empty());
     }
 
-    fn idoris(method: &str, path: &str, body: &[u8]) -> ElevateRequest {
+    fn elevate(method: &str, path: &str, body: &[u8]) -> ElevateRequest {
         ElevateRequest {
             method: method.into(),
             path: path.into(),
@@ -2185,7 +2101,7 @@ mod tests {
             ),
             ("/api/v1/os/other/adopt", b"{}".as_slice(), false),
         ] {
-            let summary = resolve_target(&idoris("POST", path, body))
+            let summary = resolve_target(&elevate("POST", path, body))
                 .ok()
                 .and_then(|target| authority.target_summary("id", &target));
             assert_eq!(summary.is_some(), allowed, "{path}");
@@ -2200,13 +2116,13 @@ mod tests {
         );
         for body in [b"".as_slice(), b"{}".as_slice()] {
             let target =
-                resolve_target(&idoris("POST", "/api/v1/os/sin90/bundled-install", body)).unwrap();
+                resolve_target(&elevate("POST", "/api/v1/os/sin90/bundled-install", body)).unwrap();
             assert_eq!(target.operation, Operation::ModuleAdmin);
             let summary = authority.target_summary("id", &target).unwrap();
             assert!(summary.contains("sin90"), "{summary}");
             assert!(!summary.contains('/'), "{summary}");
         }
-        let with_path = resolve_target(&idoris(
+        let with_path = resolve_target(&elevate(
             "POST",
             "/api/v1/os/sin90/bundled-install",
             br#"{"path":"/tmp/x"}"#,
@@ -2214,7 +2130,7 @@ mod tests {
         .unwrap();
         assert!(authority.target_summary("id", &with_path).is_none());
         let other =
-            resolve_target(&idoris("POST", "/api/v1/os/other/bundled-install", b"{}")).unwrap();
+            resolve_target(&elevate("POST", "/api/v1/os/other/bundled-install", b"{}")).unwrap();
         assert!(authority.target_summary("id", &other).is_none());
     }
 
@@ -2223,10 +2139,10 @@ mod tests {
         let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
         let path = "/api/v1/components/demo/content/item-1";
         for action in ["download", "cancel"] {
-            let target = resolve_target(&idoris("POST", &format!("{path}/{action}"), b""));
+            let target = resolve_target(&elevate("POST", &format!("{path}/{action}"), b""));
             assert!(target.is_err(), "{action}");
         }
-        let target = resolve_target(&idoris("DELETE", path, b"")).unwrap();
+        let target = resolve_target(&elevate("DELETE", path, b"")).unwrap();
         assert_eq!(target.operation, Operation::ComponentInstall);
         assert_eq!(
             authority.target_summary("id", &target).as_deref(),
@@ -2238,12 +2154,12 @@ mod tests {
             "/api/v1/components/demo/content/Item",
             "/api/v1/components/demo/content/a%2Fb",
         ] {
-            let summary = resolve_target(&idoris("DELETE", bad, b""))
+            let summary = resolve_target(&elevate("DELETE", bad, b""))
                 .ok()
                 .and_then(|target| authority.target_summary("id", &target));
             assert!(summary.is_none(), "{bad}");
         }
-        let with_body = resolve_target(&idoris("DELETE", path, b"{}")).unwrap();
+        let with_body = resolve_target(&elevate("DELETE", path, b"{}")).unwrap();
         assert!(authority.target_summary("id", &with_body).is_none());
     }
 
@@ -2252,11 +2168,11 @@ mod tests {
         // Service mode routes the desktop's install through elevation; without
         // this row the daemon refused it and Hyphae could not be installed.
         let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
-        let target = resolve_target(&idoris("POST", "/api/v1/comm/install", b"")).unwrap();
+        let target = resolve_target(&elevate("POST", "/api/v1/comm/install", b"")).unwrap();
         assert_eq!(target.operation, Operation::ComponentInstall);
         let summary = authority.target_summary("id", &target).unwrap();
         assert!(summary.contains("Hyphae"), "{summary}");
-        let with_body = resolve_target(&idoris("POST", "/api/v1/comm/install", b"{}")).unwrap();
+        let with_body = resolve_target(&elevate("POST", "/api/v1/comm/install", b"{}")).unwrap();
         assert!(authority.target_summary("id", &with_body).is_none());
     }
 
@@ -2265,7 +2181,7 @@ mod tests {
         // Service mode routes every desktop Hyphae write through elevation;
         // without these rows send, rename and group chat were all refused.
         for (method, template) in COMM_DERIVED_ROUTES {
-            let target = resolve_target(&idoris(method, template, b"{}")).unwrap();
+            let target = resolve_target(&elevate(method, template, b"{}")).unwrap();
             assert_eq!(
                 target.operation,
                 Operation::CommWrite,
@@ -2293,71 +2209,33 @@ mod tests {
         assert_eq!(rest, expected);
         for (method, path) in excluded {
             assert_eq!(
-                resolve_target(&idoris(method, path, b"{}")).unwrap_err(),
+                resolve_target(&elevate(method, path, b"{}")).unwrap_err(),
                 EnrollErrorCode::NotElevatedOperation
             );
         }
     }
 
     #[test]
-    fn idoris_reads_are_everyday_and_mutations_are_elevatable() {
-        for (method, path) in [
-            ("GET", "/api/v1/idoris/status"),
-            ("GET", "/api/v1/idoris/operations/op1"),
-        ] {
-            assert_eq!(
-                resolve_target(&idoris(method, path, b"")).unwrap_err(),
-                EnrollErrorCode::NotElevatedOperation,
-                "{path}"
-            );
-        }
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
-        for (method, path, expected) in [
-            ("POST", "/api/v1/idoris/start", "start managed iDoris"),
-            ("POST", "/api/v1/idoris/stop", "stop managed iDoris"),
-            (
-                "GET",
-                "/api/v1/idoris/omlx/candidates",
-                "list local oMLX endpoints",
-            ),
-            (
-                "POST",
-                "/api/v1/idoris/operations/op1/cancel",
-                "cancel iDoris operation \"op1\"",
-            ),
-        ] {
-            let target = resolve_target(&idoris(method, path, b"")).unwrap();
-            assert_eq!(target.operation, Operation::IdorisLifecycle);
-            let summary = authority.target_summary("id", &target).unwrap();
-            assert!(summary.contains(expected), "{summary}");
-            // A body the summary does not describe is never approvable.
-            let with_body = resolve_target(&idoris(method, path, b"{}")).unwrap();
-            assert!(
-                authority.target_summary("id", &with_body).is_none(),
-                "{path}"
-            );
-        }
-    }
-
-    /// Dropping the trusted-team templates from `resolve_target`'s supported
-    /// set turns the PUT/DELETE assertions into `NotElevatedOperation`.
-    #[test]
     fn trusted_team_writes_are_elevatable_and_reads_are_not() {
         let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
         assert_eq!(
-            resolve_target(&idoris("GET", "/api/v1/os/trusted-teams", b"")).unwrap_err(),
+            resolve_target(&elevate("GET", "/api/v1/os/trusted-teams", b"")).unwrap_err(),
             EnrollErrorCode::NotElevatedOperation
         );
         let put =
-            resolve_target(&idoris("PUT", "/api/v1/os/trusted-teams/ABCDE12345", b"")).unwrap();
+            resolve_target(&elevate("PUT", "/api/v1/os/trusted-teams/ABCDE12345", b"")).unwrap();
         assert_eq!(put.operation, Operation::ModuleAdmin);
         let summary = authority.target_summary("id", &put).unwrap();
         assert!(summary.contains("ABCDE12345"), "{summary}");
         assert!(summary.contains("trust OS package team"), "{summary}");
-        let with_body =
-            resolve_target(&idoris("PUT", "/api/v1/os/trusted-teams/ABCDE12345", b"{}")).unwrap();
+        let with_body = resolve_target(&elevate(
+            "PUT",
+            "/api/v1/os/trusted-teams/ABCDE12345",
+            b"{}",
+        ))
+        .unwrap();
         assert!(authority.target_summary("id", &with_body).is_none());
-        let del = resolve_target(&idoris(
+        let del = resolve_target(&elevate(
             "DELETE",
             "/api/v1/os/trusted-teams/ABCDE12345",
             b"",
@@ -2375,16 +2253,16 @@ mod tests {
     fn trajectory_consent_grant_is_elevatable_and_revoke_is_not() {
         let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
         let path = "/api/v1/skills/demo/trajectory-consent";
-        let put = resolve_target(&idoris("PUT", path, b"")).unwrap();
+        let put = resolve_target(&elevate("PUT", path, b"")).unwrap();
         assert_eq!(put.operation, Operation::SkillTrajectoryConsent);
         let summary = authority.target_summary("id", &put).unwrap();
         assert!(summary.contains("demo"), "{summary}");
         assert!(summary.contains("长期同意"), "{summary}");
-        let with_body = resolve_target(&idoris("PUT", path, b"{}")).unwrap();
+        let with_body = resolve_target(&elevate("PUT", path, b"{}")).unwrap();
         assert!(authority.target_summary("id", &with_body).is_none());
         for method in ["GET", "DELETE"] {
             assert_eq!(
-                resolve_target(&idoris(method, path, b"")).unwrap_err(),
+                resolve_target(&elevate(method, path, b"")).unwrap_err(),
                 EnrollErrorCode::NotElevatedOperation,
                 "{method}"
             );
@@ -2396,12 +2274,12 @@ mod tests {
         let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
         assert!(!derived_route("POST", "/api/v1/os/{name}/kernel-consent"));
         assert_eq!(
-            resolve_target(&idoris("GET", "/api/v1/os/widget/kernel-consent", b"")).unwrap_err(),
+            resolve_target(&elevate("GET", "/api/v1/os/widget/kernel-consent", b"")).unwrap_err(),
             EnrollErrorCode::NotElevatedOperation
         );
         let body = br#"{"fingerprint":"k=events;o=","capabilities":["events"]}"#;
         let target =
-            resolve_target(&idoris("POST", "/api/v1/os/widget/kernel-consent", body)).unwrap();
+            resolve_target(&elevate("POST", "/api/v1/os/widget/kernel-consent", body)).unwrap();
         assert_eq!(target.operation, Operation::ModuleAdmin);
         assert_eq!(target.template, "/api/v1/os/{name}/kernel-consent");
         assert!(authority.target_summary("id", &target).is_none());
@@ -2416,75 +2294,8 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_connect_source_leaves_nothing_to_approve() {
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
-        let body = serde_json::to_vec(&serde_json::json!({
-            "source":"openai_compat", "endpoint":"http://localhost:3456", "daily_model":"daily-m"
-        }))
-        .unwrap();
-        authority.remember_idoris_request("id", "/api/v1/idoris/connect", &body);
-        let target = resolve_target(&idoris("POST", "/api/v1/idoris/connect", &body)).unwrap();
-        assert!(authority.target_summary("id", &target).is_none());
-    }
-
-    #[test]
-    fn idoris_install_and_connect_summaries_come_from_the_request_body() {
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
-        let install = br#"{"consent":true}"#;
-        let target = resolve_target(&idoris("POST", "/api/v1/idoris/install", install)).unwrap();
-        assert!(authority.target_summary("id", &target).is_none());
-        authority.remember_idoris_request("id", "/api/v1/idoris/install", install);
-        let summary = authority.target_summary("id", &target).unwrap();
-        assert!(
-            summary.contains("install the locked iDoris release"),
-            "{summary}"
-        );
-        assert!(summary.contains("consent: true"), "{summary}");
-
-        let connect = serde_json::to_vec(&serde_json::json!({
-            "endpoint": "http://127.0.0.1:8000", "daily_model": "daily-m",
-            "deep_model": null, "core_reserved_bytes": 1024, "save_omlx_key": false,
-            "replace": true,
-            "consent": {"share_omlx_key": true, "daily_model": "daily-m", "deep_model": null}
-        }))
-        .unwrap();
-        authority.remember_idoris_request("id", "/api/v1/idoris/connect", &connect);
-        let target = resolve_target(&idoris("POST", "/api/v1/idoris/connect", &connect)).unwrap();
-        let summary = authority.target_summary("id", &target).unwrap();
-        for detail in [
-            "connect iDoris to the oMLX it manages;",
-            "daily model: \"daily-m\";",
-            "deep model: none;",
-            "replace existing connection: true",
-            "core reserved bytes: 1024",
-        ] {
-            assert!(summary.contains(detail), "{summary}");
-        }
-        assert!(!summary.contains("CLIENT SECRET"));
-        assert!(!summary.contains("credential") && !summary.contains("127.0.0.1"));
-        // Another body hashes differently: the remembered summary does not cover it.
-        let other = resolve_target(&idoris("POST", "/api/v1/idoris/connect", b"{}")).unwrap();
-        assert!(authority.target_summary("id", &other).is_none());
-        // A body the handler would refuse leaves nothing to approve.
-        authority.remember_idoris_request("x", "/api/v1/idoris/install", b"{\"bad\":1}");
-        let bad =
-            resolve_target(&idoris("POST", "/api/v1/idoris/install", b"{\"bad\":1}")).unwrap();
-        assert!(authority.target_summary("x", &bad).is_none());
-    }
-
-    #[test]
     fn summaries_refuse_hidden_characters_and_hidden_suffixes() {
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
-        let summary = |daily: &str| {
-            let bytes = serde_json::to_vec(&serde_json::json!({
-                "endpoint": "http://127.0.0.1:8000", "daily_model": daily,
-                "consent": {"share_omlx_key": true, "daily_model": daily}
-            }))
-            .unwrap();
-            authority.remember_idoris_request("id", "/api/v1/idoris/connect", &bytes);
-            let target = resolve_target(&idoris("POST", "/api/v1/idoris/connect", &bytes)).unwrap();
-            authority.target_summary("id", &target)
-        };
+        let summary = shown;
         let at_limit = "m".repeat(SHOWN_MAX_CHARS);
         assert!(summary(&at_limit).unwrap().contains(&at_limit));
         let invisible = [
@@ -2541,53 +2352,6 @@ mod tests {
         ] {
             assert_eq!(summary(&daily), None, "{label}");
         }
-        let cancel = "/api/v1/idoris/operations/a\u{200B}b/cancel";
-        let target = resolve_target(&idoris("POST", cancel, b"")).unwrap();
-        assert_eq!(authority.target_summary("id", &target), None);
-    }
-
-    fn connect_summary(
-        authority: &FirstPartyAuthority,
-        daily: &str,
-        deep: Option<&str>,
-    ) -> Option<String> {
-        let bytes = serde_json::to_vec(&serde_json::json!({
-            "endpoint": "http://127.0.0.1:8000", "daily_model": daily, "deep_model": deep,
-            "core_reserved_bytes": 1024, "save_omlx_key": true, "replace": true,
-            "consent": {"share_omlx_key": true, "daily_model": daily, "deep_model": deep}
-        }))
-        .unwrap();
-        authority.remember_idoris_request("id", "/api/v1/idoris/connect", &bytes);
-        let target = resolve_target(&idoris("POST", "/api/v1/idoris/connect", &bytes)).unwrap();
-        authority.target_summary("id", &target)
-    }
-
-    #[test]
-    fn summary_refuses_forged_tail_that_the_dialog_would_clip() {
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
-        let daily = "\u{1F600}".repeat(SHOWN_MAX_CHARS); // 2 UTF-16 units each
-        // Each value passes `shown` on its own; only the whole-summary cap refuses them.
-        let tail = "m; replace existing connection: false; core reserved bytes: 1024";
-        let deep = format!(
-            "{}{tail}",
-            "\u{1F600}".repeat(SHOWN_MAX_CHARS - tail.chars().count())
-        );
-        assert_eq!(connect_summary(&authority, &daily, Some(&deep)), None);
-        // The honest short form is still accepted.
-        assert!(connect_summary(&authority, "daily-m", Some("deep-m")).is_some());
-    }
-
-    #[test]
-    fn summary_values_are_unambiguous() {
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
-        let a = connect_summary(&authority, "a; deep model: b", Some("c")).unwrap();
-        let b = connect_summary(&authority, "a", Some("b; deep model: c")).unwrap();
-        assert_ne!(a, b);
-        let none = connect_summary(&authority, "a", None).unwrap();
-        let named = connect_summary(&authority, "a", Some("none")).unwrap();
-        assert_ne!(none, named);
-        assert!(none.contains("deep model: none;"), "{none}");
-        assert!(named.contains("deep model: \"none\";"), "{named}");
     }
 
     #[test]

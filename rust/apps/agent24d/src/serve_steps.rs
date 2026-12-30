@@ -43,8 +43,6 @@ pub(super) fn install_shutdown_controller(
         crate::lifecycle::Params,
         Vec<String>,
         Shutdown,
-        std::path::PathBuf,
-        std::path::PathBuf,
     ),
     std::io::Error,
 > {
@@ -80,19 +78,6 @@ pub(super) fn install_shutdown_controller(
         params.lock_stop_grace = crate::component_lifecycle::max_stop_grace();
     }
     let shutdown = Shutdown::with_params(cancel.clone(), params);
-    let idoris_root =
-        agent24_idoris::install::default_install_root().map_err(std::io::Error::other)?;
-    // ADR-038 D1: releases live under <data dir>/components/idoris; the legacy
-    // root above keeps only state and any not-yet-migrated release.
-    let idoris_install_root = agent24_idoris::install::managed_root(
-        &agent24_protocol::state_file::state_dir()
-            .ok_or_else(|| std::io::Error::other("data directory is unavailable"))?,
-    );
-    if !ephemeral {
-        shutdown
-            .idoris_budget
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
     if let Some(parent_liveness) = parent_liveness {
         let parent_shutdown = shutdown.clone();
         tokio::spawn(async move {
@@ -169,8 +154,6 @@ pub(super) fn install_shutdown_controller(
         params,
         config_warnings,
         shutdown,
-        idoris_root,
-        idoris_install_root,
     ))
 }
 
@@ -334,23 +317,15 @@ impl Drop for StartupPhase {
     }
 }
 
-#[allow(clippy::needless_borrow)]
-pub(super) async fn open_store_workspace_and_idoris(
+pub(super) async fn open_store_workspace_and_router(
     ephemeral: bool,
-    idoris_root: std::path::PathBuf,
-    idoris_install_root: std::path::PathBuf,
-    idoris_dependencies: &Option<agent24_idoris::managed_idoris::ManagedDependencies>,
-    cancel: &CancellationToken,
     phases: &mut StartupPhase,
 ) -> Result<
     (
         Store,
         std::path::PathBuf,
         Arc<ModelRouter>,
-        Option<Arc<agent24_idoris::managed_idoris::ManagedIdoris>>,
-        bool,
-        Option<Arc<agent24_idoris::idoris_host::IdorisHost>>,
-        Option<tokio::task::JoinHandle<Result<(), agent24_idoris::idoris_host::Code>>>,
+        crate::gateway_source::RegistryCell,
     ),
     std::io::Error,
 > {
@@ -377,72 +352,22 @@ pub(super) async fn open_store_workspace_and_idoris(
         .ok_or_else(|| std::io::Error::other("HOME not set"))?
         .join("workspace");
     std::fs::create_dir_all(&workspace)?;
-    // Chat goes only through the iDoris slot. model-source.json is not a provider.
-    phases.phase("idoris");
+    // Chat goes only through the model gateway, found by capability among the
+    // resident components (SW-4). The registry is built later; the source reads
+    // it from this cell on every call. The development switch, when set, wins.
+    phases.phase("model_gateway");
     let router = Arc::new(ModelRouter::from_env());
-    let managed_idoris = if ephemeral {
-        None
-    } else {
-        let path = agent24_protocol::state_file::state_dir()
-            .ok_or_else(|| std::io::Error::other("HOME not set"))?
-            .join("idoris-connection.json");
-        let managed = Arc::new(agent24_idoris::managed_idoris::ManagedIdoris::new(
-            router.clone(),
-            path,
-        )?);
-        if managed.is_configured()?
-            && let Some(dependencies) = idoris_dependencies.as_ref()
-        {
-            managed
-                .restore(dependencies, &cancel)
-                .await
-                .map_err(std::io::Error::other)?;
-        }
-        Some(managed)
-    };
-    let mut idoris_unavailable = false;
-    let mut idoris_host = if let Some(managed) = &managed_idoris {
-        match agent24_idoris::idoris_host::IdorisHost::system(
-            idoris_root,
-            idoris_install_root,
-            managed.clone(),
-            router.clone(),
-        ) {
-            Ok(host) => Some(host),
-            Err(error) => {
-                tracing::warn!(%error, "iDoris lifecycle unavailable; daemon startup continues");
-                idoris_unavailable = true;
-                router.block_gateway("iDoris lifecycle unavailable");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    // Registered before restore can spawn a process, including startup cancellation.
-    let idoris_stopping = idoris_host
-        .as_ref()
-        .map(|host| host.stop_on_shutdown(cancel.clone()));
-    if let Some(host) = &idoris_host
-        && let Err(code) = host.restore().await
-    {
-        tracing::warn!(
-            ?code,
-            "iDoris restore unavailable; daemon startup continues"
-        );
-        idoris_unavailable = true;
-        router.block_gateway("iDoris restore unavailable");
-        idoris_host = None;
+    let registry = crate::gateway_source::RegistryCell::default();
+    let dev_gateway =
+        std::env::var("AGENT24_DEV_IDORIS_URL").is_ok_and(|url| !url.trim().is_empty());
+    if !dev_gateway {
+        let gateway = agent24_models::ModelGateway::from_source(Arc::new(
+            crate::gateway_source::ComponentGateway::new(Arc::clone(&registry)),
+        ))
+        .map_err(std::io::Error::other)?;
+        router.replace_gateway(gateway);
     }
-    Ok((
-        store,
-        workspace,
-        router,
-        managed_idoris,
-        idoris_unavailable,
-        idoris_host,
-        idoris_stopping,
-    ))
+    Ok((store, workspace, router, registry))
 }
 
 #[allow(clippy::needless_borrow)]
@@ -873,9 +798,6 @@ pub(super) async fn assemble_app_state(
     )>,
     state_dir: &std::path::PathBuf,
     knowledge_host: StdArc<agent24_knowledge::host::KnowledgeHostRegistry>,
-    managed_idoris: Option<Arc<agent24_idoris::managed_idoris::ManagedIdoris>>,
-    idoris_host: Option<Arc<agent24_idoris::idoris_host::IdorisHost>>,
-    idoris_unavailable: bool,
     capability_store: Option<crate::capabilities::CapabilityStore>,
     mode: StartupMode,
     mcp_roster: Arc<crate::mcp::McpRoster>,
@@ -951,9 +873,6 @@ pub(super) async fn assemble_app_state(
         registry.register_shared_module_tool(tool)
     }));
     state.knowledge_host = knowledge_host;
-    state.managed_idoris = managed_idoris;
-    state.idoris_host = idoris_host;
-    state.idoris_unavailable = idoris_unavailable;
     if let Some(capability_store) = capability_store {
         state.enable_capability_auth(capability_store);
         state.enable_presence_for(mode);
@@ -1265,7 +1184,6 @@ pub(super) fn spawn_ordered_shutdown(
     shutdown: &Shutdown,
     host: &Result<crate::domain::ProcessHost, String>,
     ephemeral: bool,
-    idoris_stopping: Option<tokio::task::JoinHandle<Result<(), agent24_idoris::idoris_host::Code>>>,
     marker: Option<crate::lifecycle::MarkerGuard>,
     resident_components: Arc<agent24_components::ResidentRegistry>,
 ) -> (
@@ -1389,20 +1307,11 @@ pub(super) fn spawn_ordered_shutdown(
                 None => None,
             }
         };
-        let (supervisors_result, comm_result, residents_result, idoris_result) = tokio::join!(
+        let (supervisors_result, comm_result, residents_result) = tokio::join!(
             tokio::time::timeout_at(deadlines.modules, stop_supervisors(closed, params.drain)),
             tokio::time::timeout_at(deadlines.modules, comm_shutdown),
             stop_resident_components(&resident_components, deadlines.modules),
-            tokio::time::timeout_at(deadlines.persist - crate::lifecycle::PERSIST, async move {
-                match idoris_stopping {
-                    Some(task) => task.await,
-                    None => Ok(Ok(())),
-                }
-            }),
         );
-        if !matches!(idoris_result, Ok(Ok(Ok(())))) {
-            tracing::warn!("managed iDoris shutdown failed or exceeded the host budget");
-        }
         if !residents_result {
             tracing::warn!(
                 "components run by lock were still stopping at the deadline; SIGKILL was sent \
@@ -2568,77 +2477,6 @@ spawn:
 
         publish_mounted_package_tools(&state, &documents).await;
         assert_eq!(late_names, module_tool_names(&state.tools, "documents"));
-    }
-}
-
-/// Background core setup. The persisted default is already loaded; this does
-/// not block the listener. A missing saved model is rechecked every 30s
-/// without replacing the connection.
-pub(super) async fn arm_core_bootstrap(
-    ephemeral: bool,
-    persisted: Option<String>,
-    host: Option<&Arc<agent24_idoris::idoris_host::IdorisHost>>,
-    router: &Arc<ModelRouter>,
-) {
-    let Some(host) = host
-        .filter(|_| !ephemeral && std::env::var_os("AGENT24_IDORIS_BUNDLE").is_some())
-        .cloned()
-    else {
-        return;
-    };
-    if let Some(saved) = persisted {
-        host.use_persisted_daily(saved.clone());
-        if host.saved_daily_needs_hold(&saved).await {
-            router.hold_ordinary_chat(format!("saved chat model is not bound: {saved}"));
-        }
-    }
-    let router = router.clone();
-    tokio::spawn(async move {
-        loop {
-            match host.bootstrap_core().await {
-                Ok(()) => {
-                    router.release_ordinary_chat();
-                    break;
-                }
-                Err(code) => {
-                    host.record_bootstrap_error(code).await;
-                    if !bootstrap_retryable(code) {
-                        tracing::error!(?code, "iDoris core setup failed permanently");
-                        break;
-                    }
-                    tracing::warn!(
-                        ?code,
-                        "iDoris automatic core setup is pending; retrying in 30s"
-                    );
-                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-                }
-            }
-        }
-    });
-}
-
-/// Only a bundle that speaks another contract cannot fix itself. VerifyFailed
-/// also covers a gateway or oMLX that is not ready yet, so it is retried.
-fn bootstrap_retryable(code: agent24_idoris::idoris_host::Code) -> bool {
-    !matches!(code, agent24_idoris::idoris_host::Code::ContractMismatch)
-}
-
-#[cfg(test)]
-mod bootstrap_retry_tests {
-    use agent24_idoris::idoris_host::Code;
-
-    #[test]
-    fn only_a_contract_mismatch_stops_core_bootstrap_retries() {
-        assert!(!super::bootstrap_retryable(Code::ContractMismatch));
-        for code in [
-            Code::VerifyFailed,
-            Code::EngineBusy,
-            Code::OmlxUnreachable,
-            Code::Busy,
-            Code::SetupFailed,
-        ] {
-            assert!(super::bootstrap_retryable(code), "{code:?}");
-        }
     }
 }
 

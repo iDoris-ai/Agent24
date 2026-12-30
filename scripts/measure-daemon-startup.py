@@ -124,6 +124,9 @@ def build_and_measure(revision, resources, runs):
             rust = checkout / "rust"
             for crate in ("agent24-idoris", "agent24-comm"):
                 manifest = rust / "crates" / crate / "Cargo.toml"
+                # agent24-idoris was removed on 2026-12-30; older commits still have it.
+                if not manifest.exists():
+                    continue
                 contents = manifest.read_text()
                 # Both manifests use keyring with default-features=false. Drop
                 # the macOS backend in this private copy only.

@@ -7,7 +7,9 @@ use tokio_util::sync::CancellationToken;
 // out-of-process modules' drain and stop grace (tunable: `A24_MODULE_DRAIN_MS`,
 // `A24_COMPONENT_STOP_GRACE_MS`), the time to put the summary on disk, and the
 // watchdog after all of them — live in `crate::lifecycle` (SHUT-1b). At the
-// defaults `kill -TERM` ends the process within 16.5s, or about 50.6s while a managed iDoris holds the summary open (ADR-038 D5 raised the stop grace to 15s; TASKS B2's 2s now holds only with a lowered grace).
+// defaults `kill -TERM` ends the process within 16.5s; a component lock that asks
+// for a longer stop grace (J-21) lengthens the module budget to match (ADR-038 D5
+// raised the stop grace to 15s; TASKS B2's 2s now holds only with a lowered grace).
 
 /// A shutdown request, from anything that can make one — a signal, `POST
 /// /api/v1/shutdown`, the server ending. [`Shutdown::request`] is synchronous
@@ -27,7 +29,6 @@ pub struct Shutdown {
     /// decide, once and atomically, which came first (see
     /// [`Shutdown::commit_ready`]).
     pub(super) phase: Arc<std::sync::atomic::AtomicU8>,
-    pub(super) idoris_budget: Arc<std::sync::atomic::AtomicBool>,
 }
 
 const STARTING: u8 = 0;
@@ -45,7 +46,6 @@ impl Shutdown {
     pub fn with_params(token: CancellationToken, params: crate::lifecycle::Params) -> Self {
         Self {
             token,
-            idoris_budget: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             began: Arc::new(std::sync::OnceLock::new()),
             params,
             armed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -87,15 +87,7 @@ impl Shutdown {
     #[must_use]
     pub fn deadlines(&self) -> crate::lifecycle::Deadlines {
         let began = *self.began.get_or_init(tokio::time::Instant::now);
-        let mut deadlines = self.params.deadlines(began);
-        if self.idoris_budget.load(std::sync::atomic::Ordering::SeqCst) {
-            deadlines.persist = deadlines
-                .persist
-                .max(began + agent24_idoris::idoris_host::SHUTDOWN_BUDGET);
-            deadlines.watchdog =
-                deadlines.http.max(deadlines.persist) + crate::lifecycle::WATCHDOG_MARGIN;
-        }
-        deadlines
+        self.params.deadlines(began)
     }
 
     /// When the HTTP drain must be done.

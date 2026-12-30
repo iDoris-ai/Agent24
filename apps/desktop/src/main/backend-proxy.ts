@@ -21,6 +21,10 @@ export const CHAT_TIMEOUT_MS = 10 * 60_000
  *  took about 90 s on an M1 Max; the daemon itself waits up to 300 s. */
 export const MODEL_SWITCH_TIMEOUT_MS = 6 * 60_000
 
+/** Starting a component waits until it is ready, which can include loading a
+ *  large model; give it the same generous deadline as a model switch. */
+export const COMPONENT_START_TIMEOUT_MS = 6 * 60_000
+
 export interface ProxyRoute {
   method: HttpMethod
   /** Same syntax as the daemon's axum `MatchedPath` templates in
@@ -72,22 +76,18 @@ const r = (method: HttpMethod, template: string, timeoutMs?: number, declared?: 
 export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   // ADR-038 C3b: read-only component list. The report POST is never proxied.
   r('GET', '/api/v1/components'),
+  // SW-5: generic component lifecycle, replacing the removed per-component
+  // iDoris routes. Same exposure the old iDoris lifecycle rows had: routine,
+  // user-initiated page actions (install / start / stop a component).
+  r('POST', '/api/v1/components/{id}/install'),
+  r('POST', '/api/v1/components/{id}/start', COMPONENT_START_TIMEOUT_MS),
+  r('POST', '/api/v1/components/{id}/stop'),
   // Skill list and detail are Everyday reads. Install is Everyday too: the page
   // posts markdown and one eval file, the same body as `POST /api/v1/skills`.
   // Activation stays on the IPC below. Rescan is not a page action.
   r('GET', '/api/v1/skills'),
   r('GET', '/api/v1/skills/{id}'),
   r('POST', '/api/v1/skills'),
-  // IL-13: host-only lifecycle API; Admin credentials never enter Electron.
-  r('GET', '/api/v1/idoris/status'),
-  r('GET', '/api/v1/idoris/engines'),
-  r('GET', '/api/v1/idoris/omlx/candidates'),
-  r('GET', '/api/v1/idoris/operations/{id}'),
-  r('POST', '/api/v1/idoris/operations/{id}/cancel'),
-  r('POST', '/api/v1/idoris/install'),
-  r('POST', '/api/v1/idoris/connect'),
-  r('POST', '/api/v1/idoris/start'),
-  r('POST', '/api/v1/idoris/stop'),
   r('GET', '/api/v1/health'),
   // Optional UI manifests; daemons without this endpoint keep the static registry.
   r('GET', '/api/modules'),

@@ -92,7 +92,10 @@ function errorCode(res: BackendProxyResponse): string | null {
 
 function outcomeOf(res: BackendProxyResponse): ModelOutcome {
   const code = errorCode(res)
-  if (code === 'provider_unavailable') return 'no_model'
+  // SW-5: the kernel answers `starting` / `unavailable` (503) when the model
+  // service is not ready; the old iDoris codes may still appear.
+  if (code === 'provider_unavailable' || code === 'starting' || code === 'unavailable'
+    || code === 'idoris_unavailable' || code === 'idoris_starting') return 'no_model'
   // Never confirmed for a draft, as for a title: the user can do that in a chat.
   if (code === 'idoris_headroom_confirmation_required') return 'needs_confirmation'
   if (code === 'idoris_supervisor_busy') return 'busy'
