@@ -650,7 +650,6 @@ app.on('second-instance', () => {
 app.whenReady().then(async () => {
   startupTiming.mark('whenReady')
   if (app.isPackaged && process.platform === 'darwin') {
-    process.env['AGENT24_IDORIS_BUNDLE'] = path.join(process.resourcesPath, 'idoris-component')
     // Archives shipped for the generic resident services (COMPONENT-SPEC-v1 J-18); the
     // service-mode daemon copy only finds them through this.
     process.env['AGENT24_BUNDLED_COMPONENTS'] = path.join(process.resourcesPath, 'components')

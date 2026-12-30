@@ -80,12 +80,13 @@ describe('mac installer carries the documents module (T1-1)', () => {
     expect(pkg.scripts['stage:sin90']).toBe('bash scripts/stage-sin90-module.sh')
   })
 
-  it('mac includes the locked iDoris archive without extracting or re-signing it', () => {
-    const entries = pkg.build.mac.extraResources.filter((r) => r.to === 'idoris-component')
+  it('mac ships locked resident archives as tar.gz under components', () => {
+    const entries = pkg.build.mac.extraResources.filter((r) => r.to === 'components')
     expect(entries).toHaveLength(1)
-    expect(entries[0]!.from).toBe('.idoris-component')
-    expect(entries[0]!.filter).toContain('idoris-*.tar.gz')
-    expect(pkg.scripts['stage:idoris']).toBe('bash scripts/stage-idoris-component.sh')
+    expect(entries[0]!.from).toBe('.bundled-components')
+    expect(entries[0]!.filter).toEqual(['*.tar.gz'])
+    expect(pkg.build.mac.extraResources.some((r) => r.to === 'idoris-component')).toBe(false)
+    expect(pkg.scripts).not.toHaveProperty('stage:idoris')
   })
 
   it('mac signs both module programs as binaries (T1-3: Hardened Runtime, the app\'s team)', () => {
@@ -106,8 +107,9 @@ describe('mac installer carries the documents module (T1-1)', () => {
     expect(builder).toBeGreaterThan(stage)
     const sin90 = release.indexOf('scripts/stage-sin90-module.sh" "$ARCH"')
     expect(sin90).toBeGreaterThan(stage)
-    const idoris = release.indexOf('scripts/stage-idoris-component.sh" "$ARCH"')
+    const idoris = release.indexOf('stage-bundled-components.mjs" \\\n  --lock "$REPO_ROOT/locks/idoris.lock.json"')
     expect(builder).toBeGreaterThan(sin90)
+    expect(idoris).toBeGreaterThan(sin90)
     expect(builder).toBeGreaterThan(idoris)
   })
 
@@ -117,8 +119,9 @@ describe('mac installer carries the documents module (T1-1)', () => {
     expect(at('pnpm build:rust:documents')).toBeGreaterThanOrEqual(0)
     expect(at('pnpm stage:documents')).toBeGreaterThan(at('pnpm build:rust:documents'))
     expect(at('pnpm stage:sin90')).toBeGreaterThan(at('pnpm stage:documents'))
-    expect(at('pnpm stage:idoris')).toBeGreaterThan(at('pnpm stage:sin90'))
-    expect(at('electron-builder --mac')).toBeGreaterThan(at('pnpm stage:idoris'))
+    const stageIdoris = 'node scripts/stage-bundled-components.mjs --lock ../../locks/idoris.lock.json --out .bundled-components --download'
+    expect(at(stageIdoris)).toBeGreaterThan(at('pnpm stage:sin90'))
+    expect(at('electron-builder --mac')).toBeGreaterThan(at(stageIdoris))
     expect(pkg.scripts['build:win']).not.toMatch(/documents/)
     expect(pkg.scripts['build:linux']).not.toMatch(/documents/)
   })
