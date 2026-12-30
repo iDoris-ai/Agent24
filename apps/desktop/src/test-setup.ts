@@ -11,7 +11,33 @@ if (typeof window === 'undefined') {
   process.env.HOME = home
   process.env.LOCALAPPDATA = home
   delete process.env.AGENT24_DATA_DIR
-  afterAll(() => {
+  // appDaemonLog (backend-manager.ts) opens ~/.agent24/logs with createWriteStream.
+  // The open and the flush are asynchronous; child 'close' only calls end().
+  // rmSync then races that late create and rmdir(logs) fails with ENOTEMPTY.
+  const openUnderHome = new Set<fs.WriteStream>()
+  const originalCreateWriteStream = fs.createWriteStream
+  const homePrefix = home.endsWith(path.sep) ? home : home + path.sep
+  fs.createWriteStream = ((...args: Parameters<typeof fs.createWriteStream>) => {
+    const stream = originalCreateWriteStream(...args)
+    const file = args[0]
+    const target = file instanceof URL ? file.pathname : String(file)
+    if (target.startsWith(homePrefix)) {
+      openUnderHome.add(stream)
+      stream.on('close', () => openUnderHome.delete(stream))
+    }
+    return stream
+  }) as typeof fs.createWriteStream
+  afterAll(async () => {
+    fs.createWriteStream = originalCreateWriteStream
+    await Promise.all([...openUnderHome].map((stream) => {
+      if (stream.closed) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        const done = () => resolve()
+        stream.once('close', done)
+        if (stream.closed) done()
+        else if (!stream.writableEnded) stream.end()
+      })
+    }))
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
