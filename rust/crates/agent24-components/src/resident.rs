@@ -313,6 +313,13 @@ impl ResidentComponent {
         self.version_dir(&self.lock).is_dir()
     }
 
+    /// The kernel starts this one by itself once it is ready (`start: background`),
+    /// and can: it is installed, or an archive shipped with the app can install it.
+    pub fn starts_in_background(&self) -> bool {
+        self.start == Start::Background
+            && (self.installed_on_disk() || self.bundled_archive().is_some())
+    }
+
     /// The embedded lock this component is installed and run by.
     pub fn lock(&self) -> &ComponentLock {
         &self.lock

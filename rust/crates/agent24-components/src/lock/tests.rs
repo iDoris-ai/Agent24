@@ -680,24 +680,24 @@ fn ark_lock_in_locks_dir_parses_with_the_real_kiwix_file_lists() {
     }
 }
 
-/// iDoris and Hyphae locks moved to `locks/` byte for byte and still parse.
+/// The first-party locks under `locks/` parse. Hyphae keeps its own start path;
+/// iDoris runs by the generic lifecycle: started in the background, launch
+/// secret on stdin (SW-4).
 #[test]
 fn moved_first_party_locks_still_parse() {
-    for (json, id) in [
-        (
-            include_str!("../../../../../locks/idoris.lock.json"),
-            "idoris",
-        ),
-        (
-            include_str!("../../../../../locks/hyphae.lock.json"),
-            "hyphae",
-        ),
-    ] {
-        let lock = VerifiedLock::embedded(json).unwrap();
-        assert_eq!(lock.id, id);
-        assert!(lock.contract.is_some() && lock.release_url_base.is_some());
-        assert_eq!(lock.start, Start::OnDemand);
-    }
+    let hyphae =
+        VerifiedLock::embedded(include_str!("../../../../../locks/hyphae.lock.json")).unwrap();
+    assert_eq!(hyphae.id, "hyphae");
+    assert!(hyphae.contract.is_some() && hyphae.release_url_base.is_some());
+    assert_eq!(hyphae.start, Start::OnDemand);
+    let idoris =
+        VerifiedLock::embedded(include_str!("../../../../../locks/idoris.lock.json")).unwrap();
+    assert_eq!(idoris.id, "idoris");
+    assert!(idoris.contract.is_some() && idoris.release_url_base.is_some());
+    assert_eq!(idoris.start, Start::Background);
+    assert_eq!(idoris.stop_grace_ms, Some(20_000));
+    let run = idoris.run.as_ref().unwrap();
+    assert!(run.secret.is_some(), "launch secret on stdin");
 }
 
 /// Field shape of the resident-service lock drafted by

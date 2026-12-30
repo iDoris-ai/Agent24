@@ -321,43 +321,15 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             "/api/v1/components/{id}/content/{item}",
             axum::routing::delete(crate::component_routes::content::remove),
         )
-        .route("/api/v1/idoris/status", get(crate::idoris_routes::status))
-        .route("/api/v1/idoris/engines", get(crate::idoris_routes::engines))
-        .route(
-            "/api/v1/idoris/install",
-            post(crate::idoris_routes::install),
-        )
-        .route(
-            "/api/v1/idoris/connect",
-            post(crate::idoris_routes::connect),
-        )
-        .route(
-            "/api/v1/idoris/omlx/candidates",
-            get(crate::idoris_routes::candidates),
-        )
-        .route("/api/v1/idoris/start", post(crate::idoris_routes::start))
-        .route(
-            "/api/v1/idoris/lite-embedding",
-            post(crate::idoris_routes::lite_embedding),
-        )
-        .route("/api/v1/idoris/stop", post(crate::idoris_routes::stop))
-        .route(
-            "/api/v1/idoris/operations/{id}",
-            get(crate::idoris_routes::operation),
-        )
-        .route(
-            "/api/v1/idoris/operations/{id}/cancel",
-            post(crate::idoris_routes::cancel),
-        )
         .route("/api/v1/chat", post(crate::routes::post_chat))
         .route("/api/v1/models", get(crate::routes::get_models))
         .route(
             "/api/v1/models/recommendation",
-            get(crate::idoris_routes::model_recommendation),
+            get(crate::model_routes::model_recommendation),
         )
         .route(
             "/api/v1/models/local",
-            get(crate::idoris_routes::local_models),
+            get(crate::model_routes::local_models),
         )
         .route(
             "/api/v1/models/default",

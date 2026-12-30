@@ -3,7 +3,7 @@
 //! machine, download, verification and process handling live in
 //! `agent24_components::resident`; this file only registers locks and maps HTTP.
 //!
-//! iDoris and Hyphae keep their own install and start paths and are not listed here.
+//! Hyphae keeps its own install and start path and is not listed here.
 //! Which locks are compiled in is the data list [`LOCKS`].
 //!
 //! When a component runs is the lock's `start` declaration and nothing else
@@ -36,6 +36,7 @@ pub const INSTALL_CHILD_ARG: &str = "__component-install-child";
 /// kernel names it. Locks without a resident `run` section do not belong here.
 pub(crate) static LOCKS: &[&str] = &[
     include_str!("../../../../locks/ark.lock.json"),
+    include_str!("../../../../locks/idoris.lock.json"),
     include_str!("../../../../locks/open-design.lock.json"),
 ];
 
@@ -68,13 +69,20 @@ fn max_stop_grace_of(locks: &[VerifiedLock]) -> Duration {
 /// The embedded locks on a platform none of them has an asset for.
 #[cfg(test)]
 pub(crate) fn registry_without_assets() -> ResidentRegistry {
+    registry_on("none", "/nonexistent/components".into())
+}
+
+/// The embedded locks on `platform`, nothing installed under `root`. Nothing is
+/// started: `/usr/bin/false` stands in for the install child.
+#[cfg(test)]
+pub(crate) fn registry_on(platform: &str, root: std::path::PathBuf) -> ResidentRegistry {
     ResidentRegistry::new(
         embedded_locks(),
         &ResidentOptions {
-            root: "/nonexistent/components".into(),
+            root,
             child_program: "/usr/bin/false".into(),
             child_args: Vec::new(),
-            platform: "none".into(),
+            platform: platform.into(),
             verifier: Arc::new(agent24_components::sign::Unsigned),
             ready_timeout: Duration::from_secs(1),
         },
@@ -90,7 +98,7 @@ pub const BUNDLED_COMPONENTS_DIR: &str = "components";
 /// daemon (`Resources/backend/` → `Resources/components`), the way the bundled domain
 /// packages are found. The service-mode copy at `<data dir>/bin/agent24d` has no app
 /// beside it: there the desktop's `AGENT24_BUNDLED_COMPONENTS`, which `agent24 service
-/// install` writes into the LaunchAgent as it does `AGENT24_IDORIS_BUNDLE`, names it.
+/// install` writes into the LaunchAgent, names it.
 pub fn bundled_components_dir() -> Option<std::path::PathBuf> {
     bundled_components_dir_from(
         crate::late_adopt::installer_resources_dir(),
@@ -624,12 +632,11 @@ mod tests {
         assert_eq!(body["state"], "installed", "{body}");
     }
 
-    /// J-21: the largest grace of the registered locks. Every lock registered today asks
-    /// for 15 s, the environment's default, so the shutdown is unchanged by it; a lock
-    /// that asked for 20 s would set it.
+    /// J-21: the largest grace of the registered locks. iDoris's lock asks for 20 s
+    /// (SW-4), more than the environment's 15 s default, so it sets the shutdown's.
     #[test]
     fn the_largest_lock_stop_grace_is_what_the_shutdown_gives() {
-        assert_eq!(max_stop_grace(), Duration::from_millis(15_000));
+        assert_eq!(max_stop_grace(), Duration::from_millis(20_000));
         let lock = |grace: Option<u64>| {
             let mut value: serde_json::Value =
                 serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();

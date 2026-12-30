@@ -1,17 +1,24 @@
 {
   "schema": 2,
   "id": "idoris",
-  "version": "v0.7.3",
+  "version": "v0.8.0",
   "source": {
     "repo": "https://github.com/iDoris-ai/iDoris",
-    "commit": "287c48aef3f2a2dde7af6428592708f0912552f1"
+    "commit": "274a69b6021e62b1baf1f63dad72361930ca5f2c"
   },
-  "contract": { "name": "idoris-http", "major": 1, "min_minor": 1, "tested": "1.5.0" },
+  "contract": {
+    "name": "idoris",
+    "major": 1,
+    "min_minor": 6,
+    "tested": "1.6.0"
+  },
   "release_url_base": "https://github.com/iDoris-ai/iDoris/releases/download",
   "assets": {
     "darwin-arm64": {
-      "name": "idoris-v0.7.3-aarch64-apple-darwin.tar.gz",
-      "sha256": "21e034c15b5af8ef40190ca09f71686e2d0335534801719c24a97903e7bfbc1b",
+      "name": "idoris-v0.8.0-aarch64-apple-darwin.tar.gz",
+      "url": "https://github.com/iDoris-ai/iDoris/releases/download/v0.8.0/idoris-v0.8.0-aarch64-apple-darwin.tar.gz",
+      "bytes": 9496534,
+      "sha256": "2199373d1675f22cc73d0353f2079c8ea5803208f99e56b35d246fbbe61c159e",
       "files": [
         "idoris",
         "config/catalog.yaml",
@@ -19,14 +26,23 @@
         "config/components/omlx.yaml",
         "config/components/subscription.yaml"
       ],
-      "executables": ["idoris"]
+      "executables": [
+        "idoris"
+      ]
     }
   },
-  "signing": { "macos_team_id": "HYAP444FN9", "notarized": true },
+  "signing": {
+    "macos_team_id": "HYAP444FN9",
+    "notarized": true
+  },
   "provides": [
     {
       "id": "model-gateway",
-      "name": { "zh": "本地模型网关", "en": "Local model gateway", "th": "เกตเวย์โมเดลภายในเครื่อง" },
+      "name": {
+        "zh": "本地模型网关",
+        "en": "Local model gateway",
+        "th": "เกตเวย์โมเดลภายในเครื่อง"
+      },
       "summary": {
         "zh": "把本机和订阅的模型统一成一个 OpenAI 兼容入口，并按策略路由。",
         "en": "One OpenAI-compatible entry point over local and subscription models, with policy routing.",
@@ -35,13 +51,29 @@
       "tools": []
     }
   ],
-  "requires": { "kernel": [], "operations": [] },
-  "assurance": [
-    { "id": "L1", "source": "https://github.com/iDoris-ai/iDoris/pull/594; https://github.com/iDoris-ai/iDoris/pull/591" },
-    { "id": "L2", "source": "https://github.com/iDoris-ai/iDoris/pull/590; https://github.com/iDoris-ai/iDoris/pull/594" },
-    { "id": "L3", "source": "https://github.com/iDoris-ai/iDoris/pull/589" },
-    { "id": "L4", "source": "https://github.com/iDoris-ai/iDoris/pull/591; https://github.com/iDoris-ai/iDoris/pull/594" },
-    { "id": "L5", "source": "https://github.com/iDoris-ai/iDoris/pull/586" },
-    { "id": "L6", "source": "https://github.com/iDoris-ai/iDoris/releases/tag/v0.7.3; Developer ID notarization https://github.com/iDoris-ai/iDoris/blob/v0.7.3/docs/releases/v0.7.3.md" }
-  ]
+  "requires": {
+    "kernel": [],
+    "operations": []
+  },
+  "assurance": [],
+  "run": {
+    "form": "resident",
+    "args": [
+      "serve",
+      "--port",
+      "{port}",
+      "--data-dir",
+      "{data_dir}",
+      "--launch-secret-stdin"
+    ],
+    "secret": "stdin",
+    "ready_http_path": "/health",
+    "ready_flag": "ready",
+    "ready_reasons": [
+      "daily_unbound_reason",
+      "phase"
+    ]
+  },
+  "start": "background",
+  "stop_grace_ms": 20000
 }

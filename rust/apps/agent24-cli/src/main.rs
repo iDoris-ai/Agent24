@@ -76,7 +76,7 @@ enum Command {
         #[command(subcommand)]
         action: Option<ModelsAction>,
     },
-    /// Lifecycle state of every component: iDoris, Hyphae, attached modules, Documents,
+    /// Lifecycle state of every component: resident services, Hyphae, attached modules, Documents,
     /// and Knowledge (ADR-038 D5)
     Components {
         #[command(subcommand)]
@@ -247,7 +247,7 @@ enum ModelsAction {
         #[arg(long)]
         json: bool,
     },
-    /// Ask iDoris which local chat model fits this machine
+    /// Ask the model gateway which local chat model fits this machine
     Recommend {
         #[arg(long)]
         json: bool,
@@ -1082,10 +1082,6 @@ fn incompatible_daemon_error(daemon: Option<u32>, client: u32, recorded: Option<
          请升级较旧的一方，使两边协议版本一致，然后先 agent24 daemon stop 再 agent24 daemon start（或 service install）。\
          协议版本不一致时不要继续使用这个 daemon。"
     )
-}
-
-async fn attach_discovered(state: &DaemonState) -> DiscoveredAttach {
-    attach_discovered_with(state, true).await
 }
 
 /// `enroll_if_possible = false` keeps the pre-S4 answer for capabilities mode
@@ -2337,17 +2333,20 @@ async fn cmd_model_read(json: bool, chat_role: bool) -> Result<(), String> {
     out
 }
 
-/// One line for `models recommend`: iDoris's pick, or why there is none yet.
-/// The daemon names no model of its own while iDoris is not serving.
+/// One line for `models recommend`: the model gateway's pick, or why there is
+/// none yet. The daemon names no model of its own while the gateway is not serving.
 fn recommendation_line(body: &serde_json::Value) -> String {
     match body["status"].as_str() {
         Some("ready") => match body["recommendation"]["model_id"].as_str() {
             Some(model) => model.to_owned(),
-            None => format!("iDoris has no recommendation: {}", body["recommendation"]),
+            None => format!(
+                "the model gateway has no recommendation: {}",
+                body["recommendation"]
+            ),
         },
-        Some("starting") => "iDoris is starting; try again shortly".to_owned(),
+        Some("starting") => "the model gateway is starting; try again shortly".to_owned(),
         Some("unavailable") => format!(
-            "iDoris is unavailable ({})",
+            "the model gateway is unavailable ({})",
             body["reason"].as_str().unwrap_or("unknown")
         ),
         _ => body.to_string(),
@@ -4339,8 +4338,8 @@ fn print_os_with(list: &agent24_protocol::DomainOsList, service_installed: bool)
 /// /shutdown` returns as soon as shutdown is REQUESTED — draining modules,
 /// persisting the shutdown summary and the runtime's own teardown all still
 /// run after that. The budgets are tunable, so the bound is the worst case with
-/// every knob at its cap (10s drain + 30s stop grace, or a managed iDoris's 50s,
-/// plus ~1s of tail), plus a margin: `agent24_protocol::shutdown_bounds`, shared
+/// every knob at its cap (10s drain + 30s stop grace, which also caps a component
+/// lock's own grace, plus ~1s of tail), plus a margin: `agent24_protocol::shutdown_bounds`, shared
 /// with the daemon's `lifecycle.rs` and the LaunchAgent's `ExitTimeOut`.
 const STOP_CONFIRM_BUDGET: Duration =
     Duration::from_secs(agent24_protocol::shutdown_bounds::WAIT_SECS);
@@ -4722,21 +4721,25 @@ mod tests {
 
     use super::*;
 
+    async fn attach_discovered(state: &DaemonState) -> DiscoveredAttach {
+        attach_discovered_with(state, true).await
+    }
+
     #[test]
-    fn recommendation_line_names_only_what_idoris_sent() {
-        let ready = serde_json::json!({"status":"ready","source":"idoris_http",
-            "recommendation":{"model_id":"from-idoris","installed":true}});
-        assert_eq!(recommendation_line(&ready), "from-idoris");
+    fn recommendation_line_names_only_what_the_gateway_sent() {
+        let ready = serde_json::json!({"status":"ready","source":"gw",
+            "recommendation":{"model_id":"from-gateway","installed":true}});
+        assert_eq!(recommendation_line(&ready), "from-gateway");
         let starting = serde_json::json!({"status":"starting","source":null,"recommendation":null});
         assert_eq!(
             recommendation_line(&starting),
-            "iDoris is starting; try again shortly"
+            "the model gateway is starting; try again shortly"
         );
         let unavailable = serde_json::json!({"status":"unavailable","source":null,
             "recommendation":null,"reason":"not_installed"});
         assert_eq!(
             recommendation_line(&unavailable),
-            "iDoris is unavailable (not_installed)"
+            "the model gateway is unavailable (not_installed)"
         );
     }
 

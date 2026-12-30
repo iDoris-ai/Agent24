@@ -183,16 +183,21 @@
         serde_json::from_slice(&bytes).unwrap()
     }
 
+    /// SW-4: iDoris's longer stop grace now comes from its lock, like any
+    /// resident component's, and moves the modules' deadline out with it.
     #[test]
-    fn idoris_shutdown_budget_includes_drain_and_frozen_term_grace() {
-        let shutdown = Shutdown::new(CancellationToken::new());
-        shutdown
-            .idoris_budget
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let deadlines = shutdown.deadlines();
-        assert!(deadlines.persist - deadlines.began >= std::time::Duration::from_secs(50));
-        assert!(deadlines.watchdog > deadlines.persist);
+    fn the_idoris_lock_stop_grace_moves_the_shutdown_deadlines() {
+        let grace = crate::component_lifecycle::max_stop_grace();
+        assert_eq!(grace, std::time::Duration::from_secs(20));
+        let params = crate::lifecycle::Params {
+            lock_stop_grace: grace,
+            ..crate::lifecycle::Params::default()
+        };
+        let began = tokio::time::Instant::now();
+        let deadlines = params.deadlines(began);
+        assert!(deadlines.modules - began >= grace);
         assert!(deadlines.modules < deadlines.persist);
+        assert!(deadlines.watchdog > deadlines.persist);
     }
 
     pub(crate) async fn capability_state() -> (AppState, String) {
@@ -281,43 +286,6 @@
                 .unwrap();
             assert_eq!(res.status(), expected);
         }
-    }
-
-    /// Loop 9 3c: the Lite's embed-only iDoris key goes to the desktop's
-    /// ProductHost only; the host passes auth (no iDoris host here: 422).
-    #[tokio::test]
-    async fn lite_embedding_key_is_product_host_only() {
-        let (capabilities, host) = capability_state().await;
-        let app = build_router(capabilities);
-        for (bearer, expected) in [
-            (None, StatusCode::UNAUTHORIZED),
-            (Some(host), StatusCode::UNPROCESSABLE_ENTITY),
-        ] {
-            let mut req = Request::builder()
-                .method(Method::POST)
-                .uri("/api/v1/idoris/lite-embedding");
-            if let Some(bearer) = bearer {
-                req = req.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
-            }
-            let res = app
-                .clone()
-                .oneshot(req.body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(res.status(), expected);
-        }
-        let legacy = build_router(state().await)
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/v1/idoris/lite-embedding")
-                    .header(header::AUTHORIZATION, "Bearer testtoken")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(legacy.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

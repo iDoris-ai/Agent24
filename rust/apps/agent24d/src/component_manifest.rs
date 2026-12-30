@@ -52,7 +52,7 @@ const KERNEL_OWNED_IDS: &[&str] = &["knowledge"];
 /// and the kernel's own ids.
 ///
 /// The resident locks come from the generic lifecycle's data list
-/// (`component_lifecycle::LOCKS`); iDoris and Hyphae are still named here.
+/// (`component_lifecycle::LOCKS`); Hyphae is still named here.
 fn identity_sources() -> Vec<Reserved> {
     let resident = |id: String, provides: Vec<String>, which: &str| Reserved {
         id,
@@ -141,15 +141,10 @@ fn builtin_capabilities() -> &'static [BuiltinCapability] {
     TABLE.get_or_init(load_builtin_capabilities).as_slice()
 }
 
-/// The schema-2 locks compiled into this binary, each with its file name.
-fn compiled_locks() -> [(&'static str, &'static str); 2] {
-    [
-        (
-            include_str!("../../../../locks/idoris.lock.json"),
-            "idoris.lock.json",
-        ),
-        (agent24_comm::HYPHAE_LOCK_JSON, "hyphae.lock.json"),
-    ]
+/// The schema-2 locks compiled into this binary outside the generic lifecycle's
+/// [`crate::component_lifecycle::LOCKS`], each with its file name.
+fn compiled_locks() -> [(&'static str, &'static str); 1] {
+    [(agent24_comm::HYPHAE_LOCK_JSON, "hyphae.lock.json")]
 }
 
 /// The catalogs of the reserved domain packages built with the daemon
@@ -170,6 +165,9 @@ fn load_builtin_capabilities() -> Vec<BuiltinCapability> {
     let mut rows = Vec::new();
     for (json, which) in compiled_locks() {
         rows.extend(rows_from_lock(json, which));
+    }
+    for json in crate::component_lifecycle::LOCKS {
+        rows.extend(rows_from_lock(json, "embedded resident lock"));
     }
     for json in PACKAGE_CATALOGS {
         rows.extend(rows_from_catalog(json));

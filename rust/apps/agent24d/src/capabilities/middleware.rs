@@ -47,8 +47,7 @@ pub(crate) async fn auth(
 /// user's identities, so a bearer that merely proves "same user, same
 /// machine" (the legacy shared token or any FirstPartyShell token)
 /// must not reach it: it would let any local process produce a backup it can
-/// decrypt. The Lite's embed-only iDoris key (Loop 9 3c) is a secret of the
-/// same kind: only the desktop that launches the Lite receives it. The inbound writes are the same kind of host action: a shell
+/// decrypt. The inbound writes are the same kind of host action: a shell
 /// token, even one that could elevate, must not change who is admitted.
 fn host_only_route(method: &Method, path: &str) -> bool {
     // Keep every read-dir method host-only, including DELETE (revocation).
@@ -58,9 +57,7 @@ fn host_only_route(method: &Method, path: &str) -> bool {
         || (method == Method::POST
             && (matches!(
                 path,
-                "/api/v1/comm/identity/export"
-                    | "/api/v1/comm/identity/import"
-                    | "/api/v1/idoris/lite-embedding"
+                "/api/v1/comm/identity/export" | "/api/v1/comm/identity/import"
             ) || is_component_report(path)))
         || (method == Method::PUT
             && matches!(path, "/api/v1/inbound/allowlist" | "/api/v1/inbound/policy"))
@@ -594,33 +591,7 @@ async fn authorize(
                     .get("X-Agent24-Elevation")
                     .map(|v| v.to_str().unwrap_or("").to_owned());
                 if elevated && grant.is_none() {
-                    if method == Method::POST
-                        && matches!(
-                            template,
-                            "/api/v1/idoris/install" | "/api/v1/idoris/connect"
-                        )
-                    {
-                        // I-1: the presence summary comes from this body.
-                        let Ok(bytes) = axum::body::to_bytes(
-                            req.into_body(),
-                            agent24_domain::http::MAX_BODY_BYTES,
-                        )
-                        .await
-                        else {
-                            return error_response(
-                                StatusCode::PAYLOAD_TOO_LARGE,
-                                "payload_too_large",
-                                "Request body exceeds limit",
-                            );
-                        };
-                        if let Some(authority) = &state.first_party {
-                            authority.remember_idoris_request(
-                                &authorization.claims.capability_id,
-                                template,
-                                &bytes,
-                            );
-                        }
-                    } else if method == Method::POST && template == "/api/v1/skills/{id}/activate" {
+                    if method == Method::POST && template == "/api/v1/skills/{id}/activate" {
                         // SL-4: the summary is built from stored revisions,
                         // never from anything the caller sent besides ids.
                         let path = req.uri().path().to_owned();
@@ -885,8 +856,7 @@ async fn authorize(
                     let (parts, body) = req.into_parts();
                     // A grant binds method, path and body; a query string is
                     // none of those, so the approved text could not describe
-                    // it (`/candidates?endpoint=` would reach another port).
-                    // No CLI request carries one: refuse before consuming.
+                    // it. No CLI request carries one: refuse before consuming.
                     if parts.uri.query().is_some() {
                         return error_response(
                             StatusCode::FORBIDDEN,
@@ -1116,11 +1086,12 @@ mod legacy_tests {
                 .iter()
                 .filter(|p| p.level == AssuranceLevel::Elevated)
                 .count(),
-            72
+            // SW-4 removed the six elevated `/api/v1/idoris/*` routes (all historical).
+            66
         );
         let historical = with_legacy(|l| l == LegacyElevation::Historical);
         let exempt = with_legacy(|l| l == LegacyElevation::Exempt);
-        assert_eq!(historical.len(), 45);
+        assert_eq!(historical.len(), 39);
         assert_eq!(exempt.len(), 4);
         let state = crate::server::tests::state().await;
         // Exercise the original bearer contract without running any business handler.

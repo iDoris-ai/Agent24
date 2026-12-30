@@ -45,12 +45,12 @@ compile_error!("the `test-enrollment` feature is for debug test builds only");
 mod enroll_test_support;
 mod events;
 mod events_emit;
+mod gateway_source;
 mod grant_expiry;
 mod hardware;
 #[cfg(unix)]
 mod host_bootstrap;
 mod hyphae_install;
-mod idoris_routes;
 mod inbound;
 mod kernel_consent;
 mod kernel_consent_routes;
@@ -58,7 +58,6 @@ mod knowledge_backend;
 mod knowledge_routes;
 mod knowledge_tools;
 mod late_adopt;
-#[allow(dead_code, reason = "临时迁移，由主会话接线；SW-7 删除")]
 mod legacy_resident_stop;
 #[cfg(not(unix))]
 mod host_bootstrap {
@@ -107,6 +106,7 @@ mod migration_coordinator;
 #[allow(dead_code, reason = "CORE-5c building blocks stay unwired until 5d-5f")]
 mod migration_guard;
 mod model_callback;
+mod model_routes;
 mod module_approval_broker;
 mod module_approvals;
 mod module_notify;
@@ -220,9 +220,6 @@ fn main() -> std::process::ExitCode {
     // this process is a module's trampoline it becomes the module here, and
     // flagging its fds close-on-exec is race-free only while it has one thread.
     // An ordinary daemon start returns at once.
-    if std::env::args().nth(1).as_deref() == Some("__idoris-install-child") {
-        return agent24_idoris::install::run_install_child();
-    }
     if std::env::args().nth(1).as_deref() == Some(component_lifecycle::INSTALL_CHILD_ARG) {
         return agent24_components::run_install_child();
     }
@@ -288,7 +285,6 @@ fn run_serve(
         enroll_endpoint,
         ready_omit_token,
         cancel,
-        None,
     ));
     // Bounded, not the default `Drop`, which waits for every blocking task:
     // a supervisor walking a large package tree in `spawn_blocking` when the

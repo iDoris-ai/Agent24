@@ -546,7 +546,7 @@ mod tests {
             "install_shutdown_controller(",
             "acquire_singleton(",
             "docked_startup::pre_start(",
-            "open_store_workspace_and_idoris(",
+            "open_store_workspace_and_router(",
             "open_guardian_and_memory(",
             "discover_packages(",
             "recover_durable_runs(",
@@ -565,12 +565,11 @@ mod tests {
         };
         assert!(body("install_shutdown_controller").contains("signal(SignalKind::terminate())"));
         assert!(body("acquire_singleton").contains("try_acquire_singleton()"));
-        let open = body("open_store_workspace_and_idoris");
+        let open = body("open_store_workspace_and_router");
         let store_at = at(open, "Store::open(&dir.join");
         let snap_at = at(open, "spawn_startup_snapshot");
-        let managed_at = at(open, "ManagedIdoris::new(");
-        let restore_host = at(open, "host.restore().await");
-        assert!(snap_at < store_at && store_at < managed_at && managed_at < restore_host);
+        let gateway_at = at(open, "ComponentGateway::new(");
+        assert!(snap_at < store_at && store_at < gateway_at);
         assert!(body("open_guardian_and_memory").contains("open_memory_base(ephemeral)"));
         let discovered = body("discover_packages");
         assert!(
@@ -590,8 +589,7 @@ mod tests {
         let business = [
             "Store::open(&dir.join",
             "spawn_startup_snapshot",
-            "ManagedIdoris::new(",
-            "host.restore().await",
+            "ComponentGateway::new(",
             "open_memory_base(ephemeral)",
             "with_discovered_policy(",
             "os_signature_policy()",

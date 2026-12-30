@@ -243,7 +243,7 @@ export interface paths {
         };
         /**
          * Lifecycle state of every component (ADR-038 D5)
-         * @description One status model for iDoris, Hyphae, attached modules, Documents, Knowledge and Open
+         * @description One status model for resident services (iDoris among them), Hyphae, attached modules, Documents, Knowledge and Open
          *     Design (whose state the desktop reports). Needs `components.read`. The ProductHost audience, and legacy mode (one shared token that already
          *     reads every full status route), get `ComponentView`, including `kernel_grants` (what the
          *     mount actually handed out, `MountReport.granted`), `declared` (the `requires` declaration)
@@ -259,8 +259,8 @@ export interface paths {
          *     Three consecutive failures set state `degraded` and `reason` to those probe names; one
          *     success returns to `ready`. A contract mismatch is state `incompatible` with reason
          *     `contract_mismatch`, and the daemon is not started. A first-party token carries only the operations it
-         *     was issued with, so one issued by an older daemon gets 403 here until it is re-issued. The older status routes (`/idoris/status`,
-         *     `/comm/daemon`, `/os`) are unchanged.
+         *     was issued with, so one issued by an older daemon gets 403 here until it is re-issued. The older status routes (`/comm/daemon`,
+         *     `/os`) are unchanged.
          */
         get: operations["listComponents"];
         put?: never;
@@ -478,8 +478,8 @@ export interface paths {
          *     An install the daemon's shutdown interrupts leaves nothing half-installed and the
          *     state it had before (`absent`, reason `install_cancelled`).
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Unregistered ids return 404. iDoris and
-         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     form `resident`. Unregistered ids return 404. Hyphae keeps
+         *     `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
         post: operations["installComponent"];
@@ -507,8 +507,8 @@ export interface paths {
          *     installed, nothing is started: 409 `no_content`, the state stays what it was and
          *     its `reason` reads `no_content`.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Unregistered ids return 404. iDoris and
-         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     form `resident`. Unregistered ids return 404. Hyphae keeps
+         *     `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
         post: operations["startComponent"];
@@ -535,8 +535,8 @@ export interface paths {
          *     `component_stop_failed` and state `failed`. Allowed from `ready` and `degraded`.
          *     The daemon stops every running component the same way when it shuts down.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Unregistered ids return 404. iDoris and
-         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     form `resident`. Unregistered ids return 404. Hyphae keeps
+         *     `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
         post: operations["stopComponent"];
@@ -613,7 +613,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List locally installed models reported by iDoris */
+        /** List locally installed models reported by the model gateway */
         get: operations["listLocalModels"];
         put?: never;
         post?: never;
@@ -633,7 +633,7 @@ export interface paths {
         get?: never;
         /**
          * Save the default chat model
-         * @description ProductHost only. The id is stored in the daemon's existing settings kv and used on the next local completion that does not name a model. If a model gateway provider is connected, first replace its daily role binding, preserving other bindings. A failed switch returns an error and leaves the saved value unchanged. If the daily model cannot be confirmed, returns 409 without saving the preference. Empty, longer than 128 characters, or containing a control character is 400. The memory base missing is 503.
+         * @description ProductHost only. The id is stored in the daemon's existing settings kv and used on the next local completion that does not name a model. Through the model gateway, the daily role is bound first (skipped when it already names this model) and the id is saved only after the binding succeeded; a failed switch leaves the saved value unchanged. When the outcome is unknown (timeout or an interrupted request), the roles are read again and a binding that did land counts as success. Empty, longer than 128 characters, or containing a control character is 400, as is a model the provider has not installed (`model_not_installed`). The memory base missing is 503.
          */
         put: operations["putDefaultModel"];
         post?: never;
@@ -2802,7 +2802,7 @@ export interface components {
             evidence_dir?: string;
             drain_ms: number;
             stop_grace_ms: number;
-            /** @description From SIGTERM to the process gone, at the latest (16500 at the defaults, with no managed iDoris holding the shutdown open). */
+            /** @description From SIGTERM to the process gone, at the latest (16500 at the defaults; a component lock's longer stop grace raises it). */
             exit_bound_ms: number;
             config_warnings: string[];
             /** @description Open enum: no_history | clean | unreadable | cleanup_failed | unconfirmed. */
@@ -4342,7 +4342,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description No LLM provider reachable, or iDoris lifecycle contention exhausted bounded retries (idoris_supervisor_busy); retry later. */
+        /** @description No LLM provider reachable, or the model gateway's lifecycle contention exhausted bounded retries (idoris_supervisor_busy); retry later. */
         ProviderUnavailable: {
             headers: {
                 [name: string]: unknown;
@@ -5373,7 +5373,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         models: components["schemas"]["Model"][];
-                        /** @description Default for daily chat on the active route. With iDoris, this is the effective daily role model, or null when unknown. Other routes report the router default. Individual completions report their serving model separately. */
+                        /** @description Default for daily chat on the active route. Through the model gateway, this is the model bound to its daily role, or null when unknown or unbound. Other routes report the router default. Individual completions report their serving model separately. */
                         default_model?: string | null;
                     };
                 };
@@ -5391,7 +5391,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The iDoris recommendation passed through (`ready`), or why there is none: `starting` while iDoris installs, connects or starts (ask again), `unavailable` with a `reason` code otherwise. Agent24 never names a model of its own. */
+            /** @description The model gateway's recommendation passed through (`ready`), or why there is none: `starting` while its provider installs or starts (ask again), `unavailable` with a `reason` code otherwise. Agent24 never names a model of its own. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5401,7 +5401,7 @@ export interface operations {
                         /** @enum {string} */
                         status: "ready" | "starting" | "unavailable";
                         /** @description Id of the provider that served the recommendation (the component lock id); null when none did. */
-                        provider: string | null;
+                        source: string | null;
                         recommendation: {
                             [key: string]: unknown;
                         } | null;
@@ -5422,7 +5422,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Local model inventory, or null when iDoris is unavailable */
+            /** @description Local model inventory, or null when the model gateway is unavailable */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5430,7 +5430,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         /** @description Id of the provider that reported the inventory (the component lock id); null when unavailable. */
-                        provider: string | null;
+                        source: string | null;
                         models: {
                             omlx_id: string;
                             kind: string;
@@ -5471,7 +5471,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            /** @description The daily role switch is already in progress, or the daily model cannot be confirmed; the saved value is unchanged */
+            /** @description Another model switch is in progress (code `busy`); the saved value is unchanged */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5480,16 +5480,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description The provider rejected the model binding; the saved value is unchanged */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description The provider failed to persist the model binding; the saved value is unchanged */
+            /** @description The provider failed to persist the binding (`role_persist_failed`) or answered unreadably (`internal`); the saved value is unchanged */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -5498,7 +5489,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description The model provider returned an upstream error; the saved value is unchanged */
+            /** @description The switch request was interrupted and a re-read did not show the model bound (`interrupted`); the saved value is unchanged */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -5507,7 +5498,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description The settings store is not available on this daemon */
+            /** @description The settings store is not available, or the model gateway cannot bind now: `starting`, `unavailable`, `supervisor_busy`, or the model failed to load (provider code passed through). The saved value is unchanged. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5516,7 +5507,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description The model provider did not confirm the binding in time; the saved value is unchanged */
+            /** @description The provider did not answer in time and a re-read did not show the model bound (`timeout`); the saved value is unchanged */
             504: {
                 headers: {
                     [name: string]: unknown;

@@ -142,306 +142,293 @@
         );
     }
 
-    #[tokio::test]
-    async fn recommendation_rejects_other_roles_and_is_unavailable_when_idoris_is_absent() {
-        let app = build_router(state().await);
-        let request = |uri: &str| {
-            Request::builder()
-                .uri(uri)
-                .header(header::AUTHORIZATION, "Bearer testtoken")
-                .body(Body::empty())
-                .unwrap()
-        };
-        let rejected = app.clone().oneshot(request("/api/v1/models/recommendation?role=vision")).await.unwrap();
-        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
-        let missing_role = app.clone().oneshot(request("/api/v1/models/recommendation")).await.unwrap();
-        assert_eq!(missing_role.status(), StatusCode::BAD_REQUEST);
-        let response = app.clone().oneshot(request("/api/v1/models/recommendation?role=chat")).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = body_json(response).await;
-        assert_eq!(body["status"], "unavailable");
-        assert_eq!(body["reason"], "not_installed");
-        assert!(body["recommendation"].is_null());
-        assert!(!body.to_string().contains("Qwen3"), "{body}");
-        let local = app.oneshot(request("/api/v1/models/local")).await.unwrap();
-        assert_eq!(body_json(local).await["models"], serde_json::Value::Null);
-    }
 
-    #[tokio::test]
-    async fn startup_seed_without_idoris_does_not_save_or_replace_default() {
-        let dir = tempfile::tempdir().unwrap();
-        let kv = agent24_memory::KvStore::open(&dir.path().join("seed.db")).await.unwrap();
-        let router = std::sync::Arc::new(ModelRouter::with_defaults(vec![]));
-        router.set_default_model("EnvDefault");
-        crate::default_model::seed_from_idoris(std::sync::Arc::clone(&router), kv.clone(), None).await;
-        assert_eq!(router.default_model().as_deref(), Some("EnvDefault"));
-        assert!(kv.fetch::<crate::default_model::SavedDefaultChatModel>(
-            crate::default_model::NAMESPACE, crate::default_model::KEY
-        ).await.unwrap().is_none());
-    }
-
-    /// G1: without a recommendation nothing is saved and nothing is set on
-    /// the router; the seed asks to be retried instead of inventing a model.
-    #[tokio::test]
-    async fn no_recommendation_leaves_the_default_unset_and_retries() {
-        let dir = tempfile::tempdir().unwrap();
-        let kv = agent24_memory::KvStore::open(&dir.path().join("seed-none.db")).await.unwrap();
-        let router = ModelRouter::with_defaults(vec![]);
-        let poll = crate::default_model::seed_from_recommendation(&router, &kv, None).await;
-        assert_eq!(poll, crate::default_model::Poll::Retry);
-        assert_eq!(router.default_model(), None);
-        assert!(kv.fetch::<crate::default_model::SavedDefaultChatModel>(
-            crate::default_model::NAMESPACE, crate::default_model::KEY
-        ).await.unwrap().is_none());
-
-        // Once iDoris answers, the same path saves its installed pick.
-        let poll = crate::default_model::seed_from_recommendation(
-            &router, &kv, Some(serde_json::json!({"model_id":"from-idoris", "installed":true})),
-        ).await;
-        assert_eq!(poll, crate::default_model::Poll::Settled);
-        assert_eq!(router.default_model().as_deref(), Some("from-idoris"));
-    }
-
-    /// G1: first-run setup can outlast the old one-minute window. While the
-    /// managed iDoris is not serving, the seed keeps waiting and saves nothing.
-    #[tokio::test]
-    async fn startup_seed_waits_for_idoris_instead_of_giving_up() {
-        let dir = tempfile::tempdir().unwrap();
-        let kv = agent24_memory::KvStore::open(&dir.path().join("seed-wait.db")).await.unwrap();
-        let router = std::sync::Arc::new(ModelRouter::with_defaults(vec![]));
-        let host = host_with_connection(dir.path(), router.clone(), Some("daily-model")).await;
-        assert_ne!(
-            host.status().await.state,
-            agent24_idoris::idoris_host::State::Running
-        );
-        // Virtual time only around the wait: the store's pool needs real time.
-        tokio::time::pause();
-        let waited = tokio::time::timeout(
-            std::time::Duration::from_secs(600),
-            crate::default_model::seed_from_idoris(router.clone(), kv.clone(), Some(host)),
-        )
-        .await;
-        tokio::time::resume();
-        assert!(waited.is_err(), "the seed gave up before iDoris was serving");
-        assert_eq!(router.default_model(), None);
-        assert!(kv.fetch::<crate::default_model::SavedDefaultChatModel>(
-            crate::default_model::NAMESPACE, crate::default_model::KEY
-        ).await.unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn installed_idoris_recommendation_seeds_only_an_empty_default() {
-        let dir = tempfile::tempdir().unwrap();
-        let kv = agent24_memory::KvStore::open(&dir.path().join("seed-success.db"))
-            .await
-            .unwrap();
-        let router = ModelRouter::with_defaults(vec![]);
-        let recommendation = serde_json::json!({"model_id":"Qwen3.8-27B-OptiQ-4bit", "installed":true});
-        let selected = crate::default_model::seed_recommendation(
-            &kv, &recommendation,
-        ).await.unwrap().unwrap();
-        router.set_default_model(selected);
-        assert_eq!(router.default_model().as_deref(), Some("Qwen3.8-27B-OptiQ-4bit"));
-        assert_eq!(
-            kv.fetch::<crate::default_model::SavedDefaultChatModel>(
-                crate::default_model::NAMESPACE,
-                crate::default_model::KEY,
-            ).await.unwrap().unwrap().model,
-            "Qwen3.8-27B-OptiQ-4bit",
-        );
-
-        crate::default_model::store_default(&kv, "UserChoice").await.unwrap();
-        let ignored = crate::default_model::seed_recommendation(
-            &kv, &recommendation,
-        ).await.unwrap();
-        assert!(ignored.is_none());
-        assert_eq!(router.default_model().as_deref(), Some("Qwen3.8-27B-OptiQ-4bit"));
-    }
-
-    #[tokio::test]
-    async fn uninstalled_recommendations_are_not_saved() {
-        let dir = tempfile::tempdir().unwrap();
-        let kv = agent24_memory::KvStore::open(&dir.path().join("seed-fallback.db"))
-            .await
-            .unwrap();
-        for recommendation in [
-            serde_json::json!({"model_id":"not-installed", "installed":false}),
-            serde_json::json!({"model_id":null, "installed":false}),
-        ] {
-            assert!(crate::default_model::seed_recommendation(
-                &kv, &recommendation,
-            ).await.unwrap().is_none());
-        }
-        assert!(kv.fetch::<crate::default_model::SavedDefaultChatModel>(
-            crate::default_model::NAMESPACE, crate::default_model::KEY,
-        ).await.unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn put_default_connected_replaces_before_saving_and_preserves_value_on_failure() {
-        use agent24_idoris::{idoris_host::{ConnectRequest, IdorisHost, Installation}, managed_idoris::ManagedIdoris};
-        use std::sync::Arc;
-        let (mut state, host, dir) = memory_state().await;
-        let kv = state.memory_kv.clone().unwrap();
-        crate::default_model::store_default(&kv, "old-model").await.unwrap();
-        let managed = Arc::new(ManagedIdoris::new(state.router.clone(), dir.path().join("connection.json")).unwrap());
-        let idoris = IdorisHost::system(dir.path().to_path_buf(), dir.path().to_path_buf(), managed, state.router.clone()).unwrap();
-        let connection: ConnectRequest = serde_json::from_value(serde_json::json!({
-            "source":"omlx", "endpoint":"http://127.0.0.1:3456/", "daily_model":"old-model", "deep_model":"deep-model", "core_reserved_bytes":0
-        })).unwrap();
-        idoris.record_installation(Installation {
-        omlx_setup: None,
-            connection: Some(connection),
-            version: agent24_idoris::IdorisLock::embedded().tag.trim_start_matches('v').into(),
-            release_dir: dir.path().join("missing-release"),
-            archive_path: dir.path().join("archive.tar.gz"),
-            components_dir: Some(dir.path().join("components")),
-            key_id: Some("vk_fixture".into()), data_port: 23456, admin_port: 23457,
-            roles: vec![agent24_idoris::setup::Role::Daily, agent24_idoris::setup::Role::Deep],
-            core_reserved_bytes: Some(0), omlx_url: None, omlx_key_id: None,
-            desired_running: false, verification: None, install_root: None, notarized_verified_at: None,
-        }).await.unwrap();
-        state.idoris_host = Some(idoris.clone());
-        let router = state.router.clone();
-        let app = build_router(state);
-        let response = put_default(&app, &host, r#"{"model":"new-model"}"#).await;
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(body_json(response).await["error"]["code"], "not_installed");
-        assert_eq!(kv.fetch::<crate::default_model::SavedDefaultChatModel>(crate::default_model::NAMESPACE, crate::default_model::KEY).await.unwrap().unwrap().model, "old-model");
-        assert_eq!(router.default_model().as_deref(), Some("EnvFallback"));
-        // A replace operation was attempted, rather than silently storing the id.
-        let operations: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("operations.json")).unwrap()).unwrap();
-        assert!(operations.to_string().contains("connect"));
-    }
-
-    #[tokio::test]
-    async fn unavailable_daily_route_never_claims_a_saved_27b_model() {
-        let (state, bearer, _dir) = memory_state().await;
-        state.router.set_default_model(STALE_ROUTER_DEFAULT);
-        state.router.block_gateway("idoris_unavailable");
-        let body = get_models(&build_router(state), &bearer).await;
-        assert!(body["default_model"].is_null());
-    }
-
-    const STALE_ROUTER_DEFAULT: &str = "Qwen3.6-27B-MLX-6bit";
-    const EFFECTIVE_DAILY: &str = "Qwen3-0.6B-4bit";
-
-    fn publish_gateway(router: &ModelRouter, origin: &str) {
-        router.replace_gateway(
-            agent24_models::ModelGateway::from_credentials(
-                origin,
-                zeroize::Zeroizing::new("idk_ui22_fixture".to_owned()),
-            )
-            .unwrap(),
-        );
-    }
-
-    async fn host_with_connection(
-        dir: &std::path::Path,
-        router: std::sync::Arc<ModelRouter>,
-        daily: Option<&str>,
-    ) -> std::sync::Arc<agent24_idoris::idoris_host::IdorisHost> {
-        use agent24_idoris::idoris_host::{IdorisHost, Installation};
-        use agent24_idoris::managed_idoris::ManagedIdoris;
-        let managed = std::sync::Arc::new(
-            ManagedIdoris::new(router.clone(), dir.join("connection.json")).unwrap(),
-        );
-        let host = IdorisHost::system(dir.to_path_buf(), dir.to_path_buf(), managed, router).unwrap();
-        let connection = daily.map(|model| {
-            serde_json::from_value(serde_json::json!({
-                "source": "omlx",
-                "endpoint": "http://127.0.0.1:3456/",
-                "daily_model": model,
-                "deep_model": "deep-model",
-                "core_reserved_bytes": 0
-            }))
+    fn models_request(uri: &str, bearer: &str) -> Request<Body> {
+        Request::builder()
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .body(Body::empty())
             .unwrap()
-        });
-        let roles = if daily.is_some() {
-            vec![
-                agent24_idoris::setup::Role::Daily,
-                agent24_idoris::setup::Role::Deep,
-            ]
-        } else {
-            Vec::new()
-        };
-        host.record_installation(Installation {
-            omlx_setup: None,
-            connection,
-            version: agent24_idoris::IdorisLock::embedded()
-                .tag
-                .trim_start_matches('v')
-                .into(),
-            release_dir: dir.join("missing-release"),
-            archive_path: dir.join("archive.tar.gz"),
-            components_dir: Some(dir.join("components")),
-            key_id: Some("vk_fixture".into()),
-            data_port: 23456,
-            admin_port: 23457,
-            roles,
-            core_reserved_bytes: Some(0),
-            omlx_url: None,
-            omlx_key_id: None,
-            desired_running: false,
-            verification: None,
-            install_root: None,
-            notarized_verified_at: None,
-        })
-        .await
-        .unwrap();
-        host
     }
 
     async fn get_models(app: &axum::Router, bearer: &str) -> serde_json::Value {
         let listed = app
             .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/models")
-                    .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(models_request("/api/v1/models", bearer))
             .await
             .unwrap();
         assert_eq!(listed.status(), StatusCode::OK);
         body_json(listed).await
     }
 
-    /// v0.7.1: chat through iDoris is answered by the daily binding, but GET
-    /// preferred the saved router default (the user's old 27B).
-    #[tokio::test]
-    async fn ui22_get_reports_effective_daily_not_stale_router_default() {
-        let (mut state, bearer, dir) = memory_state().await;
-        state.router.set_default_model(STALE_ROUTER_DEFAULT);
-        publish_gateway(&state.router, "http://127.0.0.1:9/");
-        let host =
-            host_with_connection(dir.path(), state.router.clone(), Some(EFFECTIVE_DAILY)).await;
-        assert_eq!(host.daily_model().await.as_deref(), Some(EFFECTIVE_DAILY));
-        state.idoris_host = Some(host);
-        let body = get_models(&build_router(state), &bearer).await;
-        assert_eq!(
-            body["default_model"], EFFECTIVE_DAILY,
-            "stale router default must not win over the effective daily binding: {body}"
+    async fn saved_default(kv: &agent24_memory::KvStore) -> Option<String> {
+        kv.fetch::<crate::default_model::SavedDefaultChatModel>(
+            crate::default_model::NAMESPACE,
+            crate::default_model::KEY,
+        )
+        .await
+        .unwrap()
+        .map(|saved| saved.model)
+    }
+
+    /// What the fake model gateway answers and what it was sent.
+    #[derive(Default)]
+    struct FakeGateway {
+        /// The daily role's `bound_model`.
+        daily: Option<String>,
+        /// Bodies of every `PUT /admin/api/v1/roles/daily`.
+        puts: Vec<serde_json::Value>,
+        /// When set, every PUT is refused with this status and body.
+        refuse_put: Option<(u16, serde_json::Value)>,
+        /// What the kv held when each PUT arrived.
+        kv_at_put: Vec<Option<String>>,
+        kv: Option<agent24_memory::KvStore>,
+    }
+
+    type Fake = std::sync::Arc<tokio::sync::Mutex<FakeGateway>>;
+
+    struct FakeSource(String);
+
+    impl agent24_models::GatewaySource for FakeSource {
+        fn current(&self) -> agent24_models::GatewayTarget {
+            agent24_models::GatewayTarget::Ready {
+                base_url: self.0.clone(),
+                authorization: None,
+                label: "fake-gateway".into(),
+            }
+        }
+    }
+
+    const FAKE_RECOMMENDATION: &str =
+        r#"{"role":"chat","model_id":"rec-model","installed":true,"extra":{"kept":[1,2]}}"#;
+
+    /// A loopback model gateway answering roles, the daily switch, the chat
+    /// recommendation and the local model list; published on `router`.
+    async fn fake_gateway(router: &ModelRouter, fake: Fake) {
+        use axum::extract::State as S;
+        use axum::response::IntoResponse as _;
+        let roles = |S(fake): S<Fake>| async move {
+            let daily = fake.lock().await.daily.clone();
+            axum::Json(serde_json::json!([
+                {"role": "daily", "aliases": ["x/daily"], "bound_model": daily},
+                {"role": "deep", "aliases": ["x/deep"], "bound_model": "deep-model"},
+                {"role": "embed", "aliases": ["x/embed"], "bound_model": null},
+            ]))
+        };
+        let switch = |S(fake): S<Fake>, axum::Json(body): axum::Json<serde_json::Value>| async move {
+            let mut g = fake.lock().await;
+            g.puts.push(body.clone());
+            let held = match g.kv.clone() {
+                Some(kv) => saved_default(&kv).await,
+                None => None,
+            };
+            g.kv_at_put.push(held);
+            if let Some((status, reply)) = g.refuse_put.clone() {
+                return (StatusCode::from_u16(status).unwrap(), axum::Json(reply)).into_response();
+            }
+            let model = body["model"].as_str().unwrap().to_owned();
+            let previous = g.daily.replace(model.clone());
+            axum::Json(serde_json::json!({
+                "role": "daily", "model": model, "previous": previous,
+                "already_loaded": false, "load_ms": 1,
+            }))
+            .into_response()
+        };
+        let app = axum::Router::new()
+            .route("/admin/api/v1/roles", axum::routing::get(roles))
+            .route("/admin/api/v1/roles/daily", axum::routing::put(switch))
+            .route(
+                "/v1/recommendation",
+                axum::routing::get(|| async {
+                    axum::Json(serde_json::from_str::<serde_json::Value>(FAKE_RECOMMENDATION).unwrap())
+                }),
+            )
+            .route(
+                "/v1/models/local",
+                axum::routing::get(|| async {
+                    axum::Json(serde_json::json!({"models": [{"id": "local-a"}]}))
+                }),
+            )
+            .with_state(fake);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        router.replace_gateway(
+            agent24_models::ModelGateway::from_source(std::sync::Arc::new(FakeSource(format!(
+                "http://{addr}"
+            ))))
+            .unwrap(),
         );
     }
 
+    /// A host-authorized state with a memory base and a fake gateway whose daily
+    /// role is bound to `daily`.
+    async fn gateway_state(
+        daily: Option<&str>,
+    ) -> (AppState, String, tempfile::TempDir, Fake, agent24_memory::KvStore) {
+        let (state, host, dir) = memory_state().await;
+        let kv = state.memory_kv.clone().unwrap();
+        let fake: Fake = std::sync::Arc::new(tokio::sync::Mutex::new(FakeGateway {
+            daily: daily.map(str::to_owned),
+            kv: Some(kv.clone()),
+            ..FakeGateway::default()
+        }));
+        fake_gateway(&state.router, fake.clone()).await;
+        (state, host, dir, fake, kv)
+    }
+
+    /// SW-4: the daily role is switched first; the choice is saved only after.
+    #[tokio::test]
+    async fn put_default_switches_daily_before_saving() {
+        let (state, host, _dir, fake, kv) = gateway_state(Some("old-model")).await;
+        crate::default_model::store_default(&kv, "old-model").await.unwrap();
+        let router = state.router.clone();
+        let app = build_router(state);
+        let res = put_default(&app, &host, r#"{"model":"new-model"}"#).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(body_json(res).await["model"], "new-model");
+        let g = fake.lock().await;
+        assert_eq!(g.puts, vec![serde_json::json!({"model": "new-model"})]);
+        assert_eq!(g.kv_at_put, vec![Some("old-model".to_owned())], "saved before the switch");
+        assert_eq!(g.daily.as_deref(), Some("new-model"));
+        drop(g);
+        assert_eq!(saved_default(&kv).await.as_deref(), Some("new-model"));
+        assert_eq!(router.default_model().as_deref(), Some("new-model"));
+        assert_eq!(get_models(&app, &host).await["default_model"], "new-model");
+    }
+
+    /// A refused switch leaves the saved choice and the router as they were and
+    /// answers the gateway's status and code.
+    #[tokio::test]
+    async fn a_refused_switch_saves_nothing_and_reports_why() {
+        let envelope = |t: &str| {
+            serde_json::json!({"error": {"type": t, "reason_code": t, "remediation": "x"}})
+        };
+        for (status, wire, want_status, want_code) in [
+            (400, "model_not_installed", StatusCode::BAD_REQUEST, "model_not_installed"),
+            (409, "role_switch_in_progress", StatusCode::CONFLICT, "busy"),
+        ] {
+            let (state, host, _dir, fake, kv) = gateway_state(Some("old-model")).await;
+            crate::default_model::store_default(&kv, "old-model").await.unwrap();
+            fake.lock().await.refuse_put = Some((status, envelope(wire)));
+            let router = state.router.clone();
+            let app = build_router(state);
+            let res = put_default(&app, &host, r#"{"model":"new-model"}"#).await;
+            assert_eq!(res.status(), want_status, "{wire}");
+            assert_eq!(body_json(res).await["error"]["code"], want_code, "{wire}");
+            assert_eq!(fake.lock().await.puts.len(), 1, "{wire}");
+            assert_eq!(saved_default(&kv).await.as_deref(), Some("old-model"), "{wire}");
+            assert_eq!(router.default_model().as_deref(), Some("EnvFallback"), "{wire}");
+        }
+    }
+
+    /// Already bound: no switch is sent, the choice is still saved.
+    #[tokio::test]
+    async fn put_default_skips_the_switch_when_daily_is_already_that_model() {
+        let (state, host, _dir, fake, kv) = gateway_state(Some("same-model")).await;
+        let router = state.router.clone();
+        let app = build_router(state);
+        let res = put_default(&app, &host, r#"{"model":"same-model"}"#).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(fake.lock().await.puts.is_empty());
+        assert_eq!(saved_default(&kv).await.as_deref(), Some("same-model"));
+        assert_eq!(router.default_model().as_deref(), Some("same-model"));
+    }
+
+    /// Through the gateway `default_model` is the daily role's binding, not the
+    /// router's (possibly stale) default; nothing bound → null.
+    #[tokio::test]
+    async fn get_models_reports_the_daily_binding() {
+        let (state, host, _dir, fake, _kv) = gateway_state(Some("bound-daily")).await;
+        state.router.set_default_model("stale-router-default");
+        let app = build_router(state);
+        assert_eq!(get_models(&app, &host).await["default_model"], "bound-daily");
+        fake.lock().await.daily = None;
+        assert!(get_models(&app, &host).await["default_model"].is_null());
+    }
+
+    /// A gateway that cannot be reached never lets the router default stand in.
+    #[tokio::test]
+    async fn get_models_default_is_null_when_the_gateway_is_unavailable() {
+        let (state, bearer, _dir) = memory_state().await;
+        state.router.set_default_model("stale-router-default");
+        state.router.block_gateway("unavailable: no_provider");
+        let app = build_router(state);
+        assert!(get_models(&app, &bearer).await["default_model"].is_null());
+    }
 
     #[tokio::test]
-    async fn put_default_requires_an_effective_daily_binding() {
-        let (mut state, bearer, dir) = memory_state().await;
-        let router = state.router.clone();
-        router.set_default_model(STALE_ROUTER_DEFAULT);
-        publish_gateway(&router, "http://127.0.0.1:9/");
-        state.idoris_host = Some(host_with_connection(dir.path(), router.clone(), None).await);
-        let kv = state.memory_kv.clone().unwrap();
-        let app = build_router(state);
-        let response = put_default(&app, &bearer, r#"{"model":"Qwen3-0.6B-4bit"}"#).await;
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        assert_eq!(body_json(response).await["error"]["code"], "binding_not_effective");
-        assert!(get_models(&app, &bearer).await["default_model"].is_null());
-        assert_eq!(router.default_model().as_deref(), Some(STALE_ROUTER_DEFAULT));
-        assert!(kv.fetch::<crate::default_model::SavedDefaultChatModel>(
-            crate::default_model::NAMESPACE, crate::default_model::KEY,
-        ).await.unwrap().is_none());
+    async fn recommendation_rejects_other_roles_and_is_unavailable_without_a_provider() {
+        let app = build_router(state().await);
+        let rejected = app
+            .clone()
+            .oneshot(models_request("/api/v1/models/recommendation?role=vision", "testtoken"))
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        let missing_role = app
+            .clone()
+            .oneshot(models_request("/api/v1/models/recommendation", "testtoken"))
+            .await
+            .unwrap();
+        assert_eq!(missing_role.status(), StatusCode::BAD_REQUEST);
+        let response = app
+            .clone()
+            .oneshot(models_request("/api/v1/models/recommendation?role=chat", "testtoken"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["status"], "unavailable");
+        assert!(body["source"].is_null());
+        assert!(body["recommendation"].is_null());
+        let local = app
+            .oneshot(models_request("/api/v1/models/local", "testtoken"))
+            .await
+            .unwrap();
+        let local = body_json(local).await;
+        assert!(local["models"].is_null() && local["source"].is_null(), "{local}");
+    }
+
+    /// The gateway's documents pass through untouched. `source` names the
+    /// component providing the gateway, and is null when no lock provides it.
+    #[tokio::test]
+    async fn recommendation_and_local_models_pass_the_gateway_answer_through() {
+        let want: serde_json::Value = serde_json::from_str(FAKE_RECOMMENDATION).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for (registry, want_source) in [
+            // No lock provides the gateway (iDoris has no asset here either).
+            (agent24_components::ResidentRegistry::default(), serde_json::Value::Null),
+            (crate::component_lifecycle::registry_without_assets(), serde_json::Value::Null),
+            // iDoris's lock, on a platform it has an asset for: it is the provider.
+            (
+                crate::component_lifecycle::registry_on("darwin-arm64", dir.path().join("components")),
+                serde_json::json!("idoris"),
+            ),
+        ] {
+            let mut state = state().await;
+            state.resident_components = std::sync::Arc::new(registry);
+            let fake: Fake = std::sync::Arc::default();
+            fake_gateway(&state.router, fake).await;
+            let app = build_router(state);
+            let response = app
+                .clone()
+                .oneshot(models_request("/api/v1/models/recommendation?role=chat", "testtoken"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = body_json(response).await;
+            assert_eq!(body["status"], "ready", "{body}");
+            assert_eq!(body["source"], want_source, "{body}");
+            assert_eq!(body["recommendation"], want, "{body}");
+            let local = app
+                .oneshot(models_request("/api/v1/models/local", "testtoken"))
+                .await
+                .unwrap();
+            let local = body_json(local).await;
+            assert_eq!(local["models"][0]["id"], "local-a", "{local}");
+            assert_eq!(local["source"], want_source, "{local}");
+        }
     }

@@ -100,8 +100,6 @@ fn section_3_rows_match_operation_and_level() {
     });
 
     // IL-03/IL-13 lifecycle routes extend the frozen CORE-2 table.
-    // I-1 splits the read-only status and operation progress out as
-    // everyday `IdorisRead`; every mutation stays elevated.
     for (method, path, operation, level) in [
         (
             "GET",
@@ -133,7 +131,7 @@ fn section_3_rows_match_operation_and_level() {
             "ModuleAdmin",
             AssuranceLevel::Elevated,
         ),
-        // IDR-1 exposes iDoris's read-only recommendation and local inventory.
+        // IDR-1 / SW-4: the model gateway's read-only recommendation and local inventory.
         (
             "GET",
             "/models/recommendation",
@@ -164,60 +162,6 @@ fn section_3_rows_match_operation_and_level() {
             "/diagnostics/migration/space",
             "DiagnosticRead",
             AssuranceLevel::Everyday,
-        ),
-        (
-            "GET",
-            "/idoris/status",
-            "IdorisRead",
-            AssuranceLevel::Everyday,
-        ),
-        (
-            "GET",
-            "/idoris/engines",
-            "IdorisRead",
-            AssuranceLevel::Everyday,
-        ),
-        (
-            "POST",
-            "/idoris/install",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
-        ),
-        (
-            "POST",
-            "/idoris/connect",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
-        ),
-        (
-            "GET",
-            "/idoris/omlx/candidates",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
-        ),
-        (
-            "POST",
-            "/idoris/start",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
-        ),
-        (
-            "POST",
-            "/idoris/stop",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
-        ),
-        (
-            "GET",
-            "/idoris/operations/{id}",
-            "IdorisRead",
-            AssuranceLevel::Everyday,
-        ),
-        (
-            "POST",
-            "/idoris/operations/{id}/cancel",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
         ),
     ] {
         fixed.push(DesignRow {
@@ -297,8 +241,6 @@ fn section_3_rows_match_operation_and_level() {
         ("GET", "/sessions/{id}/messages", "SessionRead"),
         ("DELETE", "/sessions/{id}", "SessionDelete"),
         ("POST", "/components/{id}/report", "ComponentsReport"),
-        // Loop 9 3c: host-only at the route, like the report.
-        ("POST", "/idoris/lite-embedding", "IdorisLiteEmbedding"),
         ("GET", "/runs/{id}/trajectory", "RunTrajectoryRead"),
         ("GET", "/runs/{id}/outcome", "RunRead"),
         ("PUT", "/runs/{id}/outcome", "RunOutcomeWrite"),

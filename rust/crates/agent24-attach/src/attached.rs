@@ -86,7 +86,6 @@ impl Facts {
 /// Single definition. Mount admission calls [`is_reserved_kernel_segment`];
 /// `domain`'s route-equality test imports this slice directly.
 pub const RESERVED_KERNEL_SEGMENTS: &[&str] = &[
-    "idoris",
     // A3-2a (`docs/design/A3-ATTACHED-MODULE.md` §3.2 M7): the attached-module
     // registry lives at `/api/v1/attached`, so no domain OS may be named
     // `attached` — same reservation mechanism as every other kernel segment

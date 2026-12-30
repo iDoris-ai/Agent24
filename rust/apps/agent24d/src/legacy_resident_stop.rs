@@ -73,7 +73,10 @@ fn same_start(pid: i32, recorded: u64) -> bool {
 fn pack_start(start: agent24_os_proc::ProcStart) -> u64 {
     #[cfg(target_os = "macos")]
     {
-        start.sec.saturating_mul(1_000_000).saturating_add(start.usec)
+        start
+            .sec
+            .saturating_mul(1_000_000)
+            .saturating_add(start.usec)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -186,7 +189,12 @@ mod tests {
         let raw = i32::try_from(child.id()).unwrap();
         let start = pack_start(agent24_os_proc::start_time(raw).unwrap());
         kill_child(&mut child);
-        write_record(home.path(), u32::try_from(raw).unwrap(), start, Path::new("/bin/sleep"));
+        write_record(
+            home.path(),
+            u32::try_from(raw).unwrap(),
+            start,
+            Path::new("/bin/sleep"),
+        );
         stop_previous(home.path()).await;
         assert!(!record_path(home.path()).exists());
         assert!(!agent24_os_proc::is_alive(raw));

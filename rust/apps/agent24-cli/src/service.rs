@@ -1378,13 +1378,6 @@ mod tests {
                                 // a LaunchAgent plist (the key is a secret).
                                     | "AGENT24_DEV_IDORIS_URL"
                                     | "AGENT24_DEV_IDORIS_KEY"
-                                // Unsigned development registration settings.
-                                    | "AGENT24_DEV_ALLOW_UNSIGNED_IDORIS"
-                                    | "AGENT24_IDORIS_S2_BIN"
-                                // Dropped from this CLI's LaunchAgent snapshot.
-                                // Daemon and crate reads of the name remain
-                                // until a later package removes them.
-                                    | "AGENT24_IDORIS_BUNDLE"
                             )
                         {
                             found.push(name);
