@@ -15,18 +15,11 @@ import { ProactiveBanner } from './pages/chat/ProactiveBanner'
 import { useSeeingOpenConversation } from './pages/chat/proactive'
 import HomePage from './pages/Home'
 import { listOsModules } from './pages/agent/api'
-import SchedulesPage from './pages/Schedules'
-import CommunicationPage from './pages/comm/Communication'
-import VoicePanel from './pages/voice/VoicePanel'
-import CreativePage from './pages/Creative'
-import KnowledgePage from './pages/Knowledge'
-import MemoryPage from './pages/Memory'
-import DocumentsPage from './pages/documents/Documents'
-import ArkPage from './pages/ark/ArkPage'
 import { Sidebar } from './capabilities/Sidebar'
 import { AppUpdateBadge } from './components/AppUpdate'
 import { Breadcrumb } from './capabilities/Breadcrumb'
 import { CapabilityPage } from './capabilities/CapabilityPage'
+import { PAGE_REGISTRY, SHELL_PAGE_IDS } from './capabilities/pageRegistry'
 import CapabilitiesPage from './pages/Capabilities'
 import { useCapabilityStatus } from './capabilities/useCapabilityStatus'
 import { revokeKernelConsent } from './kernel-consent/kernelConsentApi'
@@ -122,6 +115,9 @@ function AppShell({ backendReady, startup }: {
   const { prefs } = useContext(NavPrefsContext)
   const selected = route.kind === 'capability' ? defs.find(d => d.id === route.id) : undefined
   const page = route.kind === 'page' ? route.page : selected?.page
+  const pageEntry = page === undefined ? undefined : PAGE_REGISTRY[page]
+  const PageComponent = pageEntry?.Component
+  const renderPage = pageEntry?.render
   const c = useT(capabilitiesMessages)
   const statusFor = useCapabilityStatus(backendReady && page === 'capabilities')
   // M6 C2: the open conversation is seen while the main chat shows and the
@@ -446,26 +442,18 @@ function AppShell({ backendReady, startup }: {
             }}
           />
         )}
-        {backendReady && page === 'documents'        && <DocumentsPage />}
-        {backendReady && page === 'schedules'        && <SchedulesPage />}
-        {backendReady && page === 'communication'    && <CommunicationPage />}
-        {backendReady && page === 'voice'            && <VoicePanel />}
-        {backendReady && page === 'creative'         && <CreativePage />}
-        {backendReady && page === 'knowledgeBase' && (
-          <KnowledgePage connectionSettingsRequest={route.kind === 'page' && route.page === 'knowledgeBase' && route.connectionSettings ? (route.key ?? 1) : 0} />
-        )}
+        {backendReady && PageComponent && <PageComponent />}
+        {backendReady && renderPage && renderPage({ route })}
         {backendReady && page === 'models' && (
           <Suspense fallback={null}><ModelsPage /></Suspense>
         )}
-        {backendReady && page === 'memory'           && <MemoryPage />}
         {backendReady && page === 'settings' && (
           <Suspense fallback={null}>
             <SettingsPage key={route.kind === 'page' ? route.key : undefined} initialTab={route.kind === 'page' ? route.initialTab : undefined} />
           </Suspense>
         )}
         {backendReady && page === 'capabilities'     && <CapabilitiesPage statusFor={statusFor} grantsFor={statusFor.grantsFor} isolationFor={statusFor.isolationFor} consentFor={statusFor.consentFor} onRevoke={(id) => { void revokeKernelConsent(id) }} onOpenSettings={() => open('settings/general', 'capabilities', { focus: 'slots' })} />}
-        {backendReady && page === 'ark'             && <ArkPage />}
-        {backendReady && selected && !['assistant', 'documents', 'schedules', 'communication', 'voice', 'creative', 'knowledgeBase', 'models', 'memory', 'ark'].includes(selected.page)
+        {backendReady && selected && !SHELL_PAGE_IDS.has(selected.page)
           && <CapabilityPage capability={selected} />}
       </div>
 

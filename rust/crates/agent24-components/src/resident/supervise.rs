@@ -1,6 +1,15 @@
-//! Two things the kernel does for every resident component, whatever its lock says
+//! What the kernel does for every resident component, whatever its lock says
 //! (COMPONENT-SPEC-v1 甲.1 形态 2, 甲.7 J-10). The numbers are kernel constants; no lock
 //! can change them.
+//!
+//! **Retry a background bring-up the kernel itself failed.** `start_background`
+//! installs (from the bundled archive only) and starts. When that attempt fails, the
+//! same task is tried again after [`BRING_UP_AFTER_FIRST`], then [`BRING_UP_AFTER_SECOND`],
+//! then [`BRING_UP_AFTER_THIRD`], and from then on every [`BRING_UP_THEREAFTER`]. It does
+//! not give up on its own. It stops when the attempt reaches `ready`, when the user
+//! installs, starts or stops (that action wins; a stop is not followed by another
+//! attempt), or when the kernel shuts down. Not this loop: a crash after `ready`
+//! (`restart_loop`), and a start or install the user asked for.
 //!
 //! **Restart after a crash.** A process that was `ready` and exits without the kernel
 //! asking is started again after [`RESTART_BACKOFF_FIRST`], doubling up to
@@ -56,6 +65,14 @@ pub const RESTARTING: &str = "restarting";
 pub const RESTART_GAVE_UP: &str = "crashed_repeatedly";
 /// `reason` of a crashed component that is not restarted.
 pub(super) const EXITED: &str = "the process exited";
+/// Wait after the kernel's own background install or start fails, before the first retry.
+pub const BRING_UP_AFTER_FIRST: Duration = Duration::from_secs(30);
+/// Wait after that retry fails too.
+pub const BRING_UP_AFTER_SECOND: Duration = Duration::from_secs(2 * 60);
+/// Wait after the third failure.
+pub const BRING_UP_AFTER_THIRD: Duration = Duration::from_secs(10 * 60);
+/// Wait after every later failure.
+pub const BRING_UP_THEREAFTER: Duration = Duration::from_secs(30 * 60);
 const RECORD: &str = "process.json";
 
 /// The restart numbers. Production uses [`RestartPolicy::default`], the constants above;
@@ -87,6 +104,49 @@ impl RestartPolicy {
             .saturating_mul(doubling)
             .min(self.backoff_max)
     }
+}
+
+/// The waits for a background install or start the kernel itself failed.
+/// Production uses [`BringUpPolicy::default`]; tests pass shorter ones through
+/// [`super::ResidentRegistry::set_bring_up_policy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BringUpPolicy {
+    pub after_first: Duration,
+    pub after_second: Duration,
+    pub after_third: Duration,
+    pub thereafter: Duration,
+}
+
+impl Default for BringUpPolicy {
+    fn default() -> Self {
+        Self {
+            after_first: BRING_UP_AFTER_FIRST,
+            after_second: BRING_UP_AFTER_SECOND,
+            after_third: BRING_UP_AFTER_THIRD,
+            thereafter: BRING_UP_THEREAFTER,
+        }
+    }
+}
+
+impl BringUpPolicy {
+    /// The wait that follows failure number `failures` (from 1).
+    fn delay(&self, failures: u32) -> Duration {
+        match failures {
+            0 | 1 => self.after_first,
+            2 => self.after_second,
+            3 => self.after_third,
+            _ => self.thereafter,
+        }
+    }
+}
+
+/// Kept with the component state, under the same lock as [`Restarts`].
+#[derive(Default)]
+pub(super) struct BringUp {
+    /// Moved when the user installs, starts or stops: a retry still asleep is dropped.
+    epoch: u64,
+    /// The kernel's attempt failed and its retry loop has not settled yet.
+    pending: bool,
 }
 
 /// Kept with the component state, under the same lock.
@@ -162,6 +222,140 @@ impl ResidentComponent {
     fn settle(&self, epoch: u64, reason: &str) {
         if self.restart_reason(epoch, reason) {
             self.shared().restarts.pending = false;
+        }
+    }
+
+    /// The user installed or started: a kernel retry still due steps aside.
+    /// An install this retry has already claimed (`installing`) is left to finish;
+    /// the loop starts the component when it ends.
+    pub(super) fn user_supersedes_bring_up(&self) {
+        let mut shared = self.shared();
+        if !shared.bring_up.pending || shared.state == ComponentState::Installing {
+            return;
+        }
+        shared.bring_up.epoch += 1;
+        shared.bring_up.pending = false;
+    }
+
+    /// A stop while a kernel retry is still due. The retry is called off. When nothing
+    /// is running (`failed` or `absent`), the stop has an effect the user can see:
+    /// `stopped` when the release is on disk, `absent` when the install never landed,
+    /// so a later install is accepted. The caller holds the lifecycle lock.
+    pub(super) fn call_off_bring_up(&self) -> bool {
+        let installed = self.installed_on_disk();
+        let mut shared = self.shared();
+        if !shared.bring_up.pending {
+            return false;
+        }
+        shared.bring_up.epoch += 1;
+        shared.bring_up.pending = false;
+        if matches!(
+            shared.state,
+            ComponentState::Failed | ComponentState::Absent
+        ) {
+            shared.state = if installed {
+                ComponentState::Stopped
+            } else {
+                ComponentState::Absent
+            };
+            shared.reason = None;
+            shared.port = None;
+            shared.secret = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn bring_up_is_current(&self, epoch: u64) -> bool {
+        let shared = self.shared();
+        shared.bring_up.pending
+            && shared.bring_up.epoch == epoch
+            && !self.closing.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn finish_bring_up(&self, epoch: u64) {
+        let mut shared = self.shared();
+        if shared.bring_up.epoch == epoch {
+            shared.bring_up.pending = false;
+        }
+    }
+
+    /// One retry loop after the kernel's own background install or start failed.
+    /// A loop already pending is left as it is. Nothing is spawned once the kernel
+    /// is shutting down, or once the user has stopped the component.
+    pub(super) fn spawn_bring_up_retry(self: &Arc<Self>) {
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) || self.cancel.is_cancelled() {
+            return;
+        }
+        if self.start != Start::Background {
+            return;
+        }
+        {
+            let mut shared = self.shared();
+            if shared.bring_up.pending || shared.state == ComponentState::Stopped {
+                return;
+            }
+            shared.bring_up.pending = true;
+        }
+        let this = self.clone();
+        tokio::spawn(this.bring_up_loop());
+    }
+
+    async fn bring_up_loop(self: Arc<Self>) {
+        let policy = self.bring_up_policy;
+        let epoch = self.shared().bring_up.epoch;
+        // The attempt that spawned this loop is failure 1.
+        let mut failures = 1u32;
+        loop {
+            if !self.bring_up_is_current(epoch) {
+                return;
+            }
+            tokio::select! {
+                () = self.cancel.cancelled() => {
+                    self.finish_bring_up(epoch);
+                    return;
+                }
+                () = tokio::time::sleep(policy.delay(failures)) => {}
+            }
+            if !self.bring_up_is_current(epoch) {
+                return;
+            }
+            // A stop while this retry was asleep has already landed on `stopped`.
+            if self.shared().state == ComponentState::Stopped {
+                self.finish_bring_up(epoch);
+                return;
+            }
+            if !self.installed_on_disk() {
+                let installed = self.install_bundled().await;
+                if !self.bring_up_is_current(epoch) {
+                    return;
+                }
+                if installed.is_err() {
+                    failures = failures.saturating_add(1);
+                    continue;
+                }
+            }
+            if !self.bring_up_is_current(epoch) {
+                return;
+            }
+            match self.start_by_kernel().await {
+                Ok(_) => {
+                    self.finish_bring_up(epoch);
+                    return;
+                }
+                Err(_) => {
+                    if !self.bring_up_is_current(epoch) {
+                        return;
+                    }
+                    let state = self.shared().state;
+                    if matches!(state, ComponentState::Ready | ComponentState::Degraded) {
+                        self.finish_bring_up(epoch);
+                        return;
+                    }
+                    failures = failures.saturating_add(1);
+                }
+            }
         }
     }
 
@@ -354,5 +548,12 @@ mod tests {
         let waits: Vec<_> = (1..=8).map(|n| policy.backoff(n).as_secs()).collect();
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60]);
         assert_eq!(policy.backoff(u32::MAX), RESTART_BACKOFF_MAX);
+    }
+
+    #[test]
+    fn bring_up_waits_are_thirty_seconds_then_two_minutes_then_ten_then_every_thirty() {
+        let policy = BringUpPolicy::default();
+        let waits: Vec<_> = (1..=5).map(|n| policy.delay(n).as_secs()).collect();
+        assert_eq!(waits, [30, 120, 600, 1800, 1800]);
     }
 }

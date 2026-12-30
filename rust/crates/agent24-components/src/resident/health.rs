@@ -165,6 +165,7 @@ mod tests {
             port: Some(1),
             secret: None,
             restarts: super::super::supervise::Restarts::default(),
+            bring_up: super::super::supervise::BringUp::default(),
             progress: None,
         })
     }
