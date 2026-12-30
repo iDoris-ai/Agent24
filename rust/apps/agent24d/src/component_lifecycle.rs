@@ -51,6 +51,20 @@ fn embedded_locks() -> Vec<VerifiedLock> {
         .collect()
 }
 
+/// The largest `stop_grace_ms` of the compiled-in locks (J-21): the shutdown gives the
+/// components at least this long before SIGKILL. Zero when none declares one.
+pub fn max_stop_grace() -> Duration {
+    max_stop_grace_of(&embedded_locks())
+}
+
+fn max_stop_grace_of(locks: &[VerifiedLock]) -> Duration {
+    locks
+        .iter()
+        .filter_map(|lock| lock.stop_grace_ms)
+        .max()
+        .map_or(Duration::ZERO, Duration::from_millis)
+}
+
 /// The embedded locks on a platform none of them has an asset for.
 #[cfg(test)]
 pub(crate) fn registry_without_assets() -> ResidentRegistry {
@@ -608,6 +622,30 @@ mod tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["state"], "installed", "{body}");
+    }
+
+    /// J-21: the largest grace of the registered locks. Every lock registered today asks
+    /// for 15 s, the environment's default, so the shutdown is unchanged by it; a lock
+    /// that asked for 20 s would set it.
+    #[test]
+    fn the_largest_lock_stop_grace_is_what_the_shutdown_gives() {
+        assert_eq!(max_stop_grace(), Duration::from_millis(15_000));
+        let lock = |grace: Option<u64>| {
+            let mut value: serde_json::Value =
+                serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();
+            if let Some(grace) = grace {
+                value["stop_grace_ms"] = grace.into();
+            }
+            VerifiedLock::for_test(
+                agent24_components::ComponentLock::parse(&value.to_string()).unwrap(),
+            )
+        };
+        assert_eq!(
+            max_stop_grace_of(&[lock(Some(15_000)), lock(Some(20_000)), lock(None)]),
+            Duration::from_millis(20_000)
+        );
+        assert_eq!(max_stop_grace_of(&[lock(None)]), Duration::ZERO);
+        assert_eq!(max_stop_grace_of(&[]), Duration::ZERO);
     }
 
     #[test]

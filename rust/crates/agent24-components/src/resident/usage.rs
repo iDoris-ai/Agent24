@@ -411,6 +411,16 @@ impl ResidentRegistry {
         }
     }
 
+    /// Replace how often a running component's ready answer is asked again (J-20). For
+    /// tests; must be called while the registry is being built. Production keeps 5 s.
+    pub fn set_health_poll(&mut self, every: std::time::Duration) {
+        for component in self.components.values_mut() {
+            if let Some(component) = Arc::get_mut(component) {
+                component.health_poll = every;
+            }
+        }
+    }
+
     /// Start every component whose lock declares `start: background`, each on its own
     /// task, so a slow or failing one holds up nothing else. The kernel calls this after
     /// it is ready; nothing here is awaited by it. One that is not installed is first

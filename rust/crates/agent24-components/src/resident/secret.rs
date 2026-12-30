@@ -117,20 +117,8 @@ impl Endpoint {
     }
 }
 
-/// The ready answer checked against the lock's `contract`. `Ok` when the lock declares
-/// none. `Err` is the fixed reason.
-pub(super) async fn check_ready_answer(
-    lock: &ComponentLock,
-    response: reqwest::Response,
-) -> Result<(), &'static str> {
-    if lock.contract.is_none() {
-        return Ok(());
-    }
-    let body = read_capped(response).await.ok_or(CONTRACT_MISMATCH)?;
-    check_ready_body(lock, &body)
-}
-
-async fn read_capped(mut response: reqwest::Response) -> Option<Vec<u8>> {
+/// The ready answer's body, or `None` past [`READY_BODY_MAX`] or on a read error.
+pub(super) async fn read_capped(mut response: reqwest::Response) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if body.len() + chunk.len() > READY_BODY_MAX {
@@ -141,7 +129,8 @@ async fn read_capped(mut response: reqwest::Response) -> Option<Vec<u8>> {
     Some(body)
 }
 
-fn check_ready_body(lock: &ComponentLock, body: &[u8]) -> Result<(), &'static str> {
+/// The ready answer against the lock's `contract` (J-13).
+pub(super) fn check_ready_body(lock: &ComponentLock, body: &[u8]) -> Result<(), &'static str> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| CONTRACT_MISMATCH)?;
     let object = value.as_object().ok_or(CONTRACT_MISMATCH)?;
     if object.get("service").and_then(|s| s.as_str()) != Some(lock.id.as_str()) {

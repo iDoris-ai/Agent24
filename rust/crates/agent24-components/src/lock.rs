@@ -125,6 +125,28 @@ pub struct Run {
     /// refused when the lock is parsed. Absent: nothing is added.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Ready breakdown (COMPONENT-SPEC-v1 甲.5, J-20): the name of a top-level boolean
+    /// in the `ready_http_path` answer. `false` there is `degraded`, `true` is `ready`.
+    /// Absent: a 2xx answer is all there is to ready.
+    #[serde(default)]
+    pub ready_flag: Option<String>,
+    /// Top-level string keys of the same answer, tried in order for the `degraded`
+    /// reason. At most [`RUN_READY_REASONS_MAX`]; only with `ready_flag`.
+    #[serde(default)]
+    pub ready_reasons: Vec<String>,
+}
+
+/// At most this many `run.ready_reasons`.
+pub const RUN_READY_REASONS_MAX: usize = 4;
+/// Largest `stop_grace_ms` a lock may ask for (the kernel's own cap on the stop grace).
+pub const STOP_GRACE_MAX_MS: u64 = 30_000;
+
+/// A key name of the ready answer: 1 to 64 ASCII letters, digits, `_` or `-`.
+fn ready_key(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// `run.env` names the kernel sets itself or that change how a program loads code.
@@ -558,7 +580,21 @@ impl ComponentLock {
             require(http_path(&run.ready_http_path), "run.ready_http_path")?;
             require(run.args.iter().all(|arg| run_arg_ok(arg)), "run.args")?;
             check_run_env(&run.env)?;
+            require(
+                run.ready_flag.as_deref().is_none_or(ready_key),
+                "run.ready_flag",
+            )?;
+            require(
+                run.ready_reasons.len() <= RUN_READY_REASONS_MAX
+                    && (run.ready_reasons.is_empty() || run.ready_flag.is_some())
+                    && run.ready_reasons.iter().all(|key| ready_key(key)),
+                "run.ready_reasons",
+            )?;
         }
+        require(
+            self.stop_grace_ms.is_none_or(|ms| ms <= STOP_GRACE_MAX_MS),
+            "stop_grace_ms",
+        )?;
         if let Some(dir) = &self.content_dir {
             require(single_segment(dir), "content_dir")?;
         }
