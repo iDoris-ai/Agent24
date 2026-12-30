@@ -65,6 +65,14 @@ describe('ID-HR-2 run confirmation', () => {
     expect(screen.queryByRole('button', { name: 'Rerun and confirm' })).not.toBeInTheDocument()
   })
 
+  it.each(['starting', 'unavailable', 'idoris_unavailable', 'idoris_starting'])('shows the not-ready code %s as retryable too (SW-5)', async (code) => {
+    window.agent24 = { backendProxy: proxyMock(() => ({ ok: true, status: 200, data: { runs: [{ ...failedRun, error: { code, message: 'not ready' } }] } })) } as never
+    render(<RunsPage />)
+    fireEvent.click(await screen.findByText('original prompt'))
+    expect(screen.getByText(/iDoris is busy.*try again/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Rerun and confirm' })).not.toBeInTheDocument()
+  })
+
   it.each(['en', 'zh', 'th'] as const)('has complete nonempty run confirmation translations in %s', locale => {
     for (const key of ['headroom.explanation', 'headroom.confirm', 'headroom.hostOnly', 'error.supervisorBusy']) {
       expect(runsMessages[locale]).toHaveProperty([key], expect.stringMatching(/\S/))

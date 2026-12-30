@@ -47,9 +47,17 @@ describe('A1 template matching ({param} = one safe segment)', () => {
 })
 
 describe('A1 findAllowedRoute', () => {
-  it('no longer forwards the upstream-models route', () => {
-    expect(isAllowedProxyRoute('GET', '/api/v1/idoris/upstream-models?endpoint=http%3A%2F%2Flocalhost')).toBe(false)
-    expect(isAllowedProxyRoute('GET', '/api/v1/idoris/omlx/candidates')).toBe(true)
+  it('carries no per-component iDoris route anymore (SW-5)', () => {
+    expect(ALLOWED_PROXY_ROUTES.some((route) => route.template.includes('idoris'))).toBe(false)
+  })
+  it('allows the generic component lifecycle (SW-5)', () => {
+    expect(isAllowedProxyRoute('GET', '/api/v1/components')).toBe(true)
+    for (const action of ['install', 'start', 'stop']) {
+      expect(isAllowedProxyRoute('POST', `/api/v1/components/gw-1/${action}`), action).toBe(true)
+      expect(isAllowedProxyRoute('GET', `/api/v1/components/gw-1/${action}`), action).toBe(false)
+    }
+    expect(isAllowedProxyRoute('POST', '/api/v1/components/a/b/start')).toBe(false)
+    expect(isAllowedProxyRoute('POST', '/api/v1/components/%2e%2e/start')).toBe(false)
   })
   it('allows only GET and PUT for one run outcome', () => {
     const path = '/api/v1/runs/run_1/outcome'
@@ -479,6 +487,22 @@ describe('A2 proxyRequest', () => {
     await proxyRequest(ep, { method: 'POST', path: '/x', body: { k: 1 } })
     expect(seen.auth).toBe('Bearer t')
     expect(JSON.parse(seen.body)).toEqual({ k: 1 })
+  })
+
+  it('forwards Idempotency-Key over HTTP without allowing renderer authentication headers', async () => {
+    let key: string | string[] | undefined
+    let authorization: string | undefined
+    const ep = await serve((req, res) => { key = req.headers['idempotency-key']; authorization = req.headers.authorization; res.end('{}') })
+    await proxyRequest(ep, { method: 'POST', path: '/api/v1/components/gw-1/install', body: {}, idempotencyKey: 'sw5-test-key' })
+    expect(key).toBe('sw5-test-key')
+    expect(authorization).toBe('Bearer t')
+  })
+
+  it.each(['', 'a\r\nAuthorization: injected', 'a'.repeat(129), 'with space', 123, null])('rejects invalid idempotency key %j before any socket is created', async idempotencyKey => {
+    const request = { method: 'POST', path: '/api/v1/components/gw-1/start', idempotencyKey }
+    // IPC input is untrusted even when the TypeScript caller lies about it.
+    const result = await proxyRequest({ port: 1, authHeaders: {} }, request as never)
+    expect(result).toMatchObject({ ok: false, status: 400, data: { error: { code: 'invalid_request' } } })
   })
 })
 

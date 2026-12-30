@@ -1,8 +1,6 @@
 // Loop 9 3c: install-then-launch of the local Lite, and the embedding the daemon hands it.
-import http from 'node:http'
-import type { AddressInfo } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
-import { LITE_EMBEDDING_PATH, LiteKnowledge, fetchLiteEmbedding } from './knowledge-lite'
+import { describe, expect, it } from 'vitest'
+import { LiteKnowledge, fetchLiteEmbedding } from './knowledge-lite'
 import type { WeknoraLiteStatus } from './weknora-lite-component'
 import type { WeknoraLiteHostStatus } from './weknora-lite-host'
 
@@ -123,7 +121,7 @@ describe('LiteKnowledge', () => {
     const installer = new FakeInstaller()
     installer.current = { state: 'installed', dir: '/x' }
     const host = new FakeHost()
-    let problem: string | null = 'idoris_unavailable'
+    let problem: string | null = 'embedding_unavailable'
     const lite = new LiteKnowledge({ installer, host, embeddingProblem: () => problem })
     await lite.enable()
     host.current = { state: 'stopped', gaveUp: true }
@@ -136,36 +134,7 @@ describe('LiteKnowledge', () => {
 })
 
 describe('fetchLiteEmbedding', () => {
-  const servers: http.Server[] = []
-  afterEach(async () => {
-    for (const s of servers.splice(0)) await new Promise((r) => s.close(r))
-  })
-  async function serve(status: number, body: unknown): Promise<{ port: number; seen: http.IncomingMessage[] }> {
-    const seen: http.IncomingMessage[] = []
-    const server = http.createServer((req, res) => {
-      seen.push(req)
-      res.writeHead(status, { 'content-type': 'application/json' })
-      res.end(JSON.stringify(body))
-    })
-    servers.push(server)
-    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
-    return { port: (server.address() as AddressInfo).port, seen }
-  }
-
-  it('asks the daemon with the ProductHost credential and returns what the Lite needs', async () => {
-    const { port, seen } = await serve(200, { base_url: 'http://127.0.0.1:9100/v1', api_key: 'idk_x', model: 'idoris/embed', dimension: 1024 })
-    const embedding = await fetchLiteEmbedding({ port, authHeaders: { Authorization: 'Bearer host' } })
-    expect(embedding).toEqual({ baseUrl: 'http://127.0.0.1:9100/v1', apiKey: 'idk_x', model: 'idoris/embed', dimension: 1024 })
-    expect(seen[0].method).toBe('POST')
-    expect(seen[0].url).toBe(LITE_EMBEDDING_PATH)
-    expect(seen[0].headers.authorization).toBe('Bearer host')
-  })
-
-  it('a refusal, a bad answer or no daemon is unavailable, with a code and no key', async () => {
-    const refused = await serve(422, { error: { code: 'not_configured' } })
-    await expect(fetchLiteEmbedding({ port: refused.port, authHeaders: {} })).rejects.toThrow('idoris_unavailable')
-    const odd = await serve(200, { base_url: 1 })
-    await expect(fetchLiteEmbedding({ port: odd.port, authHeaders: {} })).rejects.toThrow('invalid_response')
-    await expect(fetchLiteEmbedding(null)).rejects.toThrow('daemon_unavailable')
+  it('is explicitly unavailable until the kernel\'s generic embedding forward lands (SW-4b)', async () => {
+    await expect(fetchLiteEmbedding()).rejects.toThrow('embedding_unavailable')
   })
 })
