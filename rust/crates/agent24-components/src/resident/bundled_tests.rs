@@ -769,3 +769,83 @@ async fn a_kernel_start_uses_the_cache_when_the_bundled_archive_is_a_symlink() {
 async fn a_kernel_start_uses_the_cache_when_the_bundled_archive_is_unreadable() {
     kernel_start_after_the_bundle_is_spoiled("unreadable", spoil_unreadable).await;
 }
+
+/// Short enough that a test sees the retry; production waits are the kernel constants.
+const FAST_BRING_UP: BringUpPolicy = BringUpPolicy {
+    after_first: Duration::from_millis(200),
+    after_second: Duration::from_millis(200),
+    after_third: Duration::from_millis(200),
+    thereafter: Duration::from_millis(200),
+};
+
+fn fast_background(root: &Path, lock: VerifiedLock, bundle: &Path) -> Arc<ResidentRegistry> {
+    let mut registry = bundled_registry(root, lock, Some(bundle));
+    registry.set_bring_up_policy(FAST_BRING_UP);
+    Arc::new(registry)
+}
+
+/// The kernel installs a `background` component from a bundled archive that does not
+/// pass, then from the same path once the bytes are the pinned ones. The second
+/// attempt reaches `ready`. No request either time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_background_install_is_retried_until_ready() {
+    let s = setup();
+    let bytes = archive(64 * 1024);
+    let sha = sha256_hex(&bytes);
+    let mut bad = bytes.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    let url = "https://127.0.0.1:1/bring-up-retry/pkg.tar.gz";
+    let (requests, _server) = serve(url, bytes.clone(), Duration::ZERO, None).await;
+    ship(&s.bundle, &sha, &bad);
+    let registry = fast_background(&s.root, background_lock(url, &bytes, &sha), &s.bundle);
+    for task in registry.start_background() {
+        task.await.unwrap();
+    }
+    let demo = registry.get("demo").unwrap().clone();
+    let failed = demo.status();
+    assert_eq!(
+        (failed.state, failed.reason.as_deref()),
+        (ComponentState::Failed, Some("hash_mismatch")),
+        "{}",
+        log_of(&s.root)
+    );
+    ship(&s.bundle, &sha, &bytes);
+    let ready = wait_for(&demo, ComponentState::Ready).await;
+    assert_eq!(ready.reason, None, "{ready:?}\n{}", log_of(&s.root));
+    assert_eq!(requests.load(AtomicOrdering::SeqCst), 0);
+    println!("background install retried from the bundle: ready, requests 0");
+    demo.stop().await.unwrap();
+}
+
+/// The same failure, then a stop: the retry is called off, and a good archive put
+/// in place afterwards is not installed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_calls_off_the_background_install_retry() {
+    let s = setup();
+    let bytes = archive(64 * 1024);
+    let sha = sha256_hex(&bytes);
+    let mut bad = bytes.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    let url = "https://127.0.0.1:1/bring-up-stop/pkg.tar.gz";
+    let (requests, _server) = serve(url, bytes.clone(), Duration::ZERO, None).await;
+    ship(&s.bundle, &sha, &bad);
+    let registry = fast_background(&s.root, background_lock(url, &bytes, &sha), &s.bundle);
+    for task in registry.start_background() {
+        task.await.unwrap();
+    }
+    let demo = registry.get("demo").unwrap().clone();
+    assert_eq!(demo.status().state, ComponentState::Failed);
+    assert_eq!(demo.stop().await.unwrap().state, ComponentState::Stopped);
+    ship(&s.bundle, &sha, &bytes);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let status = demo.status();
+    assert_eq!(
+        (status.state, status.reason.as_deref()),
+        (ComponentState::Stopped, None),
+        "{status:?}\n{}",
+        log_of(&s.root)
+    );
+    assert_eq!(requests.load(AtomicOrdering::SeqCst), 0);
+    assert!(!s.root.join("demo/releases/1.0.0").exists());
+    println!("after stop, background install retry: {:?}", status.state);
+}

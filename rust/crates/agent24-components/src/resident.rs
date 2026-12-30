@@ -42,8 +42,9 @@ pub use content::{
 pub use health::NOT_READY;
 pub use secret::{CONTRACT_MISMATCH, Endpoint, LaunchSecret, SERVICE_MISMATCH};
 pub use supervise::{
-    RESTART_BACKOFF_FIRST, RESTART_BACKOFF_MAX, RESTART_GAVE_UP, RESTART_MAX_FAILURES,
-    RESTART_STABLE_AFTER, RESTARTING, RestartPolicy,
+    BRING_UP_AFTER_FIRST, BRING_UP_AFTER_SECOND, BRING_UP_AFTER_THIRD, BRING_UP_THEREAFTER,
+    BringUpPolicy, RESTART_BACKOFF_FIRST, RESTART_BACKOFF_MAX, RESTART_GAVE_UP,
+    RESTART_MAX_FAILURES, RESTART_STABLE_AFTER, RESTARTING, RestartPolicy,
 };
 pub use usage::{
     CallGuard, CallRefused, EnsureState, Ensured, IDLE_STOP_AFTER, IDLE_STOPPED, LEASE_TTL,
@@ -174,6 +175,7 @@ struct Shared {
     /// The secret of the running start; set and cleared together with `port`.
     secret: Option<LaunchSecret>,
     restarts: supervise::Restarts,
+    bring_up: supervise::BringUp,
     progress: Option<InstallProgress>,
 }
 
@@ -193,6 +195,8 @@ pub struct ResidentComponent {
     ui: Option<Ui>,
     timing: UsageTiming,
     restart: RestartPolicy,
+    /// Waits before the kernel retries its own background install or start.
+    bring_up_policy: supervise::BringUpPolicy,
     /// How often a running component's ready answer is asked again (J-20).
     health_poll: Duration,
     usage: Mutex<usage::Usage>,
@@ -275,6 +279,7 @@ impl ResidentComponent {
             lock,
             timing: UsageTiming::default(),
             restart: RestartPolicy::default(),
+            bring_up_policy: supervise::BringUpPolicy::default(),
             health_poll: health::HEALTH_POLL,
             usage: Mutex::default(),
             opts,
@@ -284,6 +289,7 @@ impl ResidentComponent {
                 port: None,
                 secret: None,
                 restarts: supervise::Restarts::default(),
+                bring_up: supervise::BringUp::default(),
                 progress: None,
             })),
             closing,
@@ -353,6 +359,7 @@ impl ResidentComponent {
     /// again (re-checks the release); while another install runs it is refused.
     pub async fn install(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
         self.refuse_when_closing()?;
+        self.user_supersedes_bring_up();
         self.claim_install(true)?;
         self.spawn_install()
             .await
@@ -378,6 +385,7 @@ impl ResidentComponent {
     /// install in [`Self::status`]; a failure leaves `failed` with a fixed `reason`.
     pub fn begin_install(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
         self.refuse_when_closing()?;
+        self.user_supersedes_bring_up();
         if self.claim_install(false)? {
             drop(self.spawn_install());
         }
@@ -404,9 +412,12 @@ impl ResidentComponent {
         tokio::spawn(async move {
             match work.await {
                 Ok(result) => {
-                    // A `background` component runs once installed, however the install
-                    // was started: a kernel start that met this install could not.
+                    // A user's install is not awaited by the caller (`begin_install`),
+                    // so a `background` component is started here once it is installed.
+                    // The kernel's own install (`network` false) is awaited by the
+                    // caller, which starts it and retries a failure itself.
                     if result.is_ok()
+                        && network
                         && this.start == crate::lock::Start::Background
                         && this.background_on.load(Ordering::SeqCst)
                     {
@@ -759,6 +770,11 @@ impl ResidentComponent {
         // Checked under the operation lock: a shutdown that began while this start was
         // queued refuses it, and one that begins later waits here and then stops it.
         self.refuse_when_closing()?;
+        // An explicit start wins over a kernel retry that is still due. A kernel start
+        // (`network` false) is that retry, or the first attempt, and must not cancel it.
+        if network {
+            self.user_supersedes_bring_up();
+        }
         if !network
             && self.kernel_started.load(Ordering::SeqCst)
             && self.shared().state == ComponentState::Stopped
@@ -828,9 +844,11 @@ impl ResidentComponent {
 
     async fn stop_inner(&self, kill_by: Option<Instant>) -> Result<ResidentStatus, ResidentError> {
         let mut op = self.op.lock().await;
-        // Crashed with a restart due: the process is already gone, so the stop is to call
-        // the restart off (also at shutdown).
-        if self.call_off_restart() {
+        // Crashed with a restart due, or a kernel install/start retry still due: the
+        // process is already gone, so the stop calls that off (also at shutdown).
+        let restart_off = self.call_off_restart();
+        let bring_up_off = self.call_off_bring_up();
+        if restart_off || bring_up_off {
             if let Some(running) = op.take() {
                 let _ = running.task.await;
             }
