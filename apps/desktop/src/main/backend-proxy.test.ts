@@ -14,7 +14,20 @@ import {
   matchTemplate,
   proxyRequest,
   withKnowledgeBinding,
+  admitProxyRequest,
 } from './backend-proxy'
+import { createModuleOperations, type ModuleOperations } from './module-operations'
+import { osBody } from './__fixtures__/sin90-0.13.1-operations'
+
+function operationsFrom(body: unknown, ok = true): ModuleOperations {
+  return createModuleOperations(async () => ({ ok, status: ok ? 200 : 503, data: body }))
+}
+
+const SIN90_OPS = operationsFrom(osBody())
+
+async function allowed(method: string, path: string, ops: ModuleOperations = SIN90_OPS): Promise<boolean> {
+  return (await admitProxyRequest(method, path, ops)).ok
+}
 
 describe('A1 template matching ({param} = one safe segment)', () => {
   it('binds exactly one non-empty segment', () => {
@@ -141,45 +154,45 @@ describe('A1 findAllowedRoute', () => {
     expect(isAllowedProxyRoute('POST', '/api/v1/components/{id}/report')).toBe(false)
     expect(ALLOWED_PROXY_ROUTES.some((route) => route.template.includes('/report'))).toBe(false)
   })
-  it('allows Sin90 reads and keeps Sin90 writes off the proxy', () => {
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/tasks/t1/priority')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/tasks/t1/completion-evidence')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/review/weekly/draft?week=2026-W48')).toBe(true)
-    expect(isAllowedProxyRoute('PUT', '/api/v1/sin90/tasks/t1/priority/override')).toBe(false)
-    expect(isAllowedProxyRoute('DELETE', '/api/v1/sin90/tasks/t1/priority/override')).toBe(false)
-    expect(isAllowedProxyRoute('PUT', '/api/v1/sin90/tasks/t1/completion-note')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/ai/priority/evaluate')).toBe(false)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/today')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/reminders')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/reminders')).toBe(false)
-    expect(isAllowedProxyRoute('PATCH', '/api/v1/sin90/reminders/r1')).toBe(false)
-    expect(isAllowedProxyRoute('DELETE', '/api/v1/sin90/reminders/r1')).toBe(false)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/briefings/progress')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/briefings/progress')).toBe(false)
+  it('forwards what Sin90 declares as read and keeps its other writes off the proxy', async () => {
+    expect(await allowed('GET', '/api/v1/sin90/tasks/t1/priority')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/tasks/t1/completion-evidence')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/review/weekly/draft?week=2026-W48')).toBe(true)
+    expect(await allowed('PUT', '/api/v1/sin90/tasks/t1/priority/override')).toBe(false)
+    expect(await allowed('DELETE', '/api/v1/sin90/tasks/t1/priority/override')).toBe(false)
+    expect(await allowed('PUT', '/api/v1/sin90/tasks/t1/completion-note')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/ai/priority/evaluate')).toBe(false)
+    expect(await allowed('GET', '/api/v1/sin90/today')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/reminders')).toBe(true)
+    expect(await allowed('POST', '/api/v1/sin90/reminders')).toBe(false)
+    expect(await allowed('PATCH', '/api/v1/sin90/reminders/r1')).toBe(false)
+    expect(await allowed('DELETE', '/api/v1/sin90/reminders/r1')).toBe(false)
+    expect(await allowed('GET', '/api/v1/sin90/briefings/progress')).toBe(true)
+    expect(await allowed('POST', '/api/v1/sin90/briefings/progress')).toBe(false)
     // The kernel's own briefing routes are no longer used by the page (R-19).
-    expect(isAllowedProxyRoute('GET', '/api/v1/briefings/progress')).toBe(false)
+    expect(await allowed('GET', '/api/v1/briefings/progress')).toBe(false)
     // Generate and cancel need the human key, so they stay on the Sin90 write IPC.
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/briefings/generate')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/briefings/cancel')).toBe(false)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/directions')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/tasks?direction_id=d1')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/areas')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/period-plans')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/progress?direction_id=d1')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/settings/review')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/weeks')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/weeks/w1/attention')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/schedule-blocks')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/routines')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/rhythms')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/proposals')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/reviews')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/data/status')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/templates')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/data/export')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/data/import')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/data/reset')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/data/restore-backup')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/briefings/generate')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/briefings/cancel')).toBe(false)
+    expect(await allowed('GET', '/api/v1/sin90/directions')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/tasks?direction_id=d1')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/areas')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/period-plans')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/progress?direction_id=d1')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/settings/review')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/weeks')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/weeks/w1/attention')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/schedule-blocks')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/routines')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/rhythms')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/proposals')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/reviews')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/data/status')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/templates')).toBe(true)
+    expect(await allowed('POST', '/api/v1/sin90/data/export')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/data/import')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/data/reset')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/data/restore-backup')).toBe(false)
     const sin90Writes = ALLOWED_PROXY_ROUTES.filter((route) => route.template.startsWith('/api/v1/sin90') && route.method !== 'GET')
     expect(sin90Writes.map((route) => `${route.method} ${route.template}`).sort()).toEqual([
       'POST /api/v1/sin90/player/library',
@@ -189,32 +202,78 @@ describe('A1 findAllowedRoute', () => {
       'POST /api/v1/sin90/player/play',
       'POST /api/v1/sin90/player/play-track',
     ])
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/packs/install')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/proposals/p1/accept')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/ai/classify')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/weeks')).toBe(false)
-    expect(isAllowedProxyRoute('PATCH', '/api/v1/sin90/schedule-blocks/b1')).toBe(false)
-    for (const [method, path] of [['POST','/api/v1/sin90/period-plans'],['PATCH','/api/v1/sin90/period-plans/p1'],['PATCH','/api/v1/sin90/areas/a1'],['PATCH','/api/v1/sin90/directions/d1'],['PUT','/api/v1/sin90/settings/review']]) expect(isAllowedProxyRoute(method, path)).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/directions')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/tasks')).toBe(false)
-    expect(isAllowedProxyRoute('PATCH', '/api/v1/sin90/tasks/t1')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/capture')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/packs/install')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/proposals/p1/accept')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/ai/classify')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/weeks')).toBe(false)
+    expect(await allowed('PATCH', '/api/v1/sin90/schedule-blocks/b1')).toBe(false)
+    for (const [method, path] of [['POST','/api/v1/sin90/period-plans'],['PATCH','/api/v1/sin90/period-plans/p1'],['PATCH','/api/v1/sin90/areas/a1'],['PATCH','/api/v1/sin90/directions/d1'],['PUT','/api/v1/sin90/settings/review']]) expect(await allowed(method, path)).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/directions')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/tasks')).toBe(false)
+    expect(await allowed('PATCH', '/api/v1/sin90/tasks/t1')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/capture')).toBe(false)
   })
-  it('allows the eight Sin90 player routes and nothing beside them', () => {
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/player')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/library')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/play')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/pause')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/next')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/mode')).toBe(true)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/player/tracks')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/play-track')).toBe(true)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player')).toBe(false)
-    expect(isAllowedProxyRoute('PUT', '/api/v1/sin90/player')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/tracks')).toBe(false)
-    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/player/play-track')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/volume')).toBe(false)
-    expect(isAllowedProxyRoute('POST', '/api/v1/sin90/player/play/extra')).toBe(false)
+  it('allows the eight Sin90 player routes and nothing beside them', async () => {
+    expect(await allowed('GET', '/api/v1/sin90/player')).toBe(true)
+    expect(await allowed('POST', '/api/v1/sin90/player/library')).toBe(true)
+    expect(await allowed('POST', '/api/v1/sin90/player/play')).toBe(true)
+    expect(await allowed('POST', '/api/v1/sin90/player/pause')).toBe(true)
+    expect(await allowed('POST', '/api/v1/sin90/player/next')).toBe(true)
+    expect(await allowed('POST', '/api/v1/sin90/player/mode')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/player/tracks')).toBe(true)
+    expect(await allowed('POST', '/api/v1/sin90/player/play-track')).toBe(true)
+    expect(await allowed('POST', '/api/v1/sin90/player')).toBe(false)
+    expect(await allowed('PUT', '/api/v1/sin90/player')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/player/tracks')).toBe(false)
+    expect(await allowed('GET', '/api/v1/sin90/player/play-track')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/player/volume')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/player/play/extra')).toBe(false)
+  })
+  it('no longer lists Sin90 reads itself: they come from the declaration', () => {
+    expect(ALLOWED_PROXY_ROUTES.some((route) => route.template.startsWith('/api/v1/sin90') && route.method === 'GET')).toBe(false)
+    expect(ALLOWED_PROXY_ROUTES.filter((route) => route.template.startsWith('/api/v1/sin90')).every((route) => route.declared)).toBe(true)
+    expect(isAllowedProxyRoute('GET', '/api/v1/sin90/today')).toBe(false)
+  })
+  it('forwards a declared read the old table did not list, and refuses confirm and undeclared paths', async () => {
+    expect(await allowed('GET', '/api/v1/sin90/events')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/rhythms/r1')).toBe(true)
+    expect(await allowed('GET', '/api/v1/sin90/nope')).toBe(false)
+    expect(await allowed('POST', '/api/v1/sin90/data/export')).toBe(false)
+    expect(await allowed('GET', '/api/v1/sin90/_a24/scheduler/fired')).toBe(false)
+    const out = await admitProxyRequest('POST', '/api/v1/sin90/data/reset', SIN90_OPS)
+    expect(out.ok ? null : out.response.status).toBe(403)
+  })
+  it('refuses module requests when the declaration is missing (fail closed)', async () => {
+    for (const ops of [
+      operationsFrom(null, false), // module list unavailable
+      operationsFrom({ modules: [] }), // not installed
+      operationsFrom(osBody({ state: 'disabled' })),
+      operationsFrom(osBody({ state: 'refused' })),
+      operationsFrom(osBody({ operations: null })), // open namespace: the desktop has no grounds
+      operationsFrom(osBody({ operations: [{ name: 'x', method: 'GET', path: '/today', access: 'bogus' }] })),
+    ]) {
+      expect(await allowed('GET', '/api/v1/sin90/today', ops)).toBe(false)
+      expect(await allowed('POST', '/api/v1/sin90/player/play', ops)).toBe(false)
+      // Kernel routes in the table do not depend on the module list.
+      expect(await allowed('GET', '/api/v1/health', ops)).toBe(true)
+    }
+  })
+  it('player writes also need the module to declare them as write', async () => {
+    const ops = operationsFrom(osBody({ operations: [{ name: 'player.play', method: 'POST', path: '/player/play', access: 'read' }] }))
+    expect(await allowed('POST', '/api/v1/sin90/player/play', ops)).toBe(true)
+    const confirm = operationsFrom(osBody({ operations: [{ name: 'player.play', method: 'POST', path: '/player/play', access: 'confirm', summary: 'x' }] }))
+    expect(await allowed('POST', '/api/v1/sin90/player/play', confirm)).toBe(false)
+    const none = operationsFrom(osBody({ operations: [] }))
+    expect(await allowed('POST', '/api/v1/sin90/player/play', none)).toBe(false)
+  })
+  it('reads any module by its own declaration, not by name', async () => {
+    const notes = operationsFrom({ modules: [{ name: 'notes', namespace: '/api/v1/notes', state: 'mounted', operations: [
+      { name: 'notes.list', method: 'GET', path: '/notes', access: 'read' },
+      { name: 'notes.create', method: 'POST', path: '/notes', access: 'write' },
+    ] }] })
+    expect(await allowed('GET', '/api/v1/notes/notes?x=1', notes)).toBe(true)
+    expect(await allowed('POST', '/api/v1/notes/notes', notes)).toBe(false)
+    expect(await allowed('GET', '/api/v1/sin90/today', notes)).toBe(false)
   })
   it('gives chat a longer deadline than the default', () => {
     expect(findAllowedRoute('POST', '/api/v1/chat')?.timeoutMs).toBe(CHAT_TIMEOUT_MS)
@@ -226,7 +285,7 @@ describe('A1 findAllowedRoute', () => {
 })
 
 // Positive control: every /api/v1 path the renderer sources mention must be
-// reachable through the allowlist (any method) -- or be one of the two paths
+// reachable through the allowlist or a module's declaration (any method) -- or be one of the two paths
 // that moved to a dedicated IPC. If someone adds a backendProxy call to a new
 // route, this fails until the route is allowlisted on purpose.
 describe('A1 renderer call sites are covered by the allowlist (positive control)', () => {
@@ -258,9 +317,10 @@ describe('A1 renderer call sites are covered by the allowlist (positive control)
     expect(found.size).toBeGreaterThan(15)
   })
   for (const [p, file] of found) {
-    it(`${p} (${file})`, () => {
+    it(`${p} (${file})`, async () => {
       const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
-      const reachable = methods.some((m) => isAllowedProxyRoute(m, p))
+      // Module paths: as the module declares them (Sin90 0.13.1 here).
+      const reachable = (await Promise.all(methods.map((m) => allowed(m, p)))).some(Boolean)
       const moved = p === '/api/v1/approvals/x' || p === '/api/v1/os/x'
       expect(reachable || moved).toBe(true)
       void dedicated

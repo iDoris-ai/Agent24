@@ -1,7 +1,7 @@
 // The renderer's window onto the daemon (`backendProxy` IPC), hardened for the
 // pre-release review (R1 / C-01 / S-02):
-//   - A1: only (method, path-template) pairs in ALLOWED_PROXY_ROUTES are
-//         forwarded. Elevated operations are NOT here; they have dedicated IPC
+//   - A1: only (method, path-template) pairs in ALLOWED_PROXY_ROUTES, and a
+//         mounted module's declared `read` operations, are forwarded. Elevated operations are NOT here; they have dedicated IPC
 //         channels that ask the user through a native dialog (ipc/index.ts).
 //   - A2: 30 s deadline, 8 MiB response cap, one error shape for all failures.
 // Pure of Electron imports so the whole thing is unit tested against a real
@@ -9,6 +9,7 @@
 
 import http from 'node:http'
 import type { BackendProxyRequest, BackendProxyResponse, HttpMethod } from '../shared/ipc-types'
+import { refusalMessage, type ModuleOperations } from './module-operations'
 
 export const PROXY_TIMEOUT_MS = 30_000
 export const PROXY_MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -27,10 +28,17 @@ export interface ProxyRoute {
    *  `{param}` = exactly one non-empty path segment. */
   template: string
   timeoutMs?: number
+  /** A module route: forwarded only while the owning module declares it as
+   *  `write` (module-operations.ts). */
+  declared?: true
 }
 
-const r = (method: HttpMethod, template: string, timeoutMs?: number): ProxyRoute =>
-  timeoutMs === undefined ? { method, template } : { method, template, timeoutMs }
+const r = (method: HttpMethod, template: string, timeoutMs?: number, declared?: true): ProxyRoute => ({
+  method,
+  template,
+  ...(timeoutMs === undefined ? {} : { timeoutMs }),
+  ...(declared ? { declared } : {}),
+})
 
 /**
  * Allowlist = every route the renderer actually calls through `backendProxy`
@@ -155,38 +163,19 @@ export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   r('GET', '/api/v1/comm/daemon'),
   r('POST', '/api/v1/comm/daemon/start'), // [E]
   r('POST', '/api/v1/comm/daemon/stop'), // [E]
-  // Sin90 life-system writes stay on the main-process Sin90 IPC, which attaches
-  // the human key. The player is Sin90's own HTTP API and does not use that key.
-  r('GET', '/api/v1/sin90/player'),
-  r('POST', '/api/v1/sin90/player/library'),
-  r('POST', '/api/v1/sin90/player/play'),
-  r('POST', '/api/v1/sin90/player/pause'),
-  r('POST', '/api/v1/sin90/player/next'),
-  r('POST', '/api/v1/sin90/player/mode'),
-  r('GET', '/api/v1/sin90/player/tracks'),
-  r('POST', '/api/v1/sin90/player/play-track'),
-  r('GET', '/api/v1/sin90/tasks/{id}/priority'),
-  r('GET', '/api/v1/sin90/tasks/{id}/completion-evidence'),
-  r('GET', '/api/v1/sin90/review/weekly/draft'),
-  r('GET', '/api/v1/sin90/today'),
-  r('GET', '/api/v1/sin90/briefings/progress'),
-  r('GET', '/api/v1/sin90/briefings/today'),
-  r('GET', '/api/v1/sin90/directions'),
-  r('GET', '/api/v1/sin90/tasks'),
-  r('GET', '/api/v1/sin90/areas'),
-  r('GET', '/api/v1/sin90/period-plans'),
-  r('GET', '/api/v1/sin90/progress'),
-  r('GET', '/api/v1/sin90/settings/review'),
-  r('GET', '/api/v1/sin90/weeks'),
-  r('GET', '/api/v1/sin90/weeks/{id}/attention'),
-  r('GET', '/api/v1/sin90/schedule-blocks'),
-  r('GET', '/api/v1/sin90/routines'),
-  r('GET', '/api/v1/sin90/rhythms'),
-  r('GET', '/api/v1/sin90/proposals'),
-  r('GET', '/api/v1/sin90/reviews'),
-  r('GET', '/api/v1/sin90/data/status'),
-  r('GET', '/api/v1/sin90/templates'),
-  r('GET', '/api/v1/sin90/reminders'),
+  // Module routes. Reads come from each module's own `operations` declaration
+  // (GET /api/v1/os; `admitProxyRequest` below), not from this table. These
+  // rows are Sin90 player writes, which the page sends directly without the
+  // human key; every other Sin90 write stays on the main-process Sin90 IPC,
+  // which validates the body and attaches the key. The declaration has no
+  // field that tells the two kinds of `write` apart, so these rows remain;
+  // `declared` makes each also need the module to declare it as `write`.
+  r('POST', '/api/v1/sin90/player/library', undefined, true),
+  r('POST', '/api/v1/sin90/player/play', undefined, true),
+  r('POST', '/api/v1/sin90/player/pause', undefined, true),
+  r('POST', '/api/v1/sin90/player/next', undefined, true),
+  r('POST', '/api/v1/sin90/player/mode', undefined, true),
+  r('POST', '/api/v1/sin90/player/play-track', undefined, true),
 ]
 
 /** A path segment value a `{param}` may bind: no traversal, no separators,
@@ -236,6 +225,41 @@ export function findAllowedRoute(method: string, requestPath: string): ProxyRout
 
 export function isAllowedProxyRoute(method: string, requestPath: string): boolean {
   return findAllowedRoute(method, requestPath) !== null
+}
+
+export type ProxyAdmission =
+  | { ok: true; route: ProxyRoute }
+  | { ok: false; response: BackendProxyResponse }
+
+/** May the renderer proxy forward `method requestPath`? A kernel route in
+ *  ALLOWED_PROXY_ROUTES is forwarded as before. A module request is forwarded
+ *  when the owning module declares it: `read` always, `write` only on a
+ *  `declared` row above, `confirm` never (each has its own IPC). No module
+ *  list, a module that is not mounted or one without a declaration: refused. */
+export async function admitProxyRequest(
+  method: string,
+  requestPath: string,
+  operations: ModuleOperations,
+): Promise<ProxyAdmission> {
+  const route = findAllowedRoute(method, requestPath)
+  if (route && !route.declared) return { ok: true, route }
+  const shown = `${method} ${requestPath.split('?')[0]}`
+  const refuse = (why: string): ProxyAdmission => ({
+    ok: false,
+    response: proxyError('forbidden', `${shown} is not available through the renderer proxy: ${why}`),
+  })
+  const resolved = await operations.resolve(method, requestPath)
+  if (!resolved.ok) {
+    return route || resolved.reason !== 'no_module'
+      ? refuse(refusalMessage(resolved.reason))
+      : { ok: false, response: proxyError('forbidden', `${shown} is not available through the renderer proxy`) }
+  }
+  const { access, path } = resolved.operation
+  if (access === 'read') {
+    return { ok: true, route: route ?? { method: method as HttpMethod, template: `${resolved.namespace}${path}` } }
+  }
+  if (access === 'write' && route) return { ok: true, route }
+  return refuse(`the module declares it as ${access}`)
 }
 
 export type ProxyErrorCode =
