@@ -654,6 +654,10 @@ app.whenReady().then(async () => {
     // Archives shipped for the generic resident services (COMPONENT-SPEC-v1 J-18); the
     // service-mode daemon copy only finds them through this.
     process.env['AGENT24_BUNDLED_COMPONENTS'] = path.join(process.resourcesPath, 'components')
+    // Domain packages live in this directory. The service-mode copy is outside
+    // the app and only finds them through this absolute path (`service install`
+    // snapshots it into the LaunchAgent).
+    process.env['AGENT24_BUNDLED_RESOURCES'] = process.resourcesPath
   }
   if (!isPrimaryInstance) return
   // UI language for the tray and native dialogs: English unless the user chose

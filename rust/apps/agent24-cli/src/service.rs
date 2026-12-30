@@ -307,7 +307,7 @@ pub fn render_plist(
 /// Config the daemon reads from the environment. launchd gives a LaunchAgent
 /// NONE of the login shell's environment, so without capturing these the 24/7
 /// daemon silently behaves differently from a manually started one.
-pub const PASSTHROUGH_VARS: [&str; 22] = [
+pub const PASSTHROUGH_VARS: [&str; 23] = [
     // MAINT-03: the data root (`daemon.json`, `agent24.db`, `logs/`, the tool
     // workspace). Without it a LaunchAgent-started daemon keeps using
     // `~/.agent24` while the CLI that ran `service install` and the desktop app
@@ -317,6 +317,10 @@ pub const PASSTHROUGH_VARS: [&str; 22] = [
     // COMPONENT-SPEC-v1 J-18: the archives shipped with the app for the generic
     // resident services. The daemon copy this plist runs has no app beside it.
     "AGENT24_BUNDLED_COMPONENTS",
+    // Domain packages shipped under the app's Contents/Resources. The
+    // service-mode copy is outside the app, so the lookup beside the
+    // executable misses that directory. Absolute path, snapshotted at install.
+    "AGENT24_BUNDLED_RESOURCES",
     // Keep exclusive gateway selection after service installation. The data key
     // is never written to a plist; v0.3.1 supports manual startup until separate
     // credential delivery is implemented. Missing key fails closed.
@@ -1203,11 +1207,20 @@ mod tests {
     fn captured_env_lands_in_the_plist_but_model_upstream_secrets_do_not() {
         // launchd's default PATH is only /usr/bin:/bin:/usr/sbin:/sbin, so
         // without this a shell_exec for `node` works by hand and fails at 3am.
-        let env = vec![("PATH".to_owned(), "/opt/homebrew/bin:/usr/bin".to_owned())];
+        let env = vec![
+            ("PATH".to_owned(), "/opt/homebrew/bin:/usr/bin".to_owned()),
+            (
+                "AGENT24_BUNDLED_RESOURCES".to_owned(),
+                "/App/Resources".to_owned(),
+            ),
+        ];
         let p = render_plist(Path::new("/a"), Path::new("/o"), Path::new("/e"), &env);
         assert!(p.contains("<key>EnvironmentVariables</key>"));
         assert!(p.contains("<key>PATH</key>"));
         assert!(p.contains("<string>/opt/homebrew/bin:/usr/bin</string>"));
+        assert!(p.contains("<key>AGENT24_BUNDLED_RESOURCES</key>"));
+        assert!(p.contains("<string>/App/Resources</string>"));
+        assert!(PASSTHROUGH_VARS.contains(&"AGENT24_BUNDLED_RESOURCES"));
         for upstream in ["IDORIS_URL", "OMLX_URL", "OMLX_API_KEY"] {
             assert!(!PASSTHROUGH_VARS.contains(&upstream));
             assert!(!capture_env().iter().any(|(key, _)| key == upstream));
