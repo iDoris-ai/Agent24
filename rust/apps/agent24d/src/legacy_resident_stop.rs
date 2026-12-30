@@ -191,6 +191,16 @@ mod tests {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        // 刚拷好的可执行文件，别的测试线程 fork 出的子进程可能还短暂持有它的写句柄，
+        // 这时 exec 会报 ETXTBSY（Linux CI 上偶发）；稍等重试。
+        for _ in 0..50 {
+            match cmd.spawn() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                other => return other.unwrap(),
+            }
+        }
         cmd.spawn().unwrap()
     }
 
