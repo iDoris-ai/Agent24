@@ -197,7 +197,7 @@ fn request(tools: Vec<ToolSpec>) -> CompletionRequest {
         response_format: None,
         max_tokens: None,
         disable_thinking: false,
-        idoris_headroom_confirmed: false,
+        headroom_confirmed: false,
         progress: None,
         temperature: None,
     }
