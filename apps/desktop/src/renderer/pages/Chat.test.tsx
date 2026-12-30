@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { KNOWLEDGE_HINT, knowledgeFirst } from './chat-knowledge'
+import { KNOWLEDGE_HINT, POLL_MS, knowledgeFirst } from './chat-knowledge'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import ChatPage from './Chat'
 import { setLocale } from '../i18n'
@@ -1859,12 +1859,23 @@ describe('ChatPage: Knowledge server down (K2)', () => {
       if (req.path === '/api/v1/runs') return { ok: true, status: 201, data: { id: 'run_1', status: 'queued' } }
       return { ok: true, status: 200, data: { status: 'completed', output: { text: 'from the knowledge base' }, knowledge: { searched: true, read_chunks: [] } } }
     })
-    render(<ChatPage />)
-    const textarea = screen.getByPlaceholderText(/输入消息/)
-    fireEvent.change(textarea, { target: { value: '押金是多少' } })
-    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
-    await waitFor(() => expect(mockBackendProxy.mock.calls.some(([req]) => req.path === '/api/v1/runs')).toBe(true))
-    expect(screen.queryByText(chatMessages.zh['knowledge.down.unreachable'])).not.toBeInTheDocument()
+    vi.useFakeTimers()
+    try {
+      render(<ChatPage />)
+      const textarea = screen.getByPlaceholderText(/输入消息/)
+      fireEvent.change(textarea, { target: { value: '押金是多少' } })
+      fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+      // askWithKnowledge sleeps POLL_MS on a real timer, then GET /api/v1/runs/run_1.
+      // Leaving that timer pending lets it fire in a later test (L11-1 asserts
+      // the proxy was never called) once the machine is busy enough to delay it.
+      await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS) })
+      expect(screen.getByText('from the knowledge base')).toBeInTheDocument()
+      expect(mockBackendProxy).toHaveBeenCalledWith({ method: 'GET', path: '/api/v1/runs/run_1' })
+      expect(mockBackendProxy.mock.calls.some(([req]) => req.path === '/api/v1/runs')).toBe(true)
+      expect(screen.queryByText(chatMessages.zh['knowledge.down.unreachable'])).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
