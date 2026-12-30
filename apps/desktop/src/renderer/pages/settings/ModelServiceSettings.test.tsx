@@ -30,7 +30,7 @@ beforeEach(() => {
   proxy.mockImplementation(async (req: { method: string; path?: string; body?: { model?: string } }) => {
     if (req.path === '/api/v1/models/local') return { ok: true, data: { models: localModels } }
     if (req.path === '/api/v1/models/recommendation?role=chat') {
-      return { ok: true, data: recommendationBody ?? { status: 'ready', source: 'idoris_http', recommendation } }
+      return { ok: true, data: recommendationBody ?? { status: 'ready', provider: 'gw-1', recommendation } }
     }
     if (req.method === 'GET' && req.path === '/api/v1/models') {
       return { ok: true, status: 200, data: daemonModels }
@@ -45,17 +45,17 @@ beforeEach(() => {
 })
 
 describe('ModelServiceSettings default chat model', () => {
-  it('keeps a failed start distinct from a missing model and an unknown recommendation', async () => {
-    const status = { state: 'failed', version: null, data_port: null, admin_port: null, roles: [], last_error: 'start_failed',
-      last_setup_code: 'model_not_installed', current_operation: null, verification: null, budget_suggestion: null, budget_unavailable_reason: null }
+  it('keeps a failed gateway distinct from a missing model and an unknown recommendation', async () => {
     proxy.mockImplementation(async ({ path }: { path: string }) => {
-      if (path.endsWith('/status')) return { ok: true, data: status }
-      if (path.includes('/recommendation')) return { ok: true, data: { status: 'unavailable', source: null, recommendation: null, reason: 'failed' } }
+      if (path === '/api/v1/components') {
+        return { ok: true, data: { components: [{ id: 'gw-1', version: null, state: 'failed', reason: 'start_failed', provides: [{ id: 'model-gateway' }] }] } }
+      }
+      if (path.includes('/recommendation')) return { ok: true, data: { status: 'unavailable', provider: null, recommendation: null, reason: 'failed' } }
       return { ok: true, data: { models: [] } }
     })
     render(<ModelServiceSettings />)
-    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
-    expect(screen.getByText(/The local model service could not start/)).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Start' })).toBeInTheDocument()
+    expect(screen.getByText(/start_failed/)).toBeInTheDocument()
     expect(screen.queryByText(/No usable local model|not reported a chat model|Not downloaded/)).toBeNull()
   })
 
@@ -118,7 +118,7 @@ describe('ModelServiceSettings default chat model', () => {
     ['en', 'unavailable', 'No recommendation: iDoris is not running.'],
   ])('says the recommendation is %s/%s instead of naming a model', async (locale, status, expected) => {
     setLocale(locale as 'en' | 'zh' | 'th')
-    recommendationBody = { status, source: null, recommendation: null, ...(status === 'unavailable' ? { reason: 'not_installed' } : {}) }
+    recommendationBody = { status, provider: null, recommendation: null, ...(status === 'unavailable' ? { reason: 'not_installed' } : {}) }
     render(<ModelServiceSettings />)
     expect(await screen.findByText(expected)).toBeInTheDocument()
     // The badge is matched exactly; the notice itself may contain the word.
@@ -128,7 +128,7 @@ describe('ModelServiceSettings default chat model', () => {
   })
 
   it('ignores a recommendation body without a ready status (the removed fallback shape)', async () => {
-    recommendationBody = { source: 'fallback', recommendation: { model_id: 'Qwen3-8B-4bit', installed: true, reason: 'idoris_unavailable' } }
+    recommendationBody = { provider: 'fallback', recommendation: { model_id: 'Qwen3-8B-4bit', installed: true, reason: 'idoris_unavailable' } }
     render(<ModelServiceSettings />)
     await screen.findByRole('button', { name: 'Qwen3-8B-4bit' })
     expect(screen.queryByText('Recommended')).not.toBeInTheDocument()
