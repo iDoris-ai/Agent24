@@ -1,10 +1,16 @@
-// Sin90 writes. The renderer names an operation. Main checks it against this
-// table, attaches the human key, and sends it. The key is not returned.
+// Sin90 writes. The renderer names an operation; main validates its fields and
+// builds the request. Whether that request may be sent, and whether it carries
+// the human key, comes from Sin90's own `operations` declaration on
+// `GET /api/v1/os` (module-operations.ts): undeclared or no declaration is
+// refused, `read` goes without the key, `write` and `confirm` with it. The key
+// is not returned.
 
 import { randomBytes } from 'node:crypto'
 import type { BackendProxyRequest, BackendProxyResponse, HttpMethod } from '../shared/ipc-types'
 import { daemonConnection, daemonElevation } from './backend-manager'
 import { proxyError } from './backend-proxy'
+import { daemonModuleOperations } from './daemon-module-operations'
+import { refusalMessage, type ResolvedOperation } from './module-operations'
 import { sendModuleWrite } from './module-delegation'
 import { readInstalledHumanKey, type HumanKey } from './sin90-key'
 
@@ -30,8 +36,17 @@ const CREATE_REMINDER_FIELDS = new Set(['op', 'title', 'note', 'repeat', 'at', '
 
 export interface Sin90Caller {
   key: () => HumanKey
-  /** `actorKey` is null for reads. Writes always pass the human key. */
+  /** The declared operation a request is (module-operations.ts). */
+  operation: (method: HttpMethod, path: string) => Promise<ResolvedOperation>
+  /** `actorKey` is null for a declared `read`, the human key otherwise. */
   request: (req: BackendProxyRequest, actorKey: string | null, timeoutMs?: number) => Promise<BackendProxyResponse>
+}
+
+/** Sends `req` only when Sin90 declares it; the key goes with `write` and `confirm`. */
+async function send(caller: Sin90Caller, req: BackendProxyRequest, human: string): Promise<BackendProxyResponse> {
+  const resolved = await caller.operation(req.method, req.path)
+  if (!resolved.ok) return proxyError('forbidden', refusalMessage(resolved.reason))
+  return caller.request(req, resolved.operation.access === 'read' ? null : human)
 }
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -66,16 +81,16 @@ function weekIdOf(data: unknown, isoWeek: string): string | null {
 }
 
 async function carryOver(taskId: string, isoWeek: string, human: string, caller: Sin90Caller): Promise<BackendProxyResponse> {
-  const listed = await caller.request(route('GET', '/api/v1/sin90/weeks'), null)
+  const listed = await send(caller, route('GET', '/api/v1/sin90/weeks'), human)
   if (!listed.ok) return listed
   let weekId = weekIdOf(listed.data, isoWeek)
   if (!weekId) {
-    const created = await caller.request(route('POST', '/api/v1/sin90/weeks', { iso_week: isoWeek }), human)
+    const created = await send(caller, route('POST', '/api/v1/sin90/weeks', { iso_week: isoWeek }), human)
     if (!created.ok) return created
     weekId = isObj(created.data) && typeof created.data['id'] === 'string' ? id(created.data['id']) : null
     if (!weekId) return bad()
   }
-  return caller.request(route('POST', '/api/v1/sin90/proposals', {
+  return send(caller, route('POST', '/api/v1/sin90/proposals', {
     id: randomBytes(16).toString('hex'),
     status: 'pending',
     source: 'rule',
@@ -102,7 +117,7 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
         body['task_ids'] = [task]
       }
       if (advice !== undefined) body['advice'] = advice
-      return caller.request(route('POST', '/api/v1/sin90/ai/priority/evaluate', body), human)
+      return send(caller, route('POST', '/api/v1/sin90/ai/priority/evaluate', body), human)
     }
     case 'overridePriority': {
       const task = id(req['id'])
@@ -110,31 +125,31 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
       const rationale = req['rationale']
       if (!task || typeof quadrant !== 'string' || !['do_first', 'schedule', 'delegate', 'eliminate'].includes(quadrant)
         || typeof rationale !== 'string' || rationale.length > 2000) return bad()
-      return caller.request(route('PUT', `/api/v1/sin90/tasks/${task}/priority/override`, { quadrant, rationale }), human)
+      return send(caller, route('PUT', `/api/v1/sin90/tasks/${task}/priority/override`, { quadrant, rationale }), human)
     }
     case 'clearPriorityOverride': {
       const task = id(req['id'])
-      return task ? caller.request(route('DELETE', `/api/v1/sin90/tasks/${task}/priority/override`), human) : bad()
+      return task ? send(caller, route('DELETE', `/api/v1/sin90/tasks/${task}/priority/override`), human) : bad()
     }
     case 'completionNote': {
       const task = id(req['id'])
       const note = req['note']
       if (!task || typeof note !== 'string' || note.length > 4000) return bad()
-      return caller.request(route('PUT', `/api/v1/sin90/tasks/${task}/completion-note`, { note }), human)
+      return send(caller, route('PUT', `/api/v1/sin90/tasks/${task}/completion-note`, { note }), human)
     }
     case 'capture': {
       const value = text(req['text'])
-      return value ? caller.request(route('POST', '/api/v1/sin90/capture', { text: value }), human) : bad()
+      return value ? send(caller, route('POST', '/api/v1/sin90/capture', { text: value }), human) : bad()
     }
     case 'installPack':
-      return caller.request(route('POST', '/api/v1/sin90/packs/install', {}), human)
+      return send(caller, route('POST', '/api/v1/sin90/packs/install', {}), human)
     case 'createDirection': {
       const title = text(req['title'])
       const target = text(req['targetWindow'], 32)
       if (!title || !target) return bad()
       const area = req['areaId'] === undefined ? undefined : id(req['areaId'])
       if (req['areaId'] !== undefined && !area) return bad()
-      return caller.request(route('POST', '/api/v1/sin90/directions', {
+      return send(caller, route('POST', '/api/v1/sin90/directions', {
         title, target_window: target, ...(area ? { area_id: area } : {}),
       }), human)
     }
@@ -148,7 +163,7 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
         body[field] = value === null ? null : text(value)
       }
       if (!area || Object.keys(body).length === 0) return bad()
-      return caller.request(route('PATCH', `/api/v1/sin90/areas/${area}`, body), human)
+      return send(caller, route('PATCH', `/api/v1/sin90/areas/${area}`, body), human)
     }
     case 'updateDirection': {
       const direction = id(req['id'])
@@ -169,7 +184,7 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
         body[output] = value
       }
       if (!Object.keys(body).length || (body['status'] !== undefined && !new Set(['draft','active','paused','achieved','abandoned']).has(String(body['status'])))) return bad()
-      return caller.request(route('PATCH', `/api/v1/sin90/directions/${direction}`, body), human)
+      return send(caller, route('PATCH', `/api/v1/sin90/directions/${direction}`, body), human)
     }
     case 'createPeriodPlan': {
       const direction = id(req['directionId'])
@@ -180,7 +195,7 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
       const status = req['status'] ?? 'draft'
       const validPeriod = kind === 'year' ? /^\d{4}$/.test(period ?? '') : kind === 'half' ? /^\d{4}-H[12]$/.test(period ?? '') : kind === 'quarter' ? /^\d{4}-Q[1-4]$/.test(period ?? '') : kind === 'month' ? /^\d{4}-(0[1-9]|1[0-2])$/.test(period ?? '') : false
       if (!direction || typeof kind !== 'string' || !PLAN_KINDS.has(kind) || !period || !validPeriod || !target || (kind === 'year' && parent !== null) || (kind !== 'year' && parent === null) || (req['parentId'] != null && !parent) || typeof metric !== 'string' || !PLAN_METRICS.has(metric) || (metricTarget !== null && (!Number.isInteger(metricTarget) || Number(metricTarget) < 0)) || (req['routineId'] != null && !routine) || typeof status !== 'string' || !PLAN_STATUSES.has(status)) return bad()
-      return caller.request(route('POST', '/api/v1/sin90/period-plans', { direction_id: direction, kind, period, parent_id: parent, target, metric, metric_target: metricTarget, routine_id: routine, status }), human)
+      return send(caller, route('POST', '/api/v1/sin90/period-plans', { direction_id: direction, kind, period, parent_id: parent, target, metric, metric_target: metricTarget, routine_id: routine, status }), human)
     }
     case 'updatePeriodPlan': {
       const plan = id(req['id']); if (!plan) return bad()
@@ -191,19 +206,19 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
       if ('routineId' in req) { const value = req['routineId']; if (value !== null && !id(value)) return bad(); body['routine_id'] = value }
       if ('status' in req) { if (typeof req['status'] !== 'string' || !PLAN_STATUSES.has(req['status'])) return bad(); body['status'] = req['status'] }
       if (!Object.keys(body).length) return bad()
-      return caller.request(route('PATCH', `/api/v1/sin90/period-plans/${plan}`, body), human)
+      return send(caller, route('PATCH', `/api/v1/sin90/period-plans/${plan}`, body), human)
     }
     case 'putReviewSettings': {
       const { auto, cadence, weekday, hour } = req
       if (typeof auto !== 'boolean' || (cadence !== 'weekly' && cadence !== 'monthly') || !Number.isInteger(weekday) || Number(weekday) < 1 || Number(weekday) > 7 || !Number.isInteger(hour) || Number(hour) < 0 || Number(hour) > 23) return bad()
-      return caller.request(route('PUT', '/api/v1/sin90/settings/review', { auto, cadence, weekday, hour }), human)
+      return send(caller, route('PUT', '/api/v1/sin90/settings/review', { auto, cadence, weekday, hour }), human)
     }
     case 'createTask': {
       const title = text(req['title'])
       if (!title) return bad()
       const direction = req['directionId'] === undefined ? undefined : id(req['directionId'])
       if (req['directionId'] !== undefined && !direction) return bad()
-      return caller.request(route('POST', '/api/v1/sin90/tasks', {
+      return send(caller, route('POST', '/api/v1/sin90/tasks', {
         title, ...(direction ? { direction_id: direction } : {}),
       }), human)
     }
@@ -211,18 +226,18 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
       const task = id(req['id'])
       const to = req['to']
       if (!task || typeof to !== 'string' || !TASK_TO.has(to)) return bad()
-      return caller.request(route('PATCH', `/api/v1/sin90/tasks/${task}`, { to }), human)
+      return send(caller, route('PATCH', `/api/v1/sin90/tasks/${task}`, { to }), human)
     }
     case 'createWeek': {
       const iso = req['isoWeek']
       if (typeof iso !== 'string' || !ISO_WEEK.test(iso)) return bad()
-      return caller.request(route('POST', '/api/v1/sin90/weeks', { iso_week: iso }), human)
+      return send(caller, route('POST', '/api/v1/sin90/weeks', { iso_week: iso }), human)
     }
     case 'transitionWeek': {
       const week = id(req['id'])
       const to = req['to']
       if (!week || typeof to !== 'string' || !WEEK_TO.has(to)) return bad()
-      return caller.request(route('PATCH', `/api/v1/sin90/weeks/${week}`, { to }), human)
+      return send(caller, route('PATCH', `/api/v1/sin90/weeks/${week}`, { to }), human)
     }
     case 'createBlock': {
       const minutes = req['plannedMinutes']
@@ -230,7 +245,7 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
       const direction = req['directionId'] === undefined ? undefined : id(req['directionId'])
       const task = req['taskId'] === undefined ? undefined : id(req['taskId'])
       if ((req['directionId'] !== undefined && !direction) || (req['taskId'] !== undefined && !task)) return bad()
-      return caller.request(route('POST', '/api/v1/sin90/schedule-blocks', {
+      return send(caller, route('POST', '/api/v1/sin90/schedule-blocks', {
         planned_minutes: minutes,
         ...(direction ? { direction_id: direction } : {}),
         ...(task ? { task_id: task } : {}),
@@ -240,13 +255,13 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
       const block = id(req['id'])
       const to = req['to']
       if (!block || typeof to !== 'string' || !BLOCK_TO.has(to)) return bad()
-      return caller.request(route('PATCH', `/api/v1/sin90/schedule-blocks/${block}`, { to }), human)
+      return send(caller, route('PATCH', `/api/v1/sin90/schedule-blocks/${block}`, { to }), human)
     }
     case 'transitionRoutine': {
       const routine = id(req['id'])
       const to = req['to']
       if (!routine || typeof to !== 'string' || !ROUTINE_TO.has(to)) return bad()
-      return caller.request(route('POST', `/api/v1/sin90/routines/${routine}/transition`, { to }), human)
+      return send(caller, route('POST', `/api/v1/sin90/routines/${routine}/transition`, { to }), human)
     }
     case 'carryOver': {
       const task = id(req['taskId'])
@@ -256,58 +271,58 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
     }
     case 'acceptProposal': {
       const proposal = id(req['id'])
-      return proposal ? caller.request(route('POST', `/api/v1/sin90/proposals/${proposal}/accept`), human) : bad()
+      return proposal ? send(caller, route('POST', `/api/v1/sin90/proposals/${proposal}/accept`), human) : bad()
     }
     case 'rejectProposal': {
       const proposal = id(req['id'])
       if (!proposal) return bad()
-      if (req['reason'] === undefined) return caller.request(route('POST', `/api/v1/sin90/proposals/${proposal}/reject`), human)
+      if (req['reason'] === undefined) return send(caller, route('POST', `/api/v1/sin90/proposals/${proposal}/reject`), human)
       const reason = text(req['reason'], 1000)
-      return reason ? caller.request(route('POST', `/api/v1/sin90/proposals/${proposal}/reject`, { reason }), human) : bad()
+      return reason ? send(caller, route('POST', `/api/v1/sin90/proposals/${proposal}/reject`, { reason }), human) : bad()
     }
     case 'aiClassify':
-      return caller.request(route('POST', '/api/v1/sin90/ai/classify', {}), human)
+      return send(caller, route('POST', '/api/v1/sin90/ai/classify', {}), human)
     case 'aiPropose': {
       const week = id(req['weekId'])
-      return week ? caller.request(route('POST', '/api/v1/sin90/ai/propose', { week_id: week }), human) : bad()
+      return week ? send(caller, route('POST', '/api/v1/sin90/ai/propose', { week_id: week }), human) : bad()
     }
     case 'createWeeklyReview': {
       const period = req['isoWeek']
       return typeof period === 'string' && ISO_WEEK.test(period)
-        ? caller.request(route('POST', '/api/v1/sin90/reviews', { kind: 'weekly', period }), human) : bad()
+        ? send(caller, route('POST', '/api/v1/sin90/reviews', { kind: 'weekly', period }), human) : bad()
     }
     case 'aiSummarize': {
       const review = id(req['reviewId'])
-      return review ? caller.request(route('POST', '/api/v1/sin90/ai/summarize', { review_id: review }), human) : bad()
+      return review ? send(caller, route('POST', '/api/v1/sin90/ai/summarize', { review_id: review }), human) : bad()
     }
     case 'dataReset': {
       const hasTemplate = 'template' in req
       const hasLang = 'lang' in req
       if (!hasTemplate && !hasLang) {
-        return caller.request(route('POST', '/api/v1/sin90/data/reset', {}), human)
+        return send(caller, route('POST', '/api/v1/sin90/data/reset', {}), human)
       }
       if (req['template'] !== 'graduate') return bad()
       if (hasLang && (typeof req['lang'] !== 'string' || !TEMPLATE_LANGS.has(req['lang']))) return bad()
       const body: Record<string, unknown> = { template: 'graduate' }
       if (hasLang) body['lang'] = req['lang']
-      return caller.request(route('POST', '/api/v1/sin90/data/reset', body), human)
+      return send(caller, route('POST', '/api/v1/sin90/data/reset', body), human)
     }
     case 'dataRestoreBackup': {
       const name = req['name']
       if (typeof name !== 'string' || !BACKUP_NAME.test(name)) return bad()
-      return caller.request(route('POST', '/api/v1/sin90/data/restore-backup', { name }), human)
+      return send(caller, route('POST', '/api/v1/sin90/data/restore-backup', { name }), human)
     }
     case 'briefingGenerate': {
       // Sin90 (>= 0.12.1) fetches the feed itself. Without `items` it answers 202
       // at once and keeps going; the page polls `/briefings/progress?date=`.
       const date = req['date']
       if (typeof date !== 'string' || !BRIEFING_DATE.test(date)) return bad()
-      return caller.request(route('POST', '/api/v1/sin90/briefings/generate', { date }), human)
+      return send(caller, route('POST', '/api/v1/sin90/briefings/generate', { date }), human)
     }
     case 'briefingCancel': {
       const date = req['date']
       if (typeof date !== 'string' || !BRIEFING_DATE.test(date)) return bad()
-      return caller.request(route('POST', '/api/v1/sin90/briefings/cancel', { date }), human)
+      return send(caller, route('POST', '/api/v1/sin90/briefings/cancel', { date }), human)
     }
     case 'briefingHeard': {
       const date = req['date']
@@ -318,7 +333,7 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
         if (typeof item !== 'string' || !BRIEFING_ID.test(item)) return bad()
         clean.push(item)
       }
-      return caller.request(route('POST', '/api/v1/sin90/briefings/heard', { date, ids: clean }), human)
+      return send(caller, route('POST', '/api/v1/sin90/briefings/heard', { date, ids: clean }), human)
     }
     case 'createReminder': {
       // Sin90 rejects fields it does not know, so this page may only send these.
@@ -330,19 +345,19 @@ export async function performSin90Write(req: unknown, caller: Sin90Caller): Prom
       if (typeof tz !== 'string' || !REMINDER_TZ.test(tz)) return bad()
       if (note !== undefined && (typeof note !== 'string' || note.length > 2000)) return bad()
       const trimmed = typeof note === 'string' ? note.trim() : ''
-      return caller.request(route('POST', '/api/v1/sin90/reminders', {
+      return send(caller, route('POST', '/api/v1/sin90/reminders', {
         title, ...(trimmed ? { note: trimmed } : {}), repeat, at, tz,
       }), human)
     }
     case 'cancelReminder': {
       const reminder = id(req['id'])
       if (!reminder || Object.keys(req).length !== 2) return bad()
-      return caller.request(route('PATCH', `/api/v1/sin90/reminders/${reminder}`, { status: 'cancelled' }), human)
+      return send(caller, route('PATCH', `/api/v1/sin90/reminders/${reminder}`, { status: 'cancelled' }), human)
     }
     case 'deleteReminder': {
       const reminder = id(req['id'])
       if (!reminder || Object.keys(req).length !== 2) return bad()
-      return caller.request(route('DELETE', `/api/v1/sin90/reminders/${reminder}`), human)
+      return send(caller, route('DELETE', `/api/v1/sin90/reminders/${reminder}`), human)
     }
     default:
       return bad()
@@ -356,6 +371,7 @@ export function sin90KeyAvailable(): { available: boolean } {
 export function defaultCaller(): Sin90Caller {
   return {
     key: () => readInstalledHumanKey(),
+    operation: (method, path) => daemonModuleOperations.resolve(method, path),
     request: (sent, actorKey, timeoutMs) => sendModuleWrite(
       sent,
       { ...(actorKey ? { actorKey } : {}), ...(timeoutMs ? { timeoutMs } : {}) },
@@ -426,7 +442,7 @@ function sin90Error(code: string, message: string, status = 400): BackendProxyRe
 function dataTransfer(caller: Sin90Caller, path: string, body?: Record<string, unknown>): Promise<BackendProxyResponse> {
   const key = caller.key()
   if (!key.ok) return Promise.resolve(proxyError('forbidden', 'human key unavailable'))
-  return caller.request(route('POST', path, body), key.human)
+  return send(caller, route('POST', path, body), key.human)
 }
 
 export async function exportSin90ToFile(
