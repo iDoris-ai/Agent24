@@ -2,7 +2,9 @@
 //!
 //! 上一版把常驻进程记在用户目录的状态文件里。内核被强杀后该进程会留下。
 //! [`stop_previous`] 在拉起后台常驻服务之前调用：记录里的 pid 仍活着、启动时间一致、
-//! 可执行文件在旧目录之下，才向该进程组发信号；任一项对不上只删除记录。
+//! 是进程组组长、且可执行文件就是记录里的那个，才向该进程组发信号。可执行文件
+//! 装在哪个目录不作要求（上一版的发行目录在数据目录下，不在旧状态目录下）。
+//! pid 已不在或启动时间对不上时删除记录；其余对不上的情况保留记录、不发信号。
 //! 只按记录里的 pid 与进程组操作。
 
 use std::path::Path;
@@ -41,26 +43,50 @@ pub(crate) async fn stop_previous(home: &Path) {
     let Ok(bytes) = std::fs::read(&path) else {
         return;
     };
-    if let Some(pid) = matched(&bytes, home) {
-        if end_group(pid).await {
+    match matched(&bytes) {
+        Verdict::Stop(pid) => {
+            if end_group(pid).await {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        Verdict::Gone => {
             let _ = std::fs::remove_file(&path);
         }
-    } else {
-        let _ = std::fs::remove_file(&path);
+        Verdict::Keep => {}
     }
 }
 
 #[cfg(unix)]
-fn matched(bytes: &[u8], home: &Path) -> Option<i32> {
-    let record: Record = serde_json::from_slice(bytes).ok()?;
-    let pid = i32::try_from(record.pid).ok().filter(|pid| *pid > 1)?;
-    if !agent24_os_proc::is_alive(pid) || !same_start(pid, record.start_time) || !leader(pid) {
-        return None;
+enum Verdict {
+    /// 记录的进程还在，且就是记录里的那个：停掉它的进程组。
+    Stop(i32),
+    /// 记录读不懂，或记录的进程已经不在：记录没用了。
+    Gone,
+    /// 有个活着的进程占着这个 pid 和启动时间，但认不准是不是它：不发信号，记录留着。
+    Keep,
+}
+
+#[cfg(unix)]
+fn matched(bytes: &[u8]) -> Verdict {
+    let Ok(record) = serde_json::from_slice::<Record>(bytes) else {
+        return Verdict::Gone;
+    };
+    let Some(pid) = i32::try_from(record.pid).ok().filter(|pid| *pid > 1) else {
+        return Verdict::Gone;
+    };
+    if !agent24_os_proc::is_alive(pid) || !same_start(pid, record.start_time) {
+        return Verdict::Gone;
     }
-    let root = std::fs::canonicalize(home.join(LEGACY_ROOT)).ok()?;
-    let live = std::fs::canonicalize(agent24_os_proc::executable_path(pid).ok()?).ok()?;
-    let recorded = std::fs::canonicalize(&record.executable).ok()?;
-    (live.starts_with(&root) && live == recorded).then_some(pid)
+    let same_executable = || {
+        let live = std::fs::canonicalize(agent24_os_proc::executable_path(pid).ok()?).ok()?;
+        let recorded = std::fs::canonicalize(&record.executable).ok()?;
+        Some(live == recorded)
+    };
+    if leader(pid) && same_executable() == Some(true) {
+        Verdict::Stop(pid)
+    } else {
+        Verdict::Keep
+    }
 }
 
 #[cfg(unix)]
@@ -201,20 +227,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_path_outside_the_old_directory_is_not_signalled() {
+    async fn a_live_process_with_another_executable_is_not_signalled_and_the_record_stays() {
         let home = tempfile::tempdir().unwrap();
         let mut child = spawn_leader(Path::new("/bin/sleep"));
         let raw = i32::try_from(child.id()).unwrap();
         let _guard = KillOnDrop(raw);
         let start = pack_start(agent24_os_proc::start_time(raw).unwrap());
-        let exe = std::fs::canonicalize("/bin/sleep").unwrap();
-        write_record(home.path(), u32::try_from(raw).unwrap(), start, &exe);
+        // 记录里写的是另一个可执行文件。
+        let other = std::fs::canonicalize("/bin/ls").unwrap();
+        write_record(home.path(), u32::try_from(raw).unwrap(), start, &other);
         stop_previous(home.path()).await;
         let alive = agent24_os_proc::is_alive(raw);
-        let removed = !record_path(home.path()).exists();
-        assert!(alive, "process outside the old directory must stay alive");
-        assert!(removed);
+        let kept = record_path(home.path()).exists();
+        assert!(
+            alive,
+            "a process that is not the recorded executable must stay alive"
+        );
+        assert!(
+            kept,
+            "the record stays when the process cannot be identified"
+        );
         kill_child(&mut child);
+    }
+
+    /// 上一版的发行目录在数据目录下（`<数据目录>/components/...`），不在旧状态目录下。
+    #[tokio::test]
+    async fn a_process_installed_outside_the_old_directory_is_stopped_and_the_record_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home
+            .path()
+            .join(".agent24/components/demo/releases/1.0.0/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("sleep");
+        if std::fs::hard_link("/bin/sleep", &exe).is_err() {
+            std::fs::copy("/bin/sleep", &exe).unwrap();
+        }
+        let mut child = spawn_leader(&exe);
+        let raw = i32::try_from(child.id()).unwrap();
+        let guard = KillOnDrop(raw);
+        let start = pack_start(agent24_os_proc::start_time(raw).unwrap());
+        let recorded = std::fs::canonicalize(&exe).unwrap();
+        write_record(home.path(), u32::try_from(raw).unwrap(), start, &recorded);
+        let reaper = std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        stop_previous(home.path()).await;
+        let gone = !agent24_os_proc::is_alive(raw);
+        let removed = !record_path(home.path()).exists();
+        drop(guard);
+        reaper.join().unwrap();
+        assert!(
+            gone,
+            "the recorded process must be stopped wherever it is installed"
+        );
+        assert!(removed);
     }
 
     #[tokio::test]

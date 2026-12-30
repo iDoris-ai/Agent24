@@ -3844,6 +3844,8 @@ export interface components {
             /**
              * @description Open enum: invalid_request, unauthorized, not_found, conflict,
              *     approval_already_resolved, provider_unavailable,
+             *     starting, unavailable (the model gateway is not serving; 503 with
+             *     `details.retry_after`),
              *     run_not_cancellable (reserved), internal,
              *     admission_refused, module_panicked, module_killed,
              *     module_owned_schedule, not_a_module_schedule, schedule_conflict.

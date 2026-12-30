@@ -54,7 +54,7 @@
 │ models（网关 + TaskProfile 路由） tools（工具流水线）                   │
 │ policy（fail-closed 审批 + 可选 Guardian） memory（M-D）                │
 │ scheduler · mcp · comm（Hyphae，例外：自带 REST 面） · hw · decide 🟡    │
-│ components（通用组件机制）· idoris（建在 components 之上）             │
+│ components（通用组件机制）             │
 │ knowledge · documents-client（worker 已于 2026-12-25 删除）             │
 │ redact（脱敏引擎 + 规则包；规则是数据，尚未接入调用方）                │
 └──────────────┬───────────────────────────────────────────────────────┘
@@ -101,11 +101,10 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | components | L3 | os-proc | — |
 | decide | L3 | hw | — |
 | hw | L3 | （无） | — |
-| idoris | L3 | components, hw, os-proc, protocol | models |
 | knowledge | L3 | components | — |
 | mcp | L3 | domain, protocol, tools | — |
 | memory | L3 | core, models, store | — |
-| models | L3 | domain, idoris, protocol | — |
+| models | L3 | domain, protocol | — |
 | policy | L3 | core, domain, models, protocol, store, tools | — |
 | redact | L3 | （无） | — |
 | scheduler | L3 | core, protocol, store | — |
@@ -118,12 +117,12 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | os-packages | L4½ | components, domain, os-proc, os-proto, protocol | — |
 | os-proto | L4½ | domain, os-fd | — |
 | os-sdk | L4½ | os-proto | — |
-| **agent24d** | L5 | agent, attach, comm, components, core, decide, domain, hw, idoris, knowledge, mcp, memory, models, os-packages, os-proc, os-proto, os-sqlite, policy, protocol, redact, scheduler, skill, store, tools, workspace | os-sdk |
+| **agent24d** | L5 | agent, attach, comm, components, core, decide, domain, hw, knowledge, mcp, memory, models, os-packages, os-proc, os-proto, os-sqlite, policy, protocol, redact, scheduler, skill, store, tools, workspace | os-sdk |
 | documents | L6 | os-sdk | domain, os-proto |
 | sidecar-host | L6 | sidecar-host-protocol | — |
 | cli | L7 | documents-client, domain, hw, mcp, os-packages, os-proc, protocol, skill, store | — |
 
-共 34 个 crate（`cargo metadata` 的 workspace member 数）。
+共 33 个 crate（`cargo metadata` 的 workspace member 数）。
 <!-- END GENERATED: layer-deps -->
 
 读表时的几点说明（手写，依赖表变了要回来核对）：
