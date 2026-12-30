@@ -24,6 +24,7 @@ tempfile = "3"
 rustix = { version = "1", features = ["fs", "process", "event"] }
 # The per-start secret of a resident component (run.secret).
 getrandom = { version = "0.3", features = ["std"] }
+tracing = "0.1"
 
 [features]
 # Fixtures other crates need for their own tests (InstalledVersion, test_lock).

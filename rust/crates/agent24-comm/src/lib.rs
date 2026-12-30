@@ -22,9 +22,11 @@
 //! implemented here.
 
 pub mod binary;
+pub mod client;
 pub mod daemon;
 pub mod error;
 mod export;
+mod forward;
 mod groupchat;
 mod hyphae_probe;
 pub mod import;
@@ -40,12 +42,17 @@ pub use binary::{
     BinaryError, HYPHAE_COMPONENT_ID, HYPHAE_LOCK_JSON, Sha256Digest, VerifiedBinary,
     current_platform,
 };
+pub use client::{
+    Provider, READ_TIMEOUT, Transport, TransportError, UpstreamAnswer, UpstreamRequest,
+    WRITE_TIMEOUT,
+};
 pub use daemon::{
     CatchUpStatus, Ctx as DaemonCtx, DaemonShutdownOutcome, DaemonStartError, DaemonStatus,
     HyphaeDaemonSupervisor, OrphanOutcome, READY_AFTER_DEFAULT, RelayProbeStatus, ShutdownLeader,
     read_autostart, reap_orphan,
 };
 pub use error::CommError;
+pub use forward::http_router;
 pub use hyphae_probe::{
     CONTRACT_TIMEOUT, CheckView, ContractExpectation, ContractView,
     HEALTH_FAILURES_BEFORE_DEGRADED, HEALTH_INTERVAL, HEALTH_TIMEOUT, HealthView, ProbeArm,
