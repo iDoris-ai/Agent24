@@ -1,4 +1,7 @@
-// Electron converts SIGTERM / SIGINT / SIGHUP into app.quit(); hook only before-quit and will-quit.
+// Menu / Dock quit comes through before-quit and will-quit. SIGTERM / SIGINT are not this path:
+// Electron's POSIX handler calls Browser::Quit() once, and preventDefault below cancels that quit
+// with no further signal. signal-quit.ts arms its own bounded exit and sets `bypass` so this
+// handler does not veto that quit.
 /** before-quit waits at most this long for the sidecars main still hosts (WeKnora Lite) to stop. */
 export const CREATIVE_QUIT_STOP_BUDGET_MS = 22_000
 
@@ -24,6 +27,9 @@ export function createCreativeShutdown(deps: {
   stop: () => Promise<void>
   cleanup: () => void
   quit: () => void
+}, options?: {
+  /** When true, before-quit / will-quit must not preventDefault (signal exit already in progress). */
+  bypass?: () => boolean
 }) {
   let shutdown: Promise<void> | undefined
   let done = false
@@ -42,6 +48,7 @@ export function createCreativeShutdown(deps: {
     return shutdown
   }
   const quit = (event: { preventDefault: () => void }): void => {
+    if (options?.bypass?.()) return
     if (done) return
     event.preventDefault()
     const started = shutdown !== undefined
