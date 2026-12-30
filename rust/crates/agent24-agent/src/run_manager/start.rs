@@ -272,12 +272,7 @@ impl RunManager {
                 let run_id = run_id.clone();
                 async move {
                     manager
-                        .execute_with_system(
-                            run_id,
-                            token,
-                            create.idoris_headroom_confirmed,
-                            system,
-                        )
+                        .execute_with_system(run_id, token, create.headroom_confirmed, system)
                         .await
                 }
             });

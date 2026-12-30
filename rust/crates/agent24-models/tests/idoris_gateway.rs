@@ -209,8 +209,7 @@ async fn configured_gateway_is_the_only_http_target() {
             }),
             max_tokens: std::num::NonZeroU32::new(512),
             disable_thinking: true,
-            idoris_headroom_confirmed: std::env::var("A24_IDORIS_CONFIRMED").as_deref()
-                == Ok("true"),
+            headroom_confirmed: std::env::var("A24_IDORIS_CONFIRMED").as_deref() == Ok("true"),
             progress: None,
             temperature: None,
         };

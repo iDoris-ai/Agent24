@@ -158,7 +158,7 @@ async fn headroom_confirmation_is_consumed_by_the_first_model_call() {
             _: &CancellationToken,
         ) -> Result<CompletionResponse, ModelError> {
             let mut seen = self.seen.lock().unwrap();
-            seen.push(req.idoris_headroom_confirmed);
+            seen.push(req.headroom_confirmed);
             let message = if seen.len() == 1 {
                 tool_call_turn("unknown_tool", "{}".into())
             } else {
@@ -184,7 +184,7 @@ async fn headroom_confirmation_is_consumed_by_the_first_model_call() {
     let run = manager
         .start_run(RunCreate {
             thinking: None,
-            idoris_headroom_confirmed: true,
+            headroom_confirmed: true,
             ..create()
         })
         .await

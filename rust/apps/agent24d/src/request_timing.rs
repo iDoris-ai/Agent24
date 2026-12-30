@@ -106,7 +106,7 @@ pub(crate) struct ChatLog<'a> {
     pub model_id: Option<&'a str>,
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
-    pub idoris_record_id: Option<&'a str>,
+    pub gateway_record_id: Option<&'a str>,
     /// Model-call start to the first streamed piece. `None` when the request
     /// was not streamed, or no piece arrived.
     pub first_token_ms: Option<u64>,
@@ -117,7 +117,7 @@ pub(crate) fn log_chat(entry: ChatLog<'_>) {
         .model_id
         .filter(|value| value.len() <= crate::model_callback::MODEL_MAX_MODEL_ID_BYTES)
         .and_then(safe_meta);
-    let idoris_record_id = entry.idoris_record_id.and_then(safe_meta);
+    let gateway_record_id = entry.gateway_record_id.and_then(safe_meta);
     tracing::info!(
         target: "agent24d::chat_timing",
         request_id = %entry.request_id,
@@ -130,7 +130,7 @@ pub(crate) fn log_chat(entry: ChatLog<'_>) {
         model_id = ?model_id,
         prompt_tokens = ?entry.prompt_tokens,
         completion_tokens = ?entry.completion_tokens,
-        idoris_record_id = ?idoris_record_id,
+        gateway_record_id = ?gateway_record_id,
         first_token_ms = ?entry.first_token_ms,
         "chat timing"
     );

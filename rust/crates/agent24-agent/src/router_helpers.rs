@@ -83,7 +83,7 @@ impl Summarizer for RouterSummarizer {
             response_format: None,
             max_tokens: None,
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             temperature: None,
             progress: None,
         };
@@ -137,7 +137,7 @@ impl QueryRewriter for RouterRewriter {
             response_format: None,
             max_tokens: std::num::NonZeroU32::new(64),
             disable_thinking: true,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             temperature: Some(0.0),
             progress: None,
         };

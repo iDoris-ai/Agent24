@@ -111,7 +111,7 @@ export default function RunsPage() {
         mode: run.input.mode,
         workspace_id: run.input.workspace_id,
         session_id: run.session_id,
-        idoris_headroom_confirmed: true,
+        headroom_confirmed: true,
       })
       reqSeq.current += 1
       setRuns(prev => [rerun, ...prev])

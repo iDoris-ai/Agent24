@@ -1650,9 +1650,9 @@ describe('ChatPage with Knowledge when iDoris needs reserved memory', () => {
       configurable: true,
     })
     let sessions = 0
-    mockBackendProxy.mockImplementation(async (req: { method: string; path: string; body?: { idoris_headroom_confirmed?: boolean } }) => {
+    mockBackendProxy.mockImplementation(async (req: { method: string; path: string; body?: { headroom_confirmed?: boolean } }) => {
       if (req.path === '/api/v1/sessions') return { ok: true, status: 201, data: { id: `s${++sessions}` } }
-      if (req.method === 'POST' && req.path === '/api/v1/runs') return { ok: true, status: 201, data: { id: req.body?.idoris_headroom_confirmed ? 'r2' : 'r1' } }
+      if (req.method === 'POST' && req.path === '/api/v1/runs') return { ok: true, status: 201, data: { id: req.body?.headroom_confirmed ? 'r2' : 'r1' } }
       return req.path.endsWith('/r1')
         ? { ok: true, status: 200, data: { status: 'failed', error: { code: 'idoris_headroom_confirmation_required', message: 'reserved memory' } } }
         : { ok: true, status: 200, data: { status: 'completed', output: { text: 'loaded with knowledge' } } }
@@ -1669,7 +1669,7 @@ describe('ChatPage with Knowledge when iDoris needs reserved memory', () => {
     const runs = mockBackendProxy.mock.calls.map(([req]) => req).filter((req) => req.method === 'POST' && req.path === '/api/v1/runs')
     expect(runs.map((req) => req.body)).toEqual([
       { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', thinking: 'direct', ...knowledgeBody('q') },
-      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', thinking: 'direct', idoris_headroom_confirmed: true, ...knowledgeBody('q') },
+      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', thinking: 'direct', headroom_confirmed: true, ...knowledgeBody('q') },
     ])
     expect(sessions).toBe(1)
   })
@@ -1701,7 +1701,7 @@ describe('ID-HR-2 chat confirmation', () => {
     expect(screen.getByText('Confirm reserved memory headroom.')).toBeInTheDocument()
     expect(screen.queryByText(/chat request failed/)).not.toBeInTheDocument()
     expect(mockBackendProxy).toHaveBeenCalledTimes(1)
-    expect(mockBackendProxy.mock.calls[0][0].body).not.toHaveProperty('idoris_headroom_confirmed')
+    expect(mockBackendProxy.mock.calls[0][0].body).not.toHaveProperty('headroom_confirmed')
   })
 
   it('confirms exactly once with the same request and asks again for the next message', async () => {
@@ -1715,12 +1715,12 @@ describe('ID-HR-2 chat confirmation', () => {
     fireEvent.click(confirm)
     expect(await screen.findByText('Loaded.')).toBeInTheDocument()
     expect(mockBackendProxy).toHaveBeenCalledTimes(2)
-    expect(mockBackendProxy.mock.calls[1][0]).toEqual({ ...mockBackendProxy.mock.calls[0][0], body: { ...mockBackendProxy.mock.calls[0][0].body, idoris_headroom_confirmed: true } })
+    expect(mockBackendProxy.mock.calls[1][0]).toEqual({ ...mockBackendProxy.mock.calls[0][0], body: { ...mockBackendProxy.mock.calls[0][0].body, headroom_confirmed: true } })
     expect(screen.getAllByText(/original/)).toHaveLength(1)
     submit('next prompt')
     expect(await screen.findByRole('button', { name: 'Load anyway' })).toBeInTheDocument()
     expect(mockBackendProxy).toHaveBeenCalledTimes(3)
-    expect(mockBackendProxy.mock.calls[2][0].body).not.toHaveProperty('idoris_headroom_confirmed')
+    expect(mockBackendProxy.mock.calls[2][0].body).not.toHaveProperty('headroom_confirmed')
   })
 
   it('marks cancellation as not sent and excludes it from later requests', async () => {

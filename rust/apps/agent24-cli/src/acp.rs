@@ -205,7 +205,7 @@ async fn run_prompt(
         thinking: None,
         knowledge_query: None,
         knowledge_judge: None,
-        idoris_headroom_confirmed: false,
+        headroom_confirmed: false,
         session_id: Some(session_id.to_owned()),
         prompt,
         workspace_id: None,

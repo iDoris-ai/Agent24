@@ -48,9 +48,9 @@ impl RunManager {
         &self,
         run_id: String,
         cancel: CancellationToken,
-        idoris_headroom_confirmed: bool,
+        headroom_confirmed: bool,
     ) {
-        self.execute_with_system(run_id, cancel, idoris_headroom_confirmed, None)
+        self.execute_with_system(run_id, cancel, headroom_confirmed, None)
             .await;
     }
 
@@ -58,7 +58,7 @@ impl RunManager {
         &self,
         run_id: String,
         cancel: CancellationToken,
-        idoris_headroom_confirmed: bool,
+        headroom_confirmed: bool,
         system: Option<String>,
     ) {
         // Taken once, before any return, so a cancelled start does not leave
@@ -542,13 +542,13 @@ impl RunManager {
                 knowledge_first.as_ref(),
                 &mut snapshot,
                 &cancel,
-                idoris_headroom_confirmed,
+                headroom_confirmed,
             )
             .await
         {
             return;
         }
-        self.run_loop(run, snapshot, plan_mode, cancel, idoris_headroom_confirmed)
+        self.run_loop(run, snapshot, plan_mode, cancel, headroom_confirmed)
             .await;
         // M3 growth control, chosen approach: reclaim the prior-context copy
         // ONLY along the path that never parked for approval (`run_loop`
@@ -777,7 +777,7 @@ impl RunManager {
         first: Option<&KnowledgeFirst>,
         messages: &mut Vec<Msg>,
         cancel: &CancellationToken,
-        idoris_headroom_confirmed: bool,
+        headroom_confirmed: bool,
     ) -> bool {
         const SEARCH: &str = FIRST_SEARCH;
         let Some((first, query)) = first
@@ -798,7 +798,7 @@ impl RunManager {
         }
         if let Some(words) = first.judge.as_deref()
             && !self
-                .judges_search_needed(run, words, cancel, idoris_headroom_confirmed)
+                .judges_search_needed(run, words, cancel, headroom_confirmed)
                 .await
         {
             return true;
@@ -841,7 +841,7 @@ impl RunManager {
         run: &Run,
         words: &str,
         cancel: &CancellationToken,
-        idoris_headroom_confirmed: bool,
+        headroom_confirmed: bool,
     ) -> bool {
         // The loop ends the run on either of these before it sends anything.
         if !self.persisted_origins_allow_send(&run.id).await
@@ -856,7 +856,7 @@ impl RunManager {
             response_format: None,
             max_tokens: std::num::NonZeroU32::new(16),
             disable_thinking: true,
-            idoris_headroom_confirmed,
+            headroom_confirmed,
             temperature: Some(0.0),
             progress: None,
         };
@@ -890,7 +890,7 @@ impl RunManager {
         mut messages: Vec<Msg>,
         mut plan_mode: bool,
         cancel: CancellationToken,
-        mut idoris_headroom_confirmed: bool,
+        mut headroom_confirmed: bool,
     ) {
         let run_id = run.id.clone();
         let mut usage_total = zero_usage();
@@ -983,7 +983,7 @@ impl RunManager {
                 response_format: None,
                 max_tokens: None,
                 disable_thinking,
-                idoris_headroom_confirmed: std::mem::take(&mut idoris_headroom_confirmed),
+                headroom_confirmed: std::mem::take(&mut headroom_confirmed),
                 temperature: None,
                 progress: None,
             };

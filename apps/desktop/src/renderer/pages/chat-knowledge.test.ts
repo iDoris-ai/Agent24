@@ -36,10 +36,10 @@ describe('chat-knowledge', () => {
   it('sends the iDoris headroom confirmation only when the user gave it', async () => {
     const plain = proxyWith([{ status: 'completed', output: { text: 'x' } }])
     await askWithKnowledge('q', 's', { proxy: plain.proxy, sleep: async () => {} })
-    expect(plain.calls[0]?.body).not.toHaveProperty('idoris_headroom_confirmed')
+    expect(plain.calls[0]?.body).not.toHaveProperty('headroom_confirmed')
     const confirmed = proxyWith([{ status: 'completed', output: { text: 'x' } }])
     await askWithKnowledge('q', 's', { proxy: confirmed.proxy, sleep: async () => {} }, true)
-    expect(confirmed.calls[0]?.body).toEqual({ prompt: 'q', session_id: 's', idoris_headroom_confirmed: true })
+    expect(confirmed.calls[0]?.body).toEqual({ prompt: 'q', session_id: 's', headroom_confirmed: true })
     const chosen = proxyWith([{ status: 'completed', output: { text: 'x' } }])
     await askWithKnowledge('q', 's', { proxy: chosen.proxy, sleep: async () => {} }, false, null, null, 'direct')
     expect(chosen.calls[0]?.body).toEqual({ prompt: 'q', session_id: 's', thinking: 'direct' })

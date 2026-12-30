@@ -3,7 +3,7 @@ pub(crate) fn create() -> RunCreate {
         thinking: None,
         knowledge_query: None,
         knowledge_judge: None,
-        idoris_headroom_confirmed: false,
+        headroom_confirmed: false,
         session_id: None,
         workspace_id: None,
         prompt: "hi".to_owned(),
@@ -76,7 +76,7 @@ async fn unknown_session_is_rejected() {
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             session_id: Some("sess_nope".to_owned()),
             workspace_id: None,
             prompt: "hi".to_owned(),
@@ -165,7 +165,7 @@ async fn only_a_run_that_names_a_knowledge_binding_is_offered_a_tool_that_needs_
     let bound = manager
         .start_run(RunCreate {
             thinking: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             knowledge_binding_id: Some("b1".to_owned()),
             ..create()
         })
@@ -531,7 +531,7 @@ async fn before_execute_is_not_called_for_a_run_that_was_not_created() {
         .start_run_then(
             RunCreate {
                 thinking: None,
-                idoris_headroom_confirmed: false,
+                headroom_confirmed: false,
                 session_id: Some("sess_nope".to_owned()),
                 ..create()
             },
@@ -547,7 +547,7 @@ async fn before_execute_is_not_called_for_a_run_that_was_not_created() {
         .start_run_then(
             RunCreate {
                 thinking: None,
-                idoris_headroom_confirmed: false,
+                headroom_confirmed: false,
                 workspace_id: Some(
                     agent24_protocol::WorkspaceId::parse("ws_01J5M4Q2Y7N8P9R0S1T2V3W4X5")
                         .unwrap(),
