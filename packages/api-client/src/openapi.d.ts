@@ -623,6 +623,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/models/embeddings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * OpenAI-compatible embeddings through the model gateway's embed role
+         * @description Forwards the input to the model gateway provider's `/v1/embeddings` with the embed role. A `model` in the body is accepted and ignored: the embed role is always used. At most 256 texts and 1 MiB of body; empty texts are refused. Only `encoding_format: float` is supported. Callable with any token holding `models.embed`, including an embedding client token from `POST /models/embeddings/tokens`.
+         */
+        post: operations["createEmbeddings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/models/embeddings/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a token that may call only the embeddings forward
+         * @description Desktop host only (ProductHost, or the desktop's own shell in service mode); any other caller is 403, legacy auth mode is 409 `capability_mode_required`. The token holds `models.embed` and nothing else, lives as long as this daemon run and is not bound to a process. Refused with the forward's 503 codes while embeddings cannot be served.
+         */
+        post: operations["createEmbeddingClientToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/models/default": {
         parameters: {
             query?: never;
@@ -4344,6 +4384,15 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /** @description The model gateway cannot embed now: `starting` (retry), `embedding_unbound` (its embed role has no model), or `unavailable` with `details.reason`. */
+        EmbeddingsUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
         /** @description No LLM provider reachable, or the model gateway's lifecycle contention exhausted bounded retries (idoris_supervisor_busy); retry later. */
         ProviderUnavailable: {
             headers: {
@@ -5442,6 +5491,93 @@ export interface operations {
                     };
                 };
             };
+        };
+    };
+    createEmbeddings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    input: string | string[];
+                    /** @description Ignored; the embed role is always used. */
+                    model?: string;
+                    /** @enum {string} */
+                    encoding_format?: "float";
+                };
+            };
+        };
+        responses: {
+            /** @description One vector per input, in input order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        object: "list";
+                        model: string;
+                        data: {
+                            /** @enum {string} */
+                            object: "embedding";
+                            index: number;
+                            embedding: number[];
+                        }[];
+                        usage?: {
+                            prompt_tokens?: number;
+                            total_tokens?: number;
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["EmbeddingsUnavailable"];
+        };
+    };
+    createEmbeddingClientToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The token (shown once), the model name to send and the vector size */
+            201: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        capability_id: string;
+                        token: string;
+                        model: string;
+                        dimension: number;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Legacy auth mode has no scoped tokens (`capability_mode_required`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["EmbeddingsUnavailable"];
         };
     };
     putDefaultModel: {

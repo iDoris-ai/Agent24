@@ -35,3 +35,9 @@ exemptions:
   - operationId: postWechatInboundEvent
     category: visual
     fallback: "开发态微信桥专用（A24_DEV_TOOL=1）。capabilities 只收 ComponentRuntime 桥令牌。终端不做，TUI 不提供入口"
+  - operationId: createEmbeddings
+    category: planned-tui-2
+    fallback: "供本机 OpenAI 兼容程序调用的嵌入转发，终端无对应命令；raw-http"
+  - operationId: createEmbeddingClientToken
+    category: planned-tui-2
+    fallback: "仅桌面 host 可签发（给本机知识库进程），终端不是 host；raw-http"

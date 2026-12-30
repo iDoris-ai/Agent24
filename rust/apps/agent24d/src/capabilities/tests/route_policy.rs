@@ -144,6 +144,19 @@ fn section_3_rows_match_operation_and_level() {
             "ModelsRead",
             AssuranceLevel::Everyday,
         ),
+        // SW-4b: the embeddings forward and its embedding client token.
+        (
+            "POST",
+            "/models/embeddings",
+            "ModelsEmbed",
+            AssuranceLevel::Everyday,
+        ),
+        (
+            "POST",
+            "/models/embeddings/tokens",
+            "ModelsEmbedGrant",
+            AssuranceLevel::Everyday,
+        ),
         // CORE-5f-2: docked-router diagnostics (design CORE-5 D6), daily level.
         (
             "GET",

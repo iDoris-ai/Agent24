@@ -63,7 +63,7 @@ fn provider(state: &AppState) -> (Option<String>, bool) {
 }
 
 /// Why a read did not answer: what the gateway's state says, else `request_failed`.
-fn failed(error: &agent24_models::ModelError, degraded: bool) -> Recommendation {
+pub(crate) fn failed(error: &agent24_models::ModelError, degraded: bool) -> Recommendation {
     if agent24_models::is_starting(error) || degraded {
         return Recommendation::Starting;
     }

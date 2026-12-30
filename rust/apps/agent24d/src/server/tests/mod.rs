@@ -7,6 +7,7 @@ include!("module_consent.rs");
 include!("host_guard.rs");
 include!("registration_gate.rs");
 include!("guardian_triggers.rs");
+mod embeddings;
 mod schedule_sessions;
 include!("fallback_dir.rs");
 include!("default_model.rs");
