@@ -399,7 +399,7 @@ async fn state_machine_idempotency_busy_and_stop() {
         max_tokens: None,
         temperature: None,
         disable_thinking: false,
-        idoris_headroom_confirmed: false,
+        headroom_confirmed: false,
         progress: None,
     };
     let error = tokio::time::timeout(

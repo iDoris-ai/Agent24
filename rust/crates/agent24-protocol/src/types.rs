@@ -337,8 +337,12 @@ impl ChatThinking {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ChatRequest {
     /// Confirmation for this request only; never inherited by later requests.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub idoris_headroom_confirmed: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        alias = "idoris_headroom_confirmed"
+    )]
+    pub headroom_confirmed: bool,
     /// Omit or null to keep today's body. Not persisted, and never a reason
     /// to change the model, the messages, or `max_tokens`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -544,8 +548,12 @@ pub struct Run {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RunCreate {
     /// Confirmation for the first model call only; never persisted or resumed.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub idoris_headroom_confirmed: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        alias = "idoris_headroom_confirmed"
+    )]
+    pub headroom_confirmed: bool,
     /// Same choice as [`ChatRequest::thinking`]. Process-local for the run's
     /// main completions; omit or null leaves them as they are today.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1497,5 +1505,25 @@ mod chat_thinking_tests {
                 .get("first_token_ms")
                 .is_none()
         );
+    }
+
+    /// SW-3: the confirmation field was renamed `idoris_headroom_confirmed` →
+    /// `headroom_confirmed`. Old clients still send the old name, accepted via
+    /// `#[serde(alias)]`; serialization always emits the new name.
+    #[test]
+    fn headroom_confirmed_accepts_the_old_idoris_field_name() {
+        let chat: ChatRequest = serde_json::from_str(
+            r#"{"messages":[{"role":"user","content":"hi"}],"idoris_headroom_confirmed":true}"#,
+        )
+        .unwrap();
+        assert!(chat.headroom_confirmed);
+
+        let run: RunCreate =
+            serde_json::from_str(r#"{"prompt":"hi","idoris_headroom_confirmed":true}"#).unwrap();
+        assert!(run.headroom_confirmed);
+
+        let body = serde_json::to_value(&run).unwrap();
+        assert_eq!(body["headroom_confirmed"], true);
+        assert!(body.get("idoris_headroom_confirmed").is_none());
     }
 }

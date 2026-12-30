@@ -589,7 +589,7 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
         "409":
-          description: iDoris needs user confirmation (idoris_headroom_confirmation_required); resend this request with idoris_headroom_confirmed set to true after confirming.
+          description: iDoris needs user confirmation (idoris_headroom_confirmation_required); resend this request with headroom_confirmed set to true after confirming.
           content:
             application/json:
               schema:
@@ -6921,7 +6921,7 @@ components:
       type: object
       required: [messages]
       properties:
-        idoris_headroom_confirmed:
+        headroom_confirmed:
           type: boolean
           description: User confirmed spending iDoris's reserved memory headroom for this request only. Omitted means false.
         thinking:
@@ -7442,7 +7442,7 @@ components:
       type: object
       required: [prompt]
       properties:
-        idoris_headroom_confirmed:
+        headroom_confirmed:
           type: boolean
           description: User confirmed spending iDoris's reserved memory headroom for the first model call only; never persisted or inherited by later calls or resumed runs. Omitted means false.
         thinking:

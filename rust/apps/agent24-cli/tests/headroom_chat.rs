@@ -36,7 +36,7 @@ fn chat_headroom_flag_and_confirmation_hint() {
                         let body: serde_json::Value =
                             serde_json::from_slice(&request[end + 4..]).unwrap();
                         assert_eq!(
-                            body["idoris_headroom_confirmed"].as_bool().unwrap_or(false),
+                            body["headroom_confirmed"].as_bool().unwrap_or(false),
                             confirmed
                         );
                         assert_eq!(body["messages"][0]["content"], "probe");

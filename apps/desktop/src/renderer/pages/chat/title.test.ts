@@ -68,7 +68,7 @@ describe('titles written by the model (UI-04 T2)', () => {
   it('asks without session_id, with the turns cut to 1000 characters in all', () => {
     const body = titleRequest([{ prompt: '问'.repeat(800), reply: '答'.repeat(800) }])
     expect(body).not.toHaveProperty('session_id')
-    expect(body).not.toHaveProperty('idoris_headroom_confirmed')
+    expect(body).not.toHaveProperty('headroom_confirmed')
     expect(body.messages.map(m => m.role)).toEqual(['system', 'user'])
     expect(body.messages[1].content).toBe(`User: ${'问'.repeat(500)}…\nAssistant: ${'答'.repeat(500)}…`)
     const three = titleRequest([1, 2, 3].map(n => ({ prompt: `问${n}`, reply: `答${n}` })))

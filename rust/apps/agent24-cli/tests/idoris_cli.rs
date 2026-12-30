@@ -381,7 +381,7 @@ fn connect_retries_with_same_key_and_verifies_through_normal_chat() {
         );
         assert_eq!(requests[3].1["messages"][0]["role"], "user");
         assert!(
-            !requests[3].1["idoris_headroom_confirmed"]
+            !requests[3].1["headroom_confirmed"]
                 .as_bool()
                 .unwrap_or(false)
         );

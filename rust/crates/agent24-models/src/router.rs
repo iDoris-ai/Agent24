@@ -1023,7 +1023,7 @@ mod tests {
             response_format: None,
             max_tokens: None,
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             temperature: None,
             progress: None,
         }
@@ -1743,7 +1743,7 @@ mod tests {
             response_format: None,
             max_tokens: None,
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             temperature: None,
             progress: None,
         }
@@ -1909,7 +1909,7 @@ mod tests {
             response_format: None,
             max_tokens: None,
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             temperature: None,
             progress: None,
         };
@@ -2670,7 +2670,7 @@ mod ic3a_tests {
                 max_tokens: None,
                 temperature: None,
                 disable_thinking: false,
-                idoris_headroom_confirmed: false,
+                headroom_confirmed: false,
                 progress: None,
             };
             let result = tokio::time::timeout(

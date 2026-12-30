@@ -198,7 +198,7 @@ impl ModelCompleteParams {
             // that (see `disable_thinking` above), never on which module is
             // calling, and never on an absent/defaulted complexity.
             disable_thinking,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             temperature: self.temperature,
             progress: None,
         };
@@ -1348,7 +1348,7 @@ mod tests {
             response_format: None,
             max_tokens: None,
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             temperature: None,
             progress: None,
         }

@@ -3306,7 +3306,7 @@ export interface components {
         };
         ChatRequest: {
             /** @description User confirmed spending iDoris's reserved memory headroom for this request only. Omitted means false. */
-            idoris_headroom_confirmed?: boolean;
+            headroom_confirmed?: boolean;
             /** @description Omit or null to keep today's request: native thinking is not forced off. `direct` disables it for this call only. `deep` does not. */
             thinking?: components["schemas"]["ChatThinking"] | null;
             messages: components["schemas"]["ChatMessage"][];
@@ -3632,7 +3632,7 @@ export interface components {
         };
         RunCreate: {
             /** @description User confirmed spending iDoris's reserved memory headroom for the first model call only; never persisted or inherited by later calls or resumed runs. Omitted means false. */
-            idoris_headroom_confirmed?: boolean;
+            headroom_confirmed?: boolean;
             /** @description Same choice as ChatRequest.thinking, for this run's main model calls only. Omit or null leaves those calls as they are today. Not persisted, and not applied to the knowledge judge. */
             thinking?: components["schemas"]["ChatThinking"] | null;
             /** @description Omit/null to create a transient run */
@@ -5300,7 +5300,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description iDoris needs user confirmation (idoris_headroom_confirmation_required); resend this request with idoris_headroom_confirmed set to true after confirming. */
+            /** @description iDoris needs user confirmation (idoris_headroom_confirmation_required); resend this request with headroom_confirmed set to true after confirming. */
             409: {
                 headers: {
                     [name: string]: unknown;

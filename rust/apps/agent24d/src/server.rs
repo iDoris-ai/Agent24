@@ -113,7 +113,7 @@ impl agent24_scheduler::RunTrigger for KernelTrigger {
                     thinking: None,
                     knowledge_query: None,
                     knowledge_judge: None,
-                    idoris_headroom_confirmed: false,
+                    headroom_confirmed: false,
                     session_id: session_id.clone(),
                     workspace_id: None,
                     prompt: prompt.clone(),

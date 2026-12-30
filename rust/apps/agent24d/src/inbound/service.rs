@@ -324,7 +324,7 @@ impl InboundService {
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             session_id: Some(format!("sess_{}", ulid())),
             workspace_id: None,
             prompt,

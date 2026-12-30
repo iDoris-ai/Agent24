@@ -2572,7 +2572,7 @@ async fn ui26_chat(
                 response_format: None,
                 max_tokens: std::num::NonZeroU32::new(16),
                 disable_thinking: true,
-                idoris_headroom_confirmed: false,
+                headroom_confirmed: false,
                 temperature: None,
                 progress: None,
             },

@@ -500,7 +500,7 @@ impl ModelGateway {
             // One token can come back with no content, which iDoris 0.6.1 reports as 503.
             max_tokens: std::num::NonZeroU32::new(16),
             disable_thinking: true,
-            idoris_headroom_confirmed: headroom_confirmed,
+            headroom_confirmed,
             temperature: None,
             progress: None,
         };
@@ -634,7 +634,7 @@ impl ModelGateway {
         if let Some(trace_id) = request_id.and_then(correlation_trace_id) {
             call = call.header("X-iDoris-Trace-Id", trace_id);
         }
-        if req.idoris_headroom_confirmed {
+        if req.headroom_confirmed {
             call = call.header("X-iDoris-Headroom-Breach", "confirmed");
         }
         // The client timeout (BUFFERED_REQUEST_TIMEOUT) is for a whole answer. A stream is bounded
@@ -726,7 +726,7 @@ impl ModelGateway {
         if response.model_id.is_none() {
             return Err(invalid("iDoris response has no actual model identity"));
         }
-        tracing::info!(idoris_record_id = %evidence.record_id, served_locality = "loopback", actual_model_id = ?response.model_id, cached = evidence.cached, origin_record_id = ?evidence.origin_record_id, "iDoris completion");
+        tracing::info!(gateway_record_id = %evidence.record_id, served_locality = "loopback", actual_model_id = ?response.model_id, cached = evidence.cached, origin_record_id = ?evidence.origin_record_id, "iDoris completion");
         Ok(Served {
             provider: "idoris-local".into(),
             tier: Tier::Local,
@@ -979,7 +979,7 @@ mod tests {
             response_format: None,
             max_tokens: None,
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             progress: None,
             temperature: None,
         };
@@ -1045,7 +1045,7 @@ mod tests {
             response_format: None,
             max_tokens: None,
             disable_thinking: true,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             progress: None,
             temperature: None,
         };
@@ -1075,7 +1075,7 @@ mod tests {
             response_format: None,
             max_tokens: None,
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             progress: None,
             temperature: Some(0.7),
         };
@@ -1517,7 +1517,7 @@ mod tests {
             response_format: None,
             max_tokens: None,
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             progress: None,
             temperature: None,
         }
