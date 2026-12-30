@@ -820,8 +820,8 @@ app.whenReady().then(async () => {
     }
   }
   // Loop 9 3c: one installer per process (PR-Daemon #2104); the embedding is
-  // asked for at every launch and kept in memory (SW-5: explicitly unavailable
-  // until the kernel's generic embedding forward lands, SW-4b).
+  // asked for at every launch and kept in memory: an embedding-only token for
+  // the kernel's generic embeddings forward (SW-4b).
   const weknoraLiteInstaller = new WeknoraLiteInstaller()
   let liteEmbeddingProblem: string | null = null
   weknoraLite = new WeknoraLiteHost({
@@ -829,7 +829,7 @@ app.whenReady().then(async () => {
     pageDir: () => knowledgePageDir(app.isPackaged, process.resourcesPath, app.getAppPath()),
     embedding: async () => {
       try {
-        const embedding = await fetchLiteEmbedding()
+        const embedding = await fetchLiteEmbedding(daemonConnection())
         liteEmbeddingProblem = null
         return embedding
       } catch (error) {

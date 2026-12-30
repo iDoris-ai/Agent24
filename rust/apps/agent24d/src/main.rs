@@ -33,6 +33,7 @@ mod docked_startup;
 mod domain;
 mod elevation_summaries;
 mod embed_backfill;
+mod embedding_routes;
 #[allow(dead_code, reason = "frozen CORE-2 slice seam; wired by S1/S2")]
 mod enroll_api;
 mod enroll_endpoint;

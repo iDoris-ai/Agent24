@@ -1211,6 +1211,120 @@ paths:
                         size_bytes: { type: [integer, "null"] }
                         catalog_id: { type: [string, "null"] }
 
+  /models/embeddings:
+    post:
+      operationId: createEmbeddings
+      x-milestone: SW-4b
+      tags: [system]
+      summary: OpenAI-compatible embeddings through the model gateway's embed role
+      description: >
+        Forwards the input to the model gateway provider's `/v1/embeddings`
+        with the embed role. A `model` in the body is accepted and ignored:
+        the embed role is always used. At most 256 texts and 1 MiB of body;
+        empty texts are refused. Only `encoding_format: float` is supported.
+        Callable with any token holding `models.embed`, including an embedding
+        client token from `POST /models/embeddings/tokens`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [input]
+              properties:
+                input:
+                  oneOf:
+                    - type: string
+                      minLength: 1
+                    - type: array
+                      minItems: 1
+                      maxItems: 256
+                      items: { type: string, minLength: 1 }
+                model:
+                  type: string
+                  description: Ignored; the embed role is always used.
+                encoding_format:
+                  type: string
+                  enum: [float]
+      responses:
+        "200":
+          description: One vector per input, in input order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data, model]
+                properties:
+                  object: { type: string, enum: [list] }
+                  model: { type: string }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [object, index, embedding]
+                      properties:
+                        object: { type: string, enum: [embedding] }
+                        index: { type: integer }
+                        embedding:
+                          type: array
+                          items: { type: number }
+                  usage:
+                    type: object
+                    properties:
+                      prompt_tokens: { type: integer }
+                      total_tokens: { type: integer }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "503":
+          $ref: "#/components/responses/EmbeddingsUnavailable"
+
+  /models/embeddings/tokens:
+    post:
+      operationId: createEmbeddingClientToken
+      x-milestone: SW-4b
+      tags: [system]
+      summary: Issue a token that may call only the embeddings forward
+      description: >
+        Desktop host only (ProductHost, or the desktop's own shell in service
+        mode); any other caller is 403, legacy auth mode is 409
+        `capability_mode_required`. The token holds `models.embed` and nothing
+        else, lives as long as this daemon run and is not bound to a process.
+        Refused with the forward's 503 codes while embeddings cannot be served.
+      responses:
+        "201":
+          description: The token (shown once), the model name to send and the vector size
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [capability_id, token, model, dimension]
+                properties:
+                  capability_id: { type: string }
+                  token: { type: string }
+                  model: { type: string }
+                  dimension: { type: integer }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Legacy auth mode has no scoped tokens (`capability_mode_required`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          $ref: "#/components/responses/EmbeddingsUnavailable"
+
   /models/default:
     put:
       operationId: putDefaultModel
@@ -5530,6 +5644,14 @@ components:
             $ref: "#/components/schemas/Error"
     NotFound:
       description: "not_found: resource not found"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    EmbeddingsUnavailable:
+      description: >-
+        The model gateway cannot embed now: `starting` (retry), `embedding_unbound`
+        (its embed role has no model), or `unavailable` with `details.reason`.
       content:
         application/json:
           schema:

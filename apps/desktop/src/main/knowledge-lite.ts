@@ -5,11 +5,13 @@
 // path, a port or a key.
 //
 // No upgrade, migration or backup (David 11-26): one pinned Lite, installed
-// once. The Lite's embedding used to go through the iDoris gateway with an
-// embed-only key the daemon issued once (the old iDoris lite-embedding route,
-// ProductHost). SW-5 removes that route; fetchLiteEmbedding below is the
-// placeholder until the kernel's generic embedding forward lands.
+// once. The Lite embeds through the kernel's generic, OpenAI-compatible
+// embeddings forward (SW-4b, POST /api/v1/models/embeddings): the desktop asks
+// the kernel for a token that may call only that forward and hands it to the
+// Lite. The kernel's own token and the model gateway's key never reach the Lite.
 
+import http from 'node:http'
+import type { DaemonConnection } from './backend-manager'
 import type { WeknoraLiteEmbedding } from './weknora-lite-sidecar'
 import type { WeknoraLiteHostStatus } from './weknora-lite-host'
 import type { WeknoraLiteStatus } from './weknora-lite-component'
@@ -19,9 +21,55 @@ import type { LiteKnowledgeStatus } from '../shared/ipc-types'
  *  code, never a key. */
 export class LiteEmbeddingUnavailable extends Error {}
 
-// SW-4b: 接内核通用嵌入转发
-export function fetchLiteEmbedding(): Promise<WeknoraLiteEmbedding> {
-  return Promise.reject(new LiteEmbeddingUnavailable('embedding_unavailable'))
+/** Where the Lite asks for a token, and the OpenAI base it then calls (`/embeddings` under it). */
+export const EMBEDDING_TOKEN_PATH = '/api/v1/models/embeddings/tokens'
+export const EMBEDDING_BASE_PATH = '/api/v1/models'
+const MAX_RESPONSE_BYTES = 16 * 1024
+
+/** Asks the daemon for an embedding-only token. `connection` carries the
+ *  desktop's host credential; the answer stays in main. A daemon that cannot
+ *  embed now (gateway starting, stopped, or no embedding model bound) is
+ *  `embedding_unavailable`. */
+export function fetchLiteEmbedding(connection: DaemonConnection | null, timeoutMs = 15_000): Promise<WeknoraLiteEmbedding> {
+  if (!connection) return Promise.reject(new LiteEmbeddingUnavailable('daemon_unavailable'))
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: connection.port,
+      method: 'POST',
+      path: EMBEDDING_TOKEN_PATH,
+      headers: { ...connection.authHeaders, 'Content-Length': 0 },
+      timeout: timeoutMs,
+    }, (res) => {
+      const chunks: Buffer[] = []
+      let size = 0
+      res.on('data', (chunk: Buffer) => {
+        size += chunk.length
+        if (size > MAX_RESPONSE_BYTES) req.destroy(new LiteEmbeddingUnavailable('invalid_response'))
+        else chunks.push(chunk)
+      })
+      res.on('error', () => reject(new LiteEmbeddingUnavailable('daemon_unavailable')))
+      res.on('end', () => {
+        if (res.statusCode !== 201) {
+          reject(new LiteEmbeddingUnavailable('embedding_unavailable'))
+          return
+        }
+        try {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+          const { token, model, dimension } = body
+          if (typeof token !== 'string' || typeof model !== 'string' || typeof dimension !== 'number') {
+            throw new Error('shape')
+          }
+          resolve({ baseUrl: `http://127.0.0.1:${connection.port}${EMBEDDING_BASE_PATH}`, apiKey: token, model, dimension })
+        } catch {
+          reject(new LiteEmbeddingUnavailable('invalid_response'))
+        }
+      })
+    })
+    req.on('error', (error) => reject(error instanceof LiteEmbeddingUnavailable ? error : new LiteEmbeddingUnavailable('daemon_unavailable')))
+    req.on('timeout', () => req.destroy(new LiteEmbeddingUnavailable('daemon_unavailable')))
+    req.end()
+  })
 }
 
 export interface LiteKnowledgeDeps {
