@@ -1232,7 +1232,7 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
               setAwaitingApproval(waiting)
               if (runId && promotionDue({ status: waiting ? 'awaiting_approval' : 'running', replyEnded: false })) void promoteRun(conversation, runId)
             },
-          }, request.idoris_headroom_confirmed === true, skillForConversation(conversation), first, request.thinking === 'deep' ? 'deep' : request.thinking === 'direct' ? 'direct' : null)
+          }, request.headroom_confirmed === true, skillForConversation(conversation), first, request.thinking === 'deep' ? 'deep' : request.thinking === 'direct' ? 'direct' : null)
       }
       let turn = await ask()
       // Only legacy v3 uses a separate run session after a binding change.
@@ -1414,10 +1414,10 @@ export default function ChatPage({ shown = false, onOpenSettings }: { shown?: bo
                 <div role="group" aria-label={t('headroom.explanation')} className="message-headroom">
                   <p role="status">{t('headroom.explanation')}</p>
                   {m.delivery.remediation && <p>{m.delivery.remediation}</p>}
-                  <button className="btn" disabled={loading || m.delivery.request.idoris_headroom_confirmed === true}
+                  <button className="btn" disabled={loading || m.delivery.request.headroom_confirmed === true}
                     onClick={() => {
-                      if (m.delivery.kind === 'headroom' && !m.delivery.request.idoris_headroom_confirmed) {
-                        void requestReply(i, { ...m.delivery.request, idoris_headroom_confirmed: true }, false, m.delivery.first ?? null)
+                      if (m.delivery.kind === 'headroom' && !m.delivery.request.headroom_confirmed) {
+                        void requestReply(i, { ...m.delivery.request, headroom_confirmed: true }, false, m.delivery.first ?? null)
                       }
                     }}>{t('headroom.confirm')}</button>
                   <button className="btn" disabled={loading} onClick={() => setDelivery(i, { kind: 'notSent' })}>{t('headroom.cancel')}</button>

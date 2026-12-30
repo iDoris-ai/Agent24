@@ -738,7 +738,7 @@ pub(crate) async fn chat_response(
                         model_id: None,
                         prompt_tokens: None,
                         completion_tokens: None,
-                        idoris_record_id: None,
+                        gateway_record_id: None,
                         first_token_ms: None,
                     });
                     let error = ErrorBody {
@@ -786,7 +786,7 @@ pub(crate) async fn chat_response(
         response_format: None,
         max_tokens: None,
         disable_thinking: agent24_protocol::ChatThinking::disables_native_thinking(chat.thinking),
-        idoris_headroom_confirmed: chat.idoris_headroom_confirmed,
+        headroom_confirmed: chat.headroom_confirmed,
         temperature: None,
         progress: None,
     };
@@ -992,7 +992,7 @@ async fn settle_turn(
                 model_id: reported_model_id.as_deref(),
                 prompt_tokens: Some(res.usage.prompt_tokens),
                 completion_tokens: Some(res.usage.completion_tokens),
-                idoris_record_id: gateway_record_id.as_deref(),
+                gateway_record_id: gateway_record_id.as_deref(),
                 first_token_ms,
             });
             state
@@ -1032,7 +1032,7 @@ async fn settle_turn(
                 model_id: None,
                 prompt_tokens: None,
                 completion_tokens: None,
-                idoris_record_id: None,
+                gateway_record_id: None,
                 first_token_ms,
             });
             state
@@ -1619,14 +1619,11 @@ mod tests {
                 req: &CompletionRequest,
                 cancel: &CancellationToken,
             ) -> Result<agent24_models::CompletionResponse, ModelError> {
-                self.seen
-                    .lock()
-                    .unwrap()
-                    .push(req.idoris_headroom_confirmed);
+                self.seen.lock().unwrap().push(req.headroom_confirmed);
                 if self.busy {
                     return Err(ModelError::GatewaySupervisorBusy);
                 }
-                if !req.idoris_headroom_confirmed {
+                if !req.headroom_confirmed {
                     return Err(ModelError::GatewayHeadroomConfirmationRequired {
                         role: "idoris/daily".into(),
                         remediation: Some("Confirm reserved memory headroom.".into()),
@@ -1660,7 +1657,7 @@ mod tests {
             for confirmed in [None, Some(true), None] {
                 let mut body = serde_json::json!({"messages":[{"role":"user","content":"probe"}]});
                 if let Some(confirmed) = confirmed {
-                    body["idoris_headroom_confirmed"] = confirmed.into();
+                    body["headroom_confirmed"] = confirmed.into();
                 }
                 let response = app
                     .clone()
@@ -1699,8 +1696,7 @@ mod tests {
                 }
             }
             for confirmed in [false, true] {
-                let body =
-                    serde_json::json!({"prompt":"probe", "idoris_headroom_confirmed":confirmed});
+                let body = serde_json::json!({"prompt":"probe", "headroom_confirmed":confirmed});
                 let response = app
                     .clone()
                     .oneshot(
@@ -1747,7 +1743,7 @@ mod tests {
                 assert!(
                     serde_json::to_value(done.input)
                         .unwrap()
-                        .get("idoris_headroom_confirmed")
+                        .get("headroom_confirmed")
                         .is_none()
                 );
             }

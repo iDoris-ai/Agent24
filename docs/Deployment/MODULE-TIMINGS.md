@@ -12,7 +12,7 @@ rg 'http_timing|chat_timing' ~/.agent24/logs/agent24d*.log | tail -60
 
 默认记录 HTTP 错误和耗时至少 1 秒的请求。正常的 presence 长轮询只在调试级别记录。要采样快速调用，在诊断用 daemon 的环境中设置 `RUST_LOG=info,agent24d::http_timing=debug`。建议限定采样时间，否则轮询也会持续产生记录。
 
-`chat_timing` 的 `prep_ms` 包含会话记忆准备，`infer_ms` 包含路由及等待推理结果，`total_ms` 包含聊天处理及生成后的收尾。若网关返回了 `idoris_record_id`，可用它核对 iDoris 审计记录。同一请求的各层时间相互包含。
+`chat_timing` 的 `prep_ms` 包含会话记忆准备，`infer_ms` 包含路由及等待推理结果，`total_ms` 包含聊天处理及生成后的收尾。若网关返回了 `gateway_record_id`，可用它核对 iDoris 审计记录。同一请求的各层时间相互包含。
 
 统计一次完整 DEBUG 采样的成功请求时，先把目标时段的日志保存到 `sample.log`。下面按模块输出样本数、中位数和 P95，单位均为毫秒。只包含慢请求的 INFO 日志不适合计算整体分位数。
 

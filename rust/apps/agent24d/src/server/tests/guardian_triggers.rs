@@ -833,7 +833,7 @@
                 thinking: None,
                 knowledge_query: None,
                 knowledge_judge: None,
-                idoris_headroom_confirmed: false,
+                headroom_confirmed: false,
                 session_id: Some(session_id.into()),
                 prompt: "检查一下".into(),
                 model_override: None,

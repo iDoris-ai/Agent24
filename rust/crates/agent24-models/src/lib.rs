@@ -131,7 +131,7 @@ pub struct CompletionRequest {
     /// complexity.
     pub disable_thinking: bool,
     /// User confirmation to spend iDoris's reserved headroom on this call only.
-    pub idoris_headroom_confirmed: bool,
+    pub headroom_confirmed: bool,
     /// ME4-S2b: the sampling temperature, sent only when set. `None` leaves
     /// the body byte for byte as before (and Ollama's OpenAI layer then uses
     /// 1.0, over the model's own default). f64 end to end, so 0.7 stays 0.7.
@@ -1127,7 +1127,7 @@ mod tests {
             response_format: None,
             max_tokens: None,
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             temperature: None,
             progress: None,
         }
@@ -1290,12 +1290,12 @@ mod tests {
         let c = CancellationToken::new();
         let simple = CompletionRequest {
             disable_thinking: true,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             ..req()
         };
         let complex = CompletionRequest {
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             ..req()
         };
         let _ = p.complete(&simple, &c).await.unwrap();
@@ -1345,7 +1345,7 @@ mod tests {
         let c = CancellationToken::new();
         let simple = CompletionRequest {
             disable_thinking: true,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             ..req()
         };
         let _ = p.complete(&simple, &c).await.unwrap();
@@ -1464,7 +1464,7 @@ mod tests {
     fn thinking_off(progress: Option<Progress>) -> CompletionRequest {
         CompletionRequest {
             disable_thinking: true,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             progress,
             ..req()
         }

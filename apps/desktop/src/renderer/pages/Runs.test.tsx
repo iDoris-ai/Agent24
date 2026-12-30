@@ -45,7 +45,7 @@ describe('ID-HR-2 run confirmation', () => {
     fireEvent.click(button)
     fireEvent.click(button)
     await waitFor(() => expect(screen.getByText('run_2')).toBeInTheDocument())
-    expect(proxy.mock.calls.filter(([req]) => req.method === 'POST')).toEqual([[{ method: 'POST', path: '/api/v1/runs', body: { ...failedRun.input, session_id: 'session_original', idoris_headroom_confirmed: true } }]])
+    expect(proxy.mock.calls.filter(([req]) => req.method === 'POST')).toEqual([[{ method: 'POST', path: '/api/v1/runs', body: { ...failedRun.input, session_id: 'session_original', headroom_confirmed: true } }]])
   })
 
   it('explains why a Knowledge host run cannot be rerun through the desktop proxy', async () => {

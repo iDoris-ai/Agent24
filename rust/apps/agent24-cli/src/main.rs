@@ -1719,7 +1719,7 @@ fn chat_request(
 ) -> ChatRequest {
     ChatRequest {
         thinking: None,
-        idoris_headroom_confirmed: confirm_headroom,
+        headroom_confirmed: confirm_headroom,
         messages: vec![ChatMessage {
             role: "user".to_owned(),
             content: message,

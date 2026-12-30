@@ -130,7 +130,7 @@ fn create_plan() -> RunCreate {
         thinking: None,
         knowledge_query: None,
         knowledge_judge: None,
-        idoris_headroom_confirmed: false,
+        headroom_confirmed: false,
         session_id: None,
         workspace_id: None,
         prompt: "do the thing".to_owned(),
