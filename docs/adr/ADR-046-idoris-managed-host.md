@@ -2,7 +2,7 @@
 
 索引：[架构总入口](../architecture/README.md)・[ADR 索引](README.md)
 
-- 状态：**已接受**（2026-11-17 按现行代码订正行号和生命周期门。初稿 2026-11-12，S0-8，[#1823](https://github.com/iDoris-ai/Agent24/pull/1823)。记录 IL-13 与 S2-2 之后的现行代码）。
+- 状态：**已被取代**（2026-12-30：iDoris 改为通用常驻组件，`agent24-idoris` crate 与 `/api/v1/idoris/*` 已删除，见 [COMPONENT-SPEC-v1](../architecture/COMPONENT-SPEC-v1.md)；下文是当时的记录，文件和行号已不存在）。原状态：**已接受**（2026-11-17 按现行代码订正行号和生命周期门。初稿 2026-11-12，S0-8，[#1823](https://github.com/iDoris-ai/Agent24/pull/1823)。记录 IL-13 与 S2-2 之后的现行代码）。
 - 编号：在 [ADR 索引](README.md) 领取 ADR-046。
 - 上位：[架构优化方案](../tracking/2026-11-04/ARCH-OPTIMIZATION-PLAN.md) §4.1 S0-8 的 O3、S2-2；[ADR-032](../decision.md)（iDoris 作兼容接口，不做成进程外模块）；[ADR-036](../decision.md)（硬件账归 Agent24，选型归 iDoris）；[ADR-037](../decision.md)（agent24d 是本体）。
 - 关系：部分取代 [ADR-035](../decision.md)。被取代的条款见 ADR-035 文首。本篇 D3 是 Admin token 的现行交接，D6 是安装、连接、启动、停止。知识库凭据见 [ADR-KB-02](../knowledge/ADR-KB-02-HOST-AUTHORITY.md)，那一篇不取代 ADR-035。
