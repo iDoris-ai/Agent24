@@ -19,7 +19,8 @@ mod python;
 use fixture::{Spec, fixture_with};
 
 /// Serves `health.json` from its working directory (the data directory) as it is at
-/// each request, or `{}` while there is none. The process itself is the group leader.
+/// each request, or `{}` while there is none. Status comes from `status.txt` when that
+/// file is a number, otherwise 200. The process itself is the group leader.
 fn serving_its_file() -> Vec<u8> {
     const STUB: &str = r#"import http.server, socketserver, sys
 
@@ -32,7 +33,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = open("health.json", "rb").read()
         except OSError:
             body = b"{}"
-        self.send_response(200)
+        try:
+            code = int(open("status.txt").read())
+        except (OSError, ValueError):
+            code = 200
+        self.send_response(code)
         self.end_headers()
         self.wfile.write(body)
 
@@ -56,6 +61,14 @@ fn answer(data: &Path, id: &str, extra: &str) {
     let staged = data.join("health.json.new");
     fs::write(&staged, body).unwrap();
     fs::rename(staged, data.join("health.json")).unwrap();
+}
+
+/// HTTP status of later answers. Missing file means 200. Written aside, then renamed,
+/// so a request never sees a half-written code.
+fn http_status(data: &Path, code: u16) {
+    let staged = data.join("status.txt.new");
+    fs::write(&staged, code.to_string()).unwrap();
+    fs::rename(staged, data.join("status.txt")).unwrap();
 }
 
 fn data_dir(root: &Path, id: &str) -> std::path::PathBuf {
@@ -155,4 +168,44 @@ async fn without_a_flag_in_the_lock_the_answer_is_not_read() {
     assert_eq!(component.status().reason, None);
     component.stop().await.unwrap();
     assert!(fixture.alive("plain").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_non_success_status_does_not_move_degraded_back_to_ready() {
+    let fixture = fixture_with(
+        &[Spec {
+            ready: Some(("ready", &["why"])),
+            ..Spec::new("coded", serving_its_file())
+        }],
+        None,
+        |registry| registry.set_health_poll(POLL),
+    )
+    .await;
+    let data = data_dir(&fixture.root, "coded");
+    let component = fixture.get("coded");
+
+    answer(
+        &data,
+        "coded",
+        r#","ready":false,"why":"engine_not_installed""#,
+    );
+    let started = component.start().await.unwrap();
+    assert_eq!(started.state, ComponentState::Degraded);
+    assert_eq!(started.reason.as_deref(), Some("engine_not_installed"));
+
+    // 503 while the body still says false, then a true flag under that same 503.
+    // The other order would leave a window of 200 + true.
+    http_status(&data, 503);
+    answer(&data, "coded", r#","ready":true"#);
+    tokio::time::sleep(POLL * 4).await;
+    assert_eq!(component.status().state, ComponentState::Degraded);
+    assert_eq!(
+        component.status().reason.as_deref(),
+        Some("engine_not_installed")
+    );
+
+    http_status(&data, 200);
+    wait_for(&component, ComponentState::Ready, None).await;
+    component.stop().await.unwrap();
+    assert!(fixture.alive("coded").is_empty());
 }

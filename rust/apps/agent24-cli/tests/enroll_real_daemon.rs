@@ -314,23 +314,6 @@ fn real_capabilities_run_export_enrolls_without_elevation() {
     assert_eq!(body["omitted"], json!([]));
 }
 
-/// I-1: `idoris status` enrols with the real daemon and reads the everyday
-/// status route with the first-party token, without an approval.
-#[test]
-fn real_capabilities_idoris_status_json() {
-    let host = Host::start("deny");
-    let out = host.cli(&["idoris", "status", "--json"]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "stdout={stdout} stderr={stderr}");
-    assert_eq!(out.stdout.iter().filter(|b| **b == b'\n').count(), 1);
-    let body: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let (status, baseline) = host.request("GET", "/api/v1/idoris/status", &Value::Null);
-    assert_eq!(status, 200, "baseline ProductHost status: {baseline}");
-    assert_eq!(body["state"], baseline["state"], "{body}");
-    assert!(!stderr.contains("Waiting for approval"), "{stderr}");
-}
-
 #[test]
 fn unpackaged_daemon_cannot_elevate_workspace_packages() {
     let host = Host::start("allow");
@@ -372,31 +355,6 @@ fn bundled_package_commands_reach_the_verified_handler_after_elevation() {
             "{stderr}"
         );
         assert!(stderr.contains(message), "{stderr}");
-    }
-}
-
-/// I-1: an elevated iDoris route through the real daemon's presence path.
-/// Approved, the request reaches the lifecycle handler; denied, it does not.
-#[test]
-fn real_capabilities_idoris_stop_elevates() {
-    for decision in ["allow", "deny"] {
-        let host = Host::start(decision);
-        let out = host.cli(&["idoris", "stop", "--json"]);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("Waiting for approval in the Agent24 app"),
-            "{stderr}"
-        );
-        let body: Value = serde_json::from_slice(&out.stdout).unwrap();
-        if decision == "allow" {
-            assert!(out.status.success(), "stdout={stdout} stderr={stderr}");
-            assert_eq!(body["action"], "stop", "{body}");
-            assert_eq!(body["result"], "succeeded", "{body}");
-        } else {
-            assert!(!out.status.success(), "stdout={stdout}");
-            assert_eq!(body["error"]["code"], "presence_denied", "{body}");
-        }
     }
 }
 

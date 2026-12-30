@@ -58,6 +58,8 @@ mod knowledge_backend;
 mod knowledge_routes;
 mod knowledge_tools;
 mod late_adopt;
+#[allow(dead_code, reason = "临时迁移，由主会话接线；SW-7 删除")]
+mod legacy_resident_stop;
 #[cfg(not(unix))]
 mod host_bootstrap {
     #![allow(
