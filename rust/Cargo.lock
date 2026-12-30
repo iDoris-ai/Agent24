@@ -365,6 +365,7 @@ dependencies = [
  "agent24-idoris",
  "agent24-protocol",
  "async-trait",
+ "axum",
  "hyper",
  "reqwest",
  "serde",

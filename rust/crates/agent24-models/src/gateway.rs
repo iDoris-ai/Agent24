@@ -14,11 +14,66 @@ pub struct GatewayEvidence {
 
 /// Validated, memory-only credentials and transport for a loopback iDoris origin.
 pub struct ModelGateway {
-    base: reqwest::Url,
-    key: HeaderValue,
+    origin: Origin,
     client: reqwest::Client,
     request_timeout: Duration,
     embedding_enabled: std::sync::atomic::AtomicBool,
+}
+
+/// Where requests go. `Fixed` is one origin and key given at construction.
+/// `Source` asks the capability provider again for every request and keeps no
+/// secret of its own; only the role aliases are cached, per provider origin.
+enum Origin {
+    Fixed {
+        base: reqwest::Url,
+        key: HeaderValue,
+    },
+    Source {
+        source: std::sync::Arc<dyn crate::gateway_roles::GatewaySource>,
+        aliases: crate::gateway_roles::AliasCache,
+    },
+}
+
+/// One request's destination, resolved from [`Origin`]. `label` and `aliases`
+/// are set only on the capability path.
+pub(crate) struct Target {
+    base: reqwest::Url,
+    key: Option<HeaderValue>,
+    label: Option<String>,
+    aliases: Option<crate::gateway_roles::ChatAliases>,
+}
+
+impl Target {
+    pub(crate) fn url(&self, path: &str, query: Option<&str>) -> reqwest::Url {
+        let mut url = self.base.clone();
+        url.set_path(path);
+        url.set_query(query);
+        url
+    }
+
+    pub(crate) fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.key {
+            Some(key) => request.header(AUTHORIZATION, key.clone()),
+            None => request,
+        }
+    }
+
+    /// The provider origin (scheme, host, port): what cached aliases are keyed by.
+    pub(crate) fn origin_key(&self) -> String {
+        self.base.as_str().trim_end_matches('/').to_owned()
+    }
+
+    fn capability(&self) -> bool {
+        self.label.is_some()
+    }
+
+    /// `Served::provider` and model inventory entries.
+    fn provider_name(&self) -> String {
+        match &self.label {
+            Some(label) => format!("{label}-local"),
+            None => "idoris-local".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,7 +170,7 @@ fn transport_error(error: reqwest::Error) -> ModelError {
     )
 }
 
-async fn read_gateway_json<T: serde::de::DeserializeOwned>(
+pub(crate) async fn read_gateway_json<T: serde::de::DeserializeOwned>(
     mut response: reqwest::Response,
     cap: usize,
     cancel: &CancellationToken,
@@ -170,14 +225,14 @@ fn response_error(error: ModelError) -> ModelError {
 }
 
 #[derive(Default)]
-struct GatewayError {
-    error_type: Option<String>,
-    reason_code: Option<String>,
-    remediation: Option<String>,
+pub(crate) struct GatewayError {
+    pub(crate) error_type: Option<String>,
+    pub(crate) reason_code: Option<String>,
+    pub(crate) remediation: Option<String>,
 }
 
 /// Read the wire type, reason and guidance from a capped, cancellable body.
-async fn error_fields(
+pub(crate) async fn error_fields(
     mut response: reqwest::Response,
     cancel: &CancellationToken,
 ) -> Result<GatewayError, ModelError> {
@@ -294,23 +349,116 @@ impl ModelGateway {
             .build()
             .map_err(|_| "cannot build iDoris client")?;
         Ok(Self {
-            base,
-            key,
+            origin: Origin::Fixed { base, key },
             client,
             request_timeout: BUFFERED_REQUEST_TIMEOUT,
             embedding_enabled: std::sync::atomic::AtomicBool::new(true),
         })
     }
 
+    /// A gateway whose provider is found by capability: `source` is asked again
+    /// for every request and nothing it returns is kept but the role aliases,
+    /// cached per provider origin. Any authorization the provider takes is
+    /// accepted (no key format). Embeddings stay off on this path.
+    pub fn from_source(
+        source: std::sync::Arc<dyn crate::gateway_roles::GatewaySource>,
+    ) -> Result<Self, String> {
+        let client = base_client_builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(BUFFERED_REQUEST_TIMEOUT)
+            .build()
+            .map_err(|_| "cannot build the model gateway client")?;
+        Ok(Self {
+            origin: Origin::Source {
+                source,
+                aliases: crate::gateway_roles::AliasCache::default(),
+            },
+            client,
+            request_timeout: BUFFERED_REQUEST_TIMEOUT,
+            embedding_enabled: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    pub(crate) fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
+    /// Where this request goes. On the capability path the provider is asked
+    /// now; a provider that is starting or unavailable fails at once, with no wait.
+    pub(crate) fn target(&self) -> Result<Target, ModelError> {
+        use crate::gateway_roles::GatewayTarget;
+        match &self.origin {
+            Origin::Fixed { base, key } => Ok(Target {
+                base: base.clone(),
+                key: Some(key.clone()),
+                label: None,
+                aliases: None,
+            }),
+            Origin::Source { source, .. } => match source.current() {
+                GatewayTarget::Ready {
+                    base_url,
+                    authorization,
+                    label,
+                } => {
+                    let base = reqwest::Url::parse(&base_url)
+                        .ok()
+                        .filter(|base| {
+                            crate::router::is_loopback_url(base.as_str())
+                                && base.username().is_empty()
+                                && base.password().is_none()
+                                && base.query().is_none()
+                                && base.fragment().is_none()
+                                && base.path() == "/"
+                        })
+                        .ok_or_else(|| {
+                            crate::gateway_roles::unavailable("provider_address_rejected")
+                        })?;
+                    Ok(Target {
+                        base,
+                        key: authorization,
+                        label: Some(label),
+                        aliases: None,
+                    })
+                }
+                GatewayTarget::Starting(reason) => Err(crate::gateway_roles::starting(&reason)),
+                GatewayTarget::Unavailable(reason) => {
+                    Err(crate::gateway_roles::unavailable(&reason))
+                }
+            },
+        }
+    }
+
+    /// [`Self::target`], with the chat role aliases on the capability path.
+    async fn chat_target(&self, cancel: &CancellationToken) -> Result<Target, ModelError> {
+        let mut target = self.target()?;
+        if let Origin::Source { aliases, .. } = &self.origin {
+            target.aliases = Some(aliases.resolve(self, &target, cancel).await?);
+        }
+        Ok(target)
+    }
+
+    fn is_fixed(&self) -> bool {
+        matches!(self.origin, Origin::Fixed { .. })
+    }
+
     /// Origin without a trailing slash. Callers append `/v1/...`.
+    /// Empty on the capability path, which has no embeddings.
     pub(crate) fn origin(&self) -> String {
-        self.base.as_str().trim_end_matches('/').to_owned()
+        match &self.origin {
+            Origin::Fixed { base, .. } => base.as_str().trim_end_matches('/').to_owned(),
+            Origin::Source { .. } => String::new(),
+        }
     }
 
     /// Virtual data key carried on the Authorization header.
     pub(crate) fn data_key(&self) -> Result<&str, ModelError> {
-        let raw = self
-            .key
+        let Origin::Fixed { key, .. } = &self.origin else {
+            return Err(ModelError::Provider(
+                "the capability path keeps no data key".into(),
+            ));
+        };
+        let raw = key
             .to_str()
             .map_err(|_| ModelError::Provider("invalid iDoris data key".into()))?;
         raw.strip_prefix("Bearer ")
@@ -324,26 +472,54 @@ impl ModelGateway {
         cancel: &CancellationToken,
         role: &str,
     ) -> Result<reqwest::Response, ModelError> {
+        self.send_for(request, cancel, role, false).await
+    }
+
+    /// [`Self::send`]; `capability` selects the capability path's error mapping.
+    pub(crate) async fn send_for(
+        &self,
+        request: reqwest::RequestBuilder,
+        cancel: &CancellationToken,
+        role: &str,
+        capability: bool,
+    ) -> Result<reqwest::Response, ModelError> {
         let response = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(ModelError::Cancelled),
             response = request.send() =>
                 response.map_err(transport_error)?,
         };
-        Self::finish_response(response, cancel, role).await
+        Self::finish_response_for(response, cancel, role, capability).await
     }
 
-    async fn finish_response(
+    /// On the capability path two answers map differently: the provider's own
+    /// "starting" 503 becomes [`crate::gateway_roles::starting`], and a 401 (the
+    /// kernel's launch secret refused) is an internal fault reported as unavailable.
+    async fn finish_response_for(
         response: reqwest::Response,
         cancel: &CancellationToken,
         role: &str,
+        capability: bool,
     ) -> Result<reqwest::Response, ModelError> {
         let status = response.status();
         if !status.is_success() {
             let code = status.as_u16();
             let mut reason = None;
+            if capability && code == 401 {
+                tracing::error!(
+                    status = code,
+                    "the model gateway refused the kernel's authorization"
+                );
+                return Err(crate::gateway_roles::unavailable("unauthorized"));
+            }
             if code == 503 || code == 502 {
                 let fields = error_fields(response, cancel).await?;
+                if capability && code == 503 && crate::gateway_roles::is_upstream_starting(&fields)
+                {
+                    return Err(crate::gateway_roles::starting(
+                        crate::gateway_roles::UPSTREAM_STARTING,
+                    ));
+                }
                 // Health polls pass no role; only a refused model call is logged.
                 if !role.is_empty() {
                     tracing::warn!(
@@ -413,31 +589,36 @@ impl ModelGateway {
         Ok(response)
     }
 
-    fn endpoint(&self, path: &str) -> reqwest::Url {
-        let mut url = self.base.clone();
-        url.set_path(path);
-        url
-    }
-
+    /// On the capability path readiness is the provider's state, read without a request.
     pub async fn check_health(&self, cancel: &CancellationToken) -> Result<(), ModelError> {
+        if !self.is_fixed() {
+            return self.target().map(|_| ());
+        }
         self.health_identity(cancel).await.map(|_| ())
     }
 
     /// Read per-engine health, including engines that cannot serve inference.
+    /// Not on the capability path: the component lifecycle reports that.
     pub async fn engines(
         &self,
         cancel: &CancellationToken,
     ) -> Result<Vec<UpstreamHealth>, ModelError> {
+        if !self.is_fixed() {
+            return Err(ModelError::Provider(
+                "engine health is reported by the component state".into(),
+            ));
+        }
         self.health_identity(cancel)
             .await
             .map(|identity| identity.upstreams)
     }
 
     async fn health_identity(&self, cancel: &CancellationToken) -> Result<Identity, ModelError> {
+        let target = self.target()?;
         let response = self
             .send(
                 self.client
-                    .get(self.endpoint("/health"))
+                    .get(target.url("/health", None))
                     .timeout(Duration::from_secs(2)),
                 cancel,
                 "",
@@ -534,10 +715,14 @@ impl ModelGateway {
         request_id: Option<&str>,
         inference_id: &str,
     ) -> Result<Served, ModelError> {
-        self.wait_model_ready(cancel).await?;
+        if self.is_fixed() {
+            self.wait_model_ready(cancel).await?;
+        }
+        let target = self.chat_target(cancel).await?;
         tokio::time::timeout(
             self.request_timeout,
             self.complete_inner(
+                &target,
                 profile,
                 req,
                 cancel,
@@ -565,17 +750,25 @@ impl ModelGateway {
         // Health is where the gateway's contract version is read. A failure
         // here is the same failure `complete` would return; an absent version
         // is "not 1.4.0", not a second error.
-        let version = if req.tools.is_empty() {
-            Some(self.wait_model_ready(cancel).await?)
+        // The capability path's provider declares its contract in its lock and
+        // streams whenever there are no tools.
+        let incremental = if self.is_fixed() {
+            let version = if req.tools.is_empty() {
+                Some(self.wait_model_ready(cancel).await?)
+            } else {
+                None
+            };
+            version
+                .as_deref()
+                .is_some_and(contract_supports_ondemand_stream)
         } else {
-            None
+            req.tools.is_empty()
         };
-        if version
-            .as_deref()
-            .is_some_and(contract_supports_ondemand_stream)
-        {
+        if incremental {
+            let target = self.chat_target(cancel).await?;
             return self
                 .complete_inner(
+                    &target,
                     profile,
                     req,
                     cancel,
@@ -594,8 +787,10 @@ impl ModelGateway {
         Ok(served)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn complete_inner(
         &self,
+        target: &Target,
         profile: TaskProfile,
         req: &CompletionRequest,
         cancel: &CancellationToken,
@@ -607,6 +802,13 @@ impl ModelGateway {
             Complexity::Simple => ("simple", "idoris/daily"),
             Complexity::Complex => ("complex", "idoris/deep"),
         };
+        // The capability path names the role by the alias its provider lists.
+        let role = match (&target.aliases, profile.complexity) {
+            (Some(aliases), Complexity::Simple) => aliases.daily.as_str(),
+            (Some(aliases), Complexity::Complex) => aliases.deep.as_str(),
+            (None, _) => role,
+        };
+        let capability = target.capability();
         let streaming = matches!(delivery, ChatDelivery::Incremental(_));
         // This first consumer supports local-only execution; Any may tighten to local.
         let mut body = gateway_body(req, role);
@@ -624,10 +826,8 @@ impl ModelGateway {
         // payload is 409 `request_id_conflict`. One admitted kernel id may bind
         // many calls, so it travels on Trace-Id. The router mints a separate key
         // for each call and reuses it when retrying that same payload.
-        let mut call = self
-            .client
-            .post(self.endpoint("/v1/chat/completions"))
-            .header(AUTHORIZATION, self.key.clone())
+        let mut call = target
+            .authorize(self.client.post(target.url("/v1/chat/completions", None)))
             .header("X-iDoris-Privacy", "local_only")
             .header("X-iDoris-Complexity", complexity)
             .header("X-iDoris-Request-Id", inference_id);
@@ -670,11 +870,13 @@ impl ModelGateway {
                     None => {
                         return Err(ModelError::Unavailable(format!("iDoris: {what}")));
                     }
-                    Some(Ok(response)) => Self::finish_response(response, cancel, role).await,
+                    Some(Ok(response)) => {
+                        Self::finish_response_for(response, cancel, role, capability).await
+                    }
                     Some(Err(error)) => Err(transport_error(error)),
                 }
             } else {
-                self.send(attempt, cancel, role).await
+                self.send_for(attempt, cancel, role, capability).await
             };
             match result {
                 Err(ModelError::GatewaySupervisorBusy) if retries < 3 => {
@@ -696,18 +898,26 @@ impl ModelGateway {
                 let parsed = read_gateway_json(response, MAX_CHAT_RESPONSE_BYTES, cancel)
                     .await
                     .map_err(response_error)?;
-                completion_response(parsed, "iDoris").map_err(response_error)?
+                if let Some(label) = &target.label {
+                    completion_response(parsed, label).map_err(response_error)?
+                } else {
+                    completion_response(parsed, "iDoris").map_err(response_error)?
+                }
             }
             ChatDelivery::Incremental(deltas) => {
                 let Some(p) = progress else {
                     return Err(invalid("iDoris stream has no progress budget"));
                 };
+                let name = target.label.as_deref().unwrap_or(
+                    // The fixed origin keeps the name its messages always had.
+                    "iDoris",
+                );
                 let streamed = crate::stream::read(
                     response,
                     &p,
                     started,
                     cancel,
-                    "iDoris",
+                    name,
                     Some(deltas),
                     crate::stream::StreamEnd::Done,
                 )
@@ -728,7 +938,7 @@ impl ModelGateway {
         }
         tracing::info!(gateway_record_id = %evidence.record_id, served_locality = "loopback", actual_model_id = ?response.model_id, cached = evidence.cached, origin_record_id = ?evidence.origin_record_id, "iDoris completion");
         Ok(Served {
-            provider: "idoris-local".into(),
+            provider: target.provider_name(),
             tier: Tier::Local,
             response,
             gateway: Some(evidence),
@@ -740,14 +950,17 @@ impl ModelGateway {
         cancel: &CancellationToken,
     ) -> Result<Vec<Model>, ModelError> {
         self.check_health(cancel).await?;
+        let target = self.target()?;
         let response = self
-            .send(
-                self.client
-                    .get(self.endpoint("/v1/models"))
-                    .header(AUTHORIZATION, self.key.clone())
-                    .timeout(Duration::from_secs(2)),
+            .send_for(
+                target.authorize(
+                    self.client
+                        .get(target.url("/v1/models", None))
+                        .timeout(Duration::from_secs(2)),
+                ),
                 cancel,
                 "",
+                target.capability(),
             )
             .await?;
         #[derive(Deserialize)]
@@ -762,7 +975,7 @@ impl ModelGateway {
             .into_iter()
             .map(|model| Model {
                 id: model.id,
-                provider: "idoris-local".into(),
+                provider: target.provider_name(),
                 tier: "local".into(),
                 // An inventory entry is not evidence that the backend model is loaded.
                 loaded: false,
@@ -955,8 +1168,10 @@ mod tests {
             }
         });
         let gateway = ModelGateway {
-            base,
-            key: HeaderValue::from_static("Bearer idk_fixture"),
+            origin: Origin::Fixed {
+                base,
+                key: HeaderValue::from_static("Bearer idk_fixture"),
+            },
             client: base_client_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -1125,8 +1340,10 @@ mod tests {
     async fn error_for(status: u16, body: &'static str) -> ModelError {
         let url = status_server(status, body).await;
         let gateway = ModelGateway {
-            base: reqwest::Url::parse(&url).unwrap(),
-            key: HeaderValue::from_static("Bearer idk_secret_fixture_key"),
+            origin: Origin::Fixed {
+                base: reqwest::Url::parse(&url).unwrap(),
+                key: HeaderValue::from_static("Bearer idk_secret_fixture_key"),
+            },
             client: base_client_builder().no_proxy().build().unwrap(),
             request_timeout: Duration::from_secs(5),
             embedding_enabled: std::sync::atomic::AtomicBool::new(true),
@@ -1240,8 +1457,10 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let gateway = ModelGateway {
-            base: reqwest::Url::parse(&url).unwrap(),
-            key: HeaderValue::from_static("Bearer idk_fixture"),
+            origin: Origin::Fixed {
+                base: reqwest::Url::parse(&url).unwrap(),
+                key: HeaderValue::from_static("Bearer idk_fixture"),
+            },
             client: base_client_builder().no_proxy().build().unwrap(),
             request_timeout: Duration::from_secs(120),
             embedding_enabled: std::sync::atomic::AtomicBool::new(true),
@@ -1320,8 +1539,10 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let gateway = ModelGateway {
-            base: reqwest::Url::parse(&url).unwrap(),
-            key: HeaderValue::from_static("Bearer idk_fixture"),
+            origin: Origin::Fixed {
+                base: reqwest::Url::parse(&url).unwrap(),
+                key: HeaderValue::from_static("Bearer idk_fixture"),
+            },
             client: base_client_builder().no_proxy().build().unwrap(),
             request_timeout: Duration::from_secs(120),
             embedding_enabled: std::sync::atomic::AtomicBool::new(true),
@@ -1496,8 +1717,10 @@ mod tests {
             }
         });
         let gateway = ModelGateway {
-            base,
-            key: HeaderValue::from_static("Bearer idk_fixture"),
+            origin: Origin::Fixed {
+                base,
+                key: HeaderValue::from_static("Bearer idk_fixture"),
+            },
             client: base_client_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
