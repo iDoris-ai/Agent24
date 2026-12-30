@@ -444,22 +444,28 @@ function sensitiveReadDir(dir: string): boolean {
     || ['.ssh', '.gnupg', '.aws', 'Library/Keychains'].some(name => fs.existsSync(path.join(dir, name)))
 }
 
-/** A module name safe to splice into `/api/v1/modules/<name>/…`: no `/`, `.`, or `%`. */
-const MODULE_NAME = /^[a-z0-9-]{1,64}$/
+/** A module name safe to splice into `/api/v1/modules/<name>/…` and to show in a
+ *  dialog: no `/`, `.`, or `%`. The same alphabet the daemon accepts. */
+const MODULE_NAME = /^[a-z0-9_-]{1,64}$/
 
 async function changeReadDir(event: IpcMainInvokeEvent, method: 'PUT' | 'DELETE', args: unknown[]): Promise<ModuleReadDirResult> {
   const name = args.length === 1 ? args[0] : undefined
   if (typeof name !== 'string' || !MODULE_NAME.test(name)) return { code: 'invalid_request' }
-  const modules = await daemonModuleOperations.list()
-  if (!modules?.some((mod) => mod.name === name && mod.enabled)) return { code: 'invalid_request' }
+  // A grant needs an installed, enabled module. A revoke is forwarded for any
+  // well-formed name: the daemon removes a grant from a disabled module too, and
+  // answers an unknown one itself.
+  if (method === 'PUT') {
+    const modules = await daemonModuleOperations.list()
+    if (!modules?.some((mod) => mod.name === name && mod.enabled)) return { code: 'invalid_request' }
+  }
   const route = `/api/v1/modules/${name}/read-dir`
   const result = await exclusive(async () => {
     if (method === 'DELETE') {
-      if (!await confirmNative(event, mt('readDir.revoke'), '')) return cancelled()
+      if (!await confirmNative(event, mt('readDir.revoke', { module: name }), '')) return cancelled()
       return proxyToBackend({ method, path: route })
     }
     const win = BrowserWindow.fromWebContents(event.sender)
-    const options: Electron.OpenDialogOptions = { title: mt('readDir.pick'), properties: ['openDirectory'] }
+    const options: Electron.OpenDialogOptions = { title: mt('readDir.pick', { module: name }), properties: ['openDirectory'] }
     let picked: Electron.OpenDialogReturnValue
     try {
       picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
@@ -476,7 +482,7 @@ async function changeReadDir(event: IpcMainInvokeEvent, method: 'PUT' | 'DELETE'
       return invalidRequest('invalid directory')
     }
     const detail = sensitiveReadDir(dir) ? mt('readDir.warning') : ''
-    if (!await confirmNative(event, mt('readDir.grant', { dir }), detail)) return cancelled()
+    if (!await confirmNative(event, mt('readDir.grant', { module: name, dir }), detail)) return cancelled()
     return proxyToBackend({ method, path: route, body: { dir } })
   })
   const data = result.data as { dir?: unknown; error?: { code?: unknown } } | null

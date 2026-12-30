@@ -43,7 +43,8 @@ it.each(['PUT', 'DELETE'])('blocks %s on the renderer proxy', async method => {
   expect(send).not.toHaveBeenCalled()
 })
 it.each([grant, revoke])('rejects other modules and renderer paths on %s', async channel => {
-  expect(await call(channel, 'other')).toEqual({ code: 'invalid_request' })
+  // A revoke for an unknown name is left to the daemon; see the forwarding test below.
+  if (channel === grant) expect(await call(channel, 'other')).toEqual({ code: 'invalid_request' })
   expect(await call(channel, 'sin90', root)).toEqual({ code: 'invalid_request' })
   expect(pick).not.toHaveBeenCalled()
   expect(confirm).not.toHaveBeenCalled()
@@ -82,17 +83,29 @@ it('returns only the daemon error code', async () => {
   expect(await call(revoke, 'sin90')).toEqual({ code: 'module_not_ready' })
 })
 
-it.each([grant, revoke])('rejects a name that is not an enabled installed module on %s', async channel => {
+it('rejects a grant for a name that is not an enabled installed module', async () => {
   vi.mocked(daemonModuleOperations.list).mockResolvedValue([installed('sin90'), installed('documents', false)])
-  expect(await call(channel, 'other')).toEqual({ code: 'invalid_request' })
-  expect(await call(channel, 'documents')).toEqual({ code: 'invalid_request' })
+  expect(await call(grant, 'other')).toEqual({ code: 'invalid_request' })
+  expect(await call(grant, 'documents')).toEqual({ code: 'invalid_request' })
   expect(pick).not.toHaveBeenCalled()
   expect(confirm).not.toHaveBeenCalled()
   expect(send).not.toHaveBeenCalled()
 })
 
+it('forwards a revoke for a disabled module and leaves an unknown one to the daemon', async () => {
+  vi.mocked(daemonModuleOperations.list).mockResolvedValue([installed('documents', false)])
+  confirm.mockResolvedValueOnce({ response: 0 })
+  send.mockResolvedValueOnce({ ok: true, data: { dir: null } })
+  expect(await call(revoke, 'documents')).toEqual({ dir: null })
+  expect(send.mock.calls[0]![0]).toEqual({ method: 'DELETE', path: '/api/v1/modules/documents/read-dir' })
+  confirm.mockResolvedValueOnce({ response: 0 })
+  send.mockResolvedValueOnce({ ok: false, data: { error: { code: 'not_found' } } })
+  expect(await call(revoke, 'other')).toEqual({ code: 'not_found' })
+  expect(daemonModuleOperations.list).not.toHaveBeenCalled()
+})
+
 it.each([
-  'Sin90', 'sin.90', 'sin/90', 'sin%90', 'a_b', '', `${'a'.repeat(65)}`,
+  'Sin90', 'sin.90', 'sin/90', 'sin%90', 'a b', '', `${'a'.repeat(65)}`,
 ])('rejects an unsafe module name %j', async name => {
   expect(await call(grant, name)).toEqual({ code: 'invalid_request' })
   expect(await call(revoke, name)).toEqual({ code: 'invalid_request' })
@@ -101,9 +114,9 @@ it.each([
   expect(send).not.toHaveBeenCalled()
 })
 
-it.each([grant, revoke])('rejects %s when the module list cannot be read', async channel => {
+it('rejects a grant when the module list cannot be read', async () => {
   vi.mocked(daemonModuleOperations.list).mockResolvedValue(null)
-  expect(await call(channel, 'sin90')).toEqual({ code: 'invalid_request' })
+  expect(await call(grant, 'sin90')).toEqual({ code: 'invalid_request' })
   expect(pick).not.toHaveBeenCalled()
   expect(confirm).not.toHaveBeenCalled()
   expect(send).not.toHaveBeenCalled()
@@ -117,8 +130,14 @@ it('grants and revokes an enabled installed module on its own path', async () =>
   send.mockResolvedValueOnce({ ok: true, data: { dir } })
   expect(await call(grant, 'documents')).toEqual({ dir })
   expect(send.mock.calls[0]![0]).toEqual({ method: 'PUT', path: documents, body: { dir } })
+  // The dialogs name the module the request goes to.
+  expect(pick.mock.calls[0]!.at(-1).title).toContain('documents')
+  expect(confirm.mock.calls[0]![0].message).toContain('documents')
+  expect(confirm.mock.calls[0]![0].message).not.toMatch(/sin90/i)
   confirm.mockResolvedValueOnce({ response: 0 })
   send.mockResolvedValueOnce({ ok: true, data: { dir: null } })
   expect(await call(revoke, 'documents')).toEqual({ dir: null })
   expect(send.mock.calls[1]![0]).toEqual({ method: 'DELETE', path: documents })
+  expect(confirm.mock.calls[1]![0].message).toContain('documents')
+  expect(confirm.mock.calls[1]![0].message).not.toMatch(/sin90/i)
 })
