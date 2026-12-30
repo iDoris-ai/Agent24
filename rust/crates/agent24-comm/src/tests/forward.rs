@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use agent24_components::resident::{CallError, Endpoint};
 use async_trait::async_trait;
@@ -149,7 +150,12 @@ struct EndpointTransport(Endpoint);
 impl Transport for EndpointTransport {
     async fn send(&self, r: UpstreamRequest) -> Result<UpstreamAnswer, TransportError> {
         self.0
-            .call(r.method, &r.path_and_query, r.body, r.timeout)
+            .call(
+                r.method,
+                &r.path_and_query,
+                r.body.map(|mut b| std::mem::take(&mut *b)),
+                r.timeout,
+            )
             .await
             .map(|a| UpstreamAnswer {
                 status: a.status,
@@ -263,7 +269,7 @@ async fn the_fake_refuses_a_wrong_secret_so_passing_tests_prove_the_bearer() {
 }
 
 #[tokio::test]
-async fn an_error_envelope_maps_like_the_cli_and_423_is_locked() {
+async fn an_error_envelope_maps_per_the_provider_table() {
     let h = harness().await;
     h.fake
         .fail("POST /v1/identities", 423, "keystore_locked", "locked");
@@ -272,6 +278,34 @@ async fn an_error_envelope_maps_like_the_cli_and_423_is_locked() {
     h.fake.fail("POST /v1/identities", 400, "user_error", "bad");
     let (status, body) = call(&h.app, "POST", "/identity", Some(json!({"nickname": "me"}))).await;
     assert_eq!((status, body["error"].as_str()), (400, Some("invalid")));
+    // A refused kernel bearer is an internal error, not "locked".
+    h.fake
+        .fail("GET /v1/contacts", 401, "auth_error", "bad bearer");
+    let (status, body) = call(&h.app, "GET", "/contact", None).await;
+    assert_eq!((status, body["error"].as_str()), (503, Some("unavailable")));
+    // A wrong password is 403 upstream and keeps the contract's `locked`.
+    h.fake
+        .fail("POST /v1/unlock", 403, "auth_error", "wrong password");
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/unlock",
+        Some(json!({"password": "pw", "remember": true})),
+    )
+    .await;
+    assert_eq!((status, body["error"].as_str()), (423, Some("locked")));
+    // No identity and no default one.
+    h.fake.fail(
+        "GET /v1/history/conversation",
+        409,
+        "no_identity",
+        "no default",
+    );
+    let (status, body) = call(&h.app, "GET", "/history/conversation?with=bob", None).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("not_configured"))
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -403,12 +437,64 @@ async fn export_of_a_backup_that_is_not_this_identity_writes_nothing() {
     assert!(!dest.exists());
 }
 
+/// A transport that answers identity reads but times out on the export.
+struct TimeoutOnExport;
+
+#[async_trait]
+impl Transport for TimeoutOnExport {
+    async fn send(&self, r: UpstreamRequest) -> Result<UpstreamAnswer, TransportError> {
+        if r.method == "GET" {
+            Ok(UpstreamAnswer {
+                status: 200,
+                body: json!({"ok": true, "data": [{"nickname": "me", "npub": npub_a(), "default": true}]})
+                    .to_string()
+                    .into_bytes(),
+            })
+        } else {
+            Err(TransportError::Timeout)
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_export_gate_stays_held_after_an_upstream_timeout() {
+    let data_dir = tempfile::tempdir().unwrap();
+    let dir = data_dir.path().to_path_buf();
+    let transport: Arc<dyn Transport> = Arc::new(TimeoutOnExport);
+    let app = router_with_hold(
+        move || Provider::Ready {
+            transport: transport.clone(),
+            data_dir: dir.clone(),
+        },
+        Duration::from_millis(500),
+    );
+    let out = tempfile::tempdir().unwrap();
+    let dest = out.path().join("b.txt");
+    let request = || json!({"nickname": "me", "path": dest.to_str().unwrap(), "backup_password": "correct horse"});
+
+    // The export itself times out (504)...
+    let (status, _) = call(&app, "POST", "/identity/export", Some(request())).await;
+    assert_eq!(status, 504);
+    // ...and the gate is still held: a second export is refused as in-progress.
+    let (status, body) = call(&app, "POST", "/identity/export", Some(request())).await;
+    assert_eq!((status, body["error"].as_str()), (409, Some("conflict")));
+    assert_eq!(body["data"]["reason"].as_str(), Some("export_in_progress"));
+    // After the hold, exports are admitted again (this one times out too,
+    // but it is not refused as in-progress).
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let (status, _) = call(&app, "POST", "/identity/export", Some(request())).await;
+    assert_eq!(status, 504);
+}
+
 #[tokio::test]
 async fn import_reports_imported_or_already_present() {
     let h = harness().await;
     let ncryptsec = testkit::encrypt_nip49(&testkit::sk(), "correct horse", 4);
     let request =
         json!({"nickname": "me", "ncryptsec": ncryptsec, "backup_password": "correct horse"});
+    // Before the import the keystore is empty; the read-back after it shows
+    // the new identity as default.
+    h.fake.ok("GET /v1/identities", json!([]));
     h.fake.ok(
         "POST /v1/identities/import",
         json!({"nickname": "me", "npub": npub_a()}),
@@ -430,6 +516,10 @@ async fn import_reports_imported_or_already_present() {
         )
     );
 
+    h.fake.ok(
+        "GET /v1/identities",
+        json!([{"nickname": "old", "npub": npub_a()}]),
+    );
     h.fake.fail(
         "POST /v1/identities/import",
         409,
@@ -445,6 +535,81 @@ async fn import_reports_imported_or_already_present() {
     assert_eq!(
         body["data"],
         json!({"status": "already_present", "nickname": "old", "npub": npub_a()})
+    );
+}
+
+#[tokio::test]
+async fn import_of_a_first_identity_falls_back_to_default_when_the_readback_fails() {
+    let h = harness().await;
+    let ncryptsec = testkit::encrypt_nip49(&testkit::sk(), "correct horse", 4);
+    // The keystore was empty before this import, and the read-back after it
+    // fails: the answer falls back to `default || first identity`.
+    h.fake.ok("GET /v1/identities", json!([]));
+    h.fake.ok(
+        "POST /v1/identities/import",
+        json!({"nickname": "me", "npub": npub_a()}),
+    );
+    h.fake
+        .fail("GET /v1/identities", 500, "other_error", "readback broke");
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/identity/import",
+        Some(json!({"nickname": "me", "ncryptsec": ncryptsec, "backup_password": "correct horse"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["default"], json!(true));
+
+    // Not a first identity: the same read-back failure answers req.default.
+    h.fake.ok(
+        "GET /v1/identities",
+        json!([{"nickname": "old", "npub": npub_a()}]),
+    );
+    h.fake.ok(
+        "POST /v1/identities/import",
+        json!({"nickname": "me2", "npub": npub_a()}),
+    );
+    h.fake
+        .fail("GET /v1/identities", 500, "other_error", "readback broke");
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/identity/import",
+        Some(
+            json!({"nickname": "me2", "ncryptsec": ncryptsec, "backup_password": "correct horse"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["default"], json!(false));
+}
+
+#[tokio::test]
+async fn import_keeps_the_providers_locked_reason() {
+    let h = harness().await;
+    let ncryptsec = testkit::encrypt_nip49(&testkit::sk(), "correct horse", 4);
+    h.fake.ok("GET /v1/identities", json!([]));
+    h.fake.fail(
+        "POST /v1/identities/import",
+        423,
+        "keystore_locked",
+        "migration pending: restart the service",
+    );
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/identity/import",
+        Some(json!({"nickname": "me", "ncryptsec": ncryptsec, "backup_password": "correct horse"})),
+    )
+    .await;
+    assert_eq!(status, 423);
+    assert_eq!(body["error"].as_str(), Some("locked"));
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("migration pending")),
+        "{body}"
     );
 }
 
@@ -465,6 +630,19 @@ async fn unlock_answers_the_old_shape() {
         h.fake.only("POST", "/v1/unlock").body,
         Some(json!({"password": "pw"}))
     );
+
+    // `remember:false` cannot be honoured (the provider always stores the
+    // password in its own keychain); the answer says what actually happened.
+    h.fake.ok("POST /v1/unlock", json!({"stored": "keychain"}));
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/unlock",
+        Some(json!({"password": "pw", "remember": false})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["data"], json!({"unlocked": true, "remembered": true}));
 }
 
 // ---------------------------------------------------------------------
@@ -523,6 +701,38 @@ async fn contacts_list_add_rename_remove() {
         .ok("DELETE /v1/contacts/bob", json!({"removed": "bob"}));
     assert_eq!(call(&h.app, "DELETE", "/contact/bob", None).await.0, 200);
     assert!(h.fake.only("DELETE", "/v1/contacts/bob").body.is_none());
+}
+
+#[tokio::test]
+async fn dot_segments_are_refused_before_they_reach_a_url_path() {
+    let h = harness().await;
+    // Contact rename/remove put the name into /v1/contacts/{name}.
+    let (status, _) = call(
+        &h.app,
+        "PATCH",
+        "/contact/%2E%2E",
+        Some(json!({"nickname": "carol"})),
+    )
+    .await;
+    assert_eq!(status, 400);
+    let (status, _) = call(&h.app, "DELETE", "/contact/%2E", None).await;
+    assert_eq!(status, 400);
+    // Export puts the nickname into /v1/identities/{nickname}/export.
+    let out = tempfile::tempdir().unwrap();
+    let dest = out.path().join("b.txt");
+    let (status, _) = call(
+        &h.app,
+        "POST",
+        "/identity/export",
+        Some(json!({"nickname": "..", "path": dest.to_str().unwrap(), "backup_password": "correct horse"})),
+    )
+    .await;
+    assert_eq!(status, 400);
+    // Outbox retry puts the event id into /v1/outbox/{id}/retry.
+    let (status, _) = call(&h.app, "POST", "/outbox/%2E%2E/retry", None).await;
+    assert_eq!(status, 400);
+    // Nothing reached the provider.
+    assert!(h.fake.seen().is_empty(), "{:?}", h.fake.seen());
 }
 
 // ---------------------------------------------------------------------
@@ -691,20 +901,17 @@ async fn send_renames_from_and_classifies_the_result() {
     );
 }
 
-fn inbox_page(seqs: std::ops::RangeInclusive<i64>, after: i64) -> Value {
-    let messages: Vec<Value> = seqs
-        .clone()
-        .map(|seq| json!({"seq": seq, "id": format!("m{seq}")}))
-        .collect();
-    let next = seqs.last().unwrap_or(after);
-    json!({"messages": messages, "next_after": next})
-}
-
 #[tokio::test]
-async fn history_pages_to_the_end_and_answers_the_newest_first() {
+async fn history_asks_for_the_newest_page_desc_and_answers_it_as_sent() {
     let h = harness().await;
-    h.fake.ok("GET /v1/inbox", inbox_page(1..=200, 0));
-    h.fake.ok("GET /v1/inbox", inbox_page(201..=250, 200));
+    h.fake.ok(
+        "GET /v1/inbox",
+        json!({"messages": [
+            {"seq": 250, "id": "m250"},
+            {"seq": 249, "id": "m249"},
+            {"seq": 248, "id": "m248"}
+        ], "next_after": 250}),
+    );
     let (status, body) = call(&h.app, "GET", "/history?as=me&limit=3", None).await;
     assert_eq!(status, 200);
     let ids: Vec<&str> = body["data"]
@@ -714,33 +921,51 @@ async fn history_pages_to_the_end_and_answers_the_newest_first() {
         .map(|m| m["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["m250", "m249", "m248"]);
-    let queries: Vec<String> = h
-        .fake
-        .seen()
-        .into_iter()
-        .map(|s| s.query.unwrap())
-        .collect();
     assert_eq!(
-        queries,
-        [
-            "identity=me&after=0&limit=200",
-            "identity=me&after=200&limit=200"
-        ]
+        h.fake.only("GET", "/v1/inbox").query.as_deref(),
+        Some("identity=me&order=desc&limit=3")
     );
+    // One request only: desc returns the newest page directly, and an
+    // explicit `as` is passed through without resolving a default.
+    assert_eq!(h.fake.seen().len(), 1, "{:?}", h.fake.seen());
+    assert_eq!(call(&h.app, "GET", "/history?limit=0", None).await.0, 400);
 }
 
 #[tokio::test]
-async fn history_of_an_empty_inbox_is_an_empty_array() {
+async fn history_resolves_the_default_identity_once() {
     let h = harness().await;
+    h.fake.ok(
+        "GET /v1/identities",
+        json!([{"nickname": "me", "npub": npub_a(), "default": true}]),
+    );
     h.fake
         .ok("GET /v1/inbox", json!({"messages": [], "next_after": 0}));
     let (status, body) = call(&h.app, "GET", "/history", None).await;
     assert_eq!((status, &body["data"]), (200, &json!([])));
     assert_eq!(
         h.fake.only("GET", "/v1/inbox").query.as_deref(),
-        Some("after=0&limit=200")
+        Some("identity=me&order=desc&limit=20")
     );
-    assert_eq!(call(&h.app, "GET", "/history?limit=0", None).await.0, 400);
+}
+
+#[tokio::test]
+async fn history_without_any_identity_is_not_configured() {
+    let h = harness().await;
+    h.fake.ok(
+        "GET /v1/identities",
+        json!([{"nickname": "me", "npub": npub_a(), "default": false}]),
+    );
+    let (status, body) = call(&h.app, "GET", "/history", None).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("not_configured"))
+    );
+    // The inbox is never asked.
+    assert!(
+        h.fake.seen().iter().all(|s| s.path != "/v1/inbox"),
+        "{:?}",
+        h.fake.seen()
+    );
 }
 
 #[tokio::test]
