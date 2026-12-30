@@ -1,24 +1,24 @@
 {
   "schema": 2,
   "id": "idoris",
-  "version": "v0.8.0",
+  "version": "v0.8.1",
   "source": {
     "repo": "https://github.com/iDoris-ai/iDoris",
-    "commit": "274a69b6021e62b1baf1f63dad72361930ca5f2c"
+    "commit": "3c979eae5e233fef8b1b168b14fcfa71fed24dcf"
   },
   "contract": {
     "name": "idoris",
     "major": 1,
     "min_minor": 6,
-    "tested": "1.6.0"
+    "tested": "1.7.0"
   },
   "release_url_base": "https://github.com/iDoris-ai/iDoris/releases/download",
   "assets": {
     "darwin-arm64": {
-      "name": "idoris-v0.8.0-aarch64-apple-darwin.tar.gz",
-      "url": "https://github.com/iDoris-ai/iDoris/releases/download/v0.8.0/idoris-v0.8.0-aarch64-apple-darwin.tar.gz",
-      "bytes": 9496534,
-      "sha256": "2199373d1675f22cc73d0353f2079c8ea5803208f99e56b35d246fbbe61c159e",
+      "name": "idoris-v0.8.1-aarch64-apple-darwin.tar.gz",
+      "url": "https://github.com/iDoris-ai/iDoris/releases/download/v0.8.1/idoris-v0.8.1-aarch64-apple-darwin.tar.gz",
+      "bytes": 9672955,
+      "sha256": "1f549338f7ca7c54c3ec9abe380f00acd18959ff428af393567dbf1fc62f5b2f",
       "files": [
         "idoris",
         "config/catalog.yaml",
