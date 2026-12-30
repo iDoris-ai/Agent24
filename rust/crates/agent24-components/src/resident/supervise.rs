@@ -238,9 +238,11 @@ impl ResidentComponent {
     }
 
     /// A stop while a kernel retry is still due. The retry is called off. When nothing
-    /// is running (`failed` or `absent`), the component is `stopped`, so the stop has
-    /// an effect the user can see. The caller holds the lifecycle lock.
+    /// is running (`failed` or `absent`), the stop has an effect the user can see:
+    /// `stopped` when the release is on disk, `absent` when the install never landed,
+    /// so a later install is accepted. The caller holds the lifecycle lock.
     pub(super) fn call_off_bring_up(&self) -> bool {
+        let installed = self.installed_on_disk();
         let mut shared = self.shared();
         if !shared.bring_up.pending {
             return false;
@@ -251,7 +253,11 @@ impl ResidentComponent {
             shared.state,
             ComponentState::Failed | ComponentState::Absent
         ) {
-            shared.state = ComponentState::Stopped;
+            shared.state = if installed {
+                ComponentState::Stopped
+            } else {
+                ComponentState::Absent
+            };
             shared.reason = None;
             shared.port = None;
             shared.secret = None;

@@ -835,17 +835,28 @@ async fn a_stop_calls_off_the_background_install_retry() {
     }
     let demo = registry.get("demo").unwrap().clone();
     assert_eq!(demo.status().state, ComponentState::Failed);
-    assert_eq!(demo.stop().await.unwrap().state, ComponentState::Stopped);
+    // Nothing is on disk yet, so the stop lands on `absent`: an install is still accepted.
+    assert_eq!(demo.stop().await.unwrap().state, ComponentState::Absent);
     ship(&s.bundle, &sha, &bytes);
     tokio::time::sleep(Duration::from_millis(800)).await;
     let status = demo.status();
     assert_eq!(
         (status.state, status.reason.as_deref()),
-        (ComponentState::Stopped, None),
+        (ComponentState::Absent, None),
         "{status:?}\n{}",
         log_of(&s.root)
     );
     assert_eq!(requests.load(AtomicOrdering::SeqCst), 0);
     assert!(!s.root.join("demo/releases/1.0.0").exists());
     println!("after stop, background install retry: {:?}", status.state);
+
+    // The user can install after that stop.
+    let installed = demo.install().await.unwrap();
+    assert!(
+        s.root.join("demo/releases/1.0.0").exists(),
+        "{installed:?}\n{}",
+        log_of(&s.root)
+    );
+    assert_ne!(installed.state, ComponentState::Failed, "{installed:?}");
+    let _ = demo.stop().await;
 }
