@@ -15,9 +15,9 @@
 //! are the old shape's `outbox: 0` / `db_files: []` in `/import`, which the
 //! provider does not report.
 
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -28,7 +28,9 @@ use axum::routing::{get, patch, post};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::client::{Provider, Reply, Upstream, enc, map_upstream_failure, with_query};
+use crate::client::{
+    Provider, Reply, Upstream, WRITE_TIMEOUT, enc, map_upstream_failure, with_query,
+};
 use crate::error::CommError;
 use crate::groupchat::{MAX_BODY_BYTES, MAX_INVITEES, hex32, npub, text};
 use crate::npub::is_valid_npub;
@@ -41,10 +43,14 @@ use crate::router::{
 
 type CommResult = Result<Json<Value>, CommError>;
 
-/// The provider's inbox page size, its maximum.
-const INBOX_PAGE: usize = 200;
 /// `/history` without `limit`: the CLI's `history inbox` default.
 const HISTORY_DEFAULT_LIMIT: usize = 20;
+
+/// How long the one-export-at-a-time gate stays held after an upstream
+/// timeout. The provider's own write deadline is shorter than our write
+/// timeout, but its handler is not killed by it; by the time our timeout plus
+/// this hold has passed, it has long abandoned the request.
+const EXPORT_HOLD_AFTER_TIMEOUT: Duration = WRITE_TIMEOUT;
 
 type ProviderFn = dyn Fn() -> Provider + Send + Sync;
 
@@ -53,6 +59,9 @@ struct Forward {
     provider: Arc<ProviderFn>,
     /// One key backup at a time (a second gets `export_in_progress`).
     export_gate: Arc<tokio::sync::Mutex<()>>,
+    /// How long the export gate stays held after an upstream timeout, so a
+    /// second backup does not overlap one the provider may still be finishing.
+    export_hold_after_timeout: Duration,
 }
 
 impl Forward {
@@ -119,9 +128,36 @@ fn check_limit(limit: Option<u32>) -> Result<(), CommError> {
     }
 }
 
+/// Refuses `.` and `..`: `enc()` leaves dots alone and dot segments get
+/// collapsed while the URL is parsed, which would send the request to a
+/// different path than the one built here.
+fn reject_dot_segment(field: &'static str, value: &str) -> Result<(), CommError> {
+    if value == "." || value == ".." {
+        return Err(CommError::Invalid(format!(
+            "{field} must not be \".\" or \"..\""
+        )));
+    }
+    Ok(())
+}
+
+/// A name about to become one URL path segment: the usual name rules, plus
+/// the dot-segment refusal.
+fn path_name(field: &'static str, value: &str) -> Result<(), CommError> {
+    invalid_if_bad_name(field, value)?;
+    reject_dot_segment(field, value)
+}
+
 /// The comm routes backed by the provider `provider` returns, relative to where
 /// the caller nests them (`/api/v1/comm`).
 pub fn http_router(provider: impl Fn() -> Provider + Send + Sync + 'static) -> Router {
+    router_with_hold(provider, EXPORT_HOLD_AFTER_TIMEOUT)
+}
+
+/// [`http_router`] with an explicit post-timeout export-gate hold (tests).
+fn router_with_hold(
+    provider: impl Fn() -> Provider + Send + Sync + 'static,
+    hold: Duration,
+) -> Router {
     Router::new()
         .route("/identity", get(list_identity).post(create_identity))
         .route("/identity/default", post(use_identity))
@@ -162,6 +198,7 @@ pub fn http_router(provider: impl Fn() -> Provider + Send + Sync + 'static) -> R
         .with_state(Forward {
             provider: Arc::new(provider),
             export_gate: Arc::new(tokio::sync::Mutex::new(())),
+            export_hold_after_timeout: hold,
         })
 }
 
@@ -248,7 +285,7 @@ async fn export_identity(
 ) -> CommResult {
     let Json(req) = payload.map_err(|_| CommError::Invalid("invalid export request".to_owned()))?;
     let (upstream, data_dir) = f.ready()?;
-    invalid_if_bad_name("nickname", &req.nickname)?;
+    path_name("nickname", &req.nickname)?;
     check_nickname_len(&req.nickname)?;
     invalid_if_blank("path", &req.path)?;
     crate::export::validate_backup_password(&req.backup_password.0)?;
@@ -265,20 +302,30 @@ async fn export_identity(
         .ok_or_else(|| CommError::NotFound("identity not found".to_owned()))?;
     let path = format!("/v1/identities/{}/export", enc(&req.nickname));
     let body = json!({"backup_password": req.backup_password.0.as_str()});
-    let data = match upstream.reply("POST", path, Some(body)).await? {
+    let reply = match upstream.reply("POST", path, Some(body)).await {
+        Ok(reply) => reply,
+        Err(err) => {
+            if matches!(err, CommError::Timeout) {
+                // The provider may still be finishing the backup (its handler
+                // is not killed by its own write deadline); keep the gate held
+                // for a while so a second export does not overlap it.
+                let hold = f.export_hold_after_timeout;
+                tokio::spawn(async move {
+                    tokio::time::sleep(hold).await;
+                    drop(_single);
+                });
+            }
+            return Err(err);
+        }
+    };
+    let data = match reply {
         Reply::Ok(data) => data,
         Reply::Failed {
             status,
             error,
             message,
             data,
-        } => {
-            return Err(if status == StatusCode::LOCKED.as_u16() {
-                map_upstream_failure(status, &error, &message, data)
-            } else {
-                crate::export::map_export_failure(&error, &message, data)
-            });
-        }
+        } => return Err(map_upstream_failure(status, &error, &message, data)),
     };
     let outcome =
         crate::export::publish_verified_backup(&data, &npub, &req.backup_password.0, staged)
@@ -322,6 +369,16 @@ async fn import_identity(
     let ncryptsec = crate::export::parse_backup_text(&req.ncryptsec)?;
     crate::export::validate_restore_password(&req.backup_password.0)?;
     crate::export::check_backup_structure(ncryptsec)?;
+    // Whether this import is the keystore's first identity, for the `default`
+    // fallback below: the CLI made a first identity the default even when the
+    // answer could not be read back.
+    let prior = upstream
+        .data("GET", "/v1/identities".to_owned(), None)
+        .await?;
+    let is_first_identity = prior
+        .as_array()
+        .ok_or_else(|| CommError::Upstream("identity list did not return an array".to_owned()))?
+        .is_empty();
     let body = json!({
         "nickname": req.nickname,
         "ncryptsec": ncryptsec,
@@ -342,7 +399,7 @@ async fn import_identity(
                 .await
                 .ok()
                 .flatten()
-                .map_or(req.default, |(_, is_default)| is_default);
+                .map_or(req.default || is_first_identity, |(_, is_default)| is_default);
             ok(json!({
                 "status": "imported",
                 "nickname": nickname,
@@ -351,26 +408,36 @@ async fn import_identity(
             }))
         }
         Reply::Failed {
+            status,
             error,
             message,
             data,
-            ..
-        } => match crate::export::classify_import_failure(&error, &message, data) {
-            crate::export::ImportFailure::AlreadyPresent { message } => {
-                let named = crate::export::nickname_from_npub_exists(&message);
-                let npub = match named {
-                    Some(nickname) => identity_entry(&upstream, nickname)
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|(npub, _)| npub),
-                    None => None,
-                };
-                let nickname = npub.as_ref().and(named);
-                ok(json!({"status": "already_present", "nickname": nickname, "npub": npub}))
+        } => {
+            // The codes every route shares go through the common table (a 423
+            // keeps the provider's own reason); only the import-specific codes
+            // keep their established answer shapes.
+            match error.as_str() {
+                "npub_exists" | "bad_backup_password" | "invalid_key" => {
+                    match crate::export::classify_import_failure(&error, &message, data) {
+                        crate::export::ImportFailure::AlreadyPresent { message } => {
+                            let named = crate::export::nickname_from_npub_exists(&message);
+                            let npub = match named {
+                                Some(nickname) => identity_entry(&upstream, nickname)
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .map(|(npub, _)| npub),
+                                None => None,
+                            };
+                            let nickname = npub.as_ref().and(named);
+                            ok(json!({"status": "already_present", "nickname": nickname, "npub": npub}))
+                        }
+                        crate::export::ImportFailure::Failed(e) => Err(e),
+                    }
+                }
+                _ => Err(map_upstream_failure(status, &error, &message, data)),
             }
-            crate::export::ImportFailure::Failed(e) => Err(e),
-        },
+        }
     }
 }
 
@@ -378,10 +445,13 @@ async fn import_identity(
 #[serde(deny_unknown_fields)]
 struct UnlockReq {
     password: UnlockSecret,
-    /// Accepted for the same request shape; the provider always keeps the
-    /// password in its own keychain entry.
+    /// Accepted to keep the request shape. The provider always keeps the
+    /// password in its own keychain entry on a successful unlock, so
+    /// `remember:false` cannot be honoured: the answer reports what actually
+    /// happened and the request is logged. Refusing it instead is a
+    /// wiring-slice decision to make together with the desktop, whose
+    /// remember checkbox defaults to false.
     #[serde(default)]
-    #[allow(dead_code)]
     remember: bool,
 }
 
@@ -400,6 +470,12 @@ async fn unlock(
         .data("POST", "/v1/unlock".to_owned(), Some(body))
         .await?;
     let remembered = data.get("stored").and_then(Value::as_str) == Some("keychain");
+    if !req.remember && remembered {
+        tracing::warn!(
+            "unlock was asked to keep the password for the session only (remember:false), \
+             but the messaging service always stores it in its own keychain"
+        );
+    }
     ok(json!({"unlocked": true, "remembered": remembered}))
 }
 
@@ -479,6 +555,7 @@ async fn rename_contact(
         payload.map_err(|_| CommError::Invalid("invalid contact rename request".to_owned()))?;
     let upstream = f.upstream()?;
     validate_contact_target(&name)?;
+    reject_dot_segment("name", &name)?;
     invalid_if_bad_name("nickname", &req.nickname)?;
     check_nickname_len(&req.nickname)?;
     let body = json!({"nickname": req.nickname});
@@ -488,6 +565,7 @@ async fn rename_contact(
 async fn remove_contact(State(f): State<Forward>, AxumPath(name): AxumPath<String>) -> CommResult {
     let upstream = f.upstream()?;
     validate_contact_target(&name)?;
+    reject_dot_segment("name", &name)?;
     edit_contact(&upstream, "DELETE", &name, None).await
 }
 
@@ -685,9 +763,18 @@ struct HistoryQuery {
     limit: Option<u32>,
 }
 
-/// `GET /comm/history?as=&limit=`: the newest `limit` (default 20) inbox messages,
-/// newest first, as an array. The provider pages oldest first from a cursor, so
-/// this pages to the end and keeps the last `limit`.
+/// `GET /comm/history?as=&limit=`: the newest `limit` (default 20) inbox
+/// messages, newest first, as an array.
+///
+/// The identity is resolved once: with no `as`, the default identity is read
+/// up front and named on the request, so a default switch cannot mix two
+/// identities into one answer; with no default either, the answer is 409
+/// `not_configured`, as the CLI router answered.
+///
+/// The provider's `order=desc` returns the newest `limit` messages directly,
+/// so the old page-to-the-end splice is gone. Should the contract ever allow
+/// a `limit` beyond one page, paging towards older messages must use the
+/// page's smallest `seq` as `before` — never `next_after`.
 async fn get_history(
     State(f): State<Forward>,
     q: Result<Query<HistoryQuery>, QueryRejection>,
@@ -696,41 +783,41 @@ async fn get_history(
     let q = query(q)?;
     check_limit(q.limit)?;
     let limit = q.limit.map_or(HISTORY_DEFAULT_LIMIT, |l| l as usize);
-    let page_size = INBOX_PAGE.to_string();
-    let mut newest: VecDeque<Value> = VecDeque::with_capacity(limit + 1);
-    let mut after = 0i64;
-    loop {
-        let after_text = after.to_string();
-        let path = with_query(
-            "/v1/inbox",
-            &[
-                ("identity", q.as_.as_deref()),
-                ("after", Some(&after_text)),
-                ("limit", Some(&page_size)),
-            ],
-        );
-        let page = upstream.data("GET", path, None).await?;
-        let messages = page
-            .get("messages")
-            .and_then(Value::as_array)
-            .ok_or_else(|| CommError::Upstream("inbox page has no messages".to_owned()))?;
-        let next = page
-            .get("next_after")
-            .and_then(Value::as_i64)
-            .unwrap_or(after);
-        let count = messages.len();
-        for message in messages {
-            newest.push_back(message.clone());
-            if newest.len() > limit {
-                newest.pop_front();
-            }
-        }
-        if count < INBOX_PAGE || next <= after {
-            break;
-        }
-        after = next;
-    }
-    ok(Value::Array(newest.into_iter().rev().collect()))
+    let identity = match q.as_.as_deref() {
+        Some(name) => name.to_owned(),
+        None => default_identity_nickname(&upstream).await?,
+    };
+    let limit_text = limit.to_string();
+    let path = with_query(
+        "/v1/inbox",
+        &[
+            ("identity", Some(identity.as_str())),
+            ("order", Some("desc")),
+            ("limit", Some(&limit_text)),
+        ],
+    );
+    let page = upstream.data("GET", path, None).await?;
+    let messages = page
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CommError::Upstream("inbox page has no messages".to_owned()))?;
+    ok(Value::Array(messages.clone()))
+}
+
+/// The default identity's nickname, read once. No default: 409
+/// `not_configured`, as the CLI router answered.
+async fn default_identity_nickname(upstream: &Upstream) -> Result<String, CommError> {
+    let listed = upstream
+        .data("GET", "/v1/identities".to_owned(), None)
+        .await?;
+    listed
+        .as_array()
+        .ok_or_else(|| CommError::Upstream("identity list did not return an array".to_owned()))?
+        .iter()
+        .find(|item| item.get("default").and_then(Value::as_bool) == Some(true))
+        .and_then(|item| item.get("nickname").and_then(Value::as_str))
+        .map(str::to_owned)
+        .ok_or_else(|| CommError::NotConfigured("no default identity is configured".to_owned()))
 }
 
 #[derive(Deserialize, Default)]
@@ -802,6 +889,7 @@ async fn retry_outbox(
 ) -> CommResult {
     let upstream = f.upstream()?;
     invalid_if_blank("event_id", &event_id)?;
+    reject_dot_segment("event_id", &event_id)?;
     let listed = upstream.data("GET", "/v1/outbox".to_owned(), None).await?;
     let known = listed.as_array().is_some_and(|entries| {
         entries

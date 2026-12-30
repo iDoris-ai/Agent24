@@ -54,6 +54,14 @@ impl Endpoint {
         json_body: Option<Vec<u8>>,
         timeout: Duration,
     ) -> Result<CallAnswer, CallError> {
+        // The path is appended to the base URL as text: anything not starting
+        // with `/` (e.g. `@host/x`) would parse as URL userinfo and send the
+        // bearer to another host.
+        if !path_and_query.starts_with('/') {
+            return Err(CallError::Failed(format!(
+                "a call path must start with '/', got {path_and_query:?}"
+            )));
+        }
         let method = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|e| CallError::Failed(e.to_string()))?;
         let url = format!("{}{path_and_query}", self.base_url());
@@ -83,5 +91,41 @@ impl Endpoint {
             body.extend_from_slice(&chunk);
         }
         Ok(CallAnswer { status, body })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A port nothing listens on.
+    fn closed_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        port
+    }
+
+    #[tokio::test]
+    async fn a_path_that_does_not_start_with_a_slash_is_refused_before_connecting() {
+        let endpoint = Endpoint::for_test(closed_port(), Some("secret"));
+        let err = endpoint
+            .call("GET", "@example.com/x", None, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CallError::Failed(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_normal_path_still_reaches_the_connect_step() {
+        let endpoint = Endpoint::for_test(closed_port(), Some("secret"));
+        let err = endpoint
+            .call("GET", "/v1/x", None, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        // Refused by the connect, not by the path check.
+        assert!(matches!(err, CallError::Unreachable(_)), "{err:?}");
     }
 }

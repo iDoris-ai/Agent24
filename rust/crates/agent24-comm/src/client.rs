@@ -8,10 +8,10 @@
 //! `Host`. Everything about what is sent and how the answer is read is here.
 //!
 //! Answers use the CLI's `--json` envelope, `{ok:true,data}` or
-//! `{ok:false,error,message,data?}`, with the same error codes the CLI had, so a
-//! failure maps to [`CommError`] through the same table ([`map_envelope_failure`]).
-//! The one status read on its own is 423: the keystore is locked (or a first-start
-//! migration is pending), which is `locked` whatever the code.
+//! `{ok:false,error,message,data?}`. A failure maps to [`CommError`] through
+//! [`map_upstream_failure`], which follows the provider's v0.35.0 error contract
+//! while keeping the outward code names the `/comm/*` contract already had; the
+//! mapping table lives on that function.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +19,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::Value;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{CommError, map_envelope_failure};
 
@@ -29,14 +30,30 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(15);
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// One request to the provider.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UpstreamRequest {
     pub method: &'static str,
     /// Starts with `/`; path segments and query values already percent-encoded.
     pub path_and_query: String,
-    /// A JSON body, sent as `application/json`.
-    pub body: Option<Vec<u8>>,
+    /// A JSON body, sent as `application/json`. Held in a zero-on-drop buffer:
+    /// bodies can carry passwords, and every copy this crate still owns is
+    /// zeroized before the transport takes the request over (the HTTP client
+    /// owns the buffer while the request is in flight, as any client does).
+    pub body: Option<Zeroizing<Vec<u8>>>,
     pub timeout: Duration,
+}
+
+/// Written by hand, never derived: a derived `Debug` would print the body,
+/// passwords included.
+impl std::fmt::Debug for UpstreamRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpstreamRequest")
+            .field("method", &self.method)
+            .field("path_and_query", &self.path_and_query)
+            .field("body_bytes", &self.body.as_ref().map(|b| b.len()))
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 /// What came back: any status is an answer.
@@ -106,8 +123,29 @@ impl Reply {
     }
 }
 
-/// A failure answer as a [`CommError`]: 423 is `locked`; otherwise by code, as for
-/// the CLI.
+/// A failure answer as a [`CommError`], per the provider's v0.35.0 error
+/// contract. The outward code keeps the name the `/comm/*` contract already
+/// had for the same situation:
+///
+/// | provider answer (v0.35.0) | meaning | outward answer |
+/// |---|---|---|
+/// | 423, any code (`keystore_locked`, migration pending) | keystore locked | 423 `locked`, the provider's message kept |
+/// | 401 `auth_error` | the kernel's own bearer was refused — a kernel-side credential bug, not a locked keystore | 503 `unavailable`, logged at error level |
+/// | 403 `auth_error` | a password check failed (e.g. a wrong unlock password) | 423 `locked` (the name this contract always gave `auth_error`) |
+/// | 403 `bad_backup_password` | wrong backup password | 400 `bad_backup_password` |
+/// | 409 `no_identity` | no identity given and no default one | 409 `not_configured` |
+/// | 404 `identity_not_found` | the named identity does not exist | 404 `not_found` |
+/// | 409 `nickname_exists` | duplicate nickname or contact | 409 `nickname_exists` |
+/// | 502 `network_error` | relay or network failure | 502 `network` |
+/// | 400 `user_error` | bad argument | 400 `invalid` |
+/// | 409 `write_conflict` | write conflict (e.g. already unlocked) | 409 `conflict` |
+/// | anything else carrying `data` | partial result | 502 `partial` |
+/// | anything else | unrecognized | 502 `upstream` |
+///
+/// Route-specific outward names that differ from this table (a contact rename
+/// answers `conflict` for `nickname_exists`, an import keeps its established
+/// `bad_backup_password`/`invalid_key` shapes) are applied by the route, before
+/// this function is reached.
 pub(crate) fn map_upstream_failure(
     status: u16,
     error: &str,
@@ -117,7 +155,33 @@ pub(crate) fn map_upstream_failure(
     if status == StatusCode::LOCKED.as_u16() {
         return CommError::Locked(message.to_owned());
     }
-    map_envelope_failure(error, message, data)
+    match (status, error) {
+        (401, "auth_error") => {
+            tracing::error!(
+                "the messaging service refused the kernel's own bearer (401 auth_error): \
+                 a kernel-side credential bug, not a locked keystore"
+            );
+            CommError::Coded(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                format!("the messaging service refused the kernel's credentials: {message}"),
+            )
+        }
+        (403, "auth_error") => CommError::Locked(message.to_owned()),
+        (403, "bad_backup_password") => CommError::Coded(
+            StatusCode::BAD_REQUEST,
+            "bad_backup_password",
+            message.to_owned(),
+        ),
+        (409, "no_identity") => CommError::NotConfigured(message.to_owned()),
+        (404, "identity_not_found") => CommError::NotFound(message.to_owned()),
+        (409, "nickname_exists") => CommError::Coded(
+            StatusCode::CONFLICT,
+            "nickname_exists",
+            message.to_owned(),
+        ),
+        _ => map_envelope_failure(error, message, data),
+    }
 }
 
 fn map_transport_error(err: TransportError) -> CommError {
@@ -182,9 +246,16 @@ impl Upstream {
             WRITE_TIMEOUT
         };
         let body = body
-            .map(|b| serde_json::to_vec(&b))
-            .transpose()
-            .map_err(|e| CommError::Upstream(e.to_string()))?;
+            .map(|mut value| -> Result<Zeroizing<Vec<u8>>, CommError> {
+                let bytes = serde_json::to_vec(&value)
+                    .map_err(|e| CommError::Upstream(e.to_string()))?;
+                // `json!` copied every string into the tree; zero those copies
+                // now that the bytes are serialized, so no password copy
+                // outlives the request inside this crate.
+                zeroize_strings(&mut value);
+                Ok(Zeroizing::new(bytes))
+            })
+            .transpose()?;
         let answer = self
             .0
             .send(UpstreamRequest {
@@ -223,6 +294,17 @@ pub(crate) fn enc(text: &str) -> String {
     out
 }
 
+/// Zeroes every string inside a request `Value`: `json!` copies secret fields
+/// into the tree, and the tree would otherwise drop them uncleared.
+fn zeroize_strings(value: &mut Value) {
+    match value {
+        Value::String(s) => s.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(zeroize_strings),
+        Value::Object(map) => map.values_mut().for_each(zeroize_strings),
+        _ => {}
+    }
+}
+
 /// `path?k=v&…` for the pairs whose value is present; values encoded.
 pub(crate) fn with_query(path: &str, pairs: &[(&str, Option<&str>)]) -> String {
     let query: Vec<String> = pairs
@@ -256,27 +338,80 @@ mod tests {
         assert_eq!(reply, Reply::Ok(json!([1])));
     }
 
+    /// `(status, code)` of a mapped error, as the caller sees them.
+    fn outward(err: &CommError) -> (u16, &'static str) {
+        match err {
+            CommError::Locked(_) => (423, "locked"),
+            CommError::NotConfigured(_) => (409, "not_configured"),
+            CommError::Invalid(_) => (400, "invalid"),
+            CommError::NotFound(_) => (404, "not_found"),
+            CommError::Conflict(..) => (409, "conflict"),
+            CommError::Network(_) => (502, "network"),
+            CommError::Partial(_) => (502, "partial"),
+            CommError::Timeout => (504, "timeout"),
+            CommError::Upstream(_) => (502, "upstream"),
+            CommError::Coded(status, code, _) => (status.as_u16(), code),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
     #[test]
-    fn failures_map_like_the_cli_and_423_is_locked() {
+    fn failure_answers_map_per_the_provider_table() {
         let cases = [
-            (400, "user_error", 400),
-            (401, "auth_error", 423),
-            (409, "write_conflict", 409),
-            (502, "network_error", 502),
-            (500, "other_error", 502),
-            (423, "keystore_locked", 423),
+            (400, "user_error", 400, "invalid"),
+            (401, "auth_error", 503, "unavailable"),
+            (403, "auth_error", 423, "locked"),
+            (403, "bad_backup_password", 400, "bad_backup_password"),
+            (404, "identity_not_found", 404, "not_found"),
+            (409, "no_identity", 409, "not_configured"),
+            (409, "nickname_exists", 409, "nickname_exists"),
+            (409, "write_conflict", 409, "conflict"),
+            (423, "keystore_locked", 423, "locked"),
+            (502, "network_error", 502, "network"),
+            (500, "other_error", 502, "upstream"),
         ];
-        for (status, code, want_status) in cases {
+        for (status, code, want_status, want_code) in cases {
             let reply = decode(&answer(
                 status,
                 json!({"ok": false, "error": code, "message": "m"}),
             ))
             .unwrap();
-            let response = axum::response::IntoResponse::into_response(
-                reply.into_data().expect_err("a failure"),
-            );
-            assert_eq!(response.status().as_u16(), want_status, "{code}");
+            let err = reply.into_data().expect_err("a failure");
+            assert_eq!(outward(&err), (want_status, want_code), "{code}");
         }
+        // Anything unrecognized that carries data is a partial result.
+        let reply = decode(&answer(
+            500,
+            json!({"ok": false, "error": "other_error", "message": "m", "data": {"x": 1}}),
+        ))
+        .unwrap();
+        let err = reply.into_data().expect_err("a failure");
+        assert_eq!(outward(&err), (502, "partial"));
+    }
+
+    #[test]
+    fn a_request_debug_never_prints_its_body() {
+        let secret = "super-secret-password";
+        let request = UpstreamRequest {
+            method: "POST",
+            path_and_query: "/v1/unlock".to_owned(),
+            body: Some(Zeroizing::new(
+                format!("{{\"password\":\"{secret}\"}}").into_bytes(),
+            )),
+            timeout: READ_TIMEOUT,
+        };
+        let debug = format!("{request:?}");
+        assert!(!debug.contains(secret), "{debug}");
+        assert!(debug.contains("body_bytes"), "{debug}");
+    }
+
+    #[test]
+    fn request_value_strings_are_zeroized() {
+        let secret = "super-secret-password";
+        let mut value = json!({"password": secret, "nested": {"k": [secret]}});
+        zeroize_strings(&mut value);
+        let debug = format!("{value:?}");
+        assert!(!debug.contains(secret), "{debug}");
     }
 
     #[test]
