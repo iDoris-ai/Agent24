@@ -1,7 +1,7 @@
 //! Generic component machinery (ADR-038 C1): the schema-2 `ComponentLock`, the
 //! pinned-release downloader, the immutable installer with its hidden-subcommand
-//! writer process, and D2a signature verification. Component crates (agent24-idoris)
-//! and the daemon's Hyphae installer depend on this crate, never the other way round.
+//! writer process, and D2a signature verification. The daemon depends on this crate,
+//! never the other way round.
 //!
 //! C3 plugs the component state machine (`installing -> installed`) in at
 //! `install::verify_signatures`'s call sites; nothing here reports state yet.

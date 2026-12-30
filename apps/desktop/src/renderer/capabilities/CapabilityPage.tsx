@@ -5,8 +5,8 @@ import { compareVersions, isRegisteredOsPackage } from '../../shared/os-package-
 import { packageIntegrityHint } from '../components/packageIntegrity'
 import { useComponentList } from '../components/useComponentList'
 import { listOsModules, type DomainOsView } from '../pages/agent/api'
-import { Sin90Page } from '../pages/sin90/Sin90Page'
 import { capabilitiesMessages } from './capabilities.i18n'
+import { CAPABILITY_PAGE_REGISTRY, type CapabilityPageEntry } from './pageRegistry'
 import { KernelConsentCard } from '../kernel-consent/KernelConsentCard'
 import type { CapabilityDef } from './types'
 import { Button, PageHeader } from '../ui'
@@ -18,15 +18,13 @@ function versionLabel(version: string): string {
 }
 
 export function CapabilityPage({ capability }: { capability: CapabilityDef }) {
-  if (capability.id === 'sin90') return <DomainOsPage capability={capability} whenMounted={() => <Sin90Page />} />
-  if (capability.group === 'domainOs') return <DomainOsPage capability={capability} />
-  return <Placeholder capability={capability} />
+  const entry = CAPABILITY_PAGE_REGISTRY[capability.id]
+  if (entry?.mounted || capability.group === 'domainOs') return <DomainOsPage capability={capability} entry={entry} />
+  return <Placeholder capability={capability} nextKey={entry?.nextKey} />
 }
 
-function Placeholder({ capability }: { capability: CapabilityDef }) {
+function Placeholder({ capability, nextKey = 'next.service' }: { capability: CapabilityDef; nextKey?: string }) {
   const c = useT(capabilitiesMessages)
-  const next = capability.id === 'mediaBase' ? 'next.mediaBase'
-    : capability.id === 'create' ? 'next.create' : 'next.service'
   return <main className="content tl-page">
     <PageHeader title={c(capability.nameKey)} subtitle={c(capability.descKey)} />
     <div className="tl-card">
@@ -34,14 +32,14 @@ function Placeholder({ capability }: { capability: CapabilityDef }) {
         <span className="tl-row-icon"><Icon name="info" /></span>
         <div className="tl-row-main">
           <p role="status" className="tl-row-title">{c('status.notSetUp')}</p>
-          <p className="tl-row-desc">{c(next)}</p>
+          <p className="tl-row-desc">{c(nextKey)}</p>
         </div>
       </div>
     </div>
   </main>
 }
 
-function DomainOsPage({ capability, whenMounted }: { capability: CapabilityDef; whenMounted?: () => JSX.Element }) {
+function DomainOsPage({ capability, entry }: { capability: CapabilityDef; entry?: CapabilityPageEntry }) {
   const c = useT(capabilitiesMessages)
   const registered = isRegisteredOsPackage(capability.id)
   const components = useComponentList(true)
@@ -130,8 +128,9 @@ function DomainOsPage({ capability, whenMounted }: { capability: CapabilityDef; 
   )
   const updateButton = registered && newer && latest && installButton(c('os.updateTo', { version: versionLabel(latest) }))
 
-  if (mounted && whenMounted) {
-    if (capability.id === 'sin90') return <main className="content cap-mounted">
+  if (mounted && entry?.mounted) {
+    const Mounted = entry.mounted
+    if (entry.mountedLayout === 'bare') return <main className="content cap-mounted">
       {(updateButton || progressCard || failureNotice || component?.kernel_consent === 'missing') && (
         <div className="tl-page cap-mounted-head">
           {updateButton && <div className="cap-mounted-actions">{updateButton}</div>}
@@ -140,14 +139,14 @@ function DomainOsPage({ capability, whenMounted }: { capability: CapabilityDef; 
           {component?.kernel_consent === 'missing' && <KernelConsentCard name={capability.id} />}
         </div>
       )}
-      {whenMounted()}
+      <Mounted />
     </main>
     return <main className="content tl-page">
       <PageHeader title={c(capability.nameKey)} subtitle={c(capability.descKey)} actions={updateButton || undefined} />
       {progressCard}
       {failureNotice}
       {component?.kernel_consent === 'missing' && <KernelConsentCard name={capability.id} />}
-      {whenMounted()}
+      <Mounted />
     </main>
   }
 

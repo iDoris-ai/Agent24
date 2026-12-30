@@ -54,7 +54,7 @@
 │ models（网关 + TaskProfile 路由） tools（工具流水线）                   │
 │ policy（fail-closed 审批 + 可选 Guardian） memory（M-D）                │
 │ scheduler · mcp · comm（Hyphae，例外：自带 REST 面） · hw · decide 🟡    │
-│ components（通用组件机制）· idoris（建在 components 之上）             │
+│ components（通用组件机制）             │
 │ knowledge · documents-client（worker 已于 2026-12-25 删除）             │
 │ redact（脱敏引擎 + 规则包；规则是数据，尚未接入调用方）                │
 └──────────────┬───────────────────────────────────────────────────────┘
@@ -101,11 +101,10 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | components | L3 | os-proc | — |
 | decide | L3 | hw | — |
 | hw | L3 | （无） | — |
-| idoris | L3 | components, hw, os-proc, protocol | models |
 | knowledge | L3 | components | — |
 | mcp | L3 | domain, protocol, tools | — |
 | memory | L3 | core, models, store | — |
-| models | L3 | domain, idoris, protocol | — |
+| models | L3 | domain, protocol | — |
 | policy | L3 | core, domain, models, protocol, store, tools | — |
 | redact | L3 | （无） | — |
 | scheduler | L3 | core, protocol, store | — |
@@ -118,12 +117,12 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | os-packages | L4½ | components, domain, os-proc, os-proto, protocol | — |
 | os-proto | L4½ | domain, os-fd | — |
 | os-sdk | L4½ | os-proto | — |
-| **agent24d** | L5 | agent, attach, comm, components, core, decide, domain, hw, idoris, knowledge, mcp, memory, models, os-packages, os-proc, os-proto, os-sqlite, policy, protocol, redact, scheduler, skill, store, tools, workspace | os-sdk |
+| **agent24d** | L5 | agent, attach, comm, components, core, decide, domain, hw, knowledge, mcp, memory, models, os-packages, os-proc, os-proto, os-sqlite, policy, protocol, redact, scheduler, skill, store, tools, workspace | os-sdk |
 | documents | L6 | os-sdk | domain, os-proto |
 | sidecar-host | L6 | sidecar-host-protocol | — |
 | cli | L7 | documents-client, domain, hw, mcp, os-packages, os-proc, protocol, skill, store | — |
 
-共 34 个 crate（`cargo metadata` 的 workspace member 数）。
+共 33 个 crate（`cargo metadata` 的 workspace member 数）。
 <!-- END GENERATED: layer-deps -->
 
 读表时的几点说明（手写，依赖表变了要回来核对）：
@@ -194,7 +193,7 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | `agent24-comm`（**显式例外**） | Hyphae（Nostr）CLI 调用、keystore 串行化、密码存储、daemon 监管、NIP-49 备份恢复、群聊，**以及自带的 axum REST 路由** | 锁里的 sha256 加 macOS 签名或公证校验（D2a），拒绝原因 `signature_rejected` / `hash_mismatch`；密码只走 stdin（[COMM-HYPHAE](design/COMM-HYPHAE.md)）。**例外**：L3 里只有它自带对外 REST 面（`comm/src/router.rs`；axum 依赖见 `comm/Cargo.toml`），路由前缀 `/api/v1/comm` 却由 agent24d 的 `comm_routes.rs` 挂载；别的 L3 crate 都只给 trait / 类型，路由留在 L5。这是已知例外，不要照着新增；Q6 已拍板旧 nostr-bridge 以后并入 comm（R1 §3.3） |
 | `agent24-worker` | 已于 2026-12-25 删除（未进产品路径） | — |
 | `agent24-documents-client` | L6 组件 documents 的 HTTP 客户端库 | 无内部依赖，只被 `agent24-cli` 使用；归 L3 是本文的暂定放法（R1 §3.1） |
-| `agent24-idoris` ✅ | iDoris 托管：`idoris.lock.json`（schema 2，是 `ComponentLock` 之上的视图）、钥匙串、监督进程（supervisor）、oMLX 探测、运行期契约检查（`check_contract`） | 依赖 `agent24-components` 和 `agent24-hw`；下载、安装、验签用 components（`download.rs` / `install.rs` 只剩薄封装）；agent24d 的 `idoris_host` / `managed_idoris` 组合它并把网关接进 `ModelRouter` |
+| `agent24-idoris` | 已于 2026-12-30 删除：iDoris 改走 `agent24-components` 的通用常驻组件机制（`COMPONENT-SPEC-v1`），模型网关按能力 `model-gateway` 查找 | — |
 | `agent24-components` ✅ | 通用组件机制（ADR-038 C1 / C3）：schema-2 `ComponentLock`、通用下载器（`download_locked_asset` / `download_pinned`）、不可变安装器、macOS 签名或公证校验（`SignatureVerifier`，Install / AtRest 两种模式）、组件状态机 `ComponentState` | **没有内部依赖**，被 `idoris` 和 agent24d 的 `hyphae_install.rs` 使用（C1，#1539）；Hyphae 的按需安装走它。`fetch_verified` 已不存在 |
 | `agent24-knowledge` ✅ | Knowledge v1 wire 类型、HTTP 传输、Mock、Provider 与工具调用层 | agent24d 提供宿主接口（`knowledge_host`，仅 ProductHost 可用）、后端（`knowledge_backend`）和 `knowledge_search` / `knowledge_read` 工具；仅绑定了 Knowledge 的 run 才会拿到这些工具；crate 内 Provider 尚未接线（见 `knowledge_backend.rs` 注释） |
 | `agent24-hw` ✅ | 硬件探测与内存账（HW-1，[ADR-036](decision.md)，设计 [HW-TIERS](design/HW-TIERS-capability-hardware-matrix.md)）：`HardwareProfile` v2（芯片、统一内存、GPU wired 上限、独显、**全部挂载卷**含外接盘、模型目录所在盘余量、电池）+ `HardwareProbe`/`SystemProbe`/`FakeHardwareProbe` + `HwLevel::L1..L6` + `usable_bytes` 预算（`A24_HW_BUDGET_CAP_GB` 可压低以模拟小内存机） | 只依赖 serde/serde_json/sysinfo，不依赖任何其它内部 crate；外部命令（sysctl/sw_vers/pmset/nvidia-smi）全带 2s 超时、失败为 `None`；agent24d 启动时写 `~/.agent24/hardware.json`（`hardware.rs`），`agent24 hw probe` 打印；**runtimes 未探测、能力梯/解析器未做**；HTTP 侧只有经 decide 暴露的 `GET /api/v1/decide/profile` |

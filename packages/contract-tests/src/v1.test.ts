@@ -181,14 +181,19 @@ describe('v1 M-A (live since A5)', () => {
     }
   })
 
-  it('chat failure emits run.started → run.failed with provider_unavailable envelope', async (ctx) => {
+  it('chat failure emits run.started → run.failed with a 503 model-unavailable envelope', async (ctx) => {
     if (llmUp) return ctx.skip()
     let chatRes: { status: number; body: unknown } | null = null
     const events = await collectEventsDuring(async () => {
       chatRes = await post('/api/v1/chat', { messages: [{ role: 'user', content: 'hi' }] })
     })
     expect(chatRes!.status).toBe(503)
-    expect((chatRes!.body as { error: { code: string } }).error.code).toBe('provider_unavailable')
+    // agent24d answers for its model gateway: `starting` while the gateway is on its
+    // way, `unavailable` when it will not answer until someone acts. The mock daemon
+    // has no gateway and keeps `provider_unavailable`.
+    const code = (chatRes!.body as { error: { code: string } }).error.code
+    if ((process.env['A24_TARGET'] || 'node') !== 'node') expect(['starting', 'unavailable']).toContain(code)
+    else expect(code).toBe('provider_unavailable')
     const started = events.find((e) => e['type'] === 'run.started')
     expect(started).toBeDefined()
     const runId = (started!['payload'] as { run_id: string }).run_id

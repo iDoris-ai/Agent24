@@ -191,7 +191,7 @@ export async function lookupOsPackage(id: string, arch: string, fetchJson: (url:
   const entry = osPackageEntry(id)
   if (!entry) return null
   const body = await fetchJson(entry.releaseApi)
-  return parseLatestRelease(body, arch)
+  return parseLatestRelease(body, arch, entry)
 }
 
 /** Download, check SHA256SUMS, unpack, bind the manifest to the release, then `os install`.
@@ -247,7 +247,7 @@ export async function performOsPackageInstall(id: string, deps: InstallOsPackage
     report('verify', release.bytes, release.bytes)
     let sums: string
     try {
-      const downloadText = deps.downloadText ?? ((url: string) => defaultDownloadText(url, (candidate) => isAllowedDownloadUrl(candidate, release!.tag, release!.checksumName)))
+      const downloadText = deps.downloadText ?? ((url: string) => defaultDownloadText(url, (candidate) => isAllowedDownloadUrl(candidate, release!.tag, release!.checksumName, entry)))
       sums = await downloadText(release.checksumUrl)
     } catch (error) {
       return fail('download_failed', error instanceof Error ? error.message : String(error))

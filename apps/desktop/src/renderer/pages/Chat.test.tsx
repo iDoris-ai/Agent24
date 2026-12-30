@@ -420,7 +420,7 @@ describe('ChatPage', () => {
     fireEvent.change(textarea, { target: { value: 'test' } })
     fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
 
-    const said = await screen.findByText(chatMessages.zh['fail.model'])
+    await screen.findByText(chatMessages.zh['fail.model'])
     expect(screen.queryByText(/对话请求失败/)).not.toBeInTheDocument()
     expect(document.querySelector('.message-detail')).toHaveTextContent('unavailable: model service starting')
     expect(screen.getByText('未发送')).toBeInTheDocument()
