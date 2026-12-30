@@ -247,7 +247,10 @@ impl ResidentComponent {
         }
         shared.bring_up.epoch += 1;
         shared.bring_up.pending = false;
-        if matches!(shared.state, ComponentState::Failed | ComponentState::Absent) {
+        if matches!(
+            shared.state,
+            ComponentState::Failed | ComponentState::Absent
+        ) {
             shared.state = ComponentState::Stopped;
             shared.reason = None;
             shared.port = None;
