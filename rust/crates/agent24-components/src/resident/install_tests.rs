@@ -197,13 +197,18 @@ async fn install_returns_at_once_shows_progress_and_runs_once() {
         started.elapsed()
     );
     assert_eq!(first.state, ComponentState::Installing);
-    assert_eq!(
-        first.progress,
-        Some(InstallProgress {
-            phase: InstallPhase::Downloading,
-            received_bytes: None,
-            total_bytes: Some(bytes.len() as u64),
-        })
+    // `begin_install` returns the snapshot after the download task has started,
+    // so a few body bytes may already be in. Phase and total are fixed; received
+    // is either still unknown or a prefix of the archive.
+    let progress = first.progress.unwrap();
+    assert_eq!(progress.phase, InstallPhase::Downloading);
+    assert_eq!(progress.total_bytes, Some(bytes.len() as u64));
+    assert!(
+        match progress.received_bytes {
+            None => true,
+            Some(n) => n <= bytes.len() as u64,
+        },
+        "{progress:?}"
     );
     // Asked again while it runs: the same install, nothing new started; the awaited
     // form is refused rather than run alongside.
@@ -245,10 +250,15 @@ async fn install_returns_at_once_shows_progress_and_runs_once() {
     );
     assert_eq!(requests.load(AtomicOrdering::SeqCst), 1);
     let json = serde_json::to_value(&first).unwrap();
-    assert_eq!(
-        json["progress"],
-        serde_json::json!({ "phase": "downloading", "total_bytes": bytes.len() })
-    );
+    let mut expected_progress = serde_json::json!({
+        "phase": "downloading",
+        "total_bytes": bytes.len(),
+    });
+    // `received_bytes` is omitted only while it is still unknown.
+    if let Some(n) = progress.received_bytes {
+        expected_progress["received_bytes"] = serde_json::json!(n);
+    }
+    assert_eq!(json["progress"], expected_progress);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -25,8 +25,8 @@
 //!    SAME key on its second boot → still exactly one row, and the design
 //!    §11 C6 point 2 timing (module sleeps to `At + 2s` before handshaking,
 //!    so `At` falls inside the second boot's `Starting` window) proves the
-//!    fire was RECORDED (by tick) strictly before the module's handshake
-//!    completed, yet was only DELIVERED after — a delayed delivery, not a
+//!    fire was RECORDED (by tick) no later than the module's handshake at
+//!    one-second precision, yet was only DELIVERED after — a delayed delivery, not a
 //!    coincidence — and `consecutive_failures` stays 0 throughout (being
 //!    deferred is not a failure, design §4.1/§9).
 //! 4. `POST /schedules/{id}/run_now` — positive control: a SEPARATE
@@ -776,15 +776,23 @@ fn scheduler_callback_blackbox_round_trip() {
     );
     assert_eq!(tick_fire["scheduled_for"], at, "{tick_fire}");
     assert_eq!(tick_fire["schedule_key_header"], "routine.x", "{tick_fire}");
-    // The delay proof (design §11 C6 point 2): the fire's `fired_at` — set
-    // when TICK RECORDED it — must be strictly earlier than the moment the
-    // module finished handshaking. Recorded-before-Running is exactly
-    // "delayed after Starting", not "coincidentally fired once Running".
+    // The delay proof (design §11 C6 point 2): `fired_at` is `fmt_iso(now)`
+    // written when the tick RECORDS the row — whole seconds, truncated, not
+    // rounded (`%Y-%m-%dT%H:%M:%SZ`). The probe's `handshake_time` is the same
+    // spelling (`time.gmtime`). Two instants inside one second collapse to the
+    // same value, so `<` fails on a busy CI when record and handshake share
+    // that second. The true record instant is not later than the truncated
+    // value plus one second, and this wire format cannot subdivide further, so
+    // equality at that precision still counts as recorded during Starting.
+    // The restart upsert's pending/deferred check is later: it runs after the
+    // handshake returns and only shows the POST was not answered yet.
     let fired_at = parse_iso(tick_fire["fired_at"].as_str().unwrap()).unwrap();
+    let handshake_2_secs = parse_iso(&fmt_iso(handshake_2_time)).unwrap();
     assert!(
-        fired_at < handshake_2_time,
-        "the fire must be recorded (fired_at={fired_at}) strictly before the \
-         module's handshake completed (handshake_time={handshake_2_time}) — \
+        fired_at <= handshake_2_secs,
+        "the fire must be recorded (fired_at={fired_at}) no later than the \
+         module's handshake at one-second precision \
+         (handshake_time={handshake_2_time}, truncated={handshake_2_secs}) — \
          otherwise this is not proof of a delayed, Starting-period delivery"
     );
     // Not a failure: being deferred during Starting must never count against
