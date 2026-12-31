@@ -186,6 +186,7 @@ async fn upgrade_keeps_legacy_rows_and_adds_nullable_workspace_foreign_keys() {
             tool: "x".into(),
             target: "another-target".into(),
             created_at: TS.into(),
+            tool_fingerprint: None,
         })
         .await
         .unwrap();

@@ -37,6 +37,7 @@
         let short = crate::lifecycle::Params {
             drain: Duration::from_millis(100),
             stop_grace: Duration::from_millis(500),
+            ..crate::lifecycle::Params::default()
         };
         assert_eq!(
             short.deadlines(began).calls - began,
@@ -87,7 +88,12 @@
     /// `domain.rs` can merge a module into the REAL kernel router — testing the
     /// degraded 503 against a stub router would not show which fallback wins.
     pub(crate) async fn state() -> AppState {
-        state_with_guardian(None).await
+        let mut state = state_with_guardian(None).await;
+        // As the daemon builds it from the embedded locks, on a platform none of them
+        // has an asset for: every such component is listed and none can be run.
+        state.resident_components =
+            Arc::new(crate::component_lifecycle::registry_without_assets());
+        state
     }
 
     pub(crate) async fn state_with_router(router: Arc<ModelRouter>) -> AppState {
@@ -104,7 +110,25 @@
         guardian: Option<StdArc<agent24_policy::guardian::Guardian>>,
         router: Arc<ModelRouter>,
     ) -> AppState {
-        AppState::new(AppDeps {
+        AppState::new(test_deps(guardian, router).await)
+    }
+
+    pub(crate) async fn state_with_session_memory() -> AppState {
+        let mut deps = test_deps(None, Arc::new(ModelRouter::with_defaults(vec![]))).await;
+        let kv = agent24_memory::KvStore::open_memory().await.unwrap();
+        deps.memory = Some(
+            session_memory(kv, &deps.router, deps.shutdown.token())
+                .await
+                .unwrap(),
+        );
+        AppState::new(deps)
+    }
+
+    async fn test_deps(
+        guardian: Option<StdArc<agent24_policy::guardian::Guardian>>,
+        router: Arc<ModelRouter>,
+    ) -> AppDeps {
+        AppDeps {
             token: "testtoken".to_owned(),
             router,
             tools: agent24_tools::ToolRegistry::new(),
@@ -122,7 +146,7 @@
             // reaches for this unless a test explicitly populates
             // `package_dirs`, so nothing here actually gets read by default.
             packages_root: Arc::new(tempfile::tempdir().expect("tempdir").path().to_path_buf()),
-        })
+        }
     }
 
     /// A guardian whose assessor always returns the given verdict — lets us test
@@ -159,19 +183,24 @@
         serde_json::from_slice(&bytes).unwrap()
     }
 
+    /// SW-4: iDoris's longer stop grace now comes from its lock, like any
+    /// resident component's, and moves the modules' deadline out with it.
     #[test]
-    fn idoris_shutdown_budget_includes_drain_and_frozen_term_grace() {
-        let shutdown = Shutdown::new(CancellationToken::new());
-        shutdown
-            .idoris_budget
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let deadlines = shutdown.deadlines();
-        assert!(deadlines.persist - deadlines.began >= std::time::Duration::from_secs(50));
-        assert!(deadlines.watchdog > deadlines.persist);
+    fn the_idoris_lock_stop_grace_moves_the_shutdown_deadlines() {
+        let grace = crate::component_lifecycle::max_stop_grace();
+        assert_eq!(grace, std::time::Duration::from_secs(20));
+        let params = crate::lifecycle::Params {
+            lock_stop_grace: grace,
+            ..crate::lifecycle::Params::default()
+        };
+        let began = tokio::time::Instant::now();
+        let deadlines = params.deadlines(began);
+        assert!(deadlines.modules - began >= grace);
         assert!(deadlines.modules < deadlines.persist);
+        assert!(deadlines.watchdog > deadlines.persist);
     }
 
-    pub(crate) async fn capability_state() -> (AppState, String, String) {
+    pub(crate) async fn capability_state() -> (AppState, String) {
         let mut state = state().await;
         let now = crate::capabilities::unix_now();
         let store = crate::capabilities::CapabilityStore::new("daemon-test");
@@ -179,36 +208,14 @@
             .mint_product_host("host-test", Duration::from_secs(3_600), now)
             .unwrap();
         let (host_bearer, _, _) = host.into_bearer_parts();
-        let host_authorization = store
-            .validate_bearer(
-                &host_bearer,
-                crate::capabilities::Operation::ModelsRead,
-                &crate::capabilities::Resource::global(),
-                now,
-            )
-            .unwrap();
-        let creative = store
-            .mint_creative_authorized(
-                &host_authorization,
-                crate::capabilities::CreativeMintRequest::new(
-                    "workspace-test",
-                    "attachment-test",
-                    "principal-test",
-                    "sidecar-test",
-                    Duration::from_secs(300),
-                    now,
-                ),
-            )
-            .unwrap();
-        let (creative_bearer, _, _) = creative.into_bearer_parts();
         state.enable_capability_auth(store);
         state.enable_desktop_presence();
-        (state, host_bearer, creative_bearer)
+        (state, host_bearer)
     }
 
     #[tokio::test]
     async fn component_install_requires_host_authority_before_dispatch() {
-        let (state, host, creative) = capability_state().await;
+        let (state, host) = capability_state().await;
         let modules = Router::new().route(
             "/api/v1/comm/install",
             axum::routing::post(|| async { StatusCode::NO_CONTENT }),
@@ -216,7 +223,6 @@
         let app = build_router_with_modules(state, modules);
         for (bearer, expected) in [
             (None, StatusCode::UNAUTHORIZED),
-            (Some(creative), StatusCode::FORBIDDEN),
             (Some(host), StatusCode::NO_CONTENT),
         ] {
             let mut req = Request::builder()
@@ -236,7 +242,7 @@
 
     #[tokio::test]
     async fn key_backup_is_product_host_only_in_capabilities_mode() {
-        let (state, host, creative) = capability_state().await;
+        let (state, host) = capability_state().await;
         let modules = Router::new()
             .route(
                 "/api/v1/comm/identity/export",
@@ -255,11 +261,6 @@
             ),
             (
                 "/api/v1/comm/identity/export",
-                Some(creative.clone()),
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                "/api/v1/comm/identity/export",
                 Some(host.clone()),
                 StatusCode::NO_CONTENT,
             ),
@@ -267,11 +268,6 @@
                 "/api/v1/comm/identity/import",
                 None,
                 StatusCode::UNAUTHORIZED,
-            ),
-            (
-                "/api/v1/comm/identity/import",
-                Some(creative),
-                StatusCode::FORBIDDEN,
             ),
             (
                 "/api/v1/comm/identity/import",
@@ -290,44 +286,6 @@
                 .unwrap();
             assert_eq!(res.status(), expected);
         }
-    }
-
-    /// Loop 9 3c: the Lite's embed-only iDoris key goes to the desktop's
-    /// ProductHost only; the host passes auth (no iDoris host here: 422).
-    #[tokio::test]
-    async fn lite_embedding_key_is_product_host_only() {
-        let (capabilities, host, creative) = capability_state().await;
-        let app = build_router(capabilities);
-        for (bearer, expected) in [
-            (None, StatusCode::UNAUTHORIZED),
-            (Some(creative), StatusCode::FORBIDDEN),
-            (Some(host), StatusCode::UNPROCESSABLE_ENTITY),
-        ] {
-            let mut req = Request::builder()
-                .method(Method::POST)
-                .uri("/api/v1/idoris/lite-embedding");
-            if let Some(bearer) = bearer {
-                req = req.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
-            }
-            let res = app
-                .clone()
-                .oneshot(req.body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(res.status(), expected);
-        }
-        let legacy = build_router(state().await)
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/v1/idoris/lite-embedding")
-                    .header(header::AUTHORIZATION, "Bearer testtoken")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(legacy.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
@@ -403,14 +361,12 @@
             let res = legacy.oneshot(post("testtoken")).await.unwrap();
             assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
-            // capabilities mode: Creative refused, ProductHost reaches the handler
+            // capabilities mode: ProductHost reaches the handler
             // (no Hyphae binary here, so it answers its own not_configured)
-            let (state, host, creative) = capability_state().await;
+            let (state, host) = capability_state().await;
             let comm =
                 crate::comm_routes::build(dir.path(), Duration::from_millis(500), &slot).await;
             let app = build_router_with_modules(state, comm);
-            let res = app.clone().oneshot(post(&creative)).await.unwrap();
-            assert_eq!(res.status(), StatusCode::FORBIDDEN);
             let res = app.oneshot(post(&host)).await.unwrap();
             assert_ne!(res.status(), StatusCode::FORBIDDEN);
             assert_eq!(res.status(), StatusCode::CONFLICT);
@@ -419,7 +375,7 @@
 
     #[tokio::test]
     async fn hot_comm_router_preserves_core2_matched_templates() {
-        let (state, host, _) = capability_state().await;
+        let (state, host) = capability_state().await;
         let dir = tempfile::tempdir().unwrap();
         let slot = Arc::new(crate::comm_routes::CommDaemonSlot::new());
         let comm = crate::comm_routes::build(dir.path(), Duration::from_millis(500), &slot).await;
@@ -717,10 +673,8 @@
         assert_eq!(body["host_risk"], "high");
         assert_eq!(body["source"], "manual_install");
         assert_eq!(body["scope_summary"]["readable"], "local documents");
-        // What the manifest declares, shown as declared; the gate still
-        // grants no draft exception on this path (`gate_request`).
+        // What the manifest declares, shown as declared.
         assert_eq!(body["reversible_draft"], true);
-        assert!(!gate.reversible_draft_declared);
         let response =
             get("/api/v1/module-consents/modules/doc-module/tools/write_document/card").await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);

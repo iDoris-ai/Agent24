@@ -103,6 +103,57 @@ pub fn daemon_copy_path_in(data_dir: &Path) -> PathBuf {
     data_dir.join("bin").join("agent24d")
 }
 
+/// The daemon's system-authentication helper (agent24d
+/// `presence_system_auth.rs`): the daemon starts the file of this name next
+/// to its own binary, so the copy the LaunchAgent runs needs its own.
+pub const SYSAUTH_HELPER: &str = "agent24-sysauth";
+
+/// Puts the helper that sits beside `exec` beside the daemon copy `copy`, the
+/// same way the daemon itself is copied. With no helper beside `exec` (a dev
+/// build, another platform) nothing is copied, and a helper left by an
+/// earlier install is removed so the new daemon never starts an old one.
+pub fn copy_sysauth_helper(exec: &Path, copy: &Path) -> Result<(), String> {
+    let dest = copy.with_file_name(SYSAUTH_HELPER);
+    let source = exec.with_file_name(SYSAUTH_HELPER);
+    if source.is_file() {
+        copy_daemon(&source, &dest)
+    } else {
+        remove_if_there(&dest)
+    }
+}
+
+/// The command line. A component the daemon runs may call it by name: the daemon puts
+/// its own directory first in a component's `PATH` (COMPONENT-SPEC-v1 甲.5, J-16), so
+/// the daemon copy needs the CLI beside it, as the packaged app has them side by side.
+pub const CLI_BINARY: &str = "agent24";
+
+/// Puts the `agent24` beside `exec` beside the daemon copy `copy`, the way the daemon
+/// itself is copied, so each install brings it up to date. Never fails the install: with
+/// no CLI beside `exec` (a dev layout) or a copy that fails, a note goes to stderr and
+/// the daemon is installed without it. A link already at that path (such as the one
+/// the desktop puts at `~/.agent24/bin/agent24`) is left as it is, whatever it points
+/// to, and so are the same bytes. Not removed on uninstall, for the same link.
+pub fn copy_cli(exec: &Path, copy: &Path) {
+    let source = exec.with_file_name(CLI_BINARY);
+    let dest = copy.with_file_name(CLI_BINARY);
+    if std::fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(&source) else {
+        eprintln!(
+            "note: no {CLI_BINARY} beside {}; components that call it by name will not find it",
+            exec.display()
+        );
+        return;
+    };
+    if std::fs::read(&dest).is_ok_and(|current| current == bytes) {
+        return;
+    }
+    if let Err(e) = copy_daemon(&source, &dest) {
+        eprintln!("note: {e}; components that call {CLI_BINARY} by name will not find it");
+    }
+}
+
 /// Puts a copy of `exec` at `dest`, replacing what is there at once: written
 /// to a new file next to it, made executable, then renamed over. Bytes only:
 /// not `std::fs::copy`, which on macOS carries the source's extended
@@ -256,15 +307,20 @@ pub fn render_plist(
 /// Config the daemon reads from the environment. launchd gives a LaunchAgent
 /// NONE of the login shell's environment, so without capturing these the 24/7
 /// daemon silently behaves differently from a manually started one.
-pub const PASSTHROUGH_VARS: [&str; 22] = [
+pub const PASSTHROUGH_VARS: [&str; 23] = [
     // MAINT-03: the data root (`daemon.json`, `agent24.db`, `logs/`, the tool
     // workspace). Without it a LaunchAgent-started daemon keeps using
     // `~/.agent24` while the CLI that ran `service install` and the desktop app
     // look in the override directory, so neither ever finds the daemon. Caught
     // by `passthrough_list_matches_what_the_daemon_actually_reads`.
     "AGENT24_DATA_DIR",
-    // The packaged desktop gives the resident daemon its app-carried core archive.
-    "AGENT24_IDORIS_BUNDLE",
+    // COMPONENT-SPEC-v1 J-18: the archives shipped with the app for the generic
+    // resident services. The daemon copy this plist runs has no app beside it.
+    "AGENT24_BUNDLED_COMPONENTS",
+    // Domain packages shipped under the app's Contents/Resources. The
+    // service-mode copy is outside the app, so the lookup beside the
+    // executable misses that directory. Absolute path, snapshotted at install.
+    "AGENT24_BUNDLED_RESOURCES",
     // Keep exclusive gateway selection after service installation. The data key
     // is never written to a plist; v0.3.1 supports manual startup until separate
     // credential delivery is implemented. Missing key fails closed.
@@ -584,6 +640,8 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
     // has exited.
     unload_and_wait()?;
     copy_daemon(exec, &copy)?;
+    copy_sysauth_helper(exec, &copy)?;
+    copy_cli(exec, &copy);
 
     let env = capture_env();
     write_install_files(&copy, &plist, &out_log, &err_log, &env)?;
@@ -611,7 +669,9 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
 pub fn uninstall() -> Result<(), String> {
     unload_and_wait()?;
     remove_if_there(&plist_path().ok_or("HOME not set")?)?;
-    remove_if_there(&daemon_copy_path().ok_or("HOME not set")?)
+    let copy = daemon_copy_path().ok_or("HOME not set")?;
+    remove_if_there(&copy.with_file_name(SYSAUTH_HELPER))?;
+    remove_if_there(&copy)
 }
 
 fn remove_if_there(path: &Path) -> Result<(), String> {
@@ -756,6 +816,89 @@ mod tests {
             daemon_copy_path_in(Path::new("/d")),
             Path::new("/d/bin/agent24d")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_sysauth_helper_follows_the_daemon_copy_and_a_missing_one_is_not_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("a24-sysauth-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let exec = root.join("app/agent24d");
+        std::fs::write(&exec, b"daemon").unwrap();
+        let copy = root.join("data/bin/agent24d");
+        let helper = root.join("data/bin").join(SYSAUTH_HELPER);
+
+        // No helper beside the source: the daemon is installed as before.
+        copy_daemon(&exec, &copy).unwrap();
+        copy_sysauth_helper(&exec, &copy).unwrap();
+        assert!(!helper.exists());
+
+        // A helper beside the source lands beside the copy, executable.
+        std::fs::write(root.join("app").join(SYSAUTH_HELPER), b"helper v2").unwrap();
+        copy_sysauth_helper(&exec, &copy).unwrap();
+        assert_eq!(std::fs::read(&helper).unwrap(), b"helper v2");
+        assert_eq!(
+            std::fs::metadata(&helper).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(std::fs::read(&copy).unwrap(), b"daemon");
+
+        // Reinstalled from a source without one: the old helper goes.
+        std::fs::remove_file(root.join("app").join(SYSAUTH_HELPER)).unwrap();
+        copy_sysauth_helper(&exec, &copy).unwrap();
+        assert!(!helper.exists());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"daemon");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// J-16: the CLI beside the source lands beside the daemon copy, executable, and is
+    /// brought up to date by the next install; the same bytes behind a link stay a link;
+    /// no CLI beside the source is not an error.
+    #[cfg(unix)]
+    #[test]
+    fn the_cli_follows_the_daemon_copy_and_a_missing_one_is_not_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("a24-cli-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let exec = root.join("app/agent24d");
+        std::fs::write(&exec, b"daemon").unwrap();
+        let copy = root.join("data/bin/agent24d");
+        let cli = root.join("data/bin").join(CLI_BINARY);
+
+        // No CLI beside the source: the daemon is installed as before.
+        copy_daemon(&exec, &copy).unwrap();
+        copy_cli(&exec, &copy);
+        assert!(!cli.exists());
+        assert_eq!(std::fs::read(&copy).unwrap(), b"daemon");
+
+        std::fs::write(root.join("app").join(CLI_BINARY), b"cli v1").unwrap();
+        copy_cli(&exec, &copy);
+        assert_eq!(std::fs::read(&cli).unwrap(), b"cli v1");
+        assert_eq!(
+            std::fs::metadata(&cli).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        // An upgrade replaces it.
+        std::fs::write(root.join("app").join(CLI_BINARY), b"cli v2").unwrap();
+        copy_cli(&exec, &copy);
+        assert_eq!(std::fs::read(&cli).unwrap(), b"cli v2");
+
+        // A link (the desktop's CLI link) is left a link, even to other bytes.
+        std::fs::remove_file(&cli).unwrap();
+        std::fs::write(root.join("elsewhere"), b"desktop cli").unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), &cli).unwrap();
+        copy_cli(&exec, &copy);
+        assert_eq!(std::fs::read(&cli).unwrap(), b"desktop cli");
+        assert!(
+            std::fs::symlink_metadata(&cli)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -1067,15 +1210,17 @@ mod tests {
         let env = vec![
             ("PATH".to_owned(), "/opt/homebrew/bin:/usr/bin".to_owned()),
             (
-                "AGENT24_IDORIS_BUNDLE".to_owned(),
-                "/App/Resources/idoris-component".to_owned(),
+                "AGENT24_BUNDLED_RESOURCES".to_owned(),
+                "/App/Resources".to_owned(),
             ),
         ];
         let p = render_plist(Path::new("/a"), Path::new("/o"), Path::new("/e"), &env);
         assert!(p.contains("<key>EnvironmentVariables</key>"));
         assert!(p.contains("<key>PATH</key>"));
         assert!(p.contains("<string>/opt/homebrew/bin:/usr/bin</string>"));
-        assert!(p.contains("<key>AGENT24_IDORIS_BUNDLE</key>"));
+        assert!(p.contains("<key>AGENT24_BUNDLED_RESOURCES</key>"));
+        assert!(p.contains("<string>/App/Resources</string>"));
+        assert!(PASSTHROUGH_VARS.contains(&"AGENT24_BUNDLED_RESOURCES"));
         for upstream in ["IDORIS_URL", "OMLX_URL", "OMLX_API_KEY"] {
             assert!(!PASSTHROUGH_VARS.contains(&upstream));
             assert!(!capture_env().iter().any(|(key, _)| key == upstream));
@@ -1246,9 +1391,6 @@ mod tests {
                                 // a LaunchAgent plist (the key is a secret).
                                     | "AGENT24_DEV_IDORIS_URL"
                                     | "AGENT24_DEV_IDORIS_KEY"
-                                // Unsigned development registration settings.
-                                    | "AGENT24_DEV_ALLOW_UNSIGNED_IDORIS"
-                                    | "AGENT24_IDORIS_S2_BIN"
                             )
                         {
                             found.push(name);

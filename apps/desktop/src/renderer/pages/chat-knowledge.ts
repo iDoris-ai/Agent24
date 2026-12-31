@@ -105,7 +105,7 @@ export async function createChatSession(proxy: Proxy): Promise<string | null> {
 
 /** Asks `prompt` as a run in `sessionId` and waits for its answer.
  * `headroomConfirmed`: the user confirmed iDoris's reserved memory for this
- * turn (RunCreate `idoris_headroom_confirmed`), as on `/api/v1/chat`. */
+ * turn (RunCreate `headroom_confirmed`), as on `/api/v1/chat`. */
 export async function askWithKnowledge(
   prompt: string,
   sessionId: string,
@@ -117,8 +117,8 @@ export async function askWithKnowledge(
 ): Promise<KnowledgeTurn> {
   const sleep = deps.sleep ?? sleepFor
   const now = deps.now ?? Date.now
-  const body: { prompt: string; session_id: string; idoris_headroom_confirmed?: boolean; skill_id?: string; knowledge_query?: string; knowledge_judge?: string; thinking?: 'direct' | 'deep' } =
-    headroomConfirmed ? { prompt, session_id: sessionId, idoris_headroom_confirmed: true } : { prompt, session_id: sessionId }
+  const body: { prompt: string; session_id: string; headroom_confirmed?: boolean; skill_id?: string; knowledge_query?: string; knowledge_judge?: string; thinking?: 'direct' | 'deep' } =
+    headroomConfirmed ? { prompt, session_id: sessionId, headroom_confirmed: true } : { prompt, session_id: sessionId }
   if (thinking) body.thinking = thinking
   // Every round of this conversation names the skill again. The daemon does not remember it.
   if (skillId) body.skill_id = skillId

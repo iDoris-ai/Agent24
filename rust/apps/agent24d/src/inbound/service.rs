@@ -131,8 +131,8 @@ impl InboundService {
         message: InboundMessage,
     ) -> Result<IngestOutcome, IngestError> {
         // Not `debug_assert`: release builds must not fall through into admit.
-        if message.source == Source::Scheduler.as_str()
-            || message.source == Source::Self_.as_str()
+        if message.source == Source::SCHEDULER
+            || message.source == Source::SELF
             || message.category == Category::Internal.as_str()
         {
             return Err(IngestError::NotInbound);
@@ -301,13 +301,13 @@ impl InboundService {
                 event.disposition
             )));
         }
-        // The session channel is the source name. It has to be one of
-        // `RunManager::INBOUND_SOURCE_CHANNELS` (the same set as the route
-        // allowlist). A name outside that set would be stored as the account
+        // The session channel is the source name. It has to be one the run
+        // manager treats as an inbound channel (`super::sources`, the same
+        // set as the route allowlist). A name outside that set would be stored as the account
         // owner (#1813 R2 M1). A fresh id every call: reusing the linked
         // session fails the session insert before `AlreadyLinked`.
         let channel = event.source;
-        if !agent24_agent::RunManager::INBOUND_SOURCE_CHANNELS.contains(&channel.as_str()) {
+        if !self.runs.inbound_source_channel(&channel) {
             return Err(IngestError::Invalid(format!(
                 "inbound source {channel} is not a session channel"
             )));
@@ -324,7 +324,7 @@ impl InboundService {
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             session_id: Some(format!("sess_{}", ulid())),
             workspace_id: None,
             prompt,
@@ -411,7 +411,7 @@ impl InboundService {
             .await?;
         let window_count = u32::try_from(window.max(0)).unwrap_or(u32::MAX);
         let decision = admit(&AdmitInput {
-            source: prepared.source,
+            source: prepared.source.clone(),
             actor: prepared.actor.clone(),
             category: prepared.category,
             human: prepared.human,
@@ -543,14 +543,7 @@ fn parse_unix(field: &str, stamp: &str) -> Result<i64, IngestError> {
 }
 
 fn parse_source(raw: &str) -> Option<Source> {
-    Some(match raw {
-        agent24_comm::HYPHAE_COMPONENT_ID => Source::Hyphae,
-        "wechat" => Source::Wechat,
-        "remote" => Source::Remote,
-        "scheduler" => Source::Scheduler,
-        "self" => Source::Self_,
-        _ => return None,
-    })
+    Source::from_wire(raw)
 }
 
 fn parse_category(raw: &str) -> Option<Category> {
@@ -788,6 +781,7 @@ mod tests {
             Arc::new(Noop),
             CancellationToken::new(),
         );
+        super::super::install_inbound_sources(&runs);
         (InboundService::new(store.clone(), runs), store)
     }
 
@@ -1120,11 +1114,11 @@ mod tests {
         // Mutation: hard-code channel "desktop" and every session channel
         // fails the set check below.
         let (svc, store) = open_service(Arc::new(Fixed)).await;
-        for source in agent24_agent::RunManager::INBOUND_SOURCE_CHANNELS {
+        for source in super::super::sources::inbound_source_ids() {
             allow(&store, source, "npub1").await;
             watermark(&store, source, &stamp(120)).await;
             let mut msg = message(&format!("{source}:one"), "npub1", &stamp(30), "hi");
-            msg.source = (*source).to_owned();
+            msg.source = source.clone();
             let started = svc.ingest(msg).await.unwrap();
             let IngestOutcome::Started { run_id } = started else {
                 panic!("{source}: {started:?}");
@@ -1143,10 +1137,7 @@ mod tests {
                 .unwrap()
                 .channel;
             assert_eq!(channel, *source);
-            assert!(
-                agent24_agent::RunManager::INBOUND_SOURCE_CHANNELS.contains(&channel.as_str()),
-                "{channel}"
-            );
+            assert!(svc.runs.inbound_source_channel(&channel), "{channel}");
         }
     }
 
@@ -1783,6 +1774,7 @@ mod tests {
             Arc::new(Noop),
             CancellationToken::new(),
         );
+        super::super::install_inbound_sources(&runs);
         let svc = InboundService::new(store.clone(), Arc::clone(&runs));
         allow(&store, "hyphae", "npub1").await;
         watermark(&store, "hyphae", &stamp(120)).await;

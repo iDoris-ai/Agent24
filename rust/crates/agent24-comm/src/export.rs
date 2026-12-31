@@ -917,19 +917,7 @@ pub(crate) async fn export_identity_backup(
             data,
             ..
         }) => {
-            return Err(if message.contains("not found") {
-                CommError::NotFound("identity not found".to_owned())
-            } else if error == "user_error" {
-                // Hyphae >= 0.28.1 answers a `user_error` WITHOUT reading stdin
-                // for an unencrypted keystore (we only ever have an encrypted
-                // one, so this is unexpected) -- say what it means.
-                CommError::Invalid(
-                    "Hyphae refused the export: the keystore must be encrypted for a password-protected backup"
-                        .to_owned(),
-                )
-            } else {
-                map_envelope_failure(&error, &message, data)
-            });
+            return Err(map_export_failure(&error, &message, data));
         }
         Err(e) => {
             // Hyphae could not be confirmed dead: keep the one-export-at-a-time
@@ -943,6 +931,38 @@ pub(crate) async fn export_identity_backup(
     // `gate` stays held to the end of this function: verify and publish (scrypt,
     // secret buffers) must not overlap with a second export.
     let _gate = gate;
+    publish_verified_backup(&data, expected_npub, backup_password, staged).await
+}
+
+/// An export failure as the caller sees it, from the code and message of the answer.
+pub(crate) fn map_export_failure(error: &str, message: &str, data: Option<Value>) -> CommError {
+    if message.contains("not found") {
+        CommError::NotFound("identity not found".to_owned())
+    } else if error == "user_error" {
+        // CLI path: Hyphae >= 0.28.1 answers a `user_error` WITHOUT reading
+        // stdin for an unencrypted keystore (the CLI path only ever has an
+        // encrypted one, so this is unexpected) -- say what it means. The HTTP
+        // path checks the request before sending it, so a `user_error` there
+        // is unexpected too; the same text is shown.
+        CommError::Invalid(
+            "Hyphae refused the export: the keystore must be encrypted for a password-protected backup"
+                .to_owned(),
+        )
+    } else {
+        map_envelope_failure(error, message, data)
+    }
+}
+
+/// The part of an export that does not depend on how the backup was obtained: `data`
+/// is the export answer `{nickname, npub, ncryptsec}`. Validates the backup, proves it
+/// opens with `backup_password` and yields `expected_npub`, and only then writes it to
+/// `staged`. The caller holds the one-export-at-a-time gate throughout.
+pub(crate) async fn publish_verified_backup(
+    data: &Value,
+    expected_npub: &str,
+    backup_password: &str,
+    staged: Staged,
+) -> Result<PublishOutcome, CommError> {
     let ncryptsec = data
         .get("ncryptsec")
         .and_then(Value::as_str)

@@ -15,19 +15,24 @@ url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 sha2 = "0.10"
 subtle = "2"
-tokio = { version = "1", features = ["macros", "rt", "time", "process", "io-util", "sync"] }
+tokio = { version = "1", features = ["macros", "rt", "time", "process", "io-util", "sync", "fs"] }
 tokio-util = "0.7"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 fs2 = "0.4"
 tempfile = "3"
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "event"] }
+# The per-start secret of a resident component (run.secret).
+getrandom = { version = "0.3", features = ["std"] }
+tracing = "0.1"
 
 [features]
 # Fixtures other crates need for their own tests (InstalledVersion, test_lock).
 test-support = []
 
 [dev-dependencies]
+# The integration tests build fixture locks with `VerifiedLock::for_test`.
+agent24-components = { path = ".", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "test-util"] }
 
 [lints]

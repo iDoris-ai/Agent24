@@ -8,8 +8,11 @@ name: Release
 # own "filter pattern cheat sheet" uses as the semver example, and it only
 # matches the whole ref name, so `agent24-os-sdk-v9.9.9` and `v0.4.0-m4`
 # both fail to match (verified by manual dry run — see PR description).
-# UI-29: that tag push builds macos/linux × x64/arm64. workflow_dispatch is a
-# macOS-only test build.
+# UI-29: that tag push builds macos × x64/arm64. workflow_dispatch is the
+# same macOS test build.
+# 2026-12-29 (owner): releases no longer ship Linux binaries — Linux users
+# build from source (docs/BUILD-LINUX.md); ci.yml still builds and tests on
+# Linux. Releases up to and including v0.7.15 carried the Linux tarballs.
 # UI-48: both triggers audit dependencies before any build or GitHub Release.
 
 on:
@@ -34,19 +37,15 @@ jobs:
 
   build:
     # macos-13 is retired; Intel macOS stays on macos-15-intel so the label
-    # does not float. Linux stays on ubuntu-22.04 / ubuntu-22.04-arm for the
-    # lower glibc baseline (FU-109: brownout from 2026-09-17, retire 2027-04-17).
+    # does not float.
     name: Build (${{ matrix.os }}-${{ matrix.arch }})
     needs: audit
-    runs-on: >-
-      ${{ matrix.os == 'macos'
-          && (matrix.arch == 'arm64' && 'macos-latest' || 'macos-15-intel')
-          || (matrix.arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-latest' || 'macos-15-intel' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["macos","linux"]' || '["macos"]') }}
+        os: [macos]
         arch: [x64, arm64]
     steps:
       - name: Checkout
@@ -124,7 +123,6 @@ jobs:
           echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
 
       - name: Self-check — binary architecture (macOS)
-        if: matrix.os == 'macos'
         shell: bash
         run: |
           set -euo pipefail
@@ -135,19 +133,6 @@ jobs:
             case "${{ matrix.arch }}" in
               arm64) echo "$archs" | grep -qw arm64 ;;
               x64)   echo "$archs" | grep -qw x86_64 ;;
-            esac
-          done
-
-      - name: Self-check — binary architecture (Linux)
-        if: matrix.os == 'linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          for bin in rust/target/release/agent24 rust/target/release/agent24d; do
-            file "$bin"
-            case "${{ matrix.arch }}" in
-              arm64) file "$bin" | grep -qi "aarch64" ;;
-              x64)   file "$bin" | grep -Eqi "x86-64|x86_64" ;;
             esac
           done
 

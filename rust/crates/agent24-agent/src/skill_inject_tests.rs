@@ -888,6 +888,8 @@ async fn cold_restart(delete_label: bool) {
             .unwrap();
         store
             .insert_approval(&Approval {
+                tool_fingerprint: None,
+                definition_changed: false,
                 id: "apr_1".to_owned(),
                 run_id: run.id.clone(),
                 tool_call_id: "tc_internal_1".to_owned(),

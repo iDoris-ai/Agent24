@@ -1,0 +1,6 @@
+{
+  "id": "agentear",
+  "origin": "attach",
+  "provides": ["speech-out"],
+  "note": "附着模块的预留身份：精简声明，不锁清单摘要（附着以握手的 manifest_digest 代替锁，COMPONENT-SPEC-v1 甲.1、甲.7 J-8）。来源：AgentEar 仓库 assets/agent24/domain-os.yml @ 97989e5。provides 是可拥有能力的上限，不是要求：该清单目前尚未声明 provides。"
+}

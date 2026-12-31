@@ -14,7 +14,6 @@ mod attached_routes;
 mod authz;
 mod first_party_reads;
 // Remaining public capability primitives are staged for the next endpoints.
-mod briefing;
 mod bundled_install;
 #[allow(
     dead_code,
@@ -34,6 +33,7 @@ mod docked_startup;
 mod domain;
 mod elevation_summaries;
 mod embed_backfill;
+mod embedding_routes;
 #[allow(dead_code, reason = "frozen CORE-2 slice seam; wired by S1/S2")]
 mod enroll_api;
 mod enroll_endpoint;
@@ -46,12 +46,12 @@ compile_error!("the `test-enrollment` feature is for debug test builds only");
 mod enroll_test_support;
 mod events;
 mod events_emit;
+mod gateway_source;
 mod grant_expiry;
 mod hardware;
 #[cfg(unix)]
 mod host_bootstrap;
 mod hyphae_install;
-mod idoris_routes;
 mod inbound;
 mod kernel_consent;
 mod kernel_consent_routes;
@@ -59,6 +59,7 @@ mod knowledge_backend;
 mod knowledge_routes;
 mod knowledge_tools;
 mod late_adopt;
+mod legacy_resident_stop;
 #[cfg(not(unix))]
 mod host_bootstrap {
     #![allow(
@@ -106,6 +107,7 @@ mod migration_coordinator;
 #[allow(dead_code, reason = "CORE-5c building blocks stay unwired until 5d-5f")]
 mod migration_guard;
 mod model_callback;
+mod model_routes;
 mod module_approval_broker;
 mod module_approvals;
 mod module_notify;
@@ -120,6 +122,8 @@ mod overrides;
 mod peer_runs;
 mod presence_desktop;
 mod presence_service;
+#[cfg(target_os = "macos")]
+mod presence_system_auth;
 mod request_timing;
 mod routes;
 mod runs;
@@ -138,6 +142,7 @@ mod usage_recorder;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use tokio_util::sync::CancellationToken;
+use tracing_subscriber::prelude::*;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum AuthModeArg {
@@ -216,9 +221,6 @@ fn main() -> std::process::ExitCode {
     // this process is a module's trampoline it becomes the module here, and
     // flagging its fds close-on-exec is race-free only while it has one thread.
     // An ordinary daemon start returns at once.
-    if std::env::args().nth(1).as_deref() == Some("__idoris-install-child") {
-        return agent24_idoris::install::run_install_child();
-    }
     if std::env::args().nth(1).as_deref() == Some(component_lifecycle::INSTALL_CHILD_ARG) {
         return agent24_components::run_install_child();
     }
@@ -229,6 +231,12 @@ fn main() -> std::process::ExitCode {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .with_writer(std::io::stderr) // stdout is reserved for the private ready line
+        .finish()
+        // rmcp traces raw peer events, including opaque requestState, before
+        // call_tool_once can discard them. Keep these out even with RUST_LOG=trace.
+        .with(tracing_subscriber::filter::filter_fn(|meta| {
+            !(meta.target() == "rmcp::service" && meta.fields().field("evt").is_some())
+        }))
         .init();
 
     let cli = Cli::parse();
@@ -278,7 +286,6 @@ fn run_serve(
         enroll_endpoint,
         ready_omit_token,
         cancel,
-        None,
     ));
     // Bounded, not the default `Drop`, which waits for every blocking task:
     // a supervisor walking a large package tree in `spawn_blocking` when the

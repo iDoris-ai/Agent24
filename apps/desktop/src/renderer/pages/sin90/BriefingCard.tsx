@@ -59,12 +59,14 @@ function isNoBriefing(data: unknown): boolean {
 
 const TERMINAL = new Set(['completed', 'stopped', 'failed', 'error'])
 
-// briefing.rs codes, plus Sin90's body (returned unchanged), including `unavailable.<cause>`.
+// Codes from starting a generation (kernel forward errors and Sin90's body) and
+// Sin90's `progress.error` once a generation fails. A start that times out means
+// the module did not answer in time; the 30-minute message is only for our own wait.
 const GENERATE_FAILURE = {
   no_provider: 'fail.model', model_unavailable: 'fail.model', unavailable: 'fail.model',
   request_rejected: 'fail.rejected', backend_config: 'fail.config', response_too_large: 'fail.too_large',
   invalid_request: 'fail.invalid_request', feed_unavailable: 'fail.feed', internal: 'fail.internal',
-  upstream_timeout: 'fail.timeout', module_unavailable: 'fail.module', invalid_output: 'fail.output',
+  upstream_timeout: 'fail.module', module_unavailable: 'fail.module', invalid_output: 'fail.output',
 } as const
 type GenerateFailureKey = (typeof GENERATE_FAILURE)[keyof typeof GENERATE_FAILURE] | 'fail.generic'
 
@@ -84,6 +86,14 @@ function generateFailureKey(code: string, message: string): GenerateFailureKey {
 
 const EAR_RECHECK_MS = 5000
 const PROGRESS_POLL_MS = 1000
+/**
+ * How long the page waits for one generation before it cancels it. Sin90's
+ * desktop notes give no figure. 30 minutes is the guard the kernel used for the
+ * old synchronous call, so a slow local model gets the same room as before.
+ * Measured by Sin90's own `elapsed_ms` too, so a reopened page counts from the start.
+ */
+const GENERATION_WAIT_LIMIT_MS = 30 * 60_000
+const RUNNING_STAGES = new Set(['fetching', 'distilling'])
 
 const DOMAIN_KEYS = {
   world: 'domain.world',
@@ -145,6 +155,17 @@ function domainLabel(lookup: (key: (typeof DOMAIN_KEYS)[keyof typeof DOMAIN_KEYS
   return key ? lookup(key) : domain
 }
 
+function progressPath(date: string): string {
+  return `/api/v1/sin90/briefings/progress?date=${date}`
+}
+
+async function fetchToday(date: string): Promise<{ view: Briefing | null; empty: boolean; error: string | null }> {
+  const res = await window.agent24.backendProxy({ method: 'GET', path: `/api/v1/sin90/briefings/today?date=${date}` })
+  if (!res.ok) return { view: null, empty: isNoBriefing(res.data), error: isNoBriefing(res.data) ? null : errorMessage(res) }
+  const briefing = readBriefing(res.data)
+  return { view: briefing, empty: briefing === null, error: briefing === null ? errorMessage(res) : null }
+}
+
 /** 每条只占一行，默认显示 5 条（两列，左三右二）；其余点「展开」再看。 */
 const SHOWN = 5
 const DATE_RECHECK_MS = 60_000
@@ -158,6 +179,14 @@ export function BriefingCard() {
   const [empty, setEmpty] = useState(false)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<'generate' | 'play' | null>(null)
+  // The date Sin90 is generating for. Set while the page polls its progress,
+  // including a generation that was already running when the page opened.
+  const [genDate, setGenDate] = useState<string | null>(null)
+  const [outcome, setOutcome] = useState<'cancelled' | 'interrupted' | 'lastCancelled' | null>(null)
+  const userCancelled = useRef(false)
+  const starting = useRef(false)
+  const tRef = useRef(t)
+  tRef.current = t
   const [progress, setProgress] = useState<BriefingProgress | null>(null)
   const [holdSteps, setHoldSteps] = useState(false)
   const [speechAt, setSpeechAt] = useState<string | null>(null)
@@ -179,26 +208,34 @@ export function BriefingCard() {
     let cancelled = false
     setLoading(true)
     void (async () => {
+      let hasBriefing = false
       try {
-        const res = await window.agent24.backendProxy({
-          method: 'GET',
-          path: `/api/v1/sin90/briefings/today?date=${date}`,
-        })
+        const loaded = await fetchToday(date)
         if (cancelled) return
-        if (!res.ok) {
-          setView(null)
-          setEmpty(isNoBriefing(res.data))
-          report(isNoBriefing(res.data) ? null : errorMessage(res))
-          return
-        }
-        const briefing = readBriefing(res.data)
-        setView(briefing)
-        setEmpty(briefing === null)
-        report(briefing === null ? errorMessage(res) : null)
+        setView(loaded.view)
+        setEmpty(loaded.empty)
+        report(loaded.error)
+        hasBriefing = loaded.view !== null
       } catch (caught) {
         if (!cancelled) report(caught instanceof Error ? caught.message : String(caught))
       } finally {
         if (!cancelled) setLoading(false)
+      }
+      // The page may have been closed while Sin90 kept generating: pick it up by date.
+      try {
+        const res = await window.agent24.backendProxy({ method: 'GET', path: progressPath(date) })
+        if (cancelled || starting.current || !res.ok) return
+        const found = readProgress(res.data)
+        if (!found) return
+        if (RUNNING_STAGES.has(found.stage)) {
+          setProgress(found)
+          setHoldSteps(true)
+          setGenDate(date)
+        } else if (found.stage === 'cancelled' && !hasBriefing) {
+          setOutcome('lastCancelled')
+        }
+      } catch {
+        /* no progress to resume */
       }
     })()
     return () => { cancelled = true }
@@ -209,23 +246,64 @@ export function BriefingCard() {
     return () => window.clearInterval(timer)
   }, [])
 
+  // Poll Sin90 until the generation for `genDate` reaches done, failed or cancelled.
   useEffect(() => {
-    if (busy !== 'generate') return
-    let cancelled = false
-    const tick = (): void => {
-      void window.agent24.backendProxy({ method: 'GET', path: '/api/v1/briefings/progress' })
-        .then((res) => {
-          if (!cancelled && res.ok) setProgress(readProgress(res.data))
-        })
-        .catch(() => { /* the generate result still reports the failure */ })
+    if (!genDate) return
+    let stopped = false
+    let inFlight = false
+    const startedAt = Date.now()
+    const finish = (): void => {
+      stopped = true
+      window.clearInterval(timer)
+      setGenDate(null)
     }
-    tick()
-    const timer = window.setInterval(tick, PROGRESS_POLL_MS)
+    const tick = async (): Promise<void> => {
+      if (stopped || inFlight) return
+      inFlight = true
+      try {
+        const res = await window.agent24.backendProxy({ method: 'GET', path: progressPath(genDate) })
+        if (stopped) return
+        const found = res.ok ? readProgress(res.data) : null
+        if (found) setProgress(found)
+        if (found?.stage === 'done') {
+          finish()
+          setHoldSteps(false)
+          const loaded = await fetchToday(genDate)
+          setView(loaded.view)
+          setEmpty(loaded.empty)
+          report(loaded.error)
+          return
+        }
+        if (found?.stage === 'failed') {
+          finish()
+          const code = found.error ?? ''
+          report(tRef.current(generateFailureKey(code, '')), code)
+          return
+        }
+        if (found?.stage === 'cancelled') {
+          finish()
+          setHoldSteps(false)
+          setOutcome(userCancelled.current ? 'cancelled' : 'interrupted')
+          return
+        }
+        if (Math.max(Date.now() - startedAt, found?.elapsed_ms ?? 0) >= GENERATION_WAIT_LIMIT_MS) {
+          finish()
+          report(tRef.current('fail.timeout'), 'timeout')
+          void sin90Write({ op: 'briefingCancel', date: genDate }).catch(() => undefined)
+        }
+      } catch {
+        /* keep polling; the wait limit ends it */
+      } finally {
+        inFlight = false
+      }
+    }
+    const timer = window.setInterval(() => void tick(), PROGRESS_POLL_MS)
+    void tick()
     return () => {
-      cancelled = true
+      stopped = true
       window.clearInterval(timer)
     }
-  }, [busy])
+  }, [genDate])
 
   // AgentEar 可能在这张卡片出现之后才启动或重新配对，所以定时重查附着状态，
   // 不能只在挂载时查一次。
@@ -272,29 +350,46 @@ export function BriefingCard() {
   }
 
   async function generate(): Promise<void> {
+    starting.current = true
+    userCancelled.current = false
     setBusy('generate')
     setHoldSteps(true)
     setProgress(null)
+    setOutcome(null)
     report(null)
     const today = localDate()
     setDate(today)
     try {
       // Through the Sin90 write channel: main attaches the human key Sin90 asks for.
-      const briefing = readBriefing(await sin90Write({ op: 'briefingGenerate', date: today }))
-      setHoldSteps(false)
-      if (!briefing) {
-        setEmpty(true)
+      // Sin90 answers 202 at once (`started`, or `running` when today's is already
+      // under way) and keeps generating; the poll above follows it.
+      const started = await sin90Write({ op: 'briefingGenerate', date: today })
+      const status = (started as { status?: unknown } | null)?.status
+      if (status !== 'started' && status !== 'running') {
+        report(t('fail.generic'))
         return
       }
-      setView(briefing)
-      setEmpty(false)
+      setGenDate(today)
     } catch (caught) {
       const code = caught instanceof WriteFailed ? caught.code : ''
       const message = caught instanceof Error ? caught.message : ''
       const raw = code || (message.includes(' ') ? '' : message)
       report(t(generateFailureKey(code, message)), raw)
     } finally {
+      starting.current = false
       setBusy(null)
+    }
+  }
+
+  async function cancelGenerate(): Promise<void> {
+    if (!genDate) return
+    userCancelled.current = true
+    try {
+      // `cancelled` or `not_running`; either way the next progress poll ends the wait.
+      await sin90Write({ op: 'briefingCancel', date: genDate })
+    } catch (caught) {
+      userCancelled.current = false
+      report(caught instanceof Error ? caught.message : String(caught))
     }
   }
 
@@ -385,13 +480,14 @@ export function BriefingCard() {
 
   function stepStates(): [StepState, StepState, StepState] {
     // After a failed generate, the error decides; a stale progress stage must not.
-    if (busy !== 'generate' && (errorCode || error)) return failedSteps(errorCode)
+    if (!generating && (errorCode || error)) return failedSteps(errorCode)
     if (progress?.stage === 'done') return ['done', 'done', 'done']
     if (progress?.stage === 'distilling') return ['done', 'current', 'pending']
     if (progress?.stage === 'failed') return failedSteps(progress.error ?? errorCode)
     return ['current', 'pending', 'pending']
   }
 
+  const generating = busy === 'generate' || genDate !== null
   const seconds = String(Math.max(0, Math.floor((progress?.stage_elapsed_ms ?? 0) / 1000)))
   const states = stepStates()
   const stepCopy: Array<{ label: string; detail: string | null }> = [
@@ -399,7 +495,10 @@ export function BriefingCard() {
     { label: t('step.distill'), detail: states[1] === 'current' ? t('step.distillWait', { seconds }) : null },
     { label: t('step.save'), detail: null },
   ]
-  const showSteps = busy === 'generate' || holdSteps
+  const showSteps = generating || holdSteps
+  const outcomeText = outcome === 'cancelled' ? t('state.cancelled')
+    : outcome === 'interrupted' ? t('state.interrupted')
+      : outcome === 'lastCancelled' ? t('state.lastCancelled') : null
 
   const reason = view?.reason === 'no_new_items'
     ? t('reason.no_new_items')
@@ -411,11 +510,13 @@ export function BriefingCard() {
   // 折叠时只露五条（两列，左三右二）；播报念到后面时，这五条跟着往下走，保证正在念的那条看得见。
   const playingIndex = view && playingId ? view.items.findIndex((item) => item.id === playingId) : -1
   const windowStart = view && playingIndex >= SHOWN ? Math.min(playingIndex - 1, view.items.length - SHOWN) : 0
-  const canPlay = ear === 'ready' && busy === null && view !== null && (view.opening.trim() !== '' || view.items.length > 0)
+  const canPlay = ear === 'ready' && busy === null && !generating && view !== null && (view.opening.trim() !== '' || view.items.length > 0)
 
   return (
     <Card className="sin90-today-card" title={<>{t('title')}{metaText && <span className="sin90-title-meta">{metaText}</span>}</>} actions={
-      <Button type="button" size="sm" disabled={busy !== null} onClick={() => void generate()}>{t('generate')}</Button>
+      genDate !== null
+        ? <Button type="button" size="sm" onClick={() => void cancelGenerate()}>{t('cancel')}</Button>
+        : <Button type="button" size="sm" disabled={busy !== null} onClick={() => void generate()}>{t('generate')}</Button>
     }>
       {error && <div title={errorCode || undefined}><ErrorNotice message={error} actionLabel={t('dismiss')} onAction={() => { report(null); setHoldSteps(false) }} /></div>}
       {showSteps && (
@@ -432,6 +533,7 @@ export function BriefingCard() {
           })}
         </ol>
       )}
+      {outcomeText && !generating && <p className="sin90-muted" role="status">{outcomeText}</p>}
       {reason && <p className="sin90-muted">{reason}</p>}
       {!loading && empty && !view && !showSteps && <EmptyState description={t('empty')} />}
       {view && view.items.length > 0 && (

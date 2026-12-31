@@ -1,7 +1,7 @@
 {
   "name": "@agent24/desktop",
   "homepage": "https://github.com/iDoris-ai/Agent24",
-  "version": "0.7.15",
+  "version": "0.8.0",
   "private": true,
   "description": "Agent24 Electron desktop shell",
   "author": {
@@ -13,26 +13,24 @@
     "dev": "concurrently --kill-others-on-fail \"pnpm dev:vite\" \"pnpm dev:electron\"",
     "dev:vite": "vite",
     "dev:electron": "wait-on http://localhost:5173 && node scripts/dev-prepare-backend.mjs && pnpm --filter @agent24/data-dir build && tsc -p tsconfig.electron.json && cross-env NODE_ENV=development electron .",
-    "build": "pnpm --filter @agent24/data-dir build && vite build && tsc -p tsconfig.electron.json && node scripts/ensure-open-design-component-dir.mjs",
+    "build": "pnpm --filter @agent24/data-dir build && vite build && tsc -p tsconfig.electron.json",
     "build:rust:debug": "cargo build -p agent24d -p agent24-cli --manifest-path ../../rust/Cargo.toml",
     "build:rust": "cargo build --release -p agent24d -p agent24-cli --manifest-path ../../rust/Cargo.toml",
     "build:rust:documents": "cargo build --release -p agent24-documents --manifest-path ../../rust/Cargo.toml",
     "stage:documents": "bash scripts/stage-documents-module.sh",
     "stage:sin90": "bash scripts/stage-sin90-module.sh",
-    "stage:open-design": "node scripts/stage-open-design-resources.mjs",
     "rebuild:open-design-native": "node scripts/rebuild-open-design-native.mjs",
     "pack:open-design": "node scripts/pack-open-design-component.mjs",
-    "test:stage-open-design": "node --test scripts/stage-open-design-resources.test.mjs",
     "test:pack-open-design": "node --test scripts/pack-open-design-component.test.mjs",
-    "test:open-design-mac-release": "node --test scripts/open-design-mac-release.test.mjs scripts/prepare-open-design-linux-resources.test.mjs scripts/check-open-design-release-asset.test.mjs",
-    "build:mac": "pnpm build:rust && pnpm build:rust:documents && pnpm stage:documents && pnpm stage:sin90 && pnpm stage:idoris && pnpm build && electron-builder --mac",
+    "test:open-design-mac-release": "node --test scripts/open-design-mac-release.test.mjs scripts/prepare-open-design-linux-resources.test.mjs",
+    "build:sysauth": "bash ../../rust/apps/agent24d/helpers/sysauth/build.sh ../../rust/target/release",
+    "build:mac": "pnpm build:rust && pnpm build:sysauth && pnpm build:rust:documents && pnpm stage:documents && pnpm stage:sin90 && node scripts/stage-bundled-components.mjs --lock ../../locks/idoris.lock.json --out .bundled-components --download && pnpm build && electron-builder --mac",
     "build:win": "pnpm build:rust && pnpm build && electron-builder --win",
     "build:linux": "pnpm build:rust && pnpm build && electron-builder --linux",
     "typecheck": "pnpm --filter @agent24/data-dir build && tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.electron.json",
     "test": "pnpm --filter @agent24/data-dir build && node --test scripts/open-design-pin.test.mjs scripts/rebuild-open-design-native.test.mjs && vitest run",
     "test:watch": "vitest",
-    "release:mac": "bash scripts/release-mac.sh",
-    "stage:idoris": "bash scripts/stage-idoris-component.sh"
+    "release:mac": "bash scripts/release-mac.sh"
   },
   "dependencies": {
     "@agent24/api-client": "workspace:*",
@@ -74,15 +72,7 @@
       "assets/tray*.png",
       "package.json"
     ],
-    "extraResources": [
-      {
-        "from": ".open-design-component",
-        "to": ".",
-        "filter": [
-          "**/*"
-        ]
-      }
-    ],
+    "extraResources": [],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "assets/icon.icns",
@@ -97,6 +87,10 @@
         {
           "from": "../../rust/target/release/agent24",
           "to": "backend/agent24"
+        },
+        {
+          "from": "../../rust/target/release/agent24-sysauth",
+          "to": "backend/agent24-sysauth"
         },
         {
           "from": ".documents-module",
@@ -114,10 +108,10 @@
           ]
         },
         {
-          "from": ".idoris-component",
-          "to": "idoris-component",
+          "from": ".bundled-components",
+          "to": "components",
           "filter": [
-            "idoris-*.tar.gz"
+            "*.tar.gz"
           ]
         },
         {
@@ -136,6 +130,7 @@
       "binaries": [
         "Contents/Resources/backend/agent24d",
         "Contents/Resources/backend/agent24",
+        "Contents/Resources/backend/agent24-sysauth",
         "Contents/Resources/documents-module/bin/agent24-documents",
         "Contents/Resources/documents-module/bin/agent24-documents-pdfkit",
         "Contents/Resources/sin90-module/bin/sin90"

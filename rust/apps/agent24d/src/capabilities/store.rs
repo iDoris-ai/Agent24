@@ -19,6 +19,7 @@ pub(crate) const DENY_AUDIT_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Clone)]
 pub(crate) struct Record {
     pub(crate) claims: CapabilityClaims,
+    pub(crate) bridge_runs: Option<crate::events::BridgeRuns>,
     pub(crate) revoked: bool,
     /// Set before the `Revoked` row is written, and left set when that write
     /// fails. Cleared only after the row is stored. A caller that sees it
@@ -28,10 +29,11 @@ pub(crate) struct Record {
 
 impl Record {
     pub(crate) fn expired(&self, now: super::types::UnixSeconds) -> bool {
-        // Shell tokens stay on their own monotonic deadline. A wall-clock
-        // jump must not expire them (`daily_token_ttl_ignores_wall_clock_jumps`).
+        // Ordinary shells use only the monotonic deadline. For long-lived
+        // ACP/MCP bridges, also count time asleep on macOS.
         if let Some(claims) = self.claims.first_party.as_ref() {
-            return tokio::time::Instant::now() >= claims.deadline;
+            return tokio::time::Instant::now() >= claims.deadline
+                || (claims.peer.bridge.is_some() && now >= self.claims.expires_at);
         }
         // Bridge tokens die when either clock says so. `Instant` does not
         // move while macOS is asleep, so `expires_at` covers that gap. A
@@ -146,6 +148,15 @@ impl CapabilityStore {
             .map(|record| record.claims.clone())
     }
 
+    pub(crate) fn bridge_runs(&self, capability_id: &str) -> Option<crate::events::BridgeRuns> {
+        let state = self.shared.state.lock().ok()?;
+        state
+            .records
+            .get(state.ids.get(capability_id)?)?
+            .bridge_runs
+            .clone()
+    }
+
     pub(crate) fn insert(
         &self,
         claims: CapabilityClaims,
@@ -172,6 +183,11 @@ impl CapabilityStore {
         state.records.insert(
             digest,
             Record {
+                bridge_runs: claims
+                    .first_party
+                    .as_ref()
+                    .is_some_and(|c| c.peer.bridge.is_some())
+                    .then(crate::events::BridgeRuns::default),
                 claims: claims.clone(),
                 revoked: false,
                 revoke_audit_pending: false,

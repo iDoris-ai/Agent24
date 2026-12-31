@@ -9,13 +9,15 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell, typ
 import { themeSourceOf } from '../window-glass'
 import { createNavPrefsStore } from '../nav-prefs'
 import { createChatHistoryStore, parseChatHistoryRecord } from '../chat-history'
+import type { createDesktopHistory } from '../chat-history-sessions'
 import { reconcileChatHistory } from '../chat-history-reconcile'
 import { withDocumentsDelegation } from '../documents-delegation'
 import { daemonCliEndpoint, daemonConnection, daemonElevation, getBackendEndpoint, getDaemonStartupFailure } from '../backend-manager'
 import { tryDataDir } from '../data-dir'
 import { revealDaemonLog } from '../startup-log'
 import { startupSnapshot } from '../../shared/startup-gate'
-import { findAllowedRoute, proxyError, timeoutFor, withKnowledgeBinding } from '../backend-proxy'
+import { admitProxyRequest, proxyError, timeoutFor, withKnowledgeBinding } from '../backend-proxy'
+import { daemonModuleOperations } from '../daemon-module-operations'
 import { openChatStream } from '../chat-stream'
 import { daemonFloorReader } from '../knowledge-entry-floor'
 import { defaultPublicWebExec, installedAgentReach, parsePublicWebSearchInput, searchPublicWeb } from '../public-web-search'
@@ -442,16 +444,28 @@ function sensitiveReadDir(dir: string): boolean {
     || ['.ssh', '.gnupg', '.aws', 'Library/Keychains'].some(name => fs.existsSync(path.join(dir, name)))
 }
 
+/** A module name safe to splice into `/api/v1/modules/<name>/…` and to show in a
+ *  dialog: no `/`, `.`, or `%`. The same alphabet the daemon accepts. */
+const MODULE_NAME = /^[a-z0-9_-]{1,64}$/
+
 async function changeReadDir(event: IpcMainInvokeEvent, method: 'PUT' | 'DELETE', args: unknown[]): Promise<ModuleReadDirResult> {
-  if (args.length !== 1 || args[0] !== 'sin90') return { code: 'invalid_request' }
-  const route = '/api/v1/modules/sin90/read-dir'
+  const name = args.length === 1 ? args[0] : undefined
+  if (typeof name !== 'string' || !MODULE_NAME.test(name)) return { code: 'invalid_request' }
+  // A grant needs an installed, enabled module. A revoke is forwarded for any
+  // well-formed name: the daemon removes a grant from a disabled module too, and
+  // answers an unknown one itself.
+  if (method === 'PUT') {
+    const modules = await daemonModuleOperations.list()
+    if (!modules?.some((mod) => mod.name === name && mod.enabled)) return { code: 'invalid_request' }
+  }
+  const route = `/api/v1/modules/${name}/read-dir`
   const result = await exclusive(async () => {
     if (method === 'DELETE') {
-      if (!await confirmNative(event, mt('readDir.revoke'), '')) return cancelled()
+      if (!await confirmNative(event, mt('readDir.revoke', { module: name }), '')) return cancelled()
       return proxyToBackend({ method, path: route })
     }
     const win = BrowserWindow.fromWebContents(event.sender)
-    const options: Electron.OpenDialogOptions = { title: mt('readDir.pick'), properties: ['openDirectory'] }
+    const options: Electron.OpenDialogOptions = { title: mt('readDir.pick', { module: name }), properties: ['openDirectory'] }
     let picked: Electron.OpenDialogReturnValue
     try {
       picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
@@ -468,7 +482,7 @@ async function changeReadDir(event: IpcMainInvokeEvent, method: 'PUT' | 'DELETE'
       return invalidRequest('invalid directory')
     }
     const detail = sensitiveReadDir(dir) ? mt('readDir.warning') : ''
-    if (!await confirmNative(event, mt('readDir.grant', { dir }), detail)) return cancelled()
+    if (!await confirmNative(event, mt('readDir.grant', { module: name, dir }), detail)) return cancelled()
     return proxyToBackend({ method, path: route, body: { dir } })
   })
   const data = result.data as { dir?: unknown; error?: { code?: unknown } } | null
@@ -497,6 +511,7 @@ function isKnowledgeOnboardRun(input: unknown): input is { localOnly: boolean } 
 }
 
 export function registerIpcHandlers(options: {
+  history?: ReturnType<typeof createDesktopHistory>
   /** A3: every handler below is registered through this (sender validation). */
   guard: IpcGuard
   /** The Knowledge settings, once main has built them. */
@@ -594,22 +609,29 @@ export function registerIpcHandlers(options: {
   const navPrefs = () => createNavPrefsStore(app.getPath('userData'))
   handle(IpcChannels.NavPrefsGet, () => navPrefs().get())
   handle(IpcChannels.NavPrefsSet, (_event, value: unknown) => navPrefs().set(value))
-  const chatHistory = () => createChatHistoryStore(app.getPath('userData'))
-  handle(IpcChannels.ChatHistoryList, () => chatHistory().list())
-  handle(IpcChannels.ChatHistoryGet, (_event, id: unknown) => chatHistory().get(id))
+  const chatHistory = () => options.history?.local() ?? createChatHistoryStore(app.getPath('userData'))
+  const conversations = () => options.history ?? chatHistory()
+  handle(IpcChannels.ChatHistoryKernel, () => options.history?.kernel() ?? false)
+  handle(IpcChannels.ChatHistoryList, () => conversations().list())
+  handle(IpcChannels.ChatHistoryGet, (_event, id: unknown) => conversations().get(id))
   let chatMismatches = 0
   handle(IpcChannels.ChatHistoryReconcile, async (_event, record: unknown) => {
+    if (await options.history?.kernel()) return
     const count = await reconcileChatHistory(parseChatHistoryRecord(record))
     chatMismatches += count
   })
   handle(IpcChannels.ChatHistoryMismatchCount, () => chatMismatches)
-  handle(IpcChannels.ChatHistorySearch, (_event, query: unknown) => chatHistory().search(query))
+  handle(IpcChannels.ChatHistorySearch, (_event, query: unknown) => conversations().search(query))
   handle(IpcChannels.ChatHistorySave, (_event, record: unknown) => chatHistory().save(record))
-  handle(IpcChannels.ChatHistoryDelete, (_event, id: unknown) => chatHistory().delete(id))
-  handle(IpcChannels.ChatHistoryClear, () => chatHistory().clear())
+  handle(IpcChannels.ChatHistoryAppend, (_event, record: unknown) => {
+    if (!options.history) throw new Error('Kernel unavailable')
+    return options.history.append(record)
+  })
+  handle(IpcChannels.ChatHistoryDelete, (_event, id: unknown) => conversations().delete(id))
+  handle(IpcChannels.ChatHistoryClear, () => conversations().clear())
   handle(IpcChannels.ChatHistorySetTitle, (_event, id: unknown, title: unknown, source: unknown) =>
-    chatHistory().setTitle(id, title, source))
-  handle(IpcChannels.ChatHistoryOrganize, (_event, id: unknown, patch: unknown) => chatHistory().organize(id, patch))
+    conversations().setTitle(id, title, source))
+  handle(IpcChannels.ChatHistoryOrganize, (_event, id: unknown, patch: unknown) => conversations().organize(id, patch))
   handle(IpcChannels.ChatHistoryPromoteRun, (_event, id: unknown, runId: unknown) => chatHistory().promoteRun(id, runId))
   handle(IpcChannels.ChatHistoryMarkSeen, (_event, id: unknown) => chatHistory().markSeen(id))
   handle(IpcChannels.ScheduleConversation, (_event, scheduleId: unknown) =>
@@ -691,20 +713,14 @@ export function registerIpcHandlers(options: {
     const started = performance.now()
     const result = await searchPublicWeb(parsed, {
       executable: installedAgentReach(homedir()),
-      history: (sessionId) => {
-        try {
-          return chatHistory().get(sessionId)
-        } catch {
-          return null
-        }
-      },
+      history: (sessionId) => conversations().get(sessionId),
       reader: daemonFloorReader(),
       execFile: defaultPublicWebExec(),
     })
     console.info('[public-web-search]', { elapsed_ms: Math.round(performance.now() - started), result: result.ok ? 'ok' : result.reason })
     return result
   })
-  handle(IpcChannels.BackendProxy, (_event, req: unknown) => {
+  handle(IpcChannels.BackendProxy, async (_event, req: unknown) => {
     if (!isBackendProxyRequest(req)) {
       return proxyError('forbidden', 'valid method and absolute path required')
     }
@@ -722,11 +738,10 @@ export function registerIpcHandlers(options: {
         data: { error: { code: 'presence_channel_private', message: 'The presence channel is not reachable from the renderer' } },
       }
     }
-    // A1: only allowlisted (method, path-template) pairs are forwarded.
-    const route = findAllowedRoute(req.method, req.path)
-    if (!route) {
-      return proxyError('forbidden', `${req.method} ${req.path.split('?')[0]} is not available through the renderer proxy`)
-    }
+    // A1: allowlisted kernel routes, and what the owning module declares.
+    const admitted = await admitProxyRequest(req.method, req.path, daemonModuleOperations)
+    if (!admitted.ok) return admitted.response
+    const route = admitted.route
     // M1: starting or stopping the service while a backup, restore or unlock is
     // in flight would pull the daemon from under it.
     if (sensitiveBusy && req.method === 'POST' && /^\/api\/v1\/comm\/daemon\/(start|stop)$/.test(route.template)) {

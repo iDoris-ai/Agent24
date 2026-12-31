@@ -286,16 +286,16 @@ impl RunManager {
         ))
     }
 
-    /// Expire a session's memory (inbound text retention) under the session's
+    /// Purge a session's memory for expiry or explicit deletion under its
     /// lock; `None` when this manager has no session memory. See
     /// [`SessionMemory::purge_session`].
     pub async fn purge_session_memory(
         &self,
         session_id: &str,
-        not_after: &str,
+        mode: agent24_memory::session_log::SessionPurgeMode<'_>,
     ) -> Option<agent24_memory::Result<agent24_memory::session_log::SessionPurge>> {
         let memory = self.memory.as_ref()?;
-        Some(memory.purge_session(session_id, not_after).await)
+        Some(memory.purge_session(session_id, mode).await)
     }
 
     /// M1-T12: the SAME post-answer commit `drive_new`'s run loop performs
@@ -303,7 +303,7 @@ impl RunManager {
     /// `/api/v1/chat` surface. `source: "chat"` distinguishes this turn's
     /// provenance from the agent loop's `"agent_loop"` in the audit trail.
     /// Trust is `UserSaid` unless the session channel is an inbound source
-    /// ([`INBOUND_SOURCE_CHANNELS`]) or one of its runs is linked in
+    /// ([`Self::inbound_source_channel`]) or one of its runs is linked in
     /// `inbound_runs`. A missing session row has no inbound channel, so it
     /// stays `UserSaid`. Any other channel (`desktop`, `cli`, `tui`,
     /// `creative`, or an unknown name) is the account owner. A failed lookup
@@ -356,23 +356,31 @@ impl RunManager {
         let Some(session) = self.store.get_session(session_id).await? else {
             return Ok(false);
         };
-        if Self::inbound_source_channel(&session.channel) {
+        if self.inbound_source_channel(&session.channel) {
             return Ok(true);
         }
         self.store.session_has_inbound_run(session_id).await
     }
 
-    /// Session channels that name an inbound source. Same set as `agent24d`'s
-    /// X11-2f route allowlist `ALLOWLIST_SOURCES`
-    /// (`rust/apps/agent24d/src/inbound/routes.rs`): `hyphae`, `wechat`,
-    /// `remote`. `scheduler` and `self` are not on that list. A channel
-    /// outside this set is the person at this machine unless `inbound_runs`
-    /// links one of the session's runs. Inbound start uses the source name
-    /// as the session channel and refuses a name that is not in this set.
-    pub const INBOUND_SOURCE_CHANNELS: &[&str] = &["hyphae", "wechat", "remote"];
+    /// Session channels that name an inbound source. The host passes the same
+    /// set as its inbound route allowlist (`agent24d`'s `inbound::sources`:
+    /// built-in channels plus modules whose lock declares inbound messages);
+    /// `scheduler` and `self` are not in it. A channel outside this set is the
+    /// person at this machine unless `inbound_runs` links one of the session's
+    /// runs. Inbound start uses the source name as the session channel and
+    /// refuses a name that is not in this set. Set once; a second call is
+    /// ignored and returns `false`.
+    pub fn set_inbound_source_channels(&self, channels: impl IntoIterator<Item = String>) -> bool {
+        self.inbound_channels
+            .set(channels.into_iter().collect())
+            .is_ok()
+    }
 
-    pub(crate) fn inbound_source_channel(channel: &str) -> bool {
-        Self::INBOUND_SOURCE_CHANNELS.contains(&channel)
+    /// Whether `channel` is one of [`Self::set_inbound_source_channels`].
+    pub fn inbound_source_channel(&self, channel: &str) -> bool {
+        self.inbound_channels
+            .get()
+            .is_some_and(|set| set.iter().any(|known| known == channel))
     }
 
     /// K1-6b.4b (ADR-K1-02 §2.1.1 item 4): the classification a memory

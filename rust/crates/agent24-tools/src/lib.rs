@@ -474,6 +474,10 @@ impl ModuleInvocationCapability {
 pub struct ToolInvocation {
     module: Option<Arc<ModuleInvocationCapability>>,
     approval: ApprovalBinding,
+    /// D③-S2: the definition fingerprint the decision to run this call was
+    /// made on (the gate's, an override's, or a durable approval's). `None`
+    /// when the registry did not record one.
+    decided_definition: Option<String>,
 }
 
 impl ToolInvocation {
@@ -481,12 +485,23 @@ impl ToolInvocation {
         Self {
             module: None,
             approval: ApprovalBinding::NotAsked,
+            decided_definition: None,
         }
+    }
+
+    /// The definition fingerprint this call was approved or allowed under,
+    /// when the registry recorded one. A tool whose definition can change
+    /// while the call waits compares it with its definition right before it
+    /// runs, and refuses on a difference.
+    #[must_use]
+    pub fn decided_definition(&self) -> Option<&str> {
+        self.decided_definition.as_deref()
     }
 
     fn module(owner_token: ModuleToolOwnerToken) -> Result<Self, ToolError> {
         Ok(Self {
             approval: ApprovalBinding::NotAsked,
+            decided_definition: None,
             module: Some(Arc::new(ModuleInvocationCapability {
                 owner_token,
                 attempt_id: fresh_attempt_id()?,
@@ -619,7 +634,12 @@ pub trait ApprovalGate: Send + Sync {
 /// but never relaxed below its configured class, so L-APPR-5 cannot be skipped.
 pub trait RiskOverrides: Send + Sync {
     /// The user's class for `tool_name`, or `None` to keep the declared one.
-    fn resolve(&self, tool_name: &str) -> Option<RiskClass>;
+    ///
+    /// `definition_fingerprint` is the tool's [`Tool::definition_fingerprint`]
+    /// (D③-S1). For a tool that has one, a rule applies only if the user
+    /// confirmed it for this tool at this fingerprint; a rule that matches
+    /// the name alone must answer `None`.
+    fn resolve(&self, tool_name: &str, definition_fingerprint: Option<&str>) -> Option<RiskClass>;
 }
 
 /// Fail-closed default: everything needing approval is denied.
@@ -719,6 +739,16 @@ pub trait Tool: Send + Sync {
     /// eventually bind a grant to the wrong field, and the failure mode of that
     /// mistake is a standing authorisation the user never meant to give.
     fn target_arg(&self) -> Option<String> {
+        None
+    }
+
+    /// A digest of everything that defines this tool for the person who
+    /// authorises it (D③-S1), for a tool whose definition is supplied from
+    /// outside and can change between starts. A standing grant, a risk
+    /// override and a parked approval given to such a tool hold only while
+    /// this stays the same. `None` (the default) for tools the host defines:
+    /// their authorisations are matched as they always were.
+    fn definition_fingerprint(&self) -> Option<String> {
         None
     }
 
@@ -2068,7 +2098,7 @@ impl ToolRegistry {
         let Some(over) = self
             .overrides
             .as_ref()
-            .and_then(|o| o.resolve(&info.name))
+            .and_then(|o| o.resolve(&info.name, info.definition_fingerprint.as_deref()))
             .filter(|o| *o != declared)
         else {
             return declared;
@@ -2122,8 +2152,40 @@ impl ToolRegistry {
                 let info = t.info();
                 let effective = self.effective_risk(&info);
                 ToolInfo::new(info.name, info.source, info.description, effective)
+                    .with_definition_fingerprint(info.definition_fingerprint)
             })
             .collect()
+    }
+
+    /// The current definition fingerprint of `name` (D③-S1): `None` when it
+    /// is not registered or is a tool that has none.
+    pub fn tool_definition_fingerprint(&self, name: &str) -> Option<String> {
+        self.tool_of(name.trim())
+            .and_then(|tool| tool.definition_fingerprint())
+    }
+
+    /// Every registered tool that has a definition fingerprint, as
+    /// `(name, fingerprint)`, by name.
+    pub fn fingerprinted_tools(&self) -> Vec<(String, String)> {
+        self.each_tool()
+            .iter()
+            .filter_map(|tool| Some((tool.info().name, tool.definition_fingerprint()?)))
+            .collect()
+    }
+
+    /// Whether an approval asked when `name` had the fingerprint `approved`
+    /// still covers the tool as it is now (D③-S1). A tool without a
+    /// fingerprint is always covered. Otherwise the two must be equal: the
+    /// human approved a definition, and a different one was not approved.
+    pub fn check_approved_definition(
+        &self,
+        name: &str,
+        approved: Option<&str>,
+    ) -> Result<(), ToolError> {
+        match self.tool_definition_fingerprint(name) {
+            Some(current) if approved != Some(current.as_str()) => Err(ToolError::ApprovalStale),
+            _ => Ok(()),
+        }
     }
 
     /// Tools advertised to the model: whitelisted AND executable. Without an
@@ -2322,7 +2384,8 @@ impl ToolRegistry {
             declared.source,
             declared.description,
             effective,
-        );
+        )
+        .with_definition_fingerprint(declared.definition_fingerprint);
         if ctx.schedule_id().is_some() && tool.external_effect() {
             let binding = tool.approval_binding(ctx, cancel).await?;
             return Err(ToolError::DraftRequired(binding));
@@ -2386,7 +2449,8 @@ impl ToolRegistry {
             }
 
             // 4. execute under the tool's budget, cancellable at any point
-            match Self::run_budgeted(&tool, &call_ctx, input, cancel, approval).await {
+            let decided = info.definition_fingerprint.clone();
+            match Self::run_budgeted(&tool, &call_ctx, input, cancel, approval, decided).await {
                 Err(ToolError::ApprovalStale) if effective.requires_approval() => {}
                 Err(ToolError::ApprovalStale) => {
                     return Err(ToolError::Denied(format!("tool {name} was never approved")));
@@ -2421,7 +2485,24 @@ impl ToolRegistry {
         input: &Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<String, ToolError> {
-        self.execute_bound(name, ctx, input, cancel, None).await
+        self.execute_bound(name, ctx, input, cancel, None, None)
+            .await
+    }
+
+    /// [`Self::execute_preapproved`] for an approval recorded with the
+    /// definition fingerprint `approved` (D③-S1): the tool is told which
+    /// definition was approved, so one that changes while the call waits
+    /// refuses to run (D③-S2).
+    pub async fn execute_preapproved_definition(
+        &self,
+        name: &str,
+        ctx: &ToolContext,
+        input: &Map<String, Value>,
+        cancel: &CancellationToken,
+        approved: Option<&str>,
+    ) -> Result<String, ToolError> {
+        self.execute_bound(name, ctx, input, cancel, None, approved.map(str::to_owned))
+            .await
     }
 
     pub async fn execute_bound(
@@ -2431,6 +2512,7 @@ impl ToolRegistry {
         input: &Map<String, Value>,
         cancel: &CancellationToken,
         draft: Option<agent24_store::DraftBinding>,
+        decided_definition: Option<String>,
     ) -> Result<String, ToolError> {
         let name = name.trim();
         let tool = self
@@ -2456,7 +2538,7 @@ impl ToolRegistry {
         let binding = draft
             .and_then(agent24_store::DraftBinding::into_authorization_ref)
             .map_or(ApprovalBinding::Unbound, ApprovalBinding::Bound);
-        Self::run_budgeted(&tool, &call_ctx, input, cancel, binding).await
+        Self::run_budgeted(&tool, &call_ctx, input, cancel, binding, decided_definition).await
     }
 
     /// Restore grant side-effects for a durable approval without asking again.
@@ -2488,7 +2570,8 @@ impl ToolRegistry {
             declared.source,
             declared.description,
             effective,
-        );
+        )
+        .with_definition_fingerprint(declared.definition_fingerprint);
         let standing_target = tool
             .target_arg()
             .and_then(|arg| input.get(&arg).and_then(Value::as_str))
@@ -2515,6 +2598,7 @@ impl ToolRegistry {
         input: &Map<String, Value>,
         cancel: &CancellationToken,
         approval: ApprovalBinding,
+        decided_definition: Option<String>,
     ) -> Result<String, ToolError> {
         if let Some(guard) = &ctx.execution_guard {
             guard.permit().await.map_err(ToolError::Denied)?;
@@ -2523,6 +2607,7 @@ impl ToolRegistry {
         // Authorization receives only the reusable ToolContext.
         let mut invocation = tool.prepare_invocation(ctx)?;
         invocation.approval = approval;
+        invocation.decided_definition = decided_definition;
         let budget = tool.timeout();
         const CANCELLATION_SETTLE_GRACE: Duration = Duration::from_secs(5);
         const INTERRUPTED_AUDIT_BUDGET: Duration = Duration::from_secs(5);
@@ -2900,7 +2985,7 @@ mod tests {
 
     struct FixedOverride(&'static str, RiskClass);
     impl RiskOverrides for FixedOverride {
-        fn resolve(&self, tool_name: &str) -> Option<RiskClass> {
+        fn resolve(&self, tool_name: &str, _: Option<&str>) -> Option<RiskClass> {
             (tool_name == self.0).then_some(self.1)
         }
     }
@@ -3709,5 +3794,174 @@ mod tests {
         let kept_names: Vec<&str> = kept.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(kept_names, ["fs_read", "fs_write"]);
         assert_eq!(withheld, ["shell_exec", "http_fetch"]);
+    }
+
+    // ── D③-S1: tools whose definition has a fingerprint ──────────────────────
+
+    /// An external tool with a definition fingerprint, as `McpTool` is.
+    struct Fingerprinted(&'static str);
+    #[async_trait]
+    impl Tool for Fingerprinted {
+        fn requires_outbound_policy(&self) -> bool {
+            false
+        }
+        fn info(&self) -> ToolInfo {
+            ToolInfo::new("mcp_fx_post", "mcp", "post", RiskClass::External)
+                .with_definition_fingerprint(Some(self.0.to_owned()))
+        }
+        fn parameters(&self) -> Value {
+            serde_json::json!({"type":"object"})
+        }
+        fn definition_fingerprint(&self) -> Option<String> {
+            Some(self.0.to_owned())
+        }
+        async fn call(
+            &self,
+            _: &ToolContext,
+            _: &Map<String, Value>,
+            _: &CancellationToken,
+        ) -> Result<String, ToolError> {
+            Ok("ran".to_owned())
+        }
+    }
+
+    /// Relaxes `mcp_fx_post` to `read` at one fingerprint, and records every
+    /// fingerprint it is asked about.
+    struct BoundOverride {
+        confirmed: &'static str,
+        asked: std::sync::Mutex<Vec<(String, Option<String>)>>,
+    }
+    impl RiskOverrides for BoundOverride {
+        fn resolve(&self, tool_name: &str, fingerprint: Option<&str>) -> Option<RiskClass> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((tool_name.to_owned(), fingerprint.map(str::to_owned)));
+            (fingerprint == Some(self.confirmed)).then_some(RiskClass::Read)
+        }
+    }
+
+    struct SeenByGate(std::sync::Mutex<Vec<Option<String>>>);
+    #[async_trait]
+    impl ApprovalGate for SeenByGate {
+        async fn check(
+            &self,
+            info: &ToolInfo,
+            _: &ToolContext,
+            _: &Map<String, Value>,
+            _: Option<&str>,
+            _: &CancellationToken,
+        ) -> GateDecision {
+            self.0
+                .lock()
+                .unwrap()
+                .push(info.definition_fingerprint.clone());
+            GateDecision::Allow
+        }
+    }
+
+    /// The registry hands the tool's fingerprint to the override set, and the
+    /// class follows: `read` at the confirmed definition, the declared
+    /// `external` (so the gate is asked, and told the fingerprint) at another.
+    #[tokio::test]
+    async fn a_fingerprinted_tool_is_resolved_and_gated_with_its_fingerprint() {
+        for (current, relaxed) in [("sha256:one", true), ("sha256:two", false)] {
+            let overrides = Arc::new(BoundOverride {
+                confirmed: "sha256:one",
+                asked: std::sync::Mutex::new(Vec::new()),
+            });
+            let gate = Arc::new(SeenByGate(std::sync::Mutex::new(Vec::new())));
+            let reg = ToolRegistry::new()
+                .with(Arc::new(Fingerprinted(current)))
+                .with_risk_overrides(overrides.clone())
+                .with_gate(gate.clone());
+            assert_eq!(
+                reg.tool_risk_class("mcp_fx_post"),
+                Some(if relaxed {
+                    RiskClass::Read
+                } else {
+                    RiskClass::External
+                })
+            );
+            assert_eq!(
+                reg.list()[0].definition_fingerprint.as_deref(),
+                Some(current)
+            );
+            assert_eq!(
+                reg.fingerprinted_tools(),
+                vec![("mcp_fx_post".to_owned(), current.to_owned())]
+            );
+            reg.dispatch(
+                "mcp_fx_post",
+                &ctx(),
+                &Map::new(),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            let seen = gate.0.lock().unwrap().clone();
+            if relaxed {
+                assert!(seen.is_empty(), "a read tool is not gated");
+            } else {
+                assert_eq!(seen, vec![Some(current.to_owned())]);
+            }
+            assert!(
+                overrides
+                    .asked
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|(name, fp)| name == "mcp_fx_post" && fp.as_deref() == Some(current))
+            );
+        }
+    }
+
+    /// An approval shown for one definition does not cover another.
+    #[test]
+    fn an_approval_covers_only_the_definition_it_was_asked_for() {
+        let reg = ToolRegistry::new().with(Arc::new(Fingerprinted("sha256:two")));
+        assert!(
+            reg.check_approved_definition("mcp_fx_post", Some("sha256:two"))
+                .is_ok()
+        );
+        for approved in [Some("sha256:one"), None] {
+            assert!(matches!(
+                reg.check_approved_definition("mcp_fx_post", approved),
+                Err(ToolError::ApprovalStale)
+            ));
+        }
+    }
+
+    /// Regression: builtin and module tools have no fingerprint, none reaches
+    /// the override set or the wire, and their approvals are never void for
+    /// that reason.
+    #[tokio::test]
+    async fn builtin_and_module_tools_have_no_fingerprint_and_resolve_by_name() {
+        let overrides = Arc::new(BoundOverride {
+            confirmed: "sha256:one",
+            asked: std::sync::Mutex::new(Vec::new()),
+        });
+        let reg = ToolRegistry::builtin(std::env::temp_dir())
+            .with(module_fixture("sample", "write", RiskClass::WriteLocal).await)
+            .with_risk_overrides(overrides.clone());
+        assert!(reg.fingerprinted_tools().is_empty());
+        let listed = reg.list();
+        assert!(listed.iter().any(|info| info.source == "builtin"));
+        assert!(listed.iter().any(|info| info.source == "module"));
+        for info in &listed {
+            assert_eq!(info.definition_fingerprint, None, "{}", info.name);
+            assert!(
+                serde_json::to_value(info)
+                    .unwrap()
+                    .get("definition_fingerprint")
+                    .is_none()
+            );
+            for approved in [None, Some("sha256:anything")] {
+                assert!(reg.check_approved_definition(&info.name, approved).is_ok());
+            }
+        }
+        let asked = overrides.asked.lock().unwrap();
+        assert!(!asked.is_empty());
+        assert!(asked.iter().all(|(_, fingerprint)| fingerprint.is_none()));
     }
 }

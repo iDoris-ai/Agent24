@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useT } from '../../i18n'
-import { getStatus, type IdorisStatus } from '../../components/idoris/api'
+import { localChatModelIds } from '../../components/idoris/api'
+import type { ComponentView } from '../../components/componentApi'
 import { idorisMessages } from '../../components/idoris/IdorisPanel.i18n'
+import { gatewayLabelKey, gatewayTone } from '../../components/idoris/setupHint'
 import { settingsMessages } from '../Settings.i18n'
 import { isChatModelId } from './chatModels'
 import { CHAT_DEFAULT_MODEL_EVENT } from '../../shell-status'
@@ -10,29 +12,6 @@ import { Icon } from '../../components/Icon'
 import { Badge } from '../../ui'
 import { SettingRow, SettingsCard, SettingsGroup, SettingsNotice } from './parts'
 
-const IDORIS_STATE: Record<IdorisStatus['state'], 'state.not_installed' | 'state.not_configured' | 'state.stopped' | 'state.starting' | 'state.recovering' | 'state.running' | 'state.failed' | 'state.instance_conflict'> = {
-  not_installed: 'state.not_installed',
-  not_configured: 'state.not_configured',
-  stopped: 'state.stopped',
-  starting: 'state.starting',
-  degraded: 'state.recovering',
-  running: 'state.running',
-  failed: 'state.failed',
-  instance_conflict: 'state.instance_conflict',
-}
-
-// The status as a tag: state colour on a neutral ground, never gold.
-const IDORIS_TONE: Record<IdorisStatus['state'], 'neutral' | 'success' | 'warning' | 'danger'> = {
-  not_installed: 'neutral',
-  not_configured: 'neutral',
-  stopped: 'neutral',
-  starting: 'warning',
-  degraded: 'warning',
-  running: 'success',
-  failed: 'danger',
-  instance_conflict: 'danger',
-}
-
 const REASONS = {
   tier_below_16gib: 'models.reason.tier_below_16gib',
   tier_16_48gib: 'models.reason.tier_16_48gib',
@@ -40,23 +19,25 @@ const REASONS = {
   tier_64gib_plus: 'models.reason.tier_64gib_plus',
   fallback_does_not_fit: 'models.reason.fallback_does_not_fit',
   insufficient_memory: 'models.reason.insufficient_memory',
-  idoris_unavailable: 'models.reason.idoris_unavailable',
 } satisfies Record<string, keyof typeof settingsMessages.en>
 
 function isObject(data: unknown): data is Record<string, unknown> {
   return data !== null && typeof data === 'object' && !Array.isArray(data)
 }
 
-function localChatModelIds(data: unknown): string[] | null {
-  if (!isObject(data) || !Array.isArray(data.models)) return null
-  return data.models.flatMap((entry: unknown) =>
-    isObject(entry) && typeof entry.omlx_id === 'string' && (entry.kind === 'chat' || entry.kind === 'vision') ? [entry.omlx_id] : [])
-}
-
 type Recommendation = { modelId: string; installed: boolean; sizeBytes: number | null; reason: string }
 
+/** iDoris is the only source of a recommendation. While it is not serving the
+ *  daemon says so (`starting` / `unavailable`) and names no model. */
+export type RecommendationPending = 'starting' | 'unavailable'
+
+export function recommendationPending(data: unknown): RecommendationPending | null {
+  if (!isObject(data)) return null
+  return data.status === 'starting' || data.status === 'unavailable' ? data.status : null
+}
+
 function parseRecommendation(data: unknown): Recommendation | null {
-  if (!isObject(data) || !isObject(data.recommendation)) return null
+  if (!isObject(data) || data.status !== 'ready' || !isObject(data.recommendation)) return null
   const rec = data.recommendation
   if (typeof rec.model_id !== 'string' || typeof rec.installed !== 'boolean' || typeof rec.reason !== 'string') return null
   return {
@@ -78,20 +59,20 @@ function chatModelIds(data: unknown): { ids: string[]; defaultModel: string } {
 }
 
 /** Models tab: the chat-model list and the default come only from the daemon.
- *  iDoris status is read-only. Custom upstreams are iDoris's (ID-4). */
+ *  Custom upstreams are managed by iDoris (ID-4). */
 export function ModelServiceSettings(): JSX.Element {
   const t = useT(settingsMessages)
   const idorisT = useT(idorisMessages)
   const [models, setModels] = useState<string[]>([])
   const [recommendation, setRecommendation] = useState<Recommendation | null>(null)
+  const [pending, setPending] = useState<RecommendationPending | null>(null)
   const [active, setActive] = useState('')
   const [daemonOffline, setDaemonOffline] = useState(true)
   const [saveError, setSaveError] = useState(false)
   // The daemon rebinds iDoris and waits for the model: up to minutes for a large one, and it
   // answers 409 to a second change meanwhile. One at a time, and say so.
   const [saving, setSaving] = useState<string | null>(null)
-  const [idorisState, setIdorisState] = useState<IdorisStatus['state'] | null>(null)
-  const [idorisUnavailable, setIdorisUnavailable] = useState(false)
+  const [gateway, setGateway] = useState<ComponentView | null>(null)
 
   useEffect(() => { void load() }, [])
 
@@ -109,6 +90,7 @@ export function ModelServiceSettings(): JSX.Element {
         proxy({ method: 'GET', path: '/api/v1/models/recommendation?role=chat' }).catch(() => null),
       ])
       setRecommendation(recommended?.ok ? parseRecommendation(recommended.data) : null)
+      setPending(recommended?.ok ? recommendationPending(recommended.data) : null)
       if (!res.ok) {
         setDaemonOffline(true)
         setModels([])
@@ -121,14 +103,6 @@ export function ModelServiceSettings(): JSX.Element {
     } catch {
       setDaemonOffline(true)
       setModels([])
-    }
-    try {
-      const status = await getStatus()
-      setIdorisState(status.state)
-      setIdorisUnavailable(false)
-    } catch {
-      setIdorisState(null)
-      setIdorisUnavailable(true)
     }
   }
 
@@ -162,17 +136,16 @@ export function ModelServiceSettings(): JSX.Element {
     ? [...models, recommendation.modelId] : models
   const reasonKey = Object.entries(REASONS).find(([code]) => code === recommendation?.reason)?.[1]
 
-  const shownState = idorisUnavailable ? null : idorisState
   return (
     <>
-      <IdorisReadiness />
+      <IdorisReadiness onState={setGateway} />
       <SettingsGroup title={t('service.title')} description={t('service.hint')}>
         <SettingsCard>
           <SettingRow title={t('idoris.heading')}
             control={(
               <span role="status">
-                <Badge tone={shownState === null ? 'neutral' : IDORIS_TONE[shownState]}>
-                  {shownState === null ? t('idoris.unavailable') : idorisT(IDORIS_STATE[shownState])}
+                <Badge tone={gateway === null ? 'neutral' : gatewayTone(gateway)}>
+                  {gateway === null ? t('idoris.unavailable') : idorisT(gatewayLabelKey(gateway))}
                 </Badge>
               </span>
             )} />
@@ -181,8 +154,13 @@ export function ModelServiceSettings(): JSX.Element {
         {saveError && <SettingsNotice tone="danger">{t('models.saveError')}</SettingsNotice>}
         {saving !== null && <SettingsNotice tone="warning"><span role="status">{t('models.saving', { model: saving })}</span></SettingsNotice>}
         <h4 className="set-subtitle">{t('models.heading')}</h4>
+        {pending !== null && !daemonOffline && (
+          <SettingsNotice tone={pending === 'starting' ? 'warning' : 'info'}>
+            <span role="status">{t(pending === 'starting' ? 'models.recommendation.starting' : 'models.recommendation.unavailable')}</span>
+          </SettingsNotice>
+        )}
         <SettingsCard>
-          {listedModels.length === 0 && <p className="set-empty">{t('models.empty')}</p>}
+          {listedModels.length === 0 && gateway?.state !== 'failed' && <p className="set-empty">{t('models.empty')}</p>}
           {listedModels.map((model) => {
             const isActive = active === model
             const recommended = recommendation?.modelId === model ? recommendation : null
@@ -209,7 +187,7 @@ export function ModelServiceSettings(): JSX.Element {
                       <p className="set-model-download">{t('models.notDownloaded', {
                         size: recommended.sizeBytes === null ? t('models.unknownSize') : t('models.approxSize', { size: (recommended.sizeBytes / 1_000_000_000).toFixed(1) }),
                       })}</p>
-                      <p>{t('models.downloadSoon')}</p>
+                      <p>{t('models.addInIdoris')}</p>
                     </>
                   )}
                 </div>

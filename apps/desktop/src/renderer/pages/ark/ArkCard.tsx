@@ -3,12 +3,16 @@
 // 把按钮接到 preload 暴露的 ArkApi 上。样式复用 tools.css 的 tl-* 类。
 
 import { useEffect, useState, type ReactNode } from 'react'
+import arkLock from '../../../../../../locks/ark.lock.json'
 import type { ArkApi, ArkPackView, ArkProgress, ArkStatus } from '../../../shared/ark-types'
 import { useLocale, useT, type Locale } from '../../i18n'
-import { Badge, Button } from '../../ui'
+import { Badge, Button, ConfirmDialog } from '../../ui'
 import { Icon } from '../../components/Icon'
 import { ToolLoading, ToolNotice, ToolProgress } from '../toolParts'
 import { arkCardMessages } from './ArkCard.i18n'
+
+// 内核连不上时也能列出有哪些资料包：直接读通用格式的锁（`name` 即界面上的标题）。
+const content = arkLock.content.map(({ name, ...item }) => ({ ...item, title: name }))
 
 // preload 的方舟接口由另一个 worker 同时写入；这里用局部类型访问，
 // 不依赖 window.agent24 的声明里已经有它。
@@ -31,6 +35,7 @@ export function ArkCard() {
   const t = useT(arkCardMessages)
   const locale = useLocale()
   const [status, setStatus] = useState<ArkStatus | null>(null)
+  const [removing, setRemoving] = useState<ArkPackView | null>(null)
   const [busy, setBusy] = useState(false)
   // IPC 层自己抛的错（接口返回的 error 状态走 status.error）。
   const [actionError, setActionError] = useState<string | null>(null)
@@ -41,7 +46,15 @@ export function ArkCard() {
       .then((s) => { if (alive) setStatus(s) })
       .catch(() => { /* 主进程不可用：保持加载态，不伪造状态 */ })
     const unsubscribe = ark().onArkProgress((s) => setStatus(s))
-    return () => { alive = false; unsubscribe() }
+    // 页面开着期间算「在用」：内核按需把阅读器起起来，关掉页面后空闲自动停。
+    ark().arkEnter()
+      .then((s) => { if (alive) setStatus(s) })
+      .catch(() => { /* 起不来不挡页面：点「打开」时会再试并给出原因 */ })
+    return () => {
+      alive = false
+      unsubscribe()
+      void ark().arkLeave().catch(() => undefined)
+    }
   }, [])
 
   /** 调一个方舟接口，用它返回的状态刷新界面。 */
@@ -96,14 +109,15 @@ export function ArkCard() {
             {t('resumeDefault')}
           </Button>
         )}
-        <Button type="button" variant="primary" disabled={busy} onClick={() => void run(() => ark().arkOpen())}>
-          {t('open')}
+        <Button type="button" variant="primary" disabled={busy || status.starting} onClick={() => void run(() => ark().arkOpen())}>
+          {status.starting ? t('starting') : t('open')}
         </Button>
       </>
     )
   }
 
-  function renderPack(pack: ArkPackView) {
+  function renderPack(pack: ArkPackView | typeof content[number]) {
+    const known = 'installed' in pack
     return (
       <div key={pack.id} className="tl-row" title={pick(pack.summary, locale)}>
         <span className="tl-row-icon"><Icon name="book" /></span>
@@ -113,11 +127,17 @@ export function ArkCard() {
             <span className="tag">{formatSize(pack.bytes)}</span>
             <span className="tag">{pack.lang}</span>
             {pack.default && <Badge tone="neutral">{t('pack.default')}</Badge>}
-            {pack.installed && <Badge tone="success">{t('pack.installed')}</Badge>}
+            {!known && <Badge tone="neutral">{t('pack.unknown')}</Badge>}
+            {known && pack.installed && <Badge tone="success">{t('pack.installed')}</Badge>}
           </div>
         </div>
         <div className="tl-row-side">
-          {!pack.installed && !pack.default && (
+          {known && pack.installed && (
+            <Button type="button" size="sm" disabled={downloading || busy} onClick={() => setRemoving(pack)}>
+              {t('pack.remove')}
+            </Button>
+          )}
+          {known && !pack.installed && !pack.default && (
             <Button type="button" size="sm" disabled={downloading || busy} onClick={() => void run(() => ark().arkInstallPack(pack.id))}>
               {t('pack.download')}
             </Button>
@@ -166,7 +186,21 @@ export function ArkCard() {
         </div>
         <div className="tl-row-side">{action}</div>
       </div>
-      {status?.packs.map(renderPack)}
+      {(status?.state === 'error' && !status.packs.length ? content : status?.packs)?.map(renderPack)}
+      {removing && (
+        <ConfirmDialog
+          title={t('pack.remove')}
+          message={t('pack.confirmRemove', { name: pick(removing.title, locale) })}
+          confirmLabel={t('pack.remove')}
+          cancelLabel={t('cancel')}
+          closeLabel={t('cancel')}
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => {
+            setRemoving(null)
+            void run(() => ark().arkRemovePack(removing.id))
+          }}
+        />
+      )}
     </div>
   )
 }

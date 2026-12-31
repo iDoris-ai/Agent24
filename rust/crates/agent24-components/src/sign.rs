@@ -1,6 +1,9 @@
 //! Signature verification of installed executables (ADR-038 D2a).
 
-use crate::{install::InstallError, lock::ComponentLock};
+use crate::{
+    install::InstallError,
+    lock::{ComponentLock, VerifiedLock},
+};
 use std::{
     io::{self, Read},
     path::Path,
@@ -40,10 +43,34 @@ pub struct SigningRequirement<'a> {
 /// - every other platform: `None`, meaning *this platform has no system signature*
 ///   and the sha256 from the lock (plus the reproducible-build CI) is the whole check.
 ///   Callers must treat `None` as that explicit decision, not as a skipped step.
+///
+/// `signing.unsigned` is refused here: a lock that was only parsed cannot waive the
+/// signature. See [`verified_signing_requirement`].
 pub fn signing_requirement<'a>(
     lock: &'a ComponentLock,
     platform: &str,
     mode: VerifyMode,
+) -> Result<Option<SigningRequirement<'a>>, InstallError> {
+    requirement(lock, platform, mode, false)
+}
+
+/// [`signing_requirement`] for an embedded lock. The one difference: on `darwin-*`,
+/// `signing: { "unsigned": "<reason>" }` answers `None`, meaning the third-party
+/// program is accepted on the lock's sha256 and size alone. The signed branch is the
+/// same code.
+pub fn verified_signing_requirement<'a>(
+    lock: &'a VerifiedLock,
+    platform: &str,
+    mode: VerifyMode,
+) -> Result<Option<SigningRequirement<'a>>, InstallError> {
+    requirement(lock, platform, mode, true)
+}
+
+pub(crate) fn requirement<'a>(
+    lock: &'a ComponentLock,
+    platform: &str,
+    mode: VerifyMode,
+    embedded: bool,
 ) -> Result<Option<SigningRequirement<'a>>, InstallError> {
     if !platform.starts_with("darwin-") {
         return Ok(None);
@@ -52,6 +79,20 @@ pub fn signing_requirement<'a>(
         .signing
         .as_ref()
         .ok_or_else(|| InstallError::ManifestViolation("unsigned macOS asset".into()))?;
+    if let Some(reason) = &signing.unsigned {
+        if !embedded {
+            return Err(InstallError::ManifestViolation(
+                "signing.unsigned is only accepted from an embedded lock".into(),
+            ));
+        }
+        // Lock fields are public; the either-or rule is checked again where it counts.
+        if reason.trim().is_empty() || !signing.macos_team_id.is_empty() || signing.notarized {
+            return Err(InstallError::ManifestViolation(
+                "signing.unsigned cannot be combined with a signing team".into(),
+            ));
+        }
+        return Ok(None);
+    }
     if !valid_team_id(&signing.macos_team_id) {
         return Err(InstallError::ManifestViolation(
             "invalid signing team".into(),

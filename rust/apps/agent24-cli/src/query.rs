@@ -1,7 +1,7 @@
 //! TUI-2a / TUI-2a2：daemon 的只读 GET。
 //! session / run / memory / schedule / usage，以及 timings、consent、
 //! approval、tools、decide profile。
-//! 写操作留给 TUI-2b（CORE-2 提升级在场证明）。例外是 `run` 的 list/show/cancel
+//! 管理操作通过驻留 daemon 请求提权。`run` 的 list/show/cancel
 //! 与 `schedule` 的 create/update/delete/run-now：它们来自内核的 `crate::runs`、
 //! `crate::schedules`，作为 `Ops` 并进这里的子命令。
 //!
@@ -17,6 +17,13 @@ const JSON_HELP: &str = "原样输出 JSON 响应";
 pub enum SessionAction {
     #[command(about = "导入一份桌面版 v3 对话记录")]
     Import { file: std::path::PathBuf },
+    #[command(about = "向会话追加一条不调用模型的消息")]
+    Append {
+        id: String,
+        #[arg(value_parser = ["user", "assistant"])]
+        role: String,
+        content: String,
+    },
     /// 列出会话
     List {
         #[arg(long, help = JSON_HELP)]
@@ -35,6 +42,12 @@ pub enum SessionAction {
         runs: Vec<String>,
         #[arg(long, help = JSON_HELP)]
         json: bool,
+    },
+    #[command(about = "永久删除主对话会话及其消息和运行记录")]
+    Delete {
+        id: String,
+        #[arg(long, help = "跳过确认直接永久删除（非交互环境必须带）")]
+        yes: bool,
     },
     /// 改标题
     Rename { id: String, title: String },
@@ -90,11 +103,40 @@ pub enum MemoryAction {
     },
     #[command(about = "遗忘一条个人记忆断言，保留原始对话")]
     Forget { id: String },
-    /// 读取个人记忆暂停开关
+    /// 读取或设置个人记忆开关
     Settings {
+        #[command(subcommand)]
+        action: Option<MemorySettingsAction>,
         #[arg(long, help = JSON_HELP)]
         json: bool,
     },
+}
+
+#[derive(clap::Subcommand)]
+pub enum MemorySettingsAction {
+    /// 开启或暂停记忆写入和跨会话召回
+    Set {
+        #[arg(long, required = true, action = clap::ArgAction::Set)]
+        enabled: bool,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub enum GrantAction {
+    /// 按授权 ID 撤销长期授权
+    Revoke { id: String },
+}
+
+#[derive(clap::Subcommand)]
+pub enum ToolOverrideAction {
+    /// 新增或替换一条工具风险覆盖规则
+    Set {
+        pattern: String,
+        #[arg(value_parser = ["read", "write_local", "exec", "external"])]
+        risk_class: String,
+    },
+    /// 删除一条工具风险覆盖规则
+    Delete { pattern: String },
 }
 
 #[derive(clap::Subcommand)]
@@ -235,20 +277,10 @@ pub enum MigrationAction {
     Space,
 }
 
-#[derive(clap::Subcommand)]
-pub enum BriefingAction {
-    #[command(about = "查看最近一次简报生成进度")]
-    Progress {
-        #[arg(long, help = JSON_HELP)]
-        json: bool,
-    },
-}
-
 #[derive(Debug)]
 enum Read {
     Inbound(InboundAction),
     Migration(MigrationAction),
-    BriefingProgress,
     SourceFloor {
         id: String,
         runs: Vec<String>,
@@ -306,20 +338,32 @@ enum Read {
 struct View {
     list_key: Option<&'static str>,
     fields: &'static [&'static str],
+    /// A boolean field and the words appended to a row where it is true.
+    mark: Option<(&'static str, &'static str)>,
 }
+
+/// Shown on a standing grant or a risk override that no longer applies
+/// because the tool's definition is not the one it was given for.
+const STALE_MARK: (&str, &str) = ("stale", "[定义已变，已失效]");
 
 impl View {
     const fn rows(key: &'static str, fields: &'static [&'static str]) -> Self {
         Self {
             list_key: Some(key),
             fields,
+            mark: None,
         }
     }
     const fn one(fields: &'static [&'static str]) -> Self {
         Self {
             list_key: None,
             fields,
+            mark: None,
         }
+    }
+    const fn marking(mut self, mark: (&'static str, &'static str)) -> Self {
+        self.mark = Some(mark);
+        self
     }
 }
 
@@ -353,6 +397,34 @@ pub async fn session(action: SessionAction) -> Result<(), String> {
         SessionAction::SourceFloor { id, runs, json } => {
             run(Read::SourceFloor { id, runs }, json).await
         }
+        SessionAction::Append { id, role, content } => {
+            reject_blank(&id)?;
+            let ep = super::connect().await?;
+            let request = super::client()
+                .post(format!(
+                    "{}/api/v1/sessions/{}/messages",
+                    ep.base,
+                    super::qs_encode(&id)
+                ))
+                .json(&json!({"role":role, "content":content}));
+            let result = super::runs::send(super::bearer(&ep, request)).await;
+            super::finish(ep).await;
+            result?;
+            println!("已追加会话消息 {id}");
+            Ok(())
+        }
+        SessionAction::Delete { id, yes } => {
+            delete_flow(
+                &id,
+                yes,
+                std::io::IsTerminal::is_terminal(&std::io::stdin()),
+                &mut std::io::stdin().lock(),
+                super::connect,
+            )
+            .await?;
+            println!("已删除会话 {id}");
+            Ok(())
+        }
         SessionAction::Rename { id, title } => {
             patch_session(&id, serde_json::json!({ "title": title })).await
         }
@@ -360,6 +432,77 @@ pub async fn session(action: SessionAction) -> Result<(), String> {
             patch_session(&id, serde_json::json!({ "archived": !undo })).await
         }
     }
+}
+
+const DELETE_PHRASE: &str = "我确认删除";
+
+/// 永久删除前的确认（架构 v2.0 §10 第 1 条）。`--yes` 跳过；非交互且无
+/// `--yes` 直接拒绝，不发请求。
+fn confirm_delete(
+    id: &str,
+    yes: bool,
+    interactive: bool,
+    input: &mut impl std::io::BufRead,
+) -> Result<(), String> {
+    if yes {
+        return Ok(());
+    }
+    if !interactive {
+        return Err("永久删除会话需要确认：非交互环境请加 --yes".to_owned());
+    }
+    eprintln!("将永久删除会话 {id} 及其消息、运行记录和会话记忆，无法恢复。");
+    eprint!("请输入「{DELETE_PHRASE}」继续：");
+    let _ = std::io::Write::flush(&mut std::io::stderr());
+    let mut answer = String::new();
+    input
+        .read_line(&mut answer)
+        .map_err(|e| format!("读取确认失败：{e}"))?;
+    if answer.trim() == DELETE_PHRASE {
+        Ok(())
+    } else {
+        Err("未确认，已取消，未删除任何内容".to_owned())
+    }
+}
+
+/// 删除前的门：空 id 与确认都在这里，先于任何连接或请求。
+fn gate_delete(
+    id: &str,
+    yes: bool,
+    interactive: bool,
+    input: &mut impl std::io::BufRead,
+) -> Result<(), String> {
+    reject_blank(id)?;
+    confirm_delete(id, yes, interactive, input)
+}
+
+/// `session delete` 的完整流程；`connect` 由调用方注入，门没过就不会被调用。
+async fn delete_flow<F, Fut>(
+    id: &str,
+    yes: bool,
+    interactive: bool,
+    input: &mut impl std::io::BufRead,
+    connect: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<crate::Endpoint, String>>,
+{
+    gate_delete(id, yes, interactive, input)?;
+    let ep = connect().await?;
+    let result = delete_session(&ep, id).await;
+    super::finish(ep).await;
+    result
+}
+
+async fn delete_session(ep: &crate::Endpoint, id: &str) -> Result<(), String> {
+    reject_blank(id)?;
+    let request = super::client().delete(format!(
+        "{}/api/v1/sessions/{}",
+        ep.base,
+        super::qs_encode(id)
+    ));
+    super::runs::send(super::bearer(ep, request)).await?;
+    Ok(())
 }
 
 async fn patch_session(id: &str, body: Value) -> Result<(), String> {
@@ -414,10 +557,99 @@ pub async fn run_cmd(action: RunAction) -> Result<(), String> {
     }
 }
 
+pub async fn grant(GrantAction::Revoke { id }: GrantAction) -> Result<(), String> {
+    let id = crate::runs::segment(&id)?;
+    elevated_write(
+        reqwest::Method::DELETE,
+        &format!("/api/v1/standing-grants/{id}"),
+        None,
+    )
+    .await
+}
+
+pub async fn tool_override(action: ToolOverrideAction) -> Result<(), String> {
+    let encode = |raw: &str| match raw.trim() {
+        "" | "." | ".." => Err("无效的工具模式"),
+        pattern => Ok(super::qs_encode(pattern)),
+    };
+    match action {
+        ToolOverrideAction::Set {
+            pattern,
+            risk_class,
+        } => {
+            elevated_write(
+                reqwest::Method::PUT,
+                &format!("/api/v1/tool-overrides/{}", encode(&pattern)?),
+                Some(json!({"risk_class": risk_class, "source": "cli"})),
+            )
+            .await
+        }
+        ToolOverrideAction::Delete { pattern } => {
+            elevated_write(
+                reqwest::Method::DELETE,
+                &format!("/api/v1/tool-overrides/{}", encode(&pattern)?),
+                None,
+            )
+            .await
+        }
+    }
+}
+
+pub(super) async fn elevated_write(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Result<(), String> {
+    // #2353: these five writes require enrollment. Reject legacy even before
+    // the health probe, using the same discovery record for the connection.
+    let unavailable = "daemon not running; start it with `agent24 daemon start`";
+    let state = super::state_file::read_live().ok_or(unavailable)?;
+    if !state.auth_mode.is_capabilities() {
+        return Err(super::ELEVATION_UNAVAILABLE.to_owned());
+    }
+    let ep = super::attach_only_from(&state, true)
+        .await?
+        .ok_or(unavailable)?;
+    let result = super::send_elevating(
+        &ep,
+        method,
+        path,
+        body.map(|v| v.to_string().into_bytes()),
+        Duration::from_secs(30),
+        true,
+    )
+    .await;
+    super::finish(ep).await;
+    let reply = result.map_err(|e| e.parts().1)?;
+    let status = reply.status;
+    if status == reqwest::StatusCode::NO_CONTENT {
+        println!("已删除");
+    } else if status.is_success() {
+        println!("{}", crate::runs::pretty(&reply.json().await?));
+    } else {
+        return Err(format!(
+            "daemon returned {status}: {}",
+            super::daemon_error_line(&reply.json_value().await)
+        ));
+    }
+    Ok(())
+}
+
 pub async fn memory(action: MemoryAction) -> Result<(), String> {
     let (read, json) = match action {
         MemoryAction::List { q, limit, json } => (Read::Memory { q, limit }, json),
-        MemoryAction::Settings { json } => (Read::MemorySettings, json),
+        MemoryAction::Settings { action: None, json } => (Read::MemorySettings, json),
+        MemoryAction::Settings {
+            action: Some(MemorySettingsAction::Set { enabled }),
+            ..
+        } => {
+            return elevated_write(
+                reqwest::Method::PUT,
+                "/api/v1/memory/settings",
+                Some(json!({ "enabled": enabled })),
+            )
+            .await;
+        }
         MemoryAction::Forget { id } => {
             let id = crate::runs::segment(&id)?;
             let ep = resident(false).await?;
@@ -560,10 +792,6 @@ pub async fn migration(action: MigrationAction, json: bool) -> Result<(), String
     run(Read::Migration(action), json).await
 }
 
-pub async fn briefing_progress(json: bool) -> Result<(), String> {
-    run(Read::BriefingProgress, json).await
-}
-
 async fn resident(diagnostics: bool) -> Result<crate::Endpoint, String> {
     if let Some(ep) = super::attach_only_with_enrollment(true).await? {
         return Ok(ep);
@@ -601,9 +829,7 @@ async fn resident(diagnostics: bool) -> Result<crate::Endpoint, String> {
 async fn run(read: Read, json: bool) -> Result<(), String> {
     let ep = match read {
         Read::Migration(_) => resident(true).await?,
-        Read::Inbound(_) | Read::SourceFloor { .. } | Read::BriefingProgress => {
-            resident(false).await?
-        }
+        Read::Inbound(_) | Read::SourceFloor { .. } => resident(false).await?,
         _ => super::connect().await?,
     };
     let result = execute(&ep, &read, json).await;
@@ -696,11 +922,6 @@ fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
             reqwest::Method::GET,
             "/api/v1/diagnostics/migration/space".into(),
             View::one(&["available_bytes", "budget_bytes", "failures"]),
-        ),
-        Read::BriefingProgress => (
-            reqwest::Method::GET,
-            "/api/v1/briefings/progress".into(),
-            View::one(&["progress"]),
         ),
         Read::SourceFloor { id, runs } => {
             let id = crate::runs::segment(id)?;
@@ -890,12 +1111,13 @@ fn request(read: &Read) -> Result<(reqwest::Method, String, View), String> {
         Read::StandingGrants => (
             reqwest::Method::GET,
             "/api/v1/standing-grants".to_owned(),
-            View::rows("standing_grants", &["id", "scope_kind", "tool", "target"]),
+            View::rows("standing_grants", &["id", "scope_kind", "tool", "target"])
+                .marking(STALE_MARK),
         ),
         Read::ToolOverrides => (
             reqwest::Method::GET,
             "/api/v1/tool-overrides".to_owned(),
-            View::rows("overrides", &["pattern", "risk_class", "source"]),
+            View::rows("overrides", &["pattern", "risk_class", "source"]).marking(STALE_MARK),
         ),
         Read::DecideProfile => (
             reqwest::Method::GET,
@@ -942,7 +1164,17 @@ fn render(body: &Value, view: View) -> Result<String, String> {
         } else {
             items
                 .iter()
-                .map(|item| row(item, view.fields))
+                .map(|item| {
+                    let line = row(item, view.fields);
+                    match view.mark {
+                        Some((key, words))
+                            if item.get(key).and_then(Value::as_bool) == Some(true) =>
+                        {
+                            format!("{line}  {words}")
+                        }
+                        _ => line,
+                    }
+                })
                 .filter(|line| !line.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -1081,6 +1313,107 @@ mod tests {
                 assert_roundtrip($read, $line, $body, $needle).await;
             }
         };
+    }
+
+    #[test]
+    fn delete_confirmation_gates_the_request() {
+        let mut empty = std::io::Cursor::new(Vec::new());
+        // 非交互且无 --yes：拒绝。
+        assert!(confirm_delete("s1", false, false, &mut empty).is_err());
+        // --yes：直接放行。
+        assert!(confirm_delete("s1", true, false, &mut empty).is_ok());
+        // 交互：否定 / 空输入拒绝，短语放行。
+        let mut no = std::io::Cursor::new(b"n\n".to_vec());
+        assert!(confirm_delete("s1", false, true, &mut no).is_err());
+        let mut eof = std::io::Cursor::new(Vec::new());
+        assert!(confirm_delete("s1", false, true, &mut eof).is_err());
+        let mut ok = std::io::Cursor::new("我确认删除\n".as_bytes().to_vec());
+        assert!(confirm_delete("s1", false, true, &mut ok).is_ok());
+    }
+
+    #[tokio::test]
+    async fn session_delete_sends_one_encoded_id_and_reports_conflicts() {
+        let (port, hit) = stub("204 No Content", "");
+        delete_session(&endpoint(port), "a/b").await.unwrap();
+        assert!(
+            hit.lock()
+                .unwrap()
+                .starts_with("DELETE /api/v1/sessions/a%2Fb HTTP/1.1")
+        );
+        let (port, _) = stub(
+            "409 Conflict",
+            r#"{"error":{"code":"conflict","message":"session has an active run"}}"#,
+        );
+        let err = delete_session(&endpoint(port), "chat_x").await.unwrap_err();
+        assert!(err.contains("active run"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn session_delete_rejects_blank_id() {
+        let result = delete_session(&endpoint(0), " ").await;
+        assert_eq!(result.unwrap_err(), "id must not be blank");
+    }
+
+    #[test]
+    fn session_append_parses() {
+        crate::Cli::try_parse_from(["agent24", "session", "append", "chat_x", "user", "你好"])
+            .unwrap();
+    }
+
+    #[test]
+    fn session_delete_parses() {
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["agent24", "session", "delete", "chat_x"];
+            argv.extend_from_slice(args);
+            match crate::Cli::try_parse_from(argv).unwrap().command {
+                crate::Command::Session {
+                    action: SessionAction::Delete { yes, .. },
+                } => yes,
+                _ => panic!("not session delete"),
+            }
+        };
+        assert!(!parse(&[]));
+        assert!(parse(&["--yes"]));
+    }
+
+    #[test]
+    fn gate_delete_refuses_non_interactive_without_yes() {
+        let mut empty = std::io::Cursor::new(Vec::new());
+        assert!(gate_delete("s1", false, false, &mut empty).is_err());
+        assert!(gate_delete("s1", true, false, &mut empty).is_ok());
+        assert!(gate_delete("  ", true, false, &mut empty).is_err());
+    }
+
+    #[tokio::test]
+    async fn delete_flow_sends_no_request_without_confirmation() {
+        let (port, hit) = stub("204 No Content", "");
+        let mut empty = std::io::Cursor::new(Vec::new());
+        let err = delete_flow("chat_x", false, false, &mut empty, || async move {
+            Ok(endpoint(port))
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("--yes"), "{err}");
+        assert!(hit.lock().unwrap().is_empty(), "request was sent");
+        let mut no = std::io::Cursor::new(b"n\n".to_vec());
+        assert!(
+            delete_flow("chat_x", false, true, &mut no, || async move {
+                Ok(endpoint(port))
+            })
+            .await
+            .is_err()
+        );
+        assert!(hit.lock().unwrap().is_empty(), "request was sent");
+        delete_flow("chat_x", true, false, &mut empty, || async move {
+            Ok(endpoint(port))
+        })
+        .await
+        .unwrap();
+        assert!(
+            hit.lock()
+                .unwrap()
+                .starts_with("DELETE /api/v1/sessions/chat_x HTTP/1.1")
+        );
     }
 
     #[test]
@@ -1300,6 +1633,20 @@ mod tests {
         "ops-alerts"
     );
     case!(
+        standing_grants_marks_a_grant_whose_tool_definition_changed,
+        Read::StandingGrants,
+        "GET /api/v1/standing-grants HTTP/1.1",
+        r#"{"standing_grants":[{"id":"g1","scope_kind":"session","scope_id":"s1","tool":"mcp_slack_post","target":"ops-alerts","created_at":"2026-10-26T01:00:00Z","stale":true}]}"#,
+        "ops-alerts  [定义已变，已失效]"
+    );
+    case!(
+        tool_overrides_marks_a_rule_whose_tool_definition_changed,
+        Read::ToolOverrides,
+        "GET /api/v1/tool-overrides HTTP/1.1",
+        r#"{"overrides":[{"pattern":"mcp_fs_*","risk_class":"read","source":"cli","created_at":"2026-10-26T01:00:00Z","stale":true}]}"#,
+        "cli  [定义已变，已失效]"
+    );
+    case!(
         tool_overrides_lists_overrides,
         Read::ToolOverrides,
         "GET /api/v1/tool-overrides HTTP/1.1",
@@ -1397,7 +1744,7 @@ mod tests {
     /// Exhaustive on purpose (no wildcard): adding a `Read` variant is a
     /// compile error here until its contract is declared. Returns a stable
     /// variant id (0..VARIANTS) used by the completeness check below.
-    const VARIANTS: usize = 29;
+    const VARIANTS: usize = 28;
     fn variant_id(read: &Read) -> usize {
         match read {
             Read::Sessions => 0,
@@ -1426,9 +1773,8 @@ mod tests {
             Read::Migration(MigrationAction::Diagnostics) => 23,
             Read::Migration(MigrationAction::Snapshots) => 24,
             Read::Migration(MigrationAction::Space) => 25,
-            Read::BriefingProgress => 26,
-            Read::SourceFloor { .. } => 27,
-            Read::Approvals { .. } => 28,
+            Read::SourceFloor { .. } => 26,
+            Read::Approvals { .. } => 27,
         }
     }
 
@@ -1548,11 +1894,6 @@ mod tests {
             (
                 Read::Migration(MigrationAction::Space),
                 "SpaceDiagnostics",
-                Wrap::None,
-            ),
-            (
-                Read::BriefingProgress,
-                "BriefingProgressResponse",
                 Wrap::None,
             ),
             (

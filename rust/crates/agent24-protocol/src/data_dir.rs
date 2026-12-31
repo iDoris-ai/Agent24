@@ -486,7 +486,7 @@ fn lexical_absolute(path: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
@@ -554,8 +554,55 @@ mod tests {
         }
     }
 
+    // Lowercase keeps this test-only marker out of the CLI's daemon env scan.
+    const TEMP_HOME_TEST: &str = "agent24_temp_home_test";
+    const TEST_STARTED: &str = ".test-started";
+
+    // Re-run just this test with a private home instead of changing the
+    // environment of other tests running on the same process.
+    pub(crate) fn run_in_temp_home() -> bool {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap();
+        if std::env::var(TEMP_HOME_TEST).as_deref() == Ok(name) {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            std::fs::File::create_new(home.join(TEST_STARTED)).unwrap();
+            return false;
+        }
+        run_named_test_in_temp_home(name);
+        true
+    }
+
+    fn run_named_test_in_temp_home(name: &str) {
+        let home = scratch(&name.replace("::", "-"));
+        for dir in ["Documents", "Desktop", "Downloads", "Library"] {
+            std::fs::create_dir(home.join(dir)).unwrap();
+        }
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(TEMP_HOME_TEST, name)
+            .env("HOME", &home)
+            .env("LOCALAPPDATA", &home)
+            .env_remove(DATA_DIR_ENV)
+            .output()
+            .unwrap();
+        // libtest exits successfully even when --exact matches zero tests.
+        let started = home.join(TEST_STARTED).is_file();
+        std::fs::remove_dir_all(home).unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(started, "no test ran in temporary home: {name}");
+    }
+
+    #[test]
+    #[should_panic(expected = "no test ran in temporary home")]
+    fn temp_home_rejects_unmatched_test_name() {
+        run_named_test_in_temp_home("data_dir::tests::nonexistent_test");
+    }
+
     #[test]
     fn data_dir_reads_the_real_environment() {
+        if run_in_temp_home() {
+            return;
+        }
         assert_eq!(
             data_dir(),
             data_dir_from(
@@ -567,7 +614,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("a24-data-dir-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -594,6 +640,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn shared_roots_and_home_are_refused_without_a_mode_change() {
+        if run_in_temp_home() {
+            return;
+        }
         for path in [
             "/",
             "/tmp",
@@ -632,7 +681,6 @@ mod tests {
             !super::is_standard_root(&super::resolve_identity(&home.join("Documents")).unwrap())
                 .unwrap()
         );
-        // Read-only: do not create or chmod anything under the real home.
         assert!(
             !super::is_shared_or_home(
                 &super::resolve_identity(&home.join("custom-agent24")).unwrap()
@@ -943,6 +991,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn common_user_directories_under_home_are_not_chmodded() {
+        if run_in_temp_home() {
+            return;
+        }
         let home = PathBuf::from(std::env::var_os("HOME").unwrap());
         let home_id = super::resolve_identity(&home).unwrap();
         for name in ["Documents", "Desktop", "Downloads", "Library"] {

@@ -9,6 +9,8 @@
 //! stop delivery and close the socket. The legacy shared token has no revoke
 //! or expiry record, so those sockets stay up.
 
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent24_protocol::state_file::AuthMode;
@@ -37,6 +39,43 @@ const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// slow client survives a turn's burst; laggards get RecvError::Lagged and are
 /// disconnected to reconcile via REST (v1 has no replay).
 const BUS_CAPACITY: usize = 4096;
+
+/// Run IDs from one enrolled MCP or ACP bridge, shared across renewals.
+#[derive(Clone, Default)]
+pub(crate) struct BridgeRuns(Arc<Mutex<HashSet<String>>>);
+
+impl BridgeRuns {
+    pub(crate) fn same_bridge(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn insert(&self, id: &str) {
+        if let Ok(mut runs) = self.0.lock() {
+            runs.insert(id.to_owned());
+        }
+    }
+
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.0.lock().is_ok_and(|runs| runs.contains(id))
+    }
+
+    pub(crate) fn ids(&self) -> HashSet<String> {
+        self.0.lock().map(|runs| runs.clone()).unwrap_or_default()
+    }
+
+    fn permits(&self, body: &EventBody) -> bool {
+        // Only relay_run's inputs. Never infer ownership from a session or module payload.
+        let id = match body {
+            EventBody::ToolStarted(p) => &p.run_id,
+            EventBody::ModelDelta(p) => &p.run_id,
+            EventBody::RunCompleted(p) => &p.run_id,
+            EventBody::RunFailed(p) => &p.run_id,
+            EventBody::RunCancelled(p) => &p.run_id,
+            _ => return false,
+        };
+        self.contains(id)
+    }
+}
 
 #[derive(Clone)]
 pub struct EventsHub {
@@ -116,6 +155,7 @@ enum HeldAuth {
         store: CapabilityStore,
         token: CapabilityToken,
         watch: CapabilityWatch,
+        bridge_runs: Option<BridgeRuns>,
         last_process_scan: tokio::time::Instant,
     },
 }
@@ -125,23 +165,26 @@ impl HeldAuth {
         store: CapabilityStore,
         token: CapabilityToken,
     ) -> Result<Self, crate::capabilities::CapabilityError> {
-        store.events_subscription_open(&token, crate::capabilities::unix_now(), true)?;
+        let bridge_runs =
+            store.events_subscription_open(&token, crate::capabilities::unix_now(), true, None)?;
         let watch = store.watch();
         Ok(Self::Capability {
             store,
             token,
             watch,
+            bridge_runs,
             last_process_scan: tokio::time::Instant::now(),
         })
     }
 
     /// `force_process_scan` is the idle / interval path. A `false` call still
-    /// refuses a revoked, expired, replaced, or wrong-operation row, and scans
-    /// only after [`PROCESS_LIVENESS_INTERVAL`].
+    /// refuses revoked, expired or wrong-operation rows. An existing ACP
+    /// stream follows its own run set across same-connection renewals.
     fn permit(&mut self, force_process_scan: bool) -> bool {
         let Self::Capability {
             store,
             token,
+            bridge_runs,
             last_process_scan,
             ..
         } = self
@@ -150,7 +193,12 @@ impl HeldAuth {
         };
         let scan = force_process_scan || last_process_scan.elapsed() >= PROCESS_LIVENESS_INTERVAL;
         let open = store
-            .events_subscription_open(token, crate::capabilities::unix_now(), scan)
+            .events_subscription_open(
+                token,
+                crate::capabilities::unix_now(),
+                scan,
+                bridge_runs.as_ref(),
+            )
             .is_ok();
         if scan {
             *last_process_scan = tokio::time::Instant::now();
@@ -264,6 +312,11 @@ async fn client_loop(
                         if !gate.permit(false) {
                             close_unauthorized(&mut socket).await;
                             break;
+                        }
+                        if let HeldAuth::Capability { bridge_runs: Some(runs), .. } = &gate
+                            && !runs.permits(&body)
+                        {
+                            continue;
                         }
                         let event = Event { v: 1, seq, ts, body };
                         let Ok(text) = serde_json::to_string(&event) else { continue };
@@ -391,7 +444,7 @@ mod tests {
     }
 
     use crate::capabilities::first_party::{FirstPartyAuthority, TOKEN_TTL, test_peer};
-    use crate::capabilities::{Audience, CreativeMintRequest, Operation, Resource, unix_now};
+    use crate::capabilities::{Audience, Operation, Resource, unix_now};
     use crate::enroll_api::EnrollAuthority;
     use axum::http::Method;
 
@@ -429,10 +482,6 @@ mod tests {
             crate::capabilities::required_operation(&Method::GET, "/api/v1/events"),
             Some(Operation::EventsRead)
         );
-        assert!(!crate::capabilities::creative_route_permitted(
-            &Method::GET,
-            "/api/v1/events"
-        ));
         assert!(!crate::capabilities::component_route_permitted(
             &Method::GET,
             "/api/v1/events"
@@ -466,31 +515,11 @@ mod tests {
         let docked = parse_issued(&shell(&store, true));
         assert!(
             store
-                .events_subscription_open(&docked, unix_now(), true)
+                .events_subscription_open(&docked, unix_now(), true, None)
                 .is_err(),
             "docked shell has no events.read"
         );
 
-        let creative = store
-            .mint_creative(
-                host.token(),
-                CreativeMintRequest::new(
-                    "ws-a",
-                    "att-a",
-                    "principal-a",
-                    "sidecar-1",
-                    Duration::from_secs(100),
-                    unix_now(),
-                ),
-            )
-            .expect("creative");
-        assert!(
-            store
-                .events_subscription_open(creative.token(), unix_now(), false)
-                .is_err(),
-            "creative resource is not the events global resource"
-        );
-        assert!(HeldAuth::open(store.clone(), creative.token().clone()).is_err());
         assert!(HeldAuth::open(store, docked).is_err());
     }
 
@@ -648,3 +677,6 @@ mod tests {
         assert!(!gate.permit(false));
     }
 }
+
+#[cfg(test)]
+mod acp;

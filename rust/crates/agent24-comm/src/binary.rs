@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 
 /// Hyphae's published `hyphae.lock.json` (schema 2), embedded at compile time.
 /// Parse it with `agent24_components::ComponentLock::parse`.
-pub const HYPHAE_LOCK_JSON: &str = include_str!("../hyphae.lock.json");
+pub const HYPHAE_LOCK_JSON: &str = include_str!("../../../../locks/hyphae.lock.json");
 
 /// Component id from the embedded lock's top-level `id`.
 pub const HYPHAE_COMPONENT_ID: &str = top_level_string_field(HYPHAE_LOCK_JSON, b"id");

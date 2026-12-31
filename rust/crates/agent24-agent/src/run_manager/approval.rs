@@ -3,8 +3,8 @@ use std::sync::Arc;
 use agent24_core::util::now_iso8601;
 use agent24_models::{Msg, ToolCallRequest};
 use agent24_protocol::{
-    Approval, ApprovalStatus, Decision, EventBody, Run, RunCancelledPayload, RunStartedPayload,
-    RunStatus,
+    Approval, ApprovalStatus, Decision, EventBody, OutcomeDelivery, Run, RunCancelledPayload,
+    RunStartedPayload, RunStatus, ToolCallStatus,
 };
 use agent24_store::{RunMessage, RunPatch, RunTerminalTransition, StoreError, WorkspaceInstant};
 use agent24_tools::{ToolContext, ToolError};
@@ -232,6 +232,8 @@ impl RunManager {
         binding: Option<String>,
     ) {
         let draft = Approval {
+            tool_fingerprint: None,
+            definition_changed: false,
             id: format!("apr_{}", agent24_core::util::ulid()),
             run_id: run.id.clone(),
             tool_call_id: call.id,
@@ -278,7 +280,6 @@ impl RunManager {
     }
 
     async fn settle_draft(&self, run: &Run, id: &str) -> Result<(), AgentError> {
-        use agent24_protocol::ToolCallStatus;
         let Some(draft) = self.store.get_approval(id).await? else {
             return Ok(());
         };
@@ -309,25 +310,40 @@ impl RunManager {
             .await?;
         let result = self
             .tools
-            .execute_bound(&tool, &ctx, &draft.payload, &self.shutdown, Some(grant))
+            .execute_bound(
+                &tool,
+                &ctx,
+                &draft.payload,
+                &self.shutdown,
+                Some(grant),
+                None,
+            )
             .await;
         let status = if result.is_ok() {
             ToolCallStatus::Completed
         } else {
             ToolCallStatus::Failed
         };
+        let ended_at = now_iso8601();
         self.store
             .finish_tool_call(
                 &draft.tool_call_id,
                 status,
                 result.ok().map(|s| agent24_tools::truncate(&s, 500)),
-                now_iso8601(),
+                ended_at.clone(),
             )
             .await?;
-        let delivery = serde_json::json!({
-            "tool": tool, "tool_call_id": draft.tool_call_id, "status": status,
-        });
-        self.store.record_delivery(&run.id, &delivery).await?;
+        if status == ToolCallStatus::Completed {
+            self.store
+                .record_delivery(
+                    &run.id,
+                    &OutcomeDelivery {
+                        tool_call_id: draft.tool_call_id,
+                        completed_at: ended_at,
+                    },
+                )
+                .await?;
+        }
         Ok(())
     }
 
@@ -676,25 +692,44 @@ impl RunManager {
                         )));
                     }
                 };
-                self.tools
-                    .settle_resumed(
-                        &call.name,
-                        &ctx,
-                        &approval.payload,
-                        &approval.id,
-                        &decision,
-                        approval.standing_target.as_deref(),
-                    )
-                    .await;
-                // Run EXACTLY what was approved — the payload the human signed
-                // off (assess_restore already proved it equals the thread's
-                // rebuilt input), so using it directly makes "run A, not B"
-                // structural rather than a re-parse we must trust.
-                let outcome = match self
+                // D③-S1: the human approved the tool as it was defined when
+                // they were asked. If its definition has changed since, the
+                // approval covers neither the call nor a grant: ask again.
+                let still_defined = self
                     .tools
-                    .execute_preapproved(&call.name, &ctx, &approval.payload, cancel)
-                    .await
-                {
+                    .check_approved_definition(&call.name, approval.tool_fingerprint.as_deref());
+                let settled = match still_defined {
+                    Err(stale) => Err(stale),
+                    Ok(()) => {
+                        self.tools
+                            .settle_resumed(
+                                &call.name,
+                                &ctx,
+                                &approval.payload,
+                                &approval.id,
+                                &decision,
+                                approval.standing_target.as_deref(),
+                            )
+                            .await;
+                        // Run EXACTLY what was approved — the payload the human
+                        // signed off (assess_restore already proved it equals
+                        // the thread's rebuilt input), so using it directly
+                        // makes "run A, not B" structural rather than a
+                        // re-parse we must trust.
+                        // D③-S2: and run it only under the definition that was
+                        // approved, even if it changes during the waits above.
+                        self.tools
+                            .execute_preapproved_definition(
+                                &call.name,
+                                &ctx,
+                                &approval.payload,
+                                cancel,
+                                approval.tool_fingerprint.as_deref(),
+                            )
+                            .await
+                    }
+                };
+                let outcome = match settled {
                     // The approval names no grant (K1-6a-G §2.3): ask again,
                     // with the run shown as awaiting that answer, as a fresh
                     // call would be.

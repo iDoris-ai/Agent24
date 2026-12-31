@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { KNOWLEDGE_HINT, knowledgeFirst } from './chat-knowledge'
+import { KNOWLEDGE_HINT, POLL_MS, knowledgeFirst } from './chat-knowledge'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import ChatPage from './Chat'
 import { setLocale } from '../i18n'
@@ -408,13 +408,31 @@ describe('ChatPage', () => {
     expect(screen.getByText('未发送')).toBeInTheDocument()
   })
 
+  it('treats the kernel\'s starting / unavailable codes as the model service not ready (SW-5)', async () => {
+    mockBackendProxy.mockResolvedValue({
+      ok: false,
+      status: 503,
+      data: { error: { code: 'unavailable', message: 'model service starting' } },
+    })
+
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: 'test' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+
+    await screen.findByText(chatMessages.zh['fail.model'])
+    expect(screen.queryByText(/对话请求失败/)).not.toBeInTheDocument()
+    expect(document.querySelector('.message-detail')).toHaveTextContent('unavailable: model service starting')
+    expect(screen.getByText('未发送')).toBeInTheDocument()
+  })
+
   it('shows the readiness line above the messages when the page is shown', async () => {
-    mockBackendProxy.mockImplementation(async (req: { path: string }) => req.path === '/api/v1/idoris/status'
-      ? { ok: true, status: 200, data: { state: 'failed', version: null, data_port: null, admin_port: null, roles: [], last_error: 'verify_failed', current_operation: null, verification: null, budget_suggestion: null, budget_unavailable_reason: null } }
+    mockBackendProxy.mockImplementation(async (req: { path: string }) => req.path === '/api/v1/components'
+      ? { ok: true, status: 200, data: { components: [{ id: 'gw-1', version: null, state: 'stopped', provides: [{ id: 'model-gateway' }] }] } }
       : { ok: false, status: 404, data: { error: { code: 'not_found' } } })
     const onOpenSettings = vi.fn()
     render(<ChatPage shown onOpenSettings={onOpenSettings} />)
-    expect(await screen.findByText(/本地模型服务还没准备好：本地模型没有通过对话检查。/)).toBeInTheDocument()
+    expect(await screen.findByText(/已停止/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '打开模型设置' }))
     expect(onOpenSettings).toHaveBeenCalledTimes(1)
   })
@@ -1650,9 +1668,9 @@ describe('ChatPage with Knowledge when iDoris needs reserved memory', () => {
       configurable: true,
     })
     let sessions = 0
-    mockBackendProxy.mockImplementation(async (req: { method: string; path: string; body?: { idoris_headroom_confirmed?: boolean } }) => {
+    mockBackendProxy.mockImplementation(async (req: { method: string; path: string; body?: { headroom_confirmed?: boolean } }) => {
       if (req.path === '/api/v1/sessions') return { ok: true, status: 201, data: { id: `s${++sessions}` } }
-      if (req.method === 'POST' && req.path === '/api/v1/runs') return { ok: true, status: 201, data: { id: req.body?.idoris_headroom_confirmed ? 'r2' : 'r1' } }
+      if (req.method === 'POST' && req.path === '/api/v1/runs') return { ok: true, status: 201, data: { id: req.body?.headroom_confirmed ? 'r2' : 'r1' } }
       return req.path.endsWith('/r1')
         ? { ok: true, status: 200, data: { status: 'failed', error: { code: 'idoris_headroom_confirmation_required', message: 'reserved memory' } } }
         : { ok: true, status: 200, data: { status: 'completed', output: { text: 'loaded with knowledge' } } }
@@ -1669,7 +1687,7 @@ describe('ChatPage with Knowledge when iDoris needs reserved memory', () => {
     const runs = mockBackendProxy.mock.calls.map(([req]) => req).filter((req) => req.method === 'POST' && req.path === '/api/v1/runs')
     expect(runs.map((req) => req.body)).toEqual([
       { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', thinking: 'direct', ...knowledgeBody('q') },
-      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', thinking: 'direct', idoris_headroom_confirmed: true, ...knowledgeBody('q') },
+      { prompt: `${KNOWLEDGE_HINT}\nq`, session_id: 's1', thinking: 'direct', headroom_confirmed: true, ...knowledgeBody('q') },
     ])
     expect(sessions).toBe(1)
   })
@@ -1691,14 +1709,17 @@ describe('ID-HR-2 chat confirmation', () => {
   }
 
   it('shows an inline confirmation instead of an ordinary error without automatically retrying', async () => {
-    mockBackendProxy.mockResolvedValue(headroom)
+    mockBackendProxy.mockResolvedValue({
+      ...headroom, data: { error: { ...headroom.data.error, details: { remediation: 'Confirm reserved memory headroom.' } } },
+    })
     render(<ChatPage />)
     submit('original prompt')
     expect(await screen.findByRole('button', { name: 'Load anyway' })).toBeInTheDocument()
     expect(screen.getByText(/iDoris needs to use memory reserved for the system/).closest('.message')).toHaveTextContent('original prompt')
+    expect(screen.getByText('Confirm reserved memory headroom.')).toBeInTheDocument()
     expect(screen.queryByText(/chat request failed/)).not.toBeInTheDocument()
     expect(mockBackendProxy).toHaveBeenCalledTimes(1)
-    expect(mockBackendProxy.mock.calls[0][0].body).not.toHaveProperty('idoris_headroom_confirmed')
+    expect(mockBackendProxy.mock.calls[0][0].body).not.toHaveProperty('headroom_confirmed')
   })
 
   it('confirms exactly once with the same request and asks again for the next message', async () => {
@@ -1712,12 +1733,12 @@ describe('ID-HR-2 chat confirmation', () => {
     fireEvent.click(confirm)
     expect(await screen.findByText('Loaded.')).toBeInTheDocument()
     expect(mockBackendProxy).toHaveBeenCalledTimes(2)
-    expect(mockBackendProxy.mock.calls[1][0]).toEqual({ ...mockBackendProxy.mock.calls[0][0], body: { ...mockBackendProxy.mock.calls[0][0].body, idoris_headroom_confirmed: true } })
+    expect(mockBackendProxy.mock.calls[1][0]).toEqual({ ...mockBackendProxy.mock.calls[0][0], body: { ...mockBackendProxy.mock.calls[0][0].body, headroom_confirmed: true } })
     expect(screen.getAllByText(/original/)).toHaveLength(1)
     submit('next prompt')
     expect(await screen.findByRole('button', { name: 'Load anyway' })).toBeInTheDocument()
     expect(mockBackendProxy).toHaveBeenCalledTimes(3)
-    expect(mockBackendProxy.mock.calls[2][0].body).not.toHaveProperty('idoris_headroom_confirmed')
+    expect(mockBackendProxy.mock.calls[2][0].body).not.toHaveProperty('headroom_confirmed')
   })
 
   it('marks cancellation as not sent and excludes it from later requests', async () => {
@@ -1856,12 +1877,23 @@ describe('ChatPage: Knowledge server down (K2)', () => {
       if (req.path === '/api/v1/runs') return { ok: true, status: 201, data: { id: 'run_1', status: 'queued' } }
       return { ok: true, status: 200, data: { status: 'completed', output: { text: 'from the knowledge base' }, knowledge: { searched: true, read_chunks: [] } } }
     })
-    render(<ChatPage />)
-    const textarea = screen.getByPlaceholderText(/输入消息/)
-    fireEvent.change(textarea, { target: { value: '押金是多少' } })
-    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
-    await waitFor(() => expect(mockBackendProxy.mock.calls.some(([req]) => req.path === '/api/v1/runs')).toBe(true))
-    expect(screen.queryByText(chatMessages.zh['knowledge.down.unreachable'])).not.toBeInTheDocument()
+    vi.useFakeTimers()
+    try {
+      render(<ChatPage />)
+      const textarea = screen.getByPlaceholderText(/输入消息/)
+      fireEvent.change(textarea, { target: { value: '押金是多少' } })
+      fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+      // askWithKnowledge sleeps POLL_MS on a real timer, then GET /api/v1/runs/run_1.
+      // Leaving that timer pending lets it fire in a later test (L11-1 asserts
+      // the proxy was never called) once the machine is busy enough to delay it.
+      await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS) })
+      expect(screen.getByText('from the knowledge base')).toBeInTheDocument()
+      expect(mockBackendProxy).toHaveBeenCalledWith({ method: 'GET', path: '/api/v1/runs/run_1' })
+      expect(mockBackendProxy.mock.calls.some(([req]) => req.path === '/api/v1/runs')).toBe(true)
+      expect(screen.queryByText(chatMessages.zh['knowledge.down.unreachable'])).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

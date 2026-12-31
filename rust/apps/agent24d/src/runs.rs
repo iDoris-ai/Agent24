@@ -4,8 +4,8 @@ use agent24_agent::{AgentError, SkillAdmissionError};
 use agent24_core::util::{now_iso8601, ulid};
 use agent24_protocol::{Run, RunCreate, RunStatus, Session, SessionCreate, SessionPatch};
 use agent24_store::{
-    MessageOrigin, MessageOriginLookup, RunAdmissionDenial, RunOutcome, RunVerdict, SourceKind,
-    StoreError, VerdictSource, WorkspaceStoreError,
+    RunAdmissionDenial, RunOutcome, RunVerdict, SourceKind, StoreError, VerdictSource,
+    WorkspaceStoreError,
 };
 use axum::Json;
 use axum::body::Body;
@@ -228,6 +228,59 @@ pub async fn get_session(State(state): State<AppState>, Path(id): Path<String>) 
     }
 }
 
+pub async fn delete_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    authorization: Option<Extension<Authorization>>,
+) -> Response {
+    use crate::capabilities::{Audience, Operation};
+    // Conflicts disclose session ownership, active runs and schedule bindings.
+    if let Some(Extension(auth)) = &authorization
+        && auth.claims.audience != Audience::ProductHost
+        && ![
+            Operation::SessionRead,
+            Operation::RunRead,
+            Operation::ScheduleRead,
+        ]
+        .iter()
+        .all(|op| auth.claims.allowed_operations.contains(op))
+    {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "session deletion denied",
+        );
+    }
+    let actor = authorization.map_or_else(
+        || "legacy_single_token".to_owned(),
+        |auth| auth.audit_actor(),
+    );
+    let response = match state
+        .store
+        .delete_session(&id, &actor, &now_iso8601())
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        // A previous attempt may have committed the store deletion before memory failed.
+        Err(err @ StoreError::NotFound(_)) => map_store_error(err),
+        Err(err) => return map_store_error(err),
+    };
+    match state
+        .runs
+        .purge_session_memory(&id, agent24_memory::session_log::SessionPurgeMode::Delete)
+        .await
+    {
+        Some(Ok(_)) => return response,
+        Some(Err(err)) => tracing::error!(error = %err, "session memory purge failed"),
+        None => tracing::error!("session memory unavailable for deletion"),
+    }
+    error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "session_memory_purge_failed",
+        "session row absent but memory purge failed; retry DELETE",
+    )
+}
+
 pub async fn patch_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -254,9 +307,19 @@ pub async fn patch_session(
             "title or archived is required",
         );
     }
+    if let Some(at) = &patch.archived_at
+        && (patch.archived != Some(true) || chrono::DateTime::parse_from_rfc3339(at).is_err())
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "archived_at requires archived true and an RFC 3339 timestamp",
+        );
+    }
+    let at = patch.archived_at.unwrap_or_else(now_iso8601);
     match state
         .store
-        .patch_session(&id, patch.title.as_deref(), patch.archived, &now_iso8601())
+        .patch_session(&id, patch.title.as_deref(), patch.archived, &at)
         .await
     {
         Ok(session) => Json(session).into_response(),
@@ -265,7 +328,7 @@ pub async fn patch_session(
 }
 
 #[cfg(test)]
-mod session_patch_tests {
+mod session_tests {
     #![allow(clippy::unwrap_used)]
 
     use axum::body::Body;
@@ -301,7 +364,289 @@ mod session_patch_tests {
         let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
             .await
             .unwrap();
+        if status == StatusCode::NO_CONTENT {
+            assert!(bytes.is_empty());
+            return (status, Value::Null);
+        }
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    const PATH: &str = "/api/v1/sessions/chat_x";
+
+    async fn seeded() -> crate::server::AppState {
+        let state = crate::server::tests::state_with_session_memory().await;
+        for (session, run) in [("chat_x", "a"), ("chat_x", "b"), ("chat_y", "c")] {
+            state
+                .store
+                .record_chat_turn(
+                    (session, "desktop"),
+                    run,
+                    "hi",
+                    None,
+                    &super::now_iso8601(),
+                    Ok(("ok", &Default::default())),
+                )
+                .await
+                .unwrap();
+        }
+        state
+    }
+
+    #[tokio::test]
+    async fn desktop_messages_concurrent_appends_follow_commit_order() {
+        let state = seeded().await;
+        let uri = format!("{PATH}/messages");
+        let append = |content| {
+            let body = json!({"role":"assistant","content":content});
+            call(&state, "POST", &uri, Some(body))
+        };
+        let (a, b) = tokio::join!(append("first"), append("second"));
+        assert_eq!((a.0, b.0), (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT));
+        let rows = state.store.desktop_messages("chat_x").await.unwrap();
+        assert_eq!((rows[0].1, rows[1].1), (4, 5));
+        let (_, data) = call(&state, "GET", &uri, None).await;
+        assert_eq!(data["messages"][4]["content"], rows[0].3);
+        assert_eq!(data["messages"][5]["content"], rows[1].3);
+    }
+
+    #[tokio::test]
+    async fn desktop_messages_interleave_without_model_runs_and_cascade() {
+        let state = seeded().await;
+        let uri = format!("{PATH}/messages");
+        for (position, role, content) in [(2, "user", "天气"), (3, "assistant", "晴")] {
+            let body = json!({"position":position,"role":role,"content":content});
+            assert_eq!(
+                call(&state, "POST", &uri, Some(body)).await.0,
+                StatusCode::NO_CONTENT
+            );
+            let (_, data) = call(&state, "GET", &uri, None).await;
+            assert_eq!(data["messages"][0]["session_chat"], true);
+            assert_eq!(data["messages"][position]["content"], content);
+            assert!(data["messages"][position]["run_id"].is_null());
+            assert_eq!(data["messages"][position + 1]["run_id"], "b");
+        }
+        assert_eq!(state.store.list_runs(None).await.unwrap().len(), 3);
+        assert_eq!(
+            call(&state, "DELETE", PATH, None).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM desktop_messages")
+            .fetch_one(agent24_store::test_hooks::pool(&state.store))
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn desktop_messages_reject_system_role() {
+        let state = seeded().await;
+        let body = json!({"role":"system","content":"x"});
+        assert_eq!(
+            call(&state, "POST", &format!("{PATH}/messages"), Some(body))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn session_delete_removes_only_its_turns_and_audits_once() {
+        let state = seeded().await;
+        let store = &state.store;
+        store
+            .write_run_verdict(
+                "a",
+                super::RunVerdict::Adopted,
+                None,
+                "user",
+                &super::now_iso8601(),
+            )
+            .await
+            .unwrap();
+        let before = store.list_audit().await.unwrap();
+        assert_eq!(
+            call(&state, "DELETE", PATH, None).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let (status, list) = call(&state, "GET", "/api/v1/sessions", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(list["sessions"][0]["id"], "chat_y");
+        assert_eq!(
+            call(&state, "GET", "/api/v1/sessions/chat_y/messages", None)
+                .await
+                .1["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        for path in [
+            "/api/v1/sessions/chat_x/messages",
+            "/api/v1/runs/a",
+            "/api/v1/runs/b",
+        ] {
+            assert_eq!(
+                call(&state, "GET", path, None).await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert!(store.list_run_messages("a").await.unwrap().is_empty());
+        for path in [PATH, "/api/v1/sessions/missing"] {
+            assert_eq!(
+                call(&state, "DELETE", path, None).await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        let audit = store.list_audit().await.unwrap();
+        assert_eq!(audit.len(), before.len() + 1);
+        assert_eq!(audit[0].hash, before[0].hash);
+        let entry = audit.last().unwrap();
+        assert_eq!(entry.action, "session.delete");
+        assert_eq!(entry.detail["session_id"], "chat_x");
+    }
+
+    async fn rejected(setup: &'static str, reason: &str) {
+        let state = seeded().await;
+        sqlx::raw_sql(setup)
+            .execute(agent24_store::test_hooks::pool(&state.store))
+            .await
+            .unwrap();
+        let (status, body) = call(&state, "DELETE", PATH, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body["error"]["message"].as_str().unwrap().contains(reason),
+            "{body}"
+        );
+        assert!(state.store.get_session("chat_x").await.unwrap().is_some());
+        assert_eq!(state.store.list_run_messages("a").await.unwrap().len(), 2);
+        assert!(
+            state
+                .store
+                .list_audit()
+                .await
+                .unwrap()
+                .iter()
+                .all(|e| e.action != "session.delete")
+        );
+    }
+
+    const WORKSPACE: &str = "INSERT INTO workspaces (id,kind,state,provenance_source,writeback_policy,lifecycle_owner_kind,lifecycle_owner_ref,concurrency_policy,created_at,expires_at,revision,canonical_root,root_generation,root_identity_kind,unix_device,unix_inode)
+            VALUES ('ws_01J5M4Q2Y7N8P9R0S1T2V3W4X5','orchestrator_scratch','active','test','external','orchestrator','owner','serial','2026-09-19T00:00:00.000Z','2026-09-19T00:01:00.000Z',1,'/scratch','g1','unix',X'0101010101010101',X'0202020202020202');
+            UPDATE sessions SET workspace_id='ws_01J5M4Q2Y7N8P9R0S1T2V3W4X5' WHERE id='chat_x'";
+
+    async fn reject_desktop_message(setup: &'static str) {
+        let state = seeded().await;
+        sqlx::raw_sql(setup)
+            .execute(agent24_store::test_hooks::pool(&state.store))
+            .await
+            .unwrap();
+        let body = json!({"role":"user","content":"x"});
+        assert_eq!(
+            call(&state, "POST", &format!("{PATH}/messages"), Some(body))
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_messages_reject_workspace() {
+        reject_desktop_message(WORKSPACE).await;
+    }
+
+    #[tokio::test]
+    async fn desktop_messages_reject_other_channel() {
+        reject_desktop_message("UPDATE sessions SET channel='wechat' WHERE id='chat_x'").await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_workspace() {
+        rejected(WORKSPACE, "workspace").await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_fixed_schedule() {
+        rejected(r#"INSERT INTO schedules (id,name,enabled,spec,action,delivery)
+            VALUES ('s','test',0,'{"type":"every","secs":60}','{"type":"agent_run","prompt":"hi","session_id":"chat_x"}','[]')"#, "schedule").await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_other_channel() {
+        rejected(
+            "UPDATE sessions SET channel='wechat' WHERE id='chat_x'",
+            "main chat",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_module_assistant() {
+        rejected(
+            "INSERT INTO assistant_sessions VALUES ('module','conversation','chat_x')",
+            "main chat",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_inbound_run() {
+        rejected("INSERT INTO inbound_events (id,source,category,human,addressed,at,received_at,disposition)
+            VALUES ('e','wechat','chat',1,'direct','now','now','internal');
+            INSERT INTO inbound_runs VALUES ('a','e')", "main chat").await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_keeps_past_schedule_runs() {
+        let state = seeded().await;
+        sqlx::query("UPDATE runs SET schedule_id='old' WHERE id='a'")
+            .execute(agent24_store::test_hooks::pool(&state.store))
+            .await
+            .unwrap();
+        assert_eq!(
+            call(&state, "DELETE", PATH, None).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let run = state.store.get_run("a").await.unwrap().unwrap();
+        assert_eq!(run.session_id, None);
+        assert_eq!(run.schedule_id.as_deref(), Some("old"));
+        assert_eq!(state.store.list_run_messages("a").await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn session_delete_queued() {
+        rejected("UPDATE runs SET status='queued' WHERE id='b'", "active run").await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_running() {
+        rejected(
+            "UPDATE runs SET status='running' WHERE id='b'",
+            "active run",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_awaiting_approval() {
+        rejected(
+            "UPDATE runs SET status='awaiting_approval' WHERE id='b'",
+            "active run",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn session_delete_rolls_back_if_audit_fails() {
+        let state = seeded().await;
+        sqlx::raw_sql("CREATE TRIGGER reject_delete BEFORE INSERT ON audit_log WHEN NEW.action='session.delete'
+            BEGIN SELECT RAISE(ABORT, 'fail'); END;").execute(agent24_store::test_hooks::pool(&state.store)).await.unwrap();
+        assert_eq!(
+            call(&state, "DELETE", PATH, None).await.0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert!(state.store.get_session("chat_x").await.unwrap().is_some());
+        assert_eq!(state.store.list_run_messages("b").await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -329,17 +674,19 @@ mod session_patch_tests {
         assert_eq!(renamed["title"], "after");
         assert!(renamed["archived_at"].is_null(), "{renamed}");
 
+        let original = "2026-07-24T00:01:02.345Z";
         let (status, archived) = call(
             &state,
             "PATCH",
             &format!("/api/v1/sessions/{id}"),
-            Some(json!({"archived": true})),
+            Some(json!({"archived": true, "archived_at": original})),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{archived}");
         assert_eq!(archived["title"], "after");
         let archived_at = archived["archived_at"].as_str().unwrap();
-        assert!(!archived_at.is_empty(), "{archived}");
+        assert_eq!(archived_at, original);
+        assert_eq!(archived["updated_at"], created["updated_at"]);
 
         let (status, again) = call(
             &state,
@@ -401,6 +748,52 @@ pub struct MessageQuery {
     limit: Option<std::num::NonZeroUsize>,
 }
 
+#[derive(serde::Deserialize)]
+pub struct DesktopMessage {
+    role: String,
+    content: String,
+    at: Option<String>,
+    position: Option<u32>,
+}
+
+pub async fn append_session_message(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    auth: Option<Extension<Authorization>>,
+    Json(message): Json<DesktopMessage>,
+) -> Response {
+    use crate::capabilities::{Audience, Operation};
+    if let Some(Extension(auth)) = auth
+        && auth.claims.audience != Audience::ProductHost
+        && !auth
+            .claims
+            .allowed_operations
+            .contains(&Operation::SessionRead)
+    {
+        return error_response(StatusCode::FORBIDDEN, "forbidden", "session read denied");
+    }
+    if !matches!(message.role.as_str(), "user" | "assistant") {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "expected user or assistant",
+        );
+    }
+    let at = message.at.unwrap_or_else(now_iso8601);
+    match state
+        .store
+        .append_desktop_message(&id, message.position, &message.role, &message.content, &at)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => map_store_error(err),
+    }
+}
+
+fn visible(m: &serde_json::Value) -> bool {
+    m["role"] != "tool" && !m["content"].is_null()
+}
+
 pub async fn get_session_messages(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -434,6 +827,7 @@ async fn session_messages(
         return Err(StoreError::NotFound(format!("session {id}")));
     }
     let mut messages = Vec::new();
+    let chat_runs = store.session_chat_runs(id).await?;
     // list_runs is newest first; list_run_messages is already in sequence order.
     let runs = store.list_runs(None).await?;
     for run in runs
@@ -441,21 +835,7 @@ async fn session_messages(
         .rev()
         .filter(|r| r.session_id.as_deref() == Some(id))
     {
-        let thread = store.list_run_messages(&run.id).await?;
-        let tags = store.list_run_source_tags(&run.id).await?;
-        // Runs predating message origins may still have a tagged prompt.
-        let prompt_seq = tags
-            .iter()
-            .find(|tag| tag.source.kind == SourceKind::UserInput)
-            .map(|tag| tag.seq)
-            .or_else(|| {
-                thread
-                    .iter()
-                    .rfind(|m| {
-                        m.role == "user" && m.content.as_deref() == Some(run.input.prompt.as_str())
-                    })
-                    .map(|m| m.seq)
-            });
+        let (thread, tags) = store.session_thread(run).await?;
         let mut names = std::collections::HashMap::new();
         let mut statuses = std::collections::HashMap::new();
         if thread.iter().any(|m| m.role == "tool") {
@@ -463,21 +843,7 @@ async fn session_messages(
                 statuses.insert(call.id, call.status);
             }
         }
-        let mut started = false;
         for m in &thread {
-            if m.role == "system" {
-                continue;
-            }
-            // The initial model snapshot may include recall and copies of earlier turns.
-            if !started {
-                started = match store.read_run_message_origin(&run.id, m.seq).await? {
-                    MessageOriginLookup::Present(row) => row.origin == MessageOrigin::UserPrompt,
-                    _ => prompt_seq == Some(m.seq),
-                };
-                if !started {
-                    continue;
-                }
-            }
             let (content, tool_name, status) = match m.role.as_str() {
                 "assistant" | "user" => {
                     for call in m.tool_calls.as_array().into_iter().flatten() {
@@ -504,12 +870,32 @@ async fn session_messages(
                 }
                 _ => continue,
             };
-            messages.push(serde_json::json!({
+            let mut message = serde_json::json!({
                 "id": format!("{}:{}", run.id, m.seq), "run_id": run.id,
                 "created_at": m.created_at, "role": m.role, "content": content,
                 "tool_name": tool_name, "status": status,
-            }));
+            });
+            if chat_runs.contains(&run.id) {
+                message["session_chat"] = true.into();
+            }
+            messages.push(message);
         }
+    }
+    // Replay inserts in commit order. A migration may fill a gap before a later run.
+    for (key, position, role, content, at) in store.desktop_messages(id).await? {
+        let index = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| visible(m))
+            .nth(position as usize)
+            .map_or(messages.len(), |(i, _)| i);
+        messages.insert(
+            index,
+            serde_json::json!({
+                "id": format!("desktop:{key}"), "run_id": null, "created_at": at,
+                "role":role,"content":content,"tool_name":null,"status":null,
+            }),
+        );
     }
     Ok(messages)
 }
@@ -549,6 +935,12 @@ pub async fn create_run(
             "skill_id must not be empty",
         );
     }
+    let bridge_runs = authorization.as_ref().and_then(|auth| {
+        state
+            .capabilities
+            .as_ref()?
+            .bridge_runs(&auth.claims.capability_id)
+    });
     // Checked before the run exists, pinned once it is stored and before it
     // executes, so its first Knowledge tool call already finds the pin.
     let binding = match create.knowledge_binding_id.as_deref() {
@@ -573,6 +965,7 @@ pub async fn create_run(
         create,
         binding,
         None,
+        bridge_runs,
     )
     .await
     {
@@ -588,10 +981,14 @@ pub(crate) async fn start_bound_run(
     create: RunCreate,
     binding: Option<agent24_knowledge::host::RunBinding>,
     system: Option<String>,
+    bridge_runs: Option<crate::events::BridgeRuns>,
 ) -> Result<Run, AgentError> {
     runs.start_run_then_with_system(
         create,
         |run| {
+            if let Some(owned) = bridge_runs {
+                owned.insert(&run.id);
+            }
             if let Some(binding) = binding {
                 pins.pin_run(&run.id, binding);
             }
@@ -694,26 +1091,24 @@ fn saved_revision(payload: Option<&serde_json::Value>) -> Option<SavedRevision> 
     })
 }
 
-/// The documents operations that only read.
-const DOCUMENT_READS: &[&str] = &[
-    "list",
-    "get",
-    "paragraphs",
-    "compare",
-    "preflight",
-    "fields",
-    "read_range",
-    "find",
-    "extract",
-    "job_get",
-];
-
-fn is_document_write(tool: &str) -> bool {
-    tool.strip_prefix("documents.")
-        .is_some_and(|op| !DOCUMENT_READS.contains(&op))
+/// Whether the module tool `tool` (`module.operation`) writes: the loaded
+/// module's manifest declares it anything but `risk: read` (COMPONENT-SPEC
+/// 乙.8: told by the declaration, not by the tool's name). A tool no loaded
+/// module declares is not taken for a write.
+/// `card_of(module, operation)` is the loaded module's card for that tool.
+fn declared_write(
+    card_of: impl Fn(&str, &str) -> Option<crate::consent_routes::ToolCardSource>,
+    tool: &str,
+) -> bool {
+    tool.split_once('.')
+        .and_then(|(module, operation)| card_of(module, operation))
+        .is_some_and(|card| card.declares_write())
 }
 
-fn run_documents(messages: &[agent24_store::RunMessage]) -> Option<RunDocuments> {
+fn run_documents(
+    messages: &[agent24_store::RunMessage],
+    is_document_write: &dyn Fn(&str) -> bool,
+) -> Option<RunDocuments> {
     // PR-Daemon #1986 Low 1: a model may reuse a tool_call id across turns, so
     // each result is paired with the call of that id seen most recently before
     // it, in thread order, never with a later one.
@@ -876,7 +1271,14 @@ pub async fn get_run(State(state): State<AppState>, Path(id): Path<String>) -> R
     match state.store.get_run(&id).await {
         Ok(Some(run)) => {
             let documents = match state.store.list_run_messages(&run.id).await {
-                Ok(messages) => run_documents(&messages),
+                Ok(messages) => run_documents(&messages, &|tool| {
+                    declared_write(
+                        |module, operation| {
+                            state.module_tool_cards.as_ref()?.card_of(module, operation)
+                        },
+                        tool,
+                    )
+                }),
                 Err(err) => return map_store_error(err),
             };
             let knowledge = match run.input.knowledge_binding_id {
@@ -922,6 +1324,7 @@ pub(crate) fn outcome_label(id: &str, row: Option<&RunOutcome>) -> serde_json::V
     });
     serde_json::json!({
         "run_id": id, "verdict": verdict, "verdict_source": source,
+        "delivery": row.and_then(|r| r.delivery.as_ref()),
         "note": row.and_then(|r| r.note.as_deref()), "updated_at": row.map(|r| &r.updated_at),
     })
 }
@@ -990,7 +1393,7 @@ pub async fn put_run_outcome(
             &format!("note must be at most {MAX_OUTCOME_NOTE_CHARS} characters"),
         );
     }
-    let actor = authorization.map_or_else(
+    let actor = authorization.as_ref().map_or_else(
         || "legacy_single_token".to_owned(),
         |auth| auth.audit_actor(),
     );
@@ -999,13 +1402,46 @@ pub async fn put_run_outcome(
         .write_run_verdict(&id, verdict, input.note.as_deref(), &actor, &now_iso8601())
         .await
     {
-        Ok(row) => Json(outcome_label(&id, Some(&row))).into_response(),
+        Ok(mut row) => {
+            use crate::capabilities::{Audience, Operation};
+            // A write-only caller can see its own label, but not a prior tool call.
+            if let Some(Extension(auth)) = authorization
+                && auth.claims.audience != Audience::ProductHost
+                && !auth.claims.allowed_operations.contains(&Operation::RunRead)
+            {
+                row.delivery = None;
+            }
+            Json(outcome_label(&id, Some(&row))).into_response()
+        }
         Err(err) => map_store_error(err),
     }
 }
 
-pub async fn cancel_run(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+/// A bridge (`agent24 mcp` / `agent24 acp`) may cancel only a run it started;
+/// any other id is 404, the same answer `GET /peer/runs/{id}` gives it. A
+/// request with no authorization (legacy single token, in-process callers)
+/// carries no bridge identity and is not narrowed.
+pub async fn cancel_run(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    auth: Option<Extension<Authorization>>,
+) -> Response {
+    // A bridge sees a run only through the peer view, which withholds content
+    // by source (ADR-K1-02 §2.4). Its cancel answer therefore carries the id
+    // and status and nothing else, also for a run that had already finished.
+    let bridge = auth
+        .is_some()
+        .then(|| crate::peer_runs::bridge_scope(&state, auth))
+        .flatten();
+    if bridge.as_ref().is_some_and(|owned| !owned.contains(&id)) {
+        return error_response(StatusCode::NOT_FOUND, "not_found", &format!("run {id}"));
+    }
     match state.runs.cancel_run(&id).await {
+        Ok(run) if bridge.is_some() => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "id": run.id, "status": run.status })),
+        )
+            .into_response(),
         Ok(run) => (StatusCode::ACCEPTED, Json(run)).into_response(),
         Err(err) => map_agent_error(err),
     }
@@ -1399,8 +1835,101 @@ mod skill_run_tests {
 
 #[cfg(test)]
 mod documents_tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
     use serde_json::json;
+
+    /// The bundled Documents module's cards, made from its real manifest the
+    /// way the daemon makes them at startup.
+    fn documents_cards() -> Vec<crate::consent_routes::ToolCardSource> {
+        let manifest = agent24_domain::DomainOsManifest::from_yaml(include_str!(
+            "../../agent24-documents/domain-os.yml"
+        ))
+        .unwrap();
+        manifest
+            .tools()
+            .iter()
+            .map(|declaration| crate::consent_routes::ToolCardSource {
+                summary: agent24_policy::tool_summary::module_tool_summary(
+                    manifest.name(),
+                    manifest.version(),
+                    declaration,
+                ),
+                resource_kinds: declaration.resource_kinds().to_vec(),
+                takes_grants: false,
+                host_read: false,
+            })
+            .collect()
+    }
+
+    /// The daemon's judgement, over the Documents module's declarations.
+    fn is_document_write(tool: &str) -> bool {
+        let cards = documents_cards();
+        declared_write(
+            |module, operation| {
+                cards
+                    .iter()
+                    .find(|c| c.summary.module == module && c.summary.op == operation)
+                    .cloned()
+            },
+            tool,
+        )
+    }
+
+    fn run_documents(messages: &[agent24_store::RunMessage]) -> Option<RunDocuments> {
+        super::run_documents(messages, &is_document_write)
+    }
+
+    /// DK-3: the name list `runs.rs` used before the declared `risk` replaced
+    /// it, kept here only to show the two agree tool by tool.
+    const OLD_DOCUMENT_READS: &[&str] = &[
+        "list",
+        "get",
+        "paragraphs",
+        "compare",
+        "preflight",
+        "fields",
+        "read_range",
+        "find",
+        "extract",
+        "job_get",
+    ];
+
+    fn old_is_document_write(tool: &str) -> bool {
+        tool.strip_prefix("documents.")
+            .is_some_and(|op| !OLD_DOCUMENT_READS.contains(&op))
+    }
+
+    /// DK-3: for every tool the Documents manifest declares, and every name
+    /// the old list held, the declared `risk` tells read from write exactly
+    /// as the old name list did.
+    #[test]
+    fn declared_risk_agrees_with_the_old_name_list_tool_by_tool() {
+        let cards = documents_cards();
+        assert_eq!(cards.len(), 10);
+        let mut writes = Vec::new();
+        for card in &cards {
+            let tool = format!("{}.{}", card.summary.module, card.summary.op);
+            assert_eq!(
+                is_document_write(&tool),
+                old_is_document_write(&tool),
+                "{tool}"
+            );
+            if is_document_write(&tool) {
+                writes.push(card.summary.op.clone());
+            }
+        }
+        assert_eq!(writes, ["compose", "patch", "fill", "delete"]);
+        for op in OLD_DOCUMENT_READS {
+            let tool = format!("documents.{op}");
+            assert_eq!(
+                is_document_write(&tool),
+                old_is_document_write(&tool),
+                "{tool}"
+            );
+        }
+    }
 
     fn msg(
         role: &str,

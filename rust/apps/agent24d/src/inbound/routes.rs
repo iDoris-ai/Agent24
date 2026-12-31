@@ -43,10 +43,6 @@ use super::admit::{AcceptMode, AllowlistEntry, Source};
 use super::service::{InboundMessage, InboundService, IngestError, IngestOutcome};
 use crate::server::{AppState, error_response};
 
-/// Sources that go through admission. `scheduler` and `self` do not
-/// (plan §3.4) and are not allowlist sources.
-const ALLOWLIST_SOURCES: &[&str] = &[agent24_comm::HYPHAE_COMPONENT_ID, "wechat", "remote"];
-const SOURCE_ERROR: &str = "source must be hyphae, wechat, or remote";
 const MAX_ACTOR_CHARS: usize = 256;
 const MAX_NOTE_CHARS: usize = 500;
 const MAX_ENTRIES: usize = 200;
@@ -618,8 +614,10 @@ fn checked_entries(entries: &[AllowEntryIn]) -> Result<Vec<InboundAllowWrite>, &
         // NFC before the duplicate check, so `e` + U+0301 and U+00E9 are one actor.
         let source: String = entry.source.nfc().collect();
         let actor: String = entry.actor.nfc().collect();
-        if !ALLOWLIST_SOURCES.contains(&source.as_str()) {
-            return Err(SOURCE_ERROR);
+        // Sources that go through admission (`super::sources`). `scheduler`
+        // and `self` do not (plan §3.4) and are not allowlist sources.
+        if !super::sources::is_inbound_source(&source) {
+            return Err(super::sources::source_error());
         }
         if !valid_actor(&actor) {
             return Err("actor must be 1 to 256 characters without control or format characters");
@@ -767,14 +765,15 @@ fn clip_preview(text: &str) -> String {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    #[test]
-    fn allowlist_sources_match_the_agent_inbound_channels() {
-        // Mutation: add a name to either set and the two lists diverge.
-        let mut routes = ALLOWLIST_SOURCES.to_vec();
-        let mut agent = agent24_agent::RunManager::INBOUND_SOURCE_CHANNELS.to_vec();
-        routes.sort_unstable();
-        agent.sort_unstable();
-        assert_eq!(routes, agent);
+    #[tokio::test]
+    async fn allowlist_sources_match_the_agent_inbound_channels() {
+        // Mutation: skip `install_inbound_sources` in `AppState::new` and the
+        // run manager no longer treats these channels as inbound.
+        let state = state().await;
+        for id in super::super::sources::inbound_source_ids() {
+            assert!(state.runs.inbound_source_channel(id), "{id}");
+        }
+        assert!(!state.runs.inbound_source_channel("desktop"));
     }
 
     use axum::body::Body;
@@ -883,7 +882,7 @@ mod tests {
     /// `forbidden` / "Operation not allowed".
     #[tokio::test]
     async fn inbound_shell_without_elevation_cannot_write_the_allowlist_or_policy() {
-        let (app_state, _host, _creative) = capability_state().await;
+        let (app_state, _host) = capability_state().await;
         let shell = shell_bearer(&app_state);
         let app = crate::server::build_router(app_state);
         for (uri, body) in [
@@ -928,7 +927,7 @@ mod tests {
 
     #[tokio::test]
     async fn inbound_product_host_writes_allowlist_and_policy() {
-        let (app_state, host, _creative) = capability_state().await;
+        let (app_state, host) = capability_state().await;
         let shell = shell_bearer(&app_state);
         let app = crate::server::build_router(app_state);
         let (status, json) = call(
@@ -984,7 +983,7 @@ mod tests {
 
     #[tokio::test]
     async fn inbound_event_list_omits_the_full_text_and_does_not_publish() {
-        let (app_state, host, _creative) = capability_state().await;
+        let (app_state, host) = capability_state().await;
         let shell = shell_bearer(&app_state);
         seed_long_event(&app_state.store).await;
         let mut rx = app_state.events.subscribe();
@@ -1051,7 +1050,7 @@ mod tests {
 
     #[tokio::test]
     async fn inbound_shell_reads_an_unset_policy_as_observe() {
-        let (app_state, _host, _creative) = capability_state().await;
+        let (app_state, _host) = capability_state().await;
         let shell = shell_bearer(&app_state);
         let app = crate::server::build_router(app_state);
         let (status, json) = call(&app, "GET", "/api/v1/inbound/policy", &shell, None).await;
@@ -1067,7 +1066,7 @@ mod tests {
     /// `limit=nope` locks the parse `?`. Dropping the return turns this red.
     #[tokio::test]
     async fn inbound_field_and_query_guards_reject_before_the_store() {
-        let (app_state, host, _creative) = capability_state().await;
+        let (app_state, host) = capability_state().await;
         let shell = shell_bearer(&app_state);
         let app = crate::server::build_router(app_state);
         let mut too_many = String::from(r#"{"entries":["#);
@@ -1086,15 +1085,15 @@ mod tests {
             (too_many.as_str(), "allowlist has too many entries"),
             (
                 r#"{"entries":[{"source":"email","actor":"npub1"}]}"#,
-                SOURCE_ERROR,
+                "source must be hyphae, wechat, or remote",
             ),
             (
                 r#"{"entries":[{"source":"scheduler","actor":"npub1"}]}"#,
-                SOURCE_ERROR,
+                "source must be hyphae, wechat, or remote",
             ),
             (
                 r#"{"entries":[{"source":"self","actor":"npub1"}]}"#,
-                SOURCE_ERROR,
+                "source must be hyphae, wechat, or remote",
             ),
             (
                 r#"{"entries":[{"source":"hyphae","actor":"npub1"},{"source":"hyphae","actor":"npub1"}]}"#,
@@ -1230,7 +1229,7 @@ mod tests {
     /// Putting `err` into the 500 body turns this red.
     #[tokio::test]
     async fn inbound_store_failure_is_a_generic_500() {
-        let (app_state, host, _creative) = capability_state().await;
+        let (app_state, host) = capability_state().await;
         let shell = shell_bearer(&app_state);
         let store = app_state.store.clone();
         let db_path = agent24_store::test_hooks::pool(&store)
@@ -1329,7 +1328,7 @@ mod tests {
     /// return turns the matching assertion red.
     #[tokio::test]
     async fn source_and_actor_shape_is_rejected_before_the_store() {
-        let (app_state, host, _creative) = capability_state().await;
+        let (app_state, host) = capability_state().await;
         let shell = shell_bearer(&app_state);
         let app = crate::server::build_router(app_state);
         let (status, json) = call(
@@ -1342,7 +1341,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{json}");
 
-        let source_msg = SOURCE_ERROR;
+        let source_msg = "source must be hyphae, wechat, or remote";
         let actor_msg = "actor must be 1 to 256 characters without control or format characters";
         let long_source = "s".repeat(257);
         let long_actor = "a".repeat(257);
@@ -1475,8 +1474,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shell_elevation_header_and_creative_token_cannot_write() {
-        let (app_state, _host, creative) = capability_state().await;
+    async fn shell_elevation_header_cannot_write() {
+        let (app_state, _host) = capability_state().await;
         let shell = shell_bearer(&app_state);
         let app = crate::server::build_router(app_state);
         for (uri, body) in [
@@ -1498,11 +1497,6 @@ mod tests {
             assert_eq!(status, StatusCode::FORBIDDEN, "{uri} {json}");
             assert_eq!(error_code(&json), "forbidden", "{uri}");
             assert_eq!(json["error"]["message"], "Operation not allowed", "{uri}");
-
-            let (status, json) = call(&app, "PUT", uri, &creative, Some(body)).await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{uri} {json}");
-            assert_eq!(error_code(&json), "forbidden", "{uri}");
-            assert_eq!(json["error"]["message"], "Operation not allowed", "{uri}");
         }
         let (status, json) = call(&app, "GET", "/api/v1/inbound/allowlist", &shell, None).await;
         assert_eq!(status, StatusCode::OK, "{json}");
@@ -1511,7 +1505,7 @@ mod tests {
 
     #[tokio::test]
     async fn disguised_write_paths_do_not_reach_the_handler() {
-        let (app_state, host, _creative) = capability_state().await;
+        let (app_state, host) = capability_state().await;
         let shell = shell_bearer(&app_state);
         let app = crate::server::build_router(app_state);
         let body = r#"{"entries":[{"source":"hyphae","actor":"npub1"}]}"#;
@@ -1548,7 +1542,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_fields_format_actors_and_oversize_bodies_are_refused() {
-        let (app_state, host, _creative) = capability_state().await;
+        let (app_state, host) = capability_state().await;
         let app = crate::server::build_router(app_state);
         for (uri, body) in [
             (
@@ -1595,7 +1589,7 @@ mod tests {
     /// `MAX_ENTRIES` is 200. Raising it lets 201 through; lowering it rejects 200.
     #[tokio::test]
     async fn allowlist_accepts_two_hundred_entries_and_rejects_two_hundred_one() {
-        let (app_state, host, _creative) = capability_state().await;
+        let (app_state, host) = capability_state().await;
         let shell = shell_bearer(&app_state);
         let app = crate::server::build_router(app_state);
         let sources = ["hyphae", "wechat", "remote"];
@@ -1637,7 +1631,7 @@ mod tests {
     /// actor is stored as NFC. Skipping `.nfc()` turns both assertions red.
     #[tokio::test]
     async fn allowlist_normalizes_to_nfc_before_dedup() {
-        let (app_state, host, _creative) = capability_state().await;
+        let (app_state, host) = capability_state().await;
         let app = crate::server::build_router(app_state);
         let nfd = "e\u{0301}";
         let nfc = "\u{00e9}";
@@ -1901,14 +1895,14 @@ mod tests {
         assert!(!rendered.contains(secret), "{rendered}");
     }
 
-    /// With the dev gate on, capabilities mode still refuses a host token and
-    /// a creative token, and it does not import the seed. No row is written.
+    /// With the dev gate on, capabilities mode still refuses a host token,
+    /// and it does not import the seed. No row is written.
     /// Dropping the handler's audience check, while the token also carries
     /// `wechat-bridge` and `InboundIngest`, is what the impostor tests cover.
     /// A missing bearer is still 401.
     #[tokio::test]
     async fn capabilities_mode_rejects_non_bridge_tokens_and_skips_the_seed() {
-        let (mut app_state, host, creative) = capability_state().await;
+        let (mut app_state, host) = capability_state().await;
         app_state.dev_wechat_events = true;
         let seeded = seed_dev_allowlist(
             &app_state.store,
@@ -1939,12 +1933,9 @@ mod tests {
         let body = wechat_body("wechat:1", "alice", &at, "hello");
         let store = app_state.store.clone();
         let app = crate::server::build_router(app_state);
-        for bearer in [host.as_str(), creative.as_str()] {
-            let (status, json) =
-                call(&app, "POST", "/api/v1/inbound/events", bearer, Some(&body)).await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{bearer} {json}");
-            assert_eq!(error_code(&json), "forbidden", "{json}");
-        }
+        let (status, json) = call(&app, "POST", "/api/v1/inbound/events", &host, Some(&body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+        assert_eq!(error_code(&json), "forbidden", "{json}");
         assert!(store.get_inbound_event("wechat:1").await.unwrap().is_none());
         let missing = app
             .oneshot(
@@ -2967,7 +2958,7 @@ mod tests {
     async fn component_route_and_operation_denials_are_403_and_audited_once() {
         use crate::capabilities::{Audience, CapabilityClaims, Operation, unix_now};
 
-        let (app, _host, _creative) = capability_state().await;
+        let (app, _host) = capability_state().await;
         let cap = app.capabilities.clone().unwrap();
         let db = app.store.clone();
         let now = unix_now();
@@ -3096,7 +3087,7 @@ mod tests {
     /// `validate_bearer` error arm turns the row assertion red.
     #[tokio::test]
     async fn revoked_bridge_token_on_models_is_401_and_audited() {
-        let (app, _host, _creative) = capability_state().await;
+        let (app, _host) = capability_state().await;
         let cap = app.capabilities.clone().unwrap();
         let db = app.store.clone();
         let bearer = forge_bridge(&cap, "models-revoked");
@@ -3128,7 +3119,7 @@ mod tests {
     /// `Revoked` in that arm turns this red.
     #[tokio::test]
     async fn stale_generation_bridge_token_on_models_is_401_and_audited() {
-        let (app, _host, _creative) = capability_state().await;
+        let (app, _host) = capability_state().await;
         let cap = app.capabilities.clone().unwrap();
         let db = app.store.clone();
         let bearer = forge_bridge(&cap, "models-stale");

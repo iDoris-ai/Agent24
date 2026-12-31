@@ -25,6 +25,12 @@ const FILTER_LABELS: Record<RunFilter, 'filter.all' | 'filter.active' | 'filter.
   completed: 'filter.completed',
 }
 
+/** A failed run whose model service was not ready reads as "try again
+ *  shortly", the same advice a busy supervisor gets. SW-5: the kernel now
+ *  answers `starting` / `unavailable` (503); the old iDoris codes may still
+ *  appear and stay in the same class. */
+const NOT_READY_CODES = new Set(['idoris_supervisor_busy', 'idoris_unavailable', 'idoris_starting', 'starting', 'unavailable'])
+
 function isTerminal(s: RunStatus): boolean {
   return s === 'completed' || s === 'failed' || s === 'cancelled'
 }
@@ -111,7 +117,7 @@ export default function RunsPage() {
         mode: run.input.mode,
         workspace_id: run.input.workspace_id,
         session_id: run.session_id,
-        idoris_headroom_confirmed: true,
+        headroom_confirmed: true,
       })
       reqSeq.current += 1
       setRuns(prev => [rerun, ...prev])
@@ -255,7 +261,7 @@ export default function RunsPage() {
                             ? <p>{t('headroom.hostOnly')}</p>
                             : <Button type="button" size="sm" disabled={retrying} onClick={() => void onConfirmRerun(run)}>{t('headroom.confirm')}</Button>}
                         </div>
-                      ) : run.error?.code === 'idoris_supervisor_busy' ? (
+                      ) : run.error && NOT_READY_CODES.has(run.error.code) ? (
                         <p role="status">{t('error.supervisorBusy')}</p>
                       ) : run.error && (
                         <div className="run-detail-error">

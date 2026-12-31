@@ -167,7 +167,7 @@ async fn response_value(response: axum::response::Response) -> Result<Value, Rpc
     }
     if value["error"]["code"]
         .as_str()
-        .is_some_and(|c| matches!(c, "idoris_unavailable" | "provider_unavailable"))
+        .is_some_and(|c| matches!(c, "starting" | "unavailable" | "provider_unavailable"))
     {
         return Err(RpcError::application(
             ErrorKind::Unavailable,
@@ -280,6 +280,7 @@ impl Handler for AssistantChatHandler {
                         create,
                         Some(binding),
                         Some(system),
+                        None,
                     )
                     .await
                     .map_err(|_| internal())?;
@@ -389,7 +390,7 @@ impl Handler for AssistantChatHandler {
                             session_id: Some(session_id.clone()),
                             persist: false,
                             model: None,
-                            idoris_headroom_confirmed: false,
+                            headroom_confirmed: false,
                             stream: false,
                         },
                         run_id.clone(),
@@ -798,7 +799,15 @@ mod tests {
             .unwrap();
         let run = state.store.list_runs(None).await.unwrap().pop().unwrap();
         tokio::time::pause();
-        tokio::time::advance(TIMEOUT).await;
+        // One second at a time, with a real pause between steps. The call polls the
+        // run through the on-disk store, and the pool's own 30 s acquire timeout
+        // runs on the same clock: a single 90 s jump while an acquire was waiting on
+        // its worker thread expired it, and the call failed as a storage error
+        // instead of timing out. The real pause lets that acquire finish.
+        for _ in 0..TIMEOUT.as_secs() {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            std::thread::sleep(Duration::from_millis(5));
+        }
         tokio::time::resume();
         assert_eq!(
             task.await.unwrap().unwrap_err().kind,

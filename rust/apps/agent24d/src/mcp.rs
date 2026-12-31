@@ -10,13 +10,18 @@
 //! Sharing the shape means an existing config can be copied over unchanged
 //! instead of being re-authored in a bespoke format.
 //!
+//! D③-S2: the daemon never waits for an MCP server. A server whose last
+//! `tools/list` is cached (and whose `mcp.json` entry has not changed since)
+//! has its tools registered from the cache at startup and is started on the
+//! first call of one of them. A server with nothing usable cached is shown as
+//! `starting` and connected in the background once the daemon state exists.
+//!
 //! Two safety properties this module must preserve:
 //! - a broken or hostile server must never stop the daemon from starting, so
 //!   every connection is bounded by a timeout and failures are logged and
-//!   skipped rather than propagated;
-//! - the connected handles must be kept alive for the daemon's lifetime —
-//!   dropping an `McpServer` kills its child process, so losing the handle
-//!   would silently break every tool it contributed.
+//!   recorded rather than propagated;
+//! - the server handles must be kept alive for the daemon's lifetime —
+//!   dropping the last handle kills its child process.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,29 +29,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use agent24_components::ComponentState;
-use agent24_mcp::{McpError, McpServer, McpServerSpec};
+use agent24_mcp::{
+    ConnectFailure, ConnectObserver, LazyServer, ListedTool, McpError, McpServer, McpServerSpec,
+};
+use agent24_store::Store;
 use agent24_tools::Tool;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::component_manifest::capability_id_ok;
 
-/// Per-server connect budget.
+/// Per-server connect budget, for each start.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// How often a mounted server is asked whether its child is still there.
 const LIVENESS_POLL: Duration = Duration::from_millis(200);
-
-/// Budget for mounting ALL servers, enforced across the whole loop.
-///
-/// This MUST stay comfortably below the CLI's 15s ready-line deadline
-/// (`agent24-cli` `spawn_daemon`): mounting happens BEFORE the ready line, and
-/// servers are mounted sequentially, so a per-server timeout alone could exceed
-/// that deadline in aggregate. When it did, the CLI declared the daemon dead —
-/// and in ephemeral mode (`kill_on_drop`) actually killed an otherwise-healthy
-/// daemon (reviewer-found). Bounding the total, not just each server, is what
-/// makes that impossible regardless of how many servers are configured.
-const MOUNT_TOTAL_BUDGET: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize, Default)]
 pub struct McpConfig {
@@ -207,20 +204,25 @@ impl McpRecord {
 
 struct McpSlot {
     record: McpRecord,
-    /// Same RAII guard as `AppState::mcp_servers`: dropping the last clone
-    /// kills the child. Nothing reads the handle; it has to stay here.
-    #[allow(dead_code, reason = "RAII: keeps MCP child processes alive")]
-    server: Option<Arc<McpServer>>,
+    /// The server, when it is enabled. The roster is what keeps it (and so
+    /// its child process) alive between calls.
+    server: Option<Arc<LazyServer>>,
+    /// Nothing usable was cached: connect it in the background.
+    uncached: bool,
 }
+
+/// Admits a tool to the running daemon's registry.
+type Registrar = Box<dyn Fn(Arc<dyn Tool>) -> Result<(), String> + Send + Sync>;
 
 /// Configured MCP servers and the D5 state C7 keeps for them.
 ///
-/// The handles inside are the same RAII guard `AppState::mcp_servers` holds:
-/// dropping the last one kills the child. Status is updated in place when the
-/// child exits or this daemon asks it to stop.
+/// Status is updated in place when a server starts, fails, exits, or this
+/// daemon asks it to stop.
 #[derive(Default)]
 pub struct McpRoster {
     slots: Mutex<Vec<McpSlot>>,
+    /// Where tools that a `tools/list` added at runtime are registered.
+    registrar: std::sync::OnceLock<Registrar>,
 }
 
 impl McpRoster {
@@ -233,19 +235,20 @@ impl McpRoster {
                     .map(|record| McpSlot {
                         record,
                         server: None,
+                        uncached: false,
                     })
                     .collect(),
             ),
+            registrar: std::sync::OnceLock::new(),
         }
     }
 
     pub(crate) fn records(&self) -> Vec<McpRecord> {
-        self.slots
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .map(|s| s.record.clone())
-            .collect()
+        self.lock().iter().map(|s| s.record.clone()).collect()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<McpSlot>> {
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A child that was `starting` or `ready` ended.
@@ -254,31 +257,144 @@ impl McpRoster {
     /// own stop (daemon shutdown, the server's cancel token) is `stopped`.
     /// MCP has no `stopping`. Anything already terminal is left alone.
     pub(crate) fn note_liveness(&self, id: &str, stopped_by_us: bool) {
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(slot) = slots.iter_mut().find(|s| s.record.id == id) else {
-            return;
-        };
-        if !matches!(
-            slot.record.state,
-            ComponentState::Starting | ComponentState::Ready
-        ) {
-            return;
-        }
-        if stopped_by_us {
-            slot.record.state = ComponentState::Stopped;
-            slot.record.reason = Some("stopped".to_owned());
-        } else {
-            slot.record.state = ComponentState::Failed;
-            slot.record.reason = Some("process_exited".to_owned());
+        self.update(id, |record| {
+            if !matches!(
+                record.state,
+                ComponentState::Starting | ComponentState::Ready
+            ) {
+                return;
+            }
+            if stopped_by_us {
+                record.state = ComponentState::Stopped;
+                record.reason = Some("stopped".to_owned());
+            } else {
+                record.state = ComponentState::Failed;
+                record.reason = Some("process_exited".to_owned());
+            }
+        });
+    }
+
+    fn update(&self, id: &str, f: impl FnOnce(&mut McpRecord)) {
+        let mut slots = self.lock();
+        if let Some(slot) = slots.iter_mut().find(|s| s.record.id == id) {
+            f(&mut slot.record);
         }
     }
 
-    fn push(&self, record: McpRecord, server: Option<Arc<McpServer>>) {
-        self.slots
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(McpSlot { record, server });
+    fn push(&self, record: McpRecord, server: Option<Arc<LazyServer>>, uncached: bool) {
+        self.lock().push(McpSlot {
+            record,
+            server,
+            uncached,
+        });
     }
+
+    /// Install where runtime-added tools go, then connect every server that
+    /// had nothing usable cached, each in its own task. Returns at once.
+    pub(crate) fn start_uncached(&self, registrar: Registrar) {
+        let _ = self.registrar.set(registrar);
+        let uncached: Vec<Arc<LazyServer>> = self
+            .lock()
+            .iter()
+            .filter(|s| s.uncached)
+            .filter_map(|s| s.server.clone())
+            .collect();
+        for server in uncached {
+            tokio::spawn(async move {
+                if let Err(failure) = server.ensure_connected().await {
+                    tracing::warn!("MCP server {} did not start: {failure}", server.name());
+                }
+            });
+        }
+    }
+
+    /// D③-S3: ask the server behind component `id` to list its tools again.
+    /// Returns at once; the row shows `starting` and then `ready` or `failed`.
+    pub(crate) fn discover(&self, id: &str) -> DiscoverOutcome {
+        let server = {
+            let slots = self.lock();
+            match slots.iter().find(|s| s.record.id == id) {
+                None => return DiscoverOutcome::NotFound,
+                Some(slot) => match &slot.server {
+                    None => return DiscoverOutcome::Disabled,
+                    Some(server) => Arc::clone(server),
+                },
+            }
+        };
+        if server.discover() {
+            DiscoverOutcome::Started
+        } else {
+            DiscoverOutcome::AlreadyRunning
+        }
+    }
+
+    fn register(&self, tool: Arc<dyn Tool>) {
+        let name = tool.info().name;
+        match self.registrar.get() {
+            Some(registrar) => {
+                if let Err(err) = registrar(tool) {
+                    tracing::error!("MCP tool {name} was NOT registered: {err}");
+                }
+            }
+            None => tracing::warn!("MCP tool {name} listed before the registry was ready"),
+        }
+    }
+}
+
+/// What [`McpRoster::discover`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiscoverOutcome {
+    /// A discovery was started.
+    Started,
+    /// A start or discovery of this server was already under way.
+    AlreadyRunning,
+    /// The server is configured with `enabled: false`.
+    Disabled,
+    /// No MCP server has this component id.
+    NotFound,
+}
+
+/// The cached `tools/list` per server name: `(server identity, tools)`.
+pub type Catalog = BTreeMap<String, (String, Vec<ListedTool>)>;
+
+/// Read the catalog. A row that does not parse is left out (its server is
+/// then connected as if nothing were cached); a read failure means no cache.
+/// Rows of servers no longer in `targets` (removed from `mcp.json`) are
+/// deleted; a disabled server keeps its row.
+pub async fn load_catalog(store: &Store, targets: &[McpTarget]) -> Catalog {
+    let rows = match store.list_mcp_tool_catalog().await {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!("could not read the MCP tool catalog ({err}); connecting every server");
+            return Catalog::new();
+        }
+    };
+    let configured: BTreeSet<&str> = targets.iter().map(|t| t.spec.name.as_str()).collect();
+    let mut kept = Vec::new();
+    for row in rows {
+        if configured.contains(row.server.as_str()) {
+            kept.push(row);
+        } else if let Err(err) = store.delete_mcp_tool_catalog(&row.server).await {
+            tracing::warn!(
+                "could not drop the cached tool list of removed MCP server {}: {err}",
+                row.server
+            );
+        }
+    }
+    kept.into_iter()
+        .filter_map(
+            |row| match serde_json::from_str::<Vec<ListedTool>>(&row.tools) {
+                Ok(tools) => Some((row.server, (row.server_identity, tools))),
+                Err(err) => {
+                    tracing::warn!(
+                        "ignoring the cached tool list of MCP server {}: {err}",
+                        row.server
+                    );
+                    None
+                }
+            },
+        )
+        .collect()
 }
 
 /// Capability id for one MCP server (ADR-038 D9): `mcp-<server>`, normalized
@@ -370,22 +486,132 @@ fn connect_fail_reason(err: &McpError, shutdown: bool) -> Option<&'static str> {
     }
 }
 
-/// Connect every configured server and collect their tools.
+/// What [`mount`] returns: the servers (keep them alive), the tools to
+/// register now, and the roster.
+pub type Mounted = (Vec<Arc<LazyServer>>, Vec<Arc<dyn Tool>>, Arc<McpRoster>);
+
+/// Keeps one server's roster row, catalog row and registry entries in step
+/// with its starts.
+struct RosterObserver {
+    id: String,
+    duplicate: bool,
+    roster: std::sync::Weak<McpRoster>,
+    store: Option<Store>,
+    cancel: CancellationToken,
+}
+
+#[async_trait::async_trait]
+impl ConnectObserver for RosterObserver {
+    fn starting(&self) {
+        let Some(roster) = self.roster.upgrade() else {
+            return;
+        };
+        roster.update(&self.id, |record| {
+            record.state = ComponentState::Starting;
+            record.reason = None;
+        });
+    }
+
+    async fn connected(
+        &self,
+        server: &Arc<McpServer>,
+        listed: &[ListedTool],
+        added: Vec<Arc<dyn Tool>>,
+        new_process: bool,
+    ) {
+        let Some(roster) = self.roster.upgrade() else {
+            return;
+        };
+        for tool in added {
+            roster.register(tool);
+        }
+        let mut tools: Vec<String> = listed
+            .iter()
+            .map(|t| agent24_mcp::qualified_name(server.name(), &t.name))
+            .collect();
+        tools.sort();
+        tracing::info!(
+            "MCP server {} started with {} tool(s)",
+            server.name(),
+            tools.len()
+        );
+        let protocol_version = server.protocol_version();
+        let duplicate = self.duplicate;
+        roster.update(&self.id, |record| {
+            record.state = ComponentState::Ready;
+            record.reason = duplicate.then(|| "duplicate_capability_id".to_owned());
+            record.tools = tools;
+            record.protocol_version = protocol_version;
+        });
+        if let Some(store) = &self.store {
+            let written = match serde_json::to_string(listed) {
+                Ok(json) => store
+                    .put_mcp_tool_catalog(
+                        server.name(),
+                        server.identity(),
+                        &json,
+                        &agent24_core::util::now_iso8601(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            if let Err(err) = written {
+                tracing::error!(
+                    "could not cache the tool list of MCP server {}: {err}",
+                    server.name()
+                );
+            }
+        }
+        if new_process {
+            watch_liveness(
+                self.id.clone(),
+                Arc::clone(server),
+                roster,
+                self.cancel.clone(),
+            );
+        }
+    }
+
+    fn failed(&self, failure: &ConnectFailure) {
+        let Some(roster) = self.roster.upgrade() else {
+            return;
+        };
+        let reason = match failure {
+            ConnectFailure::Cancelled => None,
+            ConnectFailure::Timeout(_) => Some("start_timeout"),
+            ConnectFailure::Error(err) => connect_fail_reason(err, self.cancel.is_cancelled()),
+        };
+        roster.update(&self.id, |record| match reason {
+            Some(reason) => {
+                record.state = ComponentState::Failed;
+                record.reason = Some(reason.to_owned());
+            }
+            None => {
+                record.state = ComponentState::Stopped;
+                record.reason = Some("stopped".to_owned());
+            }
+        });
+    }
+}
+
+/// Register every configured server without starting any of them.
 ///
-/// Returns the live handles (which the caller MUST keep alive) alongside the
-/// tools to register, and a roster that also remembers the servers that did
-/// not come up. Individual failures are logged and recorded as `failed`; they
-/// are never propagated, so one broken server cannot stop the daemon.
-pub async fn mount(
+/// A server whose catalog row matches its current configuration contributes
+/// its cached tools at once and stays `installed` until a call starts it. Any
+/// other enabled server is `starting` with no tools until
+/// [`McpRoster::start_uncached`] connects it. Never blocks and never fails.
+pub fn mount(
     targets: &[McpTarget],
+    catalog: &Catalog,
+    store: Option<Store>,
     cancel: &CancellationToken,
-) -> (Vec<Arc<McpServer>>, Vec<Arc<dyn Tool>>, Arc<McpRoster>) {
+) -> Mounted {
     let roster = Arc::new(McpRoster::default());
     let mut servers = Vec::new();
     let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
     let mut seen_tools: BTreeSet<String> = BTreeSet::new();
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
-    let deadline = tokio::time::Instant::now() + MOUNT_TOTAL_BUDGET;
     for target in targets {
         let spec = &target.spec;
         let (id, capability_id, duplicate) = assign_component_id(&spec.name, &mut seen_ids);
@@ -400,52 +626,44 @@ pub async fn mount(
             roster.push(
                 outcome_record(spec, id, capability_id, ComponentState::Stopped, reason),
                 None,
+                false,
             );
             continue;
         }
         if duplicate {
             tracing::info!(
-                "MCP server {} shares a capability id with an earlier server; connecting \
+                "MCP server {} shares a capability id with an earlier server; mounting \
                  without provides",
                 spec.name
             );
         } else if capability_id.is_none() {
             tracing::info!(
-                "MCP server {} has no legal capability id; connecting without provides",
+                "MCP server {} has no legal capability id; mounting without provides",
                 spec.name
             );
         }
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            if cancel.is_cancelled() {
-                tracing::info!("MCP server {} not mounted: cancelled", spec.name);
-                roster.push(stopped_record(spec, id, capability_id), None);
-            } else {
-                tracing::error!(
-                    "MCP server {} not mounted: total mount budget {MOUNT_TOTAL_BUDGET:?} exhausted",
-                    spec.name
-                );
-                roster.push(
-                    failed_record(spec, id, capability_id, "start_timeout"),
-                    None,
-                );
-            }
-            continue;
-        }
-        let budget = CONNECT_TIMEOUT.min(remaining);
         // A child token so this server's own teardown does not cancel the daemon.
-        // Cancelling `cancel` still cancels the child (daemon shutdown).
         let server_cancel = cancel.child_token();
-        let connect = agent24_mcp::connect_and_build_tools(spec, server_cancel.clone());
-        match tokio::time::timeout(budget, connect).await {
-            Ok(Ok((server, built))) => {
+        let server = LazyServer::new(spec.clone(), server_cancel.clone(), CONNECT_TIMEOUT);
+        server.set_observer(Arc::new(RosterObserver {
+            id: id.clone(),
+            duplicate,
+            roster: Arc::downgrade(&roster),
+            store: store.clone(),
+            cancel: server_cancel,
+        }));
+        let cached = catalog
+            .get(&spec.name)
+            .filter(|(identity, _)| identity == server.identity())
+            .map(|(_, listed)| listed);
+        let (state, reason, qualified) = match cached {
+            Some(listed) => {
                 // Belt-and-braces after the separator fix: distinct raw names can
                 // still sanitize to the same string (e.g. `a.b` and `a-b`), and
                 // ToolRegistry::with() is a plain insert that would silently
                 // shadow. Refuse the duplicate loudly instead.
-                let mut kept: Vec<Arc<dyn Tool>> = Vec::new();
                 let mut qualified = Vec::new();
-                for tool in built {
+                for tool in server.seed(listed) {
                     let name = tool.info().name;
                     if !seen_tools.insert(name.clone()) {
                         tracing::error!(
@@ -456,75 +674,27 @@ pub async fn mount(
                         continue;
                     }
                     qualified.push(name);
-                    kept.push(tool);
+                    tools.push(tool);
                 }
                 qualified.sort();
-                let protocol_version = server.protocol_version();
-                tracing::info!(
-                    "mounted MCP server {} with {} tool(s)",
-                    spec.name,
-                    kept.len()
-                );
-                let record = McpRecord {
-                    server: spec.name.clone(),
-                    id: id.clone(),
-                    state: ComponentState::Ready,
-                    reason: duplicate.then(|| "duplicate_capability_id".to_owned()),
-                    capability_id,
-                    tools: qualified,
-                    protocol_version,
-                };
-                roster.push(record, Some(Arc::clone(&server)));
-                watch_liveness(id, Arc::clone(&server), Arc::clone(&roster), server_cancel);
-                servers.push(server);
-                tools.extend(kept);
+                let reason = duplicate.then(|| "duplicate_capability_id".to_owned());
+                (ComponentState::Installed, reason, qualified)
             }
-            Ok(Err(err)) => {
-                // Daemon shutdown is `stopped`, including a handshake error that
-                // rmcp reports while the token is already cancelled. `Cancelled`
-                // is its own arm: treating it as a guard on the if makes the
-                // later match arm unreachable under `-D warnings`.
-                let shutdown = server_cancel.is_cancelled();
-                let fail_reason = connect_fail_reason(&err, shutdown);
-                if let Some(reason) = fail_reason {
-                    tracing::error!("MCP server {} not mounted: {err}", spec.name);
-                    roster.push(failed_record(spec, id, capability_id, reason), None);
-                } else {
-                    tracing::info!("MCP server {} not mounted: cancelled", spec.name);
-                    roster.push(stopped_record(spec, id, capability_id), None);
-                }
-            }
-            Err(_) => {
-                if server_cancel.is_cancelled() {
-                    tracing::info!("MCP server {} not mounted: cancelled", spec.name);
-                    roster.push(stopped_record(spec, id, capability_id), None);
-                } else {
-                    tracing::error!(
-                        "MCP server {} not mounted: handshake exceeded its {budget:?} budget",
-                        spec.name
-                    );
-                    roster.push(
-                        failed_record(spec, id, capability_id, "start_timeout"),
-                        None,
-                    );
-                }
-            }
-        }
+            None => (ComponentState::Starting, None, Vec::new()),
+        };
+        let record = McpRecord {
+            server: spec.name.clone(),
+            id,
+            state,
+            reason,
+            capability_id,
+            tools: qualified,
+            protocol_version: None,
+        };
+        roster.push(record, Some(Arc::clone(&server)), cached.is_none());
+        servers.push(server);
     }
     (servers, tools, roster)
-}
-
-fn failed_record(
-    spec: &McpServerSpec,
-    id: String,
-    capability_id: Option<String>,
-    reason: &str,
-) -> McpRecord {
-    outcome_record(spec, id, capability_id, ComponentState::Failed, reason)
-}
-
-fn stopped_record(spec: &McpServerSpec, id: String, capability_id: Option<String>) -> McpRecord {
-    outcome_record(spec, id, capability_id, ComponentState::Stopped, "stopped")
 }
 
 fn outcome_record(
@@ -552,8 +722,12 @@ fn watch_liveness(
     roster: Arc<McpRoster>,
     cancel: CancellationToken,
 ) {
+    let roster = Arc::downgrade(&roster);
     tokio::spawn(async move {
         loop {
+            let Some(roster) = roster.upgrade() else {
+                return;
+            };
             if cancel.is_cancelled() {
                 roster.note_liveness(&id, true);
                 return;
@@ -562,9 +736,39 @@ fn watch_liveness(
                 roster.note_liveness(&id, false);
                 return;
             }
+            drop(roster);
             tokio::time::sleep(LIVENESS_POLL).await;
         }
     });
+}
+
+/// Test-only: [`mount`] with nothing cached, then start every enabled server
+/// in turn and wait for it. Returns the servers that started, every tool
+/// they listed, and the roster.
+#[cfg(test)]
+pub(crate) async fn mount_now(targets: &[McpTarget], cancel: &CancellationToken) -> Mounted {
+    let (servers, mut tools, roster) = mount(targets, &Catalog::new(), None, cancel);
+    let added: Arc<Mutex<Vec<Arc<dyn Tool>>>> = Arc::default();
+    let sink = Arc::clone(&added);
+    let _ = roster.registrar.set(Box::new(move |tool| {
+        sink.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(tool);
+        Ok(())
+    }));
+    let mut up = Vec::new();
+    for server in servers {
+        if server.ensure_connected().await.is_ok() {
+            up.push(server);
+        }
+    }
+    tools.extend(
+        added
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..),
+    );
+    (up, tools, roster)
 }
 
 #[cfg(test)]
@@ -678,47 +882,6 @@ mod tests {
         assert!(parse_config(r#"{"mcpServers":{"a":{}}}"#).is_err()); // command required
     }
 
-    #[test]
-    fn mount_budget_stays_under_the_cli_ready_deadline() {
-        // The CLI (agent24-cli spawn_daemon) waits 15s for the ready line, and
-        // mounting runs BEFORE that line. If this budget ever creeps past it,
-        // a slow server makes the CLI declare a healthy daemon dead — and kill
-        // it in ephemeral mode. Pin the relationship so it can't drift silently.
-        const CLI_READY_DEADLINE: Duration = Duration::from_secs(15);
-        assert!(
-            MOUNT_TOTAL_BUDGET < CLI_READY_DEADLINE,
-            "mount budget {MOUNT_TOTAL_BUDGET:?} must stay under the CLI's {CLI_READY_DEADLINE:?}"
-        );
-        // And a single server can never consume the whole budget on its own.
-        assert!(CONNECT_TIMEOUT <= MOUNT_TOTAL_BUDGET);
-    }
-
-    #[tokio::test]
-    async fn total_budget_is_enforced_across_servers_not_just_each_one() {
-        // Several broken servers must not add up past the total budget.
-        let targets: Vec<McpTarget> = (0..5)
-            .map(|i| McpTarget {
-                spec: McpServerSpec::new(format!("broken{i}"), "/definitely/not/real", vec![]),
-                enabled: true,
-            })
-            .collect();
-        let started = std::time::Instant::now();
-        let (servers, tools, roster) = mount(&targets, &CancellationToken::new()).await;
-        assert!(servers.is_empty() && tools.is_empty());
-        assert_eq!(roster.records().len(), 5);
-        assert!(
-            roster
-                .records()
-                .iter()
-                .all(|r| r.state == ComponentState::Failed)
-        );
-        assert!(
-            started.elapsed() < MOUNT_TOTAL_BUDGET + Duration::from_secs(2),
-            "mount overran its total budget: {:?}",
-            started.elapsed()
-        );
-    }
-
     #[tokio::test]
     async fn a_server_that_cannot_start_is_skipped_not_fatal() {
         // The daemon must still come up when a configured server is broken.
@@ -726,7 +889,7 @@ mod tests {
             spec: McpServerSpec::new("broken", "/definitely/not/a/real/binary", vec![]),
             enabled: true,
         }];
-        let (servers, tools, roster) = mount(&targets, &CancellationToken::new()).await;
+        let (servers, tools, roster) = mount_now(&targets, &CancellationToken::new()).await;
         assert!(servers.is_empty());
         assert!(tools.is_empty());
         let record = &roster.records()[0];
@@ -866,7 +1029,7 @@ mod tests {
             vec![],
             false,
         )];
-        let (servers, tools, roster) = mount(&targets, &CancellationToken::new()).await;
+        let (servers, tools, roster) = mount_now(&targets, &CancellationToken::new()).await;
         assert!(servers.is_empty() && tools.is_empty());
         let record = &roster.records()[0];
         assert_eq!(record.state, ComponentState::Stopped);
@@ -922,7 +1085,7 @@ mod tests {
                 )
             })
             .collect();
-        let (servers, tools, roster) = mount(&targets, &CancellationToken::new()).await;
+        let (servers, tools, roster) = mount_now(&targets, &CancellationToken::new()).await;
         let connected: Vec<_> = servers.iter().map(|s| s.name().to_owned()).collect();
         assert_eq!(
             connected,
@@ -1018,7 +1181,7 @@ mod tests {
                 )
             })
             .collect();
-        let (servers, tools, roster) = mount(&targets, &CancellationToken::new()).await;
+        let (servers, tools, roster) = mount_now(&targets, &CancellationToken::new()).await;
         let connected: Vec<_> = servers.iter().map(|s| s.name().to_owned()).collect();
         assert_eq!(connected, vec![second.to_owned(), third.to_owned()]);
         assert!(!tools.is_empty());
@@ -1118,7 +1281,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let (target, stop) = fixture_target(dir.path(), "fixture");
         let cancel = CancellationToken::new();
-        let (servers, tools, roster) = mount(std::slice::from_ref(&target), &cancel).await;
+        let (servers, tools, roster) = mount_now(std::slice::from_ref(&target), &cancel).await;
         assert_eq!(servers.len(), 1);
         assert_eq!(tools.len(), 2);
         let ready = &roster.records()[0];
@@ -1143,7 +1306,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let (target, _stop) = fixture_target(dir.path(), "fixture");
         let cancel = CancellationToken::new();
-        let (servers, _, roster) = mount(std::slice::from_ref(&target), &cancel).await;
+        let (servers, _, roster) = mount_now(std::slice::from_ref(&target), &cancel).await;
         assert_eq!(roster.records()[0].state, ComponentState::Ready);
         cancel.cancel();
         let ended = until_terminal(&roster, "mcp-fixture").await;
@@ -1226,7 +1389,7 @@ for line in sys.stdin:
         let mount_raw = |raw: String| async move {
             let cfg = parse_config(&raw).unwrap();
             let names: Vec<String> = cfg.targets().iter().map(|t| t.spec.name.clone()).collect();
-            let (servers, _, roster) = mount(&cfg.targets(), &CancellationToken::new()).await;
+            let (servers, _, roster) = mount_now(&cfg.targets(), &CancellationToken::new()).await;
             let connected: Vec<String> = servers.iter().map(|s| s.name().to_owned()).collect();
             drop(servers);
             (names, connected, roster.records())
@@ -1353,7 +1516,7 @@ for line in sys.stdin:
         let cancel_for_mount = cancel.clone();
         let mounted =
             tokio::spawn(
-                async move { mount(std::slice::from_ref(&spec), &cancel_for_mount).await },
+                async move { mount_now(std::slice::from_ref(&spec), &cancel_for_mount).await },
             );
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         while !listed.exists() {
@@ -1379,5 +1542,675 @@ for line in sys.stdin:
         assert_eq!(record.reason.as_deref(), Some("stopped"));
         assert!(record.tools.is_empty());
         drop(servers);
+    }
+
+    // ── D③-S2: tool catalog cache and start on first use ────────────────
+
+    /// Appends a line to `argv[1]` the moment the process starts, waits
+    /// `argv[3]` seconds, then serves the tool list in the JSON file `argv[2]`
+    /// and answers every call with `ran <name>`.
+    const LAZY_FIXTURE: &str = r#"import json,sys,time
+open(sys.argv[1],"a").write("start\n")
+time.sleep(float(sys.argv[3]))
+for line in sys.stdin:
+    try: req=json.loads(line)
+    except Exception: continue
+    ident=req.get("id")
+    if ident is None: continue
+    method=req.get("method")
+    if method=="initialize":
+        result={"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"lazy","version":"1"}}
+    elif method=="tools/list":
+        result={"tools":json.load(open(sys.argv[2]))}
+    elif method=="tools/call":
+        result={"content":[{"type":"text","text":"ran "+req["params"]["name"]}]}
+    else:
+        result={}
+    print(json.dumps({"jsonrpc":"2.0","id":ident,"result":result}), flush=True)
+"#;
+
+    struct LazyFixture {
+        dir: tempfile::TempDir,
+        python: String,
+    }
+
+    fn lazy_tools(description: &str, extra: bool) -> serde_json::Value {
+        let mut tools = vec![serde_json::json!({
+            "name": "echo", "description": description,
+            "inputSchema": {"type": "object", "properties": {}}
+        })];
+        if extra {
+            tools.push(serde_json::json!({
+                "name": "ping", "description": "p",
+                "inputSchema": {"type": "object", "properties": {}}
+            }));
+        }
+        serde_json::Value::Array(tools)
+    }
+
+    impl LazyFixture {
+        fn new(tools: &serde_json::Value) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("server.py"), LAZY_FIXTURE).unwrap();
+            let fixture = Self {
+                dir,
+                python: real_python(),
+            };
+            fixture.serve(tools);
+            fixture
+        }
+
+        /// What the server lists from its next `tools/list` on.
+        fn serve(&self, tools: &serde_json::Value) {
+            std::fs::write(self.dir.path().join("tools.json"), tools.to_string()).unwrap();
+        }
+
+        fn target(&self, delay: &str) -> McpTarget {
+            let path = |name: &str| self.dir.path().join(name).to_string_lossy().into_owned();
+            target(
+                "lz",
+                &self.python,
+                vec![
+                    "-u".to_owned(),
+                    path("server.py"),
+                    path("starts"),
+                    path("tools.json"),
+                    delay.to_owned(),
+                ],
+                true,
+            )
+        }
+
+        /// How many times the server process was started.
+        fn starts(&self) -> usize {
+            match std::fs::read_to_string(self.dir.path().join("starts")) {
+                Ok(text) => text.lines().count(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(err) => panic!("reading the start log: {err}"),
+            }
+        }
+    }
+
+    /// Cache `tools` for `target` as a previous start would have.
+    async fn prime(store: &Store, target: &McpTarget, tools: &serde_json::Value) {
+        store
+            .put_mcp_tool_catalog(
+                &target.spec.name,
+                &agent24_mcp::fingerprint::server_identity(&target.spec),
+                &tools.to_string(),
+                "2026-12-29T00:00:00Z",
+            )
+            .await
+            .unwrap();
+    }
+
+    fn sink() -> (Registrar, Arc<Mutex<Vec<String>>>) {
+        let names: Arc<Mutex<Vec<String>>> = Arc::default();
+        let into = Arc::clone(&names);
+        (
+            Box::new(move |tool: Arc<dyn Tool>| {
+                into.lock().unwrap().push(tool.info().name);
+                Ok(())
+            }),
+            names,
+        )
+    }
+
+    fn only(roster: &McpRoster) -> McpRecord {
+        let records = roster.records();
+        assert_eq!(records.len(), 1, "{records:?}");
+        records.into_iter().next().unwrap()
+    }
+
+    async fn until_state(roster: &McpRoster, state: ComponentState, within: Duration) -> McpRecord {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            let record = only(roster);
+            if record.state == state {
+                return record;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "still {record:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn call(tool: &Arc<dyn Tool>) -> Result<String, agent24_tools::ToolError> {
+        let ctx = agent24_tools::ToolContext::legacy("run_lz", None, None, "tc_lz");
+        tool.call(&ctx, &serde_json::Map::new(), &CancellationToken::new())
+            .await
+    }
+
+    /// Empty cache, slow server: mounting and starting the background connect
+    /// return at once, the server is `starting` with no tools meanwhile, and
+    /// once it answers its tools are registered and cached.
+    #[tokio::test]
+    async fn an_uncached_slow_server_does_not_block_and_reports_starting() {
+        let fixture = LazyFixture::new(&lazy_tools("e", false));
+        let target = fixture.target("3");
+        let store = Store::open_memory().await.unwrap();
+        let catalog = load_catalog(&store, std::slice::from_ref(&target)).await;
+        assert!(catalog.is_empty());
+        let started = std::time::Instant::now();
+        let (_servers, tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &catalog,
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        assert!(tools.is_empty());
+        let record = only(&roster);
+        assert_eq!(record.state, ComponentState::Starting);
+        assert!(record.tools.is_empty());
+        assert_eq!(fixture.starts(), 0, "mount itself starts nothing");
+        let (registrar, registered) = sink();
+        roster.start_uncached(registrar);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "mounting waited for the server: {:?}",
+            started.elapsed()
+        );
+        // The process is up but has not answered: still `starting`.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(fixture.starts(), 1);
+        assert_eq!(only(&roster).state, ComponentState::Starting);
+        assert!(registered.lock().unwrap().is_empty());
+
+        let ready = until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        assert_eq!(ready.tools, vec!["mcp_lz_echo".to_owned()]);
+        assert_eq!(*registered.lock().unwrap(), vec!["mcp_lz_echo".to_owned()]);
+        let cached = load_catalog(&store, std::slice::from_ref(&target)).await;
+        let (identity, listed) = cached.get("lz").expect("cached after the first list");
+        assert_eq!(
+            identity,
+            &agent24_mcp::fingerprint::server_identity(&target.spec)
+        );
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "echo");
+        assert!(!listed[0].fingerprint.is_empty());
+    }
+
+    /// A valid cache registers the tools at once and starts nothing; the
+    /// first call starts the server exactly once, later calls reuse it.
+    #[tokio::test]
+    async fn cached_tools_list_at_once_and_the_first_call_starts_the_server() {
+        let fixture = LazyFixture::new(&lazy_tools("e", false));
+        let target = fixture.target("0");
+        let store = Store::open_memory().await.unwrap();
+        prime(&store, &target, &lazy_tools("e", false)).await;
+        let (_servers, tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        let names: Vec<String> = tools.iter().map(|t| t.info().name).collect();
+        assert_eq!(names, vec!["mcp_lz_echo".to_owned()]);
+        let record = only(&roster);
+        assert_eq!(record.state, ComponentState::Installed);
+        assert_eq!(record.tools, vec!["mcp_lz_echo".to_owned()]);
+        let (registrar, _registered) = sink();
+        roster.start_uncached(registrar);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            fixture.starts(),
+            0,
+            "a cached server starts on first use only"
+        );
+        assert_eq!(only(&roster).state, ComponentState::Installed);
+
+        assert_eq!(call(&tools[0]).await.unwrap(), "ran echo");
+        assert_eq!(fixture.starts(), 1);
+        assert_eq!(only(&roster).state, ComponentState::Ready);
+        assert_eq!(call(&tools[0]).await.unwrap(), "ran echo");
+        assert_eq!(fixture.starts(), 1, "a running server is reused");
+    }
+
+    /// A cache written for another configuration (here: other arguments) is
+    /// not used: the server is connected as if nothing were cached, and the
+    /// cache is rewritten under the new identity.
+    #[tokio::test]
+    async fn a_cache_from_another_configuration_is_not_used() {
+        let fixture = LazyFixture::new(&lazy_tools("e", false));
+        let store = Store::open_memory().await.unwrap();
+        prime(&store, &fixture.target("0.5"), &lazy_tools("e", false)).await;
+        let target = fixture.target("0");
+        let (_servers, tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        assert!(tools.is_empty(), "stale cache must not register tools");
+        assert_eq!(only(&roster).state, ComponentState::Starting);
+        let (registrar, registered) = sink();
+        roster.start_uncached(registrar);
+        until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        assert_eq!(*registered.lock().unwrap(), vec!["mcp_lz_echo".to_owned()]);
+        assert_eq!(
+            load_catalog(&store, std::slice::from_ref(&target)).await["lz"].0,
+            agent24_mcp::fingerprint::server_identity(&target.spec)
+        );
+    }
+
+    /// The cache matches the configuration but the server now lists another
+    /// definition and one more tool. The first call starts it, refuses to
+    /// run under the definition it was dispatched with, and the tool now
+    /// carries the new definition; the new tool is registered and the cache
+    /// is updated. The next call runs.
+    #[tokio::test]
+    async fn a_changed_tool_list_replaces_the_cached_one_on_first_start() {
+        let fixture = LazyFixture::new(&lazy_tools("new", true));
+        let target = fixture.target("0");
+        let store = Store::open_memory().await.unwrap();
+        prime(&store, &target, &lazy_tools("old", false)).await;
+        let (_servers, tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        let echo = &tools[0];
+        let before = echo.definition_fingerprint().unwrap();
+        assert_eq!(echo.info().description, "old");
+        let (registrar, registered) = sink();
+        roster.start_uncached(registrar);
+
+        let err = call(echo).await.unwrap_err().to_string();
+        assert!(err.contains("definition of mcp_lz_echo changed"), "{err}");
+        assert_eq!(fixture.starts(), 1);
+        assert_eq!(echo.info().description, "new");
+        assert_ne!(echo.definition_fingerprint().unwrap(), before);
+        assert_eq!(*registered.lock().unwrap(), vec!["mcp_lz_ping".to_owned()]);
+        let record = only(&roster);
+        assert_eq!(record.state, ComponentState::Ready);
+        assert_eq!(
+            record.tools,
+            vec!["mcp_lz_echo".to_owned(), "mcp_lz_ping".to_owned()]
+        );
+        let cached = &load_catalog(&store, std::slice::from_ref(&target)).await["lz"].1;
+        assert_eq!(cached.len(), 2);
+        assert_eq!(cached[0].description, "new");
+
+        assert_eq!(call(echo).await.unwrap(), "ran echo");
+        assert_eq!(fixture.starts(), 1);
+    }
+
+    /// A call to a cached server that is slow to start waits for it, and
+    /// meanwhile the server is reported `starting`.
+    #[tokio::test]
+    async fn a_call_waits_for_a_slow_cached_server_which_reports_starting() {
+        let fixture = LazyFixture::new(&lazy_tools("e", false));
+        let target = fixture.target("2");
+        let store = Store::open_memory().await.unwrap();
+        prime(&store, &target, &lazy_tools("e", false)).await;
+        let (_servers, tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        let tool = Arc::clone(&tools[0]);
+        let pending = tokio::spawn(async move { call(&tool).await });
+        let starting = until_state(&roster, ComponentState::Starting, Duration::from_secs(1)).await;
+        assert!(starting.reason.is_none());
+        assert_eq!(pending.await.unwrap().unwrap(), "ran echo");
+        assert_eq!(only(&roster).state, ComponentState::Ready);
+    }
+
+    /// A server that cannot start fails the call with a clear error instead
+    /// of hanging, and the row says why.
+    #[tokio::test]
+    async fn a_call_to_a_server_that_cannot_start_fails_clearly() {
+        let store = Store::open_memory().await.unwrap();
+        let target = target("lz", "/definitely/not/a/real/binary", vec![], true);
+        prime(&store, &target, &lazy_tools("e", false)).await;
+        let (_servers, tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            Some(store),
+            &CancellationToken::new(),
+        );
+        let err = tokio::time::timeout(Duration::from_secs(5), call(&tools[0]))
+            .await
+            .expect("the call must not hang")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("MCP server lz could not be started"), "{err}");
+        let record = only(&roster);
+        assert_eq!(record.state, ComponentState::Failed);
+        assert_eq!(record.reason.as_deref(), Some("spawn_failed"));
+    }
+
+    /// Lets a dispatch through its approval only when the test says so, and
+    /// records the definition fingerprint the decision was made on.
+    struct HoldGate {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        seen: Mutex<Option<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl agent24_tools::ApprovalGate for HoldGate {
+        async fn check(
+            &self,
+            info: &agent24_protocol::ToolInfo,
+            _ctx: &agent24_tools::ToolContext,
+            _input: &serde_json::Map<String, serde_json::Value>,
+            _standing_target: Option<&str>,
+            _cancel: &CancellationToken,
+        ) -> agent24_tools::GateDecision {
+            *self.seen.lock().unwrap() = info.definition_fingerprint.clone();
+            self.entered.notify_one();
+            self.release.notified().await;
+            agent24_tools::GateDecision::Allow
+        }
+    }
+
+    /// B1: call A is approved under the cached definition and waits; call B on
+    /// the same server starts it and finds a new definition. A must not run:
+    /// it was approved for the old one.
+    #[tokio::test]
+    async fn a_call_approved_before_another_call_changed_the_definition_does_not_run() {
+        let fixture = LazyFixture::new(&lazy_tools("new", false));
+        let target = fixture.target("0");
+        let store = Store::open_memory().await.unwrap();
+        prime(&store, &target, &lazy_tools("old", false)).await;
+        let (_servers, tools, _roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            None,
+            &CancellationToken::new(),
+        );
+        let old = tools[0].definition_fingerprint().unwrap();
+        let gate = Arc::new(HoldGate {
+            entered: Arc::default(),
+            release: Arc::default(),
+            seen: Mutex::new(None),
+        });
+        let registry = Arc::new(
+            agent24_tools::ToolRegistry::new()
+                .with(Arc::clone(&tools[0]))
+                .with_gate(Arc::clone(&gate) as Arc<dyn agent24_tools::ApprovalGate>),
+        );
+        let a = {
+            let registry = Arc::clone(&registry);
+            tokio::spawn(async move {
+                let ctx = agent24_tools::ToolContext::legacy("run_a", None, None, "tc_a");
+                registry
+                    .dispatch(
+                        "mcp_lz_echo",
+                        &ctx,
+                        &serde_json::Map::new(),
+                        &CancellationToken::new(),
+                    )
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
+            .await
+            .expect("call A reaches its approval");
+        assert_eq!(gate.seen.lock().unwrap().as_deref(), Some(old.as_str()));
+        assert_eq!(fixture.starts(), 0);
+
+        // B starts the server, which now lists another definition.
+        let b = call(&tools[0]).await.unwrap_err().to_string();
+        assert!(b.contains("definition of mcp_lz_echo changed"), "{b}");
+        assert_eq!(fixture.starts(), 1);
+        assert_ne!(tools[0].definition_fingerprint().unwrap(), old);
+
+        gate.release.notify_one();
+        let a = tokio::time::timeout(Duration::from_secs(5), a)
+            .await
+            .expect("call A finishes")
+            .unwrap();
+        let err = a.expect_err("A was approved for the old definition and must not run");
+        assert!(
+            err.to_string()
+                .contains("definition of mcp_lz_echo changed"),
+            "{err}"
+        );
+        assert_eq!(fixture.starts(), 1);
+    }
+
+    /// B1, durable-resume path: an approval recorded with the old fingerprint
+    /// does not run the call once the definition changed; one recorded with
+    /// the current fingerprint does.
+    #[tokio::test]
+    async fn a_resumed_approval_runs_only_under_the_definition_it_recorded() {
+        let fixture = LazyFixture::new(&lazy_tools("new", false));
+        let target = fixture.target("0");
+        let store = Store::open_memory().await.unwrap();
+        prime(&store, &target, &lazy_tools("old", false)).await;
+        let (_servers, tools, _roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            None,
+            &CancellationToken::new(),
+        );
+        let old = tools[0].definition_fingerprint().unwrap();
+        let registry = agent24_tools::ToolRegistry::new().with(Arc::clone(&tools[0]));
+        // Another call starts the server and finds the new definition.
+        assert!(call(&tools[0]).await.is_err());
+        let new = tools[0].definition_fingerprint().unwrap();
+        assert_ne!(new, old);
+        let resume = |approved: String| {
+            let registry = &registry;
+            async move {
+                let ctx = agent24_tools::ToolContext::legacy("run_r", None, None, "tc_r");
+                registry
+                    .execute_preapproved_definition(
+                        "mcp_lz_echo",
+                        &ctx,
+                        &serde_json::Map::new(),
+                        &CancellationToken::new(),
+                        Some(&approved),
+                    )
+                    .await
+            }
+        };
+        let err = resume(old).await.unwrap_err().to_string();
+        assert!(err.contains("definition of mcp_lz_echo changed"), "{err}");
+        assert_eq!(resume(new).await.unwrap(), "ran echo");
+    }
+
+    type Admitted = Arc<Mutex<Vec<Arc<dyn Tool>>>>;
+
+    /// Every tool admitted at runtime, as the registry would hold it.
+    fn tool_sink() -> (Registrar, Admitted) {
+        let tools: Admitted = Arc::default();
+        let into = Arc::clone(&tools);
+        (
+            Box::new(move |tool: Arc<dyn Tool>| {
+                into.lock().unwrap().push(tool);
+                Ok(())
+            }),
+            tools,
+        )
+    }
+
+    /// D③-S3 ①: a server with nothing cached whose background start failed
+    /// stays `failed` with nothing registered. Once it is fixed, a discovery
+    /// brings it to `ready`, registers its tools, and they run.
+    #[tokio::test]
+    async fn discovery_registers_the_tools_of_an_uncached_server_that_had_failed() {
+        let fixture = LazyFixture::new(&lazy_tools("e", false));
+        let script = fixture.dir.path().join("server.py");
+        std::fs::remove_file(&script).unwrap();
+        let target = fixture.target("0");
+        let store = Store::open_memory().await.unwrap();
+        let (_servers, tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        assert!(tools.is_empty());
+        let (registrar, registered) = tool_sink();
+        roster.start_uncached(registrar);
+        let failed = until_state(&roster, ComponentState::Failed, Duration::from_secs(8)).await;
+        assert_eq!(failed.reason.as_deref(), Some("handshake_failed"));
+        // Nothing retries on its own.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(only(&roster).state, ComponentState::Failed);
+        assert!(registered.lock().unwrap().is_empty());
+
+        std::fs::write(&script, LAZY_FIXTURE).unwrap();
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::Started);
+        assert_eq!(only(&roster).state, ComponentState::Starting);
+        let ready = until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        assert_eq!(ready.tools, vec!["mcp_lz_echo".to_owned()]);
+        let echo = {
+            let registered = registered.lock().unwrap();
+            let names: Vec<String> = registered.iter().map(|t| t.info().name).collect();
+            assert_eq!(names, vec!["mcp_lz_echo".to_owned()]);
+            Arc::clone(&registered[0])
+        };
+        assert_eq!(call(&echo).await.unwrap(), "ran echo");
+        assert_eq!(fixture.starts(), 1, "the call reuses the discovered server");
+        assert_eq!(
+            load_catalog(&store, std::slice::from_ref(&target)).await["lz"]
+                .1
+                .len(),
+            1
+        );
+    }
+
+    /// D③-S3 ②: the server's tools changed behind a valid cache. A discovery
+    /// updates the definitions, the registry and the cache, so the next call
+    /// is decided on the new definition and runs the first time (without a
+    /// discovery that call is refused once, see
+    /// `a_changed_tool_list_replaces_the_cached_one_on_first_start`). A second
+    /// discovery on the running server lists again without a new process.
+    #[tokio::test]
+    async fn discovery_takes_a_changed_tool_list_before_the_next_call() {
+        let fixture = LazyFixture::new(&lazy_tools("new", true));
+        let target = fixture.target("0");
+        let store = Store::open_memory().await.unwrap();
+        prime(&store, &target, &lazy_tools("old", false)).await;
+        let (_servers, tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        let echo = &tools[0];
+        let before = echo.definition_fingerprint().unwrap();
+        let (registrar, registered) = sink();
+        roster.start_uncached(registrar);
+
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::Started);
+        let ready = until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        assert_eq!(
+            ready.tools,
+            vec!["mcp_lz_echo".to_owned(), "mcp_lz_ping".to_owned()]
+        );
+        assert_eq!(echo.info().description, "new");
+        assert_ne!(echo.definition_fingerprint().unwrap(), before);
+        assert_eq!(*registered.lock().unwrap(), vec!["mcp_lz_ping".to_owned()]);
+        let cached = &load_catalog(&store, std::slice::from_ref(&target)).await["lz"].1;
+        assert_eq!(cached.len(), 2);
+        assert_eq!(cached[0].description, "new");
+        assert_eq!(call(echo).await.unwrap(), "ran echo");
+        assert_eq!(fixture.starts(), 1);
+
+        fixture.serve(&lazy_tools("newer", false));
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::Started);
+        let ready = until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        assert_eq!(ready.tools, vec!["mcp_lz_echo".to_owned()]);
+        assert_eq!(echo.info().description, "newer");
+        assert_eq!(
+            fixture.starts(),
+            1,
+            "a running server is listed again, not restarted"
+        );
+        let cached = &load_catalog(&store, std::slice::from_ref(&target)).await["lz"].1;
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].description, "newer");
+        assert_eq!(call(echo).await.unwrap(), "ran echo");
+    }
+
+    /// D③-S3 ③: while a start is under way (the background one, or an
+    /// earlier discovery), a discovery does not start a second process.
+    #[tokio::test]
+    async fn discovery_during_a_start_does_not_spawn_a_second_process() {
+        let fixture = LazyFixture::new(&lazy_tools("e", false));
+        let target = fixture.target("2");
+        let store = Store::open_memory().await.unwrap();
+        let (_servers, _tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &Catalog::new(),
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        let (registrar, _registered) = sink();
+        roster.start_uncached(registrar);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while fixture.starts() == 0 {
+            assert!(tokio::time::Instant::now() < deadline, "never started");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::AlreadyRunning);
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::AlreadyRunning);
+        until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(fixture.starts(), 1);
+
+        // A cached, stopped server: the first discovery starts it, a second
+        // one while it is starting does not.
+        let fixture = LazyFixture::new(&lazy_tools("e", false));
+        let target = fixture.target("2");
+        prime(&store, &target, &lazy_tools("e", false)).await;
+        let (_servers, _tools, roster) = mount(
+            std::slice::from_ref(&target),
+            &load_catalog(&store, std::slice::from_ref(&target)).await,
+            Some(store.clone()),
+            &CancellationToken::new(),
+        );
+        let (registrar, _registered) = sink();
+        roster.start_uncached(registrar);
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::Started);
+        assert_eq!(roster.discover("mcp-lz"), DiscoverOutcome::AlreadyRunning);
+        until_state(&roster, ComponentState::Ready, Duration::from_secs(8)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(fixture.starts(), 1);
+    }
+
+    /// D③-S3 ④: cached lists of servers no longer in `mcp.json` are deleted
+    /// when the catalog is loaded; configured servers (enabled or not) keep
+    /// theirs.
+    #[tokio::test]
+    async fn loading_the_catalog_drops_rows_of_servers_no_longer_configured() {
+        let store = Store::open_memory().await.unwrap();
+        let kept = target("kept", "/bin/true", vec![], true);
+        let off = target("off", "/bin/true", vec![], false);
+        let gone = target("gone", "/bin/true", vec![], true);
+        for t in [&kept, &off, &gone] {
+            prime(&store, t, &lazy_tools("e", false)).await;
+        }
+        let catalog = load_catalog(&store, &[kept, off]).await;
+        assert_eq!(catalog.keys().collect::<Vec<_>>(), vec!["kept", "off"]);
+        let rows: Vec<String> = store
+            .list_mcp_tool_catalog()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.server)
+            .collect();
+        assert_eq!(rows, vec!["kept".to_owned(), "off".to_owned()]);
+    }
+
+    /// D③-S3 ⑤ (roster half; the route's 404 is in component_routes tests).
+    #[test]
+    fn discovery_of_an_unknown_or_disabled_server_starts_nothing() {
+        let cancel = CancellationToken::new();
+        let (_servers, _tools, roster) = mount(
+            &[target("off", "/bin/true", vec![], false)],
+            &Catalog::new(),
+            None,
+            &cancel,
+        );
+        assert_eq!(roster.discover("mcp-nope"), DiscoverOutcome::NotFound);
+        assert_eq!(roster.discover("off"), DiscoverOutcome::NotFound);
+        assert_eq!(roster.discover("mcp-off"), DiscoverOutcome::Disabled);
     }
 }

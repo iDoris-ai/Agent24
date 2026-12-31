@@ -19,17 +19,16 @@ mod types;
 mod validate;
 mod watch;
 
-pub use mint::CreativeMintRequest;
 pub use operations::{Operation, ResourceScope};
 pub use route_policy::{
-    AssuranceLevel, RouteDecision, RoutePolicy, component_route_permitted,
-    creative_route_permitted, decide, policies, required_operation,
+    AssuranceLevel, DeclaredOperation, LegacyElevation, ModuleOperations, RouteDecision,
+    RoutePolicy, component_route_permitted, decide, decide_with_operations, policies,
+    required_operation,
 };
 pub use store::CapabilityStore;
 pub use token::{CapabilityToken, MintedCapability};
 pub use types::{
-    Audience, Authorization, CapabilityClaims, CapabilityError, MAX_CREATIVE_TTL_SECONDS, Resource,
-    UnixSeconds, unix_now,
+    Audience, Authorization, CapabilityClaims, CapabilityError, Resource, UnixSeconds, unix_now,
 };
 pub use watch::CapabilityWatch;
 

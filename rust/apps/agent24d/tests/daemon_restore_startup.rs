@@ -103,6 +103,8 @@ async fn startup_restores_unexpired_pending_approval_and_keeps_snapshot_byte_ide
         .unwrap();
     store
         .insert_approval(&Approval {
+            tool_fingerprint: None,
+            definition_changed: false,
             id: APPROVAL_ID.to_owned(),
             run_id: RUN_ID.to_owned(),
             tool_call_id: "tc_r03".to_owned(),

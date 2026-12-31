@@ -26,9 +26,9 @@ const PING_EVERY: Duration = Duration::from_millis(400);
 const PONG_DEADLINE: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const PONG_DEADLINE: Duration = Duration::from_millis(400);
-/// Connections served at once; further ones are closed unanswered so a slow
-/// or hostile peer cannot pile up tasks or exhaust descriptors.
+/// Handshakes, ordinary CLI and desktop connections share the original cap.
 const MAX_CONCURRENT: usize = 8;
+const MAX_BRIDGES: usize = 32;
 // Frozen code-signing allowlist from design D5; filenames are not identities.
 const TEAM_ID: &str = agent24_os_proc::DEVELOPER_ID_TEAM_ID;
 const IDENTIFIERS: &[&str] = &["ai.auraai.agent24", "agent24", "agent24d"];
@@ -132,6 +132,7 @@ impl EnrollEndpoint {
             return;
         };
         let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT));
+        let bridges = Arc::new(tokio::sync::Semaphore::new(MAX_BRIDGES));
         let http_port = self.http_port;
         tokio::spawn(async move {
             loop {
@@ -154,11 +155,12 @@ impl EnrollEndpoint {
                             let generation = generation.clone();
                             let authority = authority.clone();
                             let verifier = verifier.clone();
+                            let bridges = bridges.clone();
                             tokio::spawn(async move {
                                 let permit = Arc::new(permit);
                                 tokio::select! {
                                     () = stop.cancelled() => {}
-                                    () = serve_connection(stream, audit_token, generation, http_port, authority, verifier, stop.clone(), permit) => {}
+                                    () = serve_connection(stream, audit_token, generation, http_port, authority, verifier, stop.clone(), permit, bridges) => {}
                                 }
                             });
                         }
@@ -250,10 +252,12 @@ async fn send<W: tokio::io::AsyncWrite + Unpin>(
 }
 async fn send_error<W: tokio::io::AsyncWrite + Unpin>(write: &mut W, code: EnrollErrorCode) {
     tracing::info!(event = "enroll_rejected", code = code.as_code());
-    let message = if code == EnrollErrorCode::NotElevatedOperation {
-        "elevation for this operation is not available yet"
-    } else {
-        "Enrollment rejected"
+    let message = match code {
+        EnrollErrorCode::BridgePoolFull => "ACP/MCP bridge connection limit reached",
+        EnrollErrorCode::NotElevatedOperation => {
+            "elevation for this operation is not available yet"
+        }
+        _ => "Enrollment rejected",
     };
     let _ = send(
         write,
@@ -416,6 +420,7 @@ async fn answer(
         verifier,
         cancel,
         permit,
+        Arc::new(tokio::sync::Semaphore::new(MAX_BRIDGES)),
     )
     .await;
 }
@@ -430,7 +435,8 @@ async fn serve_connection(
     authority: Arc<dyn EnrollAuthority>,
     verifier: Arc<dyn IdentityVerifier>,
     cancel: CancellationToken,
-    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    mut permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    bridges: Arc<tokio::sync::Semaphore>,
 ) {
     let Ok(cred) = stream.peer_cred() else {
         return;
@@ -503,6 +509,13 @@ async fn serve_connection(
             return;
         }
     };
+    if bridge.is_some() {
+        let Ok(slot) = bridges.try_acquire_owned() else {
+            send_error(&mut write, EnrollErrorCode::BridgePoolFull).await;
+            return;
+        };
+        permit = Arc::new(slot);
+    }
     let first = verifier.clone();
     let identity = match inspect(permit.clone(), move || {
         verify_peer(&*first, pid, audit_token)
@@ -575,10 +588,16 @@ async fn serve_connection(
     }
     let mut token_id = token.token_id;
     drop(token.secret);
+    // Keep the original socket available throughout the renewal window.
+    let idle = if peer.bridge.is_some() {
+        Duration::from_secs(token.expires_in) + crate::capabilities::first_party::BRIDGE_RENEW_GRACE
+    } else {
+        IDLE_DEADLINE
+    };
     loop {
         // Presence confirmation runs outside this idle wait. Disconnecting
         // releases capacity but does not revoke the token (D5).
-        match tokio::time::timeout(IDLE_DEADLINE, reader.fill_buf()).await {
+        match tokio::time::timeout(idle, reader.fill_buf()).await {
             Ok(Ok([])) | Ok(Err(_)) | Err(_) => return,
             _ => {}
         }
@@ -664,9 +683,9 @@ async fn serve_connection(
                 // Poll both: elevate sends pending before awaiting the provider.
                 let result = tokio::select! {
                     biased;
-                    id = receive => {
-                        if let Ok(id) = id
-                            && send(&mut write, serde_json::json!({"v":1,"op":"elevation_pending","challenge_id":id})).await.is_err() { connection_cancel.cancel(); return; }
+                    notice = receive => {
+                        if let Ok(notice) = notice
+                            && send(&mut write, serde_json::json!({"v":1,"op":"elevation_pending","challenge_id":notice.challenge_id,"channel":notice.channel.as_str()})).await.is_err() { connection_cancel.cancel(); return; }
                         tokio::select! {
                             result = &mut future => result,
                             filled = reader.fill_buf() => {
@@ -1261,7 +1280,7 @@ pub(crate) mod handshake_tests {
             _peer: &EnrolledPeer,
             _id: &str,
             _request: ElevateRequest,
-            _pending: tokio::sync::oneshot::Sender<String>,
+            _pending: tokio::sync::oneshot::Sender<crate::enroll_api::PendingElevation>,
             _cancel: CancellationToken,
         ) -> Result<ElevationGrant, EnrollErrorCode> {
             Err(EnrollErrorCode::PresenceUnavailable)
@@ -1393,6 +1412,68 @@ pub(crate) mod handshake_tests {
         hello(&mut next, "generation").await;
         assert_eq!(line(&mut next).await["op"], "enrolled");
         stop.cancel();
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn full_bridge_pool_still_allows_cli_enrollment() {
+        let (_dir, endpoint, stop, _, mut client) = connect(false, false, false).await;
+        let mut bridges = Vec::new();
+        for i in 0..=32 {
+            let role = ["acp-bridge", "mcp-bridge"][i % 2];
+            let challenge = line(&mut client).await;
+            send(
+                client.get_mut(),
+                serde_json::json!({"v":1,"op":"hello","generation":"generation",
+                                   "role":role,"nonce":challenge["nonce"]}),
+            )
+            .await
+            .unwrap();
+            let reply = line(&mut client).await;
+            if i == 32 {
+                assert_eq!(reply["op"], "error");
+                assert_eq!(reply["code"], "bridge_pool_full");
+            } else {
+                assert_eq!(reply["op"], "enrolled");
+                bridges.push(client);
+            }
+            client = BufReader::new(
+                tokio::net::UnixStream::connect(endpoint.path())
+                    .await
+                    .unwrap(),
+            );
+        }
+        hello(&mut client, "generation").await;
+        assert_eq!(line(&mut client).await["op"], "enrolled");
+        stop.cancel();
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn bridge_enrollment_outlives_the_shell_idle_deadline() {
+        for role in ["acp-bridge", "mcp-bridge"] {
+            let (_dir, _endpoint, stop, authority, mut client) = connect(false, false, false).await;
+            let challenge = line(&mut client).await;
+            let hello = serde_json::json!({
+                "v":1, "op":"hello", "generation":"generation",
+                "nonce":challenge["nonce"], "role":role
+            });
+            send(client.get_mut(), hello).await.unwrap();
+            assert_eq!(line(&mut client).await["op"], "enrolled");
+            tokio::time::pause();
+            let mut bytes = Vec::new();
+            let idle = tokio::time::timeout(
+                Duration::from_secs(3600 + 300),
+                client.read_until(b'\n', &mut bytes),
+            )
+            .await;
+            assert!(idle.is_err(), "bridge socket closed before renewal");
+            tokio::time::resume();
+            send(client.get_mut(), serde_json::json!({"v":1,"op":"renew"}))
+                .await
+                .unwrap();
+            assert_eq!(line(&mut client).await["op"], "enrolled");
+            assert_eq!(authority.0.load(Ordering::SeqCst), 2);
+            stop.cancel();
+        }
     }
     #[tokio::test]
     async fn rejected_identity_or_changed_process_never_issues() {
@@ -1643,7 +1724,7 @@ pub(crate) mod handshake_tests {
             _peer: &EnrolledPeer,
             _id: &str,
             _request: ElevateRequest,
-            pending: tokio::sync::oneshot::Sender<String>,
+            pending: tokio::sync::oneshot::Sender<crate::enroll_api::PendingElevation>,
             cancel: CancellationToken,
         ) -> Result<ElevationGrant, EnrollErrorCode> {
             if self.hold {
@@ -1995,11 +2076,33 @@ pub(crate) mod handshake_tests {
         send(client.get_mut(), frame.clone()).await.unwrap();
         assert_eq!(line(&mut client).await["op"], "elevation_pending");
         assert_eq!(line(&mut client).await["code"], "presence_unavailable");
+        // The frame names the channel the provider reports.
+        struct DenyOnSystemBox;
+        #[async_trait]
+        impl crate::capabilities::presence::PresenceProvider for DenyOnSystemBox {
+            async fn confirm(
+                &self,
+                _req: crate::capabilities::presence::PresenceRequest,
+                _cancel: CancellationToken,
+            ) -> crate::capabilities::presence::PresenceOutcome {
+                crate::capabilities::presence::PresenceOutcome::Denied
+            }
+            fn channel(&self) -> crate::capabilities::presence::PresenceChannel {
+                crate::capabilities::presence::PresenceChannel::SystemAuth
+            }
+        }
+        authority.set_provider(Some(Arc::new(DenyOnSystemBox)));
+        send(client.get_mut(), frame.clone()).await.unwrap();
+        let pending = line(&mut client).await;
+        assert_eq!(pending["op"], "elevation_pending");
+        assert_eq!(pending["channel"], "system_auth");
+        assert_eq!(line(&mut client).await["code"], "presence_denied");
         authority.set_provider(Some(Arc::new(AllowPresence)));
         send(client.get_mut(), frame).await.unwrap();
         let pending = line(&mut client).await;
         let elevated = line(&mut client).await;
         assert_eq!(pending["op"], "elevation_pending");
+        assert_eq!(pending["channel"], "desktop");
         assert_eq!(elevated["op"], "elevated");
         assert_eq!(pending["challenge_id"], elevated["challenge_id"]);
         client

@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-agent"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-core",
  "agent24-domain",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-attach"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-domain",
  "agent24-os-proto",
@@ -87,9 +87,10 @@ dependencies = [
 
 [[package]]
 name = "agent24-cli"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-documents-client",
+ "agent24-domain",
  "agent24-hw",
  "agent24-mcp",
  "agent24-os-packages",
@@ -119,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-comm"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-comm",
  "agent24-components",
@@ -151,9 +152,11 @@ dependencies = [
 name = "agent24-components"
 version = "0.1.0"
 dependencies = [
+ "agent24-components",
  "agent24-os-proc",
  "flate2",
  "fs2",
+ "getrandom 0.3.4",
  "reqwest",
  "rustix 1.1.6",
  "semver",
@@ -166,12 +169,13 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "tokio-util",
+ "tracing",
  "url",
 ]
 
 [[package]]
 name = "agent24-core"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-protocol",
  "rand 0.9.5",
@@ -180,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-decide"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-hw",
  "async-trait",
@@ -219,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-documents-client"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "reqwest",
@@ -232,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-domain"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-protocol",
  "async-trait",
@@ -247,56 +251,15 @@ dependencies = [
 
 [[package]]
 name = "agent24-hw"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "serde",
- "serde_json",
  "sysinfo",
 ]
 
 [[package]]
-name = "agent24-idoris"
-version = "0.1.0"
-dependencies = [
- "agent24-components",
- "agent24-hw",
- "agent24-models",
- "agent24-os-proc",
- "agent24-protocol",
- "async-trait",
- "axum",
- "chrono",
- "flate2",
- "fs2",
- "futures",
- "hmac 0.12.1",
- "http",
- "jsonschema",
- "keyring",
- "libc",
- "libproc",
- "nix 0.31.3",
- "reqwest",
- "rustix 1.1.6",
- "semver",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "thiserror 2.0.19",
- "tokio",
- "tokio-util",
- "tracing",
- "url",
- "uuid",
- "zeroize",
-]
-
-[[package]]
 name = "agent24-knowledge"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-components",
  "async-trait",
@@ -313,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-mcp"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-domain",
  "agent24-protocol",
@@ -323,6 +286,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.19",
  "tokio",
@@ -332,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-memory"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-core",
  "agent24-models",
@@ -353,12 +317,12 @@ dependencies = [
 
 [[package]]
 name = "agent24-models"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-domain",
- "agent24-idoris",
  "agent24-protocol",
  "async-trait",
+ "axum",
  "hyper",
  "reqwest",
  "serde",
@@ -390,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-os-packages"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-components",
  "agent24-domain",
@@ -423,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-os-proto"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-domain",
  "agent24-os-fd",
@@ -477,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-policy"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-core",
  "agent24-domain",
@@ -497,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-protocol"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-knowledge",
  "chrono",
@@ -515,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-redact"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "regex",
  "regex-syntax",
@@ -527,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-scheduler"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-core",
  "agent24-protocol",
@@ -567,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-skill"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -578,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-store"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-core",
  "agent24-decide",
@@ -596,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "agent24-tools"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-domain",
  "agent24-protocol",
@@ -637,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "agent24d"
-version = "0.7.15"
+version = "0.8.0"
 dependencies = [
  "agent24-agent",
  "agent24-attach",
@@ -647,7 +611,6 @@ dependencies = [
  "agent24-decide",
  "agent24-domain",
  "agent24-hw",
- "agent24-idoris",
  "agent24-knowledge",
  "agent24-mcp",
  "agent24-memory",
@@ -659,6 +622,7 @@ dependencies = [
  "agent24-os-sqlite",
  "agent24-policy",
  "agent24-protocol",
+ "agent24-redact",
  "agent24-scheduler",
  "agent24-skill",
  "agent24-store",
@@ -3963,9 +3927,9 @@ dependencies = [
 
 [[package]]
 name = "rmcp"
-version = "3.12.1"
+version = "3.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd5a841e76c67fd1268613d8117baaf6b021019b07bc152b2dca77865865fc2d"
+checksum = "7c873a454021a27fbfcb2f04c63f8d1fae9998d3f0b3eff277795ed78794ffcf"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3981,6 +3945,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "sha2 0.11.1",
  "thiserror 2.0.19",
  "tokio",
@@ -3994,9 +3959,9 @@ dependencies = [
 
 [[package]]
 name = "rmcp-macros"
-version = "3.12.1"
+version = "3.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "770b1a7541a18229dcd4a79c60ef01b0ac44b6559cc93bb1b379df1eaf6cffa4"
+checksum = "80492819308ea886d698c5a48eef8a717dbf54e8532ee02a81f904ed6cadae64"
 dependencies = [
  "darling 0.24.1",
  "proc-macro2",
@@ -5886,7 +5851,6 @@ version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
 dependencies = [
- "serde",
  "zeroize_derive",
 ]
 

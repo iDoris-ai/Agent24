@@ -100,8 +100,6 @@ fn section_3_rows_match_operation_and_level() {
     });
 
     // IL-03/IL-13 lifecycle routes extend the frozen CORE-2 table.
-    // I-1 splits the read-only status and operation progress out as
-    // everyday `IdorisRead`; every mutation stays elevated.
     for (method, path, operation, level) in [
         (
             "GET",
@@ -133,7 +131,7 @@ fn section_3_rows_match_operation_and_level() {
             "ModuleAdmin",
             AssuranceLevel::Elevated,
         ),
-        // IDR-1 exposes iDoris's read-only recommendation and local inventory.
+        // IDR-1 / SW-4: the model gateway's read-only recommendation and local inventory.
         (
             "GET",
             "/models/recommendation",
@@ -144,6 +142,19 @@ fn section_3_rows_match_operation_and_level() {
             "GET",
             "/models/local",
             "ModelsRead",
+            AssuranceLevel::Everyday,
+        ),
+        // SW-4b: the embeddings forward and its embedding client token.
+        (
+            "POST",
+            "/models/embeddings",
+            "ModelsEmbed",
+            AssuranceLevel::Everyday,
+        ),
+        (
+            "POST",
+            "/models/embeddings/tokens",
+            "ModelsEmbedGrant",
             AssuranceLevel::Everyday,
         ),
         // CORE-5f-2: docked-router diagnostics (design CORE-5 D6), daily level.
@@ -164,60 +175,6 @@ fn section_3_rows_match_operation_and_level() {
             "/diagnostics/migration/space",
             "DiagnosticRead",
             AssuranceLevel::Everyday,
-        ),
-        (
-            "GET",
-            "/idoris/status",
-            "IdorisRead",
-            AssuranceLevel::Everyday,
-        ),
-        (
-            "GET",
-            "/idoris/engines",
-            "IdorisRead",
-            AssuranceLevel::Everyday,
-        ),
-        (
-            "POST",
-            "/idoris/install",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
-        ),
-        (
-            "POST",
-            "/idoris/connect",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
-        ),
-        (
-            "GET",
-            "/idoris/omlx/candidates",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
-        ),
-        (
-            "POST",
-            "/idoris/start",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
-        ),
-        (
-            "POST",
-            "/idoris/stop",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
-        ),
-        (
-            "GET",
-            "/idoris/operations/{id}",
-            "IdorisRead",
-            AssuranceLevel::Everyday,
-        ),
-        (
-            "POST",
-            "/idoris/operations/{id}/cancel",
-            "IdorisLifecycle",
-            AssuranceLevel::Elevated,
         ),
     ] {
         fixed.push(DesignRow {
@@ -267,15 +224,36 @@ fn section_3_rows_match_operation_and_level() {
         });
     }
 
+    fixed.push(DesignRow {
+        method: "DELETE".into(),
+        path: "/components/{id}/content/{item}".into(),
+        operation: "ComponentInstall".into(),
+        level: AssuranceLevel::Elevated,
+    });
+
     // ADR-038 C3 (the table is frozen; this extends it): component status and the desktop's
-    // report. Read is everyday for any audience but Creative; report is host-only at the route.
+    // report. Read is everyday; report is host-only at the route.
     for (method, path, operation) in [
+        ("POST", "/components/{id}/ensure", "ComponentEnsure"),
+        // D③-S3: an MCP server's discovery, the same class as ensure.
+        ("POST", "/components/{id}/discover", "ComponentEnsure"),
+        ("GET", "/components/{id}/content", "ComponentsRead"),
+        (
+            "POST",
+            "/components/{id}/content/{item}/download",
+            "ComponentContentDownload",
+        ),
+        (
+            "POST",
+            "/components/{id}/content/{item}/cancel",
+            "ComponentContentDownload",
+        ),
         ("GET", "/components", "ComponentsRead"),
         ("POST", "/sessions/import", "SessionCreate"),
+        ("POST", "/sessions/{id}/messages", "SessionAppend"),
         ("GET", "/sessions/{id}/messages", "SessionRead"),
+        ("DELETE", "/sessions/{id}", "SessionDelete"),
         ("POST", "/components/{id}/report", "ComponentsReport"),
-        // Loop 9 3c: host-only at the route, like the report.
-        ("POST", "/idoris/lite-embedding", "IdorisLiteEmbedding"),
         ("GET", "/runs/{id}/trajectory", "RunTrajectoryRead"),
         ("GET", "/runs/{id}/outcome", "RunRead"),
         ("PUT", "/runs/{id}/outcome", "RunOutcomeWrite"),
@@ -355,6 +333,8 @@ fn section_3_rows_match_operation_and_level() {
     for (method, path, operation) in [
         ("GET", "/skills", "SkillsRead"),
         ("GET", "/skills/{id}", "SkillsRead"),
+        ("GET", "/skills/{id}/trajectory-consent", "SkillsRead"),
+        ("DELETE", "/skills/{id}/trajectory-consent", "ConsentRevoke"),
         ("POST", "/skills", "SkillsInstall"),
         ("POST", "/skills/scans", "SkillsInstall"),
     ] {
@@ -373,25 +353,18 @@ fn section_3_rows_match_operation_and_level() {
         operation: "SkillsActivate".into(),
         level: AssuranceLevel::Elevated,
     });
+    // R-08: the standing trajectory consent is granted Elevated.
+    fixed.push(DesignRow {
+        method: "PUT".into(),
+        path: "/skills/{id}/trajectory-consent".into(),
+        operation: "SkillTrajectoryConsent".into(),
+        level: AssuranceLevel::Elevated,
+    });
     fixed.push(DesignRow {
         method: "PUT".into(),
         path: "/models/default".into(),
         operation: "ModelsAdmin".into(),
         level: AssuranceLevel::Elevated,
-    });
-
-    // Briefing P0: the shell generates a briefing without elevation.
-    fixed.push(DesignRow {
-        method: "POST".into(),
-        path: "/briefings/generate".into(),
-        operation: "BriefingGenerate".into(),
-        level: AssuranceLevel::Everyday,
-    });
-    fixed.push(DesignRow {
-        method: "GET".into(),
-        path: "/briefings/progress".into(),
-        operation: "BriefingGenerate".into(),
-        level: AssuranceLevel::Everyday,
     });
 
     // CONSENT-2 extends the frozen table: showing the card is an everyday
@@ -432,6 +405,9 @@ fn section_3_rows_match_operation_and_level() {
         operation: "SessionCreate".into(),
         level: AssuranceLevel::Everyday,
     });
+
+    // OD-6 removed the unused Creative mint route from the frozen table.
+    fixed.retain(|row| !(row.method == "POST" && row.path == "/capabilities/creative"));
 
     let mut catalog = BTreeSet::new();
     for policy in policies() {
@@ -494,48 +470,13 @@ fn unmapped_operations_have_no_level_and_only_models_are_global() {
                 .any(|policy| policy.operation == operation)
         );
     }
-    for operation in Operation::creative_allowlist() {
-        let global = operation == Operation::ModelsRead;
-        assert_eq!(operation.scope() == ResourceScope::Global, global);
-    }
+    assert_eq!(Operation::ModelsRead.scope(), ResourceScope::Global);
     assert_eq!(Operation::ChatCreate.scope(), ResourceScope::Principal);
     assert_eq!(Operation::ModuleRoute.scope(), ResourceScope::Principal);
 }
 
 #[test]
-fn creative_allowlist_is_unchanged_and_new_routes_stay_closed() {
-    assert_eq!(
-        Operation::creative_allowlist(),
-        BTreeSet::from([
-            Operation::ModelsRead,
-            Operation::WorkspaceResolve,
-            Operation::SessionCreate,
-            Operation::SessionRead,
-            Operation::SessionTranscript,
-            Operation::RunCreate,
-            Operation::RunRead,
-            Operation::RunCancel,
-            Operation::EventsRead,
-            Operation::ApprovalStatusRead,
-        ])
-    );
-    for policy in policies() {
-        let permitted = policy.method == "GET" && policy.template == "/api/v1/models";
-        assert_eq!(
-            creative_route_permitted(&method(policy.method), policy.template),
-            permitted,
-            "{} {}",
-            policy.method,
-            policy.template
-        );
-        if policy.method == "GET" {
-            assert!(
-                !creative_route_permitted(&Method::HEAD, policy.template),
-                "HEAD {} must stay closed for Creative",
-                policy.template
-            );
-        }
-    }
+fn operation_action_names_parse() {
     for action in [
         "models/read",
         "workspace/resolve",
@@ -567,6 +508,7 @@ fn an_extra_inbound_ingest_route_is_not_admitted() {
         template: "/api/v1/inbound/events/replay",
         operation: Operation::InboundIngest,
         level: AssuranceLevel::Everyday,
+        legacy: None,
     };
     assert_eq!(extra.operation, Operation::InboundIngest);
     assert!(!component_route_permitted(&Method::POST, extra.template));

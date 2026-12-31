@@ -27,6 +27,20 @@ let stops = 0
 let onEvent: ((raw: unknown) => void) | null = null
 const heardIds: string[] = []
 const writes: Array<{ op?: string; date?: string }> = []
+const paths: string[] = []
+
+function progress(stage: string, extra: Record<string, unknown> = {}): { progress: unknown } {
+  return {
+    progress: {
+      date: '2026-12-04', stage, elapsed_ms: 6000, stage_elapsed_ms: 4000,
+      total: 17, by_domain: [{ domain: 'world', count: 17 }], missing: [],
+      error: stage === 'cancelled' ? 'cancelled' : null, ...extra,
+    },
+  }
+}
+
+const STARTED = { ok: true, status: 202, data: { date: '2026-12-04', status: 'started' } }
+const POLL = { timeout: 3000 }
 
 function attached(status: string): AttachedView {
   return {
@@ -48,8 +62,11 @@ function mount(): void {
   stops = 0
   onEvent = null
   heardIds.length = 0
+  writes.length = 0
+  paths.length = 0
   const backendProxy = vi.fn(async (req: { method: string; path: string; body?: { command_id?: string; payload?: { text?: string; lang?: string } } }) => {
-    if (req.path === '/api/v1/briefings/progress') return { ok: true, status: 200, data: progressBody }
+    paths.push(req.path)
+    if (req.path.startsWith('/api/v1/sin90/briefings/progress?date=')) return { ok: true, status: 200, data: progressBody }
     if (req.path.startsWith('/api/v1/sin90/briefings/today')) return today
     if (req.path === '/api/v1/attached') return { ok: true, status: 200, data: { modules } }
     if (req.path.endsWith('/commands/speak')) {
@@ -69,6 +86,7 @@ function mount(): void {
   const sin90Write = vi.fn(async (body: { op?: string; date?: string; ids?: string[] }) => {
     writes.push({ op: body.op, date: body.date })
     if (body.op === 'briefingGenerate') return generateImpl ? generateImpl() : generated
+    if (body.op === 'briefingCancel') return { ok: true, status: 200, data: { date: body.date, status: 'cancelled' } }
     for (const id of body.ids ?? []) heardIds.push(id)
     const heard = new Set(heardIds)
     return {
@@ -94,7 +112,7 @@ function mount(): void {
 beforeEach(() => {
   setLocale('zh')
   today = { ok: false, status: 404, data: { error: 'no_briefing', date: '2026-12-04' } }
-  generated = { ok: true, status: 200, data: SAMPLE }
+  generated = STARTED
   progressBody = { progress: null }
   generateImpl = null
   modules = []
@@ -131,84 +149,115 @@ describe('今日简报', () => {
     expect(document.body.textContent).not.toContain('zz_unknown_code')
   })
 
-  it('shows fetched counts and the model step while generating', async () => {
-    progressBody = {
-      progress: {
-        date: '2026-12-04',
-        stage: 'distilling',
-        elapsed_ms: 6000,
-        stage_elapsed_ms: 4000,
-        total: 17,
-        by_domain: [
-          { domain: 'world', count: 4 },
-          { domain: 'ai-coding-agents', count: 4 },
-          { domain: 'local-llm', count: 2 },
-          { domain: 'agent', count: 1 },
-          { domain: 'ethereum', count: 6 },
-        ],
-        missing: ['markets'],
-        error: null,
-      },
-    }
-    let release: (value: { ok: boolean; status: number; data: unknown }) => void = () => undefined
-    generateImpl = () => new Promise((resolve) => { release = resolve })
+  it('starts with 202, polls progress by date, then reads today when done', async () => {
     mount()
-    fireEvent.click(await screen.findByRole('button', { name: '生成' }))
+    await screen.findByText('今天还没有简报')
+    progressBody = progress('distilling', {
+      by_domain: [
+        { domain: 'world', count: 4 },
+        { domain: 'ai-coding-agents', count: 4 },
+        { domain: 'local-llm', count: 2 },
+        { domain: 'agent', count: 1 },
+        { domain: 'ethereum', count: 6 },
+      ],
+      missing: ['markets'],
+    })
+    fireEvent.click(screen.getByRole('button', { name: '生成' }))
     const steps = await screen.findByRole('list')
     expect(steps).toHaveClass('sin90-briefing-steps')
+    await waitFor(() => expect(steps).toHaveTextContent('取到 17 条：世界要闻 4、AI 编程 Agent 4、本地大模型 2、Agent 开发 1、以太坊研究 6'))
     expect(steps).toHaveTextContent('✓ 向博客取今天这一期')
-    expect(steps).toHaveTextContent('取到 17 条：世界要闻 4、AI 编程 Agent 4、本地大模型 2、Agent 开发 1、以太坊研究 6')
     expect(steps).toHaveTextContent('缺：markets')
-    expect(steps).toHaveTextContent('交给本地模型提炼成一句话一条')
     expect(steps).toHaveTextContent('已等 4 秒。模型没在内存里时要先加载，可能要一两分钟。')
+    expect(screen.getByRole('button', { name: '取消生成' })).toBeInTheDocument()
     expect(screen.queryByText('原文甲')).not.toBeInTheDocument()
-    release({ ok: true, status: 200, data: SAMPLE })
-    expect(await screen.findByText('原文甲')).toBeInTheDocument()
+    const date = writes.find((w) => w.op === 'briefingGenerate')?.date
+    expect(date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(paths).toContain(`/api/v1/sin90/briefings/progress?date=${date}`)
+    expect(paths.some((p) => p.startsWith('/api/v1/briefings/'))).toBe(false)
+    today = { ok: true, status: 200, data: SAMPLE }
+    progressBody = progress('done')
+    expect(await screen.findByText('原文甲', undefined, POLL)).toBeInTheDocument()
+    expect(document.querySelector('.sin90-briefing-steps')).toBeNull()
+    expect(screen.getByRole('button', { name: '生成' })).toBeEnabled()
+    expect(writes.map((w) => w.op)).toEqual(['briefingGenerate'])
+  })
+
+  it('stops polling on a failed generation and says why', async () => {
+    mount()
+    await screen.findByText('今天还没有简报')
+    progressBody = progress('failed', { error: 'model_unavailable' })
+    fireEvent.click(screen.getByRole('button', { name: '生成' }))
+    expect(await screen.findByText('本地模型服务还没就绪。请到设置里的 iDoris 检查连接，然后再试。', undefined, POLL)).toBeInTheDocument()
+    const steps = document.querySelector('.sin90-briefing-steps')
+    expect(steps?.textContent).toContain('失败')
+    expect(screen.getByRole('button', { name: '生成' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '关闭提示' }))
     expect(document.querySelector('.sin90-briefing-steps')).toBeNull()
   })
 
-  it('keeps the steps and explains a model timeout until the notice is dismissed', async () => {
-    progressBody = {
-      progress: {
-        date: '2026-12-04', stage: 'failed', elapsed_ms: 120000, stage_elapsed_ms: 110000,
-        total: 17, by_domain: [{ domain: 'world', count: 17 }], missing: [], error: 'upstream_timeout',
-      },
-    }
-    let release: (value: { ok: boolean; status: number; data: unknown }) => void = () => undefined
-    generateImpl = () => new Promise((resolve) => { release = resolve })
+  it('cancels the running generation for that date', async () => {
     mount()
-    fireEvent.click(await screen.findByRole('button', { name: '生成' }))
-    await screen.findByText(/取到 17 条/)
-    release({ ok: false, status: 504, data: { error: { code: 'upstream_timeout', message: 'Sin90 did not finish the briefing in time' } } })
-    expect(await screen.findByText('本地模型 30 分钟内没有完成，可能本机有别的任务在占用显卡和内存。稍后再点一次。')).toBeInTheDocument()
-    const steps = document.querySelector('.sin90-briefing-steps')
-    expect(steps).not.toBeNull()
-    expect(steps?.textContent).toContain('失败')
-    expect(steps?.textContent).toContain('交给本地模型提炼成一句话一条')
-    expect(document.body.textContent).not.toContain('Sin90 did not finish')
-    fireEvent.click(screen.getByRole('button', { name: '关闭提示' }))
+    await screen.findByText('今天还没有简报')
+    progressBody = progress('distilling')
+    fireEvent.click(screen.getByRole('button', { name: '生成' }))
+    fireEvent.click(await screen.findByRole('button', { name: '取消生成' }))
+    const date = writes.find((w) => w.op === 'briefingGenerate')?.date
+    await waitFor(() => expect(writes).toContainEqual({ op: 'briefingCancel', date }))
+    progressBody = progress('cancelled')
+    expect(await screen.findByText('已取消这次生成，可以随时重新生成。', undefined, POLL)).toBeInTheDocument()
     expect(document.querySelector('.sin90-briefing-steps')).toBeNull()
+    expect(screen.getByRole('button', { name: '生成' })).toBeEnabled()
+  })
+
+  it('says the generation was interrupted when Sin90 cancels it on restart', async () => {
+    mount()
+    await screen.findByText('今天还没有简报')
+    progressBody = progress('distilling')
+    fireEvent.click(screen.getByRole('button', { name: '生成' }))
+    await screen.findByRole('button', { name: '取消生成' })
+    progressBody = progress('cancelled')
+    expect(await screen.findByText('简报服务重启过，这次生成被中断了，可以重新生成。', undefined, POLL)).toBeInTheDocument()
+    expect(writes.map((w) => w.op)).toEqual(['briefingGenerate'])
+  })
+
+  it('picks up a generation that was already running when the page opened', async () => {
+    progressBody = progress('fetching', { total: null })
+    mount()
+    expect(await screen.findByRole('button', { name: '取消生成' })).toBeInTheDocument()
+    expect(document.querySelector('.sin90-briefing-steps')?.textContent).toContain('向博客取今天这一期')
+    expect(writes).toEqual([])
+    today = { ok: true, status: 200, data: SAMPLE }
+    progressBody = progress('done')
+    expect(await screen.findByText('原文甲', undefined, POLL)).toBeInTheDocument()
+    expect(writes).toEqual([])
+  })
+
+  it('tells a reopened page that the last generation did not finish', async () => {
+    progressBody = progress('cancelled')
+    mount()
+    expect(await screen.findByText('上次生成没有完成（被取消或简报服务重启过），可以重新生成。')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '生成' })).toBeEnabled()
+  })
+
+  it('gives up after 30 minutes of waiting and cancels the generation', async () => {
+    mount()
+    await screen.findByText('今天还没有简报')
+    progressBody = progress('distilling', { elapsed_ms: 30 * 60_000 })
+    fireEvent.click(screen.getByRole('button', { name: '生成' }))
+    expect(await screen.findByText('简报 30 分钟内没有生成完，已经停下。可能本机有别的任务在占用显卡和内存，稍后再点一次。', undefined, POLL)).toBeInTheDocument()
+    await waitFor(() => expect(writes.map((w) => w.op)).toEqual(['briefingGenerate', 'briefingCancel']))
   })
 
   it('generates for the current day when the window stayed open past midnight', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 11, 17, 23, 50))
-    writes.length = 0
     mount()
     expect(await screen.findByText('今天还没有简报')).toBeInTheDocument()
     vi.setSystemTime(new Date(2026, 11, 18, 11, 25))
     fireEvent.click(screen.getByRole('button', { name: '生成' }))
     await waitFor(() => expect(writes.filter((w) => w.op === 'briefingGenerate').map((w) => w.date)).toEqual(['2026-12-18']))
     vi.useRealTimers()
-  })
-
-  it('lists the briefing after generate succeeds', async () => {
-    mount()
-    fireEvent.click(await screen.findByRole('button', { name: '生成' }))
-    expect(await screen.findByText('原文甲')).toBeInTheDocument()
-    expect(screen.getByText('原文甲')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '原文甲' })).toBeInTheDocument()
-    expect(screen.getByText('原文乙')).toBeInTheDocument()
   })
 
   it('puts the date and count beside the title and shows five items until expanded', async () => {

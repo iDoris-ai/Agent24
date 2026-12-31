@@ -1,13 +1,13 @@
 {
   "name": "@agent24/api-client",
-  "version": "0.7.15",
+  "version": "0.8.0",
   "private": true,
   "description": "GENERATED types for the Agent24 v1 protocol — do not edit src/ by hand; run `pnpm gen:api` at repo root",
   "type": "module",
   "main": "src/index.ts",
   "types": "src/index.ts",
   "scripts": {
-    "gen": "openapi-typescript ../../protocol/openapi.yaml -o src/openapi.d.ts && json2ts -i ../../protocol/events.schema.json -o src/events.d.ts --cwd ../../protocol",
+    "gen": "openapi-typescript ../../protocol/openapi.yaml -o src/openapi.d.ts && openapi-typescript ../../rust/apps/agent24-documents/openapi.yaml -o src/openapi-documents.d.ts && json2ts -i ../../protocol/events.schema.json -o src/events.d.ts --cwd ../../protocol",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {

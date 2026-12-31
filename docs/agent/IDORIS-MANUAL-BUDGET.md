@@ -1,20 +1,9 @@
-# IDORIS-05：手动交付已分配预算
+# IDORIS-05：手动交付内存额度（已废弃）
 
-此路径基于 [已生效计划](PLAN-IDORIS-V031.md) 05，接口权威仍为 [consumer pointer](../iDoris-consumer.md)。它生成既有启动环境配置，不启动、管理或动态修改 iDoris。
-
-1. 用 `agent24 hw probe` 查看本机快照。`profile.total_mem_bytes` 保持物理 RAM，`usable_bytes` 已扣系统与 App 预留。
-2. 汇总 Agent24 本次整机分配中语音、决策、嵌入等 core 能力的实际预留字节。传入真实数值；本命令不推测模型用量，也不承诺该预留之外的动态加载有共享 lease。`0` 只适用于确实未给 core 分配本地模型的隔离场景。
-3. 生成并交付唯一非敏感配置：
-
-```sh
-# CORE_RESERVED_BYTES 必须来自本次实际 core 分配；不提供默认值。
-allocation=$(agent24 hw idoris-env --core-reserved-bytes "${CORE_RESERVED_BYTES:?}") || exit
-# 由用户独立启动已支持该输入的 iDoris；不交给 Agent24 托管。
-env "$allocation" idoris serve
-```
-
-输出只有 `IDORIS_ALLOCATED_BUDGET_BYTES=<十进制整数字节>`。从实时 HardwareReport 的 usable 扣除显式 core 预留，预留达到/超过 usable 时输出真实零；不再次扣 OS，不把剩余额度伪装成物理 RAM。独立 iDoris 启动后此配置固定，改变分配需用户重新启动；不能把启动配置当动态预算 API。
-
-iDoris 必须包含 #511/#512 的实际预算消费路径；单独的 v0.3.0 不保证该能力。后端、模型绑定和 virtual key 的初始化依照唯一规范；本命令不读写 key、不使用 Admin 写接口。Agent24 的网关进程另行配置非敏感 URL 与数据 key，key 不进入 argv、plist、日志或无关子进程。
-
-本片 CLI 测试仅证明精确预算进入独立进程，不代替真实 iDoris 的推荐/加载 CAS、零 load/POST、双进程取消、031 新行为及最终真机验收。当前 core 预留须由实际分配显式提供；完整自动能力计划与跨运行时动态账本仍属后续实现。
+> **该流程已删除，本文不再是有效的操作手册。**
+>
+> 旧的手动步骤（`agent24 hw idoris-env` 导出内存额度、用户手动启动 iDoris、手动连接 oMLX / 选择候选引擎）已随 iDoris 切换到内核通用组件机制一并删除：**该步骤已由 iDoris 自动完成**。iDoris 现在是由内核通用机制管理的常驻组件（组件 id `idoris`），是必装核心：随 Mac 安装包附带，内核启动后自动安装并拉起；iDoris v0.8.1 首次启动时自己发现本机 oMLX 并完成配置。
+>
+> 现在的管理入口是通用组件命令：`agent24 components list [--json]`（状态、版本、能力；未就绪时带原因）、`agent24 components install idoris`、`agent24 components start idoris`、`agent24 components stop idoris`。
+>
+> 本文原文仅描述已删除的手动流程，保留文件名仅为避免旧链接失效；如需查阅当年的设计背景，见 `docs/agent/IDORIS-LAUNCHER-DESIGN.md`（已冻结的历史设计记录）。

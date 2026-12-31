@@ -1,60 +1,112 @@
 import { useEffect, useState } from 'react'
-import { useLocale, useT } from '../../i18n'
+import { useT } from '../../i18n'
 import { Button, Notice } from '../../ui'
-import { getStatus, type IdorisStatus } from './api'
-import { idorisErrorText, idorisMessages } from './IdorisPanel.i18n'
-import { OMLX_RELEASES_URL, useSetupHint } from './setupHint'
+import { componentAction, listComponents, type ComponentView } from '../componentApi'
+import { findModelGateway } from './api'
+import { idorisMessages } from './IdorisPanel.i18n'
+import { gatewayAction, gatewayHint, gatewayLabelKey } from './setupHint'
 import './idoris.css'
 
 const READY_POLL_MS = 30_000
 const WAITING_POLL_MS = 5_000
-// The states whose `last_error` says why the service is not up yet.
-const EXPLAINED: readonly IdorisStatus['state'][] = ['failed', 'not_configured', 'stopped', 'degraded']
+const OMLX_RELEASES_URL = 'https://github.com/jundot/omlx/releases'
 
-/** One line while the local model service (iDoris) is not ready: what is going
- *  on and whether it retries by itself. Nothing while it runs, and nothing when
- *  the status cannot be read (the daemon is not up; that has its own message). */
-export default function IdorisReadiness({ onOpenSettings }: { onOpenSettings?: () => void }) {
+/** The readiness line for the model-gateway component row. Ready renders
+ *  nothing; every other state reads from the row alone (SW-5). */
+export function ServiceNotice({ component, onOpenSettings, refresh, panel = false }: {
+  component: ComponentView
+  onOpenSettings?: () => void
+  refresh: () => void
+  /** The panel header already carries the action button; the notice then
+   *  only states the status. */
+  panel?: boolean
+}) {
   const t = useT(idorisMessages)
-  const locale = useLocale()
-  const [status, setStatus] = useState<IdorisStatus | null>(null)
-  const hint = useSetupHint(status)
+  const [pending, setPending] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const hint = gatewayHint(component)
+  const action = gatewayAction(component)
 
-  useEffect(() => {
-    let alive = true
-    let timer: number | undefined
-    const poll = async (): Promise<void> => {
-      const next = await getStatus().catch(() => null)
-      if (!alive) return
-      setStatus(next)
-      timer = window.setTimeout(() => void poll(), next?.state === 'running' ? READY_POLL_MS : WAITING_POLL_MS)
-    }
-    void poll()
-    return () => { alive = false; window.clearTimeout(timer) }
-  }, [])
+  async function run(next: 'install' | 'start') {
+    if (pending) return
+    setPending(true)
+    setFailed(false)
+    try {
+      await componentAction(component.id, next)
+      refresh()
+    } catch {
+      setFailed(true)
+    } finally { setPending(false) }
+  }
 
-  if (!status || status.state === 'running') return null
-  const preparing = status.state === 'starting' || Boolean(status.current_operation)
-  const code = !preparing && EXPLAINED.includes(status.state) ? status.last_error : null
-  const reason = idorisErrorText(code, locale)
+  if (component.state === 'ready') return null
+
   const settings = onOpenSettings
     ? <Button type="button" size="sm" onClick={onOpenSettings}>{t('readiness.openSettings')}</Button>
     : undefined
-  if (!preparing && hint) {
-    const download = hint === 'engine_not_installed'
-      ? <Button type="button" size="sm" onClick={() => void window.agent24.openExternal(OMLX_RELEASES_URL)}>{t('setup.engineDownload')}</Button>
-      : undefined
+  const actionButton = !panel && action
+    ? <Button type="button" size="sm" disabled={pending} onClick={() => void run(action)}>{action === 'install' ? t('install') : t('start')}</Button>
+    : undefined
+  const omlxButton = hint === 'engineMissing'
+    ? <Button type="button" size="sm" onClick={() => void window.agent24.openExternal(OMLX_RELEASES_URL)}>{t('setup.engineDownload')}</Button>
+    : undefined
+  const buttons = [omlxButton, actionButton, settings].filter(Boolean)
+  const error = failed ? <p>{t('errorGeneric')}</p> : null
+
+  if (hint === 'preparing') {
     return (
-      <Notice tone="warning" role="status" className="idoris-readiness" action={download || settings ? <>{download}{settings}</> : undefined}>
-        {t(hint === 'engine_not_installed' ? 'setup.engineMissing' : 'setup.modelMissing')}
+      <Notice tone="info" role={panel ? 'alert' : 'status'} className="idoris-readiness" action={buttons.length > 0 ? buttons : undefined}>
+        {component.state === 'starting' ? t('readiness.starting') : t('readiness.preparing')}
+        {error}
+      </Notice>
+    )
+  }
+  if (hint === 'engineMissing') {
+    return (
+      <Notice tone="warning" role={panel ? 'alert' : 'status'} className="idoris-readiness" action={buttons.length > 0 ? buttons : undefined}>
+        {t('setup.engineMissing')}
+        {error}
+      </Notice>
+    )
+  }
+  if (action) {
+    return (
+      <Notice tone="warning" role={panel ? 'alert' : 'status'} className="idoris-readiness" action={buttons.length > 0 ? buttons : undefined}>
+        {t(gatewayLabelKey(component))}{component.reason ? ` · ${component.reason}` : ''}
+        {error}
       </Notice>
     )
   }
   return (
-    <Notice tone={preparing ? 'info' : 'warning'} role="status" className="idoris-readiness" action={settings}>
-      {preparing ? t('readiness.preparing')
-        : reason ? `${t('readiness.notReadyReason', { reason })}${code === 'contract_mismatch' ? '' : ` ${t('readiness.autoRetry')}`}`
-        : t('readiness.notReady')}
+    <Notice tone={component.state === 'stopping' ? 'info' : 'warning'} role={panel ? 'alert' : 'status'} className="idoris-readiness" action={settings}>
+      {t(gatewayLabelKey(component))}
+      {error}
     </Notice>
   )
+}
+
+export default function IdorisReadiness({ onOpenSettings, onState }: {
+  onOpenSettings?: () => void
+  onState?: (component: ComponentView | null) => void
+}) {
+  const [component, setComponent] = useState<ComponentView | null>(null)
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    let alive = true
+    let timer: number | undefined
+    const poll = async (): Promise<void> => {
+      const next = await listComponents().then(
+        (components) => findModelGateway(components) ?? null,
+        () => null,
+      )
+      if (!alive) return
+      setComponent(next)
+      onState?.(next)
+      timer = window.setTimeout(() => void poll(), next?.state === 'ready' ? READY_POLL_MS : WAITING_POLL_MS)
+    }
+    void poll()
+    return () => { alive = false; window.clearTimeout(timer) }
+  }, [revision, onState])
+
+  return component ? <ServiceNotice component={component} onOpenSettings={onOpenSettings} refresh={() => setRevision(n => n + 1)} /> : null
 }

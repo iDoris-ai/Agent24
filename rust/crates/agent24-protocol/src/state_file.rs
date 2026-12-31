@@ -384,6 +384,9 @@ mod tests {
 
     #[test]
     fn state_dir_is_the_data_dir_alias() {
+        if crate::data_dir::tests::run_in_temp_home() {
+            return;
+        }
         assert_eq!(state_dir(), crate::data_dir::data_dir().ok());
     }
 

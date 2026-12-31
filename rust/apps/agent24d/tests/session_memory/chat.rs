@@ -67,6 +67,91 @@ fn last_messages_mention(provider: &Provider, needle: &str) -> bool {
         .any(|m| m.content.as_deref().unwrap_or("").contains(needle))
 }
 
+async fn delete_session(state: &AppState, sid: &str) -> axum::response::Response {
+    crate::runs::delete_session(State(state.clone()), axum::extract::Path(sid.into()), None).await
+}
+
+#[tokio::test]
+async fn session_delete_reused_id_starts_with_fresh_model_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let kv = KvStore::open(&dir.path().join("memory.db")).await.unwrap();
+    let provider = Arc::new(Provider::default());
+    let state = app(kv, dir.path(), provider.clone()).await;
+    let sid = "chat-reused";
+    for prompt in ["old question one", "old question two"] {
+        assert_eq!(
+            post_chat_with(&state, Some(sid), prompt).await.0,
+            StatusCode::OK
+        );
+    }
+    assert!(*provider.summaries.lock().unwrap() > 0);
+    assert_eq!(
+        delete_session(&state, sid).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        post_chat_with(&state, Some(sid), "fresh").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(provider.received.lock().unwrap()[2], [Msg::user("fresh")]);
+
+    // /chat accepts caller-supplied history. /runs also reads the stored summary and tail.
+    run_in_session(&state, sid, "follow-up").await;
+    assert_eq!(
+        provider.received.lock().unwrap()[3],
+        [
+            Msg::user("fresh"),
+            Msg::assistant(Some("answer-3".into()), vec![]),
+            Msg::user("follow-up"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn session_delete_retries_failed_memory_purge_after_store_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let kv = KvStore::open(&dir.path().join("memory.db")).await.unwrap();
+    let state = app(kv.clone(), dir.path(), Arc::new(Provider::default())).await;
+    let sid = "chat-retry";
+    assert_eq!(
+        post_chat_with(&state, Some(sid), "old").await.0,
+        StatusCode::OK
+    );
+    let query = EventQuery::owner(&personal_owner(&kv).await).session(sid);
+    let pool = agent24_memory::test_hooks::pool(&kv);
+    sqlx::query(
+        "CREATE TRIGGER block_purge BEFORE DELETE ON mem_events
+         BEGIN SELECT RAISE(ABORT, 'purge blocked'); END",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let response = delete_session(&state, sid).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "session_memory_purge_failed");
+    assert!(state.store.get_session(sid).await.unwrap().is_none());
+    assert!(!kv.events().scan(&query).await.unwrap().is_empty());
+    assert_eq!(
+        delete_session(&state, sid).await.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    sqlx::query("DROP TRIGGER block_purge")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        delete_session(&state, sid).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(kv.events().scan(&query).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn explicit_remember_over_chat_stores_a_qualified_assertion() {
     let dir = tempfile::tempdir().unwrap();

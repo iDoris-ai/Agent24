@@ -35,12 +35,14 @@ use rmcp::ErrorData as McpError;
 use rmcp::ServiceExt;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    JsonObject, ListToolsResult, MetaObject, PaginatedRequestParams, ProtocolVersion,
+    ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, transport::stdio};
 use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
 
 /// How long `agent24_run` waits for a run to reach a terminal state before
 /// giving up (the run itself keeps going on the daemon; only this proxy call
@@ -52,6 +54,12 @@ const RUN_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// by the `agent24 mcp` command (the CLI), which hands the result to
 /// [`Agent24Server::with_run_timeout`] — this crate itself reads no env.
 pub const RUN_TIMEOUT_ENV: &str = "AGENT24_MCP_RUN_TIMEOUT_SECS";
+/// The `_meta` key a 2026-07-28 result carries the server identity under.
+const SERVER_INFO_META_KEY: &str = "io.modelcontextprotocol/serverInfo";
+/// What a caller that cancelled a call would be told. rmcp drops the response
+/// to a cancelled request, so this normally never reaches the wire.
+const CANCELLED_BY_CALLER: &str = "cancelled by the caller: stopped waiting, and asked the \
+     daemon to cancel a run this call had started (best effort; check in Agent24)";
 
 /// Parse the override: a positive integer number of seconds; anything else
 /// (absent, zero, negative, junk) falls back to the 600s default.
@@ -72,16 +80,31 @@ pub enum McpServerError {
 #[derive(Clone)]
 pub struct Agent24Server {
     base: String,
-    token: String,
+    token: Arc<dyn Fn() -> String + Send + Sync>,
+    enrolled: bool,
     http: reqwest::Client,
     run_timeout: Duration,
 }
 
 impl Agent24Server {
+    /// Legacy and ephemeral daemons share a host bearer. Only the ID returned
+    /// by our own POST is safe to poll. Never fetch the shared run list.
     pub fn new(base: String, token: String) -> Self {
         Self {
+            enrolled: false,
+            ..Self::with_token_provider(base, move || token.clone())
+        }
+    }
+
+    /// Read the enrolled bridge's current bearer for every request, including polls.
+    pub fn with_token_provider(
+        base: String,
+        token: impl Fn() -> String + Send + Sync + 'static,
+    ) -> Self {
+        Self {
             base,
-            token,
+            token: Arc::new(token),
+            enrolled: true,
             http: agent24_protocol::client::loopback_client(Duration::from_secs(2)),
             run_timeout: RUN_WAIT_TIMEOUT,
         }
@@ -132,7 +155,9 @@ impl Agent24Server {
                 Cow::Borrowed("agent24_run"),
                 Cow::Borrowed(
                     "Run a task on this machine's agent24d and return its final output. \
-                     Risky actions are approved by the host, not the caller.",
+                     Risky actions are approved by the host, not the caller. Cancelling \
+                     this call stops waiting and asks the host to cancel the run it \
+                     started (best effort; work already done is not undone).",
                 ),
                 run_schema,
             ),
@@ -144,9 +169,9 @@ impl Agent24Server {
             Tool::new(
                 Cow::Borrowed("agent24_list_runs"),
                 Cow::Borrowed(
-                    "List this agent24d's runs and their status (read-only). Only a \
-                     self-contained run (ordinary sources, no tools, no memory, no session \
-                     context) shows its content; any other shows only its status.",
+                    "List only runs started by this bridge, including before token renewal. \
+                     Legacy and ephemeral connections return an empty list. Each run includes \
+                     its status. Content appears only for finished runs the host can share.",
                 ),
                 empty_obj,
             ),
@@ -158,7 +183,7 @@ impl Agent24Server {
         let res = self
             .http
             .get(format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth((self.token)())
             .send()
             .await
             .map_err(|e| format!("daemon unreachable: {e}"))?;
@@ -177,19 +202,31 @@ impl Agent24Server {
         &self,
         args: &Map<String, Value>,
         limit: Duration,
+        cancel: &CancellationToken,
     ) -> Result<String, String> {
-        tokio::time::timeout(limit, self.run(args))
+        tokio::time::timeout(limit, self.run(args, cancel))
             .await
             .unwrap_or_else(|_| {
                 Err(format!(
                     "agent24_run did not complete within {limit:?} (the run may still be \
-                     going on the daemon; check with agent24_list_runs)"
+                     going on the daemon; check in Agent24)"
                 ))
             })
     }
 
     /// Start a run and wait (bounded) for it to finish, returning its output.
-    async fn run(&self, args: &Map<String, Value>) -> Result<String, String> {
+    ///
+    /// When the caller cancels (`cancel`), stop waiting and ask the daemon,
+    /// once, to cancel the run this call created. The create request itself
+    /// is never abandoned half-way: it is short (the HTTP client's own
+    /// timeout bounds it), and dropping it could leave a run nobody holds the
+    /// id of. A cancel that lands while it is in flight is honoured as soon
+    /// as it answers.
+    async fn run(
+        &self,
+        args: &Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<String, String> {
         let Some(prompt) = args.get("prompt").and_then(Value::as_str) else {
             return Err("`prompt` (string) is required".to_owned());
         };
@@ -200,7 +237,7 @@ impl Agent24Server {
         let created = self
             .http
             .post(format!("{}/api/v1/runs", self.base))
-            .bearer_auth(&self.token)
+            .bearer_auth((self.token)())
             .json(&body)
             .send()
             .await
@@ -217,7 +254,34 @@ impl Agent24Server {
             .json()
             .await
             .map_err(|e| format!("bad run response: {e}"))?;
-        self.await_run(&run.id).await
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                self.cancel_run(&run.id);
+                Err(CANCELLED_BY_CALLER.to_owned())
+            }
+            outcome = self.await_run(&run.id) => outcome,
+        }
+    }
+
+    /// Ask the daemon to cancel a run this proxy created. Best effort and in
+    /// the background: the caller has already gone, so a failure is only
+    /// logged. The daemon refuses (404) any run this bridge did not start.
+    fn cancel_run(&self, run_id: &str) {
+        let request = self
+            .http
+            .post(format!("{}/api/v1/runs/{run_id}/cancel", self.base))
+            .bearer_auth((self.token)());
+        let run_id = run_id.to_owned();
+        tokio::spawn(async move {
+            match request.send().await {
+                Ok(res) if res.status().is_success() => {}
+                Ok(res) => {
+                    tracing::warn!(run_id, status = %res.status(), "cancelling the run failed");
+                }
+                Err(error) => tracing::warn!(run_id, %error, "cancelling the run failed"),
+            }
+        });
     }
 
     /// Poll a run's peer view to a terminal state (bounded by
@@ -228,7 +292,7 @@ impl Agent24Server {
             let res = self
                 .http
                 .get(format!("{}/api/v1/peer/runs/{run_id}", self.base))
-                .bearer_auth(&self.token)
+                .bearer_auth((self.token)())
                 .send()
                 .await
                 .map_err(|e| format!("daemon unreachable: {e}"))?;
@@ -260,52 +324,100 @@ impl Agent24Server {
         }
         Err(format!(
             "run {run_id} did not finish within {RUN_WAIT_TIMEOUT:?} \
-             (it is still running on the daemon; check with agent24_list_runs)"
+             (it is still running on the daemon; check in Agent24)"
         ))
     }
 }
 
 impl Agent24Server {
-    async fn dispatch(&self, tool: &str, args: &Map<String, Value>) -> Result<String, String> {
+    /// `cancel` is the caller's cancellation of this one request. Only
+    /// `agent24_run` needs it; the read-only tools are simply dropped.
+    async fn dispatch(
+        &self,
+        tool: &str,
+        args: &Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<String, String> {
         match tool {
-            "agent24_run" => self.run_bounded(args, self.run_timeout).await,
+            "agent24_run" => self.run_bounded(args, self.run_timeout, cancel).await,
             "agent24_list_tools" => self.get("/api/v1/tools").await,
-            "agent24_list_runs" => self.get("/api/v1/peer/runs").await,
+            "agent24_list_runs" if self.enrolled => self.get("/api/v1/peer/runs").await,
+            "agent24_list_runs" => Ok(r#"{"runs":[]}"#.into()),
             other => Err(format!("unknown tool: {other}")),
         }
     }
 }
 
+/// This server's self-reported identity. Without it rmcp reports its own
+/// crate name and version. Display and logging only: never an authority.
+fn server_identity() -> Implementation {
+    Implementation::new("agent24", env!("CARGO_PKG_VERSION")).with_title("Agent24")
+}
+
+/// The `_meta` a result carries: the server identity on 2026-07-28 and later
+/// (every result should name the server there, since no handshake did), and
+/// nothing on an older negotiated version, whose result shape stays as it was.
+/// Same version test rmcp uses for `resultType`.
+fn result_meta(context: &RequestContext<RoleServer>) -> Option<MetaObject> {
+    let modern = context
+        .protocol_version()
+        .is_some_and(|v| v.as_str() >= ProtocolVersion::V_2026_07_28.as_str());
+    if !modern {
+        return None;
+    }
+    let identity = serde_json::to_value(server_identity()).ok()?;
+    let mut meta = MetaObject::default();
+    meta.0.insert(SERVER_INFO_META_KEY.to_owned(), identity);
+    Some(meta)
+}
+
 impl ServerHandler for Agent24Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "agent24: run tasks on a personal agent24d (gated on the host) and \
-             introspect its tools and runs.",
-        )
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(server_identity())
+            .with_instructions(
+                "agent24: run tasks on a personal agent24d (gated on the host) and \
+                 inspect its tools and this bridge's runs.",
+            )
     }
 
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(Self::tool_defs()))
+        let mut result = ListToolsResult::with_all_items(Self::tool_defs());
+        result.meta = result_meta(&context);
+        Ok(result)
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = request.arguments.unwrap_or_default();
-        let outcome = self.dispatch(request.name.as_ref(), &args).await;
+        // rmcp only cancels the request's token when the caller cancels; the
+        // handler has to stop itself. `agent24_run` watches the token on its
+        // own, so it can finish creating the run and then cancel it; the
+        // read-only tools are dropped here.
+        let outcome = if request.name == "agent24_run" {
+            self.dispatch("agent24_run", &args, &context.ct).await
+        } else {
+            tokio::select! {
+                biased;
+                () = context.ct.cancelled() => Err(CANCELLED_BY_CALLER.to_owned()),
+                outcome = self.dispatch(request.name.as_ref(), &args, &context.ct) => outcome,
+            }
+        };
         // Tool-level failures are returned as caller-visible error results, not
         // protocol errors (which MCP clients render opaquely).
-        Ok(match outcome {
+        let mut result = match outcome {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(err) => CallToolResult::error(vec![ContentBlock::text(err)]),
-        }
-        .into())
+        };
+        result.meta = result_meta(&context);
+        Ok(result.into())
     }
 }
 
@@ -359,7 +471,7 @@ mod tests {
         let server = Agent24Server::new(format!("http://127.0.0.1:{port}"), "t".to_owned());
         let args = json!({ "prompt": "hi" }).as_object().cloned().unwrap();
         let err = server
-            .run_bounded(&args, Duration::from_millis(300))
+            .run_bounded(&args, Duration::from_millis(300), &CancellationToken::new())
             .await
             .unwrap_err();
         assert!(err.contains("did not complete within"), "{err}");
@@ -440,6 +552,15 @@ mod tests {
     async fn routed_daemon(
         routes: Vec<(&'static str, u16, String)>,
     ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        slow_create_daemon(routes, Duration::ZERO).await
+    }
+
+    /// [`routed_daemon`], but `POST /api/v1/runs` answers only after
+    /// `create_delay` (its request line is recorded on arrival).
+    async fn slow_create_daemon(
+        routes: Vec<(&'static str, u16, String)>,
+        create_delay: Duration,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -457,6 +578,9 @@ mod tests {
                     let line = request.lines().next().unwrap_or_default().to_owned();
                     if let Ok(mut v) = cap.lock() {
                         v.push(line.clone());
+                    }
+                    if line.starts_with("POST /api/v1/runs ") {
+                        tokio::time::sleep(create_delay).await;
                     }
                     let (status, body) = routes
                         .iter()
@@ -528,7 +652,10 @@ mod tests {
     async fn an_ordinary_run_returns_its_output_from_the_peer_view() {
         let (base, seen) = routed_daemon(full_routes(peer_run("completed", false))).await;
         let server = Agent24Server::new(base, "tok".to_owned());
-        let text = server.dispatch("agent24_run", &run_args()).await.unwrap();
+        let text = server
+            .dispatch("agent24_run", &run_args(), &CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(text, format!("output {SECRET}"));
         let paths = read_paths(&seen);
         assert!(
@@ -545,7 +672,7 @@ mod tests {
         let (base, _) = routed_daemon(full_routes(peer_run("failed", false))).await;
         let server = Agent24Server::new(base, "tok".to_owned());
         let err = server
-            .dispatch("agent24_run", &run_args())
+            .dispatch("agent24_run", &run_args(), &CancellationToken::new())
             .await
             .unwrap_err();
         assert_eq!(err, format!("internal: error {SECRET}"));
@@ -557,7 +684,7 @@ mod tests {
             let (base, seen) = routed_daemon(full_routes(peer_run(status, true))).await;
             let server = Agent24Server::new(base, "tok".to_owned());
             let err = server
-                .dispatch("agent24_run", &run_args())
+                .dispatch("agent24_run", &run_args(), &CancellationToken::new())
                 .await
                 .unwrap_err();
             assert_eq!(err, format!("run {status}: withheld by agent24d"));
@@ -580,7 +707,7 @@ mod tests {
         .await;
         let server = Agent24Server::new(base, "tok".to_owned());
         let err = server
-            .dispatch("agent24_run", &run_args())
+            .dispatch("agent24_run", &run_args(), &CancellationToken::new())
             .await
             .unwrap_err();
         assert!(err.contains("409"), "{err}");
@@ -588,11 +715,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_and_ephemeral_bridges_never_fetch_the_shared_run_list() {
+        let (base, seen) = routed_daemon(vec![(
+            "GET /api/v1/peer/runs",
+            200,
+            r#"{"runs":[{"id":"host"}]}"#.into(),
+        )])
+        .await;
+        let server = Agent24Server::new(base, "shared".to_owned());
+        let text = server
+            .dispatch("agent24_list_runs", &Map::new(), &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(text, r#"{"runs":[]}"#);
+        assert!(read_paths(&seen).is_empty());
+    }
+
+    #[tokio::test]
     async fn listing_runs_reads_the_peer_list_only() {
         let (base, seen) = routed_daemon(full_routes(peer_run("completed", true))).await;
-        let server = Agent24Server::new(base, "tok".to_owned());
+        let server = Agent24Server::with_token_provider(base, || "tok".to_owned());
         let text = server
-            .dispatch("agent24_list_runs", &Map::new())
+            .dispatch("agent24_list_runs", &Map::new(), &CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(text, r#"{"runs":[]}"#);
@@ -607,8 +751,11 @@ mod tests {
         ] {
             let (base, _) =
                 routed_daemon(vec![(route, 500, format!(r#"{{"leak":"{SECRET}"}}"#))]).await;
-            let server = Agent24Server::new(base, "tok".to_owned());
-            let err = server.dispatch(tool, &Map::new()).await.unwrap_err();
+            let server = Agent24Server::with_token_provider(base, || "tok".to_owned());
+            let err = server
+                .dispatch(tool, &Map::new(), &CancellationToken::new())
+                .await
+                .unwrap_err();
             assert!(err.contains("500"), "{tool}: {err}");
             assert!(!err.contains(SECRET), "{tool}: {err}");
         }
@@ -659,11 +806,355 @@ mod tests {
                 polled_daemon(vec![peer_run("running", false), peer_run(status, true)]).await;
             let server = Agent24Server::new(base, "tok".to_owned());
             let err = server
-                .dispatch("agent24_run", &run_args())
+                .dispatch("agent24_run", &run_args(), &CancellationToken::new())
                 .await
                 .unwrap_err();
             assert_eq!(err, format!("run {status}: withheld by agent24d"));
         }
+    }
+
+    // ── D②: raw JSON-RPC peer (no rmcp client on the other end) ─────────────
+
+    /// The other end of the server's stdio, driven by hand-written JSON-RPC
+    /// lines, so the wire shape is checked against literals rather than
+    /// against whatever the same rmcp version happens to parse.
+    struct RawPeer {
+        lines: tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+        out: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl RawPeer {
+        fn start(server: Agent24Server) -> Self {
+            use tokio::io::AsyncBufReadExt;
+            let (server_io, client_io) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server_io);
+            let (cr, cw) = tokio::io::split(client_io);
+            let server = tokio::spawn(async move {
+                if let Ok(running) = server.serve((sr, sw)).await {
+                    let _ = running.waiting().await;
+                }
+            });
+            Self {
+                lines: tokio::io::BufReader::new(cr).lines(),
+                out: cw,
+                server,
+            }
+        }
+
+        async fn send(&mut self, message: Value) {
+            use tokio::io::AsyncWriteExt;
+            let line = format!("{message}\n");
+            self.out.write_all(line.as_bytes()).await.unwrap();
+        }
+
+        /// The next message from the server, or `None` if it stays silent
+        /// for `within`.
+        async fn next(&mut self, within: Duration) -> Option<Value> {
+            let line = tokio::time::timeout(within, self.lines.next_line())
+                .await
+                .ok()?
+                .unwrap()?;
+            Some(serde_json::from_str(&line).unwrap())
+        }
+
+        /// Send a request and return its `result`.
+        async fn request(&mut self, message: Value) -> Value {
+            let id = message["id"].clone();
+            self.send(message).await;
+            let reply = self.next(Duration::from_secs(5)).await.expect("a reply");
+            assert_eq!(reply["id"], id, "{reply}");
+            assert!(reply.get("error").is_none(), "{reply}");
+            reply["result"].clone()
+        }
+
+        /// The initialize handshake of a pre-2026-07-28 client.
+        async fn legacy_handshake(&mut self) -> Value {
+            let result = self
+                .request(json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25", "capabilities": {},
+                        "clientInfo": { "name": "raw-fixture", "version": "0" }
+                    }
+                }))
+                .await;
+            self.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+                .await;
+            result
+        }
+    }
+
+    impl Drop for RawPeer {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    fn keys(value: &Value) -> Vec<&str> {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// The per-request `_meta` a 2026-07-28 client sends in place of a handshake.
+    fn modern_meta() -> Value {
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { "name": "raw-fixture", "version": "0" },
+            "io.modelcontextprotocol/clientCapabilities": {}
+        })
+    }
+
+    fn identity() -> Value {
+        json!({ "name": "agent24", "title": "Agent24", "version": env!("CARGO_PKG_VERSION") })
+    }
+
+    /// The old handshake keeps its result shape across the SDK upgrade: no
+    /// `resultType`, no `_meta`, no cache hints. This test passes unchanged
+    /// on rmcp 3.12.1 and 3.17.0. The one intended difference from before
+    /// D② is `serverInfo`, which used to name the SDK itself.
+    #[tokio::test]
+    async fn the_legacy_handshake_keeps_its_wire_shape() {
+        let (base, _seen) = mock_daemon(r#"{"tools":["fs_read"]}"#).await;
+        let mut peer = RawPeer::start(Agent24Server::new(base, "tok".to_owned()));
+
+        let init = peer.legacy_handshake().await;
+        assert_eq!(
+            init,
+            json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": { "tools": {} },
+                "serverInfo": identity(),
+                "instructions": "agent24: run tasks on a personal agent24d (gated on the host) and inspect its tools and this bridge's runs."
+            })
+        );
+
+        let listed = peer
+            .request(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
+            .await;
+        assert_eq!(keys(&listed), ["tools"], "{listed}");
+        let tools = listed["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 3);
+        for tool in tools {
+            assert_eq!(keys(tool), ["description", "inputSchema", "name"], "{tool}");
+        }
+        assert_eq!(tools[1]["name"], "agent24_list_tools");
+        assert_eq!(
+            tools[1]["inputSchema"],
+            json!({ "type": "object", "properties": {} })
+        );
+
+        let called = peer
+            .request(json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": { "name": "agent24_list_tools", "arguments": {} }
+            }))
+            .await;
+        assert_eq!(
+            called,
+            json!({
+                "content": [{ "type": "text", "text": r#"{"tools":["fs_read"]}"# }],
+                "isError": false
+            })
+        );
+
+        let failed = peer
+            .request(json!({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": { "name": "nope", "arguments": {} }
+            }))
+            .await;
+        assert_eq!(
+            failed,
+            json!({
+                "content": [{ "type": "text", "text": "unknown tool: nope" }],
+                "isError": true
+            })
+        );
+    }
+
+    /// A 2026-07-28 client that never sends `initialize`: discovery works, and
+    /// every result names this server in `_meta` and carries `resultType`.
+    #[tokio::test]
+    async fn a_modern_client_gets_identity_and_result_type_on_every_result() {
+        let (base, _seen) = mock_daemon(r#"{"tools":["fs_read"]}"#).await;
+        let mut peer = RawPeer::start(Agent24Server::new(base, "tok".to_owned()));
+
+        let discovered = peer
+            .request(json!({
+                "jsonrpc": "2.0", "id": "d1", "method": "server/discover",
+                "params": { "_meta": modern_meta() }
+            }))
+            .await;
+        assert_eq!(discovered["resultType"], "complete", "{discovered}");
+        assert_eq!(discovered["capabilities"], json!({ "tools": {} }));
+        assert_eq!(discovered["_meta"][SERVER_INFO_META_KEY], identity());
+        let versions = discovered["supportedVersions"].as_array().unwrap();
+        for version in ["2025-11-25", "2026-07-28"] {
+            assert!(versions.contains(&json!(version)), "{versions:?}");
+        }
+
+        let listed = peer
+            .request(json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/list",
+                "params": { "_meta": modern_meta() }
+            }))
+            .await;
+        assert_eq!(listed["resultType"], "complete", "{listed}");
+        assert_eq!(listed["_meta"][SERVER_INFO_META_KEY], identity());
+        assert_eq!(listed["tools"].as_array().unwrap().len(), 3);
+
+        for (id, tool, is_error) in [(3, "agent24_list_tools", false), (4, "nope", true)] {
+            let called = peer
+                .request(json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": tool, "arguments": {}, "_meta": modern_meta() }
+                }))
+                .await;
+            assert_eq!(called["resultType"], "complete", "{called}");
+            assert_eq!(called["isError"], is_error, "{called}");
+            assert_eq!(called["_meta"][SERVER_INFO_META_KEY], identity());
+        }
+    }
+
+    fn polls(seen: &std::sync::Mutex<Vec<String>>) -> usize {
+        read_paths(seen)
+            .iter()
+            .filter(|line| line.starts_with("GET /api/v1/peer/runs/run_1 "))
+            .count()
+    }
+
+    /// A daemon whose run_1 never leaves `running`, and a raw peer that has
+    /// called `agent24_run` (request id 7) and seen the first poll go out.
+    async fn waiting_on_a_run() -> (RawPeer, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let (base, seen) = routed_daemon(full_routes(peer_run("running", false))).await;
+        let mut peer = RawPeer::start(Agent24Server::new(base, "tok".to_owned()));
+        peer.legacy_handshake().await;
+        peer.send(json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "agent24_run", "arguments": { "prompt": "do it" } }
+        }))
+        .await;
+        for _ in 0..100 {
+            if polls(&seen) > 0 {
+                return (peer, seen);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("agent24_run never polled: {:?}", read_paths(&seen));
+    }
+
+    fn cancels(seen: &std::sync::Mutex<Vec<String>>) -> usize {
+        read_paths(seen)
+            .iter()
+            .filter(|line| line.starts_with("POST /api/v1/runs/run_1/cancel "))
+            .count()
+    }
+
+    async fn cancel_request_7(peer: &mut RawPeer) {
+        peer.send(json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": { "requestId": 7, "reason": "caller gave up" }
+        }))
+        .await;
+    }
+
+    /// D②: when the caller cancels `agent24_run`, the proxy stops polling at
+    /// once, asks the daemon exactly once to cancel the run that call
+    /// created, and sends nothing more for the cancelled request.
+    #[tokio::test]
+    async fn a_cancelled_run_call_stops_polling_and_cancels_its_run_once() {
+        let (mut peer, seen) = waiting_on_a_run().await;
+        assert_eq!(cancels(&seen), 0);
+        cancel_request_7(&mut peer).await;
+        // Let a poll already on the wire land, then watch three intervals.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let at_cancel = polls(&seen);
+        assert!(peer.next(RUN_POLL_INTERVAL * 3).await.is_none());
+        assert_eq!(polls(&seen), at_cancel, "{:?}", read_paths(&seen));
+        assert_eq!(cancels(&seen), 1, "{:?}", read_paths(&seen));
+        // Only the run this call created:
+        // no other write went out.
+        let writes = read_paths(&seen)
+            .iter()
+            .filter(|line| line.starts_with("POST "))
+            .count();
+        assert_eq!(writes, 2, "{:?}", read_paths(&seen));
+
+        // The connection is still usable after the cancel.
+        let listed = peer
+            .request(json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/list" }))
+            .await;
+        assert_eq!(listed["tools"].as_array().unwrap().len(), 3);
+    }
+
+    /// The cancel lands while `POST /api/v1/runs` is still in flight: the
+    /// proxy lets the create answer, then cancels that run, and never polls.
+    #[tokio::test]
+    async fn a_cancel_during_run_create_still_cancels_the_created_run() {
+        let (base, seen) = slow_create_daemon(
+            full_routes(peer_run("running", false)),
+            Duration::from_millis(500),
+        )
+        .await;
+        let mut peer = RawPeer::start(Agent24Server::new(base, "tok".to_owned()));
+        peer.legacy_handshake().await;
+        peer.send(json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "agent24_run", "arguments": { "prompt": "do it" } }
+        }))
+        .await;
+        for _ in 0..100 {
+            if !read_paths(&seen).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(read_paths(&seen).len(), 1, "{:?}", read_paths(&seen));
+        cancel_request_7(&mut peer).await;
+        // Still inside the create: nothing may be cancelled yet (no id).
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(cancels(&seen), 0, "{:?}", read_paths(&seen));
+        assert!(peer.next(Duration::from_millis(1500)).await.is_none());
+        assert_eq!(cancels(&seen), 1, "{:?}", read_paths(&seen));
+        assert_eq!(polls(&seen), 0, "{:?}", read_paths(&seen));
+    }
+
+    /// A run that was never created (the daemon refused it) leaves nothing
+    /// to cancel, cancelled call or not.
+    #[tokio::test]
+    async fn a_cancelled_call_whose_run_was_never_created_sends_no_cancel() {
+        let (base, seen) = slow_create_daemon(
+            vec![("POST /api/v1/runs", 503, String::new())],
+            Duration::from_millis(300),
+        )
+        .await;
+        let server = Agent24Server::new(base, "tok".to_owned());
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = server
+            .dispatch("agent24_run", &run_args(), &cancel)
+            .await
+            .unwrap_err();
+        assert!(err.contains("run create failed"), "{err}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(read_paths(&seen).len(), 1, "{:?}", read_paths(&seen));
+    }
+
+    /// Control for the test above: with no cancel the proxy keeps polling
+    /// over the same window.
+    #[tokio::test]
+    async fn an_uncancelled_run_call_keeps_polling() {
+        let (mut peer, seen) = waiting_on_a_run().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let before = polls(&seen);
+        assert!(peer.next(RUN_POLL_INTERVAL * 3).await.is_none());
+        assert!(polls(&seen) >= before + 2, "{:?}", read_paths(&seen));
+        assert_eq!(cancels(&seen), 0, "{:?}", read_paths(&seen));
     }
 
     /// End-to-end through the ACTUAL MCP protocol: a real rmcp client, connected

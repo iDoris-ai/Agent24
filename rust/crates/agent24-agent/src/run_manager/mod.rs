@@ -77,6 +77,9 @@ pub struct RunManager {
     /// Runs whose caller sent `thinking: direct`. Read on each main completion
     /// and dropped when the run ends. Omitted and `deep` are not inserted.
     pub(crate) direct_thinking: Mutex<HashSet<String>>,
+    /// Session channels that name an inbound source. Data from the host
+    /// ([`crate::RunManager::set_inbound_source_channels`]); empty until set.
+    pub(crate) inbound_channels: std::sync::OnceLock<Vec<String>>,
     /// One-shot failures for [`crate::RunManager::start_run_inbound`]. Tests call
     /// [`crate::RunManager::fail_next_inbound_start`] so a stored explicit row can
     /// land `start_failed` without a SQL trigger. Compiled only for this

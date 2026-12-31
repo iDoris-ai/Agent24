@@ -129,6 +129,7 @@ async fn retention_reuses_completed_status_and_preserves_ineligible_schedules() 
             tool: "send".into(),
             target: "inbox".into(),
             created_at: CUTOFF.into(),
+            tool_fingerprint: None,
         };
         store.insert_standing_grant(&grant).await.unwrap();
         assert_eq!(

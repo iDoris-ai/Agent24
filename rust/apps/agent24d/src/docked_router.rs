@@ -7,7 +7,7 @@
 //! `DiagnosticRead` is daily-level and needs a live first-party (or host)
 //! bearer from the capability store. With no capability store or in legacy
 //! single-token mode the routes answer 503 `diagnostics_unavailable`; the
-//! legacy bearer never opens them. Creative tokens never reach them. There is
+//! legacy bearer never opens them. There is
 //! no retry/repair route (Q2): `retry_allowed` is always false.
 
 use agent24_protocol::state_file::AuthMode;
@@ -21,7 +21,7 @@ use axum::routing::get;
 use serde::{Deserialize, Serialize};
 
 use crate::capabilities::{
-    Audience, CapabilityError, CapabilityStore, Operation, Resource, required_operation, unix_now,
+    CapabilityError, CapabilityStore, Operation, Resource, required_operation, unix_now,
 };
 use crate::migration_guard::dock::{
     DockCode, DockPhase, DockedHealth, FailedDb, MigrationMarker, RollbackState,
@@ -214,11 +214,6 @@ fn diagnostic_denied(s: &DockedState, req: &Request<Body>) -> Option<Response> {
         &Resource::global(),
         unix_now(),
     ) {
-        Ok(a) if matches!(a.claims.audience, Audience::CreativeRuntime) => Some(error_response(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "Operation not allowed",
-        )),
         Ok(_) => None,
         Err(CapabilityError::OperationDenied | CapabilityError::ResourceDenied) => Some(
             error_response(StatusCode::FORBIDDEN, "forbidden", "Operation not allowed"),
@@ -231,7 +226,7 @@ fn diagnostic_denied(s: &DockedState, req: &Request<Body>) -> Option<Response> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
-    use crate::capabilities::CreativeMintRequest;
+    use crate::capabilities::Audience;
     use crate::capabilities::first_party::{FirstPartyAuthority, test_peer};
     use crate::enroll_api::EnrollAuthority;
     use crate::migration_guard::dock::{DbMark, DockReason, MigrationsState, PairMark};
@@ -248,8 +243,6 @@ mod tests {
         state: DockedState,
         first_party: String,
         host: String,
-        creative: String,
-        creative_with_diag: String,
         health_only: String,
     }
 
@@ -332,28 +325,6 @@ mod tests {
             .mint_product_host("h", Duration::from_secs(600), now)
             .unwrap();
         let (host_bearer, _, _) = host.into_bearer_parts();
-        let host_auth = store
-            .validate_bearer(
-                &host_bearer,
-                Operation::ModelsRead,
-                &Resource::global(),
-                now,
-            )
-            .unwrap();
-        let mint = |ops: Option<Vec<Operation>>| {
-            let mut req =
-                CreativeMintRequest::new("w", "a", "p", "s", Duration::from_secs(60), now);
-            if let Some(ops) = ops {
-                req = req.with_allowed_operations(ops);
-            }
-            store
-                .mint_creative_authorized(&host_auth, req)
-                .unwrap()
-                .into_bearer_parts()
-                .0
-        };
-        let creative = mint(None);
-        let creative_with_diag = mint(Some(vec![Operation::DiagnosticRead, Operation::ModelsRead]));
         let first_party = FirstPartyAuthority::new(store.clone())
             .issue(&test_peer("g"))
             .unwrap()
@@ -386,8 +357,6 @@ mod tests {
             state,
             first_party,
             host: host_bearer,
-            creative,
-            creative_with_diag,
             health_only,
         }
     }
@@ -469,10 +438,9 @@ mod tests {
             ("POST", "/api/v1/runs"),
             ("GET", "/api/v1/memory/assertions"),
             ("GET", "/api/v1/comm/identity"),
-            ("GET", "/api/v1/idoris/status"),
-            ("GET", "/api/v1/idoris/engines"),
+            ("GET", "/api/v1/models/recommendation"),
+            ("GET", "/api/v1/models/local"),
             ("POST", "/api/v1/shutdown"),
-            ("POST", "/api/v1/capabilities/creative"),
             ("GET", "/api/v1/presence/challenges/next"),
             ("GET", "/api/v1/diagnostics"),
             ("GET", "/api/v1/diagnostics/migration/log"),
@@ -531,8 +499,8 @@ mod tests {
         }
     }
 
-    /// Default deny: no token, junk token, creative (even one that asks for the
-    /// operation) are refused; first-party and host read all three.
+    /// Default deny: no token, junk token and a token without the operation
+    /// are refused; first-party and host read all three.
     #[tokio::test]
     async fn diagnostics_default_deny() {
         let f = fx();
@@ -540,8 +508,6 @@ mod tests {
             for (bearer, want) in [
                 (None, StatusCode::UNAUTHORIZED),
                 (Some("not-a-token"), StatusCode::UNAUTHORIZED),
-                (Some(f.creative.as_str()), StatusCode::FORBIDDEN),
-                (Some(f.creative_with_diag.as_str()), StatusCode::FORBIDDEN),
                 (Some(f.health_only.as_str()), StatusCode::FORBIDDEN),
                 (Some(f.first_party.as_str()), StatusCode::OK),
                 (Some(f.host.as_str()), StatusCode::OK),
@@ -599,8 +565,8 @@ mod tests {
         for p in DIAG {
             let (s, _) = call(&f.router, "HEAD", p, None).await;
             assert_eq!(s, StatusCode::UNAUTHORIZED, "HEAD {p} without token");
-            let (s, _) = call(&f.router, "HEAD", p, Some(&f.creative)).await;
-            assert_eq!(s, StatusCode::FORBIDDEN, "HEAD {p} creative");
+            let (s, _) = call(&f.router, "HEAD", p, Some(&f.health_only)).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "HEAD {p} health-only");
             let (s, b) = call(&f.router, "HEAD", p, Some(&f.first_party)).await;
             assert_eq!(s, StatusCode::OK, "HEAD {p}");
             assert!(b.is_empty());

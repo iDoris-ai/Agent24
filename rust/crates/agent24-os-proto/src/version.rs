@@ -195,7 +195,10 @@ pub fn negotiate(
 /// connection: the gate is the manifest's `min_daemon_protocol`. Version 4
 /// (K1-6a-G §2.5.1) only changed what a module that takes grants must do when
 /// told they ended, and a kernel offers grants by the manifest alone, so it
-/// too needs no telling apart on a connection.
+/// too needs no telling apart on a connection. Version 5 (COMPONENT-SPEC-v1
+/// 甲.6 #8) added a manifest field (`operations`) and a request header the
+/// kernel sends (`X-A24-Caller`); a module that ignores both is served as
+/// before.
 pub const KERNEL_PROTOCOL_MIN: u32 = 1;
 /// The newest: `agent24_domain::DAEMON_PROTOCOL_VERSION`, said here for a
 /// module's SDK, which does not depend on the domain crate.
@@ -418,17 +421,19 @@ mod tests {
         );
     }
 
-    /// ME4-S2b §4 (B), K1-6a-G §2.6, §2.5.1: a v4 kernel still speaks 1 to a
-    /// module that only knows 1, and up to 4 to one that knows more.
+    /// ME4-S2b §4 (B), K1-6a-G §2.6, §2.5.1, COMPONENT-SPEC-v1 甲.6 #8: a v5
+    /// kernel still speaks 1 to a module that only knows 1, 4 to one that
+    /// knows 4, and up to 5 to one that knows more.
     #[test]
     fn a_v1_module_still_connects_and_a_v4_one_gets_4() {
         let k = kernel_range();
-        assert_eq!((k.min(), k.max()), (1, 4));
+        assert_eq!((k.min(), k.max()), (1, 5));
         assert_eq!(negotiate(Some(r(1, 1)), k), Ok(1));
         assert_eq!(negotiate(Some(r(1, 2)), k), Ok(2));
         assert_eq!(negotiate(Some(r(1, 3)), k), Ok(3));
-        assert_eq!(negotiate(Some(r(2, 9)), k), Ok(4));
-        assert!(negotiate(Some(r(5, 9)), k).is_err());
+        assert_eq!(negotiate(Some(r(1, 4)), k), Ok(4));
+        assert_eq!(negotiate(Some(r(2, 9)), k), Ok(5));
+        assert!(negotiate(Some(r(6, 9)), k).is_err());
     }
 }
 

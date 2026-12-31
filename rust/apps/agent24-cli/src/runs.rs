@@ -22,8 +22,13 @@ pub enum RunsAction {
         json: bool,
     },
     /// Export a run as JSON, listing any sections withheld by permissions in `omitted`
-    Export { id: String },
-    #[command(about = "读取运行结果标签，或用 --set 写入人工评价")]
+    Export {
+        id: String,
+        /// 导出已获该技能同意的脱敏版，默认仅供本机查看
+        #[arg(long)]
+        redacted: bool,
+    },
+    #[command(about = "读取运行结果标签和交付回执，或用 --set 写入人工评价")]
     Outcome {
         id: String,
         #[arg(long, value_parser = ["adopted", "modified", "returned"])]
@@ -209,13 +214,22 @@ async fn runs(ep: &Endpoint, action: RunsAction) -> Result<String, String> {
                 run_detail(&run).join("\n")
             }
         }
-        RunsAction::Export { id } => {
+        RunsAction::Export { id, redacted } => {
             let req = client().get(format!("{base}/api/v1/runs/{}/trajectory", segment(&id)?));
-            send_response(bearer(ep, req))
-                .await?
-                .text()
-                .await
-                .map_err(|e| e.to_string())?
+            if redacted {
+                // Older daemons ignore the query and return the local view.
+                let body = send(bearer(ep, req.query(&[("redacted", true)]))).await?;
+                if body["redacted"] != true {
+                    return Err("服务端未确认轨迹已脱敏，拒绝导出".into());
+                }
+                body.to_string()
+            } else {
+                send_response(bearer(ep, req))
+                    .await?
+                    .text()
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
         }
         RunsAction::Outcome { id, set, note } => {
             let id = segment(&id)?;
@@ -340,6 +354,53 @@ pub(crate) mod tests {
         let (ep, seen) = answer_each(vec![(status, body)]);
         let one = std::thread::spawn(move || seen.join().unwrap().remove(0));
         (ep, one)
+    }
+
+    #[tokio::test]
+    async fn redacted_export_rejects_a_local_response() {
+        let (ep, seen) = answer_once("200 OK", r#"{"version":1}"#.into());
+        let action = RunsAction::Export {
+            id: "run_a".into(),
+            redacted: true,
+        };
+        assert!(runs(&ep, action).await.unwrap_err().contains("拒绝导出"));
+        assert!(
+            seen.join()
+                .unwrap()
+                .starts_with("GET /api/v1/runs/run_a/trajectory?redacted=true ")
+        );
+    }
+
+    #[tokio::test]
+    async fn run_outcome_and_export_print_the_same_delivery() {
+        let label = serde_json::json!({
+            "run_id": "run_1", "verdict": null, "verdict_source": "implicit",
+            "delivery": {"tool_call_id": "tc", "completed_at": "2026-12-27T01:00:00Z"},
+            "note": null, "updated_at": "2026-12-27T01:00:00Z"
+        });
+        let export = serde_json::json!({"outcome": label});
+        let (ep, seen) = answer_each(vec![
+            ("200 OK", label.to_string()),
+            ("200 OK", export.to_string()),
+        ]);
+        let id = "run_1".to_owned();
+        let get = RunsAction::Outcome {
+            id: id.clone(),
+            set: None,
+            note: None,
+        };
+        assert_eq!(runs(&ep, get).await.unwrap(), pretty(&label));
+        let printed = runs(
+            &ep,
+            RunsAction::Export {
+                id,
+                redacted: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(printed, export.to_string());
+        assert_eq!(seen.join().unwrap().len(), 2);
     }
 
     #[tokio::test]

@@ -7,9 +7,12 @@
 
 import fs from 'node:fs'
 import type { BackendProxyResponse } from '../shared/ipc-types'
+import type { UpgradeDeps } from './resident-service'
 import { joinLiteral } from './data-dir'
 import {
+  ensureBundledOsModules,
   mightNeedBundledInstall,
+  modulesToReplaceWhileStopped,
   userUninstalled,
   type BundledModuleDeps,
   type BundledModuleOutcome,
@@ -23,6 +26,23 @@ export interface WarmupModule {
   deps: BundledModuleDeps
   /** Email and Forms preheat only when this is true. Sin90 and Documents ignore it. */
   providerReady?: boolean
+}
+
+/** The same pending list is used during a launchd upgrade and a user-requested restart. */
+export class ServiceModuleUpdates {
+  /** null until warmup finishes. An empty list lets the service upgrade on its own. */
+  pending: WarmupModule[] | null = null
+
+  async replace(): Promise<boolean> {
+    if (!this.pending?.length) return true
+    const outcomes = await ensureBundledOsModules(this.pending)
+    this.pending = modulesToReplaceWhileStopped(this.pending, outcomes)
+    return this.pending.length === 0
+  }
+
+  upgradeDeps(deps: UpgradeDeps): UpgradeDeps {
+    return this.pending?.length ? { ...deps, between: () => this.replace() } : deps
+  }
 }
 
 export function bundledWarmupQueue(input: {

@@ -72,6 +72,7 @@ mod inbound;
 mod inbound_scrub;
 mod kernel_consents;
 mod legacy_recovery;
+mod mcp_tool_catalog;
 mod message_origin;
 mod model_call_timings;
 mod module_approvals;
@@ -87,6 +88,7 @@ mod run_workspace_orphan;
 mod run_workspace_terminal;
 mod skill;
 mod skill_pin;
+mod skill_trajectory_consents;
 pub mod source_policy;
 #[doc(hidden)]
 pub mod sqlite_phase;
@@ -156,6 +158,7 @@ pub use kernel_consents::KernelConsentRow;
 pub use legacy_recovery::{
     LegacyRecoveryHold, RecoveryDecisionEffect, RecoveryState, recovery_decision_effect,
 };
+pub use mcp_tool_catalog::McpCatalogRow;
 pub use message_origin::{
     MESSAGE_ORIGIN_SCHEMA_VERSION, MessageOrigin, MessageOriginLookup, OriginatedRunMessage,
     SnapshotRunMessage, StoredMessageOrigin, message_instance_digest,
@@ -481,6 +484,15 @@ pub mod test_hooks {
 
     pub fn pool(store: &super::Store) -> &sqlx::SqlitePool {
         store.pool()
+    }
+
+    /// [`super::Store::risk_override_snapshot`] with `between` run after the
+    /// rules are read and before the bindings are.
+    pub async fn risk_override_snapshot_paused(
+        store: &super::Store,
+        between: impl std::future::Future<Output = ()>,
+    ) -> super::Result<(Vec<super::RiskOverrideRow>, Vec<super::RiskOverrideBinding>)> {
+        store.risk_override_snapshot_paused(between).await
     }
 
     /// Pause the next typed terminal append after SQLite has committed but

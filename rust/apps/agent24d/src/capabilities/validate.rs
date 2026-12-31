@@ -11,7 +11,7 @@ impl CapabilityStore {
         resource: &Resource,
         now: UnixSeconds,
     ) -> Result<Authorization, CapabilityError> {
-        self.with_live_record(token, true, |record, epoch| {
+        self.with_live_record(token, true, None, |record, epoch| {
             self.validate_record(record, operation, resource, now, epoch)?;
             Ok(Authorization {
                 claims: record.claims.clone(),
@@ -30,15 +30,17 @@ impl CapabilityStore {
         token: &CapabilityToken,
         now: UnixSeconds,
         scan_process: bool,
-    ) -> Result<(), CapabilityError> {
-        self.with_live_record(token, scan_process, |record, epoch| {
+        held_runs: Option<&crate::events::BridgeRuns>,
+    ) -> Result<Option<crate::events::BridgeRuns>, CapabilityError> {
+        self.with_live_record(token, scan_process, held_runs, |record, epoch| {
             self.validate_record(
                 record,
                 Operation::EventsRead,
                 &Resource::global(),
                 now,
                 epoch,
-            )
+            )?;
+            Ok(record.bridge_runs.clone())
         })
     }
 
@@ -46,6 +48,7 @@ impl CapabilityStore {
         &self,
         token: &CapabilityToken,
         scan_process: bool,
+        held_runs: Option<&crate::events::BridgeRuns>,
         body: impl FnOnce(&Record, u64) -> Result<T, CapabilityError>,
     ) -> Result<T, CapabilityError> {
         let digest = digest(token);
@@ -54,10 +57,22 @@ impl CapabilityStore {
             .state
             .lock()
             .map_err(|_| CapabilityError::Unauthorized)?;
-        let record = state
+        // Only a previously authenticated ACP socket holds this exact set.
+        // Renewal moves it to the new row. New requests must still present
+        // the current bearer, and all checks below apply to the live row.
+        let (digest, record) = state
             .records
-            .get(&digest)
+            .get_key_value(&digest)
+            .or_else(|| {
+                let held = held_runs?;
+                state.records.iter().find(|(_, row)| {
+                    row.bridge_runs
+                        .as_ref()
+                        .is_some_and(|runs| runs.same_bridge(held))
+                })
+            })
             .ok_or(CapabilityError::Unauthorized)?;
+        let digest = *digest;
         if scan_process && !process_live(record) {
             let id = record.claims.capability_id.clone();
             state.records.remove(&digest);

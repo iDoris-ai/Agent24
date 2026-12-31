@@ -33,14 +33,44 @@ pub const PREVIEW_MAX_BYTES: usize = 200;
 const PREFIX_RESERVE_UTF16: usize = 64;
 /// Shown for a run with no session, or a session with an empty title.
 pub const UNTITLED: &str = "untitled";
-/// The fixed shutdown text.
+/// The fixed text for a stop, including legacy requests with no body.
 pub const SHUTDOWN_TEXT: &str = "stop the Agent24 background service (running work stops)";
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ShutdownReason {
+    ModuleUpdate,
+    ServiceUpgrade,
+    ModelSource,
+    UserQuit,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShutdownRequest {
+    reason: ShutdownReason,
+}
+
+// The desktop localizes these fixed summaries. The grant binds the exact body.
+fn shutdown_summary(body: &[u8]) -> Option<String> {
+    if body.is_empty() {
+        return Some(SHUTDOWN_TEXT.to_owned());
+    }
+    let request: ShutdownRequest = serde_json::from_slice(body).ok()?;
+    let purpose = match request.reason {
+        ShutdownReason::ModuleUpdate => "update built-in modules",
+        ShutdownReason::ServiceUpgrade => "upgrade the service",
+        ShutdownReason::ModelSource => "apply the saved model source",
+        ShutdownReason::UserQuit => return Some(SHUTDOWN_TEXT.to_owned()),
+    };
+    Some(format!(
+        "restart the Agent24 background service to {purpose} (running work stops)"
+    ))
+}
 
 /// Presence text for `POST /api/v1/os/{name}/delegation`.
 ///
-/// Not a [`crate::capabilities::first_party::DERIVED_ROUTES`] row. That list
-/// is exactly the Elevated rows of approval, schedule, shutdown and models
-/// (`derived_routes_are_the_elevated_rows_they_summarise`). The surface is
+/// Not a [`crate::capabilities::first_party::DERIVED_ROUTES`] row. The surface is
 /// read at elevate time, the same way kernel consent stays off that list.
 /// `routes_prefix` is the first 12 hex digits of `routes_sha256`.
 pub fn module_delegation_summary(
@@ -110,11 +140,75 @@ pub async fn derive(
                 schedule_name(state, segment_before(path, "resume")?).await?
             )
         }
-        ("POST", "/api/v1/shutdown") => SHUTDOWN_TEXT.to_owned(),
+        ("POST", "/api/v1/shutdown") => shutdown_summary(body)?,
         ("PUT", "/api/v1/models/default") => {
             let parsed: crate::routes::PutDefaultModelBody = serde_json::from_slice(body).ok()?;
             let model = crate::default_model::validate_model_id(&parsed.model).ok()?;
             format!("把默认聊天模型改为 {}", shown(&model)?)
+        }
+        ("DELETE", "/api/v1/standing-grants/{id}") => {
+            empty(body)?;
+            let id = last_segment(path)?.trim();
+            let grants = state.store.list_standing_grants().await.ok()?;
+            let grant = grants.iter().find(|g| g.id == id)?;
+            format!(
+                "撤销长期授权 {}，作用范围 {} {}，工具 {}，目标 {}",
+                shown(&grant.id)?,
+                shown(&grant.scope_kind)?,
+                shown(&grant.scope_id)?,
+                shown(&grant.tool)?,
+                shown(&grant.target)?
+            )
+        }
+        ("PUT" | "DELETE", "/api/v1/tool-overrides/{pattern}") => {
+            // Match Path<String> and the trim in both override handlers.
+            let raw = path.rsplit('/').next()?;
+            let decoded = percent_encoding::percent_decode_str(raw)
+                .decode_utf8()
+                .ok()?;
+            let pattern = decoded.trim();
+            if pattern.is_empty() {
+                return None;
+            }
+            let pattern = shown(pattern)?;
+            if method == "DELETE" {
+                empty(body)?;
+                format!("删除工具 {pattern} 的风险覆盖规则")
+            } else {
+                let rule: crate::overrides::OverrideBody = serde_json::from_slice(body).ok()?;
+                let risk = serde_json::to_string(&rule.risk_class).ok()?;
+                let warning = if rule.risk_class.requires_approval() {
+                    ""
+                } else {
+                    "（规则生效后无需审批）"
+                };
+                format!("设置工具 {pattern} 的风险覆盖规则为 {risk}{warning}")
+            }
+        }
+        ("PUT", "/api/v1/memory/settings") => {
+            let update: crate::memory_routes::PutMemorySettingsBody =
+                serde_json::from_slice(body).ok()?;
+            let (kv, owner) = crate::memory_routes::memory_ctx(state)?;
+            let old = kv.memory_enabled(&owner).await.ok()?;
+            format!(
+                "设置个人记忆写入和跨会话召回，enabled: {old} → {}",
+                update.enabled
+            )
+        }
+        ("POST", "/api/v1/os/{name}/commands/{command}") => {
+            let (name, command) = path.strip_prefix("/api/v1/os/")?.split_once("/commands/")?;
+            // host_commands declares bare names only. Never use a label from the payload.
+            state.attach_registry.declared_command(name, command).ok()?;
+            if body.len() > crate::attach_commands::MAX_COMMAND_BODY_BYTES
+                || !serde_json::from_slice::<Value>(body).ok()?.is_object()
+            {
+                return None;
+            }
+            format!(
+                "调用模块 {} 清单中声明的命令 {}（参数由发起方提供，未显示）",
+                shown(name)?,
+                shown(command)?
+            )
         }
         (_, t) if t.starts_with("/api/v1/comm/") => comm(method, template, path, body)?,
         ("PATCH", "/api/v1/attached/{name}") => {

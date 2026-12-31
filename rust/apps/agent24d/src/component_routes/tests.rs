@@ -46,9 +46,9 @@ async fn call(
     )
 }
 
-/// `(app, host, creative, first_party)` with capability auth.
-async fn app() -> (axum::Router, String, String, String) {
-    let (state, host, creative) = server_tests::capability_state().await;
+/// `(app, host, first_party)` with capability auth.
+async fn app() -> (axum::Router, String, String) {
+    let (state, host) = server_tests::capability_state().await;
     let first_party = state
         .first_party
         .as_ref()
@@ -57,7 +57,7 @@ async fn app() -> (axum::Router, String, String, String) {
         .unwrap()
         .secret
         .to_string();
-    (build_router(state), host, creative, first_party)
+    (build_router(state), host, first_party)
 }
 
 fn find<'a>(body: &'a Value, id: &str) -> &'a Value {
@@ -70,7 +70,7 @@ fn find<'a>(body: &'a Value, id: &str) -> &'a Value {
 }
 
 const GET: &str = "/api/v1/components";
-const OD: &str = "/api/v1/components/open-design/report";
+const LITE: &str = "/api/v1/components/weknora-lite/report";
 
 const REDACTED_KEYS: &[&str] = &["id", "isolation", "provides", "state", "version"];
 
@@ -150,7 +150,7 @@ fn isolation_follows_class_and_platform() {
 }
 
 #[tokio::test]
-async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
+async fn the_host_sees_everything_and_desktop_rows_are_absent_until_reported() {
     let (app, host, ..) = app().await;
     let (status, body) = call(&app, Method::GET, GET, Some(&host), "").await;
     assert_eq!(status, StatusCode::OK);
@@ -163,18 +163,15 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
     assert_eq!(
         ids,
         [
-            "idoris",
             "hyphae",
             "documents",
             "knowledge",
-            "open-design",
             "weknora-lite",
-            "ark"
+            "ark",
+            "idoris",
+            "open-design"
         ]
     );
-    let idoris = find(&body, "idoris");
-    assert_eq!(idoris["form"], "resident");
-    assert_eq!(idoris["provides"][0]["id"], "model-gateway");
     // C1b: the lock's contract travels in the detail. No supervisor means no health book.
     let hyphae = find(&body, "hyphae");
     assert_eq!(hyphae["state"], "absent");
@@ -192,6 +189,7 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
     assert_eq!(
         provided,
         [
+            "message-in",
             "nostr-dm",
             "nostr-friend",
             "nostr-group",
@@ -199,33 +197,33 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
             "nostr-relay"
         ]
     );
-    let od = find(&body, "open-design");
+    let lite = find(&body, "weknora-lite");
     assert_eq!(
         (
-            od["state"].as_str(),
-            od["form"].as_str(),
-            od["reason"].as_str()
+            lite["state"].as_str(),
+            lite["form"].as_str(),
+            lite["reason"].as_str()
         ),
         (Some("absent"), Some("sidecar"), Some("not_reported"))
     );
-    let lite = find(&body, "weknora-lite");
-    assert_eq!(
-        (lite["state"].as_str(), lite["form"].as_str()),
-        (Some("absent"), Some("sidecar"))
-    );
-    let ark = find(&body, "ark");
-    assert_eq!(
-        (
-            ark["state"].as_str(),
-            ark["form"].as_str(),
-            ark["reason"].as_str()
-        ),
-        (
-            Some("absent"),
-            Some("resident"),
-            Some("platform_unsupported")
-        )
-    );
+    // The resident locks (SW-4: iDoris is one of them, on the generic row), on a
+    // platform none has an asset for: listed, not runnable.
+    for id in ["ark", "idoris", "open-design"] {
+        let row = find(&body, id);
+        assert_eq!(
+            (
+                row["state"].as_str(),
+                row["form"].as_str(),
+                row["reason"].as_str()
+            ),
+            (
+                Some("absent"),
+                Some("resident"),
+                Some("platform_unsupported")
+            ),
+            "{id}"
+        );
+    }
     assert_eq!(find(&body, "knowledge")["state"], "stopped");
     assert_eq!(find(&body, "documents")["state"], "absent");
     assert_eq!(find(&body, "documents")["isolation"], isolation_json(true));
@@ -236,6 +234,81 @@ async fn the_host_sees_everything_and_open_design_is_absent_until_reported() {
     for id in ["knowledge", "open-design", "idoris", "ark"] {
         assert!(find(&body, id)["declared"].is_null(), "{id}");
     }
+}
+
+/// SW-4: iDoris has no row of its own. Where its lock has an asset it is a generic
+/// resident row: state from the registry, provides from the lock (`model-gateway`).
+/// Without the lock in the registry there is no `idoris` row at all.
+#[tokio::test]
+async fn idoris_is_a_generic_resident_row_from_its_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(crate::component_lifecycle::registry_on(
+        "darwin-arm64",
+        dir.path().join("components"),
+    ));
+    let expected = registry.get("idoris").unwrap().status();
+    let (mut state, host) = server_tests::capability_state().await;
+    state.resident_components = Arc::clone(&registry);
+    let app = build_router(state);
+    let (status, body) = call(&app, Method::GET, GET, Some(&host), "").await;
+    assert_eq!(status, StatusCode::OK);
+    let idoris = find(&body, "idoris");
+    assert_eq!(idoris["form"], "resident");
+    assert_eq!(idoris["state"], json!(expected.state), "{idoris}");
+    assert_eq!(idoris["version"], expected.version.as_str());
+    let provides: Vec<_> = idoris["provides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert!(provides.contains(&"model-gateway"), "{idoris}");
+
+    let (mut state, host) = server_tests::capability_state().await;
+    state.resident_components = Arc::default();
+    let app = build_router(state);
+    let (_, body) = call(&app, Method::GET, GET, Some(&host), "").await;
+    assert!(
+        body["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["id"] != "idoris"),
+        "{body}"
+    );
+}
+
+/// The desktop-reported rows come from the identity directory, not from names
+/// in the daemon: a fixture id reserved as `desktop_reported` gets its own row.
+#[tokio::test]
+async fn desktop_reported_rows_follow_the_identity_directory() {
+    use agent24_components::identity::Reserved;
+    let (mut state, ..) = server_tests::capability_state().await;
+    let fixture = Reserved::from_expected_json(
+        r#"{"id": "desktop-fixture", "origin": "desktop_reported"}"#,
+        "test fixture",
+    )
+    .unwrap();
+    state.identity = Arc::new(IdentityDirectory::from_sources(
+        state
+            .identity
+            .all_reserved()
+            .cloned()
+            .chain(std::iter::once(fixture)),
+    ));
+    let items = collect(&state, Instant::now()).await;
+    let sidecars: Vec<_> = items
+        .iter()
+        .filter(|i| i.form == Form::Sidecar)
+        .map(|i| (i.id.as_str(), i.reason.as_deref()))
+        .collect();
+    assert_eq!(
+        sidecars,
+        [
+            ("desktop-fixture", Some("not_reported")),
+            ("weknora-lite", Some("not_reported")),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -285,7 +358,7 @@ async fn ark_rejects_desktop_reports_and_keeps_kernel_state() {
 async fn components_show_the_mount_grant_not_the_resolver() {
     use crate::capabilities::requires::{self, Consent, GrantForm};
 
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["sin90"]);
     let first_party = state
         .first_party
@@ -358,7 +431,7 @@ fn bundled_board(names: &[&str]) -> Arc<crate::late_adopt::LateBoard> {
 
 #[tokio::test]
 async fn kernel_consent_origin_and_exemption_follow_the_installer_catalog() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["widget"]);
     let builtin = agent24_os_proc::DEVELOPER_ID_TEAM_ID.to_owned();
     state.os_signing_teams = Arc::new(RwLock::new(HashMap::from([
@@ -388,7 +461,7 @@ async fn kernel_consent_origin_and_exemption_follow_the_installer_catalog() {
 /// does not carry the field. Grants are still the mount list.
 #[tokio::test]
 async fn kernel_consent_classifies_bundled_packages_without_changing_grants() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["documents", "sin90"]);
     let first_party = state
         .first_party
@@ -499,7 +572,7 @@ async fn a_trusted_foreign_team_holds_nothing_until_it_is_granted() {
 
 #[tokio::test]
 async fn an_expired_record_is_dropped_and_a_shrink_keeps_the_rest() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let store = state.store.clone();
     state.os_signing_teams = Arc::new(RwLock::new(HashMap::from([(
         "widget".into(),
@@ -663,7 +736,7 @@ async fn a_denied_or_empty_or_mismatched_consent_writes_nothing() {
 
 #[tokio::test]
 async fn an_exempt_module_does_not_open_a_dialog() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["documents"]);
     let calls = Arc::new(AtomicUsize::new(0));
     state.presence_provider = Some(Arc::new(ScriptedPresence {
@@ -691,7 +764,7 @@ async fn an_exempt_module_does_not_open_a_dialog() {
 
 #[tokio::test]
 async fn revoke_of_an_exempt_module_is_conflict_and_a_missing_module_is_not_found() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["documents"]);
     let store = state.store.clone();
     state.os_signing_teams = Arc::new(RwLock::new(HashMap::from([(
@@ -729,7 +802,7 @@ async fn revoke_of_an_exempt_module_is_conflict_and_a_missing_module_is_not_foun
 #[tokio::test]
 async fn delete_of_an_unreported_name_removes_the_kernel_consent_row() {
     let name = "kc-unreported";
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let store = state.store.clone();
     state.os_reports = Arc::new(vec![]);
     store
@@ -754,7 +827,7 @@ async fn delete_of_an_unreported_name_removes_the_kernel_consent_row() {
 #[tokio::test]
 async fn delete_of_a_degraded_report_without_d9_removes_the_kernel_consent_row() {
     let name = "kc-degraded";
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let store = state.store.clone();
     let mut report = os_report(
         name,
@@ -814,7 +887,7 @@ async fn a_grant_stores_only_the_intersection_with_the_declaration() {
 #[tokio::test]
 async fn revoke_clears_the_live_grant() {
     let name = "kc-live-revoke";
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let calls = Arc::new(AtomicUsize::new(0));
     state.presence_provider = Some(Arc::new(ScriptedPresence {
         outcome: PresenceOutcome::Allowed,
@@ -860,7 +933,7 @@ async fn revoke_clears_the_live_grant() {
 #[tokio::test]
 async fn grant_revoke_grant_shows_granted_and_does_not_deny_live() {
     let name = "kc-regrant";
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let calls = Arc::new(AtomicUsize::new(0));
     state.presence_provider = Some(Arc::new(ScriptedPresence {
         outcome: PresenceOutcome::Allowed,
@@ -915,7 +988,7 @@ async fn grant_revoke_grant_shows_granted_and_does_not_deny_live() {
 #[tokio::test]
 async fn an_expired_view_clears_the_live_grant() {
     let name = "kc-view-expire";
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let store = state.store.clone();
     state.os_signing_teams = Arc::new(RwLock::new(HashMap::from([(
         name.into(),
@@ -957,7 +1030,7 @@ async fn an_expired_view_clears_the_live_grant() {
 
 #[tokio::test]
 async fn a_shell_cannot_store_consent_without_the_native_dialog() {
-    let (mut state, _host, _) = server_tests::capability_state().await;
+    let (mut state, _host) = server_tests::capability_state().await;
     let shell = state
         .first_party
         .as_ref()
@@ -1005,7 +1078,7 @@ async fn widget_app(
     Arc<AtomicUsize>,
     Arc<std::sync::Mutex<String>>,
 ) {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let store = state.store.clone();
     let calls = Arc::new(AtomicUsize::new(0));
     let summary = Arc::new(std::sync::Mutex::new(String::new()));
@@ -1053,7 +1126,7 @@ impl crate::capabilities::presence::PresenceProvider for ScriptedPresence {
 #[tokio::test]
 #[cfg(target_os = "macos")]
 async fn a_bundled_name_signed_by_another_team_is_not_exempt() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["sin90"]);
     state.os_signing_teams = std::sync::Arc::new(std::sync::RwLock::new(
         std::collections::HashMap::from([("sin90".into(), Some("OTHERTEAM1".into()))]),
@@ -1072,7 +1145,7 @@ async fn a_bundled_name_signed_by_another_team_is_not_exempt() {
 #[tokio::test]
 #[cfg(not(target_os = "macos"))]
 async fn a_bundled_name_is_exempt_by_name_where_there_is_no_team() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["sin90"]);
     state.os_signing_teams = std::sync::Arc::new(std::sync::RwLock::new(
         std::collections::HashMap::from([("sin90".into(), Some("OTHERTEAM1".into()))]),
@@ -1109,7 +1182,7 @@ fn has_no_channel(row: &Value) -> bool {
 /// not grow an out-of-process denial list, and `declared` is null.
 #[tokio::test]
 async fn no_channel_tracks_the_effective_outcome_not_the_startup_report() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let mut was_mounted = os_report(
         "wasmounted",
         MountOutcome::Mounted,
@@ -1199,11 +1272,12 @@ fn documents_that_are_not_mounted_keep_static_denials_only() {
         MountOutcome::Degraded("disk".into()),
     ] {
         let report = report_with(outcome.clone(), "0.2.0", vec![]);
-        let item = documents_shown(
+        let item = package_shown(
+            "documents",
             Some(&report),
             Some(&outcome),
             None,
-            documents_catalog::DocumentsCatalog::embedded(),
+            package_catalog::PackageCatalog::embedded("documents"),
         );
         let value = serde_json::to_value(&item).unwrap();
         assert!(!has_no_channel(&value), "{outcome:?} {value}");
@@ -1212,16 +1286,22 @@ fn documents_that_are_not_mounted_keep_static_denials_only() {
 
     let mut startup = report_with(MountOutcome::Mounted, "0.2.0", vec![]);
     startup.granted = vec!["events".into()];
-    let stopped = documents_shown(
+    let stopped = package_shown(
+        "documents",
         Some(&startup),
         Some(&MountOutcome::Disabled),
         None,
-        documents_catalog::DocumentsCatalog::embedded(),
+        package_catalog::PackageCatalog::embedded("documents"),
     );
     let stopped = serde_json::to_value(&stopped).unwrap();
     assert!(!has_no_channel(&stopped), "{stopped}");
 
-    let absent = documents_from(None, None, documents_catalog::DocumentsCatalog::embedded());
+    let absent = package_from(
+        "documents",
+        None,
+        None,
+        package_catalog::PackageCatalog::embedded("documents"),
+    );
     let absent = serde_json::to_value(&absent).unwrap();
     assert_eq!(absent["declared"]["kernel"], json!(["events", "models"]));
     assert_eq!(absent["denied"], json!([]));
@@ -1269,7 +1349,10 @@ async fn an_attached_module_shows_the_admission_grant() {
         let snap = registry.snapshot();
         assert_eq!(snap[0].kernel_grants, held);
         assert_eq!(snap[0].declared_kernel, ["events", "models", "memory"]);
-        let row = serde_json::to_value(&attach_items_from(snap)[0]).unwrap();
+        let row = serde_json::to_value(
+            &attach_items_from(snap, crate::component_manifest::embedded_identity())[0],
+        )
+        .unwrap();
         assert_eq!(row["kernel_grants"], json!(held));
         assert_eq!(
             row["declared"],
@@ -1331,16 +1414,16 @@ async fn admission_builder(with_models: bool) -> crate::attach_grant::DaemonAtta
 
 #[tokio::test]
 async fn other_audiences_get_only_id_version_state_provides() {
-    let (app, host, creative, first_party) = app().await;
+    let (app, host, first_party) = app().await;
     // Make the host view carry every sensitive kind of field, so absence below means something.
     let body = r#"{"state":"failed","version":"od1234567","reason":"crash at /Users/x/od ws://relay.example"}"#;
     assert_eq!(
-        call(&app, Method::POST, OD, Some(&host), body).await.0,
+        call(&app, Method::POST, LITE, Some(&host), body).await.0,
         StatusCode::NO_CONTENT
     );
     let (_, full) = call(&app, Method::GET, GET, Some(&host), "").await;
     assert_eq!(
-        find(&full, "open-design")["reason"],
+        find(&full, "weknora-lite")["reason"],
         "crash at /Users/x/od ws://relay.example"
     );
     assert!(find(&full, "hyphae").get("detail").is_some());
@@ -1378,21 +1461,14 @@ async fn other_audiences_get_only_id_version_state_provides() {
         keys.sort();
         assert_eq!(keys, REDACTED_KEYS, "{item}");
     }
-    let od = find(&redacted, "open-design");
+    let od = find(&redacted, "weknora-lite");
     assert_eq!(
         (od["state"].as_str(), od["version"].as_str()),
         (Some("failed"), Some("od1234567"))
     );
-    assert_eq!(
-        find(&redacted, "idoris")["provides"][0]["id"],
-        "model-gateway"
-    );
+    assert_eq!(find(&redacted, "idoris")["state"], "absent");
 
-    // Creative is refused (not on its allowlist); no token is 401.
-    assert_eq!(
-        call(&app, Method::GET, GET, Some(&creative), "").await.0,
-        StatusCode::FORBIDDEN
-    );
+    // No token is 401.
     assert_eq!(
         call(&app, Method::GET, GET, None, "").await.0,
         StatusCode::UNAUTHORIZED
@@ -1407,7 +1483,7 @@ async fn legacy_mode_reads_the_full_view_but_cannot_report() {
     assert!(find(&body, "hyphae").get("detail").is_some());
     let state = r#"{"state":"installed"}"#;
     assert_eq!(
-        call(&app, Method::POST, OD, Some("testtoken"), state)
+        call(&app, Method::POST, LITE, Some("testtoken"), state)
             .await
             .0,
         StatusCode::FORBIDDEN
@@ -1418,7 +1494,7 @@ async fn legacy_mode_reads_the_full_view_but_cannot_report() {
     );
     let (_, body) = call(&app, Method::GET, GET, Some("testtoken"), "").await;
     assert_eq!(
-        find(&body, "open-design")["state"],
+        find(&body, "weknora-lite")["state"],
         "absent",
         "a refused report stores nothing"
     );
@@ -1426,21 +1502,21 @@ async fn legacy_mode_reads_the_full_view_but_cannot_report() {
 
 #[tokio::test]
 async fn only_the_host_reports_and_only_for_desktop_owned_components() {
-    let (app, host, creative, first_party) = app().await;
+    let (app, host, first_party) = app().await;
     let ok = r#"{"state":"installed","version":"od1234567"}"#;
-    for token in [&creative, &first_party] {
-        assert_eq!(
-            call(&app, Method::POST, OD, Some(token), ok).await.0,
-            StatusCode::FORBIDDEN
-        );
-    }
     assert_eq!(
-        call(&app, Method::POST, OD, None, ok).await.0,
+        call(&app, Method::POST, LITE, Some(&first_party), ok)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, Method::POST, LITE, None, ok).await.0,
         StatusCode::UNAUTHORIZED
     );
     let (_, body) = call(&app, Method::GET, GET, Some(&host), "").await;
     assert_eq!(
-        find(&body, "open-design")["state"],
+        find(&body, "weknora-lite")["state"],
         "absent",
         "refused reports store nothing"
     );
@@ -1458,7 +1534,15 @@ async fn only_the_host_reports_and_only_for_desktop_owned_components() {
         .0,
         StatusCode::NOT_FOUND
     );
-    for id in ["idoris", "hyphae", "documents", "knowledge", "nope"] {
+    // open-design: run by its lock since OD-4a, no longer the desktop's to report.
+    for id in [
+        "idoris",
+        "hyphae",
+        "documents",
+        "knowledge",
+        "open-design",
+        "nope",
+    ] {
         let path = format!("/api/v1/components/{id}/report");
         assert_eq!(
             call(&app, Method::POST, &path, Some(&host), ok).await.0,
@@ -1476,29 +1560,29 @@ async fn only_the_host_reports_and_only_for_desktop_owned_components() {
         r#"{"state":"ready","reason":"x\u0000"}"#,
     ] {
         assert_eq!(
-            call(&app, Method::POST, OD, Some(&host), bad).await.0,
+            call(&app, Method::POST, LITE, Some(&host), bad).await.0,
             StatusCode::BAD_REQUEST,
             "{bad}"
         );
     }
     assert_eq!(
-        call(&app, Method::POST, OD, Some(&host), ok).await.0,
+        call(&app, Method::POST, LITE, Some(&host), ok).await.0,
         StatusCode::NO_CONTENT
     );
 }
 
 #[tokio::test]
 async fn any_legal_state_is_stored_and_an_unexpected_edge_is_marked() {
-    let (app, host, _, first_party) = app().await;
+    let (app, host, first_party) = app().await;
     let post = |body: &'static str| {
         let (app, host) = (app.clone(), host.clone());
-        async move { call(&app, Method::POST, OD, Some(&host), body).await }
+        async move { call(&app, Method::POST, LITE, Some(&host), body).await }
     };
     let get = || {
         let (app, host) = (app.clone(), host.clone());
         async move {
             let (_, now) = call(&app, Method::GET, GET, Some(&host), "").await;
-            find(&now, "open-design").clone()
+            find(&now, "weknora-lite").clone()
         }
     };
     // First report is the baseline, whatever it is.
@@ -1560,20 +1644,20 @@ fn a_report_expires_after_the_ttl_and_the_next_one_is_a_baseline() {
         reason: None,
     };
     reports
-        .report("open-design", body(ComponentState::Installed), t0)
+        .report("weknora-lite", body(ComponentState::Installed), t0)
         .unwrap();
     assert!(
         reports
-            .current("open-design", t0 + REPORT_TTL - Duration::from_secs(1))
+            .current("weknora-lite", t0 + REPORT_TTL - Duration::from_secs(1))
             .is_some()
     );
     assert!(
-        reports.current("open-design", t0 + REPORT_TTL).is_none(),
+        reports.current("weknora-lite", t0 + REPORT_TTL).is_none(),
         "gone at the TTL"
     );
     // within the TTL installed -> ready is stored but unexpected; after it, a baseline
     let r30 = reports.report(
-        "open-design",
+        "weknora-lite",
         body(ComponentState::Ready),
         t0 + Duration::from_secs(30),
     );
@@ -1585,12 +1669,12 @@ fn a_report_expires_after_the_ttl_and_the_next_one_is_a_baseline() {
     let live = t0 + Duration::from_secs(30) + REPORT_TTL;
     assert!(
         reports
-            .current("open-design", live - Duration::from_secs(1))
+            .current("weknora-lite", live - Duration::from_secs(1))
             .is_some()
     );
-    assert!(reports.current("open-design", live).is_none());
+    assert!(reports.current("weknora-lite", live).is_none());
     assert_eq!(
-        reports.report("open-design", body(ComponentState::Stopped), live),
+        reports.report("weknora-lite", body(ComponentState::Stopped), live),
         Ok(None),
         "nothing live to compare to"
     );
@@ -1598,27 +1682,24 @@ fn a_report_expires_after_the_ttl_and_the_next_one_is_a_baseline() {
     // a heartbeat renews it
     reports
         .report(
-            "open-design",
+            "weknora-lite",
             body(ComponentState::Ready),
             t0 + REPORT_TTL - Duration::from_secs(1),
         )
         .unwrap();
     assert!(
         reports
-            .current("open-design", t0 + REPORT_TTL + Duration::from_secs(30))
+            .current("weknora-lite", t0 + REPORT_TTL + Duration::from_secs(30))
             .is_some()
     );
     assert_eq!(
         reports.report("idoris", body(ComponentState::Ready), t0),
         Err(ReportError::UnknownComponent)
     );
-    // KB-LITE-02: the local knowledge base's Lite is the desktop's to report too.
-    reports
-        .report("weknora-lite", body(ComponentState::Starting), t0)
-        .unwrap();
+    // Open Design runs by its lock now (OD-4a): the desktop no longer reports it.
     assert_eq!(
-        reports.current("weknora-lite", t0).map(|r| r.state),
-        Some(ComponentState::Starting)
+        reports.report("open-design", body(ComponentState::Ready), t0),
+        Err(ReportError::UnknownComponent)
     );
     assert_eq!(
         reports.report("weknora", body(ComponentState::Ready), t0),
@@ -1647,8 +1728,6 @@ fn only_a_host_or_legacy_authorization_sees_the_full_view() {
     let mut shell = auth.clone();
     shell.claims.audience = Audience::FirstPartyShell;
     assert!(!sees_everything(AuthMode::Capabilities, Some(&shell)));
-    shell.claims.audience = Audience::CreativeRuntime;
-    assert!(!sees_everything(AuthMode::Capabilities, Some(&shell)));
     assert!(
         !sees_everything(AuthMode::Capabilities, None),
         "fail closed"
@@ -1657,11 +1736,8 @@ fn only_a_host_or_legacy_authorization_sees_the_full_view() {
 }
 
 #[test]
-fn creative_may_neither_read_nor_report_components() {
+fn components_read_is_everyday() {
     use crate::capabilities::Operation;
-    let allowed = Operation::creative_allowlist();
-    assert!(!allowed.contains(&Operation::ComponentsRead));
-    assert!(!allowed.contains(&Operation::ComponentsReport));
     assert_eq!(
         Operation::ComponentsRead.assurance_level(),
         Some(crate::capabilities::AssuranceLevel::Everyday)
@@ -1705,23 +1781,6 @@ fn the_mapping_rows() {
         assert_eq!(mapped, want, "{process}");
         assert_ne!(mapped, S::Degraded);
     }
-    // iDoris
-    for (state, want) in [
-        (IdorisState::NotInstalled, S::Absent),
-        (IdorisState::NotConfigured, S::Installed),
-        (IdorisState::Stopped, S::Stopped),
-        (IdorisState::Starting, S::Starting),
-        (IdorisState::Running, S::Ready),
-        (IdorisState::Failed, S::Failed),
-        (IdorisState::InstanceConflict, S::Failed),
-    ] {
-        assert_eq!(from_idoris(state, false, None).0, want);
-        assert_eq!(
-            from_idoris(state, true, None).0,
-            S::Installing,
-            "an install in flight wins"
-        );
-    }
     // supervised packages
     assert_eq!(from_supervised(&Supervised::Running).0, S::Ready);
     assert_eq!(from_supervised(&Supervised::Stopped).0, S::Stopped);
@@ -1750,7 +1809,7 @@ fn attached_entries_named_like_a_builtin_component_are_not_listed() {
         declared_kernel: Vec::new(),
     })
     .collect();
-    let items = attach_items_from(modules);
+    let items = attach_items_from(modules, crate::component_manifest::embedded_identity());
     let ids: Vec<_> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(
         ids,
@@ -1771,7 +1830,7 @@ fn concurrent_reports_are_serialised_and_never_misflagged() {
     let t0 = Instant::now();
     reports
         .report(
-            "open-design",
+            "weknora-lite",
             ReportBody {
                 state: ComponentState::Ready,
                 version: None,
@@ -1794,7 +1853,7 @@ fn concurrent_reports_are_serialised_and_never_misflagged() {
                     let now = t0 + Duration::from_millis(n);
                     if reports
                         .report(
-                            "open-design",
+                            "weknora-lite",
                             ReportBody {
                                 state,
                                 version: None,
@@ -1815,7 +1874,7 @@ fn concurrent_reports_are_serialised_and_never_misflagged() {
     let flagged: u32 = threads.into_iter().map(|t| t.join().unwrap()).sum();
     assert_eq!(flagged, 0);
     let last = reports
-        .current("open-design", t0 + Duration::from_millis(500))
+        .current("weknora-lite", t0 + Duration::from_millis(500))
         .unwrap();
     assert!(matches!(
         last.state,
@@ -1854,13 +1913,14 @@ fn d9(
             tools: vec![format!("{name}.ping")],
         }],
         requires_kernel: kernel.iter().map(|s| (*s).to_owned()).collect(),
+        operations: None,
     }
 }
 
 #[tokio::test]
 async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
     use agent24_os_proto::supervisor::Status;
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let (_tx, rx) = tokio::sync::watch::channel(Status::Stopped);
     state.module_status = Arc::new(std::collections::HashMap::from([("sin90".to_owned(), rx)]));
     state.os_reports = Arc::new(vec![
@@ -1922,7 +1982,6 @@ async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
     assert_eq!(
         ids,
         [
-            "idoris",
             "hyphae",
             "documents",
             "broken",
@@ -1930,9 +1989,10 @@ async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
             "demo",
             "sin90",
             "knowledge",
-            "open-design",
             "weknora-lite",
             "ark",
+            "idoris",
+            "open-design",
             "mcp-bad-00000001",
             "mcp-files",
         ]
@@ -2016,7 +2076,7 @@ async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
 /// `mcp-bad-<hash>` id. The package keeps the name it was installed under.
 #[tokio::test]
 async fn a_package_named_mcp_files_does_not_share_its_id_with_the_mcp_server() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.os_reports = Arc::new(vec![os_report(
         "mcp-files",
         MountOutcome::Mounted,
@@ -2063,15 +2123,34 @@ async fn a_package_named_mcp_files_does_not_share_its_id_with_the_mcp_server() {
 }
 
 /// Component ids are unique across every source at once: the five builtins, an
-/// attached module, domain packages and MCP servers. Each collision below is a
-/// different pair: attach/os (`agentear`), os/mcp (`mcp-files`), an os row that
+/// attached modules, domain packages and MCP servers. Each collision below is a
+/// different pair: attach/os (`qux`), os/mcp (`mcp-files`), an os row that
 /// sits on the fallback id the MCP row would take, and a package named like a
-/// builtin (which is not listed at all).
+/// reserved identity of another origin (a builtin, or the id reserved for the
+/// attached module), which is not listed at all.
 #[tokio::test]
 async fn component_ids_are_unique_across_builtin_attach_os_and_mcp() {
     let mut state = ear().await.state;
     let taken = crate::mcp::fallback_component_id("mcp-files");
+    // A second attached module, under an id nobody reserved.
+    let dir = tempfile::tempdir().unwrap();
+    let registry = std::sync::Arc::clone(&state.attach_registry);
+    agent24_attach::attached::register(
+        &dir.path().join("attached.json"),
+        &MANIFEST.replace("agentear", "qux"),
+        false,
+        |_| false,
+        |change| {
+            registry.on_change(change);
+        },
+    )
+    .unwrap();
     state.os_reports = Arc::new(vec![
+        os_report(
+            "qux",
+            MountOutcome::Mounted,
+            d9("qux", false, "pkg-qux", &[]),
+        ),
         os_report(
             "agentear",
             MountOutcome::Mounted,
@@ -2129,15 +2208,18 @@ async fn component_ids_are_unique_across_builtin_attach_os_and_mcp() {
         "open-design",
         "ark",
         "agentear",
+        "qux",
         "mcp-files",
         taken.as_str(),
     ] {
         assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
     }
-    // 7 builtins + attach + 3 os rows (the two builtin-named packages are
-    // dropped) + 1 mcp row = 12. Nothing was swallowed by the dedupe.
-    assert_eq!(ids.len(), 12, "{ids:?}");
+    // 7 builtins + 2 attach + 3 os rows (the three packages named like a
+    // reserved identity are dropped) + 1 mcp row = 13. Nothing was swallowed by
+    // the dedupe.
+    assert_eq!(ids.len(), 13, "{ids:?}");
     assert_eq!(find(&body, "agentear")["form"], "attach");
+    assert_eq!(find(&body, "qux")["form"], "attach");
 }
 
 /// A refused package is `failed` with the reason of its refusal and lists no
@@ -2145,7 +2227,7 @@ async fn component_ids_are_unique_across_builtin_attach_os_and_mcp() {
 #[tokio::test]
 async fn a_refused_package_is_failed_with_its_own_reason() {
     use crate::domain::RefusalReason::{DuplicateCapabilityId, ReservedCapabilityId};
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let bad = d9("squatter", false, "model-gateway", &[]);
     state.os_reports = Arc::new(vec![
         os_report(
@@ -2180,7 +2262,7 @@ async fn a_refused_package_is_failed_with_its_own_reason() {
 #[tokio::test]
 async fn a_package_squatting_a_builtin_name_is_listed_under_a_fallback_id() {
     use crate::domain::RefusalReason::ReservedComponentName;
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let reports: Vec<_> = ["hyphae", "documents"]
         .into_iter()
         .map(|name| {
@@ -2225,7 +2307,7 @@ async fn a_package_squatting_a_builtin_name_is_listed_under_a_fallback_id() {
 #[tokio::test]
 async fn every_refused_package_has_a_row_even_with_a_builtin_name() {
     use crate::domain::RefusalReason::ReservedComponentName;
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.os_reports = Arc::new(vec![
         os_report(
             "hyphae",
@@ -2284,7 +2366,7 @@ async fn every_refused_package_has_a_row_even_with_a_builtin_name() {
 #[tokio::test]
 async fn a_refused_documents_package_is_not_listed_twice() {
     use crate::domain::RefusalReason::ReservedCapabilityId;
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     state.os_reports = Arc::new(vec![os_report(
         "documents",
         MountOutcome::RefusedFor(ReservedCapabilityId, "x".into()),
@@ -2304,7 +2386,7 @@ async fn a_refused_documents_package_is_not_listed_twice() {
 
 #[tokio::test]
 async fn os_and_mcp_detail_stays_off_the_redacted_view() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let first_party = state
         .first_party
         .as_ref()
@@ -2502,8 +2584,10 @@ async fn registry_lists_every_capability_id_the_components_emit() {
             }
         }
     }
+    // The locks live under `locks/`; `rust/` is still walked for one left behind.
+    walk(&root.join("locks"), &mut locks);
     walk(&root.join("rust"), &mut locks);
-    assert!(!locks.is_empty(), "expected component locks under rust/");
+    assert!(!locks.is_empty(), "expected component locks under locks/");
     for path in &locks {
         let text = std::fs::read_to_string(path).unwrap();
         let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -2700,14 +2784,15 @@ fn hyphae_with(
 ) -> Item {
     let lock = crate::hyphae_install::HyphaeLock::embedded().unwrap();
     let component = lock.component();
+    let contract = lock.contract();
     let mut item = Item::new("hyphae", Form::Resident, ComponentState::Absent).with(|item| {
         item.provides = Item::provides_of(component);
         item.version = Some(component.version.clone());
         item.detail = Some(json!({
             "contract": {
-                "name": component.contract.name,
-                "major": component.contract.major,
-                "min_minor": component.contract.min_minor,
+                "name": contract.name,
+                "major": contract.major,
+                "min_minor": contract.min_minor,
             }
         }));
     });
@@ -2773,6 +2858,40 @@ fn failed_first_samples_stay_starting_then_degrade_on_the_nth() {
     let item = hyphae_with("running", None, armed_probe_of(Some(n)));
     assert_eq!(item.state, S::Degraded);
     assert_eq!(item.reason.as_deref(), Some("relays"));
+}
+
+/// SW-4: a skill run counts a degraded provider as well as a ready one (the
+/// provider answers "starting" itself for a call it cannot take yet); a
+/// stopped one is not counted.
+#[tokio::test]
+async fn skill_providers_count_ready_and_degraded_components() {
+    use ComponentState as S;
+    use agent24_agent::SkillProviderSource as _;
+    let (state, _) = server_tests::capability_state().await;
+    let mut book = health_book(true, 3, false);
+    book.confirmed = false;
+    let mut degraded = hyphae_with("running", None, armed_probe_of(Some(book)));
+    assert_eq!(degraded.state, S::Degraded);
+    degraded.id = "degraded-one".into();
+    let mut ready = hyphae_with("running", None, armed_probe_of(None));
+    ready.state = S::Ready;
+    ready.id = "ready-one".into();
+    let mut stopped = hyphae_with("stopped", None, armed_probe_of(None));
+    assert_eq!(stopped.state, S::Stopped);
+    stopped.id = "stopped-one".into();
+    let capability = degraded.provides[0].id.clone();
+    let providers = ComponentProviders {
+        state: &state,
+        items: tokio::sync::OnceCell::new_with(Some(vec![degraded, ready, stopped])),
+    };
+    let mut chosen: Vec<_> = providers
+        .providers(&capability)
+        .await
+        .into_iter()
+        .map(|p| p.component)
+        .collect();
+    chosen.sort();
+    assert_eq!(chosen, ["degraded-one", "ready-one"]);
 }
 
 #[test]
@@ -4167,12 +4286,14 @@ async fn components(state: &crate::server::AppState) -> Value {
 }
 
 async fn speak(state: &crate::server::AppState) -> (StatusCode, Value) {
-    let app = build_router(state.clone());
+    let mut state = state.clone();
+    let host = server_tests::enable_test_host(&mut state);
+    let app = build_router(state);
     call(
         &app,
         Method::POST,
         "/api/v1/os/agentear/commands/speak",
-        Some(LEGACY),
+        Some(&host),
         r#"{"text":"hi"}"#,
     )
     .await
@@ -4563,7 +4684,7 @@ fn failure() -> agent24_os_proto::failure::RunFailure {
 
 #[test]
 fn documents_d9_catalog_parses_the_module_tools() {
-    let catalog = documents_catalog::DocumentsCatalog::embedded().unwrap();
+    let catalog = package_catalog::PackageCatalog::embedded("documents").unwrap();
     assert_eq!(catalog.id, "documents");
     assert_eq!(catalog.version, "0.2.0");
     assert_eq!(catalog.name.en, "Documents");
@@ -4576,18 +4697,18 @@ fn documents_d9_catalog_parses_the_module_tools() {
         serde_json::from_str(include_str!("../../../agent24-documents/component.json")).unwrap();
     with_op["requires"]["operations"] = json!(["models.read"]);
     assert!(
-        documents_catalog::DocumentsCatalog::load(Some(&with_op.to_string())).is_ok(),
+        package_catalog::PackageCatalog::load("documents", Some(&with_op.to_string())).is_ok(),
         "a canonical Operation name is a valid requires.operations entry"
     );
     with_op["requires"]["operations"] = json!(["models/read"]);
     assert!(
-        documents_catalog::DocumentsCatalog::load(Some(&with_op.to_string())).is_err(),
+        package_catalog::PackageCatalog::load("documents", Some(&with_op.to_string())).is_err(),
         "a slash alias is not a canonical operation name"
     );
     for op in ["skills.read", "skills.install", "skills.activate"] {
         with_op["requires"]["operations"] = json!([op]);
         assert!(
-            documents_catalog::DocumentsCatalog::load(Some(&with_op.to_string())).is_err(),
+            package_catalog::PackageCatalog::load("documents", Some(&with_op.to_string())).is_err(),
             "a component lock cannot grant {op}"
         );
     }
@@ -4615,7 +4736,7 @@ fn documents_d9_catalog_parses_the_module_tools() {
     );
     assert_eq!(sorted_tools(catalog.tool_names()), DOC_TOOLS);
     assert_eq!(dispatched_tool_names(), DOC_TOOLS);
-    let item = documents_from(None, None, Ok(catalog));
+    let item = package_from("documents", None, None, Ok(catalog));
     assert_eq!(item.form, Form::Resident);
     assert_eq!(item.state, ComponentState::Absent);
     assert_eq!(item.version.as_deref(), Some("0.2.0"));
@@ -4640,34 +4761,37 @@ fn documents_d9_catalog_parses_the_module_tools() {
 
 #[test]
 fn documents_d9_missing_or_broken_catalog_is_an_error() {
-    use documents_catalog::DocumentsCatalog;
+    use package_catalog::PackageCatalog;
     assert!(matches!(
-        DocumentsCatalog::load(None),
-        Err(documents_catalog::CatalogError::Missing)
+        PackageCatalog::load("documents", None),
+        Err(package_catalog::CatalogError::Missing)
     ));
     for raw in ["", "   ", "{", "[]", "null", "{}"] {
-        assert!(DocumentsCatalog::load(Some(raw)).is_err(), "{raw}");
+        assert!(
+            PackageCatalog::load("documents", Some(raw)).is_err(),
+            "{raw}"
+        );
     }
     let raw = include_str!("../../../agent24-documents/component.json");
     let mut value: Value = serde_json::from_str(raw).unwrap();
     let provides = value.as_object_mut().unwrap().remove("provides").unwrap();
     value["capabilities"] = provides;
     assert!(
-        DocumentsCatalog::load(Some(&value.to_string())).is_err(),
+        PackageCatalog::load("documents", Some(&value.to_string())).is_err(),
         "capabilities is not a catalog field"
     );
     let mut value: Value = serde_json::from_str(raw).unwrap();
     value["provides"][0]["id"] = json!("A");
-    assert!(DocumentsCatalog::load(Some(&value.to_string())).is_err());
+    assert!(PackageCatalog::load("documents", Some(&value.to_string())).is_err());
     let mut value: Value = serde_json::from_str(raw).unwrap();
     value["provides"][0]["tools"] = json!([]);
-    assert!(DocumentsCatalog::load(Some(&value.to_string())).is_err());
+    assert!(PackageCatalog::load("documents", Some(&value.to_string())).is_err());
     let mut value: Value = serde_json::from_str(raw).unwrap();
     value["skills"] = json!([{"id": "later"}]);
-    assert!(DocumentsCatalog::load(Some(&value.to_string())).is_err());
+    assert!(PackageCatalog::load("documents", Some(&value.to_string())).is_err());
     let mut value: Value = serde_json::from_str(raw).unwrap();
     value["extra"] = json!(1);
-    assert!(DocumentsCatalog::load(Some(&value.to_string())).is_err());
+    assert!(PackageCatalog::load("documents", Some(&value.to_string())).is_err());
 
     // One mutation per validate() guard. Dropping that guard makes this case Ok.
     type CatalogCase = (&'static str, fn(&mut Value));
@@ -4725,7 +4849,7 @@ fn documents_d9_missing_or_broken_catalog_is_an_error() {
         let mut value: Value = serde_json::from_str(raw).unwrap();
         mutate(&mut value);
         assert!(
-            DocumentsCatalog::load(Some(&value.to_string())).is_err(),
+            PackageCatalog::load("documents", Some(&value.to_string())).is_err(),
             "{label} accepted: {value}"
         );
     }
@@ -4733,8 +4857,8 @@ fn documents_d9_missing_or_broken_catalog_is_an_error() {
 
 #[test]
 fn documents_d9_broken_catalog_degrades_without_panic() {
-    let broken = documents_catalog::DocumentsCatalog::load(None);
-    let absent = documents_from(None, None, broken);
+    let broken = package_catalog::PackageCatalog::load("documents", None);
+    let absent = package_from("documents", None, None, broken);
     assert_eq!(absent.state, ComponentState::Absent);
     assert!(absent.provides.is_empty());
     assert!(absent.version.is_none());
@@ -4743,10 +4867,11 @@ fn documents_d9_broken_catalog_degrades_without_panic() {
     assert!(absent.form.allows(absent.state));
 
     let report = mount_report(MountOutcome::Mounted);
-    let running = documents_from(
+    let running = package_from(
+        "documents",
         Some(&report),
         Some(&Supervised::Running),
-        documents_catalog::DocumentsCatalog::load(Some("{")),
+        package_catalog::PackageCatalog::load("documents", Some("{")),
     );
     assert_eq!(running.state, ComponentState::Ready);
     assert_eq!(running.version.as_deref(), Some("9.9.9"));
@@ -4759,10 +4884,11 @@ fn documents_d9_broken_catalog_degrades_without_panic() {
         delay: Duration::from_secs(1),
         last: failure(),
     };
-    let retrying = documents_from(
+    let retrying = package_from(
+        "documents",
         Some(&report),
         Some(&backoff),
-        documents_catalog::DocumentsCatalog::load(Some("")),
+        package_catalog::PackageCatalog::load("documents", Some("")),
     );
     assert_eq!(retrying.state, ComponentState::Failed);
     assert_eq!(retrying.reason.as_deref(), Some("restarting"));
@@ -4870,13 +4996,13 @@ fn documents_d9_states_stay_in_the_resident_subset() {
             Some("refused"),
         ),
     ];
-    assert_eq!(documents_form(), Form::Resident);
+    assert_eq!(builtin_package_form(), Form::Resident);
     for (outcome, live, want, reason) in cases {
-        let (state, got, detail) = documents_mapped(&outcome, live.as_ref());
+        let (state, got, detail) = os_mapped(&outcome, live.as_ref());
         assert_eq!(state, want, "{outcome:?}");
         assert_eq!(got, reason, "{outcome:?}");
         assert!(
-            documents_form().allows(state),
+            builtin_package_form().allows(state),
             "{state:?} is outside the resident subset"
         );
         if matches!(
@@ -4887,10 +5013,11 @@ fn documents_d9_states_stay_in_the_resident_subset() {
         }
     }
     let report = mount_report_at(MountOutcome::Mounted, "0.2.0");
-    let item = documents_from(
+    let item = package_from(
+        "documents",
         Some(&report),
         Some(&Supervised::Running),
-        documents_catalog::DocumentsCatalog::embedded(),
+        package_catalog::PackageCatalog::embedded("documents"),
     );
     assert_eq!(item.state, ComponentState::Ready);
     assert_eq!(item.version.as_deref(), Some("0.2.0"));
@@ -4901,7 +5028,7 @@ fn documents_d9_states_stay_in_the_resident_subset() {
 
 #[tokio::test]
 async fn documents_d9_entry_lists_provides_and_redacts() {
-    let (app, host, _, first_party) = app().await;
+    let (app, host, first_party) = app().await;
     let (status, full) = call(&app, Method::GET, GET, Some(&host), "").await;
     assert_eq!(status, StatusCode::OK);
     let doc = find(&full, "documents");
@@ -5410,6 +5537,7 @@ fn report_with(
         in_process: false,
         provides,
         requires_kernel: vec!["events".into(), "models".into()],
+        operations: None,
     });
     report
 }
@@ -5422,10 +5550,11 @@ fn declared(id: &str, tools: Vec<String>) -> crate::component_manifest::CapProvi
 }
 
 fn running(report: &crate::domain::MountReport) -> Item {
-    documents_from(
+    package_from(
+        "documents",
         Some(report),
         Some(&Supervised::Running),
-        documents_catalog::DocumentsCatalog::embedded(),
+        package_catalog::PackageCatalog::embedded("documents"),
     )
 }
 
@@ -5464,7 +5593,12 @@ fn documents_version_is_the_runtime_and_the_catalog_is_the_expectation() {
 
     // No report: nothing is running to compare. The catalog's version is shown
     // and the state stays `absent`.
-    let none = documents_from(None, None, documents_catalog::DocumentsCatalog::embedded());
+    let none = package_from(
+        "documents",
+        None,
+        None,
+        package_catalog::PackageCatalog::embedded("documents"),
+    );
     assert_eq!(none.state, ComponentState::Absent);
     assert_eq!(none.version.as_deref(), Some("0.2.0"));
     assert_eq!(none.detail.as_ref().unwrap()["expected_version"], "0.2.0");
@@ -5523,10 +5657,11 @@ fn a_documents_tool_mismatch_overrides_only_a_live_reading() {
             "0.2.0",
             vec![declared("documents", vec![])],
         );
-        let item = documents_from(
+        let item = package_from(
+            "documents",
             Some(&report),
             live.as_ref(),
-            documents_catalog::DocumentsCatalog::embedded(),
+            package_catalog::PackageCatalog::embedded("documents"),
         );
         assert_eq!(item.state, want, "{outcome:?} {live:?}");
         let flagged = item.reason.as_deref() == Some("component_contract_mismatch");
@@ -5651,7 +5786,7 @@ fn the_shipped_documents_manifest_matches_the_catalog() {
     ))
     .unwrap();
     let d9 = crate::component_manifest::OsD9::from_manifest(&manifest);
-    let catalog = documents_catalog::DocumentsCatalog::embedded().unwrap();
+    let catalog = package_catalog::PackageCatalog::embedded("documents").unwrap();
     let checked = catalog.check(Some(manifest.version()), Some(&d9.provides));
     assert_eq!(checked.mismatch, None);
     assert!(checked.unavailable.is_empty());
@@ -5659,7 +5794,7 @@ fn the_shipped_documents_manifest_matches_the_catalog() {
 
 #[tokio::test]
 async fn documents_expected_vs_actual_reaches_the_list_and_hides_detail_from_others() {
-    let (mut state, host, _) = server_tests::capability_state().await;
+    let (mut state, host) = server_tests::capability_state().await;
     let first_party = state
         .first_party
         .as_ref()
@@ -5794,26 +5929,6 @@ async fn an_envelope_code_that_underflows_to_zero_is_not_success() {
         let item = knowledge_item(&configured(&fake.base), Instant::now()).await;
         assert_eq!(shown(&item)["state"], "ready", "code {code}");
     }
-}
-
-#[test]
-fn s1_4_idoris_contract_mismatch_is_incompatible() {
-    use agent24_idoris::idoris_host::Code;
-    assert_eq!(
-        from_idoris(IdorisState::Failed, false, Some(Code::ContractMismatch)),
-        (
-            ComponentState::Incompatible,
-            Some("component_contract_mismatch")
-        )
-    );
-    assert_eq!(
-        from_idoris(IdorisState::Failed, true, Some(Code::ContractMismatch)).0,
-        ComponentState::Installing
-    );
-    assert_eq!(
-        from_idoris(IdorisState::Stopped, false, Some(Code::ContractMismatch)).0,
-        ComponentState::Stopped
-    );
 }
 
 #[test]
@@ -6044,5 +6159,348 @@ fn t8_each_integrity_reason_is_host_only() {
         assert!(!text.contains("detail"), "{redacted}");
         assert!(!text.contains("/tmp"), "{redacted}");
         assert!(!text.contains("stderr"), "{redacted}");
+    }
+}
+
+/// D③-S3 ⑤: `POST /components/{id}/discover` answers 404 for an id no MCP
+/// server has, 409 for a disabled server, and 202 `starting` at once for an
+/// enabled one (here one that cannot start, so nothing real is spawned).
+#[tokio::test]
+async fn mcp_discovery_route_answers_404_409_and_202() {
+    let (mut state, host) = server_tests::capability_state().await;
+    let cancel = CancellationToken::new();
+    let targets = [
+        crate::mcp::McpTarget {
+            spec: agent24_mcp::McpServerSpec::new("off", "/bin/true", vec![]),
+            enabled: false,
+        },
+        crate::mcp::McpTarget {
+            spec: agent24_mcp::McpServerSpec::new(
+                "broken",
+                "/definitely/not/a/real/binary",
+                vec![],
+            ),
+            enabled: true,
+        },
+    ];
+    let (_servers, _tools, roster) =
+        crate::mcp::mount(&targets, &crate::mcp::Catalog::new(), None, &cancel);
+    state.mcp_roster = roster;
+    let app = build_router(state);
+    let post = |id: &str| format!("/api/v1/components/{id}/discover");
+
+    let (status, body) = call(&app, Method::POST, &post("mcp-nope"), Some(&host), "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], "not_found");
+    // A component that is not an MCP server is not found here either.
+    let (status, _) = call(&app, Method::POST, &post("idoris"), Some(&host), "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, body) = call(&app, Method::POST, &post("mcp-off"), Some(&host), "").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "component_invalid_state");
+
+    let (status, body) = call(&app, Method::POST, &post("mcp-broken"), Some(&host), "").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["id"], "mcp-broken");
+    assert_eq!(body["state"], "starting");
+    assert_eq!(body["started"], true);
+    cancel.cancel();
+}
+
+// ---- DK-1: the built-in package row, consent fingerprint and card, frozen ----
+
+/// Card `isolated` and row `isolation` for this package on the current host.
+/// Both come from [`isolation_here`] for an OS module (seatbelt only on macOS).
+fn package_sandbox_here() -> (bool, Value) {
+    let isolated = matches!(
+        isolation_here(ComponentClass::OsModule),
+        Isolation::Isolated { .. }
+    );
+    let isolation =
+        serde_json::to_value(component_isolation(ComponentClass::OsModule, isolated)).unwrap();
+    (isolated, isolation)
+}
+
+/// The snapshot freezes the macOS sandbox. Check each live `isolated` flag and
+/// `isolation` object against this host, then rewrite them to that macOS value
+/// so the rest of the document is still compared byte for byte.
+fn freeze_package_sandbox(actual: &mut Value, expected: &Value) {
+    let (isolated_here, live) = package_sandbox_here();
+    let frozen = serde_json::to_value(component_isolation(ComponentClass::OsModule, true)).unwrap();
+    let (cards, rows) = rewrite_package_sandbox(actual, isolated_here, &live, &frozen);
+    let (expected_cards, expected_rows) = count_frozen_sandbox(expected, &frozen);
+    assert_eq!(cards, expected_cards, "consent-card isolated flags");
+    assert_eq!(rows, expected_rows, "package-row isolation objects");
+    assert!(cards > 0, "no consent-card isolated flags");
+    assert!(rows > 0, "no package-row isolation objects");
+}
+
+fn rewrite_package_sandbox(
+    value: &mut Value,
+    isolated_here: bool,
+    live: &Value,
+    frozen: &Value,
+) -> (usize, usize) {
+    let mut cards = 0;
+    let mut rows = 0;
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                let (nested_cards, nested_rows) =
+                    rewrite_package_sandbox(item, isolated_here, live, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Object(map) => {
+            if let Some(flag) = map.get_mut("isolated") {
+                assert_eq!(flag, &Value::Bool(isolated_here));
+                *flag = Value::Bool(true);
+                cards += 1;
+            }
+            if let Some(isolation) = map.get_mut("isolation") {
+                assert_eq!(isolation, live);
+                *isolation = frozen.clone();
+                rows += 1;
+            }
+            for (key, child) in map.iter_mut() {
+                if key == "isolated" || key == "isolation" {
+                    continue;
+                }
+                let (nested_cards, nested_rows) =
+                    rewrite_package_sandbox(child, isolated_here, live, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+    (cards, rows)
+}
+
+/// Every snapshotted `isolated` is `true` and every `isolation` is the macOS
+/// seatbelt object. Returns how many of each the snapshot holds.
+fn count_frozen_sandbox(value: &Value, frozen: &Value) -> (usize, usize) {
+    let mut cards = 0;
+    let mut rows = 0;
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                let (nested_cards, nested_rows) = count_frozen_sandbox(item, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Object(map) => {
+            if let Some(flag) = map.get("isolated") {
+                assert_eq!(flag, &Value::Bool(true));
+                cards += 1;
+            }
+            if let Some(isolation) = map.get("isolation") {
+                assert_eq!(isolation, frozen);
+                rows += 1;
+            }
+            for (key, child) in map {
+                if key == "isolated" || key == "isolation" {
+                    continue;
+                }
+                let (nested_cards, nested_rows) = count_frozen_sandbox(child, frozen);
+                cards += nested_cards;
+                rows += nested_rows;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+    (cards, rows)
+}
+
+/// What `GET /components`, the consent card and the fingerprint inputs show
+/// for the built-in package, across absent / mounted / refused / squatted.
+/// Captured before the row code was made generic (DK-1) and compared byte for
+/// byte since. Regenerate with `A24_WRITE_PACKAGE_SNAPSHOT=<path>` only when the
+/// output is meant to change. The card's `isolated` and the row's `isolation`
+/// follow this host's sandbox, so they are checked and then rewritten to the
+/// macOS snapshot before the byte compare.
+#[tokio::test]
+async fn builtin_package_row_card_and_fingerprint_are_frozen() {
+    let mut scenarios = Vec::new();
+    let mut squatter = os_report(
+        "documents",
+        MountOutcome::RefusedFor(
+            crate::domain::RefusalReason::ReservedComponentName,
+            "squat".into(),
+        ),
+        d9("documents", false, "squat-tasks", &["events"]),
+    );
+    squatter.version = "7.7.7".into();
+    let mut granted = report_with(
+        MountOutcome::Mounted,
+        "0.2.0",
+        vec![declared("documents", vec![])],
+    );
+    granted.granted = vec!["events".into()];
+    let cases: Vec<(&str, Vec<crate::domain::MountReport>)> = vec![
+        ("absent", vec![]),
+        ("mounted", vec![granted]),
+        (
+            "drifted",
+            vec![report_with(
+                MountOutcome::Mounted,
+                "9.9.9",
+                vec![declared("other-cap", vec![])],
+            )],
+        ),
+        (
+            "refused",
+            vec![report_with(
+                MountOutcome::Refused("dup".into()),
+                "0.2.0",
+                vec![],
+            )],
+        ),
+        (
+            "no_d9",
+            vec![mount_report_at(MountOutcome::Mounted, "0.2.0")],
+        ),
+        ("squatted", vec![squatter]),
+    ];
+    for (label, reports) in cases {
+        let (mut state, host) = server_tests::capability_state().await;
+        state.os_reports = Arc::new(reports);
+        let declaration = os_kernel_declaration(&state, "documents").map(|d| {
+            json!({
+                "kernel": d.kernel, "operations": d.operations, "version": d.version,
+                "team": d.team, "exempt": d.exempt,
+                "fingerprint": crate::kernel_consent::fingerprint(&d.kernel, &d.operations),
+            })
+        });
+        let app = build_router(state);
+        let (_, full) = call(&app, Method::GET, GET, Some(&host), "").await;
+        let rows: Vec<Value> = full["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["id"].as_str().is_some_and(|id| id.contains("documents")))
+            .cloned()
+            .collect();
+        let (card_status, card) = call(
+            &app,
+            Method::GET,
+            "/api/v1/os/documents/kernel-consent",
+            Some(&host),
+            "",
+        )
+        .await;
+        scenarios.push(json!({
+            "case": label,
+            "rows": rows,
+            "declaration": declaration,
+            "card_status": card_status.as_u16(),
+            "card": card,
+        }));
+    }
+    let mut actual = json!({
+        "operations": kernel_consent_operations("documents"),
+        "operations_other": kernel_consent_operations("sin90"),
+        "scenarios": scenarios,
+    });
+    if let Ok(path) = std::env::var("A24_WRITE_PACKAGE_SNAPSHOT") {
+        std::fs::write(path, serde_json::to_string_pretty(&actual).unwrap()).unwrap();
+        return;
+    }
+    let expected: Value = serde_json::from_str(include_str!("snapshots/package_row.json")).unwrap();
+    freeze_package_sandbox(&mut actual, &expected);
+    assert_eq!(actual, expected);
+}
+
+/// The built-in package row comes from the identity directory plus a catalog,
+/// not from a name in the daemon: a fixture id reserved as a package, with a
+/// catalog, is listed and gets the same row as Documents, name for name.
+#[tokio::test]
+async fn a_reserved_package_with_a_catalog_gets_the_builtin_package_row() {
+    use agent24_components::identity::{Origin, Reserved};
+    const FIXTURE: &str = "fixture-pkg";
+    let fixture_catalog =
+        include_str!("../../../agent24-documents/component.json").replace("documents", FIXTURE);
+    let (mut state, ..) = server_tests::capability_state().await;
+    state.identity = Arc::new(IdentityDirectory::from_sources(
+        state
+            .identity
+            .all_reserved()
+            .cloned()
+            .chain(std::iter::once(Reserved {
+                id: FIXTURE.into(),
+                origin: Origin::Package {
+                    dir_name: FIXTURE.into(),
+                },
+                provides: vec![FIXTURE.into()],
+                source: "test fixture".into(),
+            })),
+    ));
+    let with_fixture = |id: &str| id == FIXTURE || has_embedded_catalog(id);
+    assert_eq!(
+        builtin_packages(&state.identity, with_fixture),
+        ["documents", FIXTURE]
+    );
+    // Reserved alone, or a catalog alone, is not a built-in package.
+    assert_eq!(
+        builtin_packages(&state.identity, has_embedded_catalog),
+        ["documents"]
+    );
+    assert_eq!(
+        builtin_packages(crate::component_manifest::embedded_identity(), with_fixture),
+        ["documents"]
+    );
+
+    let renamed = |row: &Item| {
+        serde_json::to_string(row)
+            .unwrap()
+            .replace("documents", FIXTURE)
+    };
+    let fixture_report = |mut report: crate::domain::MountReport| {
+        report.name = FIXTURE.into();
+        report.namespace = format!("/api/v1/{FIXTURE}");
+        if let Some(d9) = report.d9.as_mut() {
+            d9.name = FIXTURE.into();
+            for provide in &mut d9.provides {
+                provide.id = provide.id.replace("documents", FIXTURE);
+                for tool in &mut provide.tools {
+                    *tool = tool.replace("documents", FIXTURE);
+                }
+            }
+        }
+        report
+    };
+    let mounted = || {
+        report_with(
+            MountOutcome::Mounted,
+            "9.9.9",
+            vec![declared("documents", vec!["documents.list".into()])],
+        )
+    };
+    for reports in [
+        vec![],
+        vec![mounted()],
+        vec![mount_report_at(MountOutcome::Disabled, "0.2.0")],
+    ] {
+        let fixture_reports: Vec<_> = reports.iter().cloned().map(fixture_report).collect();
+        let documents = package_item(
+            &state,
+            &reports,
+            "documents",
+            package_catalog::PackageCatalog::embedded("documents"),
+        );
+        let fixture = package_item(
+            &state,
+            &fixture_reports,
+            FIXTURE,
+            package_catalog::PackageCatalog::load(FIXTURE, Some(&fixture_catalog)),
+        );
+        assert_eq!(fixture.id, FIXTURE);
+        assert_eq!(
+            serde_json::to_string(&fixture).unwrap(),
+            renamed(&documents)
+        );
     }
 }

@@ -113,7 +113,7 @@ impl agent24_scheduler::RunTrigger for KernelTrigger {
                     thinking: None,
                     knowledge_query: None,
                     knowledge_judge: None,
-                    idoris_headroom_confirmed: false,
+                    headroom_confirmed: false,
                     session_id: session_id.clone(),
                     workspace_id: None,
                     prompt: prompt.clone(),
@@ -177,8 +177,7 @@ mod handlers;
 
 use crate::capabilities::middleware::auth;
 use handlers::{
-    health, mint_bridge_capability, mint_creative_capability, revoke_capability, shutdown_handler,
-    shutdown_report,
+    health, mint_bridge_capability, revoke_capability, shutdown_handler, shutdown_report,
 };
 
 async fn fallback() -> Response {
@@ -228,12 +227,20 @@ async fn establish_module_delegation(
 mod first_party_http_tests;
 
 #[cfg(test)]
+#[path = "tests/module_operations_http.rs"]
+mod module_operations_http_tests;
+
+#[cfg(test)]
 #[path = "tests/elevation_summaries_http.rs"]
 mod elevation_summaries_http_tests;
 
 #[cfg(test)]
 #[path = "tests/trajectory.rs"]
 mod trajectory_tests;
+
+#[cfg(test)]
+#[path = "tests/mcp_definition_fingerprint.rs"]
+mod mcp_definition_fingerprint_tests;
 
 /// Team of a package executable, using the same reader as startup discovery.
 pub(crate) fn package_signing_team(
@@ -262,7 +269,12 @@ pub fn build_router(state: AppState) -> Router {
 /// is the regression test; do not reorder these two lines.
 pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
     if let Some(authority) = &state.first_party {
-        authority.set_provider(state.presence_provider.clone());
+        authority.set_provider(
+            state
+                .presence_elevation
+                .clone()
+                .or_else(|| state.presence_provider.clone()),
+        );
         authority.set_presence_connection(state.presence_service.clone());
         authority.set_module_surfaces(state.module_surfaces.clone());
     }
@@ -285,60 +297,55 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
             "/api/v1/components/{id}/stop",
             post(crate::component_lifecycle::stop),
         )
-        .route("/api/v1/idoris/status", get(crate::idoris_routes::status))
-        .route("/api/v1/idoris/engines", get(crate::idoris_routes::engines))
         .route(
-            "/api/v1/idoris/install",
-            post(crate::idoris_routes::install),
+            "/api/v1/components/{id}/discover",
+            post(crate::component_routes::discover),
         )
         .route(
-            "/api/v1/idoris/connect",
-            post(crate::idoris_routes::connect),
+            "/api/v1/components/{id}/ensure",
+            post(crate::component_lifecycle::ensure),
         )
         .route(
-            "/api/v1/idoris/omlx/candidates",
-            get(crate::idoris_routes::candidates),
-        )
-        .route("/api/v1/idoris/start", post(crate::idoris_routes::start))
-        .route(
-            "/api/v1/idoris/lite-embedding",
-            post(crate::idoris_routes::lite_embedding),
-        )
-        .route("/api/v1/idoris/stop", post(crate::idoris_routes::stop))
-        .route(
-            "/api/v1/idoris/operations/{id}",
-            get(crate::idoris_routes::operation),
+            "/api/v1/components/{id}/content",
+            get(crate::component_routes::content::list),
         )
         .route(
-            "/api/v1/idoris/operations/{id}/cancel",
-            post(crate::idoris_routes::cancel),
+            "/api/v1/components/{id}/content/{item}/download",
+            post(crate::component_routes::content::download),
+        )
+        .route(
+            "/api/v1/components/{id}/content/{item}/cancel",
+            post(crate::component_routes::content::cancel),
+        )
+        .route(
+            "/api/v1/components/{id}/content/{item}",
+            axum::routing::delete(crate::component_routes::content::remove),
         )
         .route("/api/v1/chat", post(crate::routes::post_chat))
-        .route(
-            "/api/v1/briefings/generate",
-            post(crate::briefing::generate),
-        )
-        .route("/api/v1/briefings/progress", get(crate::briefing::progress))
         .route("/api/v1/models", get(crate::routes::get_models))
         .route(
             "/api/v1/models/recommendation",
-            get(crate::idoris_routes::model_recommendation),
+            get(crate::model_routes::model_recommendation),
         )
         .route(
             "/api/v1/models/local",
-            get(crate::idoris_routes::local_models),
+            get(crate::model_routes::local_models),
         )
         .route(
             "/api/v1/models/default",
             put(crate::routes::put_default_model),
         )
         .route(
-            "/api/v1/decide/profile",
-            get(crate::decide_routes::get_decide_profile),
+            "/api/v1/models/embeddings",
+            post(crate::embedding_routes::embeddings),
         )
         .route(
-            "/api/v1/capabilities/creative",
-            post(mint_creative_capability),
+            "/api/v1/models/embeddings/tokens",
+            post(crate::embedding_routes::mint_token),
+        )
+        .route(
+            "/api/v1/decide/profile",
+            get(crate::decide_routes::get_decide_profile),
         )
         .route("/api/v1/capabilities/bridge", post(mint_bridge_capability))
         .route(
@@ -482,6 +489,12 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         )
         .route("/api/v1/skills/{id}", get(crate::skill_routes::get_skill))
         .route(
+            "/api/v1/skills/{id}/trajectory-consent",
+            get(crate::skill_routes::get_trajectory_consent)
+                .put(crate::skill_routes::grant_trajectory_consent)
+                .delete(crate::skill_routes::revoke_trajectory_consent),
+        )
+        .route(
             "/api/v1/skills/{id}/activate",
             post(crate::skill_routes::post_skill_activate),
         )
@@ -571,11 +584,13 @@ pub fn build_router_with_modules(state: AppState, modules: Router) -> Router {
         )
         .route(
             "/api/v1/sessions/{id}",
-            get(crate::runs::get_session).patch(crate::runs::patch_session),
+            get(crate::runs::get_session)
+                .patch(crate::runs::patch_session)
+                .delete(crate::runs::delete_session),
         )
         .route(
             "/api/v1/sessions/{id}/messages",
-            get(crate::runs::get_session_messages),
+            get(crate::runs::get_session_messages).post(crate::runs::append_session_message),
         )
         // KB-SOP-01a (#1669): read only; see source_floor.rs.
         .route(

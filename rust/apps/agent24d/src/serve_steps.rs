@@ -43,8 +43,6 @@ pub(super) fn install_shutdown_controller(
         crate::lifecycle::Params,
         Vec<String>,
         Shutdown,
-        std::path::PathBuf,
-        std::path::PathBuf,
     ),
     std::io::Error,
 > {
@@ -71,21 +69,15 @@ pub(super) fn install_shutdown_controller(
     // to a supervisor such as launchd (review of SUP-4, round 6).
     // The modules' budgets, read first — no I/O, and a bad value is only a
     // warning (SHUT-1b): the shutdown controller's deadlines follow them.
-    let (params, config_warnings) = crate::lifecycle::Params::from_process_env();
-    let shutdown = Shutdown::with_params(cancel.clone(), params);
-    let idoris_root =
-        agent24_idoris::install::default_install_root().map_err(std::io::Error::other)?;
-    // ADR-038 D1: releases live under <data dir>/components/idoris; the legacy
-    // root above keeps only state and any not-yet-migrated release.
-    let idoris_install_root = agent24_idoris::install::managed_root(
-        &agent24_protocol::state_file::state_dir()
-            .ok_or_else(|| std::io::Error::other("data directory is unavailable"))?,
-    );
-    if !ephemeral {
-        shutdown
-            .idoris_budget
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (mut params, config_warnings) = crate::lifecycle::Params::from_process_env();
+    // J-21: a component lock may ask for a longer stop grace than the default. A grace
+    // set in the environment is an explicit override (tests, tuning) and is kept as is.
+    if std::env::var_os(crate::lifecycle::GRACE_ENV).is_none()
+        && std::env::var_os(crate::lifecycle::GRACE_ENV_LEGACY).is_none()
+    {
+        params.lock_stop_grace = crate::component_lifecycle::max_stop_grace();
     }
+    let shutdown = Shutdown::with_params(cancel.clone(), params);
     if let Some(parent_liveness) = parent_liveness {
         let parent_shutdown = shutdown.clone();
         tokio::spawn(async move {
@@ -162,8 +154,6 @@ pub(super) fn install_shutdown_controller(
         params,
         config_warnings,
         shutdown,
-        idoris_root,
-        idoris_install_root,
     ))
 }
 
@@ -327,23 +317,15 @@ impl Drop for StartupPhase {
     }
 }
 
-#[allow(clippy::needless_borrow)]
-pub(super) async fn open_store_workspace_and_idoris(
+pub(super) async fn open_store_workspace_and_router(
     ephemeral: bool,
-    idoris_root: std::path::PathBuf,
-    idoris_install_root: std::path::PathBuf,
-    idoris_dependencies: &Option<agent24_idoris::managed_idoris::ManagedDependencies>,
-    cancel: &CancellationToken,
     phases: &mut StartupPhase,
 ) -> Result<
     (
         Store,
         std::path::PathBuf,
         Arc<ModelRouter>,
-        Option<Arc<agent24_idoris::managed_idoris::ManagedIdoris>>,
-        bool,
-        Option<Arc<agent24_idoris::idoris_host::IdorisHost>>,
-        Option<tokio::task::JoinHandle<Result<(), agent24_idoris::idoris_host::Code>>>,
+        crate::gateway_source::RegistryCell,
     ),
     std::io::Error,
 > {
@@ -370,72 +352,22 @@ pub(super) async fn open_store_workspace_and_idoris(
         .ok_or_else(|| std::io::Error::other("HOME not set"))?
         .join("workspace");
     std::fs::create_dir_all(&workspace)?;
-    // Chat goes only through the iDoris slot. model-source.json is not a provider.
-    phases.phase("idoris");
+    // Chat goes only through the model gateway, found by capability among the
+    // resident components (SW-4). The registry is built later; the source reads
+    // it from this cell on every call. The development switch, when set, wins.
+    phases.phase("model_gateway");
     let router = Arc::new(ModelRouter::from_env());
-    let managed_idoris = if ephemeral {
-        None
-    } else {
-        let path = agent24_protocol::state_file::state_dir()
-            .ok_or_else(|| std::io::Error::other("HOME not set"))?
-            .join("idoris-connection.json");
-        let managed = Arc::new(agent24_idoris::managed_idoris::ManagedIdoris::new(
-            router.clone(),
-            path,
-        )?);
-        if managed.is_configured()?
-            && let Some(dependencies) = idoris_dependencies.as_ref()
-        {
-            managed
-                .restore(dependencies, &cancel)
-                .await
-                .map_err(std::io::Error::other)?;
-        }
-        Some(managed)
-    };
-    let mut idoris_unavailable = false;
-    let mut idoris_host = if let Some(managed) = &managed_idoris {
-        match agent24_idoris::idoris_host::IdorisHost::system(
-            idoris_root,
-            idoris_install_root,
-            managed.clone(),
-            router.clone(),
-        ) {
-            Ok(host) => Some(host),
-            Err(error) => {
-                tracing::warn!(%error, "iDoris lifecycle unavailable; daemon startup continues");
-                idoris_unavailable = true;
-                router.block_idoris("iDoris lifecycle unavailable");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    // Registered before restore can spawn a process, including startup cancellation.
-    let idoris_stopping = idoris_host
-        .as_ref()
-        .map(|host| host.stop_on_shutdown(cancel.clone()));
-    if let Some(host) = &idoris_host
-        && let Err(code) = host.restore().await
-    {
-        tracing::warn!(
-            ?code,
-            "iDoris restore unavailable; daemon startup continues"
-        );
-        idoris_unavailable = true;
-        router.block_idoris("iDoris restore unavailable");
-        idoris_host = None;
+    let registry = crate::gateway_source::RegistryCell::default();
+    let dev_gateway =
+        std::env::var("AGENT24_DEV_IDORIS_URL").is_ok_and(|url| !url.trim().is_empty());
+    if !dev_gateway {
+        let gateway = agent24_models::ModelGateway::from_source(Arc::new(
+            crate::gateway_source::ComponentGateway::new(Arc::clone(&registry)),
+        ))
+        .map_err(std::io::Error::other)?;
+        router.replace_gateway(gateway);
     }
-    Ok((
-        store,
-        workspace,
-        router,
-        managed_idoris,
-        idoris_unavailable,
-        idoris_host,
-        idoris_stopping,
-    ))
+    Ok((store, workspace, router, registry))
 }
 
 #[allow(clippy::needless_borrow)]
@@ -544,7 +476,7 @@ pub(super) async fn register_startup_tools(
     crate::consent_routes::ModuleToolCards,
     StdArc<dyn agent24_domain::tool::ModuleToolAdvertView>,
     StdArc<agent24_knowledge::host::KnowledgeHostRegistry>,
-    Vec<Arc<agent24_mcp::McpServer>>,
+    Vec<Arc<agent24_mcp::LazyServer>>,
     Arc<crate::mcp::McpRoster>,
 ) {
     // M-E/E1b: mount external MCP servers from ~/.agent24/mcp.json and register
@@ -682,10 +614,14 @@ pub(super) async fn register_startup_tools(
         Some(path) => match crate::mcp::load_config(&path) {
             Ok(cfg) => {
                 let targets = cfg.targets();
+                // Also drops cached lists of servers no longer configured.
+                let catalog = crate::mcp::load_catalog(store, &targets).await;
                 if targets.is_empty() {
                     (Vec::new(), Arc::new(crate::mcp::McpRoster::default()))
                 } else {
-                    let (servers, mcp_tools, roster) = crate::mcp::mount(&targets, &cancel).await;
+                    // D③-S2: never waits for a server; see `crate::mcp::mount`.
+                    let (servers, mcp_tools, roster) =
+                        crate::mcp::mount(&targets, &catalog, Some(store.clone()), &cancel);
                     for tool in mcp_tools {
                         tools = tools.with(tool);
                     }
@@ -851,7 +787,7 @@ pub(super) async fn assemble_app_state(
     shutdown: &Shutdown,
     guardian: Option<StdArc<agent24_policy::guardian::Guardian>>,
     memory: Option<agent24_agent::SessionMemory>,
-    mcp_servers: Vec<Arc<agent24_mcp::McpServer>>,
+    mcp_servers: Vec<Arc<agent24_mcp::LazyServer>>,
     packages_root: &Arc<std::path::PathBuf>,
     params: &crate::lifecycle::Params,
     config_warnings: &[String],
@@ -862,9 +798,6 @@ pub(super) async fn assemble_app_state(
     )>,
     state_dir: &std::path::PathBuf,
     knowledge_host: StdArc<agent24_knowledge::host::KnowledgeHostRegistry>,
-    managed_idoris: Option<Arc<agent24_idoris::managed_idoris::ManagedIdoris>>,
-    idoris_host: Option<Arc<agent24_idoris::idoris_host::IdorisHost>>,
-    idoris_unavailable: bool,
     capability_store: Option<crate::capabilities::CapabilityStore>,
     mode: StartupMode,
     mcp_roster: Arc<crate::mcp::McpRoster>,
@@ -933,10 +866,13 @@ pub(super) async fn assemble_app_state(
     // Before any clone into the router. `AppState::new` starts this empty so
     // tests that never mount MCP keep an empty roster.
     state.mcp_roster = mcp_roster;
+    // D③-S2: servers with nothing cached connect in the background; tools a
+    // `tools/list` adds later are admitted to this same registry.
+    let registry = Arc::clone(&state.tools);
+    state.mcp_roster.start_uncached(Box::new(move |tool| {
+        registry.register_shared_module_tool(tool)
+    }));
     state.knowledge_host = knowledge_host;
-    state.managed_idoris = managed_idoris;
-    state.idoris_host = idoris_host;
-    state.idoris_unavailable = idoris_unavailable;
     if let Some(capability_store) = capability_store {
         state.enable_capability_auth(capability_store);
         state.enable_presence_for(mode);
@@ -949,6 +885,7 @@ pub(super) async fn assemble_app_state(
     #[cfg(feature = "test-enrollment")]
     if crate::enroll_test_support::fixed_presence() {
         state.presence_provider = Some(Arc::new(crate::enroll_test_support::TestPresence));
+        state.presence_elevation = None;
     }
     // X11-2g / C9-B. `A24_DEV_TOOL=1` opens the route in either mode. The
     // seed string stays empty in capabilities mode, so
@@ -1247,7 +1184,6 @@ pub(super) fn spawn_ordered_shutdown(
     shutdown: &Shutdown,
     host: &Result<crate::domain::ProcessHost, String>,
     ephemeral: bool,
-    idoris_stopping: Option<tokio::task::JoinHandle<Result<(), agent24_idoris::idoris_host::Code>>>,
     marker: Option<crate::lifecycle::MarkerGuard>,
     resident_components: Arc<agent24_components::ResidentRegistry>,
 ) -> (
@@ -1371,20 +1307,11 @@ pub(super) fn spawn_ordered_shutdown(
                 None => None,
             }
         };
-        let (supervisors_result, comm_result, residents_result, idoris_result) = tokio::join!(
+        let (supervisors_result, comm_result, residents_result) = tokio::join!(
             tokio::time::timeout_at(deadlines.modules, stop_supervisors(closed, params.drain)),
             tokio::time::timeout_at(deadlines.modules, comm_shutdown),
             stop_resident_components(&resident_components, deadlines.modules),
-            tokio::time::timeout_at(deadlines.persist - crate::lifecycle::PERSIST, async move {
-                match idoris_stopping {
-                    Some(task) => task.await,
-                    None => Ok(Ok(())),
-                }
-            }),
         );
-        if !matches!(idoris_result, Ok(Ok(Ok(())))) {
-            tracing::warn!("managed iDoris shutdown failed or exceeded the host budget");
-        }
         if !residents_result {
             tracing::warn!(
                 "components run by lock were still stopping at the deadline; SIGKILL was sent \
@@ -1603,6 +1530,7 @@ pub(super) async fn mount_domain_os(
         host.as_ref().map_err(String::as_str),
         &state.module_approval_broker,
         &integrity_refusals,
+        &state.identity,
         crate::domain::CallbackDeps {
             scheduler: state.scheduler.clone(),
             // ME4-4.2.2b2 (design §2.4/§10.1): `router` is the SAME kernel
@@ -2552,82 +2480,13 @@ spawn:
     }
 }
 
-/// Background core setup. The persisted default is already loaded; this does
-/// not block the listener. A missing saved model is rechecked every 30s
-/// without replacing the connection.
-pub(super) async fn arm_core_bootstrap(
-    ephemeral: bool,
-    persisted: Option<String>,
-    host: Option<&Arc<agent24_idoris::idoris_host::IdorisHost>>,
-    router: &Arc<ModelRouter>,
-) {
-    let Some(host) = host
-        .filter(|_| !ephemeral && std::env::var_os("AGENT24_IDORIS_BUNDLE").is_some())
-        .cloned()
-    else {
-        return;
-    };
-    if let Some(saved) = persisted {
-        host.use_persisted_daily(saved.clone());
-        if host.saved_daily_needs_hold(&saved).await {
-            router.hold_ordinary_chat(format!("saved chat model is not bound: {saved}"));
-        }
-    }
-    let router = router.clone();
-    tokio::spawn(async move {
-        loop {
-            match host.bootstrap_core().await {
-                Ok(()) => {
-                    router.release_ordinary_chat();
-                    break;
-                }
-                Err(code) => {
-                    host.record_bootstrap_error(code).await;
-                    if !bootstrap_retryable(code) {
-                        tracing::error!(?code, "iDoris core setup failed permanently");
-                        break;
-                    }
-                    tracing::warn!(
-                        ?code,
-                        "iDoris automatic core setup is pending; retrying in 30s"
-                    );
-                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-                }
-            }
-        }
-    });
-}
-
-/// Only a bundle that speaks another contract cannot fix itself. VerifyFailed
-/// also covers a gateway or oMLX that is not ready yet, so it is retried.
-fn bootstrap_retryable(code: agent24_idoris::idoris_host::Code) -> bool {
-    !matches!(code, agent24_idoris::idoris_host::Code::ContractMismatch)
-}
-
-#[cfg(test)]
-mod bootstrap_retry_tests {
-    use agent24_idoris::idoris_host::Code;
-
-    #[test]
-    fn only_a_contract_mismatch_stops_core_bootstrap_retries() {
-        assert!(!super::bootstrap_retryable(Code::ContractMismatch));
-        for code in [
-            Code::VerifyFailed,
-            Code::EngineBusy,
-            Code::OmlxUnreachable,
-            Code::Busy,
-            Code::SetupFailed,
-        ] {
-            assert!(super::bootstrap_retryable(code), "{code:?}");
-        }
-    }
-}
-
 #[cfg(test)]
 mod resident_shutdown_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use agent24_components::{ComponentLock, ResidentError, ResidentOptions, ResidentRegistry};
+    use agent24_components::{
+        ComponentLock, ResidentError, ResidentOptions, ResidentRegistry, VerifiedLock,
+    };
 
     /// R-43: the step the ordered shutdown runs for the lock-run components. Once it
     /// has run, a start arriving during shutdown is refused instead of leaving a
@@ -2640,7 +2499,9 @@ mod resident_shutdown_tests {
             serde_json::from_str(agent24_components::lock::TEST_LOCK).unwrap();
         lock["run"] = serde_json::json!({ "form": "resident", "ready_http_path": "/" });
         let registry = ResidentRegistry::new(
-            vec![ComponentLock::parse(&lock.to_string()).unwrap()],
+            vec![VerifiedLock::for_test(
+                ComponentLock::parse(&lock.to_string()).unwrap(),
+            )],
             &ResidentOptions {
                 root: dir.path().join("components"),
                 child_program: "/usr/bin/false".into(),
@@ -2666,5 +2527,169 @@ mod resident_shutdown_tests {
             demo.install().await,
             Err(ResidentError::ShuttingDown)
         ));
+    }
+
+    /// The kernel binary next to this test binary (built for this package's own
+    /// integration tests): its hidden subcommand is the install child, as in production.
+    fn kernel_binary() -> std::path::PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        exe.ancestors()
+            .map(|dir| dir.join("agent24d"))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "agent24d is not built above {} (`cargo test -p agent24d` builds it; \
+                     `--bin agent24d` alone does not)",
+                    exe.display()
+                )
+            })
+    }
+
+    /// A stand-in service: records its pid in its data directory, answers 200 `{}`. A
+    /// plain `socketserver.TCPServer` (HTTPServer looks up the host name first, which
+    /// can take seconds on macOS).
+    fn service_archive() -> Vec<u8> {
+        const STUB: &str = r#"import http.server, socketserver, sys
+
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *args):
+        pass
+
+with Server(("127.0.0.1", int(sys.argv[1])), Handler) as server:
+    server.serve_forever()
+"#;
+        // Resolved here: the component's environment is filtered.
+        let python = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import os, sys; print(os.path.realpath(sys.executable))",
+            ])
+            .output()
+            .unwrap();
+        assert!(python.status.success());
+        let python = String::from_utf8(python.stdout).unwrap();
+        let script = format!(
+            "#!/bin/sh\necho $$ >> pids\nexec '{}' -c '{}' \"$2\"\n",
+            python.trim_end(),
+            STUB.replace('\'', "'\\''")
+        );
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        let mut header = tar::Header::new_gnu();
+        header.set_path("service").unwrap();
+        header.set_size(script.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append(&header, script.as_bytes()).unwrap();
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// What one kernel run sees: the compiled-in lock list (here one `background`
+    /// stand-in) over the same data directory, with the archive shipped beside it.
+    fn kernel_registry(root: &std::path::Path, archive: &[u8]) -> Arc<ResidentRegistry> {
+        use sha2::Digest;
+        let platform = agent24_comm::current_platform();
+        let lock = serde_json::json!({
+            "schema": 2, "id": "standin", "version": "v1.0.0",
+            "source": { "repo": "https://github.com/example/standin", "commit": "0123456789abcdef0123456789abcdef01234567" },
+            "signing": { "unsigned": "fixture stand-in" },
+            "assets": { platform.clone(): {
+                "name": "standin-1.0.0.tar.gz", "url": "https://127.0.0.1:1/standin-1.0.0.tar.gz",
+                "bytes": archive.len(), "sha256": format!("{:x}", sha2::Sha256::digest(archive)),
+                "files": ["service"], "executables": ["service"],
+            } },
+            "stop_grace_ms": 2000,
+            "run": { "form": "resident", "args": ["--port", "{port}"], "ready_http_path": "/" },
+            "start": "background",
+            "provides": [], "requires": {},
+        });
+        let lock = VerifiedLock::for_test(ComponentLock::parse(&lock.to_string()).unwrap());
+        let bundled = root.join("bundled");
+        std::fs::create_dir_all(&bundled).unwrap();
+        let name =
+            agent24_components::download::bundled_archive_name(lock.asset_for(&platform).unwrap());
+        std::fs::write(bundled.join(name), archive).unwrap();
+        Arc::new(ResidentRegistry::with_bundled_dir(
+            vec![lock],
+            &ResidentOptions {
+                root: root.join("components"),
+                child_program: kernel_binary(),
+                child_args: vec![crate::component_lifecycle::INSTALL_CHILD_ARG.to_owned()],
+                platform,
+                verifier: Arc::new(agent24_components::sign::Unsigned),
+                ready_timeout: Duration::from_secs(30),
+            },
+            Some(bundled),
+        ))
+    }
+
+    async fn ready_pid(registry: &ResidentRegistry, root: &std::path::Path, runs: usize) -> i32 {
+        let component = registry.get("standin").unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let pids: Vec<i32> = std::fs::read_to_string(root.join("components/standin/data/pids"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| line.trim().parse().unwrap())
+                .collect();
+            if component.status().state == agent24_components::ComponentState::Ready
+                && pids.len() == runs
+            {
+                return pids[runs - 1];
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{:?}, runs {pids:?}",
+                component.status()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn alive(pid: i32) -> bool {
+        rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).unwrap()).is_ok()
+    }
+
+    /// SW §4.3: a kernel run brings a `background` component up after ready, its
+    /// shutdown step stops it, and the next kernel run over the same data directory
+    /// brings it up again: a new process, ready. Processes are signalled by pid only.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_background_component_comes_back_with_a_new_process_after_a_kernel_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let archive = service_archive();
+
+        let first = kernel_registry(&root, &archive);
+        let cancel = CancellationToken::new();
+        crate::component_lifecycle::spawn_after_ready(&first, cancel.clone());
+        let old = ready_pid(&first, &root, 1).await;
+        assert!(alive(old));
+        cancel.cancel();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert!(stop_resident_components(&first, deadline).await);
+        assert!(!alive(old), "the shutdown step ended the old process");
+        drop(first);
+
+        let second = kernel_registry(&root, &archive);
+        let cancel = CancellationToken::new();
+        crate::component_lifecycle::spawn_after_ready(&second, cancel.clone());
+        let new = ready_pid(&second, &root, 2).await;
+        assert_ne!(new, old);
+        assert!(alive(new));
+        assert!(second.endpoint("standin").is_some());
+        cancel.cancel();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert!(stop_resident_components(&second, deadline).await);
+        assert!(!alive(new));
     }
 }

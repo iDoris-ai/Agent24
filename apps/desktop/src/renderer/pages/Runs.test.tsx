@@ -45,7 +45,7 @@ describe('ID-HR-2 run confirmation', () => {
     fireEvent.click(button)
     fireEvent.click(button)
     await waitFor(() => expect(screen.getByText('run_2')).toBeInTheDocument())
-    expect(proxy.mock.calls.filter(([req]) => req.method === 'POST')).toEqual([[{ method: 'POST', path: '/api/v1/runs', body: { ...failedRun.input, session_id: 'session_original', idoris_headroom_confirmed: true } }]])
+    expect(proxy.mock.calls.filter(([req]) => req.method === 'POST')).toEqual([[{ method: 'POST', path: '/api/v1/runs', body: { ...failedRun.input, session_id: 'session_original', headroom_confirmed: true } }]])
   })
 
   it('explains why a Knowledge host run cannot be rerun through the desktop proxy', async () => {
@@ -59,6 +59,14 @@ describe('ID-HR-2 run confirmation', () => {
 
   it('shows supervisor busy as retryable without headroom confirmation', async () => {
     window.agent24 = { backendProxy: proxyMock(() => ({ ok: true, status: 200, data: { runs: [{ ...failedRun, error: { code: 'idoris_supervisor_busy', message: 'busy' } }] } })) } as never
+    render(<RunsPage />)
+    fireEvent.click(await screen.findByText('original prompt'))
+    expect(screen.getByText(/iDoris is busy.*try again/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Rerun and confirm' })).not.toBeInTheDocument()
+  })
+
+  it.each(['starting', 'unavailable', 'idoris_unavailable', 'idoris_starting'])('shows the not-ready code %s as retryable too (SW-5)', async (code) => {
+    window.agent24 = { backendProxy: proxyMock(() => ({ ok: true, status: 200, data: { runs: [{ ...failedRun, error: { code, message: 'not ready' } }] } })) } as never
     render(<RunsPage />)
     fireEvent.click(await screen.findByText('original prompt'))
     expect(screen.getByText(/iDoris is busy.*try again/i)).toBeInTheDocument()

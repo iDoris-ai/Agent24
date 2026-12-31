@@ -1,16 +1,25 @@
-// UI-02: the main chat's history, kept by the desktop app on this machine.
-// M4 A2: version 2 adds the runs each conversation started and what in it
-// waits on the user (docs/ui/ASSISTANT-A.md). There is no version 1 data to
-// keep: a version 1 file is not read and not migrated.
-// M6 C1: version 3 adds who started each conversation and what of it the
-// user has not seen yet (docs/ui/ASSISTANT-C.md). A version 2 file is not
-// read and not migrated either.
-//
-// A stopgap until the main chat runs through daemon sessions: the file says
-// what it is (`format`, `version`) and stamps every message with a time, and a
-// reply with the run that answered it when the page knew one, so a later
-// version can import these conversations into sessions or drop them on
-// purpose rather than guess.
+// Version 3 is the legacy import format and the in-memory transcript.
+// Version 4 stores only desktop display state.
+export const CHAT_DISPLAY_VERSION = 4
+
+export interface ChatDisplayState {
+  format: typeof CHAT_HISTORY_FORMAT
+  version: typeof CHAT_DISPLAY_VERSION
+  // Optional snapshot for the read-only list while the kernel is unavailable.
+  session?: Pick<ChatHistoryRecord, 'id' | 'title' | 'created_at' | 'updated_at' | 'archived_at'>
+  group_id: string | null
+  unread: { initiator: ChatHistoryInitiator; tasks: ChatHistoryRun[]; unseen: string[] }
+  pending: ChatHistoryPending[]
+  title_source: ChatHistoryTitleSource
+  details?: Record<number, {
+    latency?: ChatHistoryLatency
+    web_sources?: Extract<ChatHistoryMessage, { role: 'assistant' }>['web_sources']
+    delivered?: boolean
+    legacy_run_id?: string
+    legacy_chat_run_id?: string
+    notice?: { content: string; at: string }
+  }>
+}
 
 export const CHAT_HISTORY_FORMAT = 'agent24.desktop.chat-history'
 export const CHAT_HISTORY_VERSION = 3
@@ -18,7 +27,7 @@ export const CHAT_HISTORY_VERSION = 3
 /** The chat's `session_id` (the daemon's memory key for the conversation)
  *  doubles as the record id. Only these characters, so an id is always a
  *  plain file name. */
-export const CHAT_HISTORY_ID = /^chat_[a-z0-9_]{1,80}$/
+export const CHAT_HISTORY_ID = /^(?:chat_[a-z0-9_]{1,80}|sess_[0-7][0-9A-HJKMNP-TV-Z]{25})$/
 
 export interface ChatHistoryLatency {
   modelName: string | null
@@ -46,6 +55,25 @@ export type ChatHistoryMessage =
     web_sources?: Array<{ title: string; url: string; published_at: string | null }>
     latency: ChatHistoryLatency | null
   }
+
+// v3 dropped the renderer's warning flag. A failed run could still have a
+// delivered prompt, so retain the exact 0.7.15 failure strings for that case.
+const legacyFailures = new Set([
+  'This reply was stopped.', 'The reply took too long and was stopped. Please try again.',
+  'The reply could not start. Please try again in a moment.',
+  'The local model is not available right now. Please try again in a moment.',
+  'Something went wrong with this reply. Please try again.',
+  '已停止这次回答。', '这次回答等太久，已停止，请再试一次。', '这次回答没能开始，请稍后再试。',
+  '本地模型暂时不可用，请稍后再试。', '这次回答出了问题，请再试一次。',
+  'หยุดการตอบครั้งนี้แล้ว', 'การตอบใช้เวลานานเกินไปจึงหยุดไว้ กรุณาลองอีกครั้ง',
+  'เริ่มการตอบไม่ได้ กรุณาลองใหม่อีกครู่', 'โมเดลในเครื่องยังไม่พร้อม กรุณาลองใหม่อีกครู่',
+  'การตอบครั้งนี้มีปัญหา กรุณาลองอีกครั้ง',
+])
+
+export function isLegacyNotice(message: ChatHistoryMessage, previous?: ChatHistoryMessage): boolean {
+  return message.role === 'assistant' && message.run_id === null && !message.latency && !message.web_sources
+    && previous?.role === 'user' && (!previous.delivered || legacyFailures.has(message.content))
+}
 
 /** Where a conversation's title came from, strongest first: the user's
  *  rename; main's own name for a conversation it started, after the
@@ -176,6 +204,7 @@ export interface ChatHistoryOrganize {
 export interface ChatHistorySummary extends Pick<ChatHistoryRecord,
   'id' | 'title' | 'title_source' | 'group_id' | 'archived_at' | 'created_at' | 'updated_at' | 'pending'
   | 'initiator' | 'unseen'> {
+  legacy_readonly?: boolean
   /** The first prompt on one line, at most `FIRST_PROMPT_CHARS` characters. */
   first_prompt: string
   /** M4 A2: the conversation's tasks: its runs other than answers, which the

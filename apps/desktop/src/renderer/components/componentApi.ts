@@ -170,3 +170,39 @@ export async function listComponents(): Promise<ComponentView[]> {
   if (!response.ok) throw new ComponentApiError('request_failed')
   return parseComponentList(response.data)
 }
+
+/** SW-5: a provider is found by the capability it provides, never by
+ *  component id. The first row providing the capability wins. */
+export function findProvider(components: readonly ComponentView[], capability: string): ComponentView | undefined {
+  return components.find((item) => item.provides.some((provide) => provide.id === capability))
+}
+
+export type ComponentLifecycleAction = 'install' | 'start' | 'stop'
+
+export interface ComponentLifecycleResult {
+  id: string
+  state: ComponentState
+  reason?: string
+}
+
+/** POST /api/v1/components/{id}/install|start|stop — the generic lifecycle
+ *  (SW-5) that replaced the removed per-component routes. The action segment
+ *  stays literal so the allowlist positive control can match each call site. */
+export async function componentAction(id: string, action: ComponentLifecycleAction): Promise<ComponentLifecycleResult> {
+  const segment = encodeURIComponent(id)
+  const path = action === 'install' ? `/api/v1/components/${segment}/install`
+    : action === 'start' ? `/api/v1/components/${segment}/start`
+    : `/api/v1/components/${segment}/stop`
+  let response
+  try {
+    response = await window.agent24.backendProxy({ method: 'POST', path })
+  } catch {
+    throw new ComponentApiError('backend_not_ready')
+  }
+  if (!response.ok) throw new ComponentApiError('request_failed')
+  const row = object(response.data)
+  if (typeof row.id !== 'string' || !isComponentState(row.state)) throw new ComponentApiError('invalid_response')
+  const result: ComponentLifecycleResult = { id: row.id, state: row.state }
+  if (typeof row.reason === 'string') result.reason = row.reason
+  return result
+}

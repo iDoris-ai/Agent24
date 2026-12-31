@@ -66,6 +66,7 @@ N5 的「单数还是复数」无法由机器判断，归评审；其余规则�
 - 本仓不为它们新增任何路由。要改动 sin90 的端点，先在 Sin90 仓改，再回来同步 OpenAPI。
 - 等 Sin90 进入活跃开发，再升级为 (ii)：留在本仓并加跨仓契约测试。升级的触发由 jason 决定，不由本 ADR 触发。
 - 落地项（不在本片）：在 OpenAPI 里给这 10 个 operation 加 `x-external-contract: iDoris-ai/Sin90` 标记，并把 `MODULE_SURFACE_PATHS` 注释里的「M2-07 records whether they stay here」改成指向本 ADR。这两项随 S1-1 做。
+- 2026-12-29 更新（COMPONENT-SPEC-v1 甲.2/乙.6）：这 10 个 operation 及其 `Sin90*` schema 已移出本仓 `protocol/openapi.yaml`，契约只归 Sin90 仓；运行时仍由内核通用模块代理转发 `/api/v1/sin90/*`，上面「留在本仓 OpenAPI」「列在 `MODULE_SURFACE_PATHS`」两条不再适用。
 
 ### D6 `_a24/*`：模块内部通道
 
@@ -131,6 +132,8 @@ N5 的「单数还是复数」无法由机器判断，归评审；其余规则�
 ### 4.2 N2：叠词（6 条，均属 documents 模块）
 
 `/documents/documents`、`/documents/documents/{document_id}`、`/documents/documents/{document_id}/find`、`/documents/documents/{document_id}/extractions`、`/documents/documents/{document_id}/revisions/{revision}/text`、`/documents/documents/{document_id}/revisions/{revision}/pages/{page}`。起点 `protocol/openapi.yaml:2310`。
+
+2026-12-29 更新（COMPONENT-SPEC-v1 甲.2/乙.8）：`/documents/*` 的 14 条路径及只被它们使用的 schema 已从 `protocol/openapi.yaml` 搬到模块自己的契约 `rust/apps/agent24-documents/openapi.yaml`，不再列在 `MODULE_SURFACE_PATHS`；运行时仍由内核通用模块代理转发 `/api/v1/documents/*`。本节的叠词例外随之以模块契约为准。
 
 ### 4.3 N3：不合规的参数名（11 条）
 

@@ -69,19 +69,21 @@ pub struct AppState {
     /// K-B3 #1715: service mode's presence queue, fed by the desktop's
     /// `role:"presence"` connection on the enrolment socket.
     pub presence_service: Option<Arc<crate::presence_service::ServicePresence>>,
+    /// Service mode on macOS: what first-party elevation asks instead of
+    /// `presence_provider` — the desktop while it is connected, otherwise the
+    /// system authentication box (MCP-DECISIONS-2026-12-28 §⑤). `None`
+    /// everywhere else: elevation then asks `presence_provider`.
+    pub presence_elevation: Option<Arc<dyn crate::capabilities::presence::PresenceProvider>>,
     /// D2 router: every model call goes through tier routing + health/cooldown,
     /// so a downed local provider backs off and a LocalOnly task never leaks.
     pub router: Arc<ModelRouter>,
     pub assistant_admission: Arc<crate::model_callback::ModelAdmission>,
-    pub idoris_host: Option<Arc<agent24_idoris::idoris_host::IdorisHost>>,
-    pub idoris_unavailable: bool,
     /// Where the Hyphae daemon supervisor lives, once `serve` has one (`/api/v1/components`).
     pub comm_slot: Option<Arc<crate::comm_routes::CommDaemonSlot>>,
     /// What the desktop reported about the components it owns (ADR-038 D5).
     pub component_reports: Arc<crate::component_routes::ComponentReports>,
     /// Components the kernel installs, starts and stops by lock (R-43).
     pub resident_components: Arc<agent24_components::ResidentRegistry>,
-    pub managed_idoris: Option<Arc<agent24_idoris::managed_idoris::ManagedIdoris>>,
     pub tools: Arc<agent24_tools::ToolRegistry>,
     /// H2: the user's risk overrides. Held here as well as inside the registry
     /// because the two need the SAME object — the registry resolves against it
@@ -203,11 +205,11 @@ pub struct AppState {
     /// `set_supervisors` on the SAME instance right after `mount_all` returns
     /// (design §4.6).
     pub deliverer: Arc<crate::scheduler_deliver::ModuleDeliverer>,
-    /// Live MCP server handles. This is an RAII guard, not data: dropping an
-    /// McpServer kills its child process, which would silently break every tool
-    /// it contributed. Never read on purpose — its job is to exist (M-E/E1b).
+    /// Configured MCP servers (D③-S2: started on first use). An RAII guard,
+    /// not data: dropping the last handle kills a running server's child
+    /// process. Never read on purpose — its job is to exist (M-E/E1b).
     #[allow(dead_code, reason = "RAII: keeps MCP child processes alive")]
-    pub mcp_servers: Arc<Vec<Arc<agent24_mcp::McpServer>>>,
+    pub mcp_servers: Arc<Vec<Arc<agent24_mcp::LazyServer>>>,
     /// D5/D9 for every configured MCP server, including ones that failed to
     /// start or were switched off (ADR-038 C7). Empty until `serve` replaces
     /// it, before the router clones this state.
@@ -225,6 +227,10 @@ pub struct AppState {
     /// uses just below, and for the same reason (this reassignment happens
     /// before `state` is ever cloned into the router).
     pub attach_registry: Arc<agent24_attach::attach_registry::AttachRegistry>,
+    /// The module identity directory (COMPONENT-SPEC-v1 甲.4): reserved
+    /// identities compiled into this binary, and which instance holds each id.
+    /// Built once here; a test may replace it before the router is built.
+    pub identity: Arc<agent24_components::identity::IdentityDirectory>,
     /// M1-T10: the memory base, for `/api/v1/memory/*` — `None` exactly when
     /// `memory_owner` is `None` (memory unavailable; see [`super::open_memory_base`]).
     /// A SEPARATE handle from the one the run loop got (both are clones of the
@@ -255,7 +261,7 @@ pub struct AppDeps {
     pub guardian: Option<StdArc<agent24_policy::guardian::Guardian>>,
     pub memory: Option<agent24_agent::SessionMemory>,
     pub workspace_service: Option<StdArc<agent24_workspace::WorkspaceService>>,
-    pub mcp_servers: Vec<Arc<agent24_mcp::McpServer>>,
+    pub mcp_servers: Vec<Arc<agent24_mcp::LazyServer>>,
     /// Pre-loaded user overrides (H2). Injected rather than loaded here so
     /// tests can wire an empty or hand-built set.
     pub risk_overrides: StdArc<agent24_policy::overrides::RiskOverrideStore>,
@@ -363,6 +369,7 @@ impl AppState {
             memory,
             workspace_service,
         );
+        crate::inbound::install_inbound_sources(&runs);
         let sched_hub = events.clone();
         let deliverer = StdArc::new(crate::scheduler_deliver::ModuleDeliverer::new(
             crate::scheduler_deliver::PRODUCTION_LIMITS,
@@ -417,12 +424,10 @@ impl AppState {
             knowledge_host: Arc::new(agent24_knowledge::host::KnowledgeHostRegistry::default()),
             presence_desktop: None,
             presence_service: None,
+            presence_elevation: None,
             mcp_servers: Arc::new(mcp_servers),
             mcp_roster: Arc::new(crate::mcp::McpRoster::default()),
             router,
-            managed_idoris: None,
-            idoris_host: None,
-            idoris_unavailable: false,
             comm_slot: None,
             component_reports: Arc::default(),
             resident_components: Arc::default(),
@@ -474,6 +479,7 @@ impl AppState {
             deliverer,
             shutdown,
             attach_registry,
+            identity: Arc::new(crate::component_manifest::identity_directory()),
             memory_kv,
             memory_owner,
             module_tool_runtime: None,
@@ -535,6 +541,15 @@ impl AppState {
     fn enable_service_presence(&mut self) {
         let presence = Arc::new(crate::presence_service::ServicePresence::new());
         self.presence_provider = Some(presence.clone());
+        #[cfg(target_os = "macos")]
+        {
+            self.presence_elevation = Some(Arc::new(
+                crate::presence_system_auth::DesktopOrSystemAuth::new(
+                    presence.clone(),
+                    Arc::new(crate::presence_system_auth::SystemAuthPresence::bundled()),
+                ),
+            ));
+        }
         self.presence_service = Some(presence);
     }
 
@@ -551,12 +566,14 @@ impl AppState {
     /// Re-read the override set after the user changed it.
     ///
     /// A failed reload leaves the previous snapshot in place rather than
-    /// clearing it: the old rules were user-authored too, and dropping them
-    /// would silently re-tighten every tool the user had relaxed — surprising,
-    /// though never unsafe.
-    pub async fn reload_overrides(&self) {
-        if let Err(err) = self.risk_overrides.reload(&self.store).await {
-            tracing::error!("reloading risk overrides: {err}; keeping the previous set");
-        }
+    /// clearing it, and the error goes back to the caller: the change is
+    /// stored but not yet in effect, which the user must be told.
+    pub async fn reload_overrides(&self) -> Result<(), agent24_store::StoreError> {
+        self.risk_overrides
+            .reload(&self.store)
+            .await
+            .inspect_err(|err| {
+                tracing::error!("reloading risk overrides: {err}; keeping the previous set");
+            })
     }
 }

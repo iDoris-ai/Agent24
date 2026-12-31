@@ -1,0 +1,79 @@
+{
+  "schema": 2,
+  "id": "idoris",
+  "version": "v0.8.1",
+  "source": {
+    "repo": "https://github.com/iDoris-ai/iDoris",
+    "commit": "3c979eae5e233fef8b1b168b14fcfa71fed24dcf"
+  },
+  "contract": {
+    "name": "idoris",
+    "major": 1,
+    "min_minor": 6,
+    "tested": "1.7.0"
+  },
+  "release_url_base": "https://github.com/iDoris-ai/iDoris/releases/download",
+  "assets": {
+    "darwin-arm64": {
+      "name": "idoris-v0.8.1-aarch64-apple-darwin.tar.gz",
+      "url": "https://github.com/iDoris-ai/iDoris/releases/download/v0.8.1/idoris-v0.8.1-aarch64-apple-darwin.tar.gz",
+      "bytes": 9672955,
+      "sha256": "1f549338f7ca7c54c3ec9abe380f00acd18959ff428af393567dbf1fc62f5b2f",
+      "files": [
+        "idoris",
+        "config/catalog.yaml",
+        "config/routing-policy.yaml",
+        "config/components/omlx.yaml",
+        "config/components/subscription.yaml"
+      ],
+      "executables": [
+        "idoris"
+      ]
+    }
+  },
+  "signing": {
+    "macos_team_id": "HYAP444FN9",
+    "notarized": true
+  },
+  "provides": [
+    {
+      "id": "model-gateway",
+      "name": {
+        "zh": "本地模型网关",
+        "en": "Local model gateway",
+        "th": "เกตเวย์โมเดลภายในเครื่อง"
+      },
+      "summary": {
+        "zh": "把本机和订阅的模型统一成一个 OpenAI 兼容入口，并按策略路由。",
+        "en": "One OpenAI-compatible entry point over local and subscription models, with policy routing.",
+        "th": "จุดเชื่อมต่อที่เข้ากันได้กับ OpenAI สำหรับโมเดลในเครื่องและโมเดลแบบสมัครสมาชิก พร้อมการกำหนดเส้นทางตามนโยบาย"
+      },
+      "tools": []
+    }
+  ],
+  "requires": {
+    "kernel": [],
+    "operations": []
+  },
+  "assurance": [],
+  "run": {
+    "form": "resident",
+    "args": [
+      "serve",
+      "--port",
+      "{port}",
+      "--data-dir",
+      "{data_dir}",
+      "--launch-secret-stdin"
+    ],
+    "secret": "stdin",
+    "ready_http_path": "/health",
+    "ready_flag": "ready",
+    "ready_reasons": [
+      "daily_unbound_reason",
+      "phase"
+    ]
+  },
+  "start": "background",
+  "stop_grace_ms": 20000
+}

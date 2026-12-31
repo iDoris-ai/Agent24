@@ -63,6 +63,11 @@ const GRACE_MAX_MS: u64 = agent24_protocol::shutdown_bounds::GRACE_MAX_MS;
 pub struct Params {
     pub drain: Duration,
     pub stop_grace: Duration,
+    /// The largest `stop_grace_ms` of the compiled-in component locks (J-21, at most
+    /// 30s by lock parsing). The modules' deadline gives at least this much, so a
+    /// component that asks for more than the default grace gets it. `serve` leaves it
+    /// at zero when the grace is set in the environment (an explicit override).
+    pub lock_stop_grace: Duration,
 }
 
 impl Default for Params {
@@ -70,6 +75,7 @@ impl Default for Params {
         Self {
             drain: Duration::from_millis(DRAIN_DEFAULT_MS),
             stop_grace: Duration::from_millis(GRACE_DEFAULT_MS),
+            lock_stop_grace: Duration::ZERO,
         }
     }
 }
@@ -110,7 +116,14 @@ impl Params {
         };
         let drain = read(DRAIN_ENV, 0, DRAIN_MAX_MS, DRAIN_DEFAULT_MS);
         let stop_grace = read(grace_name, GRACE_MIN_MS, GRACE_MAX_MS, GRACE_DEFAULT_MS);
-        (Self { drain, stop_grace }, warnings)
+        (
+            Self {
+                drain,
+                stop_grace,
+                lock_stop_grace: Duration::ZERO,
+            },
+            warnings,
+        )
     }
 
     /// [`Params::from_env`] over this process's environment — each variable
@@ -133,7 +146,7 @@ impl Params {
     #[must_use]
     pub fn deadlines(&self, began: tokio::time::Instant) -> Deadlines {
         let http = began + HTTP_GRACE;
-        let modules = began + self.drain + self.stop_grace + CONFIRM;
+        let modules = began + self.drain + self.stop_grace.max(self.lock_stop_grace) + CONFIRM;
         let persist = modules + PERSIST;
         let watchdog = http.max(persist) + WATCHDOG_MARGIN;
         let calls = began + self.drain + CALL_CANCEL_GRACE.min(self.stop_grace);
@@ -982,12 +995,14 @@ mod tests {
         let raised = Params {
             drain: Duration::from_secs(5),
             stop_grace: Duration::from_secs(2),
+            ..Params::default()
         };
         assert_eq!(raised.exit_bound(), Duration::from_millis(7700));
 
         let least = Params {
             drain: Duration::ZERO,
             stop_grace: Duration::from_millis(100),
+            ..Params::default()
         };
         let d = least.deadlines(t0);
         assert_eq!(
@@ -995,6 +1010,31 @@ mod tests {
             Duration::from_millis(1800),
             "not before HTTP's 1.5s"
         );
+    }
+
+    /// J-21: a component lock that asks for a longer stop grace than the environment's
+    /// moves the modules' deadline (and everything after it) out with it; a shorter one
+    /// changes nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_longer_lock_stop_grace_moves_the_modules_deadline() {
+        let t0 = tokio::time::Instant::now();
+        let base = Params::default().deadlines(t0);
+        let same = Params {
+            lock_stop_grace: Duration::from_millis(15_000),
+            ..Params::default()
+        };
+        assert_eq!(same.deadlines(t0), base);
+        let longer = Params {
+            lock_stop_grace: Duration::from_millis(20_000),
+            ..Params::default()
+        };
+        let d = longer.deadlines(t0);
+        assert_eq!(d.modules - t0, Duration::from_millis(800 + 20_000 + 200));
+        assert_eq!(d.persist - t0, Duration::from_millis(21_200));
+        assert_eq!(d.watchdog - t0, Duration::from_millis(21_500));
+        assert_eq!(d.http, base.http, "the HTTP drain does not move");
+        assert_eq!(d.calls, base.calls, "nor the calls' cut-off");
+        assert_eq!(longer.exit_bound(), Duration::from_millis(21_500));
     }
 
     fn rec(process: ProcessAtStop) -> StopRecord {

@@ -39,7 +39,7 @@ capabilities 仍非默认模式（D1）。legacy 行为一字不改。
 | S→C | `{"v":1,"op":"enrolled","token":"<opaque>","expires_in":3600,"tier":"daily","identity":{"kind":"macos_seccode","identifier":"agent24"},"http_port":<daemon 实际监听的 HTTP 端口>}` | 身份通过；token 只出现这一次。`http_port` 每次 `enrolled`（含续期）都带；客户端必须核对它等于 `daemon.json` 的 `port`，不等（或缺失）即报 `endpoint_mismatch`，令牌一个字节都不发出（#1446 F1） |
 | S→C | `{"v":1,"op":"error","code":"identity_rejected"\|"generation_mismatch"\|"unsupported_version"\|"bad_frame"\|"timeout","message":"…"}` | 随后关闭 |
 | C→S | `{"v":1,"op":"elevate","method":"POST","path":"/api/v1/attached","body_sha256":"<hex64>","summary":"<≤200 字符，仅供参考>"}` | 只能在已 enrolled 的连接上发 |
-| S→C | `{"v":1,"op":"elevation_pending","challenge_id":"<hex16>"}` | 立即回；之后等提供者 |
+| S→C | `{"v":1,"op":"elevation_pending","challenge_id":"<hex16>","channel":"desktop"\|"system_auth"}` | 立即回；之后等提供者。`channel` 说明确认框出在哪：`desktop` 是 Agent24 桌面应用；`system_auth` 是这台 Mac 屏幕上的系统认证框（Touch ID 或登录密码，服务模式下桌面没连时由内核拉起，见 MCP-DECISIONS-2026-12-28 第⑤节）。客户端遇到缺失或不认识的值按 `desktop` 处理 |
 | S→C | `{"v":1,"op":"elevated","challenge_id":"…","grant":"<opaque>","expires_in":60}` | 一次性 |
 | S→C | `{"v":1,"op":"error","code":"presence_denied"\|"presence_unavailable"\|"presence_timeout"\|"not_elevated_operation"\|"unknown_route",…}` | 连接保持，可再发 |
 | C→S / S→C | `{"v":1,"op":"renew"}` / `enrolled{…}`（新 token，旧 token 原子作废） | 只在原连接上（R4） |

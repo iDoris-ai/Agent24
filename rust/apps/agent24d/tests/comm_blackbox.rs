@@ -85,12 +85,17 @@ impl Counter {
                 let mut stream = reader.into_inner();
                 let line = request.lines().next().unwrap_or("");
                 let (status, body, evidence) = if line.starts_with("GET /health ") {
-                    let version = agent24_idoris::IdorisLock::embedded()
-                        .tested_contract_version
-                        .as_str();
+                    // The test's own readiness probe; the gateway no longer reads it.
+                    ("200 OK", json!({"status":"ok"}).to_string(), "")
+                } else if line.starts_with("GET /admin/api/v1/roles ") {
                     (
                         "200 OK",
-                        json!({"service":"idoris","version":"0.5.0-fixture","contract_version":version,"instance_id":"comm","dev_no_key_enabled":false}).to_string(),
+                        json!([
+                            {"role":"daily","aliases":["stub/daily"],"bound_model":"comm5b-stub"},
+                            {"role":"deep","aliases":["stub/deep"],"bound_model":"comm5b-stub"},
+                            {"role":"embed","aliases":["stub/embed"],"bound_model":null}
+                        ])
+                        .to_string(),
                         "",
                     )
                 } else if line.starts_with("GET /counts ") {
@@ -350,7 +355,8 @@ fn spawn_agent24d(
         .env("AGENT24_DEV_IDORIS_KEY", "idk_comm_blackbox_fixture")
         .env("DEFAULT_MODEL", "comm5b-stub")
         .args(["serve", "--port", "0"])
-        .stdin(Stdio::null())
+        .args(["--auth-mode", "capabilities", "--host-bootstrap-stdio"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().expect("spawn actual agent24d");
@@ -366,7 +372,10 @@ fn spawn_agent24d(
         .expect("agent24d ready line");
     let value: Value = serde_json::from_str(&ready).expect("ready JSON");
     let port = value["port"].as_u64().unwrap() as u16;
-    let token = value["token"].as_str().expect("daemon token").to_owned();
+    let token = value["product_host_token"]
+        .as_str()
+        .expect("daemon token")
+        .to_owned();
     (
         DaemonGuard {
             child,

@@ -102,7 +102,7 @@ async fn assert_quota_rejection(rows: i64) {
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             workspace_id: None,
             session_id: Some("quota-session".to_owned()),
             prompt: "this turn cannot be stored".to_owned(),
@@ -147,7 +147,7 @@ async fn assert_quota_rejection(rows: i64) {
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             workspace_id: None,
             session_id: Some("quota-session".to_owned()),
             prompt: "next turn".to_owned(),
@@ -234,7 +234,7 @@ async fn lock_timeout_keeps_run_completed_and_reports_failed_memory_write() {
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             workspace_id: None,
             session_id: Some("timeout-lock-session".to_owned()),
             prompt: "lock timeout".to_owned(),
@@ -306,7 +306,7 @@ async fn committed_turn_waits_for_ack_after_deadline_and_is_available_next_round
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             workspace_id: None,
             session_id: Some("commit-ack-session".to_owned()),
             prompt: "first committed prompt".to_owned(),
@@ -379,7 +379,7 @@ async fn committed_turn_waits_for_ack_after_deadline_and_is_available_next_round
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             workspace_id: None,
             session_id: Some("commit-ack-session".to_owned()),
             prompt: "second prompt".to_owned(),
@@ -451,7 +451,7 @@ async fn summarizer_timeout_keeps_durable_originals_without_write_failed_event()
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             workspace_id: None,
             session_id: Some("timeout-summary-session".to_owned()),
             prompt: "original survives summary timeout".to_owned(),
@@ -617,7 +617,7 @@ async fn cancel_during_sqlite_commit_does_not_release_session_lock_before_commit
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             workspace_id: None,
             session_id: Some("commit-cancel-race".into()),
             prompt: "B question".into(),
@@ -638,7 +638,7 @@ async fn cancel_during_sqlite_commit_does_not_release_session_lock_before_commit
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             workspace_id: None,
             session_id: Some("commit-cancel-race".into()),
             prompt: "A question".into(),
@@ -804,7 +804,12 @@ async fn purge_session_waits_for_the_session_lock_then_deletes() {
     let guard = lock.lock().await;
     let purge = tokio::spawn({
         let memory = Arc::clone(&memory);
-        async move { memory.purge_session("s", "9999-01-01T00:00:00Z").await }
+        async move {
+            let mode = agent24_memory::session_log::SessionPurgeMode::InboundExpiry {
+                not_after: "9999-01-01T00:00:00Z",
+            };
+            memory.purge_session("s", mode).await
+        }
     });
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     assert!(!purge.is_finished(), "the purge ran without the lock");

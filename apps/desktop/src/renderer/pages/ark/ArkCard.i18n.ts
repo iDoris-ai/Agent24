@@ -1,7 +1,7 @@
 import { defineMessages } from '../../i18n'
 
 // 方舟 Ark 卡片的文案。资料包的名称与说明来自 shared/ark-types.ts 的
-// ArkPackView（主进程按清单组装），这里只放卡片自己的文字。
+// ArkPackView（内核按清单返回），这里只放卡片自己的文字。
 
 export const arkCardMessages = defineMessages({
   en: {
@@ -14,12 +14,16 @@ export const arkCardMessages = defineMessages({
     'installing.reader': 'Installing the reader…',
     'cancel': 'Cancel',
     'open': 'Open Ark',
+    'starting': 'Starting the reader…',
     'resumeDefault': 'Finish the base pack',
     'unsupported': 'Ark currently runs on macOS only.',
     'retry': 'Retry',
     'pack.default': 'Base pack',
     'pack.installed': 'Downloaded',
+    'pack.unknown': 'Status unknown',
     'pack.download': 'Download',
+    'pack.remove': 'Remove',
+    'pack.confirmRemove': 'Remove {name} from this device?',
     'error.action': 'Action failed: {msg}',
     'error.unknown': 'Unknown error',
   },
@@ -33,12 +37,16 @@ export const arkCardMessages = defineMessages({
     'installing.reader': '正在安装阅读器…',
     'cancel': '取消',
     'open': '打开方舟',
+    'starting': '正在启动阅读器…',
     'resumeDefault': '继续下载基础包',
     'unsupported': '方舟目前只支持 macOS。',
     'retry': '重试',
     'pack.default': '基础包',
     'pack.installed': '已下载',
+    'pack.unknown': '状态未知',
     'pack.download': '下载',
+    'pack.remove': '删除',
+    'pack.confirmRemove': '从本机删除「{name}」？',
     'error.action': '操作失败：{msg}',
     'error.unknown': '未知错误',
   },
@@ -52,12 +60,16 @@ export const arkCardMessages = defineMessages({
     'installing.reader': 'กำลังติดตั้งตัวอ่าน…',
     'cancel': 'ยกเลิก',
     'open': 'เปิด Ark',
+    'starting': 'กำลังเริ่มตัวอ่าน…',
     'resumeDefault': 'ดาวน์โหลดชุดพื้นฐานต่อ',
     'unsupported': 'ขณะนี้ Ark ใช้ได้เฉพาะบน macOS',
     'retry': 'ลองอีกครั้ง',
     'pack.default': 'ชุดพื้นฐาน',
     'pack.installed': 'ดาวน์โหลดแล้ว',
+    'pack.unknown': 'ไม่ทราบสถานะ',
     'pack.download': 'ดาวน์โหลด',
+    'pack.remove': 'ลบ',
+    'pack.confirmRemove': 'ลบ {name} ออกจากอุปกรณ์นี้หรือไม่',
     'error.action': 'การดำเนินการไม่สำเร็จ: {msg}',
     'error.unknown': 'ข้อผิดพลาดที่ไม่ทราบสาเหตุ',
   },

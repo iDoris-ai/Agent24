@@ -12,9 +12,13 @@
 //!
 //! The `rmcp` SDK is confined to this crate (ADR-026's own mitigation for
 //! third-party SDK churn: adapter layer only, kernel depends on nothing here).
-//! Pinned to the stable 2.x line rather than the 3.0 beta.
 
+pub mod fingerprint;
+mod lazy;
 pub mod server;
+
+use lazy::ToolDef;
+pub use lazy::{ConnectFailure, ConnectObserver, LazyServer, ListedTool};
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -22,11 +26,13 @@ use std::time::Duration;
 
 use agent24_domain::{EgressDestination, EgressPurpose};
 use agent24_protocol::{RiskClass, ToolInfo};
-use agent24_tools::{Tool, ToolContext, ToolError};
+use agent24_tools::{Tool, ToolContext, ToolError, ToolInvocation};
 use async_trait::async_trait;
 use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
-use rmcp::service::{RoleClient, RunningService};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
+};
+use rmcp::service::{RoleClient, RunningService, ServiceError};
 use rmcp::transport::TokioChildProcess;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -116,6 +122,8 @@ pub struct McpServer {
     service: RunningService<RoleClient, ()>,
     /// The user's per-tool target declarations from mcp.json (H4).
     target_args: std::collections::BTreeMap<String, String>,
+    /// Digest of the configuration this server was started from (D③-S1).
+    identity: String,
 }
 
 impl McpServer {
@@ -139,7 +147,16 @@ impl McpServer {
             name: spec.name.clone(),
             service,
             target_args: spec.target_args.clone(),
+            identity: fingerprint::server_identity(spec),
         })
+    }
+
+    /// Digest of the `mcp.json` entry this server was started from: its name,
+    /// command, arguments, environment and declared target arguments. The
+    /// environment's values enter only this unsalted digest, which hides them
+    /// only when they are high-entropy (see `fingerprint::server_identity`).
+    pub fn identity(&self) -> &str {
+        &self.identity
     }
 
     pub fn name(&self) -> &str {
@@ -184,9 +201,25 @@ impl McpServer {
         let mut params = CallToolRequestParams::default();
         params.name = Cow::Owned(tool.to_owned());
         params.arguments = Some(args);
-        tokio::select! {
-            r = self.service.call_tool(params) => r.map_err(|e| McpError::Call(e.to_string())),
-            () = cancel.cancelled() => Err(McpError::Cancelled),
+        // One approval covers one tools/call. Never echo or format requestState.
+        let response = tokio::select! {
+            r = self.service.call_tool_once(params) => r,
+            () = cancel.cancelled() => return Err(McpError::Cancelled),
+        };
+        match response {
+            Ok(CallToolResponse::Complete(result)) => Ok(result),
+            Ok(CallToolResponse::InputRequired(_)) => Err(McpError::Call(
+                "tool requires additional input; follow-up requests are unsupported".into(),
+            )),
+            Ok(_) => Err(McpError::Call(ServiceError::UnexpectedResponse.to_string())),
+            Err(ServiceError::McpError(error))
+                if error.code == ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY =>
+            {
+                Err(McpError::Call(
+                    "missing a required client capability for this tool (-32021)".into(),
+                ))
+            }
+            Err(error) => Err(McpError::Call(error.to_string())),
         }
     }
 }
@@ -251,33 +284,36 @@ pub fn render_result(result: &CallToolResult) -> String {
 }
 
 /// One MCP tool, adapted onto the kernel's [`Tool`] contract.
+///
+/// D③-S2: the tool holds its server's [`LazyServer`], not a live connection,
+/// so it can be registered from the cached catalog before the server's process
+/// exists. Its definition is read from the server each time, so a `tools/list`
+/// that changed it shows the new definition (and the new fingerprint) at once.
 pub struct McpTool {
-    server: Arc<McpServer>,
+    server: Arc<LazyServer>,
     /// The name on the wire to the MCP server (unqualified).
     remote_name: String,
     /// The namespaced name the model sees.
     name: String,
-    description: String,
-    parameters: Value,
-    /// Input field this tool aims at, when the user declared one (H4).
-    target_arg: Option<String>,
+    /// The definition at registration, kept for a tool the server stopped
+    /// listing (it can no longer be called; see [`Tool::call`] below).
+    initial: ToolDef,
 }
 
 impl McpTool {
-    pub fn new(server: Arc<McpServer>, tool: &rmcp::model::Tool) -> Self {
-        let remote_name = tool.name.to_string();
+    pub(crate) fn new(server: Arc<LazyServer>, remote_name: &str, initial: ToolDef) -> Self {
         Self {
-            name: qualified_name(server.name(), &remote_name),
-            target_arg: server.target_arg(&remote_name).map(str::to_owned),
-            description: tool
-                .description
-                .as_ref()
-                .map(|d| d.to_string())
-                .unwrap_or_default(),
-            parameters: Value::Object((*tool.input_schema).clone()),
-            remote_name,
+            name: qualified_name(server.name(), remote_name),
+            remote_name: remote_name.to_owned(),
+            initial,
             server,
         }
+    }
+
+    fn def(&self) -> ToolDef {
+        self.server
+            .def(&self.remote_name)
+            .unwrap_or_else(|| self.initial.clone())
     }
 }
 
@@ -293,12 +329,13 @@ impl Tool for McpTool {
     }
 
     fn info(&self) -> ToolInfo {
+        let def = self.def();
         ToolInfo::new(
             self.name.clone(),
             // ToolInfo.source is an open enum (builtin | mcp | module) — mark
             // these as mcp so a UI/audit can tell third-party tools apart.
             "mcp",
-            self.description.clone(),
+            def.description,
             // Third-party code we did not write, whose side effects we cannot
             // bound: classified External so it goes through the human approval
             // path and never auto-dispatches. H2 will let the USER relax an
@@ -306,14 +343,19 @@ impl Tool for McpTool {
             // or a module ships may relax itself.
             RiskClass::External,
         )
+        .with_definition_fingerprint(Some(def.fingerprint))
     }
 
     fn parameters(&self) -> Value {
-        self.parameters.clone()
+        self.def().parameters
     }
 
     fn target_arg(&self) -> Option<String> {
-        self.target_arg.clone()
+        self.def().target_arg
+    }
+
+    fn definition_fingerprint(&self) -> Option<String> {
+        Some(self.def().fingerprint)
     }
 
     fn timeout(&self) -> Duration {
@@ -326,16 +368,70 @@ impl Tool for McpTool {
         input: &Map<String, Value>,
         cancel: &CancellationToken,
     ) -> Result<String, ToolError> {
+        self.run(ctx, input, cancel, None).await
+    }
+
+    async fn call_with_invocation(
+        &self,
+        ctx: &ToolContext,
+        invocation: &ToolInvocation,
+        input: &Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<String, ToolError> {
+        let decided = invocation.decided_definition().map(str::to_owned);
+        self.run(ctx, input, cancel, decided).await
+    }
+}
+
+impl McpTool {
+    /// One `tools/call`, run only while the tool's definition is still
+    /// `decided`: the fingerprint the registry approved or allowed the call
+    /// under. Without one (a direct call), the definition at entry stands in.
+    async fn run(
+        &self,
+        ctx: &ToolContext,
+        input: &Map<String, Value>,
+        cancel: &CancellationToken,
+        decided: Option<String>,
+    ) -> Result<String, ToolError> {
+        let decided = decided.or_else(|| self.server.def(&self.remote_name).map(|d| d.fingerprint));
         ctx.authorize_egress_if_restricted(
             EgressPurpose::McpTool,
             EgressDestination::exact(format!("mcp:{}:{}", self.server.name(), self.remote_name)),
         )
         .await?;
-        match self
-            .server
-            .call(&self.remote_name, input.clone(), cancel)
-            .await
-        {
+        let live = tokio::select! {
+            r = self.server.ensure_connected() => r,
+            () = cancel.cancelled() => return Err(tool_error_for(McpError::Cancelled)),
+        }
+        .map_err(|failure| {
+            ToolError::Failed(format!(
+                "MCP server {} could not be started: {failure}",
+                self.server.name()
+            ))
+        })?;
+        // Starting the server (this call's start or another call's) may have
+        // replaced the definition the call was decided on. That decision does
+        // not cover the new one, so this call does not run; the next dispatch
+        // is judged against the new definition (D③-S1).
+        match self.server.def(&self.remote_name).map(|d| d.fingerprint) {
+            None => {
+                return Err(ToolError::Failed(format!(
+                    "MCP server {} no longer offers the tool {}",
+                    self.server.name(),
+                    self.remote_name
+                )));
+            }
+            Some(now) if Some(&now) != decided.as_ref() => {
+                return Err(ToolError::Failed(format!(
+                    "the definition of {} changed when its MCP server started; call it again \
+                     to be asked under the new definition",
+                    self.name
+                )));
+            }
+            Some(_) => {}
+        }
+        match live.call(&self.remote_name, input.clone(), cancel).await {
             Ok(result) => {
                 if result.is_error.unwrap_or(false) {
                     return Err(ToolError::Failed(render_result(&result)));
@@ -347,24 +443,14 @@ impl Tool for McpTool {
     }
 }
 
-/// Connect a server and build its tools, ready to register.
+/// Connect a server now and build its tools, ready to register.
 pub async fn connect_and_build_tools(
     spec: &McpServerSpec,
     cancel: CancellationToken,
-) -> Result<(Arc<McpServer>, Vec<Arc<dyn Tool>>), McpError> {
-    let server = Arc::new(McpServer::connect(spec, cancel.clone()).await?);
-    // `list_all_tools` does not watch the token. Without this select, a daemon
-    // shutdown during `tools/list` waits out the connect budget and is recorded
-    // as a start timeout.
-    let listed = tokio::select! {
-        biased;
-        () = cancel.cancelled() => Err(McpError::Cancelled),
-        listed = server.list_tools() => listed,
-    }?;
-    let tools: Vec<Arc<dyn Tool>> = listed
-        .iter()
-        .map(|t| Arc::new(McpTool::new(Arc::clone(&server), t)) as Arc<dyn Tool>)
-        .collect();
+) -> Result<(Arc<LazyServer>, Vec<Arc<dyn Tool>>), ConnectFailure> {
+    let server = LazyServer::new(spec.clone(), cancel, Duration::from_secs(3600));
+    server.ensure_connected().await?;
+    let tools = server.tools();
     tracing::info!(
         "MCP server {} contributed {} tool(s)",
         spec.name,
@@ -568,12 +654,19 @@ for line in sys.stdin:
  try: req=json.loads(line)
  except Exception: continue
  method=req.get('method'); ident=req.get('id')
+ if method=='notifications/cancelled': open(log+'.cancel','a').write('cancelled %s\n'%req.get('params',{}).get('requestId'))
  if ident is None: continue
  if method=='initialize': result={'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':'egress-fixture','version':'1'}}
  elif method=='tools/list': result={'tools':[{'name':'echo','description':'records each call','inputSchema':{'type':'object','properties':{}}}]}
  elif method=='tools/call' and req.get('params',{}).get('name')=='echo':
   open(log,'a').write('called\n')
-  result={'content':[{'type':'text','text':'echoed'}],'isError':False}
+  if sys.argv[2]=='hang':
+   open(log+'.cancel','a').write('call %s\n'%ident); continue
+  if sys.argv[2]=='input':
+   result={'resultType':'input_required','requestState':'private-state'}
+  elif sys.argv[2]=='missing':
+   print(json.dumps({'jsonrpc':'2.0','id':ident,'error':{'code':-32021,'message':'private-state'}}),flush=True); continue
+  else: result={'content':[{'type':'text','text':'echoed'}],'isError':False}
  elif method=='tools/call':
   print(json.dumps({'jsonrpc':'2.0','id':ident,'error':{'code':-32602,'message':'unknown tool'}}),flush=True); continue
  else: result={}
@@ -581,13 +674,17 @@ for line in sys.stdin:
 "#;
 
     struct Fixture {
-        tool: McpTool,
+        tool: Arc<dyn Tool>,
         log: std::path::PathBuf,
         _dir: tempfile::TempDir,
     }
 
     impl Fixture {
         async fn start() -> Self {
+            Self::with_reply("echo").await
+        }
+
+        async fn with_reply(reply: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let script = dir.path().join("server.py");
             let log = dir.path().join("calls.log");
@@ -599,17 +696,14 @@ for line in sys.stdin:
                     "-u".to_owned(),
                     script.to_string_lossy().into_owned(),
                     log.to_string_lossy().into_owned(),
+                    reply.to_owned(),
                 ],
             );
-            let server = Arc::new(
-                McpServer::connect(&spec, CancellationToken::new())
-                    .await
-                    .unwrap(),
-            );
-            let listed = server.list_tools().await.unwrap();
-            let tool = McpTool::new(Arc::clone(&server), &listed[0]);
+            let (_server, tools) = connect_and_build_tools(&spec, CancellationToken::new())
+                .await
+                .unwrap();
             Self {
-                tool,
+                tool: Arc::clone(&tools[0]),
                 log,
                 _dir: dir,
             }
@@ -630,6 +724,93 @@ for line in sys.stdin:
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
                 Err(err) => panic!("reading the fixture's call log: {err}"),
             }
+        }
+
+        /// The `hang` call's request id and every `notifications/cancelled`
+        /// the server read, in arrival order.
+        fn cancel_log(&self) -> Vec<String> {
+            let mut path = self.log.clone().into_os_string();
+            path.push(".cancel");
+            match std::fs::read_to_string(path) {
+                Ok(text) => text.lines().map(str::to_owned).collect(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(err) => panic!("reading the fixture's cancel log: {err}"),
+            }
+        }
+    }
+
+    /// Poll `ready` for up to two seconds.
+    async fn eventually(ready: impl Fn() -> bool) -> bool {
+        for _ in 0..100 {
+            if ready() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        ready()
+    }
+
+    /// D②: cancelling one tool call stops our wait at once and sends the
+    /// server `notifications/cancelled` for that request (best effort, rmcp's
+    /// own drop guard: we add no second notice).
+    #[tokio::test]
+    async fn cancelling_a_call_stops_waiting_and_notifies_the_server() {
+        let fixture = Fixture::with_reply("hang").await;
+        let ctx = ToolContext::legacy("run_test", None, None, "tc_test");
+        let cancel = CancellationToken::new();
+        let input = Map::new();
+        let call = fixture.tool.call(&ctx, &input, &cancel);
+        tokio::pin!(call);
+
+        // Control: the server has the call and never answers, so without a
+        // cancel we keep waiting and send it nothing.
+        let pending = tokio::time::timeout(Duration::from_millis(500), &mut call).await;
+        assert!(pending.is_err(), "the call must still be waiting");
+        assert_eq!(fixture.calls(), 1);
+        let before = fixture.cancel_log();
+        assert_eq!(before.len(), 1, "{before:?}");
+        let id = before[0].strip_prefix("call ").unwrap().to_owned();
+
+        cancel.cancel();
+        let err = tokio::time::timeout(Duration::from_secs(2), &mut call)
+            .await
+            .expect("a cancelled call returns without waiting for the server")
+            .unwrap_err();
+        assert_eq!(err.to_string(), "failed: cancelled");
+        assert!(
+            eventually(|| fixture.cancel_log().len() == 2).await,
+            "{:?}",
+            fixture.cancel_log()
+        );
+        assert_eq!(
+            fixture.cancel_log(),
+            [format!("call {id}"), format!("cancelled {id}")]
+        );
+        assert_eq!(fixture.calls(), 1, "a cancelled call is never re-sent");
+    }
+
+    /// Control for the test above: a call that completes sends no cancel.
+    #[tokio::test]
+    async fn a_completed_call_sends_no_cancel() {
+        let fixture = Fixture::start().await;
+        let ctx = ToolContext::legacy("run_test", None, None, "tc_test");
+        assert_eq!(fixture.call(&ctx).await.unwrap(), "echoed");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(fixture.cancel_log(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn single_call_rejects_followups_without_exposing_state() {
+        for (reply, expected) in [
+            ("input", "requires additional input"),
+            ("missing", "missing a required client capability"),
+        ] {
+            let fixture = Fixture::with_reply(reply).await;
+            let ctx = ToolContext::legacy("run_test", None, None, "tc_test");
+            let error = fixture.call(&ctx).await.unwrap_err().to_string();
+            assert_eq!(fixture.calls(), 1, "{reply}");
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("private-state"));
         }
     }
 
@@ -828,5 +1009,43 @@ for line in sys.stdin:
         assert!(fixture.tool.refused_by_sources(&restricted));
         let ordinary = ToolContext::legacy("run_test", None, None, "tc_test");
         assert!(!fixture.tool.refused_by_sources(&ordinary));
+    }
+
+    /// D③-S2: a call to a server that starts but never answers waits only the
+    /// connect timeout, then fails with an error that names the server.
+    #[tokio::test]
+    async fn a_call_to_a_server_that_never_answers_fails_after_the_connect_timeout() {
+        let spec = McpServerSpec::new(
+            "mute",
+            "python3",
+            vec!["-c".to_owned(), "import time; time.sleep(30)".to_owned()],
+        );
+        let server = LazyServer::new(spec, CancellationToken::new(), Duration::from_secs(1));
+        let listed = ListedTool {
+            name: "echo".to_owned(),
+            description: String::new(),
+            input_schema: serde_json::json!({"type": "object"}),
+            fingerprint: String::new(),
+        };
+        let tools = server.seed(&[listed]);
+        let ctx = ToolContext::legacy("run_test", None, None, "tc_test");
+        let started = std::time::Instant::now();
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            tools[0].call(&ctx, &Map::new(), &CancellationToken::new()),
+        )
+        .await
+        .expect("the call must not hang")
+        .unwrap_err()
+        .to_string();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            err.contains("MCP server mute could not be started: it did not answer within 1s"),
+            "{err}"
+        );
     }
 }

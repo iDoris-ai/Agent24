@@ -42,7 +42,8 @@ pub struct BundledCatalog {
 }
 
 impl BundledCatalog {
-    /// Scan `Contents/Resources` beside this daemon.
+    /// Scan `Contents/Resources` beside this daemon, or the directory
+    /// [`BUNDLED_RESOURCES_ENV`] names when the executable is the service-mode copy.
     #[must_use]
     pub fn from_installer(policy: &Policy) -> Self {
         installer_resources_dir()
@@ -194,8 +195,40 @@ fn expected_package_name(dir: &Path) -> Option<&str> {
     }
 }
 
-fn installer_resources_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+/// Absolute directory of the app's `Contents/Resources`, recorded by
+/// `agent24 service install` into the LaunchAgent. The service-mode copy at
+/// `<data dir>/bin/agent24d` is outside the app, so the lookup beside the
+/// executable cannot see the domain packages shipped there.
+pub(crate) const BUNDLED_RESOURCES_ENV: &str = "AGENT24_BUNDLED_RESOURCES";
+
+/// `Contents/Resources` when this daemon runs from the app (`Resources/backend/`).
+/// Otherwise the absolute directory named by [`BUNDLED_RESOURCES_ENV`], when
+/// that directory exists. `None` when neither does.
+pub(crate) fn installer_resources_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.canonicalize().ok());
+    installer_resources_from(exe.as_deref(), std::env::var_os(BUNDLED_RESOURCES_ENV))
+}
+
+/// Pure form of [`installer_resources_dir`]. An environment value must be an
+/// absolute path to a directory that exists. The executable lookup wins when
+/// it names a real directory, so a stale snapshot cannot hide the app the
+/// process was actually started from.
+pub(crate) fn installer_resources_from(
+    exe: Option<&Path>,
+    env: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if let Some(dir) = exe.and_then(resources_dir_of).filter(|dir| dir.is_dir()) {
+        return Some(dir);
+    }
+    let dir = PathBuf::from(env?);
+    (dir.is_absolute() && dir.is_dir()).then_some(dir)
+}
+
+/// `Contents/Resources` for an executable already resolved to
+/// `Resources/backend/<name>`. Does not consult the environment.
+pub(crate) fn resources_dir_of(exe: &Path) -> Option<PathBuf> {
     let backend = exe.parent()?;
     if backend.file_name() != Some(std::ffi::OsStr::new("backend")) {
         return None;
@@ -395,6 +428,39 @@ impl LateBoard {
             .iter()
             .find(|surface| surface.name == name)
             .cloned()
+    }
+
+    /// The declared operations of the module whose namespace holds `path`,
+    /// startup rows and adopted rows alike (a late row replaces a startup row
+    /// of the same name, as in [`Self::reports`]). `None`: no such module, or
+    /// it declares none.
+    #[must_use]
+    pub(crate) fn module_operations(
+        &self,
+        startup: &[crate::domain::MountReport],
+        path: &str,
+    ) -> Option<crate::capabilities::ModuleOperations> {
+        let routed = |report: &&crate::domain::MountReport| {
+            path_in_namespace(path, &report.namespace)
+                && !matches!(
+                    report.outcome,
+                    crate::domain::MountOutcome::Refused(_)
+                        | crate::domain::MountOutcome::RefusedFor(..)
+                )
+        };
+        let inner = self.lock();
+        let report = inner.reports.values().find(routed).or_else(|| {
+            startup
+                .iter()
+                .filter(|report| !inner.reports.contains_key(&report.name))
+                .find(routed)
+        })?;
+        let table = report.d9.as_ref()?.operations.clone()?;
+        Some(crate::capabilities::ModuleOperations {
+            module: report.name.clone(),
+            namespace: report.namespace.clone(),
+            table,
+        })
     }
 
     #[must_use]
@@ -709,6 +775,7 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         Some((&state.store, &state.late_board.catalog())),
         adopted.current,
         &prior,
+        &state.identity,
     )
     .await;
     let granted = report.granted.clone();
@@ -1057,6 +1124,47 @@ mod tests {
         let _app = nest_unmounted(Router::new(), &startup, &board);
         assert!(!board.has_slot("sin90"));
         assert!(board.has_slot("documents"));
+    }
+
+    /// The service-mode binary sits at `<data>/bin/agent24d`, not
+    /// `Resources/backend/`. Domain packages are visible only when the
+    /// LaunchAgent names the app's resources directory with an absolute path.
+    #[test]
+    fn service_mode_copy_finds_resources_only_through_the_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let resources = dir.path().join("Agent24.app/Contents/Resources");
+        std::fs::create_dir_all(resources.join("backend")).unwrap();
+        let app_daemon = resources.join("backend/agent24d");
+        let service_daemon = dir.path().join("data/bin/agent24d");
+
+        assert_eq!(
+            installer_resources_from(Some(&app_daemon), None).as_deref(),
+            Some(resources.as_path())
+        );
+        assert_eq!(installer_resources_from(Some(&service_daemon), None), None);
+        assert_eq!(
+            installer_resources_from(Some(&service_daemon), Some(resources.clone().into()))
+                .as_deref(),
+            Some(resources.as_path())
+        );
+        let other = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(
+            installer_resources_from(Some(&app_daemon), Some(other.clone().into())).as_deref(),
+            Some(resources.as_path())
+        );
+        for env in ["Resources", "/nonexistent/Resources", ""] {
+            assert_eq!(
+                installer_resources_from(Some(&service_daemon), Some(env.into())),
+                None,
+                "{env:?}"
+            );
+        }
+        std::fs::remove_dir_all(&resources).unwrap();
+        assert_eq!(
+            installer_resources_from(Some(&app_daemon), Some(other.clone().into())).as_deref(),
+            Some(other.as_path())
+        );
     }
 
     #[test]
@@ -1452,6 +1560,10 @@ spawn:
             ),
             trampoline: shell_trampoline(tmp.path()),
             timings: agent24_os_proto::supervisor::Timings {
+                // Pass means the handshake reached Running. This ceiling only
+                // stops a module that never speaks; the production 10s would
+                // count a slow python start on a loaded machine as a crash.
+                startup: std::time::Duration::from_secs(120),
                 stop_grace: std::time::Duration::from_secs(1),
                 ..agent24_os_proto::supervisor::Timings::default()
             },

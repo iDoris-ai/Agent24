@@ -119,19 +119,40 @@ function clip(value: string): string {
   return value.length > MAX_FIELD ? `${value.slice(0, MAX_FIELD)}…` : value
 }
 
+// Only the fixed shutdown summaries from elevation_summaries.rs describe a
+// restart. Older daemons and unknown reasons get the ordinary stop warning.
+function servicePrompt(challenge: PresenceChallenge, t: typeof mt, modules: readonly string[]) {
+  if (challenge.operation !== 'shutdown') return null
+  const kind = challenge.requester.kind
+  if (kind === 'cli') return { message: t('presence.cliStop'), detail: t('presence.stopDetail') }
+  if (kind !== 'desktop') return null
+  const matches = (purpose: string) => challenge.summary.endsWith(
+    ` wants to: restart the Agent24 background service to ${purpose} (running work stops)`,
+  )
+  const detail = t('presence.restartDetail')
+  if (matches('update built-in modules')) {
+    const names = modules.flatMap(id => id === 'documents' ? [t('presence.documents')] : id === 'sin90' ? ['Sin90'] : [])
+    return { message: t('presence.modules', { modules: names.length ? t('presence.moduleNames', { names: names.join(', ') }) : '' }), detail }
+  }
+  if (matches('upgrade the service')) return { message: t('presence.upgrade'), detail }
+  if (matches('apply the saved model source')) return { message: t('presence.model'), detail }
+  return { message: t('presence.stop'), detail: t('presence.stopDetail') }
+}
+
 /** The native box for a challenge, from the daemon's own text; Deny is the
  * default and the cancel answer. Shared with the service mode's presence
  * connection (M5 B3). */
-export function presenceDialogOptions(challenge: PresenceChallenge, t: typeof mt): PresenceDialogOptions {
+export function presenceDialogOptions(challenge: PresenceChallenge, t: typeof mt, modules: readonly string[] = []): PresenceDialogOptions {
+  const service = servicePrompt(challenge, t, modules)
   return {
     type: 'question',
     title: t('presence.title'),
-    message: t('presence.message', {
+    message: service?.message ?? t('presence.message', {
       requester: requesterLabel(challenge.requester, t),
       pid: challenge.requester.pid,
       operation: clip(challenge.operation),
     }),
-    detail: t('presence.detail', { summary: clip(challenge.summary) }),
+    detail: service?.detail ?? t('presence.detail', { summary: clip(challenge.summary) }),
     buttons: [t('presence.allow'), t('presence.deny')],
     // Deny is both the default and the cancel (Esc / closed) answer.
     defaultId: 1,

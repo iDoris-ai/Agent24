@@ -1,19 +1,19 @@
 //! `GET /api/v1/components` and `POST /api/v1/components/{id}/report` (ADR-038 D5, C3a).
 //!
-//! One status model for every component. The daemon reads the sources it owns (iDoris, the
+//! One status model for every component. The daemon reads the sources it owns (the
 //! Hyphae daemon, attached modules, the Documents package, other domain OS modules, Knowledge,
-//! configured MCP servers and Ark). Only Open Design and WeKnora Lite accept desktop
-//! reports. WeKnora Lite has no reporter yet, so that row reads `not_reported`.
-//! The old status routes stay as they are and are not called from here; for iDoris, Hyphae,
-//! attached modules and Documents this route reads the same objects (`IdorisHost`, the comm
-//! daemon supervisor, `AttachRegistry`, `os_reports` + `module_status`) at request time.
+//! configured MCP servers and the resident locks). Only ids the identity directory reserves as
+//! desktop-reported accept desktop reports (WeKnora Lite today). WeKnora Lite has no reporter
+//! yet, so that row reads `not_reported`.
+//! The old status routes stay as they are and are not called from here; for Hyphae,
+//! attached modules and Documents this route reads the same objects (the comm daemon
+//! supervisor, `AttachRegistry`, `os_reports` + `module_status`) at request time.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use agent24_domain::http::{error_response, read_body_or_response};
-use agent24_idoris::idoris_host::{Action, State as IdorisState};
 use agent24_os_proto::drain::DrainState;
 use agent24_os_proto::supervisor::Status as Supervised;
 use axum::Json;
@@ -30,19 +30,25 @@ use crate::comm_routes::BuildMark;
 use crate::component_activation::ModuleReading;
 use crate::domain::{MountOutcome, MountReport};
 use crate::server::AppState;
+use agent24_components::identity::{IdentityDirectory, OriginKind};
 use agent24_components::{ComponentState, Form};
 use agent24_protocol::state_file::AuthMode;
 
-mod documents_catalog;
+pub(crate) mod content;
+mod package_catalog;
 
 /// A desktop report is believed for this long. The desktop re-sends on a timer (C3b), so a
 /// silent desktop (crashed, quit) reads as "not reporting" rather than as a stale `ready`.
 /// There is no connection to watch: the report is a plain HTTP POST.
 pub const REPORT_TTL: Duration = Duration::from_secs(90);
-/// Single definition is [`agent24_attach::attached::BUILTIN_COMPONENT_IDS`].
-pub(crate) use agent24_attach::attached::BUILTIN_COMPONENT_IDS;
-/// Components whose state the desktop owns. Anything else is the daemon's to say.
-const DESKTOP_OWNED: &[&str] = &["open-design", "weknora-lite"];
+/// Whether the desktop owns this component's state: the identity directory
+/// reserves `id` for a desktop-reported instance. Anything else is the daemon's
+/// to say.
+fn desktop_owned(identity: &IdentityDirectory, id: &str) -> bool {
+    identity
+        .reserved(id)
+        .is_some_and(|entry| entry.origin.kind() == OriginKind::DesktopReported)
+}
 
 #[derive(Serialize, Clone)]
 pub struct Provide {
@@ -149,15 +155,28 @@ fn isolation_here(class: ComponentClass) -> Isolation {
     component_isolation(class, cfg!(target_os = "macos"))
 }
 
-/// Operations in the consent fingerprint. Documents uses the catalog.
-/// Every other package has none. Mount, show, and grant all call this.
+/// Operations in the consent fingerprint. A package with a compiled-in catalog
+/// uses the catalog's. Every other package has none. Mount, show, and grant all
+/// call this.
 pub(crate) fn kernel_consent_operations(name: &str) -> Vec<String> {
-    if name != "documents" {
-        return Vec::new();
-    }
-    documents_catalog::DocumentsCatalog::embedded()
+    package_catalog::PackageCatalog::embedded(name)
         .map(|catalog| catalog.requires.operations)
         .unwrap_or_default()
+}
+
+/// The reserved domain packages whose catalog is compiled into the daemon
+/// (COMPONENT-SPEC-v1 甲.4): a `Package` reservation in the identity directory
+/// plus an entry `has_catalog` finds. Each gets the row [`package_item`] builds.
+fn builtin_packages(identity: &IdentityDirectory, has_catalog: impl Fn(&str) -> bool) -> Vec<&str> {
+    identity
+        .ids_with_origin(OriginKind::Package)
+        .into_iter()
+        .filter(|id| has_catalog(id))
+        .collect()
+}
+
+fn has_embedded_catalog(id: &str) -> bool {
+    crate::component_manifest::package_catalog_text(id).is_some()
 }
 
 /// OS package classification. A name with no recorded team is `None` on
@@ -177,8 +196,9 @@ fn kernel_consent_of(state: &AppState, name: &str) -> crate::kernel_consent::Ker
 }
 
 /// The declaration the consent card and `GET /components` both fingerprint.
-/// Documents uses the catalog's operations (and its kernel when no manifest
-/// was read). Other packages use the mounted D9 kernel and no operations.
+/// A built-in package ([`builtin_packages`]) uses its catalog's operations (and
+/// its kernel when no manifest was read). Other packages use the mounted D9
+/// kernel and no operations.
 pub(crate) struct OsKernelDeclaration {
     pub kernel: Vec<String>,
     pub operations: Vec<String>,
@@ -200,11 +220,9 @@ pub(crate) fn os_kernel_declaration(state: &AppState, name: &str) -> Option<OsKe
         team.as_deref(),
         cfg!(target_os = "macos"),
     ) == crate::kernel_consent::KernelConsentClass::Exempt;
-    if name == "documents" {
-        let catalog = documents_catalog::DocumentsCatalog::embedded().ok();
-        let report = reports
-            .iter()
-            .find(|report| report.name == "documents" && !squats_builtin_name(&report.outcome));
+    if builtin_packages(&state.identity, has_embedded_catalog).contains(&name) {
+        let catalog = package_catalog::PackageCatalog::embedded(name).ok();
+        let report = package_report(&reports, name);
         let kernel = if let Some(d9) = report.and_then(|report| report.d9.as_ref()) {
             d9.requires_kernel.clone()
         } else {
@@ -281,6 +299,14 @@ pub struct Item {
     /// the declaration, the ceiling, and that record.
     #[serde(skip_serializing_if = "Option::is_none")]
     kernel_consent: Option<crate::kernel_consent::KernelConsentClass>,
+    /// Where the component serves its own interface, while it is ready and its lock
+    /// declares one. The host, and a shell that may `ensure` components.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ui: Option<agent24_components::resident::UiAddress>,
+    /// How far an install is, while `installing`. Both audiences: phase and byte
+    /// counts only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<agent24_components::resident::InstallProgress>,
 }
 
 /// What a non-host audience sees in capability mode (see [`sees_everything`]): the fields are
@@ -292,6 +318,11 @@ struct Redacted<'a> {
     state: ComponentState,
     provides: &'a [Provide],
     isolation: Isolation,
+    /// Only for a caller that may `ensure` components (see [`sees_ui`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ui: Option<&'a agent24_components::resident::UiAddress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<agent24_components::resident::InstallProgress>,
 }
 
 impl Item {
@@ -310,6 +341,8 @@ impl Item {
             denied: Vec::new(),
             isolation: isolation_here(class_of(form)),
             kernel_consent: None,
+            ui: None,
+            progress: None,
         }
     }
     fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
@@ -332,13 +365,15 @@ impl Item {
             })
             .collect()
     }
-    fn redacted(&self) -> Redacted<'_> {
+    fn redacted(&self, ui: bool) -> Redacted<'_> {
         Redacted {
             id: &self.id,
             version: self.version.as_deref(),
             state: self.state,
             provides: &self.provides,
             isolation: self.isolation,
+            ui: self.ui.as_ref().filter(|_| ui),
+            progress: self.progress,
         }
     }
 
@@ -442,48 +477,22 @@ fn kernel_from_mount(
 }
 
 /// `{components: [...]}`, full or redacted as [`sees_everything`] decided for this request.
+#[cfg(test)]
 fn render(items: &[Item], full: bool) -> Value {
+    render_for(items, full, false)
+}
+
+/// `ui`: whether a redacted view still carries each component's `ui.url`.
+fn render_for(items: &[Item], full: bool, ui: bool) -> Value {
     let components = if full {
         serde_json::to_value(items)
     } else {
-        serde_json::to_value(items.iter().map(Item::redacted).collect::<Vec<_>>())
+        serde_json::to_value(items.iter().map(|i| i.redacted(ui)).collect::<Vec<_>>())
     };
     json!({ "components": components.unwrap_or(Value::Null) })
 }
 
 // ---- mappings from the states that existed before D5 ----------------------------------
-
-/// iDoris's lifecycle state. D5's table does not list it; the same definitions apply. An
-/// install in flight is `installing` whatever the stored state says.
-fn from_idoris(
-    state: IdorisState,
-    installing: bool,
-    error: Option<agent24_idoris::idoris_host::Code>,
-) -> (ComponentState, Option<&'static str>) {
-    use ComponentState as S;
-    if installing {
-        return (S::Installing, None);
-    }
-    match state {
-        IdorisState::NotInstalled => (S::Absent, None),
-        IdorisState::NotConfigured => (S::Installed, Some("not_configured")),
-        IdorisState::Stopped => (S::Stopped, None),
-        IdorisState::Starting => (S::Starting, None),
-        IdorisState::Degraded => (S::Degraded, Some("idoris_recovering")),
-        IdorisState::Running => (S::Ready, None),
-        // `ContractMismatch` comes from the supervisor's `/health` check as a whole: a wrong
-        // contract version, but also a wrong `service`, an empty `instance_id` or dev-no-key.
-        // Each means the installed binary is not the one this daemon can drive, so all are
-        // `incompatible` rather than a crash.
-        IdorisState::Failed
-            if error == Some(agent24_idoris::idoris_host::Code::ContractMismatch) =>
-        {
-            (S::Incompatible, Some("component_contract_mismatch"))
-        }
-        IdorisState::Failed => (S::Failed, None),
-        IdorisState::InstanceConflict => (S::Failed, Some("instance_conflict")),
-    }
-}
 
 /// D5's `DrainState` rows, exactly.
 fn from_drain(state: DrainState) -> ComponentState {
@@ -629,46 +638,6 @@ fn apply_hyphae_runtime(
 
 // ---- sources ---------------------------------------------------------------------------
 
-async fn idoris_item(state: &AppState) -> Item {
-    let provides = Item::provides_of(&agent24_idoris::IdorisLock::embedded().to_component());
-    let item = Item::new("idoris", Form::Resident, ComponentState::Absent);
-    let Some(host) = state.idoris_host.as_ref() else {
-        return item.with(|i| {
-            i.provides = provides;
-            i.detail = Some(json!({"core": true, "uninstallable": false}));
-            if state.idoris_unavailable {
-                i.state = ComponentState::Failed;
-                i.reason = Some("persistence_failed".into());
-            }
-        });
-    };
-    let status = host.status().await;
-    let installing = match &status.current_operation {
-        Some(id) => host
-            .operation(id)
-            .await
-            .is_ok_and(|op| op.action == Action::Install),
-        None => false,
-    };
-    let (mapped, reason) = from_idoris(status.state, installing, status.last_error);
-    item.with(|i| {
-        i.provides = provides;
-        i.state = mapped;
-        i.version = status.version.clone();
-        i.reason = reason.map(str::to_owned).or_else(|| {
-            status
-                .last_error
-                .and_then(|c| serde_json::to_value(c).ok()?.as_str().map(str::to_owned))
-        });
-        i.detail = Some(json!({
-            "core": true, "uninstallable": false,
-            "data_port": status.data_port, "admin_port": status.admin_port,
-            "roles": status.roles, "current_operation": status.current_operation,
-            "migration_pending": status.migration_pending,
-        }));
-    })
-}
-
 fn hyphae_item(state: &AppState) -> Item {
     // C1b: contract and provides come from the embedded schema-2 lock (ADR-038 §7.4).
     let lock = match crate::hyphae_install::HyphaeLock::embedded() {
@@ -682,6 +651,7 @@ fn hyphae_item(state: &AppState) -> Item {
             .with(|i| i.reason = Some("lock_invalid".into()));
         }
     };
+    let contract = lock.contract();
     let lock = lock.component();
     let kernel = kernel_without_channel(&lock.requires.kernel, &lock.requires.operations);
     let item = Item::new(
@@ -692,8 +662,8 @@ fn hyphae_item(state: &AppState) -> Item {
     .with(|i| {
         i.provides = Item::provides_of(lock);
         i.detail = Some(json!({"contract": {
-            "name": lock.contract.name, "major": lock.contract.major,
-            "min_minor": lock.contract.min_minor,
+            "name": contract.name, "major": contract.major,
+            "min_minor": contract.min_minor,
         }}));
         i.set_kernel(kernel);
     });
@@ -749,17 +719,26 @@ fn attach_state(
 }
 
 fn attach_items(state: &AppState) -> Vec<Item> {
-    attach_items_from(state.attach_registry.snapshot())
+    attach_items_from(state.attach_registry.snapshot(), &state.identity)
 }
 
-fn attach_items_from(mut modules: Vec<agent24_attach::attach_registry::AttachSnap>) -> Vec<Item> {
+fn attach_items_from(
+    mut modules: Vec<agent24_attach::attach_registry::AttachSnap>,
+    identity: &IdentityDirectory,
+) -> Vec<Item> {
     // D9 has no catalog for an attached module: no component lock (D2 does
     // not apply), `kernel_capabilities` are `requires` (ADR-039 §4), and
     // `docs/capabilities/REGISTRY.md` is C7. `provides` stays empty.
     modules.sort_by(|a, b| a.name.cmp(&b.name));
     modules
         .into_iter()
-        .filter(|module| !BUILTIN_COMPONENT_IDS.contains(&module.name.as_str()))
+        // A record under an id reserved for another origin (stored before the
+        // rule) is hidden. An id reserved for an attached module is that module.
+        .filter(|module| {
+            identity
+                .reserved(&module.name)
+                .is_none_or(|entry| entry.origin.kind() == OriginKind::Attach)
+        })
         .map(|module| {
             let (mapped, reason) = attach_state(module.disabled, module.drain);
             // A user-disabled module stays `stopped`. The mismatch is kept
@@ -796,39 +775,12 @@ fn attach_items_from(mut modules: Vec<agent24_attach::attach_registry::AttachSna
         .collect()
 }
 
-/// Documents runs as a supervised out-of-process domain OS (`domain-os.yml`:
-/// `impl_kind: out_of_process_provider`). D5's 常驻型 uses the whole state set,
-/// so the form is [`Form::Resident`]. The supervisor's starting, ready,
-/// stopping and stopped readings all belong to that set.
-fn documents_form() -> Form {
+/// A built-in package runs as a supervised out-of-process domain OS
+/// (`domain-os.yml`: `impl_kind: out_of_process_provider`). D5's 常驻型 uses the
+/// whole state set, so the form is [`Form::Resident`]. The supervisor's
+/// starting, ready, stopping and stopped readings all belong to that set.
+fn builtin_package_form() -> Form {
     Form::Resident
-}
-
-/// Mount outcome plus the supervisor's live status. The state is D5's; the
-/// catalog does not choose it.
-fn documents_mapped(
-    outcome: &MountOutcome,
-    live: Option<&Supervised>,
-) -> (ComponentState, Option<&'static str>, Option<String>) {
-    match (outcome, live) {
-        (MountOutcome::Mounted, Some(status)) => {
-            let (state, reason) = from_supervised(status);
-            (state, reason, None)
-        }
-        (MountOutcome::Mounted, None) => (ComponentState::Ready, None, None),
-        (MountOutcome::Disabled, _) => (ComponentState::Stopped, Some("disabled"), None),
-        (MountOutcome::Degraded(why), _) => {
-            (ComponentState::Failed, Some("degraded"), Some(why.clone()))
-        }
-        (MountOutcome::Refused(why), _) => {
-            (ComponentState::Failed, Some("refused"), Some(why.clone()))
-        }
-        (MountOutcome::RefusedFor(reason, why), _) => (
-            ComponentState::Failed,
-            Some(reason.code()),
-            Some(why.clone()),
-        ),
-    }
 }
 
 /// Fill provides from the catalog and check it against what the mount report
@@ -849,9 +801,9 @@ fn documents_mapped(
 ///
 /// A missing or broken catalog leaves the state alone and the provides empty:
 /// listing components must not panic because the JSON failed to parse.
-fn apply_documents_catalog(
+fn apply_package_catalog(
     item: &mut Item,
-    catalog: Result<documents_catalog::DocumentsCatalog, documents_catalog::CatalogError>,
+    catalog: Result<package_catalog::PackageCatalog, package_catalog::CatalogError>,
     report: Option<&MountReport>,
 ) {
     match catalog {
@@ -889,7 +841,7 @@ fn apply_documents_catalog(
             }
         }
         Err(err) => {
-            tracing::warn!(%err, "documents component catalog is unusable; provides left empty");
+            tracing::warn!(%err, id = %item.id, "component catalog is unusable; provides left empty");
             if item.reason.is_none() {
                 item.reason = Some("catalog_invalid".into());
             }
@@ -898,25 +850,33 @@ fn apply_documents_catalog(
 }
 
 #[cfg(test)]
-fn documents_from(
+fn package_from(
+    id: &str,
     report: Option<&MountReport>,
     live: Option<&Supervised>,
-    catalog: Result<documents_catalog::DocumentsCatalog, documents_catalog::CatalogError>,
+    catalog: Result<package_catalog::PackageCatalog, package_catalog::CatalogError>,
 ) -> Item {
-    documents_shown(report, report.map(|report| &report.outcome), live, catalog)
+    package_shown(
+        id,
+        report,
+        report.map(|report| &report.outcome),
+        live,
+        catalog,
+    )
 }
 
-fn documents_shown(
+fn package_shown(
+    id: &str,
     report: Option<&MountReport>,
     outcome: Option<&MountOutcome>,
     live: Option<&Supervised>,
-    catalog: Result<documents_catalog::DocumentsCatalog, documents_catalog::CatalogError>,
+    catalog: Result<package_catalog::PackageCatalog, package_catalog::CatalogError>,
 ) -> Item {
-    let mut item = Item::new("documents", documents_form(), ComponentState::Absent);
+    let mut item = Item::new(id, builtin_package_form(), ComponentState::Absent);
     let effective = outcome.or(report.map(|report| &report.outcome));
     if let Some(report) = report {
         let outcome = effective.unwrap_or(&report.outcome);
-        let (mapped, reason, detail) = documents_mapped(outcome, live);
+        let (mapped, reason, detail) = os_mapped(outcome, live);
         item.state = mapped;
         item.version = Some(report.version.clone());
         item.reason = reason.map(str::to_owned);
@@ -935,7 +895,7 @@ fn documents_shown(
         .map(|report| report.granted.clone())
         .unwrap_or_default();
     let mounted = effective.is_some_and(|outcome| matches!(outcome, MountOutcome::Mounted));
-    apply_documents_catalog(&mut item, catalog, report);
+    apply_package_catalog(&mut item, catalog, report);
     // D9 missing: keep the catalog as `declared` (the two sources stay).
     // Do not run a ceiling and do not invent denials — the manifest was
     // not read. A present D9 uses the mount outcome, and `no_channel` only
@@ -964,57 +924,51 @@ fn documents_shown(
         }
         None => {}
     }
-    // Documents is the out-of-process package (`domain-os.yml` spawn), including
+    // A built-in package is out of process (`domain-os.yml` spawn), including
     // the row shown when nothing is mounted.
     item.isolation = isolation_here(ComponentClass::OsModule);
     item
 }
 
-/// The capability ids in the compiled-in Documents D9 catalog (`component.json`).
-/// Empty when the catalog is unusable, which makes every declared id reserved.
-pub(crate) fn documents_provide_ids() -> Vec<String> {
-    documents_catalog::DocumentsCatalog::embedded()
-        .map(|catalog| catalog.into_provides().into_iter().map(|p| p.id).collect())
-        .unwrap_or_default()
-}
-
-/// The Documents package. State comes from the mount report and its supervisor.
-/// Not mounted at all is `absent`. Provides and version come from the D9 catalog.
-fn documents_item(state: &AppState, reports: &[MountReport]) -> Item {
+/// A built-in package ([`builtin_packages`]). State comes from the mount report
+/// and its supervisor. Not mounted at all is `absent`. Provides and version come
+/// from the D9 catalog.
+fn package_item(
+    state: &AppState,
+    reports: &[MountReport],
+    id: &str,
+    catalog: Result<package_catalog::PackageCatalog, package_catalog::CatalogError>,
+) -> Item {
     // A package that only borrowed the name (refused as `reserved_component_name`)
-    // is not Documents; it is listed on its own row by `os_module_items`.
-    let report = documents_report(reports);
+    // is not this package; it is listed on its own row by `os_module_items`.
+    let report = package_report(reports, id);
     let outcome = report.map(|report| state.os_outcome(&report.name, &report.outcome));
-    let reading = report.and_then(|_| state.live_module_status("documents"));
+    let reading = report.and_then(|_| state.live_module_status(id));
     let live = match &reading {
         Some(ModuleReading::Status(status)) => Some(status),
         _ => None,
     };
-    let mut item = documents_shown(
-        report,
-        outcome.as_ref(),
-        live,
-        documents_catalog::DocumentsCatalog::embedded(),
-    );
+    let mut item = package_shown(id, report, outcome.as_ref(), live, catalog);
     if matches!(reading, Some(ModuleReading::Standby))
         && matches!(outcome, Some(MountOutcome::Mounted))
     {
         item.state = ComponentState::Installed;
         item.reason = Some("standby".to_owned());
     }
-    item.kernel_consent = Some(kernel_consent_of(state, "documents"));
+    item.kernel_consent = Some(kernel_consent_of(state, id));
     item
 }
 
-/// Domain OS and in-process modules other than the builtins. Documents stays
-/// on [`documents_item`]. The state map is the same one Documents uses.
+/// Mount outcome plus the supervisor's live status, for domain OS and
+/// in-process modules and for the built-in packages ([`package_item`]). The
+/// state is D5's; a catalog does not choose it.
 fn os_mapped(
     outcome: &MountOutcome,
-    live: Option<Supervised>,
+    live: Option<&Supervised>,
 ) -> (ComponentState, Option<&'static str>, Option<String>) {
     match (outcome, live) {
         (MountOutcome::Mounted, Some(status)) => {
-            let (state, reason) = from_supervised(&status);
+            let (state, reason) = from_supervised(status);
             (state, reason, None)
         }
         (MountOutcome::Mounted, None) => (ComponentState::Ready, None, None),
@@ -1048,16 +1002,21 @@ fn is_refused(outcome: &MountOutcome) -> bool {
     )
 }
 
-/// The report [`documents_item`] describes: the first one named `documents`
-/// that is not a name squatter.
-fn documents_report(reports: &[MountReport]) -> Option<&MountReport> {
+/// The report [`package_item`] describes: the first one named `id` that is not
+/// a name squatter.
+fn package_report<'a>(reports: &'a [MountReport], id: &str) -> Option<&'a MountReport> {
     reports
         .iter()
-        .find(|r| r.name == "documents" && !squats_builtin_name(&r.outcome))
+        .find(|r| r.name == id && !squats_builtin_name(&r.outcome))
 }
 
-fn os_module_items(state: &AppState, reports: &[MountReport]) -> Vec<Item> {
-    let documents = documents_report(reports).map(std::ptr::from_ref);
+/// `packages` are the built-in packages, whose own reports are on their own rows.
+fn os_module_items(state: &AppState, reports: &[MountReport], packages: &[&str]) -> Vec<Item> {
+    let own: Vec<*const MountReport> = packages
+        .iter()
+        .filter_map(|id| package_report(reports, id))
+        .map(std::ptr::from_ref)
+        .collect();
     let mut reports: Vec<_> = reports
         .iter()
         // A refused package keeps its row even when it carries a builtin name
@@ -1065,8 +1024,8 @@ fn os_module_items(state: &AppState, reports: &[MountReport]) -> Vec<Item> {
         // is never invisible; `dedupe_component_ids` makes its id unique. The
         // builtin's own report is not listed twice.
         .filter(|r| {
-            !BUILTIN_COMPONENT_IDS.contains(&r.name.as_str())
-                || (is_refused(&r.outcome) && documents != Some(std::ptr::from_ref(*r)))
+            !state.identity.is_reserved(&r.name)
+                || (is_refused(&r.outcome) && !own.contains(&std::ptr::from_ref(*r)))
         })
         .collect();
     reports.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1079,7 +1038,7 @@ fn os_module_items(state: &AppState, reports: &[MountReport]) -> Vec<Item> {
                 Some(ModuleReading::Standby) if matches!(outcome, MountOutcome::Mounted) => {
                     (ComponentState::Installed, Some("standby"), None)
                 }
-                Some(ModuleReading::Status(status)) => os_mapped(&outcome, Some(status.clone())),
+                Some(ModuleReading::Status(status)) => os_mapped(&outcome, Some(status)),
                 _ => os_mapped(&outcome, None),
             };
             let d9 = report.d9.as_ref();
@@ -1152,13 +1111,51 @@ fn os_module_items(state: &AppState, reports: &[MountReport]) -> Vec<Item> {
                 if let Some(message) = message {
                     detail["message"] = json!(message);
                 }
-                if BUILTIN_COMPONENT_IDS.contains(&report.name.as_str()) {
+                if state.identity.is_reserved(&report.name) {
                     detail["package"] = json!(report.name);
                 }
                 i.detail = Some(detail);
             })
         })
         .collect()
+}
+
+/// `POST /api/v1/components/{id}/discover` (D③-S3): have the MCP server behind
+/// component `id` list its tools again. Returns at once with 202; progress is
+/// the row's state in `GET /api/v1/components` (`starting`, then `ready` or
+/// `failed`). `started` is false when a start or discovery was already under
+/// way, which is left to finish instead of starting a second process.
+pub async fn discover(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    use crate::mcp::DiscoverOutcome;
+    let started = match state.mcp_roster.discover(&id) {
+        DiscoverOutcome::Started => true,
+        DiscoverOutcome::AlreadyRunning => false,
+        DiscoverOutcome::Disabled => {
+            return error_response(
+                StatusCode::CONFLICT,
+                "component_invalid_state",
+                "This MCP server is disabled in mcp.json",
+            );
+        }
+        DiscoverOutcome::NotFound => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "No configured MCP server has this component id",
+            );
+        }
+    };
+    let current = state
+        .mcp_roster
+        .records()
+        .into_iter()
+        .find(|r| r.id == id)
+        .map(|r| r.state);
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({ "id": id, "state": current, "started": started })),
+    )
+        .into_response()
 }
 
 /// Configured MCP servers. One provide per legal id, tools from `tools/list`.
@@ -1236,8 +1233,8 @@ async fn knowledge_item(
     })
 }
 
-/// A sidecar the desktop owns and reports (Open Design; the local knowledge
-/// base's WeKnora Lite, KB-LITE-02).
+/// A sidecar the desktop owns and reports (the local knowledge base's WeKnora
+/// Lite, KB-LITE-02).
 fn desktop_item(state: &AppState, id: &str, now: Instant) -> Item {
     let item = Item::new(id, Form::Sidecar, ComponentState::Absent);
     match state.component_reports.current(id, now) {
@@ -1264,30 +1261,42 @@ fn resident_items(state: &AppState) -> Vec<Item> {
                 i.version = Some(status.version);
                 i.reason = status.reason;
                 i.detail = status.port.map(|port| json!({ "port": port }));
-                if let Some(lock) = component.release_lock() {
-                    i.provides = Item::provides_of(lock);
-                }
+                i.ui = status.ui;
+                i.progress = status.progress;
+                i.provides = Item::provides_of(component.lock());
             })
         })
+        // A resident lock with no asset for this platform is listed, not hidden.
+        .chain(state.resident_components.unsupported().map(|id| {
+            Item::new(id, Form::Resident, ComponentState::Absent)
+                .with(|i| i.reason = Some("platform_unsupported".into()))
+        }))
         .collect()
 }
 
 async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
-    let mut items = vec![idoris_item(state).await, hyphae_item(state)];
+    let mut items = vec![hyphae_item(state)];
     items.extend(attach_items(state));
     let reports = state.late_board.reports(&state.os_reports);
-    items.push(documents_item(state, &reports));
-    items.extend(os_module_items(state, &reports));
+    let packages = builtin_packages(&state.identity, has_embedded_catalog);
+    items.extend(packages.iter().map(|id| {
+        package_item(
+            state,
+            &reports,
+            id,
+            package_catalog::PackageCatalog::embedded(id),
+        )
+    }));
+    items.extend(os_module_items(state, &reports, &packages));
     items.push(knowledge_item(&state.knowledge_host, now).await);
-    items.push(desktop_item(state, "open-design", now));
-    items.push(desktop_item(state, "weknora-lite", now));
+    items.extend(
+        state
+            .identity
+            .ids_with_origin(OriginKind::DesktopReported)
+            .into_iter()
+            .map(|id| desktop_item(state, id, now)),
+    );
     items.extend(resident_items(state));
-    if state.resident_components.get("ark").is_none() {
-        items.push(
-            Item::new("ark", Form::Resident, ComponentState::Absent)
-                .with(|i| i.reason = Some("platform_unsupported".into())),
-        );
-    }
     items.extend(mcp_items(state));
     dedupe_component_ids(&mut items);
     overlay_kernel_consent(state, &mut items).await;
@@ -1366,7 +1375,9 @@ impl agent24_agent::SkillProviderSource for ComponentProviders<'_> {
             .await;
         items
             .iter()
-            .filter(|item| item.state == ComponentState::Ready)
+            // Degraded still serves: a call it cannot take yet is answered by the
+            // provider itself ("starting"), as for a direct model call (SW-4).
+            .filter(|item| matches!(item.state, ComponentState::Ready | ComponentState::Degraded))
             .filter(|item| {
                 item.provides
                     .iter()
@@ -1401,6 +1412,16 @@ fn sees_everything(mode: AuthMode, authorization: Option<&Authorization>) -> boo
     }
 }
 
+/// A component's `ui.url` goes to whoever may `ensure` components: the host and
+/// first-party shells. Bridge roles and module tokens are not issued that operation.
+fn sees_ui(authorization: Option<&Authorization>) -> bool {
+    authorization.is_some_and(|a| {
+        a.claims
+            .allowed_operations
+            .contains(&crate::capabilities::Operation::ComponentEnsure)
+    })
+}
+
 /// Host JSON of `GET /api/v1/components`, for tests that drive enable and then
 /// read the row the desktop reads.
 #[cfg(test)]
@@ -1412,8 +1433,10 @@ pub async fn list(
     State(state): State<AppState>,
     authorization: Option<Extension<Authorization>>,
 ) -> Response {
-    let full = sees_everything(state.auth_mode, authorization.as_ref().map(|e| &e.0));
-    Json(render(&collect(&state, Instant::now()).await, full)).into_response()
+    let authorization = authorization.as_ref().map(|e| &e.0);
+    let full = sees_everything(state.auth_mode, authorization);
+    let ui = sees_ui(authorization);
+    Json(render_for(&collect(&state, Instant::now()).await, full, ui)).into_response()
 }
 
 // ---- the desktop's report --------------------------------------------------------------
@@ -1483,7 +1506,7 @@ impl ComponentReports {
         body: ReportBody,
         now: Instant,
     ) -> Result<Option<(ComponentState, ComponentState)>, ReportError> {
-        if !DESKTOP_OWNED.contains(&id) {
+        if !desktop_owned(crate::component_manifest::embedded_identity(), id) {
             return Err(ReportError::UnknownComponent);
         }
         if !Form::Sidecar.allows(body.state) {
@@ -1535,7 +1558,7 @@ pub async fn report(
     req: Request<Body>,
 ) -> Response {
     // The id first: an unknown component is 404 whatever the body looks like.
-    if !DESKTOP_OWNED.contains(&id.as_str()) {
+    if !desktop_owned(&state.identity, &id) {
         return error_response(
             StatusCode::NOT_FOUND,
             "not_found",

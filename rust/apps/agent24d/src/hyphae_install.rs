@@ -44,7 +44,7 @@ pub enum HyphaeLockError {
 
 /// The embedded Hyphae lock, checked for the shape this installer handles.
 #[derive(Debug, Clone)]
-pub struct HyphaeLock(ComponentLock);
+pub struct HyphaeLock(ComponentLock, agent24_components::lock::Contract);
 
 impl HyphaeLock {
     pub fn embedded() -> Result<Self, HyphaeLockError> {
@@ -64,11 +64,21 @@ impl HyphaeLock {
                 ));
             }
         }
-        Ok(Self(lock))
+        // The generic lock allows a direct-download lock without a contract; Hyphae's
+        // is a release lock and its supervisor probes against the contract.
+        let contract = lock
+            .contract
+            .clone()
+            .ok_or(HyphaeLockError::Shape("contract"))?;
+        Ok(Self(lock, contract))
     }
 
     pub fn component(&self) -> &ComponentLock {
         &self.0
+    }
+
+    pub fn contract(&self) -> &agent24_components::lock::Contract {
+        &self.1
     }
 
     /// Release tag (`v0.33.0`); also the managed-root version directory.
@@ -264,10 +274,14 @@ mod tests {
 
     #[test]
     fn embedded_lock_is_the_signed_v0_33_0_release() {
-        // Byte-for-byte the published release file (ADR-038 §7.4).
+        // The published release file (ADR-038 §7.4), digest
+        // 087a72b19ff745550532eabe1f1d489af0d65a245c1e0936fe74dcf8bfdc1a3a,
+        // plus one Agent24-side `provides` entry `message-in` (HY-1: inbound
+        // sources come from lock data, COMPONENT-SPEC-v1 甲.2). Drop this
+        // deviation once a Hyphae release publishes that entry itself.
         assert_eq!(
             agent24_comm::binary::sha256_of(HYPHAE_LOCK_JSON.as_bytes()).to_hex(),
-            "087a72b19ff745550532eabe1f1d489af0d65a245c1e0936fe74dcf8bfdc1a3a"
+            "ebe9a876d4384318119f8eec5f2e14c39e77c83055ba65ae7ebcc8e12dddd73a"
         );
         let lock = HyphaeLock::embedded().unwrap();
         let c = lock.component();
@@ -303,7 +317,7 @@ mod tests {
         );
         assert!(repro.recipe.contains("-X main.version=v0.33.0"));
         assert_eq!(c.stop_grace_ms, Some(15000));
-        assert!(c.accepts_contract(&c.contract.tested));
+        assert!(c.accepts_contract(&lock.contract().tested));
         assert!(matches!(
             lock.expected_for("darwin-x64"),
             Err(BinaryError::NoLockForPlatform(p)) if p == "darwin-x64"
@@ -319,6 +333,15 @@ mod tests {
             Err(HyphaeLockError::Shape("id"))
         ));
         lock.id = "hyphae".into();
+        // The generic lock may omit the contract; Hyphae's may not (control: the
+        // unchanged lock is accepted).
+        HyphaeLock::new(lock.clone()).unwrap();
+        let mut bare = lock.clone();
+        bare.contract = None;
+        assert!(matches!(
+            HyphaeLock::new(bare),
+            Err(HyphaeLockError::Shape("contract"))
+        ));
         lock.assets
             .get_mut("linux-x64")
             .unwrap()
@@ -514,7 +537,7 @@ mod route_tests {
     use crate::capabilities::Operation;
 
     #[test]
-    fn install_route_is_host_only_and_excluded_from_creative() {
+    fn install_route_is_host_only() {
         let op = crate::capabilities::required_operation(
             &axum::http::Method::POST,
             "/api/v1/comm/install",
@@ -525,7 +548,6 @@ mod route_tests {
             op.assurance_level(),
             Some(crate::capabilities::AssuranceLevel::Elevated)
         );
-        assert!(!Operation::creative_allowlist().contains(&op));
         assert_eq!(Operation::from_action("component.install"), Some(op));
     }
 }

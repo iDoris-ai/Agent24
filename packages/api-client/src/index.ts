@@ -4,6 +4,14 @@
 // REST: OpenAPI paths/components (protocol/openapi.yaml)
 export type { paths, components, operations } from './openapi'
 
+// REST: the Documents module's own contract (rust/apps/agent24-documents/openapi.yaml),
+// served through the kernel's generic module proxy under /api/v1/documents/*.
+export type {
+  paths as DocumentsPaths,
+  components as DocumentsComponents,
+  operations as DocumentsOperations,
+} from './openapi-documents'
+
 // WS events (protocol/events.schema.json — GENERATED from agent24-protocol
 // since B4; payload-level types replace the old per-event wrapper types)
 export type {

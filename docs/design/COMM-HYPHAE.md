@@ -419,7 +419,7 @@ COMM-3 + COMM-6 → 7
 ### 8.1 lock 清单与回填（H4，M9，M11）
 
 ```jsonc
-// rust/crates/agent24-comm/hyphae.lock.json （include_str! 内嵌）
+// locks/hyphae.lock.json （include_str! 内嵌）
 { "schema": 1,
   "source_sha": "a4aa606eb81d5c040d94c51cdf94553e646d8674",
   "go": "go1.26.4",

@@ -26,25 +26,76 @@ pub struct OverrideBody {
     pub source: Option<String>,
 }
 
-fn row_json(pattern: &str, class: RiskClass, source: &str, created_at: &str) -> serde_json::Value {
+fn row_json(
+    pattern: &str,
+    class: RiskClass,
+    source: &str,
+    created_at: &str,
+    stale: bool,
+) -> serde_json::Value {
     json!({
         "pattern": pattern,
         "risk_class": class,
         "source": source,
         "created_at": created_at,
+        "stale": stale,
     })
+}
+
+/// Write one rule and record which external tools, at which definitions, the
+/// user is confirming it for (D③-S1): every registered tool that has a
+/// definition fingerprint and that `pattern` matches right now. A tool that
+/// appears later, or one of these after its definition changes, is not
+/// covered until the user writes the rule again.
+pub(crate) async fn store_override(
+    store: &agent24_store::Store,
+    tools: &agent24_tools::ToolRegistry,
+    pattern: &str,
+    risk_class: RiskClass,
+    source: &str,
+    now: &str,
+) -> Result<agent24_store::RiskOverrideRow, agent24_store::StoreError> {
+    let confirmed: Vec<(String, String)> = tools
+        .fingerprinted_tools()
+        .into_iter()
+        .filter(|(name, _)| agent24_policy::overrides::glob_match(pattern, name))
+        .collect();
+    store
+        .set_risk_override_with_bindings(pattern, risk_class, source, now, &confirmed)
+        .await
+}
+
+/// The change is in the database but the in-memory set the dispatcher reads
+/// could not be refreshed, so it is not in effect yet.
+fn not_applied() -> Response {
+    error_response(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "the risk override was stored but could not be applied; retry",
+    )
 }
 
 /// `GET /api/v1/tool-overrides`
 pub async fn list_overrides(State(state): State<AppState>) -> Response {
     match state.store.list_risk_overrides().await {
-        Ok(rows) => Json(json!({
-            "overrides": rows
-                .iter()
-                .map(|r| row_json(&r.pattern, r.risk_class, &r.source, &r.created_at))
-                .collect::<Vec<_>>()
-        }))
-        .into_response(),
+        Ok(rows) => {
+            // Judged against the snapshot that governs dispatch, and the
+            // tools registered now.
+            let tools = state.tools.fingerprinted_tools();
+            Json(json!({
+                "overrides": rows
+                    .iter()
+                    .map(|r| row_json(
+                        &r.pattern,
+                        r.risk_class,
+                        &r.source,
+                        &r.created_at,
+                        state.risk_overrides.pattern_is_stale(&r.pattern, &tools),
+                    ))
+                    .collect::<Vec<_>>()
+            }))
+            .into_response()
+        }
         Err(err) => {
             tracing::error!("listing risk overrides: {err}");
             error_response(
@@ -78,17 +129,24 @@ pub async fn put_override(
     }
     let source = body.source.unwrap_or_else(|| "api".to_owned());
     let now = now_iso8601();
-    match state
-        .store
-        .set_risk_override(&pattern, body.risk_class, &source, &now)
-        .await
+    match store_override(
+        &state.store,
+        &state.tools,
+        &pattern,
+        body.risk_class,
+        &source,
+        &now,
+    )
+    .await
     {
         Ok(row) => {
             state
                 .store
                 .audit_override("set", &row.pattern, Some(row.risk_class))
                 .await;
-            state.reload_overrides().await;
+            if state.reload_overrides().await.is_err() {
+                return not_applied();
+            }
             (
                 axum::http::StatusCode::OK,
                 Json(row_json(
@@ -96,6 +154,7 @@ pub async fn put_override(
                     row.risk_class,
                     &row.source,
                     &row.created_at,
+                    false,
                 )),
             )
                 .into_response()
@@ -122,7 +181,9 @@ pub async fn delete_override(
                 .store
                 .audit_override("delete", pattern.trim(), None)
                 .await;
-            state.reload_overrides().await;
+            if state.reload_overrides().await.is_err() {
+                return not_applied();
+            }
             axum::http::StatusCode::NO_CONTENT.into_response()
         }
         Ok(false) => error_response(
@@ -184,6 +245,14 @@ pub async fn list_standing_grants(State(state): State<AppState>) -> Response {
                     "tool": g.tool,
                     "target": g.target,
                     "created_at": g.created_at,
+                    // D③-S1: the tool is registered with a definition other
+                    // than the one this grant was given for, so the grant no
+                    // longer matches. A tool that is not registered now, or
+                    // has no fingerprint, is not judged.
+                    "stale": state
+                        .tools
+                        .tool_definition_fingerprint(&g.tool)
+                        .is_some_and(|current| g.tool_fingerprint.as_deref() != Some(&current)),
                 }))
                 .collect::<Vec<_>>()
         }))

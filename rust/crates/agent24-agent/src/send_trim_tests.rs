@@ -261,7 +261,7 @@ async fn send_copy_keeps_user_prompt_shaped_like_recall() {
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             session_id: None,
             workspace_id: None,
             prompt: shaped.clone(),
@@ -311,7 +311,7 @@ async fn send_copy_keeps_session_history_shaped_like_recall() {
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             session_id: Some("trim-hist".into()),
             workspace_id: None,
             prompt: "next".into(),
@@ -348,7 +348,7 @@ async fn send_copy_trims_revoked_ids_from_real_host_recall() {
             thinking: None,
             knowledge_query: None,
             knowledge_judge: None,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             session_id: None,
             workspace_id: None,
             prompt: "peanuts".into(),
@@ -715,6 +715,8 @@ fn parked_assistant() -> OriginatedRunMessage {
 async fn approve_and_resume(env: &ResumeEnv) -> Run {
     let (_, payload) = parked_call();
     let approval = Approval {
+        tool_fingerprint: None,
+        definition_changed: false,
         id: "apr_1".to_owned(),
         run_id: "run_1".to_owned(),
         tool_call_id: "tc_internal_1".to_owned(),

@@ -12,7 +12,7 @@ use agent24_memory::{
     event::{EventQuery, EventStore, Origin, Trust},
     hybrid::{HybridRetriever, QueryRewriter},
     session::{CanonicalSession, CompactionPolicy, Summarizer},
-    session_log::SessionLog,
+    session_log::{SessionLog, SessionPurgeMode},
 };
 use agent24_models::Msg;
 use tokio::sync::{Mutex, Notify};
@@ -366,21 +366,21 @@ impl SessionMemory {
         Arc::clone(locks.entry(sid.to_owned()).or_default())
     }
 
-    /// Expire one session's memory for inbound text retention
-    /// ([`agent24_memory::session_log::SessionLog::purge_session`]), under THIS
-    /// session's lock. A turn write that outlived its cancelled caller holds
+    /// Purge under this session's lock for expiry or explicit deletion.
+    /// A turn write that outlived its cancelled caller holds
     /// the same lock until its commit is confirmed, so the purge cannot run
-    /// before such a write and leave it behind. `not_after` is where the
-    /// inbound part of the session ends; later events keep the session.
+    /// before such a write and leave it behind.
     pub async fn purge_session(
         &self,
         sid: &str,
-        not_after: &str,
+        mode: SessionPurgeMode<'_>,
     ) -> agent24_memory::Result<agent24_memory::session_log::SessionPurge> {
         self.check_owner()?;
         let lock = self.session_lock(sid).await;
         let _guard = lock.lock().await;
-        self.log.purge_session(&self.owner, sid, not_after).await
+        self.log
+            .purge_session_with_mode(&self.owner, sid, mode)
+            .await
     }
 
     fn check_owner(&self) -> agent24_memory::Result<()> {

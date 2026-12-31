@@ -2,7 +2,7 @@
 
 use crate::{
     install::{OperationLock, operation_lock},
-    lock::ComponentLock,
+    lock::{ComponentLock, VerifiedLock},
     storage::{open_regular, prepare_cache},
 };
 use sha2::{Digest, Sha256};
@@ -18,9 +18,10 @@ use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-// The compressed launcher is much smaller; 256 MiB leaves release headroom
-// while bounding disk consumption even when Content-Length is absent or false.
-pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+// Compressed cap for a locked component archive (resident services, J-9 in
+// COMPONENT-SPEC-v1 甲.7). Bounds disk consumption even when Content-Length is
+// absent or false. Domain packages (form 1) never come through here.
+pub const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 // GitHub release asset hosts: https://docs.github.com/en/rest/releases/assets
 // and the iDoris v0.4.0 asset's observed 302 on 2026-10-28:
 // github.com/iDoris-ai/iDoris/releases/download/v0.4.0/
@@ -31,10 +32,32 @@ pub const RELEASE_HOSTS: &[&str] = &[
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 ];
+/// Slowest sustained rate a locked download is given time for: 256 KiB/s, about
+/// 2 Mbit/s. See [`total_timeout_for`].
+pub const MIN_DOWNLOAD_RATE: u64 = 256 * 1024;
+/// A download that receives nothing for this long fails, whatever its total time
+/// allows. Same value as the content downloads' idle timeout.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The total time a download of `bytes` gets: `bytes / MIN_DOWNLOAD_RATE`, never less
+/// than `floor` (the caller's [`DownloadOptions::total_timeout`], 300 s by default)
+/// and never more than [`MAX_ARCHIVE_BYTES`] needs at that rate (2048 s). Without a
+/// size the floor stands.
+#[must_use]
+pub fn total_timeout_for(bytes: Option<u64>, floor: Duration) -> Duration {
+    let bytes = bytes.unwrap_or(0).min(MAX_ARCHIVE_BYTES);
+    floor.max(Duration::from_millis(bytes * 1000 / MIN_DOWNLOAD_RATE))
+}
+
+/// Redirect hops allowed when an embedded lock names a source outside GitHub.
+const EXTERNAL_REDIRECTS: usize = 5;
+const RELEASE_REDIRECTS: usize = 10;
 
 #[derive(Debug, Clone)]
 pub struct DownloadOptions {
     pub connect_timeout: Duration,
+    /// The least total time a download gets. A pinned asset with a size gets
+    /// more when it needs it ([`total_timeout_for`]).
     pub total_timeout: Duration,
     /// May lower the limit, but cannot exceed MAX_ARCHIVE_BYTES.
     pub max_bytes: u64,
@@ -110,6 +133,9 @@ pub enum DownloadError {
     UnsupportedPlatform,
     #[error("component installation is already in progress")]
     Busy,
+    /// A bundled archive whose length is not the lock's `bytes` (J-18).
+    #[error("bundled archive has {found} bytes, the lock pins {pinned}")]
+    BundledSize { found: u64, pinned: u64 },
 }
 
 /// One pinned release file: where it lives, its file name and the digest it must have.
@@ -118,9 +144,26 @@ pub struct PinnedAsset {
     pub url: String,
     pub name: String,
     pub sha256: String,
+    /// Set only by [`PinnedAsset::from_verified`]: the source is outside GitHub and
+    /// this is the exact size the embedded lock records for it.
+    pub(crate) external_bytes: Option<u64>,
+    /// The size the lock records for the asset, wherever it lives. Only sets the
+    /// total time limit ([`total_timeout_for`]).
+    pub(crate) bytes: Option<u64>,
 }
 
 impl PinnedAsset {
+    /// A GitHub release file. This is the only kind code outside this crate can build.
+    pub fn release(url: String, name: String, sha256: String) -> Self {
+        Self {
+            url,
+            name,
+            sha256,
+            external_bytes: None,
+            bytes: None,
+        }
+    }
+
     pub fn from_lock(lock: &ComponentLock, platform: &str) -> Result<Self, DownloadError> {
         let asset = lock
             .asset_for(platform)
@@ -129,8 +172,184 @@ impl PinnedAsset {
             url: lock.asset_url(asset),
             name: asset.name.clone(),
             sha256: asset.sha256.clone(),
+            external_bytes: None,
+            bytes: asset.bytes,
         })
     }
+
+    /// As [`PinnedAsset::from_lock`], and an asset `url` outside GitHub is accepted:
+    /// any https host, exact size, sha256. A GitHub address keeps the release rules.
+    pub fn from_verified(lock: &VerifiedLock, platform: &str) -> Result<Self, DownloadError> {
+        let mut pinned = Self::from_lock(lock, platform)?;
+        let asset = lock
+            .asset_for(platform)
+            .ok_or(DownloadError::UnsupportedPlatform)?;
+        let on_github = Url::parse(&pinned.url).is_ok_and(|url| validate_url(&url).is_ok());
+        if asset.url.is_some() && !on_github {
+            // `validate` makes `bytes` mandatory next to `url`; a lock mutated after
+            // parsing gets a size nothing can match rather than no limit.
+            pinned.external_bytes = Some(asset.bytes.unwrap_or(0));
+        }
+        Ok(pinned)
+    }
+}
+
+/// [`download_locked_asset`] for an embedded lock, whose asset may live outside GitHub.
+pub async fn download_verified_asset(
+    lock: &VerifiedLock,
+    platform: &str,
+    cache_dir: &Path,
+    opts: &DownloadOptions,
+    cancel: &CancellationToken,
+) -> Result<VerifiedArchive, DownloadError> {
+    let asset = PinnedAsset::from_verified(lock, platform)?;
+    let policy = FetchPolicy {
+        external: asset.external_bytes.is_some(),
+        #[cfg(any(test, feature = "test-support"))]
+        http_origin: None,
+    };
+    let policy = &policy;
+    download_with(&asset, cache_dir, opts, cancel, |url| async move {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(local) = test_http_source(&url) {
+            let policy = FetchPolicy {
+                external: true,
+                http_origin: Some(local.clone()),
+            };
+            let client = fetch_client(opts, &policy)?;
+            return fetch_response(&client, local, &policy).await;
+        }
+        let client = fetch_client(opts, policy)?;
+        fetch_response(&client, url, policy).await
+    })
+    .await
+}
+
+/// File name of a locked asset in a bundled-archive directory (COMPONENT-SPEC-v1 甲.5,
+/// J-18): `<sha256>-<name>`, both from the lock. The packaging step writes this name and
+/// the kernel looks only for it.
+#[must_use]
+pub fn bundled_archive_name(asset: &crate::lock::Asset) -> String {
+    format!("{}-{}", asset.sha256, asset.name)
+}
+
+/// Where the bundled archive for `lock` on `platform` would be in `dir`, whether or not
+/// it is there.
+#[must_use]
+pub fn bundled_archive_path(lock: &ComponentLock, platform: &str, dir: &Path) -> Option<PathBuf> {
+    lock.asset_for(platform)
+        .map(|asset| dir.join(bundled_archive_name(asset)))
+}
+
+/// Take the locked asset from a bundled-archive directory instead of the network: the
+/// file named by [`bundled_archive_name`] goes through the same cache, size cap, exact
+/// size and SHA-256 checks as a download, and ends up as the same verified cache file.
+/// When the lock records `bytes`, any other length is refused before a byte is read
+/// ([`DownloadError::BundledSize`]), for a GitHub release asset as for any other. The
+/// file may belong to another user ([`crate::storage::open_bundled`]).
+/// `Ok(None)`: there is no such file (or the verified cache already serves it, then
+/// `Some`). A file that is there and does not pass is the downloader's error
+/// ([`DownloadError::HashMismatch`], [`DownloadError::TooLarge`], ...); nothing of it is
+/// kept. No network request is made.
+pub async fn copy_bundled_asset(
+    lock: &VerifiedLock,
+    platform: &str,
+    bundled_dir: &Path,
+    cache_dir: &Path,
+    opts: &DownloadOptions,
+    cancel: &CancellationToken,
+) -> Result<Option<VerifiedArchive>, DownloadError> {
+    let asset = PinnedAsset::from_verified(lock, platform)?;
+    let Some(path) = bundled_archive_path(lock, platform, bundled_dir) else {
+        return Err(DownloadError::UnsupportedPlatform);
+    };
+    let file = match blocking(move || match crate::storage::open_bundled(&path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    })
+    .await?
+    {
+        Some(file) => file,
+        None => return Ok(None),
+    };
+    let length = file.metadata()?.len();
+    let pinned = lock.asset_for(platform).and_then(|asset| asset.bytes);
+    let source = LocalFile {
+        file: tokio::fs::File::from_std(file),
+        length,
+    };
+    download_with(&asset, cache_dir, opts, cancel, |_url| async move {
+        // Asked only when the verified cache does not serve it. The lock's size, whatever
+        // the asset's address: a bundled file of another length is not the pinned one and
+        // is not read at all.
+        match pinned {
+            Some(pinned) if pinned != length => Err(DownloadError::BundledSize {
+                found: length,
+                pinned,
+            }),
+            _ => Ok(source),
+        }
+    })
+    .await
+    .map(Some)
+}
+
+/// The locked asset from the verified cache only (J-18: a start the kernel makes by
+/// itself never downloads). Not cached, or the cache no longer matches the lock: an error,
+/// and no request is made.
+pub async fn cached_verified_asset(
+    lock: &VerifiedLock,
+    platform: &str,
+    cache_dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<VerifiedArchive, DownloadError> {
+    let asset = PinnedAsset::from_verified(lock, platform)?;
+    download_with(
+        &asset,
+        cache_dir,
+        &DownloadOptions::default(),
+        cancel,
+        |_url| async { Err::<LocalFile, _>(DownloadError::Network("not in the verified cache")) },
+    )
+    .await
+}
+
+/// A bundled archive read in place of a response body.
+struct LocalFile {
+    file: tokio::fs::File,
+    length: u64,
+}
+
+impl Source for LocalFile {
+    fn content_length(&self) -> Option<u64> {
+        Some(self.length)
+    }
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, DownloadError> {
+        use tokio::io::AsyncReadExt;
+        let mut buffer = vec![0u8; 64 * 1024];
+        let count = self.file.read(&mut buffer).await?;
+        if count == 0 {
+            return Ok(None);
+        }
+        buffer.truncate(count);
+        Ok(Some(buffer))
+    }
+}
+
+/// Tests only (never in a release build): a locked asset address answered by a
+/// plain-HTTP server on loopback.
+#[cfg(any(test, feature = "test-support"))]
+pub static TEST_HTTP_SOURCES: std::sync::Mutex<std::collections::BTreeMap<String, Url>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_http_source(url: &Url) -> Option<Url> {
+    TEST_HTTP_SOURCES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(url.as_str())
+        .cloned()
 }
 
 /// Fetch or reverify an archive while holding the component's operation lock.
@@ -168,14 +387,17 @@ pub async fn download_pinned(
 
 #[derive(Default)]
 struct FetchPolicy {
+    /// Any https host and at most [`EXTERNAL_REDIRECTS`] hops, instead of the GitHub
+    /// allow-list. Only [`download_verified_asset`] sets it.
+    external: bool,
     // The HTTP exception exists only in unit tests and is restricted to their
     // exact local origin. Redirects to any other HTTP origin remain forbidden.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     http_origin: Option<Url>,
 }
 impl FetchPolicy {
     fn validate(&self, url: &Url) -> Result<(), DownloadError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self
             .http_origin
             .as_ref()
@@ -185,7 +407,18 @@ impl FetchPolicy {
         {
             return Ok(());
         }
-        validate_url(url)
+        if self.external {
+            validate_external_url(url)
+        } else {
+            validate_url(url)
+        }
+    }
+    fn redirects(&self) -> usize {
+        if self.external {
+            EXTERNAL_REDIRECTS
+        } else {
+            RELEASE_REDIRECTS
+        }
     }
 }
 fn fetch_client(
@@ -193,11 +426,11 @@ fn fetch_client(
     policy: &FetchPolicy,
 ) -> Result<reqwest::Client, DownloadError> {
     let https_only = true;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let https_only = https_only && policy.http_origin.is_none();
     let _ = policy;
     let builder = reqwest::Client::builder();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let builder = if let Some(origin) = &policy.http_origin {
         let address = std::net::SocketAddr::from((
             [127, 0, 0, 1],
@@ -216,6 +449,7 @@ fn fetch_client(
         .https_only(https_only)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(opts.connect_timeout)
+        .read_timeout(IDLE_TIMEOUT)
         .build()
         .map_err(|_| DownloadError::Network("client initialization"))
 }
@@ -225,7 +459,7 @@ async fn fetch_response(
     mut url: Url,
     policy: &FetchPolicy,
 ) -> Result<reqwest::Response, DownloadError> {
-    for _ in 0..=10 {
+    for _ in 0..=policy.redirects() {
         policy.validate(&url)?;
         // Never retain reqwest errors: their Display and Debug may contain
         // signed redirect queries. Only static network diagnostics escape.
@@ -289,7 +523,10 @@ async fn download_with<S: Source, F: Future<Output = Result<S, DownloadError>>>(
         );
     }
     let url = Url::parse(&asset.url).map_err(|_| DownloadError::Network("invalid locked URL"))?;
-    validate_url(&url)?;
+    match asset.external_bytes {
+        Some(_) => validate_external_url(&url)?,
+        None => validate_url(&url)?,
+    }
     let cache_dir = cache_dir.to_path_buf();
     let name = asset.name.clone();
     let state = blocking(move || {
@@ -307,7 +544,11 @@ async fn download_with<S: Source, F: Future<Output = Result<S, DownloadError>>>(
     })
     .await?;
     let verified = state.path.with_extension("verified");
-    let limit = opts.max_bytes.min(MAX_ARCHIVE_BYTES);
+    let limit = asset
+        .external_bytes
+        .unwrap_or(opts.max_bytes)
+        .min(opts.max_bytes)
+        .min(MAX_ARCHIVE_BYTES);
     let worker_cancel = cancel.child_token();
     let _cancel_on_drop = worker_cancel.clone().drop_guard();
     let operation = async {
@@ -375,6 +616,9 @@ async fn download_with<S: Source, F: Future<Output = Result<S, DownloadError>>>(
                 bytes_total: total.filter(|t| *t >= size),
             })
             .await;
+        if asset.external_bytes.is_some_and(|bytes| bytes != size) {
+            return Err(DownloadError::Network("wrong size"));
+        }
         let sha256 = format!("{:x}", hash.finalize());
         if !hash_matches(&sha256, &asset.sha256) {
             return Err(DownloadError::HashMismatch);
@@ -396,7 +640,7 @@ async fn download_with<S: Source, F: Future<Output = Result<S, DownloadError>>>(
     tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(DownloadError::Cancelled),
-        result = tokio::time::timeout(opts.total_timeout, operation) => {
+        result = tokio::time::timeout(total_timeout_for(asset.bytes, opts.total_timeout), operation) => {
             result.unwrap_or(Err(DownloadError::Network("total timeout")))
         }
     }
@@ -432,6 +676,21 @@ fn validate_url(url: &Url) -> Result<(), DownloadError> {
         && url.username().is_empty()
         && url.password().is_none()
         && url.port_or_known_default() == Some(443)
+    {
+        Ok(())
+    } else {
+        Err(DownloadError::Redirect(host.to_owned()))
+    }
+}
+
+/// A source an embedded lock names outside GitHub: https, no credentials. The host is
+/// not restricted (mirrors redirect); the size and sha256 from the lock decide.
+fn validate_external_url(url: &Url) -> Result<(), DownloadError> {
+    let host = url.host_str().unwrap_or("<missing>");
+    if url.scheme() == "https"
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
     {
         Ok(())
     } else {

@@ -81,14 +81,14 @@ fn issue_bridge(state: &AppState, role: BridgeRole) -> IssuedToken {
 
 async fn check_bridge_trajectory(role: BridgeRole) {
     use Operation::*;
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let token = issue_bridge(&state, role);
     let store = state.capabilities.as_ref().unwrap();
     let claims = store.claims_by_id(&token.token_id).unwrap();
     let expected: std::collections::BTreeSet<_> = match role {
-        BridgeRole::Acp => [SessionCreate, RunCreate, EventsRead, RunRead].into(),
-        BridgeRole::Mcp => [ConfigRead, RunCreate, RunRead].into(),
+        BridgeRole::Acp => [SessionCreate, RunCreate, EventsRead, RunRead, RunCancel].into(),
+        BridgeRole::Mcp => [ConfigRead, RunCreate, RunRead, RunCancel].into(),
     };
     assert_eq!(claims.allowed_operations, expected);
     assert_forbidden(&build_router(state), "bridge", &token.secret).await;
@@ -104,9 +104,218 @@ async fn an_mcp_bridge_cannot_read_a_trajectory() {
     check_bridge_trajectory(BridgeRole::Mcp).await;
 }
 
+async fn append_message(router: &Router, token: &str) -> StatusCode {
+    let req = Request::post("/api/v1/sessions/chat_x/messages")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"role":"user","content":"hello"}"#))
+        .unwrap();
+    router.clone().oneshot(req).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn desktop_messages_require_append_and_read() {
+    use Operation::{SessionAppend, SessionRead};
+    let (state, _) = tests::capability_state().await;
+    let limited = limited_tokens(&state, enrolled_shell(&state));
+    let router = build_router(state.clone());
+    let mut admitted = Vec::new();
+    for op in [SessionAppend, SessionRead] {
+        let token = limited(&format!("only-{op:?}"), &[op]);
+        if append_message(&router, &token).await != StatusCode::FORBIDDEN {
+            admitted.push(op);
+        }
+    }
+    assert_eq!(admitted, Vec::<Operation>::new());
+    let token = limited("complete", &[SessionAppend, SessionRead]);
+    assert_eq!(append_message(&router, &token).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn desktop_messages_exclude_bridges() {
+    let (state, _) = tests::capability_state().await;
+    let router = build_router(state.clone());
+    for role in [BridgeRole::Acp, BridgeRole::Mcp] {
+        let token = issue_bridge(&state, role);
+        let claims = state
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .claims_by_id(&token.token_id)
+            .unwrap();
+        assert!(
+            !claims
+                .allowed_operations
+                .contains(&Operation::SessionAppend)
+        );
+        assert_eq!(
+            append_message(&router, &token.secret).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+}
+
+async fn delete_session(router: &Router, token: &str) -> StatusCode {
+    let request = Request::delete("/api/v1/sessions/chat_x")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    router.clone().oneshot(request).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn session_delete_requires_delete_and_each_read() {
+    use Operation::{RunRead, ScheduleRead, SessionDelete, SessionRead};
+    let mut state = tests::state_with_session_memory().await;
+    state.enable_capability_auth(crate::capabilities::CapabilityStore::new("daemon-test"));
+    let limited = limited_tokens(&state, enrolled_shell(&state));
+    let router = build_router(state.clone());
+    let required = [SessionDelete, SessionRead, RunRead, ScheduleRead];
+    for missing in required {
+        let ops: Vec<_> = required.into_iter().filter(|op| *op != missing).collect();
+        let token = limited(&format!("without-{missing:?}"), &ops);
+        assert_eq!(
+            delete_session(&router, &token).await,
+            StatusCode::FORBIDDEN,
+            "{missing:?}"
+        );
+    }
+    let token = limited("complete", &required);
+    assert_eq!(delete_session(&router, &token).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn session_delete_excludes_both_bridges() {
+    let (state, _) = tests::capability_state().await;
+    let router = build_router(state.clone());
+    for role in [BridgeRole::Acp, BridgeRole::Mcp] {
+        let token = issue_bridge(&state, role);
+        let claims = state
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .claims_by_id(&token.token_id)
+            .unwrap();
+        assert!(
+            !claims
+                .allowed_operations
+                .contains(&Operation::SessionDelete),
+            "{role:?}"
+        );
+        assert_eq!(
+            delete_session(&router, &token.secret).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+}
+
+async fn session_exists(router: &Router, token: &str, id: &str) -> StatusCode {
+    let request = Request::get(format!("/api/v1/sessions/{id}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    router.clone().oneshot(request).await.unwrap().status()
+}
+
+/// 架构 v2.0 §10-1：删除会话不提权（桌面令牌直接成功），但对外接口
+/// （ACP/MCP 桥）、模块（组件运行时）令牌一律 403，会话仍在。
+#[tokio::test]
+async fn session_delete_is_everyday_for_host_and_denied_to_bridges_and_modules() {
+    let mut state = tests::state_with_session_memory().await;
+    state.enable_capability_auth(crate::capabilities::CapabilityStore::new("daemon-test"));
+    state.dev_wechat_events = true;
+    let store = state.capabilities.as_ref().unwrap();
+    let shell_auth = enrolled_shell(&state);
+    let (component, _, _) =
+        bridge::issue_wechat_bridge(store, &shell_auth, unix_now(), |_| async { Ok(()) })
+            .await
+            .unwrap()
+            .into_bearer_parts();
+    let router = build_router(state.clone());
+    let shell = state
+        .first_party
+        .as_ref()
+        .unwrap()
+        .issue(&test_peer("daemon-test"))
+        .unwrap();
+    let create = |token: &str| {
+        Request::post("/api/v1/sessions")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap()
+    };
+    let created = router.clone().oneshot(create(&shell.secret)).await.unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let bytes = axum::body::to_bytes(created.into_body(), 65536)
+        .await
+        .unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/api/v1/sessions/{id}");
+    let delete = |token: &str| {
+        Request::delete(&path)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let denied = vec![
+        (
+            "acp",
+            issue_bridge(&state, BridgeRole::Acp).secret.to_string(),
+        ),
+        (
+            "mcp",
+            issue_bridge(&state, BridgeRole::Mcp).secret.to_string(),
+        ),
+        ("component", component.to_string()),
+    ];
+    for (who, token) in &denied {
+        let status = router
+            .clone()
+            .oneshot(delete(token))
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::FORBIDDEN, "{who}");
+        assert_eq!(
+            session_exists(&router, &shell.secret, &id).await,
+            StatusCode::OK,
+            "{who}"
+        );
+    }
+    // 对照：同一个组件令牌对它被允许的请求不是 403，说明上面的 403 不是笼统拒绝。
+    let ingest = Request::post("/api/v1/inbound/events")
+        .header(header::AUTHORIZATION, format!("Bearer {component}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({"id": "wechat:1", "actor": "nobody", "at": "2026-12-28T00:00:00Z", "text": "hi"})
+                .to_string(),
+        ))
+        .unwrap();
+    let ingest_status = router.clone().oneshot(ingest).await.unwrap().status();
+    assert!(
+        ingest_status.is_success(),
+        "component ingest: {ingest_status}"
+    );
+    let status = router
+        .clone()
+        .oneshot(delete(&shell.secret))
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::NO_CONTENT, "shell");
+    assert_eq!(
+        session_exists(&router, &shell.secret, &id).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
 #[tokio::test]
 async fn a_bridge_cannot_read_raw_runs_only_the_peer_view() {
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let router = build_router(state.clone());
     for role in [BridgeRole::Acp, BridgeRole::Mcp] {
@@ -128,7 +337,10 @@ async fn a_bridge_cannot_read_raw_runs_only_the_peer_view() {
                 .body(Body::empty())
                 .unwrap();
             let status = router.clone().oneshot(req).await.unwrap().status();
-            let expected = if allowed {
+            let expected = if path == "/api/v1/peer/runs/run_a" {
+                // Seeded by the host, so neither bridge may discover it.
+                StatusCode::NOT_FOUND
+            } else if allowed {
                 StatusCode::OK
             } else {
                 StatusCode::FORBIDDEN
@@ -155,7 +367,7 @@ fn limited_tokens(
 #[tokio::test]
 async fn trajectory_checks_operation_and_redacts_sections_independently() {
     use Operation::{ApprovalStatusRead, RunRead, RunTrajectoryRead, SkillsRead};
-    let (state, _, creative) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let store = state.capabilities.as_ref().unwrap();
     let shell_auth = enrolled_shell(&state);
@@ -165,8 +377,6 @@ async fn trajectory_checks_operation_and_redacts_sections_independently() {
             .unwrap()
             .into_bearer_parts();
     let router = build_router(state.clone());
-    assert!(!Operation::creative_allowlist().contains(&RunTrajectoryRead));
-    assert_forbidden(&router, "Creative", &creative).await;
     assert_forbidden(&router, "wechat-bridge", &bridge).await;
 
     let limited = limited_tokens(&state, shell_auth);
@@ -203,7 +413,7 @@ async fn trajectory_requires_skills_read_for_pinned_snapshot_text() {
         MessageOrigin, OriginatedRunMessage, PendingRunMessage, SnapshotRunMessage, SourceRef,
     };
 
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let pinned = state
         .store
@@ -269,7 +479,7 @@ async fn trajectory_legacy_shared_token_reads_full_content() {
 
 #[tokio::test]
 async fn trajectory_enrolled_shell_and_host_read_only_this_runs_data() {
-    let (state, host, _) = tests::capability_state().await;
+    let (state, host) = tests::capability_state().await;
     seed_runs(&state).await;
     sqlx::query("UPDATE approvals SET payload = 'invalid' WHERE run_id = 'run_b'")
         .execute(agent24_store::test_hooks::pool(&state.store))
@@ -328,6 +538,7 @@ async fn outcome_put_then_get() {
     let (status, empty) = outcome(&router, "testtoken", "GET", "").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(empty.get("verdict"), Some(&serde_json::Value::Null));
+    assert_eq!(empty.get("delivery"), Some(&serde_json::Value::Null));
     let (status, written) = outcome(&router, "testtoken", "PUT", ADOPTED).await;
     assert_eq!(status, StatusCode::OK);
     let (status, label) = outcome(&router, "testtoken", "GET", "").await;
@@ -337,6 +548,40 @@ async fn outcome_put_then_get() {
     assert_eq!(label["verdict"], "adopted");
     assert_eq!(label["verdict_source"], "human");
     assert_eq!(label["note"], "keep");
+    assert_eq!(label.get("delivery"), Some(&serde_json::Value::Null));
+}
+
+#[tokio::test]
+async fn outcome_get_put_and_export_preserve_the_delivery_receipt() {
+    let (state, host) = tests::capability_state().await;
+    seed_runs(&state).await;
+    state
+        .store
+        .record_delivery(
+            "run_a",
+            &agent24_protocol::OutcomeDelivery {
+                tool_call_id: "tc_a".to_owned(),
+                completed_at: "2026-12-27T01:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let writer =
+        limited_tokens(&state, enrolled_shell(&state))("writer", &[Operation::RunOutcomeWrite]);
+    let router = build_router(state);
+    let (status, label) = outcome(&router, &host, "GET", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        label["delivery"],
+        serde_json::json!({"tool_call_id": "tc_a", "completed_at": "2026-12-27T01:00:00Z"})
+    );
+    let (status, limited) = outcome(&router, &writer, "PUT", ADOPTED).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(limited.get("delivery"), Some(&serde_json::Value::Null));
+    let (status, written) = outcome(&router, &host, "PUT", ADOPTED).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(written["delivery"], label["delivery"]);
+    assert_eq!(export(&router, &host).await["outcome"], written);
 }
 
 #[tokio::test]
@@ -365,7 +610,7 @@ async fn outcome_change_is_audited() {
 
 #[tokio::test]
 async fn outcome_audit_identifies_the_writing_capability() {
-    let (state, host, _) = tests::capability_state().await;
+    let (state, host) = tests::capability_state().await;
     seed_runs(&state).await;
     let host_auth = state
         .capabilities
@@ -510,7 +755,7 @@ async fn outcome_requires_existing_run() {
 
 #[tokio::test]
 async fn outcome_requires_run_read() {
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let limited = limited_tokens(&state, enrolled_shell(&state));
     let token = limited("export", &[Operation::RunTrajectoryRead]);
@@ -525,7 +770,7 @@ async fn outcome_requires_run_read() {
 
 #[tokio::test]
 async fn outcome_requires_dedicated_write() {
-    let (state, _, _) = tests::capability_state().await;
+    let (state, _) = tests::capability_state().await;
     seed_runs(&state).await;
     let limited = limited_tokens(&state, enrolled_shell(&state));
     let token = limited("reader", &[Operation::RunRead, Operation::RunCancel]);
@@ -539,7 +784,7 @@ async fn outcome_requires_dedicated_write() {
 
 #[tokio::test]
 async fn trajectory_carries_outcome() {
-    let (state, host, _) = tests::capability_state().await;
+    let (state, host) = tests::capability_state().await;
     seed_runs(&state).await;
     let router = build_router(state.clone());
     let (status, label) = outcome(&router, &host, "PUT", ADOPTED).await;
@@ -558,4 +803,228 @@ async fn trajectory_carries_outcome() {
             .unwrap()
             .contains(&serde_json::json!("outcome"))
     );
+}
+
+const CONSENT: &str = "/api/v1/skills/demo/trajectory-consent";
+const REDACTED: &str = "/api/v1/runs/run_a/trajectory?redacted=true";
+
+async fn call(
+    router: &Router,
+    token: &str,
+    method: &str,
+    path: &str,
+    expected: StatusCode,
+) -> serde_json::Value {
+    let req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), expected, "{method} {path}");
+    let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn redacted_export_is_refused_without_consent() {
+    let (state, token) = tests::capability_state().await;
+    seed_runs(&state).await;
+    let router = build_router(state);
+    assert_eq!(
+        export(&router, &token).await["messages"][0]["content"],
+        "hello"
+    );
+    for path in [REDACTED, "/api/v1/runs/run_b/trajectory?redacted=true"] {
+        call(&router, &token, "GET", path, StatusCode::FORBIDDEN).await;
+    }
+}
+
+#[tokio::test]
+async fn consent_only_covers_the_pinned_skill() {
+    let (state, token) = tests::capability_state().await;
+    seed_runs(&state).await;
+    sqlx::query(
+        "INSERT INTO skill_revision (revision_id, skill_id, origin, semver, kind, content_digest, content, created_at) \
+         SELECT 'rev_b', 'other', origin, semver, kind, content_digest, content, created_at FROM skill_revision",
+    )
+    .execute(agent24_store::test_hooks::pool(&state.store))
+    .await
+    .unwrap();
+    let router = build_router(state);
+    let other = "/api/v1/skills/other/trajectory-consent";
+    call(&router, &token, "PUT", other, StatusCode::OK).await;
+    call(&router, &token, "GET", REDACTED, StatusCode::FORBIDDEN).await;
+}
+
+#[tokio::test]
+async fn redacted_export_contains_no_corpus_secret() {
+    let (state, token) = tests::capability_state().await;
+    seed_runs(&state).await;
+    // Synthetic credential from agent24-redact/tests/shared_corpus.json.
+    let probe = "sk-aaaaaaaaaaaaaaaa";
+    sqlx::raw_sql(
+        r#"UPDATE runs SET input = '{"prompt":"sk-aaaaaaaaaaaaaaaa","mode":"normal"}';
+           UPDATE run_messages SET content = 'use sk-aaaaaaaaaaaaaaaa now',
+             tool_calls = '[{"function":{"arguments":"sk-aaaaaaaaaaaaaaaa"}}]';
+           UPDATE tool_calls SET input = '{"nested":["sk-aaaaaaaaaaaaaaaa",13800138000],"password":"hunter2"}',
+             output_summary = 'sk-aaaaaaaaaaaaaaaa';
+           UPDATE approvals SET summary = 'sk-aaaaaaaaaaaaaaaa';
+           UPDATE skill_revision SET content = CAST('sk-aaaaaaaaaaaaaaaa' AS BLOB);"#,
+    )
+    .execute(agent24_store::test_hooks::pool(&state.store))
+    .await
+    .unwrap();
+    let router = build_router(state);
+    call(&router, &token, "PUT", CONSENT, StatusCode::OK).await;
+    let body = call(&router, &token, "GET", REDACTED, StatusCode::OK).await;
+    assert_eq!(body["redacted"], true);
+    assert_eq!(body["messages"][0]["content"], "use 〔已脱敏·凭据〕 now");
+    let pin: Vec<u8> = serde_json::from_value(body["skill_pin"]["content"].clone()).unwrap();
+    assert_eq!(pin, "〔已脱敏·凭据〕".as_bytes());
+    assert!(!body.to_string().contains(probe));
+    assert!(!body.to_string().contains("hunter2"));
+    assert!(!body.to_string().contains("13800138000"));
+    assert!(export(&router, &token).await.to_string().contains(probe));
+}
+
+#[tokio::test]
+async fn redacted_export_masks_json_arguments() {
+    use serde_json::json;
+    const MASK: &str = "〔已脱敏·凭据〕";
+    let cases = [
+        (
+            r#"{"token": ["a1", "hunter4hunter4"]}"#,
+            json!({"token": [MASK, MASK]}),
+        ),
+        (
+            r#"{"num_secret": {"pin": 987654321}}"#,
+            json!({"num_secret": {"pin": MASK}}),
+        ),
+        (
+            r#"{"secret": {"value": "hunter4hunter4"}}"#,
+            json!({"secret": {"value": MASK}}),
+        ),
+        (
+            r#"{"token":["a1","hunter4hunter4"]}"#,
+            json!({"token": [MASK, MASK]}),
+        ),
+        (
+            r#"{"password": "hunter4hunter4"}"#,
+            json!({"password": MASK}),
+        ),
+    ];
+    let calls: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (args, _))| json!({"id": format!("tc_{i}"), "name": "demo", "arguments": args}))
+        .collect();
+    let (state, token) = tests::capability_state().await;
+    seed_runs(&state).await;
+    sqlx::query("UPDATE run_messages SET role = 'assistant', tool_calls = ?")
+        .bind(json!(calls).to_string())
+        .execute(agent24_store::test_hooks::pool(&state.store))
+        .await
+        .unwrap();
+    let router = build_router(state);
+    call(&router, &token, "PUT", CONSENT, StatusCode::OK).await;
+    let body = call(&router, &token, "GET", REDACTED, StatusCode::OK).await;
+    assert!(!body.to_string().contains("hunter4hunter4"));
+    assert!(!body.to_string().contains("987654321"));
+    for (i, (_, expected)) in cases.into_iter().enumerate() {
+        let args = body["messages"][0]["tool_calls"][i]["arguments"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(args).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        export(&router, &token).await["messages"][0]["tool_calls"],
+        json!(calls)
+    );
+}
+
+#[tokio::test]
+async fn redacted_export_masks_json_in_tool_results_and_copies() {
+    let (state, token) = tests::capability_state().await;
+    seed_runs(&state).await;
+    sqlx::raw_sql(
+        r#"UPDATE run_messages SET role = 'tool', tool_call_id = 'tc_a',
+             content = '{"token": ["a1", "hunter4hunter4"], "count": 42}';
+           UPDATE tool_calls SET output_summary = (SELECT content FROM run_messages);
+           UPDATE runs SET input = json_object('prompt', (SELECT content FROM run_messages)),
+             output = json_object('text', (SELECT content FROM run_messages));
+           UPDATE skill_revision SET content = CAST((SELECT content FROM run_messages) AS BLOB);"#,
+    )
+    .execute(agent24_store::test_hooks::pool(&state.store))
+    .await
+    .unwrap();
+    let router = build_router(state);
+    call(&router, &token, "PUT", CONSENT, StatusCode::OK).await;
+    let body = call(&router, &token, "GET", REDACTED, StatusCode::OK).await;
+    let pin: Vec<u8> = serde_json::from_value(body["skill_pin"]["content"].clone()).unwrap();
+    for text in [
+        &body["messages"][0]["content"],
+        &body["tool_calls"][0]["output_summary"],
+        &body["run"]["input"]["prompt"],
+        &body["run"]["output"]["text"],
+        &serde_json::Value::String(String::from_utf8(pin).unwrap()),
+    ] {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(text.as_str().unwrap()).unwrap(),
+            serde_json::json!({"token": ["〔已脱敏·凭据〕", "〔已脱敏·凭据〕"], "count": 42})
+        );
+    }
+}
+
+#[tokio::test]
+async fn redaction_failure_never_returns_the_local_view() {
+    let (state, token) = tests::capability_state().await;
+    seed_runs(&state).await;
+    sqlx::query("UPDATE run_messages SET content = ?")
+        .bind("x".repeat(agent24_redact::MAX_REDACT_INPUT + 1))
+        .execute(agent24_store::test_hooks::pool(&state.store))
+        .await
+        .unwrap();
+    let router = build_router(state);
+    call(&router, &token, "PUT", CONSENT, StatusCode::OK).await;
+    let body = call(
+        &router,
+        &token,
+        "GET",
+        REDACTED,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(body["error"]["code"], "redaction_failed");
+    assert!(body.get("messages").is_none());
+}
+
+// The shell's own grant (elevation and audit) is covered in first_party_http.
+#[tokio::test]
+async fn consent_can_be_revoked() {
+    let (state, token) = tests::capability_state().await;
+    seed_runs(&state).await;
+    let router = build_router(state);
+    let token = &token;
+    let info = call(&router, token, "GET", CONSENT, StatusCode::OK).await;
+    assert_eq!(info["granted"], false);
+    let grant = call(&router, token, "PUT", CONSENT, StatusCode::OK).await;
+    assert!(grant["granted_at"].is_string());
+    for key in ["purpose", "risk"] {
+        assert!(info[key].is_string());
+        assert_eq!(info[key], grant[key]);
+    }
+    call(&router, token, "GET", REDACTED, StatusCode::OK).await;
+    call(&router, token, "DELETE", CONSENT, StatusCode::OK).await;
+    assert_eq!(
+        call(&router, token, "GET", CONSENT, StatusCode::OK).await["granted"],
+        false
+    );
+    call(&router, token, "GET", REDACTED, StatusCode::FORBIDDEN).await;
 }

@@ -44,6 +44,8 @@ fn run(id: &str) -> Run {
 
 fn approval(id: &str, run_id: &str) -> Approval {
     Approval {
+        tool_fingerprint: None,
+        definition_changed: false,
         id: id.to_owned(),
         run_id: run_id.to_owned(),
         tool_call_id: "tc_1".to_owned(),
@@ -75,6 +77,39 @@ async fn session_roundtrip() {
     store.insert_session(&s).await.unwrap();
     assert_eq!(store.get_session("sess_1").await.unwrap().unwrap(), s);
     assert_eq!(store.list_sessions().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn session_order_tracks_messages_only() {
+    let store = Store::open_memory().await.unwrap();
+    let later = "2026-07-25T00:00:00Z";
+    let now = "2026-07-26T00:00:00Z";
+    for (id, at) in [("old", TS), ("new", later)] {
+        let session = Session {
+            id: id.into(),
+            title: id.into(),
+            channel: "desktop".into(),
+            workspace_id: None,
+            created_at: at.into(),
+            updated_at: at.into(),
+            archived_at: None,
+        };
+        assert!(store.import_chat_session(&session, &[]).await.unwrap());
+    }
+    assert_eq!(store.list_sessions().await.unwrap()[0].id, "new");
+    for archived in [None, Some(true), Some(false)] {
+        let row = store
+            .patch_session("old", Some("renamed"), archived, now)
+            .await
+            .unwrap();
+        assert_eq!(row.updated_at, TS);
+        assert_eq!(store.list_sessions().await.unwrap()[0].id, "new");
+    }
+    store
+        .append_desktop_message("old", None, "user", "hello", now)
+        .await
+        .unwrap();
+    assert_eq!(store.list_sessions().await.unwrap()[0].id, "old");
 }
 
 #[tokio::test]
@@ -749,4 +784,285 @@ async fn same_second_rows_come_back_in_a_defined_order() {
             .collect();
         assert_eq!(again, ids);
     }
+}
+
+fn grant(fingerprint: Option<&str>) -> agent24_store::StandingGrant {
+    agent24_store::StandingGrant {
+        id: format!("sg_{}", fingerprint.unwrap_or("none")),
+        scope_kind: "session".to_owned(),
+        scope_id: "ses_1".to_owned(),
+        tool: "mcp_slack_post".to_owned(),
+        target: "#ops".to_owned(),
+        created_at: TS.to_owned(),
+        tool_fingerprint: fingerprint.map(str::to_owned),
+    }
+}
+
+async fn grant_hits(store: &Store, fingerprint: Option<&str>) -> bool {
+    store
+        .standing_grant_exists("session", "ses_1", "mcp_slack_post", "#ops", fingerprint)
+        .await
+        .unwrap()
+}
+
+/// D③-S1: a standing grant is matched on the tool definition it was given
+/// for. Granting again after a change renews the same row.
+#[tokio::test]
+async fn a_standing_grant_matches_only_the_definition_it_was_given_for() {
+    let store = Store::open_memory().await.unwrap();
+    store
+        .insert_standing_grant(&grant(Some("sha256:one")))
+        .await
+        .unwrap();
+    assert!(grant_hits(&store, Some("sha256:one")).await);
+    assert!(!grant_hits(&store, Some("sha256:two")).await);
+    assert!(
+        !grant_hits(&store, None).await,
+        "a tool without a fingerprint does not take a fingerprinted grant"
+    );
+    assert!(
+        store
+            .standing_grant_recorded("session", "ses_1", "mcp_slack_post", "#ops")
+            .await
+            .unwrap()
+    );
+
+    store
+        .insert_standing_grant(&grant(Some("sha256:two")))
+        .await
+        .unwrap();
+    assert!(grant_hits(&store, Some("sha256:two")).await);
+    assert!(!grant_hits(&store, Some("sha256:one")).await);
+    let rows = store.list_standing_grants().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].id, "sg_sha256:one",
+        "the row is renewed, not duplicated"
+    );
+    assert_eq!(rows[0].tool_fingerprint.as_deref(), Some("sha256:two"));
+}
+
+/// A grant recorded without a fingerprint (every grant older than the
+/// column, and every grant of a builtin tool) still matches a tool that has
+/// none, and does not match one that has.
+#[tokio::test]
+async fn a_grant_without_a_fingerprint_matches_only_a_tool_without_one() {
+    let store = Store::open_memory().await.unwrap();
+    store.insert_standing_grant(&grant(None)).await.unwrap();
+    assert!(grant_hits(&store, None).await);
+    assert!(!grant_hits(&store, Some("sha256:one")).await);
+    assert_eq!(store.list_standing_grants().await.unwrap().len(), 1, "kept");
+    // Recording it again changes nothing, as before the column existed.
+    let mut again = grant(None);
+    again.id = "sg_other".to_owned();
+    again.created_at = "2027-01-01T00:00:00Z".to_owned();
+    store.insert_standing_grant(&again).await.unwrap();
+    let rows = store.list_standing_grants().await.unwrap();
+    assert_eq!((rows.len(), rows[0].created_at.as_str()), (1, TS));
+}
+
+#[tokio::test]
+async fn risk_override_bindings_are_replaced_per_pattern_and_leave_with_the_rule() {
+    let store = Store::open_memory().await.unwrap();
+    let read = agent24_protocol::RiskClass::Read;
+    let pair = |tool: &str, fp: &str| (tool.to_owned(), fp.to_owned());
+    store
+        .set_risk_override_with_bindings(
+            "mcp_fs_*",
+            read,
+            "cli",
+            TS,
+            &[
+                pair("mcp_fs_read", "sha256:a"),
+                pair("mcp_fs_list", "sha256:b"),
+            ],
+        )
+        .await
+        .unwrap();
+    store
+        .set_risk_override_with_bindings(
+            "mcp_git_*",
+            read,
+            "cli",
+            TS,
+            &[pair("mcp_git_log", "sha256:c")],
+        )
+        .await
+        .unwrap();
+    store
+        .set_risk_override_with_bindings(
+            "mcp_fs_*",
+            read,
+            "cli",
+            TS,
+            &[pair("mcp_fs_read", "sha256:a2")],
+        )
+        .await
+        .unwrap();
+    let listed: Vec<(String, String, String)> = store
+        .list_risk_override_bindings()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| (b.pattern, b.tool, b.fingerprint))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            (
+                "mcp_fs_*".to_owned(),
+                "mcp_fs_read".to_owned(),
+                "sha256:a2".to_owned()
+            ),
+            (
+                "mcp_git_*".to_owned(),
+                "mcp_git_log".to_owned(),
+                "sha256:c".to_owned()
+            ),
+        ]
+    );
+    assert!(store.delete_risk_override("mcp_fs_*").await.unwrap());
+    let left = store.list_risk_override_bindings().await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].pattern, "mcp_git_*");
+}
+
+/// M1: rules and bindings are read from one snapshot. A write that lands
+/// between the two reads is invisible to both, so the reader never pairs the
+/// old class with the new bindings.
+#[tokio::test]
+async fn the_override_snapshot_never_pairs_one_writes_class_with_anothers_bindings() {
+    use agent24_protocol::RiskClass;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("snapshot.db")).await.unwrap();
+    let pair = |tool: &str, fp: &str| (tool.to_owned(), fp.to_owned());
+    store
+        .set_risk_override_with_bindings(
+            "send",
+            RiskClass::WriteLocal,
+            "cli",
+            TS,
+            &[pair("send", "sha256:a")],
+        )
+        .await
+        .unwrap();
+    let summary = |(rows, bound): (
+        Vec<agent24_store::RiskOverrideRow>,
+        Vec<agent24_store::RiskOverrideBinding>,
+    )| {
+        (
+            rows.into_iter()
+                .map(|r| (r.pattern, r.risk_class))
+                .collect::<Vec<_>>(),
+            bound
+                .into_iter()
+                .map(|b| (b.tool, b.fingerprint))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let during = agent24_store::test_hooks::risk_override_snapshot_paused(&store, async {
+        store
+            .set_risk_override_with_bindings(
+                "send",
+                RiskClass::Read,
+                "api",
+                "2027-01-01T00:00:00Z",
+                &[pair("send", "sha256:b")],
+            )
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        summary(during),
+        (
+            vec![("send".to_owned(), RiskClass::WriteLocal)],
+            vec![pair("send", "sha256:a")]
+        )
+    );
+    // Positive control: the write did land, and the next snapshot sees all of it.
+    assert_eq!(
+        summary(store.risk_override_snapshot().await.unwrap()),
+        (
+            vec![("send".to_owned(), RiskClass::Read)],
+            vec![pair("send", "sha256:b")]
+        )
+    );
+}
+
+/// B1: a rule's class and its bindings commit together. When writing the
+/// bindings fails, the rule keeps its old class and old bindings, so an old
+/// tightening rule rewritten as a relaxation can never end up relaxing at the
+/// definition it was confirmed for as a restriction.
+#[tokio::test]
+async fn a_failed_binding_write_leaves_the_rule_class_unchanged() {
+    use agent24_protocol::RiskClass;
+    let store = Store::open_memory().await.unwrap();
+    let pair = |tool: &str, fp: &str| (tool.to_owned(), fp.to_owned());
+    store
+        .set_risk_override_with_bindings(
+            "send",
+            RiskClass::WriteLocal,
+            "cli",
+            TS,
+            &[pair("send", "sha256:a")],
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_bindings BEFORE INSERT ON risk_override_bindings \
+         BEGIN SELECT RAISE(ABORT, 'injected binding failure'); END",
+    )
+    .execute(store_pool(&store))
+    .await
+    .unwrap();
+    let err = store
+        .set_risk_override_with_bindings(
+            "send",
+            RiskClass::Read,
+            "api",
+            "2027-01-01T00:00:00Z",
+            &[pair("send", "sha256:a")],
+        )
+        .await;
+    assert!(err.is_err(), "the injected failure must surface");
+    let rows = store.list_risk_overrides().await.unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.pattern.as_str(), r.risk_class, r.source.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("send", RiskClass::WriteLocal, "cli")]
+    );
+    let bound: Vec<(String, String)> = store
+        .list_risk_override_bindings()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| (b.tool, b.fingerprint))
+        .collect();
+    assert_eq!(bound, vec![pair("send", "sha256:a")]);
+}
+
+#[tokio::test]
+async fn an_approval_keeps_the_fingerprint_and_the_changed_mark_it_was_asked_with() {
+    let store = Store::open_memory().await.unwrap();
+    store.insert_run(&run("run_fp")).await.unwrap();
+    let mut asked = approval("apr_fp", "run_fp");
+    asked.tool_fingerprint = Some("sha256:one".to_owned());
+    asked.definition_changed = true;
+    store.insert_approval(&asked).await.unwrap();
+    store
+        .insert_approval(&approval("apr_plain", "run_fp"))
+        .await
+        .unwrap();
+    let read = store.get_approval("apr_fp").await.unwrap().unwrap();
+    assert_eq!(read.tool_fingerprint.as_deref(), Some("sha256:one"));
+    assert!(read.definition_changed);
+    let plain = store.get_approval("apr_plain").await.unwrap().unwrap();
+    assert_eq!(plain.tool_fingerprint, None);
+    assert!(!plain.definition_changed);
+    // Absent from the wire unless set, so older clients see no new keys.
+    let wire = serde_json::to_value(&plain).unwrap();
+    assert!(wire.get("tool_fingerprint").is_none() && wire.get("definition_changed").is_none());
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ComponentApiError, listComponents, parseComponentList } from './componentApi'
+import { ComponentApiError, componentAction, findProvider, listComponents, parseComponentList } from './componentApi'
 
 const ROW = { id: 'idoris', version: '0.4.0', state: 'ready', provides: [{ id: 'model-gateway' }] }
 
@@ -139,5 +139,48 @@ describe('listComponents', () => {
     await expect(listComponents()).rejects.toMatchObject({ code: 'backend_not_ready' })
     stubProxy(async () => ({ ok: false, status: 503, data: { components: [ROW] } }))
     await expect(listComponents()).rejects.toMatchObject({ code: 'request_failed' })
+  })
+})
+
+describe('findProvider (SW-5: by capability, never by component id)', () => {
+  it('returns the first row providing the capability', () => {
+    const rows = parseComponentList({
+      components: [
+        { id: 'a', version: null, state: 'ready', provides: [{ id: 'other' }] },
+        { id: 'b', version: null, state: 'ready', provides: [{ id: 'model-gateway' }] },
+        { id: 'c', version: null, state: 'ready', provides: [{ id: 'model-gateway' }] },
+      ],
+    })
+    expect(findProvider(rows, 'model-gateway')?.id).toBe('b')
+    expect(findProvider(rows, 'missing')).toBeUndefined()
+  })
+})
+
+describe('componentAction', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function stubProxy(impl: (req: { method: string; path: string }) => Promise<unknown>) {
+    const backendProxy = vi.fn(impl)
+    vi.stubGlobal('window', { agent24: { backendProxy } })
+    return backendProxy
+  }
+
+  it.each(['install', 'start', 'stop'] as const)('posts to the generic %s route with the encoded id', async (action) => {
+    const proxy = stubProxy(async () => ({ ok: true, data: { id: 'gw 1', version: '1', state: 'starting' } }))
+    await expect(componentAction('gw 1', action)).resolves.toEqual({ id: 'gw 1', state: 'starting' })
+    expect(proxy).toHaveBeenCalledWith({ method: 'POST', path: `/api/v1/components/gw%201/${action}` })
+  })
+
+  it('keeps an optional reason and maps failures to ComponentApiError codes', async () => {
+    stubProxy(async () => ({ ok: true, data: { id: 'gw-1', version: '1', state: 'failed', reason: 'start_failed' } }))
+    await expect(componentAction('gw-1', 'start')).resolves.toEqual({ id: 'gw-1', state: 'failed', reason: 'start_failed' })
+    stubProxy(async () => ({ ok: false, status: 409, data: null }))
+    await expect(componentAction('gw-1', 'start')).rejects.toMatchObject({ code: 'request_failed' })
+    stubProxy(async () => { throw new Error('no daemon') })
+    await expect(componentAction('gw-1', 'start')).rejects.toMatchObject({ code: 'backend_not_ready' })
+    stubProxy(async () => ({ ok: true, data: { id: 'gw-1', state: 'running' } }))
+    await expect(componentAction('gw-1', 'start')).rejects.toMatchObject({ code: 'invalid_response' })
   })
 })

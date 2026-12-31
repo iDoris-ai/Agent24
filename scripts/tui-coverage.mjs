@@ -197,8 +197,8 @@ function selfTest() {
   // Probe an exempted GET the real CLI does not call. listTimings was the probe
   // until TUI-2a2 covered it; a covered probe would make the negative controls
   // pass for the wrong reason. Assert on coverage, not on errors.
-  const stillExempt = (r) => !r.coveredIds.has('sin90ListDirections');
-  const probe = '/api/v1/sin90/directions';
+  const stillExempt = (r) => !r.coveredIds.has('getModuleReadDir');
+  const probe = '/api/v1/modules/{}/read-dir';
   expect('block-commented request is NOT coverage', stillExempt(withCli(`/* client().get(format!("{}${probe}", b)) */`)));
   expect('path literal outside the call args is NOT coverage', stillExempt(withCli(`fn x(){ client().get("/old"); let s = "${probe}"; }`)));
   expect('trailing-comment request is NOT coverage', stillExempt(withCli(`fn x(){ foo(); } // client().get("${probe}")`)));

@@ -1459,6 +1459,7 @@ mod tests {
             tool: "mcp_slack_post".into(),
             target: "#ops".into(),
             created_at: "2026-07-24T10:00:00Z".into(),
+            tool_fingerprint: None,
         };
         store.insert_standing_grant(&grant).await.unwrap();
         for status in [
@@ -1481,7 +1482,13 @@ mod tests {
             assert!(store.get_schedule(&created.id).await.unwrap().is_some());
             assert!(
                 store
-                    .standing_grant_exists("schedule", &created.id, &grant.tool, &grant.target)
+                    .standing_grant_exists(
+                        "schedule",
+                        &created.id,
+                        &grant.tool,
+                        &grant.target,
+                        None
+                    )
                     .await
                     .unwrap()
             );
@@ -1494,7 +1501,7 @@ mod tests {
         assert!(store.get_schedule(&created.id).await.unwrap().is_none());
         assert!(
             !store
-                .standing_grant_exists("schedule", &created.id, &grant.tool, &grant.target)
+                .standing_grant_exists("schedule", &created.id, &grant.tool, &grant.target, None)
                 .await
                 .unwrap()
         );

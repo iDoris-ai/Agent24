@@ -1,6 +1,6 @@
 [package]
 name = "agent24d"
-version = "0.7.15"
+version = "0.8.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -28,7 +28,6 @@ agent24-core = { path = "../../crates/agent24-core" }
 # D0-3: `GET /api/v1/decide/profile` only — hardware probe + tier policy,
 # not the decision cascade itself (that is D1, still unwired).
 agent24-decide = { path = "../../crates/agent24-decide" }
-agent24-idoris = { path = "../../crates/agent24-idoris" }
 uuid = { version = "1", features = ["v4"] }
 agent24-hw = { path = "../../crates/agent24-hw" }
 agent24-domain = { path = "../../crates/agent24-domain" }
@@ -37,6 +36,7 @@ agent24-mcp = { path = "../../crates/agent24-mcp" }
 agent24-memory = { path = "../../crates/agent24-memory" }
 agent24-models = { path = "../../crates/agent24-models" }
 agent24-policy = { path = "../../crates/agent24-policy" }
+agent24-redact = { path = "../../crates/agent24-redact" }
 agent24-scheduler = { path = "../../crates/agent24-scheduler" }
 agent24-skill = { path = "../../crates/agent24-skill" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

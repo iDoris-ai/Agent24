@@ -902,7 +902,7 @@ mod tests {
     }
 
     impl RiskOverrides for RelaxModuleRisk {
-        fn resolve(&self, _: &str) -> Option<RiskClass> {
+        fn resolve(&self, _: &str, _: Option<&str>) -> Option<RiskClass> {
             Some(RiskClass::Read)
         }
     }
@@ -1068,8 +1068,6 @@ mod tests {
             risk,
             org_restricted: false,
             source_restricted: false,
-            reversible_draft_declared: false,
-            draft_verification: None,
             current_artifact: None,
         };
         let default_authorization: Arc<dyn ModuleToolAuthorization> =
@@ -4256,8 +4254,6 @@ mod tests {
                 risk: RiskClass::Read,
                 org_restricted: false,
                 source_restricted: false,
-                reversible_draft_declared: false,
-                draft_verification: None,
                 current_artifact: None,
             },
             Arc::new(|| "2026-10-08T00:00:01Z".to_owned()),
@@ -4416,6 +4412,7 @@ mod tests {
                     &Map::new(),
                     &CancellationToken::new(),
                     grant,
+                    None,
                 )
                 .await;
             if epoch == 0 {
@@ -4591,7 +4588,7 @@ mod tests {
     struct TightenModuleRisk;
 
     impl RiskOverrides for TightenModuleRisk {
-        fn resolve(&self, _: &str) -> Option<RiskClass> {
+        fn resolve(&self, _: &str, _: Option<&str>) -> Option<RiskClass> {
             Some(RiskClass::WriteLocal)
         }
     }

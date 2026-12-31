@@ -44,8 +44,10 @@ export interface ArkStatus {
   packs: ArkPackView[]
   progress: ArkProgress | null
   error: string | null
-  /** 阅读器正在运行时的本机地址，例如 http://127.0.0.1:52811/ ；没跑时为 null。 */
+  /** 阅读器正在运行时的本机地址（内核给的 `ui.url`），例如 http://127.0.0.1:52811/ ；没跑时为 null。 */
   serverUrl: string | null
+  /** 内核正在启动阅读器，还没就绪。 */
+  starting: boolean
 }
 
 /** preload 暴露在 window.agent24 上的方舟接口。 */
@@ -55,9 +57,14 @@ export interface ArkApi {
   arkInstallDefault(): Promise<ArkStatus>
   /** 下载单个资料包（阅读器没装会先装阅读器）。 */
   arkInstallPack(id: string): Promise<ArkStatus>
+  arkRemovePack(id: string): Promise<ArkStatus>
   /** 取消正在进行的下载；已下的部分保留，下次续传。 */
   arkCancel(): Promise<ArkStatus>
   /** 启动（或复用）本机阅读器，并在应用内窗口打开。 */
   arkOpen(): Promise<ArkStatus>
+  /** 方舟页面打开：按需启动阅读器，页面开着期间算「在用」。 */
+  arkEnter(): Promise<ArkStatus>
+  /** 方舟页面关闭：不再算「在用」，空闲一段时间后内核自动停掉阅读器。 */
+  arkLeave(): Promise<void>
   onArkProgress(cb: (status: ArkStatus) => void): () => void
 }

@@ -6,5 +6,21 @@
     "reason": "只影响 Linux；同机本地进程可使钥匙串访问中断，不泄露数据；等 keyring 稳定版带上 zbus >=6.9.0 后升级并删除本条。",
     "registeredOn": "2026-12-27",
     "expiresOn": "2027-02-28"
+  },
+  {
+    "id": "RUSTSEC-2026-0740",
+    "package": "zbus",
+    "version": "4.4.0",
+    "reason": "只影响 Linux（经 keyring 使用 D-Bus）；同机本地进程可使钥匙串访问中断或占用内存，不泄露数据；本项目不发布 Linux 预编译包；等 keyring 稳定版带上修复后的 zbus 后升级并删除本条。",
+    "registeredOn": "2026-12-30",
+    "expiresOn": "2027-02-28"
+  },
+  {
+    "id": "RUSTSEC-2026-0741",
+    "package": "zvariant",
+    "version": "4.2.0",
+    "reason": "只影响 Linux（经 keyring 使用 D-Bus）；同机本地进程可使钥匙串访问中断或占用内存，不泄露数据；本项目不发布 Linux 预编译包；等 keyring 稳定版带上修复后的 zbus 后升级并删除本条。",
+    "registeredOn": "2026-12-30",
+    "expiresOn": "2027-02-28"
   }
 ]

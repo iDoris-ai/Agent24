@@ -243,14 +243,13 @@ export interface paths {
         };
         /**
          * Lifecycle state of every component (ADR-038 D5)
-         * @description One status model for iDoris, Hyphae, attached modules, Documents, Knowledge and Open
-         *     Design (whose state the desktop reports). Needs `components.read`; Creative tokens are
-         *     refused (403). The ProductHost audience, and legacy mode (one shared token that already
+         * @description One status model for resident services (iDoris among them), Hyphae, attached modules, Documents, Knowledge and Open
+         *     Design (whose state the desktop reports). Needs `components.read`. The ProductHost audience, and legacy mode (one shared token that already
          *     reads every full status route), get `ComponentView`, including `kernel_grants` (what the
          *     mount actually handed out, `MountReport.granted`), `declared` (the `requires` declaration)
          *     and `denied` (`{item, code}` with a closed code). Hyphae's declared kernel items are
          *     `no_channel`: it has no kernel callback. Every other audience gets
-         *     `ComponentRedactedView`: id, version, state, provides and `isolation` only, with no install path, pid,
+         *     `ComponentRedactedView`: id, version, state, provides, `isolation` and, while installing, `progress` only, with no install path, pid,
          *     port, error message, team id, commit, denial, or Hyphae health probes. `isolation` is on both
          *     views: an OS module (`out_of_process_provider`, started by agent24-os-proto) on macOS is
          *     `isolated` / `seatbelt`; the same module on another platform is `not_isolated` /
@@ -260,8 +259,8 @@ export interface paths {
          *     Three consecutive failures set state `degraded` and `reason` to those probe names; one
          *     success returns to `ready`. A contract mismatch is state `incompatible` with reason
          *     `contract_mismatch`, and the daemon is not started. A first-party token carries only the operations it
-         *     was issued with, so one issued by an older daemon gets 403 here until it is re-issued. The older status routes (`/idoris/status`,
-         *     `/comm/daemon`, `/os`) are unchanged.
+         *     was issued with, so one issued by an older daemon gets 403 here until it is re-issued. The older status routes (`/comm/daemon`,
+         *     `/os`) are unchanged.
          */
         get: operations["listComponents"];
         put?: never;
@@ -283,8 +282,8 @@ export interface paths {
         put?: never;
         /**
          * The desktop reports the state of a component it owns (ADR-038 D5)
-         * @description ProductHost audience only; legacy mode, first-party and Creative tokens get 403. Accepted
-         *     only for components whose state the desktop owns (today `open-design` and `weknora-lite`); any other id is
+         * @description ProductHost audience only; legacy mode and first-party tokens get 403. Accepted
+         *     only for components whose state the desktop owns (today `weknora-lite`); any other id is
          *     404. The first report, or the first after the previous one expired, is taken as the
          *     baseline. Otherwise whatever legal state is reported is stored and refreshes the report
          *     (the daemon only aggregates); one that does not follow the last live report by a D5 edge
@@ -295,6 +294,159 @@ export interface paths {
          */
         post: operations["reportComponentState"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/{id}/ensure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make sure an installed component is running, and hold, renew or release a use lease on it
+         * @description For a component the daemon runs by lock. Returns at once, never waits for the
+         *     component and never installs it:
+         *     `not_installed` (nothing to start; installing stays the elevated
+         *     `installComponent`), `starting` (the process is coming up; `started` is true only
+         *     in the one answer whose call triggered that start), or `ready`.
+         *     A component whose lock declares `start: on_demand` (the default) is started this
+         *     way and stopped again by the daemon once nothing has used it for 10 minutes
+         *     (state `stopped`, reason `idle_stopped`); the next call starts it again. "In use"
+         *     is an unexpired lease, a call the daemon is forwarding to it, or a content download
+         *     in progress. A component that declares `start: background` is started by the
+         *     daemon after it is ready and is never stopped for being idle.
+         *     Every answer other than `not_installed` carries a `lease`. Send it back as
+         *     `lease` about every 60 seconds while the component's interface is open; it
+         *     expires `lease_ttl_seconds` after the last renewal. Send `release: true` with
+         *     the lease when done; that starts and stops nothing and may answer
+         *     `not_running`. A released lease cannot be renewed: a renewal that arrives after
+         *     the release gets the current state without a lease and starts nothing. `ui.url` is present only in a `ready` answer for a component
+         *     whose lock declares `ui`. Everyday, operation `component.ensure`; bridge and
+         *     component tokens get 403.
+         */
+        post: operations["ensureComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/{id}/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Have a configured MCP server list its tools again (D③-S3)
+         * @description Only for an MCP server configured in `mcp.json`; `id` is its component id as
+         *     `GET /components` lists it (`mcp-<server>`, or `mcp-bad-<hash>`). Returns at once
+         *     with 202 and never waits for the server. A server that is not running is started
+         *     and asked for `tools/list`; one that is running is asked again, without a new
+         *     process. The cached tool list and the registered tools follow the answer: tools
+         *     new to the list are registered, a changed definition takes effect for the next
+         *     call and gets a new fingerprint (grants made for the old one no longer apply).
+         *     Follow the outcome in `GET /components`: the row reads `starting`, then `ready`,
+         *     or `failed` with a reason. `started` is false when a start or discovery of this
+         *     server was already under way; that one is left to finish and no second process
+         *     is started. No request body. Everyday, operation `component.ensure`.
+         */
+        post: operations["discoverMcpComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/{id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the content a component declares, installation state, current download and last failure
+         * @description The downloadable data files declared by the component's lock. An item is
+         *     installed when its file exists with the declared size. Source URLs are not
+         *     returned. Unknown components and components that declare no content
+         *     return 404. Does not start the component.
+         */
+        get: operations["listComponentContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/{id}/content/{item}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download a declared content item and verify its size and SHA-256 before installation
+         * @description Only item ids from the component's lock are accepted; the lock fixes the
+         *     URL and the file name. Poll listComponentContent for byte counts and
+         *     completion. Network interruptions and cancellation preserve partial data
+         *     for a resumed download. Size and digest mismatches discard it and set
+         *     last_error. Does not start the component.
+         */
+        post: operations["downloadComponentContent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/{id}/content/{item}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request cancellation and keep the partial file for resuming */
+        post: operations["cancelComponentContentDownload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/components/{id}/content/{item}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete an installed content item and any partial download
+         * @description A running component keeps what it loaded at startup; needs_restart is set.
+         *     Does not stop or start the component.
+         */
+        delete: operations["removeComponentContent"];
         options?: never;
         head?: never;
         patch?: never;
@@ -313,11 +465,21 @@ export interface paths {
          * Download, verify and unpack a component by its lock (R-43)
          * @description Fetches the lock's asset for this platform (a verified copy already in the
          *     component's cache is reused without a download), checks its SHA-256, unpacks it
-         *     and checks the signature for signed releases. Ark reuses a matching desktop installation. Waits until done. Allowed from `absent`, `installed`,
-         *     `failed` and `incompatible`.
+         *     and checks the signature for signed releases. Does not wait: the install runs in
+         *     the daemon and the call answers 202 with `installing` and `progress` (COMPONENT-SPEC-v1
+         *     甲.7 J-14). Follow it in `GET /components`: the row stays `installing` with `progress`
+         *     until it is `installed`, or `failed` with a fixed `reason` (`download_failed`,
+         *     `hash_mismatch`, `signature_rejected`, `insufficient_space`, `platform_unsupported`,
+         *     `install_failed`); a failed install can be asked for again. Idempotent: at most one
+         *     install runs per component. While one runs the call starts nothing and answers 202
+         *     `installing` again; once the component is installed (any state but `absent`,
+         *     `installing`, `failed` and `incompatible`) it starts nothing and answers 200 with
+         *     the current state.
+         *     An install the daemon's shutdown interrupts leaves nothing half-installed and the
+         *     state it had before (`absent`, reason `install_cancelled`).
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
-         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     form `resident`. Unregistered ids return 404. Hyphae keeps
+         *     `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
         post: operations["installComponent"];
@@ -341,9 +503,12 @@ export interface paths {
          * @description Re-checks the installed files against the lock, starts the process on a loopback
          *     port the daemon picks and waits until the lock's `ready_http_path` answers 2xx.
          *     Allowed from `installed`, `stopped` and `failed`. The result carries `port`.
+         *     When the lock's `run.args` take `{content_files}` and no content file is
+         *     installed, nothing is started: 409 `no_content`, the state stays what it was and
+         *     its `reason` reads `no_content`.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
-         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     form `resident`. Unregistered ids return 404. Hyphae keeps
+         *     `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
         post: operations["startComponent"];
@@ -370,8 +535,8 @@ export interface paths {
          *     `component_stop_failed` and state `failed`. Allowed from `ready` and `degraded`.
          *     The daemon stops every running component the same way when it shuts down.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Ark uses this on macOS. Unregistered ids return 404. iDoris and
-         *     Hyphae keep `/idoris/*` and `/comm/*`. No request body. Elevated, operation
+         *     form `resident`. Unregistered ids return 404. Hyphae keeps
+         *     `/comm/*`. No request body. Elevated, operation
          *     `component.install`.
          */
         post: operations["stopComponent"];
@@ -448,10 +613,50 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List locally installed models reported by iDoris */
+        /** List locally installed models reported by the model gateway */
         get: operations["listLocalModels"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/models/embeddings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * OpenAI-compatible embeddings through the model gateway's embed role
+         * @description Forwards the input to the model gateway provider's `/v1/embeddings` with the embed role. A `model` in the body is accepted and ignored: the embed role is always used. At most 256 texts and 1 MiB of body; empty texts are refused. Only `encoding_format: float` is supported. Callable with any token holding `models.embed`, including an embedding client token from `POST /models/embeddings/tokens`.
+         */
+        post: operations["createEmbeddings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/models/embeddings/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a token that may call only the embeddings forward
+         * @description Desktop host only (ProductHost, or the desktop's own shell in service mode); any other caller is 403, legacy auth mode is 409 `capability_mode_required`. The token holds `models.embed` and nothing else, lives as long as this daemon run and is not bound to a process. Refused with the forward's 503 codes while embeddings cannot be served.
+         */
+        post: operations["createEmbeddingClientToken"];
         delete?: never;
         options?: never;
         head?: never;
@@ -468,7 +673,7 @@ export interface paths {
         get?: never;
         /**
          * Save the default chat model
-         * @description ProductHost only. The id is stored in the daemon's existing settings kv and used on the next local completion that does not name a model. If iDoris is connected, first replace its daily role binding using the current source and preserving other bindings. A failed connect returns an IdorisFailure and leaves the saved value unchanged. If the daily model cannot be confirmed, returns 409 without saving the preference. Empty, longer than 128 characters, or containing a control character is 400. The memory base missing is 503.
+         * @description ProductHost only. The id is stored in the daemon's existing settings kv and used on the next local completion that does not name a model. Through the model gateway, the daily role is bound first (skipped when it already names this model) and the id is saved only after the binding succeeded; a failed switch leaves the saved value unchanged. When the outcome is unknown (timeout or an interrupted request), the roles are read again and a binding that did land counts as success. Empty, longer than 128 characters, or containing a control character is 400, as is a model the provider has not installed (`model_not_installed`). The memory base missing is 503.
          */
         put: operations["putDefaultModel"];
         post?: never;
@@ -846,7 +1051,19 @@ export interface paths {
         get: operations["getSession"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * 永久删除未绑定工作区的主对话会话
+         * @description 在同一事务中删除会话、主对话运行和消息，保留原审计并追加 session.delete。
+         *     事务提交后清理该会话的记忆（包括对话正文和摘要），成功返回 204。
+         *     若清理失败，返回 500（session_memory_purge_failed），此时会话行已删除。
+         *     可用同一 ID 重试 DELETE。即使会话不存在，也会先幂等清理记忆，
+         *     清理成功后返回 404，失败仍返回 500。
+         *     已解除绑定的日程保留其历史运行。session_source_floor 和工具结果来源元数据
+         *     按会话 ID 保留，不含正文，复用 ID 时只会收紧来源限制。
+         *     此操作有意采用 Everyday 认证级别，与修改会话和遗忘记忆一致。
+         *     需要 session.delete、session.read、run.read 和 schedule.read 权限。
+         */
+        delete: operations["deleteSession"];
         options?: never;
         head?: never;
         /**
@@ -868,12 +1085,18 @@ export interface paths {
         /**
          * Read a session's messages in chronological order
          * @description Runs are ordered by creation time and ID, messages by sequence within each run.
+         *     Desktop messages have no run and retain their position between visible messages.
          *     System messages, tool arguments and tool output are excluded.
          *     Without a limit, returns all messages before the cursor or the whole session.
          */
         get: operations["getSessionMessages"];
         put?: never;
-        post?: never;
+        /**
+         * Append a desktop message without invoking a model
+         * @description Requires session.append and session.read. Only unbound desktop and CLI
+         *     conversations accept these messages. No run or source tag is created.
+         */
+        post: operations["appendSessionMessage"];
         delete?: never;
         options?: never;
         head?: never;
@@ -951,12 +1174,12 @@ export interface paths {
         };
         /**
          * 读取运行结果标签
-         * @description 需要 run.read。运行尚未标记时，除 run_id 外的字段均为空。
+         * @description 需要 run.read。没有评价时也可能有交付回执。尚无结果记录时，除 run_id 外的字段均为空。
          */
         get: operations["getRunOutcome"];
         /**
          * 写入运行结果标签
-         * @description 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。
+         * @description 需要 run.outcome.write。human 仅表示通过 API 显式写入，不证明真人在场。未提供 note 时清空备注。写入保留已有交付回执，缺少 run.read 时响应中的 delivery 为 null。
          */
         put: operations["putRunOutcome"];
         post?: never;
@@ -976,9 +1199,10 @@ export interface paths {
         /**
          * Export one run's trajectory
          * @description Requires run.trajectory.read in capabilities mode. Reading the skill pin
-         *     and injected skill text also requires skills.read. Other messages and
-         *     tool inputs are unredacted. The legacy shared token and ProductHost have
-         *     full access.
+         *     and injected skill text also requires skills.read. By default this is
+         *     a local, unredacted view. A redacted export requires a pinned skill
+         *     and current consent for its id, otherwise the server returns 403.
+         *     Redaction failures never fall back to the local view.
          */
         get: operations["getRunTrajectory"];
         put?: never;
@@ -1003,6 +1227,10 @@ export interface paths {
          * @description Idempotent: cancelling an already-terminal run returns 202 with the
          *     current (unchanged) run. Cancellation of a streaming run must take
          *     effect within 1s (see TASKS C2 acceptance).
+         *     An MCP or ACP bridge token may cancel only a run it started (any other
+         *     id answers 404), and its 202 body carries `id` and `status` only: a
+         *     bridge reads run content through `/peer/runs/{id}`, which withholds it
+         *     by source.
          */
         post: operations["cancelRun"];
         delete?: never;
@@ -1571,399 +1799,9 @@ export interface paths {
         put?: never;
         /**
          * Record one development WeChat message
-         * @description Development transport for the wechat bridge. Mounted when the daemon was started with `A24_DEV_TOOL=1`, in legacy mode and in capabilities mode. Without that flag the answer is 404 (`No v1 route`). Legacy mode rejects this POST with 409 `capability_mode_required`: the shared bearer is not accepted, while that auth mode itself stays for the other routes. Capabilities mode accepts only a component-runtime token whose component id is `wechat-bridge` and whose only operation is `inbound.ingest`. ProductHost, a first-party shell, a creative token, and the legacy bearer are forbidden there. The legacy allowlist seed is not applied in capabilities mode. `source` is fixed to `wechat`: a body `source` other than `wechat` is 400, and the stored row is always `wechat` / `dev_bridge` / `direct` / `human=true`. The route does not copy `category`, `human`, or `addressed` from the body. Admission (allowlist, watermark, rate) still decides whether a run starts. A duplicate `id` does not start a second run. The response does not echo `text`. A storage failure is a generic `storage error`. A start failure is a generic `internal error`. Neither body includes the store text or the prompt. An allowlisted message with no text is 400 and is not stored. An unknown query parameter is 400. A body over the daemon limit is 413 `payload_too_large`.
+         * @description Development transport for the wechat bridge. Mounted when the daemon was started with `A24_DEV_TOOL=1`, in legacy mode and in capabilities mode. Without that flag the answer is 404 (`No v1 route`). Legacy mode rejects this POST with 409 `capability_mode_required`: the shared bearer is not accepted, while that auth mode itself stays for the other routes. Capabilities mode accepts only a component-runtime token whose component id is `wechat-bridge` and whose only operation is `inbound.ingest`. ProductHost, a first-party shell, and the legacy bearer are forbidden there. The legacy allowlist seed is not applied in capabilities mode. `source` is fixed to `wechat`: a body `source` other than `wechat` is 400, and the stored row is always `wechat` / `dev_bridge` / `direct` / `human=true`. The route does not copy `category`, `human`, or `addressed` from the body. Admission (allowlist, watermark, rate) still decides whether a run starts. A duplicate `id` does not start a second run. The response does not echo `text`. A storage failure is a generic `storage error`. A start failure is a generic `internal error`. Neither body includes the store text or the prompt. An allowlisted message with no text is 400 and is not stored. An unknown query parameter is 400. A body over the daemon limit is 413 `payload_too_large`.
          */
         post: operations["postWechatInboundEvent"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/directions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Sin90 directions (newest first) */
-        get: operations["sin90ListDirections"];
-        put?: never;
-        /** Create a Sin90 direction */
-        post: operations["sin90CreateDirection"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/schedule-blocks": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Sin90 schedule blocks (newest first) */
-        get: operations["sin90ListBlocks"];
-        put?: never;
-        /** Create a Sin90 schedule block */
-        post: operations["sin90CreateBlock"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/schedule-blocks/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Transition a schedule block (started/completed/skipped) */
-        patch: operations["sin90TransitionBlock"];
-        trace?: never;
-    };
-    "/sin90/proposals": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Sin90 proposals (newest first) */
-        get: operations["sin90ListProposals"];
-        put?: never;
-        /** Submit a Sin90 proposal (persisted pending; idempotent on id) */
-        post: operations["sin90SubmitProposal"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/proposals/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Read one proposal by id (ops + receipt once applied) */
-        get: operations["sin90GetProposal"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/proposals/{id}/accept": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Accept + apply a pending proposal (CAS-idempotent) */
-        post: operations["sin90AcceptProposal"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sin90/attention": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Attention reconciliation for a window (pure event replay) */
-        get: operations["sin90Attention"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/capabilities": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** What the Documenting OS can do right now (ADR-DOC-02 §8) */
-        get: operations["documentsGetCapabilities"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/documents": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List documents, newest first */
-        get: operations["documentsListDocuments"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/documents/{document_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get one document and its head revision */
-        get: operations["documentsGetDocument"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/uploads": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Start a chunked upload (ADR-DOC-02 §5.6)
-         * @description Idempotent on `Idempotency-Key` (kind `upload`, §5.4): the same key with the same body returns the existing upload; with a different body, `idempotency_key_reused`. The body is checked before the key is looked up, so an invalid body is 400 `invalid_request` even under a used key.
-         */
-        post: operations["documentsCreateUpload"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/uploads/{upload_id}/chunks": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Append one chunk of raw bytes at the given offset
-         * @description At most 786432 bytes (768 KiB) of raw body per chunk, counted in bytes by the OS, leaving room under the 1 MiB proxy body limit. An offset equal to the bytes received so far appends; a chunk already received with the same hash is a 200 replay; anything else is `upload_offset_mismatch` with `details.received_offset` (§5.6). The checks run in that order: for a new chunk (offset equal to the bytes received so far), a `Chunk-Sha256` that does not match the body's bytes is 400 `invalid_request`; for a range already received, any hash other than the stored one is the 409 above, as §5.6 requires. An upload that is complete or imported takes no new chunk: 409 `upload_offset_mismatch` with `details.received_offset`, decided before the `total_size` and `Chunk-Sha256` checks (a received chunk still replays). For an upload still receiving, a new chunk that would run past `total_size` is 400 `invalid_request`. An unknown upload, or one 24 h after its last chunk, is 404 `not_found`. A body over 768 KiB is 413 `payload_too_large`. The kernel proxy may also answer 409 `os_package.<reason>` (`OsPackageConflict`, `retryable: false`) when the mounted package fails its integrity re-check. That body is not `DocumentsConflict`, which stays `upload_offset_mismatch`.
-         */
-        post: operations["documentsAppendUploadChunk"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/imports": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Import a completed upload as a new document (r1); starts a job
-         * @description Page-only in DOC-1 (Q4): not announced as an agent tool. Idempotent on `upload_id` (kind `import`, §5.4, §7): a repeat returns the same job — 202 while it is queued, running or cancelling, and 202 again when a failed or interrupted job is re-queued (same job_id, attempt + 1); 200 once it has succeeded (with `result`) or was cancelled (it stays cancelled; only `POST /documents/jobs/{job_id}/retry` restarts it). The same `upload_id` with a different `title` — including a `title` added or left out — is 422 `idempotency_key_reused`; an empty `title` is 400, never the same as none. An unknown upload, or one past its 24 h (§5.6), is 404 `not_found`; one that is not complete is 400 `invalid_request` with `details.received`. The whole file's hash and its format are checked before the job starts: 422 `upload_checksum_mismatch` or `unsupported_format`.
-         */
-        post: operations["documentsImport"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/jobs/{job_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get a job; the row, not any event, is the authority (§7)
-         * @description One job, not paginated. A job's result, when it is a collection (e.g. extraction values), is paginated by its own resource (ADR-DOC-02 §4).
-         */
-        get: operations["documentsGetJob"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/jobs/{job_id}/cancel": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Cancel a job (idempotent); a cancelled job is never revived by a replay */
-        post: operations["documentsCancelJob"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/jobs/{job_id}/retry": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Explicitly restart a failed, interrupted or cancelled job (attempt + 1)
-         * @description A job that is queued, running, cancelling or succeeded cannot be retried: 400 `invalid_request` with `details.status`. The route has no idempotency key, so a retry whose outcome is unknown must not be repeated blindly — repeating it after it landed and the job failed again restarts the job a second time. Instead GET the job and compare `attempt` with its value before the retry: a higher `attempt` means the job was restarted (by this retry or by an import replay). An unchanged `attempt` does not prove the retry was lost: it may still be in flight, so read the job again before deciding. It answers 200 with the job, where an import replay that re-queues answers 202: there the 202 says the import is still to be done, here the request itself is the restart.
-         */
-        post: operations["documentsRetryJob"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/documents/{document_id}/revisions/{revision}/pages/{page}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Render one page of a revision as PNG (ADR-DOC-02 §4)
-         * @description The image is at most 1 MiB. The OS lowers `scale` until it fits and reports the scale it used in `Documents-Render-Scale`. If the requested area does not fit even at scale 0.25, the response is 413 `payload_too_large`: request smaller tiles with `region`. Renders are a cache derived from the revision and can be rebuilt (§3). A page past the revision's last page is 404 `not_found`; a flowing format (DOCX) has no pages and is 422 `unsupported_format`.
-         */
-        get: operations["documentsRenderPage"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/documents/{document_id}/revisions/{revision}/text": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read the text layer of a revision, one page of blocks at a time
-         * @description Blocks come from the revision's pinned text layer; their text is stored as parsed, not normalized, so anchor offsets stay valid (§3). A page holds at most `limit` blocks and at most 512 KiB of serialized JSON; the OS ends the page early to stay under that and continues from `next_cursor` (§4). By default a partial parse is reported in `parse_status`; with `require_complete=true` it is 422 `partial_parse` (§6, Q8).
-         */
-        get: operations["documentsReadText"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/documents/{document_id}/find": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Find text inside one revision; every match is an anchor
-         * @description A page holds at most `limit` matches and at most 512 KiB of serialized JSON, then continues from `next_cursor` (§4). A partial parse is reported with the regions that were not searched, or is 422 `partial_parse` with `require_complete` (§6).
-         */
-        post: operations["documentsFind"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/documents/{document_id}/extractions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Extract fields from one revision, each value with its provenance; starts a job
-         * @description Idempotent on the business key (document_id, revision, schema_sha256, extractor_version) (§5.4); a rerun is keyed instead by the document and its `Idempotency-Key`, so a key is never shared between documents. The model the kernel's router picks is not known before the call, so it is not in the key: it is recorded in the result's `model_id`, and a new local model is used by extracting again with `rerun` (David, 2026-10-10). The replay statuses are those of import: 202 while queued or running or when a failed or interrupted job is re-queued (same job_id, attempt + 1); 200 once it has succeeded (with `result.extraction_id`) or was cancelled (it stays cancelled). To extract again on purpose, send `rerun: true` with a new `Idempotency-Key`: that key names the rerun within the document (the same key on another document is another rerun), so resending it replays the same rerun and a new key runs again; `rerun: true` without the header is 400 `invalid_request`, and the same key with a different request — the JCS hash of the request body, with `"rerun": false` left out so it hashes as the body without `rerun`, differs (§5.4; David, 2026-10-10) — is 422 `idempotency_key_reused`. Field keys must be unique (400 otherwise). Field descriptions and the document text are untrusted data: the OS passes them to the model under a fixed extraction instruction and never follows instructions found in them. The model is called through the kernel under `LocalOnly` (ADR-DOC-01 D8). When the kernel gives this module no model access, the answer is 503 `engine_unavailable`. Whether a local model is available is only known when the job calls it: if none is, the job fails with `engine_unavailable` (retryable; the same key re-queues it). `details.engine` is `local-model` (§3.2).
-         */
-        post: operations["documentsExtract"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/documents/extractions/{extraction_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get an extraction's values, one page at a time
-         * @description Values follow the S01 gold-label shape (docs/documenting/samples): `present` with `anchors[]` that together cover the whole proposition (or `anchors: []` and `unsourced_reason` when there is no verifiable source), `missing` with `missing_reason`, or `conflict` with every candidate and its own `anchors[]`; a conflict is never resolved by the extractor. A page holds at most `limit` values and at most 512 KiB of serialized JSON (§4).
-         */
-        get: operations["documentsGetExtraction"];
-        put?: never;
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2519,240 +2357,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/idoris/omlx/candidates": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Discover local oMLX endpoints without exposing credentials
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
-         *     Returns service identity, authentication classification and actual model IDs.
-         *     Credentials read from local settings remain private; only their source flag is exposed.
-         *     Credentials are sent only to an explicitly confirmed loopback endpoint after identity checks.
-         */
-        get: operations["getIdorisOmlxCandidates"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/idoris/status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read managed installation and runtime state
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
-         *     No caller-supplied executable, environment, path or credential is accepted.
-         */
-        get: operations["getIdorisStatus"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/idoris/engines": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read live iDoris engine health
-         * @description Requires the same host authorization as /idoris/status. Engine states come from the gateway's per-upstream health.
-         */
-        get: operations["getIdorisEngines"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/idoris/install": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Install the pinned iDoris release
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
-         *     Downloads, verifies and installs only the embedded lock. Revalidates an existing installation without downloading. Cancellation never activates a partial install.
-         *     Idempotency-Key is required. Replays return the original operation across restarts.
-         *     Reusing a key with different input returns invalid_request. Other concurrent mutations return busy.
-         *     The server records consent with its own timestamp. HTTP disconnect does not cancel an operation.
-         *     Cancellation is accepted before the commit boundary; rollback and commit cannot be interrupted.
-         */
-        post: operations["installIdoris"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/idoris/connect": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Connect the managed installation to the oMLX that iDoris manages
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
-         *     The only source is the oMLX that iDoris starts and owns; any other source is rejected with invalid_request. Runs setup, issues a data key, starts iDoris, and verifies one minimal daily chat before committing. A connected installation requires replace=true; failures compensate the new key and process and retain the previous configuration. Credentials are never accepted in the request or returned. Unknown setup failures retain the frozen setup_code on the operation. The first connection requires explicit core_reserved_bytes; subsequent connections may reuse the saved allocation.
-         *     Idempotency-Key is required. Replays return the original operation across restarts.
-         *     Reusing a key with different input returns invalid_request. Other concurrent mutations return busy.
-         *     The server records consent with its own timestamp. HTTP disconnect does not cancel an operation.
-         *     Cancellation is accepted before the commit boundary; rollback and commit cannot be interrupted.
-         */
-        post: operations["connectIdoris"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/idoris/lite-embedding": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * The embed-only iDoris key for the desktop's local WeKnora Lite
-         * @description ProductHost audience only; legacy mode, first-party and Creative tokens get 403.
-         *     Needs the managed iDoris running with the embed role (422 `not_configured` otherwise).
-         *     The key may call the `embed` role only (no `daily`), `local_only`; it is issued once and
-         *     reused (its id is kept, the secret stays in the keychain), and issued again only when the
-         *     keychain no longer has it. 409 `busy` while an install or connect is under way.
-         *     The answer is never cached (`Cache-Control: no-store`) and the key is never logged.
-         */
-        post: operations["liteEmbeddingKey"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/idoris/start": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Start the saved managed installation
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
-         *     No caller-supplied executable, environment, path or credential is accepted.
-         *     Returns an operation even when the requested state is already reached.
-         *     A different operation during an active operation returns 409 busy.
-         *     An Idempotency-Key replay returns the original operation across daemon restarts.
-         *     A start interrupted by a daemon restart is recorded as cancelled; desired running state is restored separately.
-         *     Omit Idempotency-Key to create a fresh request identity.
-         */
-        post: operations["startIdoris"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/idoris/stop": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Stop the managed installation
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
-         *     No caller-supplied executable, environment, path or credential is accepted.
-         *     Returns an operation even when the requested state is already reached.
-         *     A different operation during an active operation returns 409 busy.
-         *     An Idempotency-Key replay returns the original operation across daemon restarts.
-         *     A start interrupted by a daemon restart is recorded as cancelled; desired running state is restored separately.
-         *     Omit Idempotency-Key to create a fresh request identity.
-         */
-        post: operations["stopIdoris"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/idoris/operations/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read lifecycle operation progress
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
-         *     No caller-supplied executable, environment, path or credential is accepted.
-         */
-        get: operations["getIdorisOperation"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/idoris/operations/{id}/cancel": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Cancel a pending lifecycle start
-         * @description ProductHost capability or legacy host bearer required; Creative is forbidden.
-         *     No caller-supplied executable, environment, path or credential is accepted.
-         *     Start cancellation waits for child cleanup before completing. Stop is not cancellable once cleanup begins. Completed operation cancellation is idempotent.
-         */
-        post: operations["cancelIdorisOperation"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/skills": {
         parameters: {
             query?: never;
@@ -2827,6 +2431,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/skills/{id}/trajectory-consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the purpose, risk and current consent for this skill
+         * @description Everyday `skills.read`. No data is sent off device.
+         */
+        get: operations["getSkillTrajectoryConsent"];
+        /**
+         * Grant consent for redacted trajectory exports for this skill
+         * @description Elevated `skills.trajectory_consent`. The consent stands until it is
+         *     revoked, so a first-party shell token must confirm it: without
+         *     `X-Agent24-Elevation` the answer is `403 presence_required`. The
+         *     desktop host token calls directly. Bridge and component tokens
+         *     are refused, and so is the legacy shared token
+         *     (`403 elevation_unavailable`). No request body. The grant is written to the
+         *     audit log (`skill.trajectory_consent.grant`). No data is sent off
+         *     device.
+         */
+        put: operations["grantSkillTrajectoryConsent"];
+        post?: never;
+        /**
+         * Revoke consent for this skill
+         * @description Everyday `consent.revoke`: no elevation. Removing a consent is written
+         *     to the audit log (`skill.trajectory_consent.revoke`). No data is sent
+         *     off device.
+         */
+        delete: operations["revokeSkillTrajectoryConsent"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/skills/{id}/activate": {
         parameters: {
             query?: never;
@@ -2862,218 +2503,10 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/briefings/generate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Fetch that date's mushroom daily briefing and ask Sin90 for a briefing
-         * @description Everyday `briefing.generate`: no presence prompt. Called by the
-         *     desktop only; there is no CLI entry, because the CLI does not hold the
-         *     human actor key Sin90 asks for. The daemon calls the mushroom blog's
-         *     `get_daily_briefing` for `date` (the blog's issue, not a local-day
-         *     filter), keeps at most 50 items once per id, and forwards them to
-         *     Sin90. Sin90's status code and body are returned unchanged. Sin90
-         *     requires its human actor key for this write: the caller's
-         *     `x-sin90-actor-key` header is passed on and not stored. An omitted
-         *     `date` uses the daemon machine's local calendar date. A feed failure
-         *     is `502` `feed_unavailable` and does not call Sin90. A day with no
-         *     items is still forwarded as an empty list. An issue the blog cannot
-         *     serve yet (its window, cut at 08:00 Asia/Shanghai, is still open) is
-         *     also `502` `feed_unavailable`.
-         */
-        post: operations["generateBriefing"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/briefings/progress": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Latest in-memory progress of briefing generation
-         * @description Everyday read of the daemon's latest `POST /briefings/generate`
-         *     attempt. Nothing is stored on disk, and only the most recent attempt
-         *     in this process is kept. `progress` is null until the first attempt.
-         *     `stage` is `fetching`, `distilling`, `done`, or `failed`.
-         *     `elapsed_ms` is the time since that attempt started;
-         *     `stage_elapsed_ms` is the time since the current stage started.
-         *     `total` is how many items were forwarded to Sin90. `by_domain` counts
-         *     those items in the blog's order (`other` when an item has no domain).
-         *     `missing` is the blog's `missing[].domain` list. `error` is a stable
-         *     code (`feed_unavailable`, `upstream_timeout`, `module_unavailable`,
-         *     Sin90's `error.code`, or `upstream_error`), never the raw upstream text.
-         */
-        get: operations["getBriefingProgress"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        IdorisInstallRequest: {
-            /** @description Confirms the displayed source, pinned version and installation risks. */
-            consent: boolean;
-        };
-        IdorisConnectConsent: {
-            /**
-             * @deprecated
-             * @description Ignored. Agent24 hands no oMLX key over.
-             */
-            share_omlx_key?: boolean;
-            daily_model: string;
-            deep_model?: string | null;
-        };
-        IdorisConnectRequest: {
-            /**
-             * @deprecated
-             * @description Omit it. Only omlx (the default) is accepted; openai_compat is rejected with invalid_request.
-             * @enum {string}
-             */
-            source?: "omlx" | "openai_compat";
-            /**
-             * @deprecated
-             * @description Ignored. iDoris chooses the endpoint of the oMLX it manages.
-             */
-            endpoint?: string;
-            daily_model: string;
-            deep_model?: string | null;
-            /**
-             * @deprecated
-             * @description Ignored.
-             * @default false
-             */
-            save_omlx_key: boolean;
-            /** @default false */
-            replace: boolean;
-            /** @description Explicit core reservation required on first connect. Zero is an explicit choice. */
-            core_reserved_bytes?: number | null;
-            consent?: components["schemas"]["IdorisConnectConsent"] | null;
-        };
-        IdorisOmlxSetup: {
-            endpoint: string;
-            /** @enum {string} */
-            mode: "adopt" | "managed";
-            engine: {
-                /** @enum {string} */
-                engine_kind: "omlx";
-                installed: boolean;
-                executable: string | null;
-                version?: string;
-            };
-        };
-        IdorisCandidates: {
-            setup?: components["schemas"]["IdorisOmlxSetup"];
-            key_from_local_settings: boolean;
-            candidates: {
-                endpoint: string;
-                /** @enum {string} */
-                identity: "omlx" | "unknown_service";
-                /** @enum {string} */
-                authentication: "ready" | "auth_required" | "auth_rejected" | "unreachable" | "unknown_service" | "invalid_response";
-                models: string[];
-            }[];
-        };
-        /** @enum {string} */
-        IdorisErrorCode: "not_installed" | "not_configured" | "instance_conflict" | "keychain_locked" | "key_unavailable" | "contract_mismatch" | "start_failed" | "stop_timeout" | "busy" | "cancelled" | "not_found" | "not_cancellable" | "shutting_down" | "invalid_request" | "persistence_failed" | "omlx_unreachable" | "omlx_auth_required" | "omlx_auth_rejected" | "unknown_service" | "model_not_found" | "consent_required" | "setup_failed" | "verify_failed" | "engine_busy" | "replace_required";
-        IdorisError: {
-            error: {
-                code: components["schemas"]["IdorisErrorCode"] | ("unauthorized" | "forbidden" | "idoris_unavailable");
-                message: string;
-                retryable?: boolean;
-                next_action?: string;
-            };
-        };
-        IdorisDownloadProgress: {
-            bytes_done: number;
-            bytes_total?: number;
-        };
-        IdorisVerification: {
-            model_id: string;
-            record_id: string;
-            /** @enum {string} */
-            locality: "loopback";
-            /** Format: date-time */
-            verified_at: string;
-        };
-        /** @description Estimated core reserve capped at 4 GiB or usable memory. Requires explicit user confirmation; iDoris budget uses the hw idoris-env calculation. */
-        IdorisBudgetSuggestion: {
-            core_reserved_bytes: number;
-            idoris_budget_bytes: number;
-        };
-        IdorisEngine: {
-            id: string;
-            engine_kind: string;
-            /** @description Gateway state such as starting, restarting, ready, absent, failed, unavailable, or stopped. */
-            state: string;
-            reason?: string;
-            managed: boolean;
-            owned: boolean;
-        };
-        IdorisEngines: {
-            engines: components["schemas"]["IdorisEngine"][];
-        };
-        IdorisStatus: {
-            registered?: boolean;
-            instance_id?: string | null;
-            crashes?: number;
-            hangs?: number;
-            circuit_open?: boolean;
-            /** @enum {string} */
-            state: "not_installed" | "not_configured" | "stopped" | "starting" | "degraded" | "running" | "failed" | "instance_conflict";
-            version: string | null;
-            data_port: number | null;
-            admin_port: number | null;
-            roles: ("daily" | "deep" | "embed")[];
-            last_error: components["schemas"]["IdorisErrorCode"] | null;
-            /**
-             * @description Why iDoris setup rejected the latest connect operation (same values as the operation's setup_code). Null once a connect gets past setup or the service is running. Kept in memory only; after a daemon restart the next automatic retry sets it again.
-             * @enum {string|null}
-             */
-            last_setup_code?: "unreachable" | "auth_required" | "auth_failed" | "not_omlx" | "model_not_found" | "invalid_endpoint" | "invalid_role" | "out_dir_not_empty" | "validation_failed" | "write_failed" | "invalid_api_key_input" | "engine_not_installed" | "port_in_use" | "model_not_installed" | null;
-            current_operation: string | null;
-            verification: components["schemas"]["IdorisVerification"] | null;
-            budget_suggestion: components["schemas"]["IdorisBudgetSuggestion"] | null;
-            /** @enum {string|null} */
-            budget_unavailable_reason: "hardware_memory_unavailable" | "hardware_probe_failed" | "host_unavailable" | null;
-            /** @description The installed release is outside the ADR-038 managed root; the next Install re-downloads it there. The current install keeps working meanwhile. */
-            migration_pending: boolean;
-            last_migration_error: components["schemas"]["IdorisErrorCode"] | null;
-        };
-        IdorisOperation: {
-            operation_id: string;
-            /** @enum {string} */
-            action: "install" | "connect" | "start" | "stop";
-            /** @enum {string} */
-            phase: "queued" | "downloading" | "verifying" | "installing" | "setup" | "issuing_key" | "starting" | "connecting" | "verifying_connection" | "rolling_back" | "done" | "stopping" | "completed";
-            /** @enum {string|null} */
-            result: "succeeded" | "failed" | "cancelled" | null;
-            error_code: components["schemas"]["IdorisErrorCode"] | null;
-            cancellable: boolean;
-            download_progress?: components["schemas"]["IdorisDownloadProgress"];
-            verification?: components["schemas"]["IdorisVerification"];
-            /** @description Loopback endpoint reported by iDoris when authentication is required. */
-            setup_endpoint?: string;
-            /** @enum {string} */
-            setup_code?: "unreachable" | "auth_required" | "auth_failed" | "not_omlx" | "model_not_found" | "invalid_endpoint" | "invalid_role" | "out_dir_not_empty" | "validation_failed" | "write_failed" | "invalid_api_key_input" | "engine_not_installed" | "port_in_use" | "model_not_installed";
-        };
         CommInstallResult: {
             /** @example v0.30.0 */
             installed_version: string;
@@ -3095,6 +2528,21 @@ export interface components {
             /** @description Open enum: ok | missing | unknown | not_checked. */
             resources: string;
             restart_required: boolean;
+            /** @description Operations the module manifest declares (COMPONENT-SPEC-v1 甲.6 #8). null when it declares none and the whole namespace is open; a list means the namespace is closed to everything else. */
+            operations?: components["schemas"]["ModuleOperation"][] | null;
+        };
+        ModuleOperation: {
+            name: string;
+            /** @enum {string} */
+            method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+            /** @description Relative to the module namespace; {param} matches exactly one path segment. */
+            path: string;
+            /**
+             * @description read: everyday. write: everyday, a first-party shell needs the module delegation. confirm: elevated, presence confirmation on every call.
+             * @enum {string}
+             */
+            access: "read" | "write" | "confirm";
+            summary?: string;
         };
         TrustTeamError: {
             /** @enum {string} */
@@ -3218,6 +2666,8 @@ export interface components {
             /** @description Host only. Closed reasons an item is not in `kernel_grants`. */
             denied: components["schemas"]["ComponentDenial"][];
             isolation: components["schemas"]["ComponentIsolation"];
+            ui?: components["schemas"]["ComponentUi"];
+            progress?: components["schemas"]["ComponentInstallProgress"];
             /**
              * @description Host only, and only on an OS package. `exempt`: the module name is on the bundled list (`documents`, `sin90`) and, on macOS, the package team is the built-in team; `kernel_grants` stays the mount list. `missing`: the card applies and there is no usable record, so `kernel_grants` is empty. `granted`: an unexpired record still matches the declaration; `kernel_grants` is the declaration, the ceiling, and the consented set. Absent on every other row and on the redacted view.
              * @enum {string}
@@ -3255,19 +2705,98 @@ export interface components {
             state: components["schemas"]["ComponentState"];
             provides: components["schemas"]["ComponentProvide"][];
             isolation: components["schemas"]["ComponentIsolation"];
+            /** @description Only for a caller that may `ensureComponent` (first-party shells), and only while the component is ready. */
+            ui?: components["schemas"]["ComponentUi"];
+            progress?: components["schemas"]["ComponentInstallProgress"];
         };
         ComponentList: {
             components: (components["schemas"]["ComponentView"] | components["schemas"]["ComponentRedactedView"])[];
+        };
+        ComponentContentText: {
+            zh: string;
+            en: string;
+            th: string;
+        };
+        ComponentContentItem: {
+            id: string;
+            file: string;
+            lang?: string;
+            default: boolean;
+            name: components["schemas"]["ComponentContentText"];
+            summary: components["schemas"]["ComponentContentText"];
+            /** Format: int64 */
+            bytes: number;
+            installed: boolean;
+        };
+        ComponentContentStatus: {
+            items: components["schemas"]["ComponentContentItem"][];
+            /** @description Content changed since the component last started. */
+            needs_restart: boolean;
+            download?: {
+                item: string;
+                /** Format: int64 */
+                received_bytes: number;
+                /** Format: int64 */
+                total_bytes: number;
+            };
+            last_error?: {
+                item: string;
+                message: string;
+            };
         };
         ComponentLifecycleResult: {
             id: string;
             /** @description The lock's release tag */
             version: string;
             state: components["schemas"]["ComponentState"];
-            /** @description Why the component is `failed` */
+            /** @description Why the component is `failed`; `idle_stopped` on a `stopped` component the daemon stopped because nothing was using it */
             reason?: string;
             /** @description Loopback port while the component is running */
             port?: number;
+            ui?: components["schemas"]["ComponentUi"];
+            progress?: components["schemas"]["ComponentInstallProgress"];
+        };
+        /** @description How far an install is; present only while the component is `installing`. A byte count is given only when it is known: `received_bytes` once the download reports, `total_bytes` from the server or the lock. Neither is given after `downloading`. */
+        ComponentInstallProgress: {
+            /**
+             * @description `verifying` covers hashing the unpacked files, making them durable and checking signatures
+             * @enum {string}
+             */
+            phase: "downloading" | "unpacking" | "verifying";
+            /** Format: int64 */
+            received_bytes?: number;
+            /** Format: int64 */
+            total_bytes?: number;
+        };
+        /** @description Where a component serves its own interface. Built by the daemon from the lock's `ui.path` and the port it gave the process; present only while the component is ready. */
+        ComponentUi: {
+            /** Format: uri */
+            url: string;
+        };
+        ComponentEnsureRequest: {
+            /** @description A lease from an earlier answer; renews it instead of taking a new one */
+            lease?: string;
+            /** @description Give `lease` back. Needs `lease`. Starts nothing */
+            release?: boolean;
+        };
+        ComponentEnsureResult: {
+            id: string;
+            /**
+             * @description `not_running` only answers a release, or a renewal of a released lease
+             * @enum {string}
+             */
+            state: "not_installed" | "not_running" | "starting" | "ready";
+            /** @description This call triggered the start */
+            started: boolean;
+            lease?: string;
+            lease_ttl_seconds?: number;
+            ui?: components["schemas"]["ComponentUi"];
+        };
+        McpDiscoverResult: {
+            id: string;
+            state: components["schemas"]["ComponentState"];
+            /** @description This call started the discovery */
+            started: boolean;
         };
         ComponentReport: {
             state: components["schemas"]["ComponentState"];
@@ -3313,7 +2842,7 @@ export interface components {
             evidence_dir?: string;
             drain_ms: number;
             stop_grace_ms: number;
-            /** @description From SIGTERM to the process gone, at the latest (16500 at the defaults, with no managed iDoris holding the shutdown open). */
+            /** @description From SIGTERM to the process gone, at the latest (16500 at the defaults; a component lock's longer stop grace raises it). */
             exit_bound_ms: number;
             config_warnings: string[];
             /** @description Open enum: no_history | clean | unreadable | cleanup_failed | unconfirmed. */
@@ -3432,7 +2961,7 @@ export interface components {
         };
         ChatRequest: {
             /** @description User confirmed spending iDoris's reserved memory headroom for this request only. Omitted means false. */
-            idoris_headroom_confirmed?: boolean;
+            headroom_confirmed?: boolean;
             /** @description Omit or null to keep today's request: native thinking is not forced off. `direct` disables it for this call only. `deep` does not. */
             thinking?: components["schemas"]["ChatThinking"] | null;
             messages: components["schemas"]["ChatMessage"][];
@@ -3495,7 +3024,9 @@ export interface components {
         SessionMessage: {
             /** @description Opaque message ID for pagination */
             id: string;
-            run_id: string;
+            /** @description The chat endpoint recorded sources on the session floor */
+            session_chat?: boolean;
+            run_id: string | null;
             /** Format: date-time */
             created_at: string;
             /** @enum {string} */
@@ -3519,6 +3050,11 @@ export interface components {
             title?: string;
             /** @description true archives; false clears archived_at. */
             archived?: boolean;
+            /**
+             * Format: date-time
+             * @description Original archive time during migration. Only valid with archived true. An existing archive time is preserved.
+             */
+            archived_at?: string;
         };
         /**
          * @description State machine (only legal transitions):
@@ -3583,6 +3119,16 @@ export interface components {
              */
             documents?: components["schemas"]["RunDocuments"];
         };
+        /** @description 运行结果上的交付回执。只有交付工具调用成功时才有。 */
+        OutcomeDelivery: {
+            /** @description 完成这次交付的工具调用 id */
+            tool_call_id: string;
+            /**
+             * Format: date-time
+             * @description 该工具调用的结束时间
+             */
+            completed_at: string;
+        };
         RunOutcome: {
             run_id: string;
             /** @enum {string|null} */
@@ -3592,11 +3138,24 @@ export interface components {
              * @enum {string|null}
              */
             verdict_source: "human" | "implicit" | null;
+            /** @description 没有交付回执或无权读取时为 null。 */
+            delivery: components["schemas"]["OutcomeDelivery"] | null;
             note: string | null;
             /** Format: date-time */
             updated_at: string | null;
         };
+        SkillTrajectoryConsent: {
+            skill_id: string;
+            purpose: string;
+            risk: string;
+            risk_version: number;
+            granted: boolean;
+            /** Format: date-time */
+            granted_at: string | null;
+        };
         RunTrajectory: {
+            /** @description Present and true only on a successfully redacted export. */
+            redacted?: boolean;
             /** @constant */
             format: "agent24.trajectory";
             /** @constant */
@@ -3728,7 +3287,7 @@ export interface components {
         };
         RunCreate: {
             /** @description User confirmed spending iDoris's reserved memory headroom for the first model call only; never persisted or inherited by later calls or resumed runs. Omitted means false. */
-            idoris_headroom_confirmed?: boolean;
+            headroom_confirmed?: boolean;
             /** @description Same choice as ChatRequest.thinking, for this run's main model calls only. Omit or null leaves those calls as they are today. Not persisted, and not applied to the knowledge judge. */
             thinking?: components["schemas"]["ChatThinking"] | null;
             /** @description Omit/null to create a transient run */
@@ -3799,6 +3358,13 @@ export interface components {
              *     ]
              */
             available_decisions: string[];
+            /** @description The definition fingerprint the tool had when this approval was asked (see ToolInfo.definition_fingerprint). Absent for tools that have none. A decided approval is not applied after a restart if the tool's fingerprint is no longer this one; the call is asked again. */
+            tool_fingerprint?: string;
+            /**
+             * @description True when the user had already given this tool a standing grant for this target, or a risk override, and the call is asked again because the tool's definition has changed since. Omitted when false.
+             * @default false
+             */
+            definition_changed: boolean;
             status: components["schemas"]["ApprovalStatus"];
             /** @description Set once resolved */
             decision: components["schemas"]["Decision"] | null;
@@ -4126,6 +3692,11 @@ export interface components {
              * @default false
              */
             requires_approval: boolean;
+            /**
+             * @description Digest of the tool's definition (name, description, input schema, declared target argument) and of the configuration of the server it comes from. Only external MCP tools have one. A standing grant or a risk override given to such a tool applies only while this value is unchanged.
+             * @example sha256:5b0c…
+             */
+            definition_fingerprint?: string;
         };
         /**
          * @description A tool's intrinsic side-effect category (H1). Each class earns a different exemption path, which is the reason for the split: only `external` may ever be covered by a target-scoped standing grant; `exec` is asked every time. `read` covers network reads (an http GET changes nothing) — exfiltration is a taint concern, not a side effect. Omitted by a pre-H1 daemon, in which case treat it as `external`.
@@ -4150,6 +3721,11 @@ export interface components {
             target: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * @description True when the tool is registered now with a definition other than the one this grant was given for (or the grant predates recorded definitions). A stale grant is kept but no longer matches: the next call asks again, and approving for the target renews it. Only judged for tools that have a definition fingerprint and are registered at the moment of the request.
+             * @default false
+             */
+            stale: boolean;
         };
         RiskOverride: {
             /**
@@ -4167,6 +3743,11 @@ export interface components {
             source: string;
             /** Format: date-time */
             created_at: string;
+            /**
+             * @description True when the pattern matches, by name, a registered external tool it was not confirmed for at that tool's current definition: the definition changed, the server added the tool later, or the rule predates recorded definitions. Such a tool keeps its declared class. Writing the rule again (PUT) confirms it for every tool it matches at that moment.
+             * @default false
+             */
+            stale: boolean;
         };
         /** @description One qualified personal-memory assertion, with provenance (M1-T10 / `docs/research/MEMORY-STRATEGY.md` §4.1). */
         MemoryAssertion: {
@@ -4196,11 +3777,8 @@ export interface components {
             enabled: boolean;
         };
         InboundAllowEntry: {
-            /**
-             * @description External sources that go through admission. `scheduler` and `self` are not allowlist sources.
-             * @enum {string}
-             */
-            source: "hyphae" | "wechat" | "remote";
+            /** @description Inbound channel id that goes through admission: a built-in channel (`wechat`, `remote`) or the id of a loaded module whose lock declares the `message-in` capability. `scheduler` and `self` are not allowlist sources. */
+            source: string;
             actor: string;
             /** @description UTC timestamp `YYYY-MM-DDTHH:MM:SSZ`. Kept when the same `(source, actor)` is written again. A new pair is stamped at that write. */
             added_at: string;
@@ -4213,8 +3791,8 @@ export interface components {
         };
         InboundAllowlistWrite: {
             entries: {
-                /** @enum {string} */
-                source: "hyphae" | "wechat" | "remote";
+                /** @description Inbound channel id, as in `InboundAllowEntry.source`. Any other value is refused with 400. */
+                source: string;
                 actor: string;
                 note?: string | null;
             }[];
@@ -4306,6 +3884,8 @@ export interface components {
             /**
              * @description Open enum: invalid_request, unauthorized, not_found, conflict,
              *     approval_already_resolved, provider_unavailable,
+             *     starting, unavailable (the model gateway is not serving; 503 with
+             *     `details.retry_after`),
              *     run_not_cancellable (reserved), internal,
              *     admission_refused, module_panicked, module_killed,
              *     module_owned_schedule, not_a_module_schedule, schedule_conflict.
@@ -4324,30 +3904,6 @@ export interface components {
             details?: {
                 [key: string]: unknown;
             };
-        };
-        BriefingProgressResponse: {
-            /** @description Null until the first generate attempt in this process. */
-            progress: null | components["schemas"]["BriefingProgress"];
-        };
-        BriefingProgress: {
-            /** @description Calendar date of the attempt (`YYYY-MM-DD`). */
-            date: string;
-            /** @enum {string} */
-            stage: "fetching" | "distilling" | "done" | "failed";
-            /** @description Milliseconds since this attempt started. */
-            elapsed_ms: number;
-            /** @description Milliseconds since the current stage started. */
-            stage_elapsed_ms: number;
-            /** @description Items forwarded to Sin90. Null while still fetching. */
-            total: number | null;
-            by_domain: {
-                domain: string;
-                count: number;
-            }[];
-            /** @description Domains the blog reported as missing. */
-            missing: string[];
-            /** @description Stable error code when `stage` is `failed`. Never the raw upstream text. */
-            error: string | null;
         };
         Error: {
             error: components["schemas"]["ErrorBody"];
@@ -4467,486 +4023,6 @@ export interface components {
             skills: components["schemas"]["SkillInstall"][];
             errors: components["schemas"]["SkillScanError"][];
         };
-        /** @description `doc_` + ULID, generated by the OS (ADR-DOC-02 §3). The first ULID character is 0–7: larger values overflow 128 bits. */
-        DocumentIdString: string;
-        Sha256Address: string;
-        /**
-         * @description Closed set; adding a code requires amending ADR-DOC-02 §6.
-         * @enum {string}
-         */
-        DocumentsErrorCode: "invalid_request" | "not_found" | "payload_too_large" | "unsupported_format" | "parse_failed" | "partial_parse" | "idempotency_key_reused" | "change_set_incomplete" | "upload_checksum_mismatch" | "knowledge_disabled" | "revision_conflict" | "change_set_stale" | "change_set_committed" | "upload_offset_mismatch" | "stale_index" | "permission_denied" | "knowledge_unavailable" | "engine_unavailable" | "storage_unavailable";
-        DocumentsError: {
-            error: {
-                code: components["schemas"]["DocumentsErrorCode"];
-                message: string;
-                hint?: string;
-                details: {
-                    retryable: boolean;
-                } & {
-                    [key: string]: unknown;
-                };
-            } & (unknown & unknown & unknown & unknown & unknown & unknown);
-        };
-        /** @description The three availability codes a 503 from the OS itself may carry. */
-        DocumentsUnavailableError: components["schemas"]["DocumentsError"] & {
-            error?: {
-                /** @enum {unknown} */
-                code?: "storage_unavailable" | "engine_unavailable" | "knowledge_unavailable";
-            };
-        };
-        /** @description A 400 from the OS itself. */
-        DocumentsInvalidRequestError: components["schemas"]["DocumentsError"] & {
-            error?: {
-                /** @enum {unknown} */
-                code?: "invalid_request";
-            };
-        };
-        /** @description A 404 from the OS itself. */
-        DocumentsNotFoundError: components["schemas"]["DocumentsError"] & {
-            error?: {
-                /** @enum {unknown} */
-                code?: "not_found";
-            };
-        };
-        /** @description The 409s of the slice-1 upload routes. */
-        DocumentsConflictError: components["schemas"]["DocumentsError"] & {
-            error?: {
-                /** @enum {unknown} */
-                code?: "upload_offset_mismatch";
-            };
-        };
-        /** @description A 413 from the OS itself. */
-        DocumentsTooLargeError: components["schemas"]["DocumentsError"] & {
-            error?: {
-                /** @enum {unknown} */
-                code?: "payload_too_large";
-            };
-        };
-        /** @description The 422s of render. */
-        DocumentsRenderUnprocessableError: components["schemas"]["DocumentsError"] & {
-            error?: {
-                /** @enum {unknown} */
-                code?: "unsupported_format" | "parse_failed";
-            };
-        };
-        /** @description The 422s of extraction. */
-        DocumentsExtractUnprocessableError: components["schemas"]["DocumentsError"] & {
-            error?: {
-                /** @enum {unknown} */
-                code?: "unsupported_format" | "parse_failed" | "idempotency_key_reused";
-            };
-        };
-        /** @description The 422s of text and find. */
-        DocumentsReadUnprocessableError: components["schemas"]["DocumentsError"] & {
-            error?: {
-                /** @enum {unknown} */
-                code?: "unsupported_format" | "parse_failed" | "partial_parse";
-            };
-        };
-        /** @description The 422 of upload creation. */
-        DocumentsUploadUnprocessableError: components["schemas"]["DocumentsError"] & {
-            error?: {
-                /** @enum {unknown} */
-                code?: "idempotency_key_reused";
-            };
-        };
-        /** @description The 422s of import. */
-        DocumentsImportUnprocessableError: components["schemas"]["DocumentsError"] & {
-            error?: {
-                /** @enum {unknown} */
-                code?: "idempotency_key_reused" | "upload_checksum_mismatch" | "unsupported_format";
-            };
-        };
-        /** @description D6 envelope for an integrity refusal on a proxied call. HTTP 409. Not the old 503 `package_changed` shape. */
-        OsPackageConflictError: components["schemas"]["Error"] & {
-            error?: {
-                code: string;
-                message: string;
-                details: {
-                    /** @constant */
-                    retryable: false;
-                };
-            };
-        };
-        /** @description An error produced by the kernel or its proxy: the generic envelope, with any code except the ones only the Documenting OS uses. `invalid_request`, `not_found` and `payload_too_large` are shared with the kernel and stay allowed. One exception comes from the OS itself: a 500 `internal` for a failure it did not expect (ADR-DOC-02 §6). The OS's `internal` always has `details.retryable: false`; a kernel `internal` may have no details, but an `internal` is never retryable. The rule holds wherever this schema is used: the 500 response and, through `DocumentsUnavailable`, the 503 one. An integrity refusal of the mounted package is not this schema: it is 409 `OsPackageConflict` (`os_package.<reason>`, `retryable: false`). 503 `package_changed` remains only for a package change with no integrity code. */
-        ModuleProxyError: components["schemas"]["Error"] & unknown & {
-            error?: {
-                code?: unknown;
-            };
-        };
-        DocumentsOperationStatus: {
-            op: string;
-            /** @constant */
-            available: true;
-            reason?: null;
-        } | {
-            op: string;
-            /** @constant */
-            available: false;
-            reason: components["schemas"]["DocumentsErrorCode"];
-        };
-        DocumentsCapabilities: {
-            os_version: string;
-            storage: {
-                /** @enum {string} */
-                state: "ready" | "degraded" | "unavailable";
-            };
-            engines: {
-                id: string;
-                /** @enum {string} */
-                kind: "parse" | "ocr" | "render" | "export";
-                formats: string[];
-                /** @enum {string} */
-                state: "absent" | "installing" | "ready" | "failed";
-                version?: string | null;
-            }[];
-            knowledge: {
-                /** @enum {string} */
-                setting: "on" | "off";
-                /** @enum {string} */
-                state: "registered" | "loading" | "ready" | "degraded" | "unavailable" | "disabled";
-            };
-            operations: components["schemas"]["DocumentsOperationStatus"][];
-        };
-        DocumentRevisionSummary: {
-            revision: number;
-            content_sha256: components["schemas"]["Sha256Address"];
-            size: number;
-            media_type: components["schemas"]["DocumentsMediaType"];
-        };
-        Document: {
-            document_id: components["schemas"]["DocumentIdString"];
-            title: string;
-            media_type: components["schemas"]["DocumentsMediaType"];
-            head_revision: number;
-            /** Format: date-time */
-            created_at: string;
-            /** Format: date-time */
-            updated_at: string;
-        };
-        DocumentDetail: components["schemas"]["Document"] & {
-            head: components["schemas"]["DocumentRevisionSummary"];
-        };
-        JobIdString: string;
-        DocumentsUploadRequest: {
-            /** @description Written as a JSON integer literal: a fraction or exponent spelling (`10.0`, `1e1`) is refused with 400 even when its value is whole, because parsing such a spelling can round it. JSON Schema's `integer` cannot express a spelling, so this rule is the OS's, checked on the raw body. */
-            total_size: number;
-            /** @description Whole-file hash, checked at import (`upload_checksum_mismatch`). */
-            sha256: components["schemas"]["Sha256Address"];
-            /** @description Display name only, used as the default title. A base name, never a path (ADR-001): no `/` or `\`, and no NUL. */
-            filename?: string;
-        };
-        DocumentsUpload: {
-            upload_id: string;
-            total_size: number;
-            sha256: components["schemas"]["Sha256Address"];
-            received: number;
-            /** @enum {string} */
-            status: "receiving" | "complete" | "imported" | "expired";
-            /**
-             * Format: date-time
-             * @description 24 h after the last chunk arrived (§5.6).
-             */
-            expires_at: string;
-        };
-        DocumentsImportRequest: {
-            upload_id: string;
-            title?: string;
-        };
-        DocumentsJob: {
-            job_id: components["schemas"]["JobIdString"];
-            /** @description `import` and `extract` in slice 1; later slices add more (e.g. `export`), so clients must tolerate unknown kinds. */
-            kind: string;
-            document_id?: components["schemas"]["DocumentIdString"];
-            revision?: number;
-            /** @enum {string} */
-            status: "queued" | "running" | "cancelling" | "succeeded" | "failed" | "cancelled" | "interrupted";
-            attempt: number;
-            progress?: {
-                stage: string;
-                done: number;
-                total: number | null;
-                unit: string;
-            } | null;
-            /** @description Set when `failed`; `cancelled` appears only here, never as an HTTP error (§6). */
-            error?: {
-                code: components["schemas"]["DocumentsErrorCode"] | "cancelled";
-                message: string;
-            } | null;
-            /** @description Set when `succeeded`, e.g. the imported document and its r1, or the extraction. */
-            result?: {
-                document_id?: components["schemas"]["DocumentIdString"];
-                revision?: number;
-                extraction_id?: components["schemas"]["ExtractionIdString"];
-            } | null;
-            /** Format: date-time */
-            created_at: string;
-            /** Format: date-time */
-            updated_at: string;
-        } & (unknown & unknown & unknown & unknown & unknown & unknown);
-        /** @description kind `job.progress`: a job's latest progress. Coalesced per job, at most 2 events a second for the whole module; one dropped by the rate limit is not sent again. */
-        DocumentsJobProgressEvent: {
-            job_id: components["schemas"]["JobIdString"];
-            /** @description The job's kind, as in DocumentsJob. */
-            kind: string;
-            stage: string;
-            done: number;
-            total: number | null;
-            unit: string;
-        };
-        /** @description kind `job.finished`: a job reached an end state. Sent ahead of progress and, if rate-limited, once more after a short backoff. A job that is started again by its key or by `retry` finishes again with a higher `attempt`. Jobs that startup recovery ends (`interrupted`, `cancelled`) are announced once too, best effort and at most 256 (David, 2026-10-10). */
-        DocumentsJobFinishedEvent: {
-            job_id: components["schemas"]["JobIdString"];
-            /** @description The job's kind, as in DocumentsJob. */
-            kind: string;
-            /** @enum {string} */
-            status: "succeeded" | "failed" | "cancelled" | "interrupted";
-            attempt: number;
-            /** @description The job's `error.code` when `failed` or `cancelled`, else null. */
-            error_code: null | components["schemas"]["DocumentsErrorCode"] | "cancelled";
-            document_id?: components["schemas"]["DocumentIdString"];
-            revision?: number;
-        } & (unknown & unknown & unknown);
-        /** @description kind `document.imported`: an import committed a new document and its first revision. Sent with the import job's `job.finished`. */
-        DocumentsDocumentImportedEvent: {
-            document_id: components["schemas"]["DocumentIdString"];
-            /** @constant */
-            revision: 1;
-            job_id: components["schemas"]["JobIdString"];
-        };
-        /** @description kind `revision.committed`: a commit made a new head revision (slice 2; slice 1 never sends it). Sent ahead of progress, like `job.finished`. */
-        DocumentsRevisionCommittedEvent: {
-            document_id: components["schemas"]["DocumentIdString"];
-            revision: number;
-            job_id?: components["schemas"]["JobIdString"];
-        };
-        DocumentsEngineRef: {
-            id: string;
-            version: string;
-        };
-        /** @description PDF CropBox frame, in points multiplied by UserUnit, origin at the top-left of the page as displayed after /Rotate (§3). Each rect is [x0, y0, x1, y1] with x0 ≤ x1 and y0 ≤ y1 (checked by the OS, not expressible here); several rects cover a span across lines or columns. A JPEG or PNG is one page: its frame is the image as displayed after its EXIF orientation, 1 pixel = 1 pt (David, 2026-10-10). */
-        DocumentsGeometry: {
-            /** @constant */
-            box: "CropBox";
-            /** @constant */
-            unit: "pt";
-            /** @constant */
-            origin: "top-left-rotated";
-            rects: number[][];
-        };
-        /** @description Lowercase `type/subtype` without parameters, as the OS records it at import (`application/pdf`, not `Application/PDF; x=y`). */
-        DocumentsMediaType: string;
-        /**
-         * @description The paginated formats: their anchors and blocks have a page and geometry; every other format is flowing and has neither (§3).
-         * @enum {string}
-         */
-        DocumentsPaginatedMediaType: "application/pdf" | "image/jpeg" | "image/png";
-        /** @description UTF-8 byte offsets into the block text, half-open [start, end) with start ≤ end ≤ the block's byte length, in logical (stored) order; both on character boundaries (§3). The OS checks these; a client that finds the quote or hashes no longer match shows the anchor as stale ("定位失效") instead of guessing a position. */
-        DocumentsTextRange: {
-            /** @constant */
-            unit: "utf8";
-            start: number;
-            end: number;
-        };
-        /** @description Per-value provenance (ADR-DOC-02 §3). Bound to the pinned text layer, never migrated across revisions; `block_text_sha256` + `quote` + `rects` let a client detect a stale anchor instead of guessing. */
-        DocumentsAnchor: {
-            document_id: components["schemas"]["DocumentIdString"];
-            revision: number;
-            content_sha256: components["schemas"]["Sha256Address"];
-            /** @description Media type of the anchored revision. It tells a client, and this schema, whether the source is paginated (PDF, images) or flowing (e.g. DOCX in slice 2). */
-            media_type: components["schemas"]["DocumentsMediaType"];
-            text_layer_sha256: components["schemas"]["Sha256Address"];
-            engine: components["schemas"]["DocumentsEngineRef"];
-            block_id: string;
-            /** @description 1-based physical page; omitted for flowing formats such as DOCX. */
-            page?: number;
-            block_text_sha256: components["schemas"]["Sha256Address"];
-            text_range: components["schemas"]["DocumentsTextRange"];
-            geometry?: components["schemas"]["DocumentsGeometry"];
-            quote: string;
-        };
-        DocumentsTextBlock: {
-            block_id: string;
-            page?: number;
-            text: string;
-            text_sha256: components["schemas"]["Sha256Address"];
-            geometry?: components["schemas"]["DocumentsGeometry"];
-        };
-        DocumentsUnparsedRegion: {
-            page?: number;
-            geometry?: components["schemas"]["DocumentsGeometry"];
-            reason: string;
-        };
-        DocumentsTextPage: {
-            document_id: components["schemas"]["DocumentIdString"];
-            revision: number;
-            content_sha256: components["schemas"]["Sha256Address"];
-            /** @description Media type of the revision; see DocumentsAnchor.media_type. */
-            media_type: components["schemas"]["DocumentsMediaType"];
-            text_layer_sha256: components["schemas"]["Sha256Address"];
-            engine: components["schemas"]["DocumentsEngineRef"];
-            /** @enum {string} */
-            parse_status: "complete" | "partial";
-            unparsed_regions?: components["schemas"]["DocumentsUnparsedRegion"][];
-            blocks: components["schemas"]["DocumentsTextBlock"][];
-            next_cursor: string | null;
-        } & (unknown & unknown);
-        DocumentsFindRequest: {
-            revision: number;
-            query: string;
-            cursor?: string;
-            /** @default 50 */
-            limit: number;
-            /** @default false */
-            require_complete: boolean;
-        };
-        DocumentsFindResult: {
-            /** @enum {string} */
-            parse_status: "complete" | "partial";
-            /** @description The regions that were not searched, so "no match" is not mistaken for "not there". */
-            unparsed_regions?: components["schemas"]["DocumentsUnparsedRegion"][];
-            matches: components["schemas"]["DocumentsAnchor"][];
-            next_cursor: string | null;
-        };
-        ExtractionIdString: string;
-        DocumentsExtractField: {
-            key: string;
-            /** @description What to find, in the reader's words. */
-            description: string;
-            /**
-             * @description A hint for the extractor; values keep the source wording either way.
-             * @enum {string}
-             */
-            type?: "text" | "date" | "datetime" | "amount" | "number" | "identifier" | "boolean";
-        };
-        DocumentsExtractRequest: {
-            revision: number;
-            schema: {
-                fields: components["schemas"]["DocumentsExtractField"][];
-            };
-            /** @default false */
-            rerun: boolean;
-        };
-        /** @description Anchors that together cover the whole proposition: the value and what decides its meaning — condition, audience, negation, table row label and column header (samples README §4.2). They may span blocks and pages. */
-        DocumentsEvidence: components["schemas"]["DocumentsAnchor"][];
-        /** @description One side of a conflict. Like a present value, its anchors are empty only when its evidence could not be verified, and then `unsourced_reason` says why: the candidate is kept rather than dropped, so the conflict is never resolved by the extractor (ADR-DOC-02 §3.2; David, 2026-10-10). */
-        DocumentsExtractCandidate: {
-            /** @description As written in the source. */
-            value: string;
-            /** @description For comparison only. Required here: candidates conflict because their normalized forms differ. */
-            normalized: string;
-            anchors: components["schemas"]["DocumentsAnchor"][];
-            unsourced_reason?: string;
-        };
-        DocumentsExtractedValue: {
-            /** @description The `key` of the requested field. */
-            key: string;
-            /** @enum {string} */
-            status: "present" | "missing" | "conflict";
-            /** @description As written in the source; never rewritten. */
-            value?: string;
-            /** @description For comparison only. Optional on a present value: some values (free text) have no normal form. */
-            normalized?: string;
-            /** @description Evidence for a present value (see DocumentsEvidence). Empty only when the value has no verifiable source, and then `unsourced_reason` says why (ADR-DOC-02 §3). At most 16. */
-            anchors?: components["schemas"]["DocumentsAnchor"][];
-            unsourced_reason?: string;
-            /** @enum {string} */
-            missing_reason?: "blank_in_template" | "not_in_document" | "referenced_but_absent" | "outside_page_scope" | "unread";
-            candidates?: components["schemas"]["DocumentsExtractCandidate"][];
-        } & (unknown & unknown & unknown);
-        DocumentsExtraction: {
-            extraction_id: components["schemas"]["ExtractionIdString"];
-            document_id: components["schemas"]["DocumentIdString"];
-            revision: number;
-            content_sha256: components["schemas"]["Sha256Address"];
-            schema_sha256: components["schemas"]["Sha256Address"];
-            extractor_version: string;
-            /** @description The model actually used (§5.4), always a local one (ADR-DOC-01 D8). */
-            model_id: string;
-            /** Format: date-time */
-            created_at: string;
-            values: components["schemas"]["DocumentsExtractedValue"][];
-            next_cursor: string | null;
-        };
-        DocumentList: {
-            documents: components["schemas"]["Document"][];
-            next_cursor: string | null;
-        };
-        /** @enum {string} */
-        Sin90DirectionStatus: "draft" | "active" | "paused" | "achieved" | "abandoned";
-        /** @enum {string} */
-        Sin90TaskStatus: "backlog" | "planned" | "in_progress" | "done" | "dropped" | "carried_over";
-        /** @enum {string} */
-        Sin90ScheduleBlockStatus: "planned" | "started" | "completed" | "skipped";
-        /** @enum {string} */
-        Sin90ProposalStatus: "pending" | "applying" | "applied" | "rejected";
-        Sin90Direction: {
-            id: string;
-            title: string;
-            status: components["schemas"]["Sin90DirectionStatus"];
-            target_window: string;
-            created_at: string;
-            updated_at: string;
-        };
-        Sin90ScheduleBlock: {
-            id: string;
-            direction_id?: string | null;
-            task_id?: string | null;
-            status: components["schemas"]["Sin90ScheduleBlockStatus"];
-            planned_minutes: number;
-            created_at: string;
-            updated_at: string;
-        };
-        Sin90AttentionRow: {
-            /** @description "" == no direction */
-            direction_id: string;
-            direction_title?: string | null;
-            actual_min: number;
-        };
-        Sin90AppliedProposal: {
-            proposal_id: string;
-            event_ids: string[];
-        };
-        Sin90Alloc: {
-            direction_id: string;
-            pct: number;
-        };
-        Sin90NewTask: {
-            title: string;
-            direction_id?: string | null;
-        };
-        /** @description One atomic change, internally tagged by `op`. */
-        Sin90Op: {
-            /** @constant */
-            op: "create_direction";
-            title: string;
-            target_window: string;
-        } | {
-            /** @constant */
-            op: "transition_task";
-            task_id: string;
-            to: components["schemas"]["Sin90TaskStatus"];
-        } | {
-            /** @constant */
-            op: "create_tasks";
-            week_id: string;
-            tasks: components["schemas"]["Sin90NewTask"][];
-        } | {
-            /** @constant */
-            op: "reorder_tasks";
-            week_id: string;
-            order: string[];
-        } | {
-            /** @constant */
-            op: "adjust_rhythm";
-            rhythm_id: string;
-            new_alloc: components["schemas"]["Sin90Alloc"][];
-        } | {
-            /** @constant */
-            op: "carry_over_task";
-            task_id: string;
-            to_week: string;
-        };
         ModuleAuthorizationList: {
             authorizations: components["schemas"]["ModuleAuthorization"][];
         };
@@ -5027,31 +4103,6 @@ export interface components {
              * @enum {string}
              */
             stop: "confirmed" | "unconfirmed" | "not_running";
-        };
-        /**
-         * @description A batch of atomic ops. `status` MUST be `pending` on submit — the server
-         *     stores it as pending regardless (only pending is meaningful here).
-         */
-        Sin90Proposal: {
-            id: string;
-            /** @constant */
-            status: "pending";
-            /** @enum {string} */
-            source: "local_brain" | "executive" | "rule";
-            ops: components["schemas"]["Sin90Op"][];
-            rationale?: string | null;
-        };
-        /** @description A persisted proposal as returned by the read endpoints: the stored row plus its apply receipt (`result`, present only once `applied`). */
-        Sin90StoredProposal: {
-            id: string;
-            status: components["schemas"]["Sin90ProposalStatus"];
-            /** @enum {string} */
-            source: "local_brain" | "executive" | "rule";
-            ops: components["schemas"]["Sin90Op"][];
-            rationale?: string | null;
-            created_at: string;
-            decided_at?: string | null;
-            result?: components["schemas"]["Sin90AppliedProposal"] | null;
         };
         /**
          * @description Closed set (COMM-HYPHAE.md section 4).
@@ -5198,13 +4249,13 @@ export interface components {
         };
     };
     responses: {
-        /** @description Host authorization or lifecycle failure; stable error.code */
-        IdorisFailure: {
+        /** @description Current disclosure and consent for one skill */
+        SkillTrajectoryConsent: {
             headers: {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["IdorisError"];
+                "application/json": components["schemas"]["SkillTrajectoryConsent"];
             };
         };
         /** @description invalid / confirm_required (400): bad input, or Hyphae user_error such as an unknown history cursor */
@@ -5324,15 +4375,6 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description The Sin90 module store failed to open; the kernel is unaffected */
-        Sin90Unavailable: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["Error"];
-            };
-        };
         /** @description not_found: resource not found */
         NotFound: {
             headers: {
@@ -5342,8 +4384,8 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description No LLM provider reachable, or iDoris lifecycle contention exhausted bounded retries (idoris_supervisor_busy); retry later. */
-        ProviderUnavailable: {
+        /** @description The model gateway cannot embed now: `starting` (retry), `embedding_unbound` (its embed role has no model), or `unavailable` with `details.reason`. */
+        EmbeddingsUnavailable: {
             headers: {
                 [name: string]: unknown;
             };
@@ -5351,124 +4393,13 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `invalid_request` from the OS (DocumentsError, with details), or `invalid_request` / `invalid_request_path` from the kernel proxy (no details). */
-        DocumentsBadRequest: {
+        /** @description No LLM provider reachable, or the model gateway's lifecycle contention exhausted bounded retries (idoris_supervisor_busy); retry later. */
+        ProviderUnavailable: {
             headers: {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["DocumentsInvalidRequestError"] | (components["schemas"]["Error"] & {
-                    error?: {
-                        /** @enum {unknown} */
-                        code?: "invalid_request" | "invalid_request_path";
-                        details?: never;
-                    };
-                });
-            };
-        };
-        /** @description `not_found`: the document, revision, job or upload does not exist or has expired (DocumentsError), or the kernel has no such route (generic Error). */
-        DocumentsNotFound: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["DocumentsNotFoundError"] | (components["schemas"]["Error"] & {
-                    error?: {
-                        /** @enum {unknown} */
-                        code?: "not_found";
-                        details?: never;
-                    };
-                });
-            };
-        };
-        /** @description `upload_offset_mismatch` with `details.received_offset` (§5.6) */
-        DocumentsConflict: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["DocumentsConflictError"];
-            };
-        };
-        /** @description `payload_too_large`: the render does not fit in 1 MiB even at scale 0.25; request a smaller `region` */
-        DocumentsTooLarge: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["DocumentsTooLargeError"];
-            };
-        };
-        /** @description `unsupported_format` or `parse_failed` (§6); render has no `require_complete` */
-        DocumentsRenderUnprocessable: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["DocumentsRenderUnprocessableError"];
-            };
-        };
-        /** @description `unsupported_format`, `parse_failed`, or `idempotency_key_reused` when a rerun key is reused with a different request (§5.4, §6). */
-        DocumentsExtractUnprocessable: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["DocumentsExtractUnprocessableError"];
-            };
-        };
-        /** @description Text and find: `unsupported_format`, `parse_failed`, or `partial_parse` when `require_complete` was set (§6). */
-        DocumentsReadUnprocessable: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["DocumentsReadUnprocessableError"];
-            };
-        };
-        /** @description `idempotency_key_reused`: the same key with a different body (§5.4) */
-        DocumentsUploadUnprocessable: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["DocumentsUploadUnprocessableError"];
-            };
-        };
-        /** @description `idempotency_key_reused`, `upload_checksum_mismatch` (whole-file hash checked at import, §5.6) or `unsupported_format`. */
-        DocumentsImportUnprocessable: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["DocumentsImportUnprocessableError"];
-            };
-        };
-        /** @description 409 from the kernel proxy when a mounted package fails its integrity re-check. `error.code` is `os_package.<reason>` (`integrity_manifest_missing`, `hash_mismatch`, `integrity_manifest_invalid`, `signature_rejected`, or `integrity_check_failed`) and `error.details.retryable` is false. A re-check with no integrity code, such as shutdown cancellation, stays 503 `package_changed` on the generic envelope, not this response. */
-        OsPackageConflict: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["OsPackageConflictError"];
-            };
-        };
-        /** @description Exactly one of: the OS reports `storage_unavailable`, `engine_unavailable` or `knowledge_unavailable` (DocumentsError), or the kernel proxy reports the module unreachable (`module_not_ready`, `module_draining`, … in the generic envelope). An integrity failure of the mounted package is not this 503: it is 409 `os_package.<reason>` (`OsPackageConflict`), `retryable: false`. ADR-DOC-02 §6 lists which proxy codes are safe to retry. */
-        DocumentsUnavailable: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["DocumentsUnavailableError"] | components["schemas"]["ModuleProxyError"];
-            };
-        };
-        /** @description The kernel proxy could not complete the call: 500 (module failure), 502 (`upstream_unavailable`, `upstream_connection_closed`, `request_abandoned`, …) or 504 (`upstream_timeout`). A 500 may also be the OS's own `internal`, for a failure it did not expect. In every case the module may have executed; resend with the same idempotency key (ADR-DOC-02 §6). */
-        DocumentsProxyFailure: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["ModuleProxyError"];
+                "application/json": components["schemas"]["Error"];
             };
         };
     };
@@ -5480,17 +4411,6 @@ export interface components {
         /** @description Local identity nickname; the default identity when omitted. */
         CommIdentityQuery: string;
         PathId: string;
-        DocumentId: components["schemas"]["DocumentIdString"];
-        /** @description Opaque `next_cursor` from the previous page (ADR-DOC-02 §4). */
-        DocumentsCursor: string;
-        UploadId: string;
-        JobId: components["schemas"]["JobIdString"];
-        /** @description Client-chosen key; reused on retry after an unknown outcome (§5.5). Visible ASCII without spaces: a deliberate subset of what an HTTP header value may carry. */
-        DocumentsIdempotencyKey: string;
-        RevisionNumber: number;
-        /** @description Turn a partial parse into 422 `partial_parse` instead of a result status. */
-        DocumentsRequireComplete: boolean;
-        DocumentsLimit: number;
     };
     requestBodies: never;
     headers: never;
@@ -6037,7 +4957,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description iDoris needs user confirmation (idoris_headroom_confirmation_required); resend this request with idoris_headroom_confirmed set to true after confirming. */
+            /** @description iDoris needs user confirmation (idoris_headroom_confirmation_required); resend this request with headroom_confirmed set to true after confirming. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6099,6 +5019,227 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    ensureComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ComponentEnsureRequest"];
+            };
+        };
+        responses: {
+            /** @description The component's state right now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentEnsureResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description shutting_down (the daemon is stopping; nothing is started any more) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    discoverMcpComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discovery started, or one already under way */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpDiscoverResult"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description component_invalid_state (the server is configured with `enabled` false) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listComponentContent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current content status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentContentStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    downloadComponentContent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                item: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Item already installed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentContentStatus"];
+                };
+            };
+            /** @description Download started */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentContentStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description content_download_in_progress (the component is already downloading an item) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description shutting_down */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    cancelComponentContentDownload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                item: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current content status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentContentStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    removeComponentContent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                item: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current content status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentContentStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description content_download_in_progress (this item is being downloaded) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description content_storage_failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     installComponent: {
         parameters: {
             query?: never;
@@ -6110,8 +5251,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The component's state after the call */
+            /** @description Nothing started; the component is already installed. Its current state */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentLifecycleResult"];
+                };
+            };
+            /** @description An install is running in the daemon (started by this call or already under way); `state` is `installing` */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6122,33 +5272,6 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description component_invalid_state (the call is not possible from the component's current state) */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description component_install_failed (the archive, the unpacked files or the signature do not match the lock) */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description component_download_failed (network, storage, or no asset for this platform) */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
             /** @description shutting_down (the daemon is stopping; nothing is installed or started any more) */
             503: {
                 headers: {
@@ -6183,7 +5306,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
-            /** @description component_invalid_state (the call is not possible from the component's current state) */
+            /** @description component_invalid_state (the call is not possible from the component's current state), or no_content (the component needs content to start and none is installed) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6301,7 +5424,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         models: components["schemas"]["Model"][];
-                        /** @description Default for daily chat on the active route. With iDoris, this is the effective daily role model, or null when unknown. Other routes report the router default. Individual completions report their serving model separately. */
+                        /** @description Default for daily chat on the active route. Through the model gateway, this is the model bound to its daily role, or null when unknown or unbound. Other routes report the router default. Individual completions report their serving model separately. */
                         default_model?: string | null;
                     };
                 };
@@ -6319,7 +5442,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Recommendation source and iDoris response, or fallback recommendation */
+            /** @description The model gateway's recommendation passed through (`ready`), or why there is none: `starting` while its provider installs or starts (ask again), `unavailable` with a `reason` code otherwise. Agent24 never names a model of its own. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6327,10 +5450,14 @@ export interface operations {
                 content: {
                     "application/json": {
                         /** @enum {string} */
-                        source: "idoris_http" | "idoris_cli" | "fallback";
+                        status: "ready" | "starting" | "unavailable";
+                        /** @description Id of the provider that served the recommendation (the component lock id); null when none did. */
+                        source: string | null;
                         recommendation: {
                             [key: string]: unknown;
-                        };
+                        } | null;
+                        /** @description Only with `unavailable`: not_installed, not_configured, stopped, failed, instance_conflict, circuit_open or request_failed. */
+                        reason?: string;
                     };
                 };
             };
@@ -6346,15 +5473,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Local model inventory, or null when iDoris is unavailable */
+            /** @description Local model inventory, or null when the model gateway is unavailable */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        /** @enum {string} */
-                        source: "idoris_http" | "idoris_cli" | "fallback";
+                        /** @description Id of the provider that reported the inventory (the component lock id); null when unavailable. */
+                        source: string | null;
                         models: {
                             omlx_id: string;
                             kind: string;
@@ -6364,6 +5491,93 @@ export interface operations {
                     };
                 };
             };
+        };
+    };
+    createEmbeddings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    input: string | string[];
+                    /** @description Ignored; the embed role is always used. */
+                    model?: string;
+                    /** @enum {string} */
+                    encoding_format?: "float";
+                };
+            };
+        };
+        responses: {
+            /** @description One vector per input, in input order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        object: "list";
+                        model: string;
+                        data: {
+                            /** @enum {string} */
+                            object: "embedding";
+                            index: number;
+                            embedding: number[];
+                        }[];
+                        usage?: {
+                            prompt_tokens?: number;
+                            total_tokens?: number;
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["EmbeddingsUnavailable"];
+        };
+    };
+    createEmbeddingClientToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The token (shown once), the model name to send and the vector size */
+            201: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        capability_id: string;
+                        token: string;
+                        model: string;
+                        dimension: number;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Legacy auth mode has no scoped tokens (`capability_mode_required`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            503: components["responses"]["EmbeddingsUnavailable"];
         };
     };
     putDefaultModel: {
@@ -6395,11 +5609,34 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            409: components["responses"]["IdorisFailure"];
-            422: components["responses"]["IdorisFailure"];
-            500: components["responses"]["IdorisFailure"];
-            502: components["responses"]["IdorisFailure"];
-            /** @description The settings store is not available on this daemon */
+            /** @description Another model switch is in progress (code `busy`); the saved value is unchanged */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The provider failed to persist the binding (`role_persist_failed`) or answered unreadably (`internal`); the saved value is unchanged */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The switch request was interrupted and a re-read did not show the model bound (`interrupted`); the saved value is unchanged */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The settings store is not available, or the model gateway cannot bind now: `starting`, `unavailable`, `supervisor_busy`, or the model failed to load (provider code passed through). The saved value is unchanged. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6408,7 +5645,15 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            504: components["responses"]["IdorisFailure"];
+            /** @description The provider did not answer in time and a re-read did not show the model bound (`timeout`); the saved value is unchanged */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     listDomainOs: {
@@ -7515,6 +6760,46 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    deleteSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 会话已删除，会话记忆已清理 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 非主对话、已绑定工作区、日程固定使用或仍有排队、执行中、等待审批的运行 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 存储错误，或会话行已不存在但记忆清理失败（session_memory_purge_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     patchSession: {
         parameters: {
             query?: never;
@@ -7572,6 +6857,47 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    appendSessionMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    role: "user" | "assistant";
+                    content: string;
+                    /** Format: date-time */
+                    at?: string;
+                    /** @description Zero-based visible message position for migration. Defaults to the end. */
+                    position?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Message saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            /** @description Not an unbound chat */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     getSessionSourceFloor: {
@@ -7767,7 +7093,9 @@ export interface operations {
     };
     getRunTrajectory: {
         parameters: {
-            query?: never;
+            query?: {
+                redacted?: boolean;
+            };
             header?: never;
             path: {
                 id: components["parameters"]["PathId"];
@@ -7787,6 +7115,15 @@ export interface operations {
             };
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            /** @description Redaction failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     cancelRun: {
@@ -9114,799 +8451,6 @@ export interface operations {
             };
         };
     };
-    sin90ListDirections: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description All directions */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        directions: components["schemas"]["Sin90Direction"][];
-                    };
-                };
-            };
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90CreateDirection: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    title: string;
-                    /** @description e.g. 2026-08 or 2026-Q3 */
-                    target_window: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Created direction */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Sin90Direction"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90ListBlocks: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description All schedule blocks */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        blocks: components["schemas"]["Sin90ScheduleBlock"][];
-                    };
-                };
-            };
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90CreateBlock: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    direction_id?: string | null;
-                    task_id?: string | null;
-                    planned_minutes: number;
-                };
-            };
-        };
-        responses: {
-            /** @description Created block */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Sin90ScheduleBlock"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90TransitionBlock: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    to: components["schemas"]["Sin90ScheduleBlockStatus"];
-                };
-            };
-        };
-        responses: {
-            /** @description Updated block */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Sin90ScheduleBlock"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            404: components["responses"]["NotFound"];
-            /** @description Illegal transition. The kernel proxy may also answer 409 `os_package.<reason>` (`OsPackageConflict`, `retryable: false`) when the mounted package fails its integrity re-check. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90ListProposals: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description All proposals, with their ops and (once applied) receipts */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        proposals: components["schemas"]["Sin90StoredProposal"][];
-                    };
-                };
-            };
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90SubmitProposal: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Sin90Proposal"];
-            };
-        };
-        responses: {
-            /** @description Accepted (pending) */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        id: string;
-                        /** @constant */
-                        status: "pending";
-                    };
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            /** @description Same id already exists with different ops. The kernel proxy may also answer 409 `os_package.<reason>` (`OsPackageConflict`, `retryable: false`) when the mounted package fails its integrity re-check. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90GetProposal: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The stored proposal */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Sin90StoredProposal"];
-                };
-            };
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90AcceptProposal: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Applied (or idempotent replay); returns the receipt */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Sin90AppliedProposal"];
-                };
-            };
-            404: components["responses"]["NotFound"];
-            /** @description Proposal not pending. The kernel proxy may also answer 409 `os_package.<reason>` (`OsPackageConflict`, `retryable: false`) when the mounted package fails its integrity re-check. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description Stored ops are stale against current state */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    sin90Attention: {
-        parameters: {
-            query: {
-                start: string;
-                end: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Per-direction realized minutes */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        attention: components["schemas"]["Sin90AttentionRow"][];
-                    };
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            409: components["responses"]["OsPackageConflict"];
-            503: components["responses"]["Sin90Unavailable"];
-        };
-    };
-    documentsGetCapabilities: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Storage, engine and knowledge state, and per-operation availability */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsCapabilities"];
-                };
-            };
-            409: components["responses"]["OsPackageConflict"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsListDocuments: {
-        parameters: {
-            query?: {
-                /** @description Opaque `next_cursor` from the previous page (ADR-DOC-02 §4). */
-                cursor?: components["parameters"]["DocumentsCursor"];
-                limit?: components["parameters"]["DocumentsLimit"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description One page of documents */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentList"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            409: components["responses"]["OsPackageConflict"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsGetDocument: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                document_id: components["parameters"]["DocumentId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The document */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentDetail"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            404: components["responses"]["DocumentsNotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsCreateUpload: {
-        parameters: {
-            query?: never;
-            header: {
-                /** @description Client-chosen key; reused on retry after an unknown outcome (§5.5). Visible ASCII without spaces: a deliberate subset of what an HTTP header value may carry. */
-                "Idempotency-Key": components["parameters"]["DocumentsIdempotencyKey"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DocumentsUploadRequest"];
-            };
-        };
-        responses: {
-            /** @description Replay of an existing upload with the same key and body */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsUpload"];
-                };
-            };
-            /** @description Upload created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsUpload"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            409: components["responses"]["OsPackageConflict"];
-            422: components["responses"]["DocumentsUploadUnprocessable"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsAppendUploadChunk: {
-        parameters: {
-            query?: never;
-            header: {
-                "Upload-Offset": number;
-                "Chunk-Sha256": components["schemas"]["Sha256Address"];
-            };
-            path: {
-                upload_id: components["parameters"]["UploadId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/octet-stream": string;
-            };
-        };
-        responses: {
-            /** @description The upload after this chunk */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsUpload"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            404: components["responses"]["DocumentsNotFound"];
-            409: components["responses"]["DocumentsConflict"];
-            413: components["responses"]["PayloadTooLarge"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsImport: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DocumentsImportRequest"];
-            };
-        };
-        responses: {
-            /** @description Replay of a job that already succeeded or was cancelled */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsJob"];
-                };
-            };
-            /** @description The import job, new, still running, or re-queued */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsJob"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            404: components["responses"]["DocumentsNotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            422: components["responses"]["DocumentsImportUnprocessable"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsGetJob: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: components["parameters"]["JobId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The job */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsJob"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            404: components["responses"]["DocumentsNotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsCancelJob: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: components["parameters"]["JobId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The job, now cancelling, cancelled, or already finished */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsJob"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            404: components["responses"]["DocumentsNotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsRetryJob: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: components["parameters"]["JobId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The job, queued again */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsJob"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            404: components["responses"]["DocumentsNotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsRenderPage: {
-        parameters: {
-            query?: {
-                scale?: number;
-                /** @description `x0,y0,x1,y1`: corners in CropBox points, origin at the top-left of the displayed (rotated) page — the same frame and order as an anchor's `rects` (David, 2026-10-10); for a JPEG or PNG, pixels after EXIF orientation. `x0 < x1` and `y0 < y1`; an empty or off-page region is 400 `invalid_request`, and one partly off the page is clipped to it (its top-left corner stays). Each corner is a non-negative number as JSON writes it, exponent included, so an anchor's rect can be passed as it is (`1e-7`). */
-                region?: string;
-            };
-            header?: never;
-            path: {
-                document_id: components["parameters"]["DocumentId"];
-                revision: components["parameters"]["RevisionNumber"];
-                /** @description 1-based physical page. */
-                page: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The rendered page or region */
-            200: {
-                headers: {
-                    /** @description The scale actually used, at most the one requested. */
-                    "Documents-Render-Scale": number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "image/png": string;
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            404: components["responses"]["DocumentsNotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            413: components["responses"]["DocumentsTooLarge"];
-            422: components["responses"]["DocumentsRenderUnprocessable"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsReadText: {
-        parameters: {
-            query?: {
-                /** @description Start at this block id instead of the first one. Not with `cursor`, which already holds the position: both is 400 `invalid_request` (David, 2026-10-10). */
-                block?: string;
-                /** @description Opaque `next_cursor` from the previous page (ADR-DOC-02 §4). */
-                cursor?: components["parameters"]["DocumentsCursor"];
-                limit?: components["parameters"]["DocumentsLimit"];
-                /** @description Turn a partial parse into 422 `partial_parse` instead of a result status. */
-                require_complete?: components["parameters"]["DocumentsRequireComplete"];
-            };
-            header?: never;
-            path: {
-                document_id: components["parameters"]["DocumentId"];
-                revision: components["parameters"]["RevisionNumber"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description One page of blocks */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsTextPage"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            404: components["responses"]["DocumentsNotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            422: components["responses"]["DocumentsReadUnprocessable"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsFind: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                document_id: components["parameters"]["DocumentId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DocumentsFindRequest"];
-            };
-        };
-        responses: {
-            /** @description One page of matches */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsFindResult"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            404: components["responses"]["DocumentsNotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            422: components["responses"]["DocumentsReadUnprocessable"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsExtract: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description Required with `rerun: true`; ignored otherwise. Visible ASCII without spaces, like every documents Idempotency-Key. */
-                "Idempotency-Key"?: string;
-            };
-            path: {
-                document_id: components["parameters"]["DocumentId"];
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DocumentsExtractRequest"];
-            };
-        };
-        responses: {
-            /** @description Replay of an extraction job that already succeeded or was cancelled */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsJob"];
-                };
-            };
-            /** @description The extraction job, new, still running, or re-queued */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsJob"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            404: components["responses"]["DocumentsNotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            422: components["responses"]["DocumentsExtractUnprocessable"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
-    documentsGetExtraction: {
-        parameters: {
-            query?: {
-                /** @description Opaque `next_cursor` from the previous page (ADR-DOC-02 §4). */
-                cursor?: components["parameters"]["DocumentsCursor"];
-                limit?: components["parameters"]["DocumentsLimit"];
-            };
-            header?: never;
-            path: {
-                extraction_id: components["schemas"]["ExtractionIdString"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The extraction and one page of its values */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentsExtraction"];
-                };
-            };
-            400: components["responses"]["DocumentsBadRequest"];
-            404: components["responses"]["DocumentsNotFound"];
-            409: components["responses"]["OsPackageConflict"];
-            500: components["responses"]["DocumentsProxyFailure"];
-            502: components["responses"]["DocumentsProxyFailure"];
-            503: components["responses"]["DocumentsUnavailable"];
-            504: components["responses"]["DocumentsProxyFailure"];
-        };
-    };
     listCommIdentities: {
         parameters: {
             query?: never;
@@ -11058,320 +9602,6 @@ export interface operations {
             504: components["responses"]["CommTimeout"];
         };
     };
-    getIdorisOmlxCandidates: {
-        parameters: {
-            query?: {
-                endpoint?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Current non-sensitive projection */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdorisCandidates"];
-                };
-            };
-            400: components["responses"]["IdorisFailure"];
-            401: components["responses"]["IdorisFailure"];
-            403: components["responses"]["IdorisFailure"];
-            409: components["responses"]["IdorisFailure"];
-            422: components["responses"]["IdorisFailure"];
-            500: components["responses"]["IdorisFailure"];
-            502: components["responses"]["IdorisFailure"];
-            503: components["responses"]["IdorisFailure"];
-            504: components["responses"]["IdorisFailure"];
-        };
-    };
-    getIdorisStatus: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Current non-sensitive projection */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdorisStatus"];
-                };
-            };
-            400: components["responses"]["IdorisFailure"];
-            401: components["responses"]["IdorisFailure"];
-            403: components["responses"]["IdorisFailure"];
-            409: components["responses"]["IdorisFailure"];
-            422: components["responses"]["IdorisFailure"];
-            500: components["responses"]["IdorisFailure"];
-            502: components["responses"]["IdorisFailure"];
-            503: components["responses"]["IdorisFailure"];
-            504: components["responses"]["IdorisFailure"];
-        };
-    };
-    getIdorisEngines: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Current engine states */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdorisEngines"];
-                };
-            };
-            401: components["responses"]["IdorisFailure"];
-            403: components["responses"]["IdorisFailure"];
-            503: components["responses"]["IdorisFailure"];
-        };
-    };
-    installIdoris: {
-        parameters: {
-            query?: never;
-            header: {
-                "Idempotency-Key": string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["IdorisInstallRequest"];
-            };
-        };
-        responses: {
-            /** @description Lifecycle operation accepted */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdorisOperation"];
-                };
-            };
-            400: components["responses"]["IdorisFailure"];
-            401: components["responses"]["IdorisFailure"];
-            403: components["responses"]["IdorisFailure"];
-            409: components["responses"]["IdorisFailure"];
-            422: components["responses"]["IdorisFailure"];
-            500: components["responses"]["IdorisFailure"];
-            502: components["responses"]["IdorisFailure"];
-            503: components["responses"]["IdorisFailure"];
-            504: components["responses"]["IdorisFailure"];
-        };
-    };
-    connectIdoris: {
-        parameters: {
-            query?: never;
-            header: {
-                "Idempotency-Key": string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["IdorisConnectRequest"];
-            };
-        };
-        responses: {
-            /** @description Lifecycle operation accepted */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdorisOperation"];
-                };
-            };
-            400: components["responses"]["IdorisFailure"];
-            401: components["responses"]["IdorisFailure"];
-            403: components["responses"]["IdorisFailure"];
-            409: components["responses"]["IdorisFailure"];
-            422: components["responses"]["IdorisFailure"];
-            500: components["responses"]["IdorisFailure"];
-            502: components["responses"]["IdorisFailure"];
-            503: components["responses"]["IdorisFailure"];
-            504: components["responses"]["IdorisFailure"];
-        };
-    };
-    liteEmbeddingKey: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The running gateway and the key */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @description http://127.0.0.1:<data port>/v1 */
-                        base_url: string;
-                        api_key: string;
-                        /** @enum {string} */
-                        model: "idoris/embed";
-                        /** @enum {integer} */
-                        dimension: 1024;
-                    };
-                };
-            };
-            401: components["responses"]["IdorisFailure"];
-            403: components["responses"]["IdorisFailure"];
-            409: components["responses"]["IdorisFailure"];
-            422: components["responses"]["IdorisFailure"];
-            500: components["responses"]["IdorisFailure"];
-            502: components["responses"]["IdorisFailure"];
-            503: components["responses"]["IdorisFailure"];
-        };
-    };
-    startIdoris: {
-        parameters: {
-            query?: never;
-            header?: {
-                "Idempotency-Key"?: string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Lifecycle operation accepted */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdorisOperation"];
-                };
-            };
-            400: components["responses"]["IdorisFailure"];
-            401: components["responses"]["IdorisFailure"];
-            403: components["responses"]["IdorisFailure"];
-            409: components["responses"]["IdorisFailure"];
-            422: components["responses"]["IdorisFailure"];
-            500: components["responses"]["IdorisFailure"];
-            502: components["responses"]["IdorisFailure"];
-            503: components["responses"]["IdorisFailure"];
-            504: components["responses"]["IdorisFailure"];
-        };
-    };
-    stopIdoris: {
-        parameters: {
-            query?: never;
-            header?: {
-                "Idempotency-Key"?: string;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Lifecycle operation accepted */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdorisOperation"];
-                };
-            };
-            400: components["responses"]["IdorisFailure"];
-            401: components["responses"]["IdorisFailure"];
-            403: components["responses"]["IdorisFailure"];
-            409: components["responses"]["IdorisFailure"];
-            422: components["responses"]["IdorisFailure"];
-            500: components["responses"]["IdorisFailure"];
-            502: components["responses"]["IdorisFailure"];
-            503: components["responses"]["IdorisFailure"];
-            504: components["responses"]["IdorisFailure"];
-        };
-    };
-    getIdorisOperation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Current non-sensitive projection */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdorisOperation"];
-                };
-            };
-            400: components["responses"]["IdorisFailure"];
-            401: components["responses"]["IdorisFailure"];
-            403: components["responses"]["IdorisFailure"];
-            404: components["responses"]["IdorisFailure"];
-            409: components["responses"]["IdorisFailure"];
-            422: components["responses"]["IdorisFailure"];
-            500: components["responses"]["IdorisFailure"];
-            502: components["responses"]["IdorisFailure"];
-            503: components["responses"]["IdorisFailure"];
-            504: components["responses"]["IdorisFailure"];
-        };
-    };
-    cancelIdorisOperation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Current non-sensitive projection */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IdorisOperation"];
-                };
-            };
-            400: components["responses"]["IdorisFailure"];
-            401: components["responses"]["IdorisFailure"];
-            403: components["responses"]["IdorisFailure"];
-            404: components["responses"]["IdorisFailure"];
-            409: components["responses"]["IdorisFailure"];
-            422: components["responses"]["IdorisFailure"];
-            500: components["responses"]["IdorisFailure"];
-            502: components["responses"]["IdorisFailure"];
-            503: components["responses"]["IdorisFailure"];
-            504: components["responses"]["IdorisFailure"];
-        };
-    };
     listSkills: {
         parameters: {
             query?: never;
@@ -11537,6 +9767,55 @@ export interface operations {
             };
         };
     };
+    getSkillTrajectoryConsent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["SkillTrajectoryConsent"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    grantSkillTrajectoryConsent: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Elevation grant for a first-party shell token. */
+                "X-Agent24-Elevation"?: string;
+            };
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["SkillTrajectoryConsent"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    revokeSkillTrajectoryConsent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["SkillTrajectoryConsent"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
     activateSkill: {
         parameters: {
             query?: never;
@@ -11610,104 +9889,6 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-        };
-    };
-    generateBriefing: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": {
-                    /** @description Caller-local calendar date (`YYYY-MM-DD`). */
-                    date?: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Sin90 briefing object, returned unchanged */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description `invalid_request` when date is not YYYY-MM-DD */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            /** @description Sin90 refused the write (no human actor key) */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description The mushroom feed could not be fetched or parsed (`feed_unavailable`), or Sin90's model call failed (`model_unavailable`, `invalid_output`) */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description Sin90 is not running */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description Sin90 did not answer within 120 s (`upstream_timeout`). It may still save the briefing. */
-            504: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    getBriefingProgress: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Current progress, or null when generate has not run */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BriefingProgressResponse"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
         };
     };
 }

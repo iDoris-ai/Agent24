@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use agent24_components::{
-    ComponentLock, ComponentState, ResidentError, ResidentOptions, ResidentRegistry,
+    ComponentLock, ComponentState, ResidentError, ResidentOptions, ResidentRegistry, VerifiedLock,
     install::InstallError,
     integrity::{EXEC_MODE, set_unix_mode},
     lock::platform_key,
@@ -54,7 +54,7 @@ fn archive_of(script: &[u8]) -> Vec<u8> {
     tar.into_inner().unwrap().finish().unwrap()
 }
 
-fn lock(platform: &str, sha256: &str, run: bool) -> ComponentLock {
+fn lock_json(platform: &str, sha256: &str, run: bool) -> serde_json::Value {
     let mut value = serde_json::json!({
         "schema": 2,
         "id": "fake",
@@ -76,7 +76,16 @@ fn lock(platform: &str, sha256: &str, run: bool) -> ComponentLock {
             "form": "resident", "args": ["--port", "{port}"], "ready_http_path": "/"
         });
     }
-    ComponentLock::parse(&value.to_string()).unwrap()
+    value
+}
+
+fn lock(platform: &str, sha256: &str, run: bool) -> ComponentLock {
+    ComponentLock::parse(&lock_json(platform, sha256, run).to_string()).unwrap()
+}
+
+/// The registry takes embedded locks only; fixtures go through the test constructor.
+fn verified(lock: ComponentLock) -> VerifiedLock {
+    VerifiedLock::for_test(lock)
 }
 
 fn private_dir(path: &Path) {
@@ -120,10 +129,10 @@ async fn fake_component_installs_starts_is_ready_and_stops() {
         ready_timeout: Duration::from_secs(30),
     };
     // A lock without `run` is not managed here at all.
-    let plain = ResidentRegistry::new(vec![lock(&platform, &sha256, false)], &opts);
+    let plain = ResidentRegistry::new(vec![verified(lock(&platform, &sha256, false))], &opts);
     assert!(plain.get("fake").is_none());
 
-    let registry = ResidentRegistry::new(vec![lock(&platform, &sha256, true)], &opts);
+    let registry = ResidentRegistry::new(vec![verified(lock(&platform, &sha256, true))], &opts);
     let fake = registry.get("fake").unwrap();
     assert_eq!(fake.status().state, ComponentState::Absent);
     assert!(matches!(
@@ -171,7 +180,7 @@ async fn fake_component_installs_starts_is_ready_and_stops() {
     ));
     assert_eq!(fake.status().state, ComponentState::Stopped);
     // A restarted kernel finds the installation.
-    let again = ResidentRegistry::new(vec![lock(&platform, &sha256, true)], &opts);
+    let again = ResidentRegistry::new(vec![verified(lock(&platform, &sha256, true))], &opts);
     assert_eq!(
         again.get("fake").unwrap().status().state,
         ComponentState::Installed
@@ -203,7 +212,7 @@ async fn a_failed_install_leaves_nothing_startable() {
         .unwrap()
         .files
         .push("missing".into());
-    let registry = ResidentRegistry::new(vec![lock], &opts);
+    let registry = ResidentRegistry::new(vec![verified(lock)], &opts);
     let fake = registry.get("fake").unwrap();
     assert!(matches!(
         fake.install().await,
@@ -229,7 +238,7 @@ async fn installed(script: &[u8], extra: &[&str]) -> (tempfile::TempDir, Residen
         .args
         .extend(extra.iter().map(|a| (*a).to_owned()));
     let registry = ResidentRegistry::new(
-        vec![lock],
+        vec![verified(lock)],
         &ResidentOptions {
             root,
             child_program: env!("CARGO_BIN_EXE_component-install-child").into(),
@@ -352,4 +361,61 @@ async fn a_leader_that_exits_on_its_own_takes_its_helper_with_it() {
     assert_eq!(fake.status().state, ComponentState::Failed);
     assert!(!helper_alive(dir.path()));
     assert!(!answers(port).await);
+}
+
+/// 甲.3: an embedded lock may declare a third-party program unsigned; it is then
+/// installed on its sha256 alone and the signature verifier is never asked. The same
+/// archive under a signing team is refused by the same verifier (reverse control).
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn unsigned_embedded_lock_installs_without_asking_the_signature_verifier() {
+    struct NeverSigned;
+    impl agent24_components::SignatureVerifier for NeverSigned {
+        fn verify(
+            &self,
+            _: &Path,
+            _: &agent24_components::SigningRequirement,
+        ) -> Result<(), InstallError> {
+            Err(InstallError::SignatureMismatch)
+        }
+    }
+    let platform = platform_key(std::env::consts::OS, std::env::consts::ARCH).unwrap();
+    let bytes = archive();
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    for (unsigned, installs) in [(true, true), (false, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap().join("components");
+        let cache = root.join("fake/cache");
+        private_dir(&cache);
+        fs::write(cache.join(format!("{ASSET}.verified")), &bytes).unwrap();
+        let mut value = lock_json(&platform, &sha256, true);
+        if unsigned {
+            value["signing"] = serde_json::json!({ "unsigned": "third-party fixture" });
+            value["assets"][&platform]["bytes"] = bytes.len().into();
+        }
+        let lock = ComponentLock::parse(&value.to_string()).unwrap();
+        let registry = ResidentRegistry::new(
+            vec![verified(lock)],
+            &ResidentOptions {
+                root: root.clone(),
+                child_program: env!("CARGO_BIN_EXE_component-install-child").into(),
+                child_args: Vec::new(),
+                platform: platform.clone(),
+                verifier: Arc::new(NeverSigned),
+                ready_timeout: Duration::from_secs(5),
+            },
+        );
+        let fake = registry.get("fake").unwrap();
+        let result = fake.install().await;
+        if installs {
+            assert_eq!(result.unwrap().state, ComponentState::Installed);
+            assert!(root.join("fake/releases/1.0.0/fake-server").is_file());
+        } else {
+            assert!(matches!(
+                result,
+                Err(ResidentError::Install(InstallError::SignatureMismatch))
+            ));
+            assert!(!root.join("fake/releases/1.0.0").exists());
+        }
+    }
 }

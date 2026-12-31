@@ -62,24 +62,26 @@ import {
   type ModelCallEnvelope,
   type RunEvent,
   type AppUpdateState,
-  type OpenDesignComponentStatusResult,
 } from '../shared/ipc-types'
 import type { ArkStatus } from '../shared/ark-types'
+import type { DesignStatus } from '../shared/design-types'
 
 const api = {
   getNavPrefs: (): Promise<NavPrefs> => ipcRenderer.invoke(IpcChannels.NavPrefsGet),
   setNavPrefs: (prefs: NavPrefs): Promise<void> => ipcRenderer.invoke(IpcChannels.NavPrefsSet, prefs),
   /** UI-02: the main chat's history, kept on this machine. */
   chatHistory: {
+    kernel: (): Promise<boolean> => ipcRenderer.invoke(IpcChannels.ChatHistoryKernel),
     list: (): Promise<ChatHistorySummary[]> => ipcRenderer.invoke(IpcChannels.ChatHistoryList),
     get: (id: string): Promise<ChatHistoryRecord | null> => ipcRenderer.invoke(IpcChannels.ChatHistoryGet, id),
     reconcile: (record: ChatHistoryRecord): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryReconcile, record),
     mismatchCount: (): Promise<number> => ipcRenderer.invoke(IpcChannels.ChatHistoryMismatchCount),
     search: (query: string): Promise<ChatHistoryHit[]> => ipcRenderer.invoke(IpcChannels.ChatHistorySearch, query),
+    append: (record: ChatHistoryRecord): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryAppend, record),
     save: (record: ChatHistoryRecord): Promise<ChatHistorySummary> => ipcRenderer.invoke(IpcChannels.ChatHistorySave, record),
     delete: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryDelete, id),
     clear: (): Promise<void> => ipcRenderer.invoke(IpcChannels.ChatHistoryClear),
-    setTitle: (id: string, title: string, source: 'user' | 'model'): Promise<ChatHistorySummary | null> =>
+    setTitle: (id: string, title: string, source: 'user' | 'model' | 'prompt'): Promise<ChatHistorySummary | null> =>
       ipcRenderer.invoke(IpcChannels.ChatHistorySetTitle, id, title, source),
     organize: (id: string, patch: ChatHistoryOrganize): Promise<ChatHistorySummary | null> =>
       ipcRenderer.invoke(IpcChannels.ChatHistoryOrganize, id, patch),
@@ -113,6 +115,7 @@ const api = {
   installCliTool: (): Promise<CliInstallResult> => ipcRenderer.invoke(IpcChannels.CliToolInstall),
   repairUserCli: (): Promise<CliInstallResult> => ipcRenderer.invoke(IpcChannels.CliToolRepairUser),
   residentServiceStatus: (): Promise<ResidentServiceStatus> => ipcRenderer.invoke(IpcChannels.ResidentServiceStatus),
+  updateBundledModules: (): Promise<boolean> => ipcRenderer.invoke(IpcChannels.ResidentServiceUpdateModules),
   setResidentService: (on: boolean): Promise<ResidentServiceResult> => ipcRenderer.invoke(IpcChannels.ResidentServiceSet, on),
 
   setAppLocale: (locale: import('../shared/i18n').Locale): Promise<void> => ipcRenderer.invoke(IpcChannels.AppLocale, locale),
@@ -262,28 +265,26 @@ const api = {
     ipcRenderer.invoke(IpcChannels.BackendRefusal),
   creativeShow: (bounds: CreativeViewBounds): Promise<CreativeViewResult> =>
     ipcRenderer.invoke(IpcChannels.CreativeShow, bounds),
-  creativeRestart: (bounds: CreativeViewBounds): Promise<CreativeViewResult> =>
-    ipcRenderer.invoke(IpcChannels.CreativeRestart, bounds),
   creativeBounds: (bounds: CreativeViewBounds): Promise<void> =>
     ipcRenderer.invoke(IpcChannels.CreativeBounds, bounds),
   creativeHide: (): Promise<void> =>
     ipcRenderer.invoke(IpcChannels.CreativeHide),
-  openDesignComponentStatus: (): Promise<OpenDesignComponentStatusResult> =>
-    ipcRenderer.invoke(IpcChannels.OpenDesignComponentStatus),
-  openDesignComponentInstall: (): Promise<OpenDesignComponentStatusResult> =>
-    ipcRenderer.invoke(IpcChannels.OpenDesignComponentInstall),
-  openDesignComponentPause: (): Promise<OpenDesignComponentStatusResult> =>
-    ipcRenderer.invoke(IpcChannels.OpenDesignComponentPause),
-  onOpenDesignComponentProgress: (cb: (status: OpenDesignComponentStatusResult) => void): (() => void) => {
-    const listener = (_event: unknown, status: OpenDesignComponentStatusResult): void => cb(status)
-    ipcRenderer.on(IpcChannels.OpenDesignComponentProgress, listener)
-    return () => ipcRenderer.removeListener(IpcChannels.OpenDesignComponentProgress, listener)
+  designEnter: (): Promise<DesignStatus> => ipcRenderer.invoke(IpcChannels.DesignEnter),
+  designLeave: (): Promise<void> => ipcRenderer.invoke(IpcChannels.DesignLeave),
+  designInstall: (): Promise<DesignStatus> => ipcRenderer.invoke(IpcChannels.DesignInstall),
+  onDesignStatus: (cb: (status: DesignStatus) => void): (() => void) => {
+    const listener = (_event: unknown, status: DesignStatus): void => cb(status)
+    ipcRenderer.on(IpcChannels.DesignStatus, listener)
+    return () => ipcRenderer.removeListener(IpcChannels.DesignStatus, listener)
   },
   arkStatus: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkStatus),
   arkInstallDefault: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkInstallDefault),
   arkInstallPack: (id: string): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkInstallPack, id),
+  arkRemovePack: (id: string): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkRemovePack, id),
   arkCancel: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkCancel),
   arkOpen: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkOpen),
+  arkEnter: (): Promise<ArkStatus> => ipcRenderer.invoke(IpcChannels.ArkEnter),
+  arkLeave: (): Promise<void> => ipcRenderer.invoke(IpcChannels.ArkLeave),
   onArkProgress: (cb: (status: ArkStatus) => void): (() => void) => {
     const listener = (_event: unknown, status: ArkStatus): void => cb(status)
     ipcRenderer.on(IpcChannels.ArkProgress, listener)

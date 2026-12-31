@@ -15,11 +15,12 @@ pub enum Operation {
     CapabilityMint,
     CapabilityRevoke,
     KnowledgeHost,
-    IdorisLifecycle,
     Shutdown,
     ModelsRead,
     WorkspaceResolve,
     SessionCreate,
+    SessionDelete,
+    SessionAppend,
     SessionRead,
     SessionTranscript,
     RunCreate,
@@ -44,18 +45,12 @@ pub enum Operation {
     // CORE-2 AgentEar S3: desktop confirmation channel (ProductHost only).
     PresenceRead,
     PresenceDecide,
-    // I-1: read-only iDoris lifecycle state (status, operation progress), so
-    // an enrolled CLI can poll without a presence prompt per request.
-    IdorisRead,
     // CORE-5f-2: docked-router migration diagnostics (daily level).
     DiagnosticRead,
-    // ADR-038 D5: the status of every component. Read is Everyday and NOT on the creative
-    // allowlist; report is the desktop's (ProductHost only, enforced at the route).
+    // ADR-038 D5: the status of every component. Read is Everyday; report is the
+    // desktop's (ProductHost only, enforced at the route).
     ComponentsRead,
     ComponentsReport,
-    // Loop 9 3c: the embed-only iDoris key for the desktop's local WeKnora Lite
-    // (ProductHost only, enforced at the route).
-    IdorisLiteEmbedding,
     // X11-2f: inbound allowlist / policy / event list. Read and write are
     // separate so `assurance_level()` stays a single level. One operation
     // used at both Everyday and Elevated returns None and the elevation
@@ -67,14 +62,27 @@ pub enum Operation {
     SkillsRead,
     SkillsInstall,
     SkillsActivate,
-    /// C9-B dev-bridge ingest. Everyday, and not on a shell or creative token.
+    /// C9-B dev-bridge ingest. Everyday, and not on a shell token.
     /// Route admission is [`super::component_route_permitted`], not this variant.
     InboundIngest,
-    /// Today's briefing: the daemon fetches the feed and asks Sin90 to distill it.
-    /// Everyday, so a service-mode shell calls it without a presence prompt.
-    BriefingGenerate,
     RunTrajectoryRead,
     RunOutcomeWrite,
+    SkillTrajectoryConsent,
+    /// Download or cancel one of a component's declared content files. Everyday:
+    /// the lock fixes what can be fetched and where it lands.
+    ComponentContentDownload,
+    /// Make sure an installed component is running, and hold or release a use lease
+    /// on it. Everyday: it runs only what an embedded lock pins and never installs.
+    ComponentEnsure,
+    /// A module operation declared `access: confirm` (COMPONENT-SPEC-v1 甲.6
+    /// #8). Elevated: every call needs a presence confirmation.
+    ModuleConfirm,
+    /// SW-4b: the OpenAI-compatible embeddings forward to the model gateway's
+    /// embed role. The only operation an embedding client token holds.
+    ModelsEmbed,
+    /// SW-4b: mint an embedding client token. The route also requires the
+    /// desktop host (ProductHost or the desktop's shell).
+    ModelsEmbedGrant,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,29 +105,12 @@ impl Operation {
         }
     }
 
-    /// Historical Creative grant. CORE-2 R5: mapping a route does not add its
-    /// operation here. Route admission is a separate gate.
-    pub fn creative_allowlist() -> BTreeSet<Self> {
-        [
-            Self::ModelsRead,
-            Self::WorkspaceResolve,
-            Self::SessionCreate,
-            Self::SessionRead,
-            Self::SessionTranscript,
-            Self::RunCreate,
-            Self::RunRead,
-            Self::RunCancel,
-            Self::EventsRead,
-            Self::ApprovalStatusRead,
-        ]
-        .into_iter()
-        .collect()
-    }
-
     pub const fn action(self) -> &'static str {
         match self {
             Self::ModelsAdmin => "models.admin",
             Self::ComponentInstall => "component.install",
+            Self::ComponentContentDownload => "component.content.download",
+            Self::ComponentEnsure => "component.ensure",
             Self::WorkspaceCreate => "workspace.create",
             Self::WorkspaceRelease => "workspace.release",
             Self::HostLease => "host.lease",
@@ -131,11 +122,12 @@ impl Operation {
             Self::CapabilityMint => "capability.mint",
             Self::CapabilityRevoke => "capability.revoke",
             Self::KnowledgeHost => "knowledge.host",
-            Self::IdorisLifecycle => "idoris.lifecycle",
             Self::Shutdown => "shutdown",
             Self::ModelsRead => "models.read",
             Self::WorkspaceResolve => "workspace.resolve",
             Self::SessionCreate => "session.create",
+            Self::SessionAppend => "session.append",
+            Self::SessionDelete => "session.delete",
             Self::SessionRead => "session.read",
             Self::SessionTranscript => "session.transcript",
             Self::RunCreate => "run.create",
@@ -158,20 +150,21 @@ impl Operation {
             Self::ConfigRead => "config.read",
             Self::ConsentRevoke => "consent.revoke",
             Self::ModuleRoute => "module.route",
+            Self::ModuleConfirm => "module.confirm",
             Self::PresenceRead => "presence.read",
             Self::PresenceDecide => "presence.decide",
-            Self::IdorisRead => "idoris.read",
             Self::DiagnosticRead => "diagnostic.read",
             Self::ComponentsRead => "components.read",
             Self::ComponentsReport => "components.report",
-            Self::IdorisLiteEmbedding => "idoris.lite_embedding",
             Self::InboundRead => "inbound.read",
             Self::InboundWrite => "inbound.write",
+            Self::SkillTrajectoryConsent => "skills.trajectory_consent",
             Self::SkillsRead => "skills.read",
             Self::SkillsInstall => "skills.install",
             Self::SkillsActivate => "skills.activate",
             Self::InboundIngest => "inbound.ingest",
-            Self::BriefingGenerate => "briefing.generate",
+            Self::ModelsEmbed => "models.embed",
+            Self::ModelsEmbedGrant => "models.embed.grant",
         }
     }
 
@@ -179,7 +172,10 @@ impl Operation {
     pub fn component_may_require(self) -> bool {
         !matches!(
             self,
-            Self::SkillsRead | Self::SkillsInstall | Self::SkillsActivate
+            Self::SkillsRead
+                | Self::SkillsInstall
+                | Self::SkillsActivate
+                | Self::SkillTrajectoryConsent
         )
     }
 
@@ -200,6 +196,8 @@ impl Operation {
         Some(match action {
             "models.admin" => Self::ModelsAdmin,
             "component.install" => Self::ComponentInstall,
+            "component.content.download" => Self::ComponentContentDownload,
+            "component.ensure" => Self::ComponentEnsure,
             "workspace.create" => Self::WorkspaceCreate,
             "workspace.release" => Self::WorkspaceRelease,
             "host.lease" => Self::HostLease,
@@ -211,11 +209,12 @@ impl Operation {
             "capability.mint" => Self::CapabilityMint,
             "capability.revoke" => Self::CapabilityRevoke,
             "knowledge.host" => Self::KnowledgeHost,
-            "idoris.lifecycle" => Self::IdorisLifecycle,
             "shutdown" => Self::Shutdown,
             "models.read" | "models/read" => Self::ModelsRead,
             "workspace.resolve" | "workspace/resolve" => Self::WorkspaceResolve,
             "session.create" | "session/new" => Self::SessionCreate,
+            "session.append" => Self::SessionAppend,
+            "session.delete" => Self::SessionDelete,
             "session.read" | "session/load" | "session/get" => Self::SessionRead,
             "session.transcript" | "session/transcript" => Self::SessionTranscript,
             "run.create" | "run/new" => Self::RunCreate,
@@ -234,20 +233,21 @@ impl Operation {
             "comm.write" => Self::CommWrite,
             "module.read" => Self::ModuleRead,
             "module.route" => Self::ModuleRoute,
+            "module.confirm" => Self::ModuleConfirm,
             "presence.read" => Self::PresenceRead,
             "presence.decide" => Self::PresenceDecide,
-            "idoris.read" => Self::IdorisRead,
             "diagnostic.read" => Self::DiagnosticRead,
             "components.read" => Self::ComponentsRead,
             "components.report" => Self::ComponentsReport,
-            "idoris.lite_embedding" => Self::IdorisLiteEmbedding,
             "inbound.read" => Self::InboundRead,
             "inbound.write" => Self::InboundWrite,
+            "skills.trajectory_consent" => Self::SkillTrajectoryConsent,
             "skills.read" => Self::SkillsRead,
             "skills.install" => Self::SkillsInstall,
             "skills.activate" => Self::SkillsActivate,
             "inbound.ingest" => Self::InboundIngest,
-            "briefing.generate" => Self::BriefingGenerate,
+            "models.embed" => Self::ModelsEmbed,
+            "models.embed.grant" => Self::ModelsEmbedGrant,
             "schedule.read" => Self::ScheduleRead,
             "usage.read" => Self::UsageRead,
             "config.read" => Self::ConfigRead,

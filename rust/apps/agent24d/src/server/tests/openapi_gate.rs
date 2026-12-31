@@ -7,7 +7,6 @@
     // owning follow-up beside the path: M2-02/M2-04 remove their entries when
     // those contracts land; the remaining exceptions have separate owners.
     const UNDOCUMENTED_KERNEL_ROUTES: &[&str] = &[
-        "/capabilities/creative", // OD-M11 (PAUSED): capability contract is out of scope.
         "/events", // WebSocket protocol is documented by protocol/events.schema.json.
         // KB-HOST-01: the desktop host's private interface (UI-BRIDGE U1.5), not a client contract.
         "/host/knowledge/bindings/{binding_id}",
@@ -19,33 +18,9 @@
     ];
 
     // Module-owned contract paths appear in OpenAPI but are not literal routes
-    // in build_router_with_modules. `/sin90/*` is an external contract
-    // (ADR-045 D5, Q4 (iii)): it stays here, tagged `x-external-contract`, and the
-    // implementation is owned by iDoris-ai/Sin90.
-    const MODULE_SURFACE_PATHS: &[&str] = &[
-        "/sin90/directions",
-        "/sin90/schedule-blocks",
-        "/sin90/schedule-blocks/{id}",
-        "/sin90/proposals",
-        "/sin90/proposals/{id}",
-        "/sin90/proposals/{id}/accept",
-        "/sin90/attention",
-        // Documenting OS (ADR-DOC-02 §4), served by rust/apps/agent24-documents.
-        "/documents/capabilities",
-        "/documents/documents",
-        "/documents/documents/{document_id}",
-        "/documents/uploads",
-        "/documents/uploads/{upload_id}/chunks",
-        "/documents/imports",
-        "/documents/jobs/{job_id}",
-        "/documents/jobs/{job_id}/cancel",
-        "/documents/jobs/{job_id}/retry",
-        "/documents/documents/{document_id}/revisions/{revision}/pages/{page}",
-        "/documents/documents/{document_id}/revisions/{revision}/text",
-        "/documents/documents/{document_id}/find",
-        "/documents/documents/{document_id}/extractions",
-        "/documents/extractions/{extraction_id}",
-    ];
+    // in build_router_with_modules. Empty: module contracts live with their
+    // module (e.g. rust/apps/agent24-documents/openapi.yaml, COMPONENT-SPEC-v1 甲.2).
+    const MODULE_SURFACE_PATHS: &[&str] = &[];
 
     // Module-internal channel (ADR-045 D6): `_a24/*` is kernel <-> module plumbing,
     // not a client API. It is deliberately not in OpenAPI (api-client would
@@ -485,50 +460,24 @@
             "an `_a24` literal outside the table (or outside router()) in agent24-documents/src/lib.rs"
         );
 
-        // every `_a24` route is kept out of the client contract
-        let openapi = include_str!("../../../../../../protocol/openapi.yaml");
-        assert!(
-            openapi_ops(openapi)
-                .iter()
-                .all(|(_, path)| !path.contains("_a24")),
-            "OpenAPI must not contain _a24 paths"
-        );
+        // every `_a24` route is kept out of the client contracts (the kernel's and
+        // the Documents module's own, rust/apps/agent24-documents/openapi.yaml)
+        for openapi in [
+            include_str!("../../../../../../protocol/openapi.yaml"),
+            include_str!("../../../../agent24-documents/openapi.yaml"),
+        ] {
+            assert!(
+                openapi_ops(openapi)
+                    .iter()
+                    .all(|(_, path)| !path.contains("_a24")),
+                "OpenAPI must not contain _a24 paths"
+            );
+        }
         // the scan sees the module's ordinary routes too
         assert!(
             route_ops(DOCUMENTS_ROUTE_SOURCE.0, DOCUMENTS_ROUTE_SOURCE.1)
                 .iter()
                 .any(|(_, p)| p == "/documents/{document_id}"),
         );
-    }
-
-    /// D5 / Q4 (iii): every `/sin90/*` operation is marked as an external contract, so the
-    /// exemption in MODULE_SURFACE_PATHS is visible in the contract itself.
-    #[test]
-    fn sin90_operations_are_marked_external_contract() {
-        let doc: serde_yaml::Value =
-            serde_yaml::from_str(include_str!("../../../../../../protocol/openapi.yaml")).unwrap();
-        let paths = doc
-            .get("paths")
-            .and_then(serde_yaml::Value::as_mapping)
-            .unwrap();
-        let mut seen = 0;
-        for (path, item) in paths {
-            let path = path.as_str().unwrap();
-            if !path.starts_with("/sin90/") {
-                continue;
-            }
-            for method in HTTP_METHODS {
-                if let Some(op) = item.get(method) {
-                    seen += 1;
-                    assert_eq!(
-                        op.get("x-external-contract")
-                            .and_then(serde_yaml::Value::as_str),
-                        Some("iDoris-ai/Sin90"),
-                        "{method} {path}"
-                    );
-                }
-            }
-        }
-        assert_eq!(seen, 10, "ADR-045 D5 counts 10 sin90 operations");
     }
 

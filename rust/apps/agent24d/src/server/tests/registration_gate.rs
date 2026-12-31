@@ -644,6 +644,7 @@
             "apps/agent24d/src/server.rs" => "pub fn build_router_with_modules",
             "crates/agent24-comm/src/router.rs" => "pub fn router(",
             "crates/agent24-comm/src/groupchat.rs" => "pub(crate) fn routes(",
+            "crates/agent24-comm/src/forward.rs" => "fn router_with_hold(",
             "apps/agent24d/src/comm_routes.rs" => "fn runtime_router(",
             "apps/agent24d/src/docked_router.rs" => "pub fn docked_router",
             _ => return None,
@@ -821,6 +822,17 @@ pub fn build_router_with_modules() {
             "fn runtime_router(",
             "/api/v1/comm",
         ));
+        // The forwarding router is the same comm surface with another back
+        // end; it is not mounted, and must not register a route the catalog
+        // does not already have.
+        let forwarded = parsed_routes(
+            source_of(&files, "crates/agent24-comm/src/forward.rs"),
+            "fn router_with_hold(",
+            "/api/v1/comm",
+        );
+        assert!(forwarded.len() >= 16, "forward scan saw only {}", forwarded.len());
+        let extra = forwarded.difference(&comm).collect::<Vec<_>>();
+        assert!(extra.is_empty(), "forwarded routes not in the comm catalog: {extra:?}");
         let violations = registration_violations(&files);
         assert!(
             violations.is_empty(),
@@ -869,7 +881,7 @@ pub fn build_router_with_modules() {
             );
         }
 
-        let (state, host, _) = capability_state().await;
+        let (state, host) = capability_state().await;
         let router = router_with_comm(state);
         let trace = Method::from_bytes(b"TRACE").unwrap();
         let mut templates = BTreeSet::new();
@@ -918,7 +930,7 @@ pub fn build_router_with_modules() {
 
     #[tokio::test]
     async fn attached_routes_are_host_only_in_capability_mode() {
-        let (state, host, creative) = capability_state().await;
+        let (state, host) = capability_state().await;
         let router = Router::new()
             .route("/api/v1/attached", get(attached_probe).post(attached_probe))
             .route(
@@ -954,28 +966,6 @@ pub fn build_router_with_modules() {
                 "unauthorized"
             );
 
-            let creative_denied = router
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(method.clone())
-                        .uri(path)
-                        .header("Authorization", format!("Bearer {creative}"))
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(
-                creative_denied.status(),
-                StatusCode::FORBIDDEN,
-                "{method} {path}"
-            );
-            assert_eq!(
-                body_json(creative_denied).await["error"]["code"],
-                "forbidden"
-            );
-
             let host_allowed = router
                 .clone()
                 .oneshot(
@@ -994,83 +984,5 @@ pub fn build_router_with_modules() {
                 "{method} {path}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn host_can_mint_and_idempotently_revoke_creative_authority() {
-        let (state, host, existing_creative) = capability_state().await;
-        let router = build_router(state);
-
-        let creative_mint_attempt = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/capabilities/creative")
-                    .header("Authorization", format!("Bearer {existing_creative}"))
-                    .header("Content-Type", "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(creative_mint_attempt.status(), StatusCode::FORBIDDEN);
-
-        let minted = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/capabilities/creative")
-                    .header("Authorization", format!("Bearer {host}"))
-                    .header("Content-Type", "application/json")
-                    .body(Body::from(
-                        serde_json::json!({
-                            "workspace_id": "workspace-new",
-                            "creative_attachment_id": "attachment-new",
-                            "creative_principal_id": "principal-new",
-                            "sidecar_generation": "sidecar-new",
-                            "ttl_seconds": 60,
-                            "allowed_operations": ["models.read"]
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(minted.status(), StatusCode::CREATED);
-        let minted = body_json(minted).await;
-        let id = minted["capability_id"].as_str().unwrap();
-        let token = minted["token"].as_str().unwrap();
-
-        for _ in 0..2 {
-            let revoked = router
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method("POST")
-                        .uri(format!("/api/v1/capabilities/{id}/revoke"))
-                        .header("Authorization", format!("Bearer {host}"))
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(revoked.status(), StatusCode::OK);
-            assert_eq!(body_json(revoked).await["state"], "revoked");
-        }
-
-        let rejected = router
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/models")
-                    .header("Authorization", format!("Bearer {token}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
     }
 

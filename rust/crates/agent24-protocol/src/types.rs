@@ -169,6 +169,25 @@ pub struct DomainOsView {
     /// Low).
     #[serde(default)]
     pub restart_required: bool,
+    /// Operations the manifest declares (COMPONENT-SPEC-v1 甲.6 #8). `null`
+    /// when it declares none: the whole namespace is open, as before. A list
+    /// means the namespace is closed to everything else.
+    #[serde(default)]
+    pub operations: Option<Vec<ModuleOperation>>,
+}
+
+/// One declared module operation, as the manifest states it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModuleOperation {
+    pub name: String,
+    /// GET | POST | PUT | PATCH | DELETE.
+    pub method: String,
+    /// Relative to the module namespace; `{param}` matches one segment.
+    pub path: String,
+    /// `read` | `write` | `confirm`.
+    pub access: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -318,8 +337,12 @@ impl ChatThinking {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ChatRequest {
     /// Confirmation for this request only; never inherited by later requests.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub idoris_headroom_confirmed: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        alias = "idoris_headroom_confirmed"
+    )]
+    pub headroom_confirmed: bool,
     /// Omit or null to keep today's body. Not persisted, and never a reason
     /// to change the model, the messages, or `max_tokens`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,6 +466,9 @@ pub struct SessionPatch {
     /// `true` archives; `false` clears `archived_at`.
     #[serde(default)]
     pub archived: Option<bool>,
+    /// Original archive time for a migrated conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<String>,
 }
 
 // ── Run ──────────────────────────────────────────────────────────────────────
@@ -522,8 +548,12 @@ pub struct Run {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RunCreate {
     /// Confirmation for the first model call only; never persisted or resumed.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub idoris_headroom_confirmed: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        alias = "idoris_headroom_confirmed"
+    )]
+    pub headroom_confirmed: bool,
     /// Same choice as [`ChatRequest::thinking`]. Process-local for the run's
     /// main completions; omit or null leaves them as they are today.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -595,6 +625,15 @@ pub struct PeerRun {
     pub error: Option<ErrorBody>,
     /// Fixed explanation, present exactly when `withheld` is true
     pub notice: Option<String>,
+}
+
+/// Receipt stored on a run outcome once a delivery tool call has finished.
+/// Both the implicit skill signal and an approved dormant draft write this shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutcomeDelivery {
+    pub tool_call_id: String,
+    /// `tool_calls.ended_at` of that call.
+    pub completed_at: String,
 }
 
 // ── ToolCall ─────────────────────────────────────────────────────────────────
@@ -670,6 +709,16 @@ pub struct Approval {
     /// rather than an unqualified "always allow".
     #[serde(default)]
     pub standing_target: Option<String>,
+    /// The definition fingerprint of the tool as it was when this was asked
+    /// (D③-S1). Only tools that have one (external MCP tools) set it. A
+    /// parked approval is void once the tool's current fingerprint differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_fingerprint: Option<String>,
+    /// True when this call is being asked because the tool's definition
+    /// changed after the user gave it a standing grant or a risk override
+    /// (D③-S1). Lets a card say why an already-allowed tool asks again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub definition_changed: bool,
     pub status: ApprovalStatus,
     /// Set once resolved
     pub decision: Option<Decision>,
@@ -946,7 +995,7 @@ pub enum ScheduleSpec {
 pub enum ScheduleAction {
     AgentRun {
         prompt: String,
-        /// Null = each firing creates a transient run
+        /// Omitted or null reuses the schedule's own session across firings.
         #[serde(default)]
         session_id: Option<String>,
         #[serde(default)]
@@ -1255,6 +1304,12 @@ pub struct ToolInfo {
     /// Never set it independently; [`ToolInfo::new`] is the only writer.
     #[serde(default)]
     pub requires_approval: bool,
+    /// Fingerprint of the tool's definition and of the configuration of the
+    /// server it comes from (D③-S1). Only external MCP tools have one; a
+    /// standing grant or risk override given to such a tool holds only while
+    /// this value stays the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_fingerprint: Option<String>,
 }
 
 const fn default_risk_class() -> RiskClass {
@@ -1274,7 +1329,14 @@ impl ToolInfo {
             description: description.into(),
             risk_class,
             requires_approval: risk_class.requires_approval(),
+            definition_fingerprint: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_definition_fingerprint(mut self, fingerprint: Option<String>) -> Self {
+        self.definition_fingerprint = fingerprint;
+        self
     }
 }
 
@@ -1443,5 +1505,25 @@ mod chat_thinking_tests {
                 .get("first_token_ms")
                 .is_none()
         );
+    }
+
+    /// SW-3: the confirmation field was renamed `idoris_headroom_confirmed` →
+    /// `headroom_confirmed`. Old clients still send the old name, accepted via
+    /// `#[serde(alias)]`; serialization always emits the new name.
+    #[test]
+    fn headroom_confirmed_accepts_the_old_idoris_field_name() {
+        let chat: ChatRequest = serde_json::from_str(
+            r#"{"messages":[{"role":"user","content":"hi"}],"idoris_headroom_confirmed":true}"#,
+        )
+        .unwrap();
+        assert!(chat.headroom_confirmed);
+
+        let run: RunCreate =
+            serde_json::from_str(r#"{"prompt":"hi","idoris_headroom_confirmed":true}"#).unwrap();
+        assert!(run.headroom_confirmed);
+
+        let body = serde_json::to_value(&run).unwrap();
+        assert_eq!(body["headroom_confirmed"], true);
+        assert!(body.get("idoris_headroom_confirmed").is_none());
     }
 }

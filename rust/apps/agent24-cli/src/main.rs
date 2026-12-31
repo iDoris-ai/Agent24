@@ -26,9 +26,9 @@ compile_error!("test-support must not be enabled in release builds");
 mod acp;
 mod bridge_token;
 mod comm_groups;
+mod component_content;
 mod documents;
 mod enroll;
-mod idoris;
 mod module_tools;
 mod offline_db;
 mod package_integrity;
@@ -76,16 +76,11 @@ enum Command {
         #[command(subcommand)]
         action: Option<ModelsAction>,
     },
-    /// Lifecycle state of every component: iDoris, Hyphae, attached modules, Documents,
-    /// Knowledge, Open Design (ADR-038 D5)
+    /// Lifecycle state of every component: resident services, Hyphae, attached modules, Documents,
+    /// and Knowledge (ADR-038 D5)
     Components {
         #[command(subcommand)]
         action: ComponentsAction,
-    },
-    /// Install, run and connect managed iDoris through the daemon
-    Idoris {
-        #[command(subcommand)]
-        action: idoris::IdorisAction,
     },
     /// Install/remove 24/7 unattended operation (macOS LaunchAgent)
     Service {
@@ -124,7 +119,7 @@ enum Command {
     /// Risky actions are still approved on THIS host, never by the caller (E4).
     Mcp,
     /// Serve Agent24 as an ACP agent over newline-delimited JSON-RPC on stdio.
-    /// Open Design uses this bridge for its Creative runtime.
+    /// Modules that drive an agent session use this bridge.
     Acp,
     /// Export/delete the local decision log (D0-2; `docs/agent/PLAN-DECIDE.md`
     /// §2.1-§2.3). No export/delete route exists, so these use the offline
@@ -170,12 +165,13 @@ enum Command {
         #[arg(long, global = true, help = "原样输出 JSON 响应")]
         json: bool,
     },
-    #[command(about = "查看今日简报生成进度")]
-    Briefing {
-        #[command(subcommand)]
-        action: query::BriefingAction,
-    },
-    #[command(about = "列出或遗忘个人记忆断言、读取暂停开关")]
+    /// 管理长期授权（用 tools grants 查看）
+    #[command(subcommand)]
+    Grant(query::GrantAction),
+    /// 管理工具风险覆盖规则（用 tools overrides 查看）
+    #[command(subcommand)]
+    ToolOverride(query::ToolOverrideAction),
+    #[command(about = "列出或遗忘个人记忆断言、读取或设置暂停开关")]
     Memory {
         #[command(subcommand)]
         action: query::MemoryAction,
@@ -251,7 +247,7 @@ enum ModelsAction {
         #[arg(long)]
         json: bool,
     },
-    /// Ask iDoris which local chat model fits this machine
+    /// Ask the model gateway which local chat model fits this machine
     Recommend {
         #[arg(long)]
         json: bool,
@@ -281,14 +277,6 @@ enum HwAction {
     /// Probe this machine now and print JSON: profile, level, usable_bytes,
     /// reasons. `A24_HW_BUDGET_CAP_GB=<n>` simulates a smaller machine.
     Probe,
-    /// Print a nonsecret environment assignment for an independently started
-    /// iDoris. Core reservations are explicit; no daemon is started or owned.
-    IdorisEnv {
-        /// Bytes reserved for voice, decision, embedding and other core models.
-        /// Use the actual allocation; zero must be chosen explicitly.
-        #[arg(long)]
-        core_reserved_bytes: u64,
-    },
 }
 
 /// `agent24 decide …` (D0-2).
@@ -340,6 +328,14 @@ enum DecideDeleteAction {
 
 #[derive(Subcommand)]
 enum OsAction {
+    /// 调用已配对模块清单中声明的命令
+    Command {
+        name: String,
+        command: String,
+        /// 传给模块的 JSON 对象
+        #[arg(long, default_value = "{}")]
+        body: String,
+    },
     /// Explicitly trust a macOS Developer ID team (daemon required; next verification)
     TrustTeam { team_id: String },
     /// Remove an added team; the built-in team cannot be removed (does not stop running modules)
@@ -410,15 +406,16 @@ enum OsAction {
         name: String,
     },
     /// Activate a verified bundled package that was installed after startup.
-    /// The daemon uses only its own package directory. `NAME` is one of
-    /// sin90, documents, email, forms.
+    /// The daemon uses only its own package directory. `NAME` must be a
+    /// package bundled with the desktop; the daemon rejects any other name.
     Adopt {
         /// Bundled package name
         name: String,
     },
     /// Install and activate a bundled package from the desktop staging slot.
     /// Takes no path: the daemon installs only what the desktop already
-    /// verified and staged. `NAME` is one of sin90, documents, email, forms.
+    /// verified and staged. `NAME` must be a package bundled with the
+    /// desktop; the daemon rejects any other name.
     BundledInstall {
         /// Bundled package name
         name: String,
@@ -735,12 +732,28 @@ struct Endpoint {
     session: Option<Box<enroll::Session>>,
 }
 
+enum Bearer<'a> {
+    Legacy(&'a str),
+    Enrolled(tokio::sync::watch::Ref<'a, zeroize::Zeroizing<String>>),
+}
+
+impl std::ops::Deref for Bearer<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Legacy(token) => token,
+            Self::Enrolled(token) => token,
+        }
+    }
+}
+
 impl Endpoint {
-    /// The bearer to send: the enrolled session's token, else `token`.
-    fn token(&self) -> &str {
-        self.session
-            .as_deref()
-            .map_or(self.token.as_str(), enroll::Session::token)
+    fn token(&self) -> Bearer<'_> {
+        match &self.session {
+            Some(session) => Bearer::Enrolled(session.token.borrow()),
+            None => Bearer::Legacy(&self.token),
+        }
     }
 }
 
@@ -1071,10 +1084,6 @@ fn incompatible_daemon_error(daemon: Option<u32>, client: u32, recorded: Option<
     )
 }
 
-async fn attach_discovered(state: &DaemonState) -> DiscoveredAttach {
-    attach_discovered_with(state, true).await
-}
-
 /// `enroll_if_possible = false` keeps the pre-S4 answer for capabilities mode
 /// (`host authority unavailable`): best-effort callers such as the uninstall
 /// hot-stop must not pop an approval prompt or enrol just to probe.
@@ -1240,7 +1249,14 @@ async fn cmd_mcp() -> Result<(), String> {
             .ok()
             .as_deref(),
     );
-    let result = agent24_mcp::server::Agent24Server::new(ep.base.clone(), ep.token().to_owned())
+    use agent24_mcp::server::Agent24Server;
+    let server = if let Some(session) = &ep.session {
+        let token = session.token.clone();
+        Agent24Server::with_token_provider(ep.base.clone(), move || token.borrow().to_string())
+    } else {
+        Agent24Server::new(ep.base.clone(), ep.token.clone())
+    };
+    let result = server
         .with_run_timeout(run_timeout)
         .serve_stdio()
         .await
@@ -1491,10 +1507,11 @@ fn bridge_http_error(status: reqwest::StatusCode, body: &serde_json::Value) -> S
 }
 
 fn bearer(ep: &Endpoint, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    if ep.token().is_empty() {
+    let token = ep.token();
+    if token.is_empty() {
         rb
     } else {
-        rb.bearer_auth(ep.token())
+        rb.bearer_auth(&*token)
     }
 }
 
@@ -1554,10 +1571,13 @@ fn error_envelope(code: &str, message: &str) -> serde_json::Value {
     serde_json::json!({"error": {"code": code, "message": message}})
 }
 
+const ELEVATION_UNAVAILABLE: &str =
+    "旧令牌无法请求桌面确认。请改用已登记的第一方会话（capabilities 模式）或在桌面端操作。";
+
 /// Send one daemon request. In capabilities mode (an enrolled session), a
 /// `403 presence_required` is answered by one `elevate` round on the same
-/// enrolment connection, then ONE retry carrying `X-Agent24-Elevation`. In
-/// legacy mode there is no session and this is exactly one plain request.
+/// enrolment connection, then ONE retry carrying `X-Agent24-Elevation`.
+/// Keep legacy writes available except for operations that require a session.
 /// `body`, when present, is the exact JSON bytes sent (and hashed).
 async fn send_elevating(
     ep: &Endpoint,
@@ -1567,6 +1587,28 @@ async fn send_elevating(
     timeout: Duration,
     json_content: bool,
 ) -> Result<Reply, SendError> {
+    // #2353 checks before discovery in query::elevated_write. Skill activation
+    // checks before its initial GET. These existing denials also need a session.
+    if ep.session.is_none()
+        && match method {
+            reqwest::Method::PUT => path == "/api/v1/models/default",
+            reqwest::Method::POST => {
+                path == "/api/v1/capabilities/bridge"
+                    || (path.starts_with("/api/v1/capabilities/") && path.ends_with("/revoke"))
+                    || (path.starts_with("/api/v1/os/")
+                        && matches!(
+                            path.rsplit('/').next(),
+                            Some("delegation" | "kernel-consent" | "bundled-install")
+                        ))
+            }
+            _ => false,
+        }
+    {
+        return Err(SendError::Enroll(enroll::EnrollError {
+            code: "elevation_unavailable".to_owned(),
+            message: ELEVATION_UNAVAILABLE.to_owned(),
+        }));
+    }
     let url = format!("{}{path}", ep.base);
     let build = |grant: Option<&str>| {
         let mut rb = bearer(ep, client().request(method.clone(), &url)).timeout(timeout);
@@ -1659,7 +1701,7 @@ fn chat_request(
 ) -> ChatRequest {
     ChatRequest {
         thinking: None,
-        idoris_headroom_confirmed: confirm_headroom,
+        headroom_confirmed: confirm_headroom,
         messages: vec![ChatMessage {
             role: "user".to_owned(),
             content: message,
@@ -1853,7 +1895,9 @@ enum ComponentsAction {
         #[arg(long)]
         json: bool,
     },
-    /// Download, verify and unpack a component the daemon manages by lock
+    /// Download, verify and unpack a component the daemon manages by lock. The daemon
+    /// installs in the background; this follows it and shows progress until it ends.
+    /// Ctrl-C only stops waiting
     Install {
         id: String,
         /// 原样输出完整 JSON 响应
@@ -1872,6 +1916,38 @@ enum ComponentsAction {
         id: String,
         /// 原样输出完整 JSON 响应
         #[arg(long)]
+        json: bool,
+    },
+    /// Make sure an installed component is running, without waiting for it. Answers
+    /// not_installed, starting or ready, and a lease that expires unless renewed
+    Ensure {
+        #[arg(value_parser = component_content::name)]
+        id: String,
+        /// Renew this lease instead of taking a new one
+        #[arg(long, value_parser = component_content::name)]
+        lease: Option<String>,
+        /// Give the lease back; starts nothing
+        #[arg(long, requires = "lease")]
+        release: bool,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
+    /// Have a configured MCP server (component id mcp-…) list its tools again, starting
+    /// it if it is not running. Returns at once; follow the state with "components list"
+    Discover {
+        #[arg(value_parser = component_content::name)]
+        id: String,
+        /// 原样输出完整 JSON 响应
+        #[arg(long)]
+        json: bool,
+    },
+    /// List, download, cancel or remove the content files a component declares
+    Content {
+        #[command(subcommand)]
+        action: component_content::ContentAction,
+        /// Print the immediate daemon response, without waiting for the download
+        #[arg(long, global = true)]
         json: bool,
     },
 }
@@ -1903,11 +1979,6 @@ fn component_lines(body: &serde_json::Value) -> Vec<String> {
 /// The route of a lifecycle action and whether `--json` was given. `None` for `list`.
 fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, String, bool)> {
     Some(match action {
-        ComponentsAction::Install { id, json } => (
-            reqwest::Method::POST,
-            format!("/api/v1/components/{id}/install"),
-            *json,
-        ),
         ComponentsAction::Start { id, json } => (
             reqwest::Method::POST,
             format!("/api/v1/components/{id}/start"),
@@ -1918,7 +1989,11 @@ fn component_request(action: &ComponentsAction) -> Option<(reqwest::Method, Stri
             format!("/api/v1/components/{id}/stop"),
             *json,
         ),
-        ComponentsAction::List { .. } => return None,
+        ComponentsAction::List { .. }
+        | ComponentsAction::Install { .. }
+        | ComponentsAction::Ensure { .. }
+        | ComponentsAction::Discover { .. }
+        | ComponentsAction::Content { .. } => return None,
     })
 }
 
@@ -1939,7 +2014,7 @@ async fn execute_component(
     method: reqwest::Method,
     path: &str,
 ) -> Result<serde_json::Value, String> {
-    // An install downloads; a start waits for the component to answer ready.
+    // A start waits for the component to answer ready; an install answers at once.
     let reply = send_elevating(ep, method, path, None, Duration::from_secs(360), false)
         .await
         .map_err(|e| e.parts().1)?;
@@ -1955,7 +2030,7 @@ async fn execute_component(
     }
 }
 
-/// `install`, `start` and `stop`: one line `id state version [port]`, or the JSON body.
+/// `start` and `stop`: one line `id state version [port]`, or the JSON body.
 async fn component_lifecycle(
     method: reqwest::Method,
     path: String,
@@ -1982,12 +2057,158 @@ async fn component_lifecycle(
     out
 }
 
+/// One progress line for an `installing` row: the phase, and the bytes when known.
+fn install_progress_line(row: &serde_json::Value) -> String {
+    let progress = &row["progress"];
+    let phase = progress["phase"].as_str().unwrap_or("installing");
+    let mb = |b: u64| format!("{:.1}", b as f64 / 1_048_576.0);
+    match (
+        progress["received_bytes"].as_u64(),
+        progress["total_bytes"].as_u64(),
+    ) {
+        (Some(done), Some(total)) => format!("{phase} {}/{} MB", mb(done), mb(total)),
+        (Some(done), None) => format!("{phase} {} MB", mb(done)),
+        (None, Some(total)) => format!("{phase} 0.0/{} MB", mb(total)),
+        (None, None) => phase.to_owned(),
+    }
+}
+
+/// The component's row from `GET /api/v1/components`.
+async fn component_row(ep: &Endpoint, id: &str) -> Result<serde_json::Value, String> {
+    let res = bearer(ep, client().get(format!("{}/api/v1/components", ep.base)))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !res.status().is_success() {
+        return Err(format!("daemon returned {}", res.status()));
+    }
+    let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+    body["components"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+        .cloned()
+        .ok_or_else(|| format!("component {id} is no longer listed"))
+}
+
+/// Ask for the install, then poll the row until it is no longer `installing`. On a
+/// terminal the progress line is redrawn in place on stderr; otherwise a line is
+/// printed only when the phase changes.
+async fn follow_install(ep: &Endpoint, id: &str) -> Result<serde_json::Value, String> {
+    follow_install_every(ep, id, Duration::from_secs(1), INSTALL_STALL).await
+}
+
+/// How long the row's progress (phase and byte counts) may stay exactly the same before
+/// `components install` stops waiting. Not a limit on the whole install.
+const INSTALL_STALL: Duration = Duration::from_secs(10 * 60);
+
+async fn follow_install_every(
+    ep: &Endpoint,
+    id: &str,
+    poll: Duration,
+    stall: Duration,
+) -> Result<serde_json::Value, String> {
+    let mut row = execute_component(
+        ep,
+        reqwest::Method::POST,
+        &format!("/api/v1/components/{id}/install"),
+    )
+    .await?;
+    let tty = std::io::stderr().is_terminal();
+    let mut phase = String::new();
+    let mut seen = serde_json::Value::Null;
+    let mut changed = std::time::Instant::now();
+    while row["state"] == "installing" {
+        if row["progress"] != seen {
+            seen = row["progress"].clone();
+            changed = std::time::Instant::now();
+        } else if changed.elapsed() >= stall {
+            if tty {
+                eprintln!();
+            }
+            return Err(format!(
+                "no install progress for {} minutes; the daemon may still be installing {id}. \
+                 See `agent24 components list`",
+                stall.as_secs() / 60
+            ));
+        }
+        let line = install_progress_line(&row);
+        if tty {
+            eprint!("\r\x1b[2K{line}");
+        } else if row["progress"]["phase"].as_str().unwrap_or("") != phase {
+            eprintln!("{line}");
+        }
+        phase = row["progress"]["phase"].as_str().unwrap_or("").to_owned();
+        tokio::time::sleep(poll).await;
+        row = component_row(ep, id).await?;
+    }
+    if tty {
+        eprint!("\r\x1b[2K");
+    }
+    Ok(row)
+}
+
+/// `components install`: the final row as one line or JSON. `failed`, or an install
+/// the daemon's shutdown cancelled, is an error.
+async fn component_install(id: String, json: bool) -> Result<(), String> {
+    let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
+    let out = tokio::select! {
+        row = follow_install(&ep, &id) => row,
+        _ = tokio::signal::ctrl_c() => Err(format!(
+            "stopped waiting; the daemon goes on installing {id}. \
+             See `agent24 components list`"
+        )),
+    };
+    finish(ep).await;
+    let row = out?;
+    if json {
+        println!("{row}");
+    } else {
+        println!(
+            "{} {} {}",
+            row["id"].as_str().unwrap_or("?"),
+            row["state"].as_str().unwrap_or("?"),
+            row["version"].as_str().unwrap_or("-"),
+        );
+    }
+    let reason = row["reason"].as_str();
+    if row["state"] == "failed" || reason == Some("install_cancelled") {
+        return Err(format!(
+            "install of {id} did not finish: {}",
+            reason.unwrap_or(row["state"].as_str().unwrap_or("?"))
+        ));
+    }
+    Ok(())
+}
+
 async fn cmd_components(action: ComponentsAction) -> Result<(), String> {
     if let Some((method, path, json)) = component_request(&action) {
         return component_lifecycle(method, path, json).await;
     }
-    let ComponentsAction::List { json } = action else {
-        return Err("not a components action".to_owned());
+    let json = match action {
+        ComponentsAction::Install { id, json } => return component_install(id, json).await,
+        ComponentsAction::List { json } => json,
+        ComponentsAction::Content { action, json } => {
+            return component_content::run(action, json).await;
+        }
+        ComponentsAction::Ensure {
+            id,
+            lease,
+            release,
+            json,
+        } => {
+            let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
+            let result = component_content::ensure(&ep, &id, lease.as_deref(), release, json).await;
+            finish(ep).await;
+            return result;
+        }
+        ComponentsAction::Discover { id, json } => {
+            let ep = resident_daemon(attach_only_with_enrollment(true).await?)?;
+            let result = component_content::discover(&ep, &id, json).await;
+            finish(ep).await;
+            return result;
+        }
+        _ => return Err("not a components action".to_owned()),
     };
     let ep = connect().await?;
     let result = bearer(&ep, client().get(format!("{}/api/v1/components", ep.base)))
@@ -2098,6 +2319,8 @@ async fn cmd_model_read(json: bool, chat_role: bool) -> Result<(), String> {
                     "{}",
                     serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?
                 );
+            } else if chat_role {
+                println!("{}", recommendation_line(&body));
             } else {
                 println!("{}", body);
             }
@@ -2108,6 +2331,26 @@ async fn cmd_model_read(json: bool, chat_role: bool) -> Result<(), String> {
     };
     finish(ep).await;
     out
+}
+
+/// One line for `models recommend`: the model gateway's pick, or why there is
+/// none yet. The daemon names no model of its own while the gateway is not serving.
+fn recommendation_line(body: &serde_json::Value) -> String {
+    match body["status"].as_str() {
+        Some("ready") => match body["recommendation"]["model_id"].as_str() {
+            Some(model) => model.to_owned(),
+            None => format!(
+                "the model gateway has no recommendation: {}",
+                body["recommendation"]
+            ),
+        },
+        Some("starting") => "the model gateway is starting; try again shortly".to_owned(),
+        Some("unavailable") => format!(
+            "the model gateway is unavailable ({})",
+            body["reason"].as_str().unwrap_or("unknown")
+        ),
+        _ => body.to_string(),
+    }
 }
 
 /// Where installed packages live, honoring `A24_OS_PACKAGES` over `$HOME`.
@@ -2648,6 +2891,23 @@ async fn hot_disable_best_effort(name: &str) {
 /// [`cmd_uninstall`] (FU-61: it also does a best-effort hot stop, which needs
 /// the daemon call `os_local`'s shared return shape cannot carry).
 async fn cmd_os(action: OsAction) -> Result<(), String> {
+    if let OsAction::Command {
+        name,
+        command,
+        body,
+    } = action
+    {
+        runs::segment(&name)?;
+        runs::segment(&command)?;
+        let body = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&body)
+            .map_err(|e| format!("--body 必须是 JSON 对象：{e}"))?;
+        return query::elevated_write(
+            reqwest::Method::POST,
+            &format!("/api/v1/os/{name}/commands/{command}"),
+            Some(body.into()),
+        )
+        .await;
+    }
     // A3-2a: always goes through the daemon (the registry it writes,
     // `attached.json`, is daemon-owned the same way `os.json` is) but has its
     // own request/response shapes and its own `--json`/TTY handling, so it is
@@ -2703,7 +2963,8 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
         // Handled before the daemon lookup above; see `os_local`.
         OsAction::Install { .. } | OsAction::Uninstall { .. } => unreachable!(),
         // Handled at the top of this function, before it ever reaches here.
-        OsAction::Attach { .. }
+        OsAction::Command { .. }
+        | OsAction::Attach { .. }
         | OsAction::Delegate { .. }
         | OsAction::TrustTeam { .. }
         | OsAction::UntrustTeam { .. }
@@ -2763,24 +3024,11 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
     out
 }
 
-fn cmd_hw(action: HwAction) -> Result<(), String> {
+fn cmd_hw(_action: HwAction) -> Result<(), String> {
     let report = agent24_hw::HardwareReport::from_env(&agent24_hw::SystemProbe::new());
-    match action {
-        HwAction::Probe => {
-            let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
-            println!("{json}");
-            Ok(())
-        }
-        HwAction::IdorisEnv {
-            core_reserved_bytes,
-        } => {
-            // usable_bytes already accounts for OS and App overhead. Deduct
-            // only the explicit core allocation, and preserve a real zero.
-            let bytes = report.idoris_budget_bytes(core_reserved_bytes);
-            println!("IDORIS_ALLOCATED_BUDGET_BYTES={bytes}");
-            Ok(())
-        }
-    }
+    let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    println!("{json}");
+    Ok(())
 }
 
 /// `agent24 decide export`/`delete` (D0-2). No export/delete route exists,
@@ -3526,36 +3774,35 @@ async fn cmd_os_delegate(name: &str) -> Result<(), String> {
     out
 }
 
-/// The four packages the daemon will adopt or install from the desktop slot.
-const BUNDLED_OS_NAMES: &[&str] = &["sin90", "documents", "email", "forms"];
-
 #[derive(Clone, Copy)]
 enum LatePackage {
     Adopt,
     Install,
 }
 
-/// URL segment for adopt / bundled-install. Only an exact allowlisted name
-/// is returned, and that static string is what goes into the path. A raw
-/// argument is never interpolated, so `sin90/../other` cannot change the URL.
-fn bundled_os_name(name: &str) -> Result<&'static str, String> {
-    BUNDLED_OS_NAMES
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == name)
-        .ok_or_else(|| "name must be one of sin90, documents, email, forms".to_owned())
+/// Name for adopt / bundled-install. It must pass the rule a module manifest
+/// is held to ([`agent24_domain::is_valid_module_name`]), and only its
+/// percent-encoded form goes into the path, so `a/../b` cannot change the URL.
+/// Whether such a package exists is the daemon's call: a name outside its
+/// bundled catalogue gets 404.
+fn late_package_name(name: &str) -> Result<String, String> {
+    if !agent24_domain::is_valid_module_name(name) {
+        return Err("name must be a module name: lowercase letters, digits, '-' or '_'".to_owned());
+    }
+    Ok(name.to_owned())
 }
 
 fn late_package_request(
     kind: LatePackage,
     raw_name: &str,
-) -> Result<(reqwest::Method, String, Vec<u8>, &'static str), String> {
-    let name = bundled_os_name(raw_name)?;
+) -> Result<(reqwest::Method, String, Vec<u8>, String), String> {
+    let name = late_package_name(raw_name)?;
+    let segment = qs_encode(&name);
     let (method, path) = match kind {
-        LatePackage::Adopt => (reqwest::Method::POST, format!("/api/v1/os/{name}/adopt")),
+        LatePackage::Adopt => (reqwest::Method::POST, format!("/api/v1/os/{segment}/adopt")),
         LatePackage::Install => (
             reqwest::Method::POST,
-            format!("/api/v1/os/{name}/bundled-install"),
+            format!("/api/v1/os/{segment}/bundled-install"),
         ),
     };
     Ok((method, path, b"{}".to_vec(), name))
@@ -3582,7 +3829,7 @@ async fn cmd_os_late_package(kind: LatePackage, raw_name: &str) -> Result<(), St
     .await;
     let out = match sent {
         Ok(res) if res.status.is_success() => match res.json::<serde_json::Value>().await {
-            Ok(value) => consume_late_package(kind, name, &value),
+            Ok(value) => consume_late_package(kind, &name, &value),
             Err(err) => Err(format!("daemon returned an unreadable response: {err}")),
         },
         Ok(res) => {
@@ -3994,7 +4241,9 @@ fn offline_hint(path: &str, action: &OsAction) -> String {
         // Unreachable for the same reason as the `Install`/`Uninstall` arms
         // above are commented unreachable in `cmd_os`'s own match: `Attach`
         // returns from `cmd_os` before this function is ever called.
-        OsAction::Attach { .. } | OsAction::Delegate { .. } => unreachable!(),
+        OsAction::Command { .. } | OsAction::Attach { .. } | OsAction::Delegate { .. } => {
+            unreachable!()
+        }
         OsAction::Adopt { name } => late_package_offline_hint("adopt", name),
         OsAction::BundledInstall { name } => late_package_offline_hint("bundled-install", name),
         OsAction::TrustedTeams | OsAction::TrustTeam { .. } | OsAction::UntrustTeam { .. } => {
@@ -4089,8 +4338,8 @@ fn print_os_with(list: &agent24_protocol::DomainOsList, service_installed: bool)
 /// /shutdown` returns as soon as shutdown is REQUESTED — draining modules,
 /// persisting the shutdown summary and the runtime's own teardown all still
 /// run after that. The budgets are tunable, so the bound is the worst case with
-/// every knob at its cap (10s drain + 30s stop grace, or a managed iDoris's 50s,
-/// plus ~1s of tail), plus a margin: `agent24_protocol::shutdown_bounds`, shared
+/// every knob at its cap (10s drain + 30s stop grace, which also caps a component
+/// lock's own grace, plus ~1s of tail), plus a margin: `agent24_protocol::shutdown_bounds`, shared
 /// with the daemon's `lifecycle.rs` and the LaunchAgent's `ExitTimeOut`.
 const STOP_CONFIRM_BUDGET: Duration =
     Duration::from_secs(agent24_protocol::shutdown_bounds::WAIT_SECS);
@@ -4404,7 +4653,6 @@ async fn main() -> std::process::ExitCode {
         Command::Models {
             action: Some(ModelsAction::Local { json }),
         } => cmd_model_read(json, false).await,
-        Command::Idoris { action } => idoris::run(action).await,
         Command::Daemon { action } => cmd_daemon(action).await,
         Command::Service { action } => cmd_service(action),
         Command::Tui => cmd_tui().await,
@@ -4422,9 +4670,8 @@ async fn main() -> std::process::ExitCode {
         Command::Run { action } => query::run_cmd(action).await,
         Command::Inbound { action, json } => query::inbound(action, json).await,
         Command::Migration { action, json } => query::migration(action, json).await,
-        Command::Briefing {
-            action: query::BriefingAction::Progress { json },
-        } => query::briefing_progress(json).await,
+        Command::Grant(action) => query::grant(action).await,
+        Command::ToolOverride(action) => query::tool_override(action).await,
         Command::Memory { action } => query::memory(action).await,
         Command::Schedule { action } => query::schedule(action).await,
         Command::Usage { json } => query::usage(json).await,
@@ -4473,6 +4720,28 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    async fn attach_discovered(state: &DaemonState) -> DiscoveredAttach {
+        attach_discovered_with(state, true).await
+    }
+
+    #[test]
+    fn recommendation_line_names_only_what_the_gateway_sent() {
+        let ready = serde_json::json!({"status":"ready","source":"gw",
+            "recommendation":{"model_id":"from-gateway","installed":true}});
+        assert_eq!(recommendation_line(&ready), "from-gateway");
+        let starting = serde_json::json!({"status":"starting","source":null,"recommendation":null});
+        assert_eq!(
+            recommendation_line(&starting),
+            "the model gateway is starting; try again shortly"
+        );
+        let unavailable = serde_json::json!({"status":"unavailable","source":null,
+            "recommendation":null,"reason":"not_installed"});
+        assert_eq!(
+            recommendation_line(&unavailable),
+            "the model gateway is unavailable (not_installed)"
+        );
+    }
 
     #[test]
     fn restart_hints_kickstart_when_the_launch_agent_is_installed() {

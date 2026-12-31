@@ -1,5 +1,5 @@
 // KB-LITE-03a: on-demand download + install of the WeKnora Lite (headless)
-// program, following open-design-component.ts (pinned hash baked into the
+// program, following the former Open Design installer (pinned hash baked into the
 // App, `.partial-*` scratch dirs, idle timeout, loopback dev override,
 // marker file, read-only installed tree). This slice only installs; 3b
 // launches it, 3c adds the settings entry.
@@ -36,7 +36,7 @@ import {
   makeInstalledTreeReadOnly,
   makeInstalledTreeWritableForRemoval,
   resolveLocalDownloadOverride,
-} from './open-design-component'
+} from './component-archive'
 import { WEKNORA_LITE_PIN, type WeknoraLitePin } from './weknora-lite-pin'
 
 const execFileAsync = promisify(execFile)
@@ -390,7 +390,7 @@ export class WeknoraLiteInstaller {
     const link = containsSymlink(stage)
     if (link) throw new WeknoraLiteIntegrityError(`WeKnora Lite archive contains a symlink: ${path.relative(stage, link)}`)
     try {
-      assertExtractedEntriesAreRegular(stage)
+      assertExtractedEntriesAreRegular(stage, 'WeKnora Lite component')
     } catch (error) {
       throw new WeknoraLiteIntegrityError((error as Error).message)
     }

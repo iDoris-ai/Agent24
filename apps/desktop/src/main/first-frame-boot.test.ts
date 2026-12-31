@@ -30,7 +30,7 @@ describe('desktop first-frame boot order', () => {
     expect(windowFn.indexOf('paint.failed()')).toBeGreaterThan(-1)
     expect(install).toBeGreaterThan(gate)
     expect(install).toBeLessThan(start)
-    for (const host of ['new OpenDesignComponentInstaller', 'ensureBundledOsModules(', 'backendManager.start()', 'new KnowledgeLoginStore']) {
+    for (const host of ['new DesignService(', 'ensureBundledOsModules(', 'backendManager.start()', 'new KnowledgeLoginStore']) {
       expect(ready.indexOf(host)).toBeGreaterThan(painted)
     }
   })

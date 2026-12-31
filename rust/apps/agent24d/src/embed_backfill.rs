@@ -23,22 +23,23 @@ pub async fn drive(link: EmbedBackfill, router: Arc<ModelRouter>, cancel: Cancel
     if cancel.is_cancelled() {
         return;
     }
-    // iDoris is set up in the background after the daemon starts and may
-    // restart later, so an empty slot is not final: keep trying until the
-    // embedder opens. Keyword search serves recall meanwhile.
+    // The model gateway starts in the background after the daemon is ready and
+    // may restart later, and its embed role may have no model bound: keep trying
+    // until the embedder opens. Keyword search serves recall meanwhile.
     let mut logged = None;
     let embedder = loop {
         let attempt = match EmbeddingClient::from_router(Arc::clone(&router)) {
-            Ok(client) => match client.check_available() {
+            Ok(client) => match client.check_available().await {
                 Err(err) => Err(log_reason(&err)),
                 Ok(()) => tokio::select! {
                 () = cancel.cancelled() => return,
-                opened = LocalEmbedder::open(link.kv(), client.clone()) => opened.map_err(|err| {
-                    match client.check_available() {
+                opened = LocalEmbedder::open(link.kv(), client.clone()) => match opened {
+                    Ok(embedder) => Ok(embedder),
+                    Err(err) => Err(match client.check_available().await {
                         Err(unavailable) => log_reason(&unavailable),
                         Ok(()) => log_reason(&err),
-                    }
-                }),
+                    }),
+                },
                 },
             },
             Err(err) => Err(log_reason(&err)),
@@ -49,7 +50,7 @@ pub async fn drive(link: EmbedBackfill, router: Arc<ModelRouter>, cancel: Cancel
                 if logged.as_ref() != Some(&err) {
                     tracing::info!(
                         reason = %err,
-                        "vector recall waiting for iDoris; keyword search stays"
+                        "vector recall waiting for the model gateway; keyword search stays"
                     );
                     logged = Some(err);
                 }
@@ -92,9 +93,9 @@ pub async fn drive(link: EmbedBackfill, router: Arc<ModelRouter>, cancel: Cancel
             () = link.notified() => true,
             () = tokio::time::sleep(OPEN_RETRY) => false,
         };
-        if let Err(err) = availability.check_available() {
+        if let Err(err) = availability.check_available().await {
             if !waiting {
-                tracing::info!(reason = %log_reason(&err), "vector recall waiting for iDoris; keyword search stays");
+                tracing::info!(reason = %log_reason(&err), "vector recall waiting for the model gateway; keyword search stays");
             }
             waiting = true;
             continue;
@@ -139,10 +140,11 @@ async fn backfill_once(
         indexed = retriever.reindex(&owner) => indexed,
     };
     if let Err(err) = indexed {
-        if EmbeddingClient::from_router(Arc::clone(router))
-            .and_then(|client| client.check_available())
-            .is_err()
-        {
+        let available = match EmbeddingClient::from_router(Arc::clone(router)) {
+            Ok(client) => client.check_available().await.is_ok(),
+            Err(_) => false,
+        };
+        if !available {
             return;
         }
         // The reason is the client/store error. It does not include the fact
@@ -213,17 +215,26 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    /// A provider whose state the test sets.
+    struct Switchable(std::sync::Mutex<agent24_models::GatewayTarget>);
+
+    impl agent24_models::GatewaySource for Switchable {
+        fn current(&self) -> agent24_models::GatewayTarget {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
     #[tokio::test]
-    async fn backfill_without_embed_binding_does_not_send_requests() {
+    async fn backfill_waits_for_the_gateway_and_embeds_with_its_alias() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let gateway = agent24_models::IdorisGateway::from_credentials(
-            &format!("http://{}", listener.local_addr().unwrap()),
-            zeroize::Zeroizing::new("idk_test".into()),
-        )
-        .unwrap();
-        gateway.set_embedding_enabled(false);
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let source = Arc::new(Switchable(std::sync::Mutex::new(
+            agent24_models::GatewayTarget::Unavailable("stopped".into()),
+        )));
         let router = Arc::new(ModelRouter::with_defaults(vec![]));
-        router.replace_idoris(gateway);
+        router.replace_gateway(
+            agent24_models::ModelGateway::from_source(source.clone() as Arc<_>).unwrap(),
+        );
         let cancel = CancellationToken::new();
         let summarizer = Arc::new(agent24_agent::RouterSummarizer::new(
             Arc::clone(&router),
@@ -237,33 +248,46 @@ mod tests {
             Arc::clone(&router),
             cancel.clone(),
         ));
+        // A stopped gateway gets no request at all.
         assert!(
             tokio::time::timeout(OPEN_RETRY * 3, listener.accept())
                 .await
                 .is_err()
         );
-        let gateway = agent24_models::IdorisGateway::from_credentials(
-            &format!("http://{}", listener.local_addr().unwrap()),
-            zeroize::Zeroizing::new("idk_reconnected".into()),
-        )
-        .unwrap();
-        router.replace_idoris(gateway);
+        *source.0.lock().unwrap() = agent24_models::GatewayTarget::Ready {
+            base_url: base,
+            authorization: Some(reqwest::header::HeaderValue::from_static("Bearer t")),
+            label: "gw".into(),
+        };
         let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let app = axum::Router::new().route(
-            "/v1/embeddings",
-            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
-                let sent = sent.clone();
-                async move {
-                    sent.send(body).unwrap();
-                    let mut vector = vec![0.0; agent24_models::EMBED_DIMS];
-                    vector[0] = 1.0;
-                    (
-                        [("x-idoris-served-locality", "loopback")],
-                        axum::Json(serde_json::json!({"data":[{"index":0,"embedding":vector}]})),
-                    )
-                }
-            }),
-        );
+        let app = axum::Router::new()
+            .route(
+                "/admin/api/v1/roles",
+                axum::routing::get(|| async {
+                    axum::Json(serde_json::json!([
+                        {"role":"daily","aliases":["gw/daily"],"bound_model":"d"},
+                        {"role":"deep","aliases":["gw/deep"],"bound_model":null},
+                        {"role":"embed","aliases":["gw/embed"],"bound_model":"e"}
+                    ]))
+                }),
+            )
+            .route(
+                "/v1/embeddings",
+                axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                    let sent = sent.clone();
+                    async move {
+                        sent.send(body).unwrap();
+                        let mut vector = vec![0.0; agent24_models::EMBED_DIMS];
+                        vector[0] = 1.0;
+                        (
+                            [("x-idoris-served-locality", "loopback")],
+                            axum::Json(
+                                serde_json::json!({"data":[{"index":0,"embedding":vector}]}),
+                            ),
+                        )
+                    }
+                }),
+            );
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
@@ -273,7 +297,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(request["model"], "idoris/embed");
+        assert_eq!(request["model"], "gw/embed");
         cancel.cancel();
         task.await.unwrap();
         server.abort();

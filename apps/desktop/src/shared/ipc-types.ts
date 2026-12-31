@@ -5,11 +5,13 @@ export const IpcChannels = {
   NavPrefsGet: 'nav-prefs:get',
   NavPrefsSet: 'nav-prefs:set',
   // UI-02: the main chat's history on this machine (main/chat-history.ts).
+  ChatHistoryKernel: 'chat-history:kernel',
   ChatHistoryList: 'chat-history:list',
   ChatHistoryGet: 'chat-history:get',
   ChatHistoryReconcile: 'chat-history:reconcile',
   ChatHistoryMismatchCount: 'chat-history:mismatch-count',
   ChatHistorySearch: 'chat-history:search',
+  ChatHistoryAppend: 'chat-history:append',
   ChatHistorySave: 'chat-history:save',
   ChatHistoryDelete: 'chat-history:delete',
   ChatHistoryClear: 'chat-history:clear',
@@ -39,6 +41,7 @@ export const IpcChannels = {
   // M5 B4c2: Settings → General → background service switch.
   ResidentServiceStatus: 'resident-service:status',
   ResidentServiceSet: 'resident-service:set',
+  ResidentServiceUpdateModules: 'resident-service:update-modules',
   AppLocale: 'app:locale',
   AppPing: 'app:ping',
   AppVersion: 'app:version',
@@ -128,26 +131,23 @@ export const IpcChannels = {
   AgentEarSetEnabled: 'agentear:set-enabled',
   AgentEarUnpair: 'agentear:unpair',
   CreativeShow: 'creative:show',
-  CreativeRestart: 'creative:restart',
   CreativeBounds: 'creative:bounds',
   CreativeHide: 'creative:hide',
-  // Owner decision 2026-10-05: Open Design ships as an on-demand component,
-  // not bundled in the installer. These channels manage its lifecycle
-  // (download + verify + install) independently of CreativeServeWeb, which
-  // only starts the already-installed component.
-  OpenDesignComponentStatus: 'open-design-component:status',
-  OpenDesignComponentInstall: 'open-design-component:install',
-  // SD-01: pauses (not cancels — the on-disk prefix is kept) the current
-  // in-flight download. Resuming reuses OpenDesignComponentInstall itself.
-  OpenDesignComponentPause: 'open-design-component:pause',
-  // Push channel only (main -> renderer), mirrors AgentEarEvent's pattern.
-  OpenDesignComponentProgress: 'open-design-component:progress',
+  // Open Design 由内核按锁托管（按需服务）：进入/离开 Design 页、发起安装。
+  // 状态只由主进程推给界面。
+  DesignEnter: 'design:enter',
+  DesignLeave: 'design:leave',
+  DesignInstall: 'design:install',
+  DesignStatus: 'design:status',
   // 方舟：离线阅读器。进度只由主进程推给界面。
   ArkStatus: 'ark:status',
   ArkInstallDefault: 'ark:install-default',
   ArkInstallPack: 'ark:install-pack',
+  ArkRemovePack: 'ark:remove-pack',
   ArkCancel: 'ark:cancel',
   ArkOpen: 'ark:open',
+  ArkEnter: 'ark:enter',
+  ArkLeave: 'ark:leave',
   ArkProgress: 'ark:progress',
   // A3-4: push channel only (main -> renderer via webContents.send). Not an
   // ipcMain.handle() target — see main/agentear-events.ts.
@@ -616,38 +616,7 @@ export interface CreativeViewBounds {
 
 export interface CreativeViewResult {
   ok: boolean
-  origin?: string
   error?: string
-  /** Set instead of a generic error when the on-demand Open Design
-   * component is not installed yet — the renderer should show the download
-   * card (driven by the OpenDesignComponent* IPC) rather than an error. */
-  needsDownload?: boolean
-  /** Set instead of an error when this build neither bakes a downloadable
-   * Open Design component manifest nor finds a local runtime: the optional
-   * component is simply not available, which is a state, not a failure. */
-  notInstalled?: boolean
-  size?: number
-}
-
-/** Mirrors main/open-design-component.ts's `OpenDesignComponentStatus` —
- * duplicated here (not imported) because this file is the main/renderer
- * boundary and must stay free of main-process-only modules. */
-export interface OpenDesignComponentStatusResult {
-  state: 'not-installed' | 'downloading' | 'paused' | 'verifying' | 'installed' | 'failed' | 'unavailable'
-  received?: number
-  total?: number
-  size?: number
-  dir?: string
-  error?: string
-  reason?: string
-  /** SD-01: rolling-window transfer rate while `downloading`, bytes/sec; `0`
-   * (not absent) means "waiting for network". */
-  bytesPerSecond?: number
-  /** SD-01: estimated seconds remaining; `null` while the rate is unknown
-   * or zero. */
-  etaSeconds?: number | null
-  /** Present when the main process rewrote the download onto a loopback test origin. */
-  overrideActive?: boolean
 }
 
 // ── A3 attached modules (docs/design/A3-ATTACHED-MODULE.md) ────────────────────
@@ -707,8 +676,8 @@ export interface AgentEarEventEnvelope {
 // Parameters and bodies come from the generated api-client, so a contract
 // change shows up here as a type error.
 
-type DocSchemas = import('@agent24/api-client').components['schemas']
-type DocOps = import('@agent24/api-client').operations
+type DocSchemas = import('@agent24/api-client').DocumentsComponents['schemas']
+type DocOps = import('@agent24/api-client').DocumentsOperations
 type ListQuery = NonNullable<DocOps['documentsListDocuments']['parameters']['query']>
 type TextQuery = NonNullable<DocOps['documentsReadText']['parameters']['query']>
 type FindBody = DocSchemas['DocumentsFindRequest']
@@ -1000,7 +969,8 @@ export type CliInstallResult =
 
 /** M5 B4c2: whether this app can run the LaunchAgent (a packaged macOS app
  *  that ships its daemon) and whether its plist is there now. */
-export interface ResidentServiceStatus { available: boolean; installed: boolean }
+export type UpgradeHint = null | { kind: 'needed' } | { kind: 'failed'; code: string } | { kind: 'module_update' }
+export interface ResidentServiceStatus { available: boolean; installed: boolean; upgrade?: UpgradeHint }
 
 /** The switch's outcome; a failure names the step and the daemon's or the
  *  CLI's code (`install`/`start` when turning on, `shutdown`/`uninstall` off). */

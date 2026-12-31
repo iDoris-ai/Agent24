@@ -47,6 +47,24 @@ impl UsageCounters {
     }
 }
 
+/// `starting` or `unavailable` for a model gateway that is not serving (SW-4):
+/// the code the chat answers 503 with.
+fn gateway_code(message: &str) -> Option<&'static str> {
+    if message
+        .strip_prefix(agent24_models::STARTING)
+        .is_some_and(|rest| rest.starts_with(':'))
+    {
+        Some(agent24_models::STARTING)
+    } else if message
+        .strip_prefix(agent24_models::UNAVAILABLE)
+        .is_some_and(|rest| rest.starts_with(':'))
+    {
+        Some(agent24_models::UNAVAILABLE)
+    } else {
+        None
+    }
+}
+
 pub async fn get_models(State(state): State<AppState>) -> Response {
     let cancel = state.shutdown.child_token();
     let models: Vec<Model> = state.router.models(&cancel).await;
@@ -58,16 +76,20 @@ pub async fn get_models(State(state): State<AppState>) -> Response {
     Json(serde_json::json!({ "models": models, "default_model": default_model })).into_response()
 }
 
+/// Through the gateway, the model the daily role is bound to now (`GET roles`,
+/// 5 s); `None` when that cannot be read or nothing is bound. Elsewhere the
+/// router's own default.
 async fn effective_chat_default(state: &AppState) -> Option<String> {
-    if !state.router.routes_chat_via_idoris() {
-        state.router.default_model()
-    } else if let Some(host) = &state.idoris_host
-        && state.router.idoris_gateway().is_ok()
-    {
-        host.daily_model().await
-    } else {
-        None
+    if !state.router.routes_chat_via_gateway() {
+        return state.router.default_model();
     }
+    daily_binding(state).await
+}
+
+async fn daily_binding(state: &AppState) -> Option<String> {
+    let gateway = state.router.model_gateway().ok()?;
+    let roles = gateway.roles(&state.shutdown.child_token()).await.ok()?;
+    agent24_models::bound_model(&roles, "daily").map(str::to_owned)
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,9 +101,8 @@ pub(crate) struct PutDefaultModelBody {
 /// the next model-less completion. Elevated: ProductHost writes it directly;
 /// a service-mode shell confirms presence first.
 ///
-/// On an iDoris route, or when a daily binding already exists, the save
-/// happens only after that binding is the requested model. A host with no
-/// connection is left on the router-default path.
+/// Through the model gateway the save happens only after the daily role is
+/// bound to the requested model (`PUT /admin/api/v1/roles/daily`, up to 200 s).
 pub async fn put_default_model(
     State(state): State<AppState>,
     body: Result<Json<PutDefaultModelBody>, axum::extract::rejection::JsonRejection>,
@@ -110,7 +131,7 @@ pub async fn put_default_model(
         }
     };
     // Loading a large model takes minutes. A caller that hangs up first must
-    // not leave iDoris on the new model with the old one still saved, so the
+    // not leave the gateway on the new model with the old one still saved, so the
     // switch runs to its end on its own task.
     match tokio::spawn(switch_default_model(state, kv, model)).await {
         Ok(response) => response,
@@ -130,20 +151,10 @@ async fn switch_default_model(
     kv: agent24_memory::KvStore,
     model: String,
 ) -> Response {
-    if let Some(host) = &state.idoris_host
-        && host.daily_model().await.as_deref() != Some(&model)
-        && let Err(code) = host.replace_daily_model(&model).await
+    if state.router.routes_chat_via_gateway()
+        && let Err(response) = bind_daily(&state, &model).await
     {
-        return crate::idoris_routes::failure(code);
-    }
-    if state.router.routes_chat_via_idoris()
-        && effective_chat_default(&state).await.as_deref() != Some(&model)
-    {
-        return error_response(
-            StatusCode::CONFLICT,
-            "binding_not_effective",
-            "iDoris could not confirm the selected daily model",
-        );
+        return *response;
     }
     if let Err(err) = crate::default_model::store_default(&kv, &model).await {
         tracing::error!("writing default chat model: {err}");
@@ -153,12 +164,51 @@ async fn switch_default_model(
             "could not store the default model",
         );
     }
-    if let Some(host) = &state.idoris_host {
-        host.use_persisted_daily(model.clone());
-    }
     state.router.set_default_model(model.clone());
     state.router.release_ordinary_chat();
     Json(serde_json::json!({ "model": model })).into_response()
+}
+
+/// Bind the gateway's daily role to `model` unless it already is. A switch whose
+/// outcome is unknown (timeout, an answer lost on the way) is settled by reading
+/// the roles again.
+async fn bind_daily(state: &AppState, model: &str) -> Result<(), Box<Response>> {
+    let gateway = state.router.model_gateway().map_err(|error| {
+        Box::new(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            agent24_models::UNAVAILABLE,
+            &error.to_string(),
+        ))
+    })?;
+    if daily_binding(state).await.as_deref() == Some(model) {
+        return Ok(());
+    }
+    let cancel = state.shutdown.child_token();
+    let error = match gateway.switch_daily(model, &cancel).await {
+        Ok(_) => return Ok(()),
+        Err(error) => error,
+    };
+    if error.reread_roles() && daily_binding(state).await.as_deref() == Some(model) {
+        return Ok(());
+    }
+    tracing::warn!(
+        code = error.code(),
+        "switching the daily model failed: {error:?}"
+    );
+    let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let message = match &error {
+        agent24_models::SwitchError::ModelNotInstalled => "the model is not installed".to_owned(),
+        agent24_models::SwitchError::Busy => "another model switch is in progress".to_owned(),
+        agent24_models::SwitchError::Timeout | agent24_models::SwitchError::Interrupted => {
+            "the model switch could not be confirmed; read the binding again".to_owned()
+        }
+        agent24_models::SwitchError::Starting(_) => "the model gateway is starting".to_owned(),
+        agent24_models::SwitchError::Unavailable(_) => {
+            "the model gateway is unavailable".to_owned()
+        }
+        _ => format!("the model switch failed ({})", error.code()),
+    };
+    Err(Box::new(error_response(status, error.code(), &message)))
 }
 
 /// One `(module, day, served_by)` row's six counters, projected into the
@@ -738,7 +788,7 @@ pub(crate) async fn chat_response(
                         model_id: None,
                         prompt_tokens: None,
                         completion_tokens: None,
-                        idoris_record_id: None,
+                        gateway_record_id: None,
                         first_token_ms: None,
                     });
                     let error = ErrorBody {
@@ -786,7 +836,7 @@ pub(crate) async fn chat_response(
         response_format: None,
         max_tokens: None,
         disable_thinking: agent24_protocol::ChatThinking::disables_native_thinking(chat.thinking),
-        idoris_headroom_confirmed: chat.idoris_headroom_confirmed,
+        headroom_confirmed: chat.headroom_confirmed,
         temperature: None,
         progress: None,
     };
@@ -902,7 +952,7 @@ async fn settle_turn(
     let prompt = latest_user_message.as_deref();
     match outcome {
         Ok(served) => {
-            let gateway_record_id = served.idoris.map(|evidence| evidence.record_id);
+            let gateway_record_id = served.gateway.map(|evidence| evidence.record_id);
             let provider = served.provider;
             let res = served.response;
             let tier = if served.tier.is_local() {
@@ -992,7 +1042,7 @@ async fn settle_turn(
                 model_id: reported_model_id.as_deref(),
                 prompt_tokens: Some(res.usage.prompt_tokens),
                 completion_tokens: Some(res.usage.completion_tokens),
-                idoris_record_id: gateway_record_id.as_deref(),
+                gateway_record_id: gateway_record_id.as_deref(),
                 first_token_ms,
             });
             state
@@ -1032,7 +1082,7 @@ async fn settle_turn(
                 model_id: None,
                 prompt_tokens: None,
                 completion_tokens: None,
-                idoris_record_id: None,
+                gateway_record_id: None,
                 first_token_ms,
             });
             state
@@ -1046,17 +1096,10 @@ async fn settle_turn(
                     ..Default::default()
                 });
             let details = match &err {
-                ModelError::Unavailable(reason) if reason.starts_with("idoris_unavailable") => {
-                    Some(serde_json::Map::from_iter([(
-                        "retry_after".into(),
-                        serde_json::json!(if reason.contains("circuit_open") {
-                            60
-                        } else {
-                            5
-                        }),
-                    )]))
-                }
-                ModelError::IdorisHeadroomConfirmationRequired { role, remediation } => {
+                ModelError::Unavailable(reason) if gateway_code(reason).is_some() => Some(
+                    serde_json::Map::from_iter([("retry_after".into(), serde_json::json!(5))]),
+                ),
+                ModelError::GatewayHeadroomConfirmationRequired { role, remediation } => {
                     Some(serde_json::Map::from_iter([
                         ("role".into(), serde_json::json!(role)),
                         ("remediation".into(), serde_json::json!(remediation)),
@@ -1065,20 +1108,21 @@ async fn settle_turn(
                 _ => None,
             };
             let (status, code, message) = match err {
-                ModelError::Unavailable(msg) if msg.starts_with("idoris_unavailable") => {
-                    (StatusCode::SERVICE_UNAVAILABLE, "idoris_unavailable", msg)
+                ModelError::Unavailable(msg) if gateway_code(&msg).is_some() => {
+                    let code = gateway_code(&msg).unwrap_or(agent24_models::UNAVAILABLE);
+                    (StatusCode::SERVICE_UNAVAILABLE, code, msg)
                 }
                 ModelError::Unavailable(msg) => (
                     StatusCode::SERVICE_UNAVAILABLE,
                     "provider_unavailable",
                     format!("All LLM providers unavailable. Last error: {msg}"),
                 ),
-                ModelError::IdorisHeadroomConfirmationRequired { .. } => (
+                ModelError::GatewayHeadroomConfirmationRequired { .. } => (
                     StatusCode::CONFLICT,
                     "idoris_headroom_confirmation_required",
                     err.to_string(),
                 ),
-                ModelError::IdorisSupervisorBusy => (
+                ModelError::GatewaySupervisorBusy => (
                     StatusCode::SERVICE_UNAVAILABLE,
                     "idoris_supervisor_busy",
                     err.to_string(),
@@ -1574,9 +1618,9 @@ mod tests {
     #[tokio::test]
     async fn ic3a_chat_reports_service_recovery_as_503() {
         use http_body_util::BodyExt;
-        for (reason, retry_after) in [("idoris_unavailable: circuit_open", 60), ("stopped", 5)] {
+        for reason in ["circuit_open", "stopped"] {
             let mut state = state_with_stub().await;
-            state.router = std::sync::Arc::new(ModelRouter::idoris_unavailable(reason));
+            state.router = std::sync::Arc::new(ModelRouter::gateway_unavailable(reason));
             let response = tokio::time::timeout(
                 std::time::Duration::from_millis(500),
                 router(state).oneshot(
@@ -1595,11 +1639,9 @@ mod tests {
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
             let bytes = response.into_body().collect().await.unwrap().to_bytes();
             let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(body["error"]["code"], "idoris_unavailable");
-            assert_eq!(body["error"]["details"]["retry_after"], retry_after);
-            if reason == "stopped" {
-                assert_eq!(body["error"]["message"], "idoris_unavailable: stopped");
-            }
+            assert_eq!(body["error"]["code"], "unavailable");
+            assert_eq!(body["error"]["details"]["retry_after"], 5);
+            assert_eq!(body["error"]["message"], format!("unavailable: {reason}"));
         }
     }
 
@@ -1619,16 +1661,13 @@ mod tests {
                 req: &CompletionRequest,
                 cancel: &CancellationToken,
             ) -> Result<agent24_models::CompletionResponse, ModelError> {
-                self.seen
-                    .lock()
-                    .unwrap()
-                    .push(req.idoris_headroom_confirmed);
+                self.seen.lock().unwrap().push(req.headroom_confirmed);
                 if self.busy {
-                    return Err(ModelError::IdorisSupervisorBusy);
+                    return Err(ModelError::GatewaySupervisorBusy);
                 }
-                if !req.idoris_headroom_confirmed {
-                    return Err(ModelError::IdorisHeadroomConfirmationRequired {
-                        role: "idoris/daily".into(),
+                if !req.headroom_confirmed {
+                    return Err(ModelError::GatewayHeadroomConfirmationRequired {
+                        role: "stub/daily".into(),
                         remediation: Some("Confirm reserved memory headroom.".into()),
                     });
                 }
@@ -1660,7 +1699,7 @@ mod tests {
             for confirmed in [None, Some(true), None] {
                 let mut body = serde_json::json!({"messages":[{"role":"user","content":"probe"}]});
                 if let Some(confirmed) = confirmed {
-                    body["idoris_headroom_confirmed"] = confirmed.into();
+                    body["headroom_confirmed"] = confirmed.into();
                 }
                 let response = app
                     .clone()
@@ -1691,7 +1730,7 @@ mod tests {
                         body["error"]["code"],
                         "idoris_headroom_confirmation_required"
                     );
-                    assert_eq!(body["error"]["details"]["role"], "idoris/daily");
+                    assert_eq!(body["error"]["details"]["role"], "stub/daily");
                     assert_eq!(
                         body["error"]["details"]["remediation"],
                         "Confirm reserved memory headroom."
@@ -1699,8 +1738,7 @@ mod tests {
                 }
             }
             for confirmed in [false, true] {
-                let body =
-                    serde_json::json!({"prompt":"probe", "idoris_headroom_confirmed":confirmed});
+                let body = serde_json::json!({"prompt":"probe", "headroom_confirmed":confirmed});
                 let response = app
                     .clone()
                     .oneshot(
@@ -1747,7 +1785,7 @@ mod tests {
                 assert!(
                     serde_json::to_value(done.input)
                         .unwrap()
-                        .get("idoris_headroom_confirmed")
+                        .get("headroom_confirmed")
                         .is_none()
                 );
             }
@@ -1788,7 +1826,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
         let fixture = axum::Router::new()
-            .route("/health", axum::routing::get(|| async { Json(serde_json::json!({"service":"idoris","version":"0.3.1-fixture","contract_version":agent24_idoris::IdorisLock::embedded().tested_contract_version,"instance_id":"fixture-instance","dev_no_key_enabled":false})) }))
+            .route("/admin/api/v1/roles", axum::routing::get(|| async { Json(serde_json::json!([{"role":"daily","aliases":["fx/daily"],"bound_model":"fixture-real"},{"role":"deep","aliases":["fx/deep"],"bound_model":"fixture-real"},{"role":"embed","aliases":["fx/embed"],"bound_model":null}])) }))
             .route("/v1/chat/completions", axum::routing::post(move || { let count=count.clone(); async move {
                 count.fetch_add(1, Ordering::SeqCst);
                 ([("x-idoris-record-id", RECORD),("x-idoris-served-locality","loopback")], Json(serde_json::json!({"model":"fixture-real","choices":[{"message":{"role":"assistant","content":"receipt answer"}}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}})))

@@ -17,10 +17,15 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 mod embedding;
-mod idoris;
-mod idoris_slot;
+mod gateway;
+mod gateway_roles;
 pub use embedding::{DEFAULT_EMBED_MODEL, EMBED_DIMS, EmbeddingClient};
-pub use idoris::{ConnectionVerification, IdorisEvidence, IdorisGateway, UpstreamHealth};
+pub use gateway::{EMBEDDING_UNBOUND, GatewayEvidence, ModelGateway};
+pub use gateway_roles::{
+    GATEWAY_READ_TIMEOUT, GatewayRole, GatewaySource, GatewayTarget, MODEL_GATEWAY,
+    ROLE_SWITCH_TIMEOUT, RoleSwitched, STARTING, SwitchError, UNAVAILABLE, UPSTREAM_STARTING,
+    bound_model, is_starting, starting, unavailable,
+};
 pub mod router;
 mod stream;
 
@@ -125,7 +130,7 @@ pub struct CompletionRequest {
     /// complexity.
     pub disable_thinking: bool,
     /// User confirmation to spend iDoris's reserved headroom on this call only.
-    pub idoris_headroom_confirmed: bool,
+    pub headroom_confirmed: bool,
     /// ME4-S2b: the sampling temperature, sent only when set. `None` leaves
     /// the body byte for byte as before (and Ollama's OpenAI layer then uses
     /// 1.0, over the model's own default). f64 end to end, so 0.7 stays 0.7.
@@ -211,13 +216,13 @@ pub enum ModelError {
     #[error(
         "idoris_headroom_confirmation_required: {role} needs reserved memory headroom; confirm before resending"
     )]
-    IdorisHeadroomConfirmationRequired {
+    GatewayHeadroomConfirmationRequired {
         role: String,
         remediation: Option<String>,
     },
     /// Transient lifecycle contention; the gateway's bounded retries are exhausted.
     #[error("idoris_supervisor_busy: iDoris model lifecycle is busy; retry later")]
-    IdorisSupervisorBusy,
+    GatewaySupervisorBusy,
     #[error("cancelled")]
     Cancelled,
 }
@@ -1121,7 +1126,7 @@ mod tests {
             response_format: None,
             max_tokens: None,
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             temperature: None,
             progress: None,
         }
@@ -1284,12 +1289,12 @@ mod tests {
         let c = CancellationToken::new();
         let simple = CompletionRequest {
             disable_thinking: true,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             ..req()
         };
         let complex = CompletionRequest {
             disable_thinking: false,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             ..req()
         };
         let _ = p.complete(&simple, &c).await.unwrap();
@@ -1339,7 +1344,7 @@ mod tests {
         let c = CancellationToken::new();
         let simple = CompletionRequest {
             disable_thinking: true,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             ..req()
         };
         let _ = p.complete(&simple, &c).await.unwrap();
@@ -1458,7 +1463,7 @@ mod tests {
     fn thinking_off(progress: Option<Progress>) -> CompletionRequest {
         CompletionRequest {
             disable_thinking: true,
-            idoris_headroom_confirmed: false,
+            headroom_confirmed: false,
             progress,
             ..req()
         }

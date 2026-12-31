@@ -155,7 +155,7 @@ Agent24 在 ADR-038 起草时（r4 之前）交付能力的方式各不相同。
 }
 ```
 
-- `schema`、`id`、`version`、`source`、`contract`、`release_url_base`、`assets`、`provides`、`requires` 是必填字段（`lock.rs:15-37`）。可选字段另有 `health_failures_before_degraded`（D5 健康探测连续失败次数，缺省 3，消费方夹到 1–10）和 `stop_grace_ms`。`signing` 的必填规则见 D2a（macOS 资产必须填，且 `notarized` 必须为 `true`，写 `false` 直接拒绝）；`reproducible` 可以不填，填了就要校验；`provides[].name`、`summary`、`tools` 可选（r4 §7.11）；示例里的 `// …` 只是注释，真实锁是纯 JSON；示例里的 `version`、`commit`、哈希等都是示例值，实际见 `rust/crates/agent24-comm/hyphae.lock.json`；`assurance` 是 iDoris 那种保障等级（L1–L6 带来源），不是能力，可以为空。
+- `schema`、`id`、`version`、`source`、`contract`、`release_url_base`、`assets`、`provides`、`requires` 是必填字段（`lock.rs:15-37`）。可选字段另有 `health_failures_before_degraded`（D5 健康探测连续失败次数，缺省 3，消费方夹到 1–10）和 `stop_grace_ms`。`signing` 的必填规则见 D2a（macOS 资产必须填，且 `notarized` 必须为 `true`，写 `false` 直接拒绝）；`reproducible` 可以不填，填了就要校验；`provides[].name`、`summary`、`tools` 可选（r4 §7.11）；示例里的 `// …` 只是注释，真实锁是纯 JSON；示例里的 `version`、`commit`、哈希等都是示例值，实际见 `locks/hyphae.lock.json`；`assurance` 是 iDoris 那种保障等级（L1–L6 带来源），不是能力，可以为空。
 - **字段名**：提供的能力叫 `provides`，需要本体给的权限叫 `requires`。**锁和清单里不再有叫 `capabilities` 的字段**；ADR-039 §4.1 的消歧规则同样适用于这里。
 - `provides[].id` 是**能力 id**（D9），技能按它声明依赖。`requires.kernel` 对应 `DomainOsManifest.kernel_capabilities`（`events/models/scheduler/policy/memory/approval`），`requires.operations` 对应 CORE-2 的 `Operation`。
 - `assets.<platform>.executables` 列出 D2a 要验签的文件。**r4 订正（§7.7）：必填，不再有「不填等于全部 Mach-O / ELF」的默认值，且每一项必须出现在 `files` 里。**
@@ -436,7 +436,7 @@ D4 原文写「退出码只区分 0、1、2」，这和 Hyphae 现有的语义�
 
 ### 7.4 锁的过渡（D2、D2a）
 - Hyphae 锁已是 schema 2（C1b），带 `contract`。Agent24 用严格解析读嵌入的 `hyphae.lock.json`，握手期望来自这份锁（`name=hyphae-cli`、`major=1`、`min_minor=0`、`tested=1.0`），不在 `agent24-comm` 里写死。C2 早期曾计划锁保持 schema 1、期望写死在代码里；schema 2 落地后那条不再适用。
-- **锁文件归 Agent24**：`rust/crates/agent24-comm/hyphae.lock.json` 仍由 Agent24 拥有，做法和今天一样——逐字节复制 Hyphae release 里发布的 `hyphae.lock.json`，Agent24 侧不改内容，只在 PR 里说明来源。C1b 起复制的是 schema 2 版本。
+- **锁文件归 Agent24**：`locks/hyphae.lock.json` 仍由 Agent24 拥有，做法和今天一样——逐字节复制 Hyphae release 里发布的 `hyphae.lock.json`，Agent24 侧不改内容，只在 PR 里说明来源。C1b 起复制的是 schema 2 版本。
 - C1b 签名版直接发 schema 2：
   - **release 资产仍是裸二进制** `hyphae-darwin-arm64`（以及 `hyphae-linux-x64`），和现在一样；tar.gz 只是附加的打包形式，**不进锁**；
   - `assets.<platform>.sha256` 记**签名后的裸二进制**的摘要，下载校验用它；
@@ -480,10 +480,10 @@ D4 原文写「退出码只区分 0、1、2」，这和 Hyphae 现有的语义�
 - 例外：旧回执没有 `notarized_verified_at`（安装时公证校验的记录）时，启动只做 AtRest 检查，不会因此被拦；公证检查在**下一次显式 Install** 时补做并写入回执。
 
 ### 7.11 C1b 落地（Agent24 侧，2026-11-02）
-- Hyphae 锁在 C1b 换成 v0.30.0 发布的 schema 2 锁（逐字节复制）。2026-11-12 核对已是 v0.30.1（#1582；`rust/crates/agent24-comm/hyphae.lock.json` 的 `version`），仍用 `ComponentLock` 严格解析。`hyphae.release.json` 删除，schema 1 读取（`migrate_schema1`）与 `fetch_verified` 一并删除。平台键仍只有 `darwin-arm64` 与 `linux-x64`。`agent24-comm` 只嵌入锁文本：它不能依赖带 reqwest 的 `agent24-components`（COMM-5b 边界），解析在 agent24d；comm 的测试以 dev-dependency 使用同一解析器。
+- Hyphae 锁在 C1b 换成 v0.30.0 发布的 schema 2 锁（逐字节复制）。2026-11-12 核对已是 v0.30.1（#1582；`locks/hyphae.lock.json` 的 `version`），仍用 `ComponentLock` 严格解析。`hyphae.release.json` 删除，schema 1 读取（`migrate_schema1`）与 `fetch_verified` 一并删除。平台键仍只有 `darwin-arm64` 与 `linux-x64`。`agent24-comm` 只嵌入锁文本：它不能依赖带 reqwest 的 `agent24-components`（COMM-5b 边界），解析在 agent24d；comm 的测试以 dev-dependency 使用同一解析器。
 - D2 订正两处，均为对已发布锁的兼容，不放宽安全判定：`provides[].name` / `summary` 改为可选（Hyphae 的锁只带 id）；`contract.tested` 与契约检查接受 `major.minor`（§7.2 CLI 的 `contract_version` 格式）和 `major.minor.patch` 两种写法。
 - 验签点：安装（含重装已存在的副本）走 `VerifyMode::Install`；agent24d 每次构建 comm 状态（启动、安装后热重建）对实际执行的那份副本走 `VerifyMode::AtRest`。`GET /comm/daemon` 的状态复查只做 sha256，不跑 codesign（每次轮询起子进程不划算；sha256 等于锁里签名后的摘要已蕴含签名字节未变）。Linux 返回显式的 `UnsignedPlatform`。
-- `stop_grace_ms`（15000）已按组件接入 Hyphae 守护进程的停止宽限。agent24d 的关停总预算仍按全局 `lifecycle::Params::stop_grace` 算，该值本身已被 `shutdown_bounds::GRACE_MAX_MS`（30s）封顶，`deadlines.modules` 就是 `drain + 这份宽限 + CONFIRM`。锁里的值不超过这份预算时用锁里的值（全局调得更长也不跟着加）；超过时截到预算，并打一行日志。不改 `shutdown_bounds` 的编译期断言（Hyphae 的 15s 在 30s 上限之内）。iDoris 锁没有 `stop_grace_ms`（2026-11-12 核对 `rust/crates/agent24-idoris/idoris.lock.json`），`agent24-idoris` 也不读该字段。
+- `stop_grace_ms`（15000）已按组件接入 Hyphae 守护进程的停止宽限。agent24d 的关停总预算仍按全局 `lifecycle::Params::stop_grace` 算，该值本身已被 `shutdown_bounds::GRACE_MAX_MS`（30s）封顶，`deadlines.modules` 就是 `drain + 这份宽限 + CONFIRM`。锁里的值不超过这份预算时用锁里的值（全局调得更长也不跟着加）；超过时截到预算，并打一行日志。不改 `shutdown_bounds` 的编译期断言（Hyphae 的 15s 在 30s 上限之内）。iDoris 锁没有 `stop_grace_ms`（2026-11-12 核对 `locks/idoris.lock.json`），`agent24-idoris` 也不读该字段。
 - 契约错误码：验签失败单独报 422 `hyphae_signature_rejected`，不再混进 `hyphae_hash_mismatch`（后者只表示字节与锁的 SHA-256 不符）。`NotNotarized` 和 spctl 超时（`NotarizationCheckFailed` 且为 `TimedOut`）提示「验证公证需要联网」；codesign 起不来或超时（`Io`）、spctl 起不来时 Gatekeeper 根本没跑，改提示「无法运行系统签名检查工具」，错误码同为 `hyphae_signature_rejected`（#1551 评审 L2）。安装接口只回固定文本，不带工具 stderr 和路径，完整错误只写 daemon 日志。
 - 启动验签拒绝信号（Hyphae joint-ci 正向对照用）：agent24d 构建 comm 状态时若拒绝了找到的二进制，记下稳定原因而不是让槽位空着。`GET /api/v1/components` 主机视图里 Hyphae 为 `{state: "failed", reason: "signature_rejected"}`（AtRest codesign 要求/团队/Hardened Runtime 不过，或检查工具起不来）或 `reason: "hash_mismatch"`（sha256 与锁不符）；`GET /api/v1/comm/daemon` 同一原因放在 `data.rejection`（无拒绝时为 `null`）。`/api/v1/components` 的非主机视图只有 `{id, version, state, provides}`，`state: "failed"` 可见，`reason` 不可见；但 `GET /api/v1/comm/daemon` 的 `data.rejection` 对持 `comm.read`（Everyday）的调用方都可见。它只是固定码，不带路径和 stderr，所以可以接受。确实没装时仍是 `absent`。下一次不拒绝二进制的构建（启动成功、安装后热重建成功、或干脆没有二进制）清除该原因。构建失败但二进制没有被拒绝（指向的文件不存在、建目录 I/O 错误）不进 `data.rejection`：主机视图是 `{state: "failed", reason: "start_failed"}`（D5 把 `failed` 留给进程崩溃和启动失败，`absent` 只留给确实没装），非主机视图只看到 `failed`。这个标记和拒绝码一起清。
 - `signing.notarized` 不能由锁关掉：macOS 资产的锁写 `notarized: false` 时，`signing_requirement` 直接以 `ManifestViolation` 拒绝（安装和启动都一样），不会降级成只验团队签名。

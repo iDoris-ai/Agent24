@@ -7,6 +7,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use super::route_policy::LegacyElevation;
 use crate::server::{AppState, error_response};
 
 /// Bearer-token gate for everything except `GET /api/v1/health`
@@ -44,10 +45,9 @@ pub(crate) async fn auth(
 /// writes (X11-2f). Export lets the caller choose the password that encrypts
 /// the key, and restore plants a key of the caller's choosing as one of the
 /// user's identities, so a bearer that merely proves "same user, same
-/// machine" (the legacy shared token, any FirstPartyShell or Creative token)
+/// machine" (the legacy shared token or any FirstPartyShell token)
 /// must not reach it: it would let any local process produce a backup it can
-/// decrypt. The Lite's embed-only iDoris key (Loop 9 3c) is a secret of the
-/// same kind: only the desktop that launches the Lite receives it. The inbound writes are the same kind of host action: a shell
+/// decrypt. The inbound writes are the same kind of host action: a shell
 /// token, even one that could elevate, must not change who is admitted.
 fn host_only_route(method: &Method, path: &str) -> bool {
     // Keep every read-dir method host-only, including DELETE (revocation).
@@ -57,30 +57,16 @@ fn host_only_route(method: &Method, path: &str) -> bool {
         || (method == Method::POST
             && (matches!(
                 path,
-                "/api/v1/comm/identity/export"
-                    | "/api/v1/comm/identity/import"
-                    | "/api/v1/idoris/lite-embedding"
+                "/api/v1/comm/identity/export" | "/api/v1/comm/identity/import"
             ) || is_component_report(path)))
         || (method == Method::PUT
             && matches!(path, "/api/v1/inbound/allowlist" | "/api/v1/inbound/policy"))
 }
 
-/// `POST /api/v1/skills/{id}/activate` is `skills.activate`, Elevated. The
-/// legacy shared token cannot be elevated, so it cannot reach it at all.
-fn skill_activate_route(method: &Method, path: &str) -> bool {
-    method == Method::POST
-        && path
-            .strip_prefix("/api/v1/skills/")
-            .and_then(|rest| rest.strip_suffix("/activate"))
-            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
-}
-
-/// Elevated routes the legacy shared token cannot confirm. Service mode
-/// reaches them with a shell token plus presence; this token has no
-/// presence channel. Saving the default chat model is one of them.
-fn legacy_unelevatable(method: &Method, path: &str) -> bool {
-    skill_activate_route(method, path)
-        || (method == Method::PUT && path == "/api/v1/models/default")
+/// 旧令牌模式对 Elevated 路由的处理写在 route_policy 的每条路由行上
+/// （`LegacyElevation`）。未写明的运行时一律按 `Unavailable` 拒绝。
+fn legacy_elevation(policy: &super::RoutePolicy) -> LegacyElevation {
+    policy.legacy.unwrap_or(LegacyElevation::Unavailable)
 }
 
 /// `/api/v1/components/{id}/report`: the desktop's status push (ADR-038 D5).
@@ -90,8 +76,7 @@ fn is_component_report(path: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
-/// Single shared token. Does not consult the route catalog or assurance levels,
-/// except for [`host_only_route`]s, which are refused outright.
+/// The shared token cannot prove presence or desktop authority.
 async fn legacy_auth(state: AppState, req: Request<Body>, next: Next) -> Response {
     let bearer = req
         .headers()
@@ -102,21 +87,61 @@ async fn legacy_auth(state: AppState, req: Request<Body>, next: Next) -> Respons
         .is_some_and(|presented| constant_time_eq(presented.as_bytes(), state.token.as_bytes()))
     {
         // A pre-nested bundled proxy is not a route until publish_for_start.
-        // Legacy auth has no catalog check, so this is what keeps it at 404.
         if state
             .late_board
             .hides(req.uri().path(), &state.module_namespaces)
         {
             return error_response(StatusCode::NOT_FOUND, "not_found", "No v1 route");
         }
-        if host_only_route(req.method(), req.uri().path())
-            || legacy_unelevatable(req.method(), req.uri().path())
+        let denial = req
+            .extensions()
+            .get::<MatchedPath>()
+            .and_then(|path| super::route_policy::find_policy(req.method(), path.as_str()))
+            .filter(|policy| policy.level == super::AssuranceLevel::Elevated)
+            .map(legacy_elevation);
+        if denial == Some(LegacyElevation::Unavailable) {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "elevation_unavailable",
+                "Legacy tokens cannot elevate. Use an enrolled first-party session or the desktop host.",
+            );
+        }
+        if denial == Some(LegacyElevation::Forbidden)
+            || host_only_route(req.method(), req.uri().path())
         {
             return error_response(
                 StatusCode::FORBIDDEN,
                 "forbidden",
                 "Operation not allowed in this auth mode",
             );
+        }
+        // Declared module operations apply here too: the table is closed, and
+        // the shared token cannot prove presence, so `confirm` is unavailable.
+        let caller = match legacy_module_decision(&state, &req) {
+            Some(crate::capabilities::RouteDecision::OperationNotDeclared) => {
+                return operation_not_declared();
+            }
+            Some(crate::capabilities::RouteDecision::ModuleOperation { declared, .. })
+                if declared.access == agent24_domain::operation::OperationAccess::Confirm =>
+            {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    "elevation_unavailable",
+                    "Legacy tokens cannot elevate. Use an enrolled first-party session or the desktop host.",
+                );
+            }
+            Some(crate::capabilities::RouteDecision::ModuleOperation { declared, .. }) => {
+                Some(caller_value("legacy", "everyday", Some(&declared.name)))
+            }
+            Some(crate::capabilities::RouteDecision::Module { .. }) => {
+                Some(caller_value("legacy", "everyday", None))
+            }
+            _ => None,
+        };
+        let mut req = req;
+        if let Some(caller) = caller {
+            req.extensions_mut()
+                .insert(agent24_os_proto::proxy::KernelCaller(caller));
         }
         next.run(req).await
     } else {
@@ -125,6 +150,52 @@ async fn legacy_auth(state: AppState, req: Request<Body>, next: Next) -> Respons
             "unauthorized",
             "Missing or invalid bearer token",
         )
+    }
+}
+
+/// The route decision for a module path, with its declared operations, in
+/// legacy mode. `None` for a path that is not a module route.
+fn legacy_module_decision(
+    state: &AppState,
+    req: &Request<Body>,
+) -> Option<crate::capabilities::RouteDecision> {
+    let path = req.uri().path();
+    let matched = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|matched| matched.as_str());
+    let (matched, namespaces) =
+        crate::late_adopt::decide_view(&state.late_board, &state.module_namespaces, path, matched);
+    let operations = state.late_board.module_operations(&state.os_reports, path);
+    let decision = crate::capabilities::decide_with_operations(
+        req.method(),
+        matched,
+        path,
+        &namespaces,
+        operations.as_ref(),
+    );
+    matches!(
+        decision,
+        crate::capabilities::RouteDecision::Module { .. }
+            | crate::capabilities::RouteDecision::ModuleOperation { .. }
+            | crate::capabilities::RouteDecision::OperationNotDeclared
+    )
+    .then_some(decision)
+}
+
+fn operation_not_declared() -> Response {
+    error_response(
+        StatusCode::NOT_FOUND,
+        "operation_not_declared",
+        "This module does not declare that operation",
+    )
+}
+
+/// The `X-A24-Caller` value (COMPONENT-SPEC-v1 甲.6 #8).
+fn caller_value(audience: &str, assurance: &str, op: Option<&str>) -> String {
+    match op {
+        Some(op) => format!("shell; audience={audience}; assurance={assurance}; op={op}"),
+        None => format!("shell; audience={audience}; assurance={assurance}"),
     }
 }
 
@@ -168,7 +239,20 @@ async fn capability_auth(state: AppState, req: Request<Body>, next: Next) -> Res
         &path,
         matched.as_deref(),
     );
-    match crate::capabilities::decide(&method, matched_for_decide, &path, &namespaces) {
+    let operations = state.late_board.module_operations(&state.os_reports, &path);
+    match crate::capabilities::decide_with_operations(
+        &method,
+        matched_for_decide,
+        &path,
+        &namespaces,
+        operations.as_ref(),
+    ) {
+        crate::capabilities::RouteDecision::OperationNotDeclared => {
+            if let Some(denied) = capability_token_rejected(&state, &req) {
+                return finish_rejection(&state, denied).await;
+            }
+            operation_not_declared()
+        }
         crate::capabilities::RouteDecision::UnknownPath => {
             if let Some(denied) = capability_token_rejected(&state, &req) {
                 return finish_rejection(&state, denied).await;
@@ -194,12 +278,30 @@ async fn capability_auth(state: AppState, req: Request<Body>, next: Next) -> Res
                 policy.operation,
                 policy.template,
                 &method,
+                None,
             )
             .await
         }
         crate::capabilities::RouteDecision::Module { operation, .. } => {
             let template = matched.as_deref().unwrap_or("");
-            authorize(&state, req, next, operation, template, &method).await
+            authorize(&state, req, next, operation, template, &method, None).await
+        }
+        crate::capabilities::RouteDecision::ModuleOperation {
+            operation,
+            declared,
+            ..
+        } => {
+            let template = declared.template.clone();
+            authorize(
+                &state,
+                req,
+                next,
+                operation,
+                &template,
+                &method,
+                Some(&declared),
+            )
+            .await
         }
     }
 }
@@ -348,6 +450,8 @@ async fn finish_rejection(state: &AppState, rejection: TokenRejection) -> Respon
     rejection.response
 }
 
+/// `declared`: the module operation this request matched, when the module
+/// declares a table (COMPONENT-SPEC-v1 甲.6 #8).
 async fn authorize(
     state: &AppState,
     mut req: Request<Body>,
@@ -355,7 +459,24 @@ async fn authorize(
     operation: crate::capabilities::Operation,
     template: &str,
     method: &Method,
+    declared: Option<&crate::capabilities::DeclaredOperation>,
 ) -> Response {
+    use agent24_domain::operation::OperationAccess;
+    let module_route = matches!(
+        operation,
+        crate::capabilities::Operation::ModuleRoute | crate::capabilities::Operation::ModuleConfirm
+    );
+    // Delegation: a declared `write`, or any non-read method on a module
+    // without a table (today's rule, unchanged).
+    let needs_delegation = match declared {
+        Some(declared) => declared.access == OperationAccess::Write,
+        None => {
+            operation == crate::capabilities::Operation::ModuleRoute
+                && method != Method::GET
+                && method != Method::HEAD
+        }
+    };
+    let mut assurance = "everyday";
     let Some(store) = state.capabilities.as_ref() else {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -406,18 +527,11 @@ async fn authorize(
                 }
                 return error_response(StatusCode::FORBIDDEN, "forbidden", "Operation not allowed");
             }
-            // R5: a Creative token that validates still cannot call a route
-            // this mapping newly exposed. Resource scope is not this gate.
-            if authorization.claims.audience == crate::capabilities::Audience::CreativeRuntime
-                && !crate::capabilities::creative_route_permitted(method, template)
-            {
-                return error_response(StatusCode::FORBIDDEN, "forbidden", "Operation not allowed");
-            }
-            // Same shape as the creative gate: operation equality is not
-            // enough, and host-only / module routes are not on the list.
+            // Component tokens: operation equality is not enough, and
+            // host-only / module routes are not on the list.
             if authorization.claims.audience == crate::capabilities::Audience::ComponentRuntime
                 && (host_only_route(method, req.uri().path())
-                    || operation == crate::capabilities::Operation::ModuleRoute
+                    || module_route
                     || !crate::capabilities::component_route_permitted(method, template))
             {
                 crate::capabilities::bridge::write_component_denial(
@@ -433,10 +547,9 @@ async fn authorize(
             // parent's full authority and must keep reaching module routes
             // (desktop documents/knowledge) without a delegation record.
             if authorization.claims.audience == crate::capabilities::Audience::FirstPartyShell
-                && operation == crate::capabilities::Operation::ModuleRoute
-                && method != Method::GET
-                && method != Method::HEAD
+                && needs_delegation
             {
+                assurance = "delegated";
                 let path = req.uri().path();
                 let delegated = if let Some(surface) =
                     state.module_surfaces.iter().find(|surface| {
@@ -478,33 +591,7 @@ async fn authorize(
                     .get("X-Agent24-Elevation")
                     .map(|v| v.to_str().unwrap_or("").to_owned());
                 if elevated && grant.is_none() {
-                    if method == Method::POST
-                        && matches!(
-                            template,
-                            "/api/v1/idoris/install" | "/api/v1/idoris/connect"
-                        )
-                    {
-                        // I-1: the presence summary comes from this body.
-                        let Ok(bytes) = axum::body::to_bytes(
-                            req.into_body(),
-                            agent24_domain::http::MAX_BODY_BYTES,
-                        )
-                        .await
-                        else {
-                            return error_response(
-                                StatusCode::PAYLOAD_TOO_LARGE,
-                                "payload_too_large",
-                                "Request body exceeds limit",
-                            );
-                        };
-                        if let Some(authority) = &state.first_party {
-                            authority.remember_idoris_request(
-                                &authorization.claims.capability_id,
-                                template,
-                                &bytes,
-                            );
-                        }
-                    } else if method == Method::POST && template == "/api/v1/skills/{id}/activate" {
+                    if method == Method::POST && template == "/api/v1/skills/{id}/activate" {
                         // SL-4: the summary is built from stored revisions,
                         // never from anything the caller sent besides ids.
                         let path = req.uri().path().to_owned();
@@ -675,6 +762,40 @@ async fn authorize(
                                 }
                             }
                         }
+                    } else if let Some(declared) =
+                        declared.filter(|declared| declared.access == OperationAccess::Confirm)
+                    {
+                        // A query is none of what a grant binds (refused
+                        // below), so none is remembered.
+                        let query = req.uri().query().is_some();
+                        let request_path = req.uri().path().to_owned();
+                        let Ok(bytes) = axum::body::to_bytes(
+                            req.into_body(),
+                            agent24_domain::http::MAX_BODY_BYTES,
+                        )
+                        .await
+                        else {
+                            return error_response(
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                "payload_too_large",
+                                "Request body exceeds limit",
+                            );
+                        };
+                        if !query && let Some(authority) = &state.first_party {
+                            authority.remember_module_confirm(
+                                &authorization.claims.capability_id,
+                                crate::capabilities::first_party::Target {
+                                    operation,
+                                    method: method.to_string(),
+                                    template: template.to_owned(),
+                                    path: request_path.clone(),
+                                    body_sha256: crate::capabilities::first_party::body_digest(
+                                        &bytes,
+                                    ),
+                                },
+                                module_confirm_summary(declared, method, &request_path),
+                            );
+                        }
                     } else if crate::capabilities::first_party::derived_route(
                         method.as_str(),
                         template,
@@ -735,8 +856,7 @@ async fn authorize(
                     let (parts, body) = req.into_parts();
                     // A grant binds method, path and body; a query string is
                     // none of those, so the approved text could not describe
-                    // it (`/candidates?endpoint=` would reach another port).
-                    // No CLI request carries one: refuse before consuming.
+                    // it. No CLI request carries one: refuse before consuming.
                     if parts.uri.query().is_some() {
                         return error_response(
                             StatusCode::FORBIDDEN,
@@ -814,7 +934,26 @@ async fn authorize(
                                 consumed.approved_scope,
                             ));
                     }
+                    assurance = "elevated";
                 }
+            }
+            if module_route {
+                let audience = match authorization.claims.audience {
+                    crate::capabilities::Audience::ProductHost => {
+                        // The host's own authority satisfies every level.
+                        if operation == crate::capabilities::Operation::ModuleConfirm {
+                            assurance = "elevated";
+                        }
+                        "product_host"
+                    }
+                    _ => "first_party_shell",
+                };
+                req.extensions_mut()
+                    .insert(agent24_os_proto::proxy::KernelCaller(caller_value(
+                        audience,
+                        assurance,
+                        declared.map(|declared| declared.name.as_str()),
+                    )));
             }
             req.extensions_mut().insert(authorization);
             next.run(req).await
@@ -854,6 +993,27 @@ async fn authorize(
     }
 }
 
+/// The dialog text for a `confirm` module operation: the module name, its
+/// declared summary, then method and quoted path. A path that cannot be shown
+/// as-is is shown as the declared template.
+fn module_confirm_summary(
+    declared: &crate::capabilities::DeclaredOperation,
+    method: &Method,
+    path: &str,
+) -> String {
+    // Quoted like every request value a dialog shows (`shown`). The template
+    // is the manifest's, already restricted to plain characters.
+    let shown = crate::capabilities::first_party::shown(path)
+        .unwrap_or_else(|| format!("\"{}\"", declared.template));
+    format!(
+        "{}: {} ({} {})",
+        declared.module,
+        declared.summary.as_deref().unwrap_or(&declared.name),
+        method,
+        shown
+    )
+}
+
 /// Constant-time comparison — a timing oracle on a localhost token is a small
 /// risk, but the cost of doing it right is one function.
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -861,4 +1021,152 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         return false;
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::capabilities::{AssuranceLevel, policies};
+    use axum::Router;
+    use tower::ServiceExt;
+
+    fn check_catalog(policies: &[crate::capabilities::RoutePolicy]) {
+        for policy in policies {
+            let route = (policy.method, policy.template);
+            if policy.level == AssuranceLevel::Elevated {
+                assert!(
+                    policy.legacy.is_some(),
+                    "新增 Elevated 路由必须显式归类 {route:?}"
+                );
+            } else {
+                assert!(policy.legacy.is_none(), "非 Elevated 不应带归类 {route:?}");
+            }
+        }
+    }
+
+    fn with_legacy(
+        pick: impl Fn(LegacyElevation) -> bool,
+    ) -> Vec<&'static crate::capabilities::RoutePolicy> {
+        policies()
+            .iter()
+            .filter(|p| p.legacy.is_some_and(&pick))
+            .collect()
+    }
+
+    #[test]
+    #[should_panic(expected = "新增 Elevated 路由必须显式归类")]
+    fn unclassified_elevated_fails_the_catalog() {
+        let mut catalog = policies().to_vec();
+        let mut extra = *catalog
+            .iter()
+            .find(|p| p.level == AssuranceLevel::Elevated)
+            .unwrap();
+        extra.template = "/api/v1/future";
+        extra.legacy = None;
+        assert_eq!(legacy_elevation(&extra), LegacyElevation::Unavailable);
+        catalog.push(extra);
+        check_catalog(&catalog);
+    }
+
+    fn example(template: &str) -> String {
+        template
+            .split('/')
+            .map(|part| if part.starts_with('{') { "x" } else { part })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    #[tokio::test]
+    async fn legacy_elevation_catalog() {
+        check_catalog(policies());
+        assert_eq!(with_legacy(LegacyElevation::is_denied).len(), 23);
+        assert_eq!(
+            policies()
+                .iter()
+                .filter(|p| p.level == AssuranceLevel::Elevated)
+                .count(),
+            // SW-4 removed the six elevated `/api/v1/idoris/*` routes (all historical).
+            66
+        );
+        let historical = with_legacy(|l| l == LegacyElevation::Historical);
+        let exempt = with_legacy(|l| l == LegacyElevation::Exempt);
+        assert_eq!(historical.len(), 39);
+        assert_eq!(exempt.len(), 4);
+        let state = crate::server::tests::state().await;
+        // Exercise the original bearer contract without running any business handler.
+        for (method, template) in historical
+            .iter()
+            .chain(&exempt)
+            .map(|p| (p.method, p.template))
+            .chain([("GET", "/api/v1/models")])
+        {
+            let app: Router = Router::new()
+                .route(
+                    template,
+                    axum::routing::any(|| async { StatusCode::NO_CONTENT }),
+                )
+                .layer(axum::middleware::from_fn_with_state(state.clone(), auth));
+            for (token, status) in [
+                ("wrong", StatusCode::UNAUTHORIZED),
+                ("testtoken", StatusCode::NO_CONTENT),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(example(template))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), status, "{method} {template}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_denied_routes_keep_their_errors() {
+        let state = crate::server::tests::state().await;
+        let comm = Router::new().nest(
+            "/api/v1/comm",
+            agent24_comm::router(agent24_comm::CommState::unconfigured("test")),
+        );
+        let app = crate::server::build_router_with_modules(state, comm);
+        for policy in with_legacy(LegacyElevation::is_denied) {
+            let (method, template) = (policy.method, policy.template);
+            let (status, code) = match template {
+                "/api/v1/standing-grants/{id}"
+                | "/api/v1/tool-overrides/{pattern}"
+                | "/api/v1/memory/settings"
+                | "/api/v1/os/{name}/commands/{command}"
+                | "/api/v1/skills/{id}/trajectory-consent" => {
+                    (StatusCode::FORBIDDEN, "elevation_unavailable")
+                }
+                "/api/v1/capabilities/{capability_id}/revoke" => {
+                    (StatusCode::CONFLICT, "capability_mode_required")
+                }
+                "/api/v1/capabilities/bridge"
+                | "/api/v1/os/{name}/delegation"
+                | "/api/v1/os/{name}/bundled-install"
+                | "/api/v1/os/{name}/kernel-consent" => (StatusCode::NOT_FOUND, "not_found"),
+                path if path.starts_with("/api/v1/host/knowledge/") => {
+                    (StatusCode::FORBIDDEN, "host_authority_required")
+                }
+                _ => (StatusCode::FORBIDDEN, "forbidden"),
+            };
+            let request = Request::builder()
+                .method(method)
+                .uri(example(template))
+                .header(header::AUTHORIZATION, "Bearer testtoken")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"workspace_id":"w","attachment_id":"a","principal_id":"p","sidecar_generation":"g"}"#))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status, "{method} {template}");
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(json["error"]["code"], code, "{method} {template}");
+        }
+    }
 }

@@ -29,7 +29,8 @@ use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use crate::server::AppState;
-use agent24_attach::attached::{self, RegisterError, RegisterOutcome};
+use agent24_attach::attached::{self, AdmitRefusal, RegisterError, RegisterOutcome};
+use agent24_components::identity::{Conflict, IdentityDirectory, Origin};
 
 /// Set by the capabilities middleware when service mode consumed a presence
 /// grant for `POST /api/v1/attached`. The `Option` is the §3.5 widening
@@ -90,8 +91,40 @@ pub(crate) async fn post_attached_at(
     // socket to a name, is the one place that sees both worlds live and
     // rejects the clash then, as a fallback to this check rather than a
     // replacement for it.
+    //
+    // The identity directory decides first (COMPONENT-SPEC-v1 甲.4): an id
+    // reserved for another origin (an embedded lock, a same-repository package,
+    // a desktop-reported component, the kernel) is never an attached module; an
+    // id reserved for an attached module is claimed by this registration, with
+    // the manifest's `provides` held to the reserved list; a capability id
+    // another identity owns is refused; an id another instance holds is taken.
+    // The report snapshot stays as the second source, for the names the directory
+    // does not record: a refused package and a compiled-in module.
     let reports = state.late_board.reports(&state.os_reports);
-    let name_taken = |name: &str| reports.iter().any(|r| r.name == name);
+    let admit = |name: &str, digest: &str, provides: &[String]| {
+        let origin = Origin::Attach {
+            manifest_digest: digest.to_owned(),
+        };
+        match state.identity.admit(name, &origin, provides) {
+            Ok(()) if reports.iter().any(|r| r.name == name) => Err(AdmitRefusal::Taken),
+            Ok(()) => Ok(()),
+            Err(Conflict::AlreadyClaimed) => Err(AdmitRefusal::Taken),
+            Err(conflict) => {
+                tracing::warn!(name, ?conflict, "attached registration refused");
+                Err(AdmitRefusal::Reserved(match &conflict {
+                    Conflict::CapabilityNotOwned { capability }
+                    | Conflict::McpPrefix { capability } => format!(
+                        "module {name:?} may not declare capability {capability:?}: it is \
+                         reserved for another module or outside what this module's reserved \
+                         identity may own"
+                    ),
+                    _ => format!(
+                        "module name {name:?} is reserved for a module that is not attached"
+                    ),
+                }))
+            }
+        }
+    };
     let consent = match &confirmed {
         // Service mode: the consumed grant's scope is the whole confirmation.
         Some(PresenceConfirmed(Some(shown))) => attached::RelaxConsent::Exactly(shown),
@@ -99,8 +132,9 @@ pub(crate) async fn post_attached_at(
         None if body.allow_relax => attached::RelaxConsent::Any,
         None => attached::RelaxConsent::None,
     };
-    match attached::register_with(path, &body.manifest, consent, name_taken, |change| {
+    match attached::register_with(path, &body.manifest, consent, admit, |change| {
         state.attach_registry.on_change(change);
+        record_identity(&state.identity, change);
     }) {
         Ok(RegisterOutcome::Created(resp)) => (StatusCode::CREATED, Json(resp)).into_response(),
         Ok(RegisterOutcome::Rotated { response, .. }) => {
@@ -126,6 +160,35 @@ pub(crate) async fn post_attached_at(
     }
 }
 
+/// Mirror a committed registry change into the identity directory: a
+/// registration claims its name, a revocation gives it up.
+fn record_identity(identity: &IdentityDirectory, change: &attached::Change<'_>) {
+    match change {
+        attached::Change::Registered {
+            name,
+            manifest,
+            manifest_digest,
+            ..
+        } => {
+            let origin = Origin::Attach {
+                manifest_digest: (*manifest_digest).to_owned(),
+            };
+            if let Err(conflict) = identity.claim(name, origin, &attached::provided_ids(manifest)) {
+                tracing::warn!(name, ?conflict, "attached module did not claim its name");
+            }
+        }
+        attached::Change::Revoked { name } => {
+            identity.release(
+                name,
+                &Origin::Attach {
+                    manifest_digest: String::new(),
+                },
+            );
+        }
+        attached::Change::Disabled { .. } => {}
+    }
+}
+
 pub async fn delete_attached(state: State<AppState>, name: AxumPath<String>) -> Response {
     let Some(path) = attached::config_path() else {
         return error_response(
@@ -143,7 +206,8 @@ async fn delete_attached_at(
     path: &Path,
 ) -> Response {
     match attached::revoke(path, &name, |change| {
-        state.attach_registry.on_change(change)
+        state.attach_registry.on_change(change);
+        record_identity(&state.identity, change);
     }) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => error_response(
@@ -448,6 +512,217 @@ mod tests {
         .await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         assert_eq!(body_json(r).await["error"]["code"], "invalid_manifest");
+    }
+
+    /// Every identity reserved for an origin other than attach refuses an
+    /// attached registration and writes nothing. The ids come from the
+    /// directory; the list below only checks that none of the names protected
+    /// before the directory existed fell out of it.
+    #[tokio::test]
+    async fn every_reserved_identity_refuses_attachment_and_writes_nothing() {
+        use agent24_components::identity::OriginKind;
+        let state = crate::server::tests::state().await;
+        let reserved: Vec<String> = state
+            .identity
+            .all_reserved()
+            .filter(|entry| entry.origin.kind() != OriginKind::Attach)
+            .map(|entry| entry.id.clone())
+            .collect();
+        for name in [
+            "idoris",
+            "hyphae",
+            "documents",
+            "knowledge",
+            "open-design",
+            "weknora-lite",
+            "ark",
+        ] {
+            assert!(reserved.iter().any(|id| id == name), "{name}");
+        }
+        for name in &reserved {
+            let path = tmp_path();
+            let r = post_attached_at(
+                State(state.clone()),
+                req(serde_json::json!({"manifest": manifest(name)})),
+                &path,
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{name}");
+            assert_eq!(
+                body_json(r).await["error"]["code"],
+                "invalid_manifest",
+                "{name}"
+            );
+            assert!(!path.exists(), "{name}");
+            assert!(state.identity.claimed(name).is_none(), "{name}");
+        }
+        // Control: an id nobody reserved registers, is written and holds its name.
+        let path = tmp_path();
+        let r = post_attached_at(
+            State(state.clone()),
+            req(serde_json::json!({"manifest": manifest("qux")})),
+            &path,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        assert!(path.exists());
+        assert_eq!(
+            state.identity.claimed("qux").unwrap().origin.kind(),
+            OriginKind::Attach
+        );
+    }
+
+    /// The manifest AgentEar registers today (its `assets/agent24/domain-os.yml`
+    /// without the comments): no `provides`.
+    const REAL_SHAPE: &str = "name: agentear\nversion: \"2\"\n\
+        route_namespace: /api/v1/agentear\nevent_module: agentear\n\
+        data_dir: ~/.agent24/os/agentear/\nimpl_kind: attached_process\n\
+        kernel_capabilities: [events, models, assistant]\nmodel_access: local_only\n\
+        host_commands: [speak, stop_playback]\n";
+
+    async fn register(state: &AppState, manifest: &str) -> (StatusCode, serde_json::Value) {
+        let path = tmp_path();
+        let r = post_attached_at(
+            State(state.clone()),
+            req(serde_json::json!({"manifest": manifest, "allow_relax": true})),
+            &path,
+        )
+        .await;
+        let status = r.status();
+        let body = if status == StatusCode::CREATED {
+            serde_json::Value::Null
+        } else {
+            assert!(!path.exists(), "a refused registration writes nothing");
+            body_json(r).await
+        };
+        (status, body)
+    }
+
+    /// `locks/expected/` reserves one id for an attached module (COMPONENT-SPEC-v1
+    /// 甲.7 J-8). Its registration claims the reserved identity whether or not
+    /// the manifest declares the reserved capability: the reserved `provides` is
+    /// an upper bound, not a requirement.
+    #[tokio::test]
+    async fn the_attached_module_claims_its_reserved_identity() {
+        use agent24_components::identity::OriginKind;
+        for (manifest, provides) in [
+            (REAL_SHAPE.to_owned(), vec![]),
+            (
+                format!("{REAL_SHAPE}provides: [{{id: speech-out}}]\n"),
+                vec!["speech-out".to_owned()],
+            ),
+        ] {
+            let state = crate::server::tests::state().await;
+            let entry = state.identity.reserved("agentear").expect("reserved");
+            assert_eq!(entry.origin.kind(), OriginKind::Attach);
+            assert_eq!(entry.provides, ["speech-out"]);
+            let (status, body) = register(&state, &manifest).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let claim = state.identity.claimed("agentear").expect("claimed");
+            assert_eq!(claim.origin.kind(), OriginKind::Attach);
+            assert_eq!(claim.provides, provides);
+        }
+    }
+
+    /// The other side of the reservation. Under that id another form is refused;
+    /// the module itself may not declare a capability outside its reserved list
+    /// (甲.4: a capability outside the reserved identity is a conflict, refused at
+    /// registration); and another attached module may not declare the reserved
+    /// capability (it belongs to the reserved identity).
+    #[tokio::test]
+    async fn the_reservation_for_an_attached_module_binds_everyone_else() {
+        let state = crate::server::tests::state().await;
+        for origin in [
+            Origin::Package {
+                dir_name: "agentear".to_owned(),
+            },
+            Origin::Resident,
+        ] {
+            assert_eq!(
+                state.identity.admit("agentear", &origin, &[]),
+                Err(Conflict::OriginMismatch),
+                "{origin:?}"
+            );
+        }
+
+        let wider = format!("{REAL_SHAPE}provides: [{{id: speech-out}}, {{id: speech-in}}]\n");
+        let (status, body) = register(&state, &wider).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "invalid_manifest");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("speech-in"),
+            "{body}"
+        );
+        assert!(state.identity.claimed("agentear").is_none());
+
+        let other = format!("{}provides: [{{id: speech-out}}]\n", manifest("qux"));
+        let (status, body) = register(&state, &other).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], "invalid_manifest");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("speech-out"),
+            "{body}"
+        );
+        assert!(state.identity.claimed("qux").is_none());
+        // Control: the same module with a capability nobody reserved registers.
+        let own = format!("{}provides: [{{id: qux-talk}}]\n", manifest("qux"));
+        let (status, body) = register(&state, &own).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(
+            state.identity.claimed("qux").unwrap().provides,
+            ["qux-talk"]
+        );
+    }
+
+    /// One id, one instance, across forms: a package that holds the name makes
+    /// the attached registration 409; an attached module that holds it makes the
+    /// package a conflict, until the registration is deleted.
+    #[tokio::test]
+    async fn a_second_instance_of_an_id_is_refused_across_forms() {
+        let package = |dir: &str| Origin::Package {
+            dir_name: dir.to_owned(),
+        };
+        let state = crate::server::tests::state().await;
+        state.identity.claim("foo", package("foo"), &[]).unwrap();
+        let path = tmp_path();
+        let r = post_attached_at(
+            State(state.clone()),
+            req(serde_json::json!({"manifest": manifest("foo")})),
+            &path,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
+        assert_eq!(body_json(r).await["error"]["code"], "name_taken");
+        assert!(!path.exists());
+
+        let r = post_attached_at(
+            State(state.clone()),
+            req(serde_json::json!({"manifest": manifest("bar")})),
+            &path,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::CREATED);
+        assert_eq!(
+            state.identity.claim("bar", package("bar"), &[]),
+            Err(Conflict::AlreadyClaimed)
+        );
+        // The module itself registering again is a rotation, not a conflict.
+        let r = post_attached_at(
+            State(state.clone()),
+            req(serde_json::json!({"manifest": manifest("bar")})),
+            &path,
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let r = delete_attached_at(State(state.clone()), AxumPath("bar".to_owned()), &path).await;
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        assert_eq!(state.identity.claim("bar", package("bar"), &[]), Ok(()));
     }
 
     #[tokio::test]

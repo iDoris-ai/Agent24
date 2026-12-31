@@ -7,7 +7,7 @@ use super::{StartupMode, build_router_with_modules, guard_host_origin, serve_ste
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "startup options include both enrollment and injected iDoris dependencies"
+    reason = "startup options include enrollment and readiness switches"
 )]
 pub async fn serve(
     port: u16,
@@ -17,26 +17,17 @@ pub async fn serve(
     enroll_endpoint: bool,
     ready_omit_token: bool,
     cancel: CancellationToken,
-    idoris_dependencies: Option<agent24_idoris::managed_idoris::ManagedDependencies>,
 ) -> Result<(), std::io::Error> {
     let startup = std::time::Instant::now();
     tracing::debug!(ephemeral, "startup: serve");
-    let (
-        mode,
-        module_grants,
-        mut host_ready,
-        params,
-        mut config_warnings,
-        shutdown,
-        idoris_root,
-        idoris_install_root,
-    ) = serve_steps::install_shutdown_controller(
-        auth_mode,
-        host_bootstrap_stdio,
-        enroll_endpoint,
-        ephemeral,
-        &cancel,
-    )?;
+    let (mode, module_grants, mut host_ready, params, mut config_warnings, shutdown) =
+        serve_steps::install_shutdown_controller(
+            auth_mode,
+            host_bootstrap_stdio,
+            enroll_endpoint,
+            ephemeral,
+            &cancel,
+        )?;
     let _singleton = serve_steps::acquire_singleton(ephemeral)?;
     let mut phases = serve_steps::start_phase("run_marker_and_credentials", startup);
     let (evidence, marker) = serve_steps::install_run_marker(ephemeral, &mut config_warnings);
@@ -68,42 +59,16 @@ pub async fn serve(
         return crate::docked_startup::serve_docked(launch, docking).await;
     }
 
-    let (
-        store,
-        workspace,
-        router,
-        managed_idoris,
-        idoris_unavailable,
-        idoris_host,
-        idoris_stopping,
-    ) = serve_steps::open_store_workspace_and_idoris(
-        ephemeral,
-        idoris_root,
-        idoris_install_root,
-        &idoris_dependencies,
-        &cancel,
-        &mut phases,
-    )
-    .await?;
+    let (store, workspace, router, gateway_registry) =
+        serve_steps::open_store_workspace_and_router(ephemeral, &mut phases).await?;
     let (guardian, memory_base, memory) =
         serve_steps::open_guardian_and_memory(ephemeral, &router, &cancel, &mut phases).await;
     phases.phase("model_configuration");
-    let persisted_daily = if let Some(kv) = &memory_base {
-        let saved = crate::default_model::apply_saved(&router, kv).await;
-        let seed_router = router.clone();
-        let seed_kv = kv.clone();
-        let seed_host = idoris_host.clone();
-        tokio::spawn(async move {
-            crate::default_model::seed_from_idoris(seed_router, seed_kv, seed_host).await;
-        });
-        saved
-    } else {
-        None
-    };
-    // Read the persisted default before automatic bootstrap. The spawn does
-    // not block the listener.
-    serve_steps::arm_core_bootstrap(ephemeral, persisted_daily, idoris_host.as_ref(), &router)
-        .await;
+    // The saved default is what a model-less request names on a direct path;
+    // through the gateway the daily role's binding decides (SW-4).
+    if let Some(kv) = &memory_base {
+        crate::default_model::apply_saved(&router, kv).await;
+    }
     // Captured before `memory` moves into the run loop. The background task
     // installs into this same slot, so the breaker stays on the one retriever.
     let embed_backfill = memory
@@ -141,9 +106,6 @@ pub async fn serve(
         &evidence,
         &state_dir,
         knowledge_host,
-        managed_idoris,
-        idoris_host,
-        idoris_unavailable,
         capability_store,
         mode,
         mcp_roster,
@@ -192,11 +154,13 @@ pub async fn serve(
     // Built before the shutdown task so that task owns stopping them from the start.
     let resident_components = Arc::new(crate::component_lifecycle::registry(&state_dir));
     state.resident_components = Arc::clone(&resident_components);
+    // From now on the model gateway source finds its provider in this registry.
+    let _ = gateway_registry.set(Arc::clone(&resident_components));
+    let scheduled_components = Arc::clone(&resident_components);
     let (attach_registry_cell, comm_daemon_slot, stopping) = serve_steps::spawn_ordered_shutdown(
         &shutdown,
         &host,
         ephemeral,
-        idoris_stopping,
         marker,
         resident_components,
     );
@@ -315,6 +279,17 @@ pub async fn serve(
         return Ok(());
     };
     crate::component_activation::spawn_after_ready(&host, warmup_store, cancel.clone());
+    // Lock-run components start by their declared `start`, never before this line.
+    // SW-4 migration (SW-7 removes it): a resident process the previous release
+    // recorded under the user's home is stopped first, off the ready path.
+    let legacy_home = (!ephemeral).then(|| std::env::var_os("HOME")).flatten();
+    let after_ready_cancel = cancel.clone();
+    tokio::spawn(async move {
+        if let Some(home) = legacy_home {
+            crate::legacy_resident_stop::stop_previous(std::path::Path::new(&home)).await;
+        }
+        crate::component_lifecycle::spawn_after_ready(&scheduled_components, after_ready_cancel);
+    });
     // After the ready line. Awaiting the probe here would hold startup on the
     // embedding server (cold load, or a connection that never answers).
     if let (Some(backfill), Some(model_router)) = (embed_backfill, model_router) {

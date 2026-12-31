@@ -1,6 +1,6 @@
 // KB-LITE-02 (Loop 9, 3b): WeKnora Lite's managed mode under SidecarManager.
 // The manager owns start, readiness, health, stop and process-tree reaping
-// (same as Open Design, open-design-sidecar.ts); this file supplies the Lite
+// (process-group control in process-group-tree.ts); this file supplies the Lite
 // specifics: how `WeKnora-lite --managed` is spawned, the handshake it writes
 // back (protocol 2, WeKnora#180), and what "ready" means.
 //
@@ -20,7 +20,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 
-import { PosixProcessGroupTree, type KillFn } from './open-design-sidecar'
+import { PosixProcessGroupTree, type KillFn } from './process-group-tree'
 import type {
   SidecarChild,
   SidecarHealth,

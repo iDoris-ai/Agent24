@@ -313,6 +313,16 @@ impl ToolCardSource {
         }
     }
 
+    /// Whether the module's manifest declares this tool anything but
+    /// `risk: read`: the summary's `writable` is made from that declaration
+    /// alone ([`agent24_policy::tool_summary::module_tool_summary`]), empty
+    /// for `read` only. Unlike [`Self::risk`], the host's gate does not
+    /// enter it.
+    #[must_use]
+    pub fn declares_write(&self) -> bool {
+        self.summary.writable.is_some()
+    }
+
     /// What the tool's dispatch is gated with: this card's fingerprint and
     /// version, the running package's identity read per lookup (§2.2).
     pub fn gate_request(&self) -> agent24_policy::consent_gate::ConsentGateRequest {
@@ -324,10 +334,6 @@ impl ToolCardSource {
             risk: self.risk(),
             org_restricted: false,
             source_restricted: false,
-            // The host has no verified reversible-draft semantics for this
-            // path yet, so the L-APPR-5 draft exception never applies here.
-            reversible_draft_declared: false,
-            draft_verification: None,
             current_artifact: None,
         }
     }

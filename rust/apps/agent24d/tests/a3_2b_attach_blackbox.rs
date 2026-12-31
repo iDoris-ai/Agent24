@@ -1053,45 +1053,61 @@ fn c4_name_clashes_with_a_package_both_directions() {
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["error"]["code"], "name_taken");
 
+    // A second attached module, under a name no identity reserves, for
+    // direction 2 below.
+    register_ok(&d, &attach_manifest("qux", &["events"], None));
+
     reconnected.command(serde_json::json!({"op": "close"}));
     stop(d);
 
-    // §5.4, direction 2: install a SECOND package, itself named `agentear`
-    // (a DIFFERENT directory — a package's identity comes from its manifest's
-    // `name:`, not its directory) — the same name the very first
-    // `register_ok` above already attached. A restart is required either way
-    // (a fresh catalogue discovery pass): the package must mount `Refused`
-    // with the A3-2b reason, never silently steal the name.
-    let agentear_pkg_dir = home.path().join(".agent24/packages/agentear-pkg");
-    std::fs::create_dir_all(&agentear_pkg_dir).unwrap();
-    std::fs::write(
-        agentear_pkg_dir.join("domain-os.yml"),
-        "name: agentear\nversion: \"0.1.0\"\nroute_namespace: /api/v1/agentear\n\
-         event_module: agentear\ndata_dir: ~/.agent24/os/agentear/\n\
-         kernel_capabilities: []\nimpl_kind: out_of_process_provider\n\
-         spawn:\n  command: bin/launch\n",
-    )
-    .unwrap();
-    agent24_os_packages::test_support::seal_python_argv(
-        &agentear_pkg_dir,
-        &["python3", "-I", "-S", "-c", "import time; time.sleep(60)"],
-    )
-    .unwrap();
+    // §5.4, direction 2: install a SECOND package, itself named like an
+    // attached module (a DIFFERENT directory — a package's identity comes from
+    // its manifest's `name:`, not its directory). A restart is required either
+    // way (a fresh catalogue discovery pass): the package must mount `Refused`,
+    // never silently steal the name. `qux` is refused with the A3-2b reason
+    // (the name is held by an attached registration); `agentear` is refused one
+    // step earlier, because that id is reserved for an attached module
+    // (COMPONENT-SPEC-v1 甲.4, J-8).
+    let cases = [
+        ("qux", "registered as an attached module".to_owned()),
+        (
+            "agentear",
+            "the package name \"agentear\" is reserved for another module".to_owned(),
+        ),
+    ];
+    for (name, _) in &cases {
+        let pkg_dir = home.path().join(format!(".agent24/packages/{name}-pkg"));
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("domain-os.yml"),
+            format!(
+                "name: {name}\nversion: \"0.1.0\"\nroute_namespace: /api/v1/{name}\n\
+                 event_module: {name}\ndata_dir: ~/.agent24/os/{name}/\n\
+                 kernel_capabilities: []\nimpl_kind: out_of_process_provider\n\
+                 spawn:\n  command: bin/launch\n"
+            ),
+        )
+        .unwrap();
+        agent24_os_packages::test_support::seal_python_argv(
+            &pkg_dir,
+            &["python3", "-I", "-S", "-c", "import time; time.sleep(60)"],
+        )
+        .unwrap();
+    }
 
     let d2 = start(home.path(), &[]);
     let (status, os_list) = get(d2.port, &d2.token, "/api/v1/os");
     assert_eq!(status, 200);
-    let agentear_pkg = os_list["modules"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["name"] == "agentear")
-        .unwrap_or_else(|| panic!("agentear missing from {os_list}"));
-    assert_eq!(agentear_pkg["state"], "refused", "{agentear_pkg}");
-    assert_eq!(
-        agentear_pkg["detail"], "registered as an attached module",
-        "{agentear_pkg}"
-    );
+    for (name, detail) in &cases {
+        let pkg = os_list["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == *name)
+            .unwrap_or_else(|| panic!("{name} missing from {os_list}"));
+        assert_eq!(pkg["state"], "refused", "{pkg}");
+        assert_eq!(pkg["detail"], detail.as_str(), "{pkg}");
+    }
     stop(d2);
 }
 
@@ -1308,10 +1324,14 @@ while True:
             out = b'{"error":{"message":"no embeddings","type":"not_found"}}'
             conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: %d\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n%s" % (len(out), out))
             continue
-        # Health and inventory are not chat. Logging them would inflate
+        # Roles and inventory are not chat. Logging them would inflate
         # request_count, and hanging them would freeze the call before chat.
-        if request_line.startswith("GET /health"):
-            out = b'{"service":"idoris","version":"0.5.0-fixture","contract_version":"__CONTRACT__","instance_id":"stub","dev_no_key_enabled":false}'
+        if request_line.startswith("GET /admin/api/v1/roles"):
+            out = json.dumps([
+                {"role": "daily", "aliases": ["stub/daily"], "bound_model": model_id},
+                {"role": "deep", "aliases": ["stub/deep"], "bound_model": model_id},
+                {"role": "embed", "aliases": ["stub/embed"], "bound_model": None},
+            ]).encode()
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n%s" % (len(out), out))
             continue
         if request_line.startswith("GET /v1/models"):
@@ -1381,15 +1401,9 @@ impl Stub {
 
 fn start_stub(control_dir: &Path, model_id: &str) -> Stub {
     std::fs::create_dir_all(control_dir).unwrap();
-    let script = STUB_SCRIPT.replace(
-        "__CONTRACT__",
-        agent24_idoris::IdorisLock::embedded()
-            .tested_contract_version
-            .as_str(),
-    );
     let mut child = Command::new("python3")
         .args(["-I", "-S", "-c"])
-        .arg(script)
+        .arg(STUB_SCRIPT)
         .arg(control_dir)
         .arg(model_id)
         .env_clear()

@@ -139,7 +139,13 @@ mod tests {
             let (method, path, body, canonical) = late_package_request(kind, name).unwrap();
             assert_eq!(canonical, name);
             assert_eq!(body, b"{}");
-            let (ep, hit) = stub("200 OK", response);
+            let (mut ep, hit) = stub("200 OK", response);
+            if matches!(kind, LatePackage::Install) {
+                ep.session = Some(Box::new(crate::enroll::Session::for_test(
+                    tokio::net::UnixStream::pair().unwrap().0,
+                )));
+            }
+            let token = ep.token().to_owned();
             let reply =
                 send_elevating(&ep, method, &path, Some(body), Duration::from_secs(5), true)
                     .await
@@ -149,7 +155,7 @@ mod tests {
             assert_eq!(raw.lines().next().unwrap(), line);
             assert!(
                 raw.to_ascii_lowercase()
-                    .contains("authorization: bearer test-host")
+                    .contains(&format!("authorization: bearer {token}"))
             );
             assert!(
                 raw.to_ascii_lowercase()
@@ -157,7 +163,7 @@ mod tests {
             );
             assert_eq!(raw.split_once("\r\n\r\n").unwrap().1, "{}");
             let value = reply.json::<Value>().await.unwrap();
-            consume_late_package(kind, canonical, &value).unwrap();
+            consume_late_package(kind, &canonical, &value).unwrap();
         }
     }
 
@@ -171,27 +177,24 @@ mod tests {
     }
 
     #[test]
-    fn a_name_outside_the_four_packages_builds_no_request() {
-        for name in ["sin90", "documents", "email", "forms"] {
-            assert_eq!(bundled_os_name(name).unwrap(), name);
-        }
-        for name in [
-            "",
-            "other",
-            "SIN90",
-            "sin90 ",
-            "documents/../email",
-            "sin90/adopt",
-            "..",
-            "email/bundled-install",
-            "forms?x=1",
+    fn a_valid_module_name_builds_its_path_and_anything_else_builds_no_request() {
+        for (name, adopt, install) in [
+            (
+                "some-pkg_2",
+                "/api/v1/os/some-pkg_2/adopt",
+                "/api/v1/os/some-pkg_2/bundled-install",
+            ),
+            ("x", "/api/v1/os/x/adopt", "/api/v1/os/x/bundled-install"),
         ] {
+            let (_, path, _, canonical) = late_package_request(LatePackage::Adopt, name).unwrap();
+            assert_eq!((path.as_str(), canonical.as_str()), (adopt, name));
+            let (_, path, _, _) = late_package_request(LatePackage::Install, name).unwrap();
+            assert_eq!(path, install);
+        }
+        for name in ["", "a/../b", "UPPER", "pkg ", "pkg/adopt", "..", "pkg?x=1"] {
             for kind in [LatePackage::Adopt, LatePackage::Install] {
                 let err = late_package_request(kind, name).unwrap_err();
-                assert!(
-                    err.contains("sin90, documents, email, forms"),
-                    "{name}: {err}"
-                );
+                assert!(err.contains("module name"), "{name}: {err}");
             }
         }
         assert!(Cli::try_parse_from(["agent24", "os", "adopt"]).is_err());
@@ -534,12 +537,13 @@ mod tests {
     }
 
     #[test]
-    fn os_command_is_unavailable_without_daemon_elevation_support() {
-        let result = Cli::try_parse_from(["agent24", "os", "command", "agentear", "speak"]);
-        assert_eq!(
-            result.err().map(|e| e.kind()),
-            Some(clap::error::ErrorKind::InvalidSubcommand)
-        );
+    fn os_command_defaults_to_an_empty_object() {
+        assert!(matches!(
+            parsed_os(&["command", "agentear", "speak"]),
+            OsAction::Command { name, command, body }
+                if name == "agentear" && command == "speak" && body == "{}"
+        ));
+        assert!(Cli::try_parse_from(["agent24", "os", "command", "agentear"]).is_err());
     }
 
     #[test]
@@ -608,6 +612,152 @@ mod tests {
                 .collect()
         });
         (base, hits)
+    }
+
+    #[tokio::test]
+    async fn components_content_cli_uses_the_generic_routes() {
+        let (base, hits) = stub_sequence(vec![
+            ("200 OK", r#"{"items":[]}"#),
+            (
+                "202 Accepted",
+                r#"{"download":{"item":"item-1","received_bytes":1,"total_bytes":2}}"#,
+            ),
+            ("200 OK", r#"{"items":[{"id":"item-1","installed":true}]}"#),
+            ("200 OK", r#"{"items":[]}"#),
+            ("200 OK", r#"{"items":[]}"#),
+        ]);
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: None,
+        };
+        for args in [
+            "list demo --json",
+            "download demo item-1",
+            "cancel demo item-1",
+            "remove demo item-1",
+        ] {
+            let cli = Cli::try_parse_from(
+                ["agent24", "components", "content"]
+                    .into_iter()
+                    .chain(args.split_whitespace()),
+            )
+            .unwrap();
+            let Command::Components {
+                action: ComponentsAction::Content { action, json },
+            } = cli.command
+            else {
+                panic!()
+            };
+            component_content::execute(&ep, action, json).await.unwrap();
+        }
+        let requests = hits.join().unwrap();
+        for (request, expected) in requests.iter().zip([
+            "GET /api/v1/components/demo/content ",
+            "POST /api/v1/components/demo/content/item-1/download ",
+            "GET /api/v1/components/demo/content ",
+            "POST /api/v1/components/demo/content/item-1/cancel ",
+            "DELETE /api/v1/components/demo/content/item-1 ",
+        ]) {
+            assert!(request.starts_with(expected), "{request}");
+        }
+        for bad in [
+            ["remove", "demo", "../other"],
+            ["remove", "../other", "item-1"],
+            ["download", "Demo", "item-1"],
+        ] {
+            let args = ["agent24", "components", "content"].into_iter().chain(bad);
+            assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn components_ensure_cli_posts_the_lease_and_release() {
+        let (base, hits) = stub_sequence(vec![
+            (
+                "200 OK",
+                r#"{"id":"demo","state":"starting","started":true,"lease":"l1","lease_ttl_seconds":150}"#,
+            ),
+            ("200 OK", r#"{"id":"demo","state":"ready","started":false}"#),
+        ]);
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: None,
+        };
+        for args in ["demo --json", "demo --lease l1 --release"] {
+            let cli = Cli::try_parse_from(
+                ["agent24", "components", "ensure"]
+                    .into_iter()
+                    .chain(args.split_whitespace()),
+            )
+            .unwrap();
+            let Command::Components {
+                action:
+                    ComponentsAction::Ensure {
+                        id,
+                        lease,
+                        release,
+                        json,
+                    },
+            } = cli.command
+            else {
+                panic!()
+            };
+            component_content::ensure(&ep, &id, lease.as_deref(), release, json)
+                .await
+                .unwrap();
+        }
+        let requests = hits.join().unwrap();
+        assert!(requests[0].starts_with("POST /api/v1/components/demo/ensure "));
+        assert!(requests[1].starts_with("POST /api/v1/components/demo/ensure "));
+        // The stub keeps only the request head: the body is told by its length, `{}`
+        // and `{"lease":"l1","release":true}`.
+        for (request, length) in requests.iter().zip([2, 29]) {
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains(&format!("content-length: {length}\r\n")),
+                "{request}"
+            );
+        }
+        for bad in [
+            vec!["Demo"],
+            vec!["demo", "--release"],
+            vec!["demo", "--lease", "Not A Lease"],
+        ] {
+            let args = ["agent24", "components", "ensure"]
+                .into_iter()
+                .chain(bad.clone());
+            assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn components_discover_cli_posts_to_the_discover_route() {
+        let (base, hits) = stub_sequence(vec![(
+            "202 Accepted",
+            r#"{"id":"mcp-files","state":"starting","started":true}"#,
+        )]);
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: None,
+        };
+        let cli = Cli::try_parse_from(["agent24", "components", "discover", "mcp-files"]).unwrap();
+        let Command::Components {
+            action: ComponentsAction::Discover { id, json },
+        } = cli.command
+        else {
+            panic!()
+        };
+        component_content::discover(&ep, &id, json).await.unwrap();
+        let requests = hits.join().unwrap();
+        assert!(requests[0].starts_with("POST /api/v1/components/mcp-files/discover "));
+        assert!(Cli::try_parse_from(["agent24", "components", "discover", "Mcp_Files"]).is_err());
     }
 
     /// R-43 review 1: in service mode the daemon answers `presence_required`; the
@@ -683,7 +833,6 @@ mod tests {
         let error = resident_daemon(None).err().unwrap();
         assert!(error.contains("daemon not running"), "{error}");
         for (action, route) in [
-            ("install", "/api/v1/components/ark/install"),
             ("start", "/api/v1/components/ark/start"),
             ("stop", "/api/v1/components/ark/stop"),
         ] {
@@ -700,12 +849,97 @@ mod tests {
                 (reqwest::Method::POST, route, true)
             );
         }
-        let Command::Components { action } = Cli::try_parse_from(["agent24", "components", "list"])
-            .unwrap()
-            .command
-        else {
-            panic!()
+        // `install` is not a one-shot call: it is followed (see the test below).
+        for args in [&["list"][..], &["install", "ark"]] {
+            let argv = ["agent24", "components"].iter().chain(args);
+            let Command::Components { action } = Cli::try_parse_from(argv).unwrap().command else {
+                panic!()
+            };
+            assert!(component_request(&action).is_none());
+        }
+    }
+
+    /// `components install` asks once and then follows the component's row in the list
+    /// until it is no longer `installing`; the progress line reads the row's progress.
+    #[tokio::test]
+    async fn component_install_follows_the_row_until_it_ends() {
+        let (base, hits) = stub_sequence(vec![
+            (
+                "202 Accepted",
+                r#"{"id":"demo","version":"v1.2.3","state":"installing","progress":{"phase":"downloading","total_bytes":2097152}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"components":[{"id":"demo","state":"installing","progress":{"phase":"downloading","received_bytes":1048576,"total_bytes":2097152}}]}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"components":[{"id":"demo","state":"installing","progress":{"phase":"verifying"}}]}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"components":[{"id":"other","state":"absent"},{"id":"demo","version":"v1.2.3","state":"installed"}]}"#,
+            ),
+        ]);
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: None,
         };
-        assert!(component_request(&action).is_none());
+        let row = follow_install(&ep, "demo").await.unwrap();
+        assert_eq!(
+            (row["id"].as_str(), row["state"].as_str()),
+            (Some("demo"), Some("installed"))
+        );
+        let requests = hits.join().unwrap();
+        assert!(
+            requests[0].starts_with("POST /api/v1/components/demo/install "),
+            "{}",
+            requests[0]
+        );
+        for request in &requests[1..] {
+            assert!(request.starts_with("GET /api/v1/components "), "{request}");
+        }
+        let line = |row: &str| install_progress_line(&serde_json::from_str(row).unwrap());
+        assert_eq!(
+            line(
+                r#"{"progress":{"phase":"downloading","received_bytes":1048576,"total_bytes":2097152}}"#
+            ),
+            "downloading 1.0/2.0 MB"
+        );
+        assert_eq!(line(r#"{"progress":{"phase":"unpacking"}}"#), "unpacking");
+        assert_eq!(line(r#"{"state":"installing"}"#), "installing");
+    }
+
+    /// The same progress for the stall time: stop waiting, and say how to look again.
+    /// A row whose progress moves is followed on.
+    #[tokio::test]
+    async fn component_install_stops_waiting_when_the_progress_stalls() {
+        let same = r#"{"components":[{"id":"demo","state":"installing","progress":{"phase":"downloading","received_bytes":1,"total_bytes":9}}]}"#;
+        let mut responses = vec![(
+            "202 Accepted",
+            r#"{"id":"demo","state":"installing","progress":{"phase":"downloading"}}"#,
+        )];
+        responses.extend(std::iter::repeat_n(("200 OK", same), 12));
+        let (base, _hits) = stub_sequence(responses);
+        let ep = Endpoint {
+            base,
+            token: String::new(),
+            child: None,
+            session: None,
+        };
+        let started = std::time::Instant::now();
+        let err = follow_install_every(
+            &ep,
+            "demo",
+            Duration::from_millis(20),
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("may still be installing demo"), "{err}");
+        assert!(err.contains("agent24 components list"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

@@ -115,10 +115,7 @@ fn constant_is_a_well_formed_team_id() {
 
 #[test]
 fn component_locks_name_the_constant() {
-    for lock in [
-        "rust/crates/agent24-comm/hyphae.lock.json",
-        "rust/crates/agent24-idoris/idoris.lock.json",
-    ] {
+    for lock in ["locks/hyphae.lock.json", "locks/idoris.lock.json"] {
         let json: serde_json::Value = serde_json::from_str(&read(lock)).unwrap();
         let id = json["signing"]["macos_team_id"]
             .as_str()

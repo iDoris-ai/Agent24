@@ -38,7 +38,7 @@ const MAX_LIST_LIMIT: usize = 200;
 /// startup; see `open_memory_base`). A missing memory base is a daemon
 /// configuration fact, not something about the specific assertion or setting
 /// being asked for.
-fn memory_ctx(state: &AppState) -> Option<(KvStore, String)> {
+pub(crate) fn memory_ctx(state: &AppState) -> Option<(KvStore, String)> {
     match (state.memory_kv.clone(), state.memory_owner.clone()) {
         // An empty owner is treated the same as "no memory": every store
         // call below is owner-scoped SQL, and a blank owner is not a real
@@ -458,8 +458,8 @@ mod tests {
 
     #[tokio::test]
     async fn put_settings_with_a_malformed_body_uses_the_error_envelope_review_low() {
-        let (state, _kv) = state_with_memory("owner-bad-body").await;
-        let token = state.token.to_string();
+        let (mut state, _kv) = state_with_memory("owner-bad-body").await;
+        let token = crate::server::tests::enable_test_host(&mut state);
         let res = router(state)
             .oneshot(
                 Request::builder()
