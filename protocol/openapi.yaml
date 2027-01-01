@@ -5710,6 +5710,12 @@ components:
           description: "Open enum: ok | missing | unknown | not_checked."
         restart_required:
           type: boolean
+        dev:
+          type: boolean
+          description: >-
+            Installed with `agent24 os install --dev`: not signature-checked,
+            for local development only. Taken from the kernel's own install
+            record, never from the package. Absent from older daemons (false).
         operations:
           description: >-
             Operations the module manifest declares (COMPONENT-SPEC-v1 甲.6 #8).
@@ -6695,15 +6701,6 @@ components:
             run has no Knowledge binding. What the run's Knowledge tools did,
             told from its stored tool calls, never from the answer's text: an
             answer may name sources the run never read.
-        documents:
-          $ref: "#/components/schemas/RunDocuments"
-          description: |
-            Only on `GET /api/v1/runs/{id}`. Absent when the run asked for no
-            document write. M1 (11-21): what the run's document writes came
-            to, told from its stored tool calls and results, never from the
-            answer's text, so a client can say 「这次没有改动文档」 or name what
-            was made whatever the answer claims.
-
     OutcomeDelivery:
       type: object
       additionalProperties: false
@@ -6808,35 +6805,6 @@ components:
               type: array
               description: Raw bytes of the pinned skill body.
               items: { type: integer, minimum: 0, maximum: 255 }
-
-    RunDocuments:
-      type: object
-      required: [attempted, jobs]
-      properties:
-        attempted:
-          type: boolean
-          description: The run asked for a documents write (compose, fill, patch, or any documents operation that is not a read).
-        jobs:
-          type: array
-          items:
-            type: string
-          description: Import jobs of the writes that went through; empty when every one was refused, denied or failed.
-        failed:
-          type: array
-          items:
-            type: string
-          description: The documents a write was asked for and none went through, each as the call named it (a document id, a file name, or a new document's title). A document a write of the run did make is not listed, whether that call named it by id or by file name. Always sent by this daemon; optional so that an older daemon's answer stays valid.
-        revisions:
-          type: array
-          description: L6-F5. The writes saved as a document's next version (no import job), each with the document, its title and the new version. Absent when there are none.
-          items:
-            type: object
-            required: [document_id, title, revision]
-            properties:
-              document_id: { type: string }
-              title: { type: string }
-              revision: { type: integer, minimum: 1 }
-
     RunKnowledge:
       type: object
       required: [searched, read_chunks, search_refused, found_passages, found_titles]

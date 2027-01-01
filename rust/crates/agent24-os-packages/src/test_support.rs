@@ -265,11 +265,14 @@ pub fn signature_policy() -> crate::signature::Policy {
         ) -> Result<(), agent24_components::install::InstallError> {
             Ok(())
         }
+        fn verify_any_signature(
+            &self,
+            _: &std::path::Path,
+        ) -> Result<(), agent24_components::install::InstallError> {
+            Ok(())
+        }
     }
-    crate::signature::Policy {
-        verifier: std::sync::Arc::new(Accept),
-        trust_file: None,
-    }
+    crate::signature::Policy::new(std::sync::Arc::new(Accept), None)
 }
 pub fn scan(
     root: &std::path::Path,

@@ -26,7 +26,7 @@ import { glassWindowOptions } from './window-glass'
 import { createDaemonRetry, createFirstFrameWait, type FirstFrameWait } from './first-frame-boot'
 import { startupTiming } from './startup-timing'
 import { createAppUrlPolicy, createIpcGuard, installNavigationGuards } from './ipc/guard'
-import { BackendManager, daemonAuthMode, daemonCliEndpoint, daemonConnection, daemonElevation, launchAgentPlistExists, onDaemonReady, processAlive, readExternalDaemonState, resolveBundledRustBinary, resolveRustBinary, setBundledPackaged } from './backend-manager'
+import { BackendManager, daemonAuthMode, daemonCliEndpoint, daemonConnection, daemonElevation, launchAgentPlistExists, onDaemonReady, processAlive, readExternalDaemonState, resolveBundledRustBinary, resolveCliBinary, resolveRustBinary, setBundledPackaged } from './backend-manager'
 import { SERVICE_LABEL, serviceDaemonCopyPath, upgradeServiceByLaunchd } from './resident-service'
 import { whileServiceStopped, bundledDaemonVersion, consentPath, CrashLoopDetector, enrolRefusal, refusedThisApp, installedAndEnrolled, installService, readConsent, residentOps, autoInstallService, serviceInstallDeps, serviceRecordPid, serviceRuns, serviceStopDeps, ServiceUpgrader, serviceUpgradeDeps, setResident, shouldAutoInstall, stopFailureKey, stopService, upgradesFromBundle, writeConsent, type ConsentAnswer, type InstallOutcome, type StopOutcome } from './resident-service'
 import { PresencePoller, defaultPresenceDeps, presenceDialogOptions, showPresenceDialog } from './presence-poller'
@@ -37,7 +37,6 @@ import { withDocumentsDelegation } from './documents-delegation'
 import { importFile } from './documents-import'
 import { sendElevating } from './elevated-request'
 import { sin90Event } from './sin90-event'
-import { cliBinary } from './documents-cli'
 import {
   adoptInstalledModules,
   bundledInstallCall,
@@ -692,7 +691,7 @@ app.whenReady().then(async () => {
     codesign: execCli(CODESIGN),
     packagesRoot: packagesRootFor(process.env, tryDataDir()),
     userDataDir: app.getPath('userData'),
-    runCli: execCli(cliBinary()),
+    runCli: execCli(resolveCliBinary()),
     warn: (message) => console.warn(message),
     info: (message) => console.log(message),
     daemonDataDir: tryDataDir(),
@@ -777,7 +776,7 @@ app.whenReady().then(async () => {
       arch: process.arch,
       userDataDir: app.getPath('userData'),
       packagesRoot: packagesRootFor(process.env, tryDataDir()),
-      runCli: execCli(cliBinary(), 120_000),
+      runCli: execCli(resolveCliBinary(), 120_000),
       confirm,
       onProgress,
       leavesDaemonRunning: () => {

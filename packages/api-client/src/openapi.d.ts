@@ -2528,6 +2528,8 @@ export interface components {
             /** @description Open enum: ok | missing | unknown | not_checked. */
             resources: string;
             restart_required: boolean;
+            /** @description Installed with `agent24 os install --dev`: not signature-checked, for local development only. Taken from the kernel's own install record, never from the package. Absent from older daemons (false). */
+            dev?: boolean;
             /** @description Operations the module manifest declares (COMPONENT-SPEC-v1 甲.6 #8). null when it declares none and the whole namespace is open; a list means the namespace is closed to everything else. */
             operations?: components["schemas"]["ModuleOperation"][] | null;
         };
@@ -3110,14 +3112,6 @@ export interface components {
              *     answer may name sources the run never read.
              */
             knowledge?: components["schemas"]["RunKnowledge"] | null;
-            /**
-             * @description Only on `GET /api/v1/runs/{id}`. Absent when the run asked for no
-             *     document write. M1 (11-21): what the run's document writes came
-             *     to, told from its stored tool calls and results, never from the
-             *     answer's text, so a client can say 「这次没有改动文档」 or name what
-             *     was made whatever the answer claims.
-             */
-            documents?: components["schemas"]["RunDocuments"];
         };
         /** @description 运行结果上的交付回执。只有交付工具调用成功时才有。 */
         OutcomeDelivery: {
@@ -3193,20 +3187,6 @@ export interface components {
                 /** @description Raw bytes of the pinned skill body. */
                 content: number[];
             } | null;
-        };
-        RunDocuments: {
-            /** @description The run asked for a documents write (compose, fill, patch, or any documents operation that is not a read). */
-            attempted: boolean;
-            /** @description Import jobs of the writes that went through; empty when every one was refused, denied or failed. */
-            jobs: string[];
-            /** @description The documents a write was asked for and none went through, each as the call named it (a document id, a file name, or a new document's title). A document a write of the run did make is not listed, whether that call named it by id or by file name. Always sent by this daemon; optional so that an older daemon's answer stays valid. */
-            failed?: string[];
-            /** @description L6-F5. The writes saved as a document's next version (no import job), each with the document, its title and the new version. Absent when there are none. */
-            revisions?: {
-                document_id: string;
-                title: string;
-                revision: number;
-            }[];
         };
         RunKnowledge: {
             /** @description Some `knowledge_search` or `knowledge_read` call of the run completed. */

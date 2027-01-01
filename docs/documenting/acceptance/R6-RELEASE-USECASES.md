@@ -8,14 +8,14 @@
   scripts/doc1-r6-accept.sh --bin <二进制目录> [--old <main 的二进制目录>] [--work <目录>] [--next]
   ```
 
-  - 二进制目录里要有 `agent24`、`agent24d`、`agent24-documents`（`cargo build -p agent24-cli -p agent24d -p agent24-documents`）。
-  - `--old` 指向用 main（r5）编出的同样三个二进制。给了它，才跑升级用例 M1–M7（见「从 r5 升级」一节），这时还需要 sqlite3。发布验收要带上它。
+  - 二进制目录里要有 `agent24`、`agent24d`、`agent24-documents`、`agent24-documents-client`。
+  - `--old` 指向用 main（r5）编出的前三个二进制。给了它，才跑升级用例 M1–M7（见「从 r5 升级」一节），这时还需要 sqlite3。发布验收要带上它。
   - `--next` 加跑 R 组：r6 之后给 CLI 补的入口（DOC-1-57，见「r6 之后的 CLI 入口」一节）。r6 的二进制没有这些入口，所以验收 r6 时不带它；**下一次发布的验收必须带上它**。
   - 脚本逐条打出 PASS、KNOWN 或 FAIL，并在工作目录写 `report.md`。有一条 FAIL 就以非 0 退出；KNOWN 不算失败。
 - **按用户的操作走**：
   - 包按模块 README 的方式组装：`domain-os.yml`、模块二进制，再加上 `engines/pdfkit/build.sh` 编出的读取引擎。
-  - 之后依次运行 `agent24 os install`、`agent24 daemon start`、`agent24 documents …`。
-  - 桌面端走的 `--host-stdin` 入口也按桌面端的传法跑（U6、O11）。#1293 规定，CLI 与桌面端共用这部分业务逻辑，CLI 用例通过即视为桌面端这部分通过。
+  - 运行 `agent24 os install` 和 `agent24 daemon start` 后，在 App 的「文档」页操作。脚本用 `doc` 调用同一个文档客户端，通过 stdin 传入地址和令牌。
+  - U6、O11 还按 App 的 `--host-stdin` 调用方式传入文件路径或请求。
 - **只有 T1、T2 直接调 HTTP**：
   - T1 读 `GET /api/v1/tools`，这是 agent 能看到的工具列表，CLI 没有对应入口；
   - T2 从外部访问模块内部的工具路由。
@@ -44,9 +44,9 @@
 
 | PR | 内容 | 对外？ | 用例 |
 |---|---|---|---|
-| #1313、#1321、#1345 | CLI 与桌面端共用的导入实现，`agent24 documents import` | 是 | P1–P3、U1–U10、N3、N5 |
-| #1334 | 其余操作的 CLI：capabilities、list、get、text、job、cancel、retry、request | 是 | O1–O15、N1、N2、N4、E1–E3 |
-| #1325、#1343 | 桌面端导入和文档操作改为调用上面的 CLI | 是，与 CLI 共用 | U6、O11（桌面端的传法） |
+| #1313、#1321、#1345 | App 的文档导入 | 是 | P1–P3、U1–U10、N5 |
+| #1334 | 客户端的其余操作包括 capabilities、list、get、text、job、cancel、retry、request | 是 | O1–O15、N4、E1–E3 |
+| #1325、#1343 | 桌面端通过文档客户端导入和操作文档 | 是 | U6、O11（桌面端的传法） |
 | #1186 | 导入的取消与重试 | 是 | C1–C5（主流程），O7、O8（已结束的作业） |
 | #1192、#1218 | 文档详情与文字预览；关闭详情后焦点回到页面标题 | 详情和文字的数据是对外的；焦点属于纯界面 | O5、O6、U8–U10、E3；焦点不跑用例 |
 | #1090、#1097、#1098、#1099、#1104、#1109 | 给 agent 用的文档工具：list、get、job_get、read_range、find、extraction_get、extract | 本次不对外：`domain-os.yml` 没有声明 `tools:`，agent 看不到这些工具 | T1（KNOWN，#705）、T2 |
@@ -62,47 +62,44 @@
 |---|---|---|
 | P1 | `agent24 os install <包>` | 退出 0，说 installed |
 | P2 | `agent24 daemon start`（全新数据目录） | 退出 0，说 daemon started |
-| P3 | 反复 `agent24 documents capabilities`，直到成功 | 从 `daemon start` 返回算起 30 秒内成功（按实测的毫秒数判定） |
-| U1 | `documents import <PDF>` | 退出 0，打出 `import job job_… (状态)` |
+| P3 | 反复查询文档模块能力，直到成功 | 从 `daemon start` 返回算起 30 秒内成功（按实测的毫秒数判定） |
+| U1 | `doc import <PDF>` | 退出 0，打出 `import job job_… (状态)` |
 | U2 | 再导入同一个文件 | 与 U1 同一个 job（U1 没拿到 job 时这条也失败） |
 | U3 | `import --json`，文件超过一个分块（768 KiB） | 有一行 progress 在 786432 字节处（第二块开始发送），一共至少 3 行；最后一行是 `ok: true` 的 result |
 | U4 | 导入不存在的文件 | 退出 1，`error: file_unreadable: the file could not be read`，输出里不带路径 |
 | U5 | `import --json` 一个文本文件 | 退出 1，422 `unsupported_format`，`retryable: false` |
 | U6 | `import --host-stdin --json`（桌面端的传法） | 退出 0，与 U1 同一个 job（U1 没拿到 job 时这条也失败） |
 | U7 | `--host-stdin` 带错的 token | 退出 1，`error: unauthorized: …` |
-| O1 | `documents capabilities` | 存储 `ready`，pdfkit 解析引擎 `ready` |
-| O2 | `documents job <U1 的 job>`，等它结束 | 一行 `import job … (succeeded)`；U3 的 job 也成功 |
-| O3 | `documents list --json` | 两个文档，U1 的排在最后（U3 之前先等 U1 的作业结束，所以它一定更早） |
+| O1 | `doc capabilities` | 存储 `ready`，pdfkit 解析引擎 `ready` |
+| O2 | `doc job <U1 的 job>`，等它结束 | 一行 `import job … (succeeded)`；U3 的 job 也成功 |
+| O3 | `doc list --json` | 两个文档，U1 的排在最后（U3 之前先等 U1 的作业结束，所以它一定更早） |
 | O4 | `list --limit 1`，再用 `--cursor` 翻下一页 | 两页各一个文档：第一页不是 U1 的文档，第二页是 |
-| O5 | `documents get <doc>` | 缩进的 JSON，`document_id` 对得上，`head_revision` 为 1 |
-| O6 | `documents text <doc> 1 --json` | 文字块里有样本 PDF 自己的字（「boil」） |
-| O7 | `documents cancel` 一个已成功的作业 | 退出 0，作业不变（`succeeded`，attempt 1） |
-| O8 | `documents retry` 一个已成功的作业 | 退出 1，`error: invalid_request: a succeeded job cannot be retried`，作业仍是 `succeeded` |
-| O9 | `documents get ../../runs` | 在发出之前就拒绝：`invalid_request: not an allowed documents operation` |
+| O5 | `doc get <doc>` | 缩进的 JSON，`document_id` 对得上，`head_revision` 为 1 |
+| O6 | `doc text <doc> 1 --json` | 文字块里有样本 PDF 自己的字（「boil」） |
+| O7 | `doc cancel` 一个已成功的作业 | 退出 0，作业不变（`succeeded`，attempt 1） |
+| O8 | `doc retry` 一个已成功的作业 | 退出 1，`error: invalid_request: a succeeded job cannot be retried`，作业仍是 `succeeded` |
+| O9 | `doc get ../../runs` | 在发出之前就拒绝：`invalid_request: not an allowed documents operation` |
 | O10 | `list --limit 0 --json` | 退出 1，一行 result，`invalid_request` |
 | O11 | `request --host-stdin --json` 发 `get`（桌面端的传法） | 退出 0，同一个文档 |
 | O12 | `request '{"op":"proxy",…}'` | 退出 1，`invalid_request: not an allowed documents operation` |
 | O13 | `request --host-stdin` 带错的 token | 退出 1，`error: unauthorized: …` |
-| O14 | `documents job` 一个不存在的 id | 退出 1，`error: not_found: no such job` |
-| O15 | `documents get` 一个不存在的文档 | 退出 1，`error: not_found: no such document` |
+| O14 | `doc job` 一个不存在的 id | 退出 1，`error: not_found: no such job` |
+| O15 | `doc get` 一个不存在的文档 | 退出 1，`error: not_found: no such document` |
 | C1 | 把 `blobs/tmp` 设成不可写，导入两个文件 | 两个作业都是 `failed`，都是 `storage_unavailable`，attempt 1；之后把目录改回可写（运行被打断时，退出前也会改回） |
-| C2 | `documents retry` 第一个作业 | 退出 0，第 2 次尝试成功，`error` 清空 |
-| C3 | `documents cancel` 第二个作业（失败的） | 退出 0，变成 `cancelled` |
-| C4 | `documents retry` 这个取消了的作业 | 退出 0，重新跑并成功 |
-| C5 | `documents list` | 4 个文档，重试成功的两个作业各自的文档都在其中 |
+| C2 | `doc retry` 第一个作业 | 退出 0，第 2 次尝试成功，`error` 清空 |
+| C3 | `doc cancel` 第二个作业（失败的） | 退出 0，变成 `cancelled` |
+| C4 | `doc retry` 这个取消了的作业 | 退出 0，重新跑并成功 |
+| C5 | `doc list` | 4 个文档，重试成功的两个作业各自的文档都在其中 |
 | U8 | 导入一张 JPG 扫描件（S01 的 2026 年节假日通知），读第 1 页文字 | 作业成功，`media_type` 为 `image/jpeg`；文字里有「春节」。图片没有文本层，这两个字只能来自 OCR。首次读取时文字层还在生成，会先得到 `engine_unavailable`，脚本对这个码重试，60 秒后不再发起新的读取（按实际经过的时间算，不按次数：每次读取在服务端最多要等 8 秒，最后一次读取也可能再多等这么久）；判定看的是文字，不是用时。其他错误码立即判失败 |
 | U9 | 同一张扫描件转成 PNG（`sips`）再导入 | 同上，`media_type` 为 `image/png` |
 | U10 | 把 U1 的 PDF 复制一份，改名为 `煮沸 通知.pdf`（中文加空格）再导入。文件名是导入幂等键的一部分，所以这是一次新的导入，不会拿回 U1 的作业 | 作业成功，文档标题就是 `煮沸 通知.pdf` |
 | T1 | `GET /api/v1/tools` | 期望里面有 documents 工具。现在列表正常返回（200，非空）但其中没有，记 KNOWN（#705：`domain-os.yml` 还没有声明 `tools:`）；补上声明后这条会变成 PASS。列表本身出错（非 200、没有列表）记 FAIL |
 | T2 | 从外部 `POST /api/v1/documents/_a24/tools/find` | 404 `not_found`：模块内部的工具路由不对外 |
-| N1 | `agent24 daemon stop`，再 `documents list` | 退出 1，说没有在跑的 daemon，并提示 `agent24 daemon start`；不会顺手起一个 |
-| N2 | 没有 daemon 时 `job --json` | 退出 1，只有一行 result，`backend_not_ready` |
-| N3 | 没有 daemon 时 `import --json` | 同上 |
 | N4 | 没有 daemon 时 `list --limit 0 --json` | `invalid_request`，不是 `backend_not_ready`（请求本身不对，先说这个） |
 | N5 | `import --host-stdin --json`，stdin 不是 JSON | 退出 1，一行 result，`invalid_request` |
 | E1 | 另一个全新数据目录：包里只放 `domain-os.yml` 和模块二进制，不放读取引擎（漏了 `engines/pdfkit/build.sh` 这一步），安装、启动 | 都退出 0，模块就绪；`capabilities` 里存储 `ready`，`apple-pdfkit` 的 parse、render 都是 `absent` |
 | E2 | 在这个模块上导入 PDF | 作业照样成功：导入不需要引擎 |
-| E3 | `documents text <doc> 1 --json` | 退出 1，503 `engine_unavailable`，`engine: apple-pdfkit`，`retryable: true`，提示 `no read engine on this platform` |
+| E3 | `doc text <doc> 1 --json` | 退出 1，503 `engine_unavailable`，`engine: apple-pdfkit`，`retryable: true`，提示 `no read engine on this platform` |
 | Z1 | 比较 `~/.agent24` 运行前后每一项的路径、大小、修改时间 | 完全一样 |
 
 ## 发布后追加的用例（DOC-1-55）
@@ -152,7 +149,7 @@ R3、R8、R12–R17 都判 stdout 只有一行（错误提示在 stderr），并
 
 r6 给 documents 库加了迁移 0007、0008（`job_acceptances`、`job_revocations`，都是新表，不改已有的表）。这几条用另一个全新的数据目录，先让 r5 建库，再按用户的步骤升级，最后试一次退回 r5。
 
-- **r5 那边怎么驱动**：r5 的 CLI 没有 `documents`，所以 r5 的安装和启动用它自己的 `os install`、`daemon start`；导入和读取用本次的 CLI，它只是 REST 客户端，调的是 r5 本来就提供的接口（r5 的桌面端也这样调）。
+- **r5 那边怎么驱动**：r5 的 CLI 没有 `documents`，所以 r5 的安装和启动用它自己的 `os install`、`daemon start`；导入和读取用本次的文档客户端，它只是 REST 客户端，调的是 r5 本来就提供的接口（r5 的桌面端也这样调）。
 - **r5 的包**：`domain-os.yml` 和 pdfkit 引擎从 r5 到 r6 没有变（`git diff origin/main` 为空），只换模块二进制。
 - **升级步骤**：`agent24 os install` 不覆盖已装的同名包，会提示先卸载；`agent24 os uninstall` 只删 `packages/documents` 下的包文件，不动 `os/documents` 下的数据。所以用户的升级步骤是：停 daemon → `os uninstall documents` → `os install <r6 的包>` → `daemon start`。release 说明要写明这一步。
 - **只有 M1、M4 直接读库**：迁移版本没有对外接口，用 sqlite3 读 `_sqlx_migrations`；M6 比较库的 `.dump` 哈希。
@@ -164,7 +161,7 @@ r6 给 documents 库加了迁移 0007、0008（`job_acceptances`、`job_revocati
 | M3 | 读 r5 导入的作业、文档和文字 | 作业 `succeeded`，`head_revision` 1，文字块数与 r5 读到的相同 |
 | M4 | 读迁移记录 | 最高到 8，每一步都成功（和 M1 的 6 合起来，证明确实从 6 迁到了 8） |
 | M5 | 在升级后的库上再导入一个 | 成功，列表里两个文档 |
-| M6 | 停掉 r6，装回 r5 的包再启动，`documents list` | 回退前库在 `8/1`；r5 不认这个库，`documents list` 退出 1，返回 `storage_unavailable`（提示语是 corrupt）；库的 `.dump` 前后一样，r5 什么都没写（读不出库时这条失败，不会把两次读失败当成「没变」） |
+| M6 | 停掉 r6，装回 r5 的包再启动，`doc list` | 回退前库在 `8/1`；r5 不认这个库，`doc list` 退出 1，返回 `storage_unavailable`（提示语是 corrupt）；库的 `.dump` 前后一样，r5 什么都没写（读不出库时这条失败，不会把两次读失败当成「没变」） |
 | M7 | 再装回 r6 | 两个文档都在 |
 
 M1 把 r5 的库版本钉在 6。r6 合进 main 之后，main 的 documents 库就在 8 了；以后的发布要用 `--old` 指向上一次发布（r6）的二进制，并把 M1 和 M4 的版本号改成那一版的。

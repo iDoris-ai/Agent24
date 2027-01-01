@@ -1,23 +1,20 @@
-//! `agent24 documents` as a process, the way the desktop runs it: what the
+//! `agent24-documents-client` as a process, the way the desktop runs it: what the
 //! unit tests cannot see (the environment's proxy, a stdout nobody reads).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "support/signature_command.rs"]
-mod signature_command;
-use std::process::Command;
-
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
-fn agent24(home: &std::path::Path) -> Command {
-    let mut cmd = signature_command::clear_command(env!("CARGO_BIN_EXE_agent24"));
-    cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default())
+fn client(home: &std::path::Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agent24-documents-client"));
+    cmd.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home);
     cmd
 }
@@ -71,11 +68,11 @@ fn the_bearer_never_goes_through_a_proxy_from_the_environment() {
     let (daemon, request_line) = one_reply_daemon(r#"{"os_version":"1"}"#);
     let (proxy, proxied) = counting_proxy();
     let proxy_url = format!("http://127.0.0.1:{proxy}");
-    let mut child = agent24(home.path())
+    let mut child = client(home.path())
         .envs(
             ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"].map(|k| (k, proxy_url.as_str())),
         )
-        .args(["documents", "request", "--host-stdin", "--json"])
+        .args(["request", "--host-stdin", "--json"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -105,13 +102,85 @@ fn a_closed_stdout_is_no_panic_and_the_exit_code_still_says_how_it_went() {
     let home = tempfile::tempdir().unwrap();
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    let out = agent24(home.path())
-        .args(["documents", "request", r#"{"op":"proxy"}"#, "--json"])
+    let mut child = client(home.path())
+        .args(["request", r#"{"op":"proxy"}"#, "--json"])
+        .stdin(Stdio::piped())
         .stdout(writer)
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"base":"http://127.0.0.1:1","token":"t"}"#)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("invalid_request"), "{stderr}");
+}
+
+#[test]
+fn list_requires_host_credentials_and_never_discovers_a_daemon() {
+    let home = tempfile::tempdir().unwrap();
+    let out = client(home.path())
+        .args(["list", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["type"], "result");
+    assert_eq!(result["error"]["code"], "invalid_request");
+}
+
+#[test]
+fn list_uses_the_host_endpoint_and_command_arguments() {
+    let home = tempfile::tempdir().unwrap();
+    let (port, line) = one_reply_daemon(r#"{"documents":[]}"#);
+    let mut child = client(home.path())
+        .args(["list", "--limit", "3", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        r#"{{"base":"http://127.0.0.1:{port}","token":"t"}}"#
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        line.recv().unwrap(),
+        "GET /api/v1/documents/documents?limit=3 HTTP/1.1"
+    );
+}
+
+#[test]
+fn desktop_import_keeps_the_path_private_and_reports_file_errors_as_json() {
+    let home = tempfile::tempdir().unwrap();
+    let mut child = client(home.path())
+        .args(["import", "--host-stdin", "--json"])
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"base":"http://127.0.0.1:1","token":"t","path":"private.pdf"}"#)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["type"], "result");
+    assert_eq!(result["error"]["code"], "file_unreadable");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "error: file_unreadable: the file could not be read\n"
+    );
 }

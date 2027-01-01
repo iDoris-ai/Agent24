@@ -53,6 +53,10 @@ pub struct ModuleSpec {
     /// the same one.
     pub manifest_digest: String,
     pub trampoline: Trampoline,
+    /// Let the module create LibreOffice's pipe (see
+    /// [`crate::sandbox::SeatbeltInputs::office_pipe`]). The caller decides
+    /// from data it trusts; nothing here knows which module that is.
+    pub office_pipe: bool,
 }
 
 /// Why a package check refused the next process.
@@ -988,6 +992,7 @@ async fn run_once(
             extra_read_dir: spec.extra_read_dir.as_deref(),
             callback_sock: callback.path(),
             trampoline: &spec.trampoline,
+            office_pipe: spec.office_pipe,
             listener,
             http_path,
         }) => spawned,
@@ -1533,6 +1538,7 @@ sys.exit(0)
             extra_read_dir: None,
             manifest_digest: "sha256:x".to_owned(),
             trampoline: crate::launch::test_trampoline(),
+            office_pipe: false,
         };
         Fixture {
             _state: state,

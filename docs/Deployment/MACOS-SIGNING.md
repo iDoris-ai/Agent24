@@ -52,7 +52,7 @@ SKIP_NOTARIZE=1 bash apps/desktop/scripts/release-mac.sh   # 只签名，本地�
 - electron-builder 25 内置公证只认 `APPLE_ID`+app 专用密码 或 App Store Connect API key 环境变量，**不支持 keychain profile**；用它就得把明文凭据放进环境变量/CI secrets。
 - 公证放在脚本里调 `notarytool --keychain-profile`：凭据留在 keychain，与 10-16 手工流程完全一致，且**公证对象是 dmg 本身**（内含 app 的票据一并登记），再 `staple` 到 dmg，离线机器打开 dmg 也能通过。
 - 因此 `package.json` 里 `mac.notarize=false`，签名由 electron-builder 完成（`hardenedRuntime`、`entitlements`、`entitlementsInherit`、`binaries`、`dmg.sign`）。
-- `mac.binaries` 显式列出 `Contents/Resources/backend/agent24d` 和 `Contents/Resources/backend/agent24`（路径相对 `.app`）。桌面端的文档导入和文档操作都调用打进包里的 `agent24` CLI（DOC-1-43、DOC-1-45），所以它和 `agent24d` 一样要签名、启用 Hardened Runtime。
+- `mac.binaries` 列出 `.app` 内 `Contents/Resources/backend/` 下的 `agent24d`、`agent24`、`agent24-documents-client` 和 `agent24-sysauth`。App 通过文档客户端导入和操作文档。四个程序都要签名并启用 Hardened Runtime。
 - `mac.binaries` 还列出 documents 模块的两个程序 `Contents/Resources/documents-module/bin/agent24-documents`、`…/agent24-documents-pdfkit`（T1-3）。见下一节。
 
 ### Entitlements（`apps/desktop/build/entitlements.mac.plist`）
@@ -62,8 +62,8 @@ SKIP_NOTARIZE=1 bash apps/desktop/scripts/release-mac.sh   # 只签名，本地�
 ## CLI 裸二进制（DEP-B3）
 
 ```bash
-CARGO_TARGET_DIR=... cargo build --release -p agent24d -p agent24-cli --manifest-path rust/Cargo.toml
-bash scripts/sign-cli-mac.sh                      # 默认处理 release 下的 agent24、agent24d
+cargo build --release -p agent24d -p agent24-cli -p agent24-documents-client --manifest-path rust/Cargo.toml
+bash scripts/sign-cli-mac.sh                      # 默认签名上述三个程序和现编的 agent24-sysauth
 bash scripts/sign-cli-mac.sh bin/sin90 bin/cos72  # 或显式传入路径
 ```
 

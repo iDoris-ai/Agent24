@@ -104,6 +104,18 @@ fn call(port: u16, token: &str, method: &str, path: &str, body: &str) -> Option<
     Some((status, body))
 }
 
+/// The one fallback directory a long-HOME test's daemon logged. Dropped after
+/// the child so a failed assertion does not leave `/tmp/a24-run-*` behind.
+struct RemoveLoggedFallback(Option<std::path::PathBuf>);
+
+impl Drop for RemoveLoggedFallback {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
 /// The daemon, killed if the test fails before it stops it — and the module
 /// with it, once its pid is known — so a failing test leaves no process behind.
 struct Running {
@@ -776,8 +788,12 @@ fn a_long_home_still_mounts_an_out_of_process_module() {
         home.display()
     );
     install(&home);
+    // Declared before the daemon so it runs after the child is killed.
+    // Only the path this daemon logged — never any other `/tmp/a24-run-*`.
+    let mut fallback_cleanup = RemoveLoggedFallback(None);
     let mut d = start(&home);
     let fallback = fallback_dir_from_log(&d);
+    fallback_cleanup.0 = Some(fallback.clone());
     let daemon_pid = d.run.daemon.id();
     serving(&mut d, &home);
 

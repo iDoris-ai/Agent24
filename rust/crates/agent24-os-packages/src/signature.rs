@@ -13,16 +13,88 @@ use tokio_util::sync::CancellationToken;
 pub struct Policy {
     pub verifier: Arc<dyn SignatureVerifier + Send + Sync>,
     pub trust_file: Option<PathBuf>,
+    /// Development-install record ([`crate::dev_installs`]) that discovery
+    /// consults per package. `None` (the default): no package is ever
+    /// accepted as a development install. Only the daemon sets it.
+    pub dev_record: Option<PathBuf>,
+    /// Names a development install may never take (reserved identities).
+    /// Default refuses every name, so setting `dev_record` alone grants nothing.
+    pub dev_name_allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// Resolved for one package: skip the Developer ID check. Private so only
+    /// [`Policy::for_package`] (record match) and [`Policy::dev_install`]
+    /// (the local CLI's explicit `--dev`) can set it.
+    dev: bool,
 }
 impl Default for Policy {
     fn default() -> Self {
         Self {
             verifier: Arc::new(Codesign),
             trust_file: crate::trusted_teams::default_path(),
+            dev_record: None,
+            dev_name_allowed: Arc::new(|_| false),
+            dev: false,
         }
     }
 }
 impl Policy {
+    /// A policy built from explicit parts; development mode off.
+    pub fn new(
+        verifier: Arc<dyn SignatureVerifier + Send + Sync>,
+        trust_file: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            verifier,
+            trust_file,
+            ..Self::default()
+        }
+    }
+    /// `agent24 os install --dev`: this one install skips the Developer ID
+    /// check. Every other check (manifest, files.json, native format) stays.
+    #[must_use]
+    pub fn dev_install(&self) -> Self {
+        Self {
+            dev: true,
+            ..self.clone()
+        }
+    }
+    /// The same policy with development installs never honoured, for paths
+    /// that must not accept them (bundled install and adoption).
+    #[must_use]
+    pub fn without_dev(&self) -> Self {
+        Self {
+            dev_record: None,
+            dev: false,
+            ..self.clone()
+        }
+    }
+    /// The policy for one installed package: development mode applies only
+    /// when the host record names exactly this name and manifest digest and
+    /// the name is not reserved.
+    #[must_use]
+    pub fn for_package(&self, name: &str, digest: &str) -> Self {
+        let dev = self.dev
+            || self.dev_record.as_deref().is_some_and(|record| {
+                if !crate::dev_installs::contains(record, name, digest) {
+                    return false;
+                }
+                let allowed = (self.dev_name_allowed)(name);
+                if !allowed {
+                    tracing::warn!(
+                        module = name,
+                        "development install ignored: the name is reserved; it is checked as a signed package"
+                    );
+                }
+                allowed
+            });
+        Self {
+            dev,
+            ..self.clone()
+        }
+    }
+    #[must_use]
+    pub fn is_dev(&self) -> bool {
+        self.dev
+    }
     pub fn verify(
         &self,
         root: &Path,
@@ -63,6 +135,18 @@ impl Policy {
         }
         if platform != "macos" {
             return Ok(());
+        }
+        // Development install: the integrity check already pinned these
+        // bytes, so the signer identity is not required. An intact signature
+        // still is (ad-hoc is enough): macOS will not run an unsigned arm64
+        // binary, and refusing here says so at install time.
+        if self.dev {
+            return self
+                .verifier
+                .verify_any_signature(&root.join(executable))
+                .map_err(|_| IntegrityError::SignatureInvalid {
+                    path: executable.to_owned(),
+                });
         }
         let checked = (|| {
             let path = root.join(executable);
@@ -213,6 +297,7 @@ mod tests {
                 let policy = Policy {
                     verifier: Arc::new(Fixture { team, adhoc, valid }),
                     trust_file: None,
+                    ..Policy::default()
                 };
                 let result = policy.verify_platform_with_adhoc(
                     Path::new("/package"),
@@ -245,6 +330,7 @@ mod tests {
                 valid: true,
             }),
             trust_file: Some(path.clone()),
+            ..Policy::default()
         };
         assert!(
             check(&policy)
@@ -265,6 +351,7 @@ mod tests {
             let policy = Policy {
                 verifier: Arc::new(Fake { team, valid }),
                 trust_file: None,
+                ..Policy::default()
             };
             assert!(check(&policy).is_err());
         }
@@ -277,6 +364,7 @@ mod tests {
                 valid: true,
             }),
             trust_file: None,
+            ..Policy::default()
         };
         check(&policy).unwrap();
         struct Panic;
@@ -291,6 +379,7 @@ mod tests {
         let policy = Policy {
             verifier: Arc::new(Panic),
             trust_file: None,
+            ..Policy::default()
         };
         for platform in ["linux", "windows"] {
             policy
@@ -344,6 +433,7 @@ mod macos_tests {
         let policy = Policy {
             verifier: recorder.clone(),
             trust_file: None,
+            ..Policy::default()
         };
         let err = crate::package_integrity::verify_with_policy(
             root.path(),
@@ -370,6 +460,7 @@ mod macos_tests {
         let policy = Policy {
             verifier: Arc::new(Codesign),
             trust_file: None,
+            ..Policy::default()
         };
         let check = |enabled| {
             policy.verify_platform_with_adhoc(
@@ -404,6 +495,7 @@ mod macos_tests {
         let policy = Policy {
             verifier: recorder.clone(),
             trust_file: None,
+            ..Policy::default()
         };
         let cancel = CancellationToken::new();
         let scan = crate::discovery::scan_with_policy(&root, &cancel, &policy);
@@ -445,6 +537,7 @@ mod macos_tests {
         let policy = Policy {
             verifier: Arc::new(Cancel(cancel.clone())),
             trust_file: None,
+            ..Policy::default()
         };
         assert!(matches!(
             policy.verify(Path::new("/"), "run", VerifyMode::AtRest, &cancel),
@@ -456,6 +549,7 @@ mod macos_tests {
         let policy = Policy {
             verifier: Arc::new(Codesign),
             trust_file: None,
+            ..Policy::default()
         };
         assert!(
             policy

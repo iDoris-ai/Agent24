@@ -8,7 +8,7 @@
       --enroll-new <发布 head 的 test-enrollment 版 agent24d 所在目录> [--work <目录>]
   ```
 
-  - 两个二进制目录里都要有 `agent24d`、`agent24` 和 `agent24-documents`，用 `cargo build -p agent24d -p agent24-cli -p agent24-documents` 编出来。
+  - 两个二进制目录里都要有 `agent24d`、`agent24` 和 `agent24-documents`。`--new` 还要编出 `agent24-documents-client`，供两组用例使用。
   - `--enroll-new` 目录里要有发布 head 用 `cargo build -p agent24d --features test-enrollment --bin agent24d` 编出的 `agent24d`，最好用单独的 `--target-dir`，免得和上面的产物互相覆盖。W7 只用它。
     - 登记只认 Developer ID 签名的桌面，构建机上没有签名身份。测试版在 `AGENT24_TEST_PRESENCE=allow|deny` 时放行未签名的对端，按 `AGENT24_TEST_ENROLL_IDENTIFIER` 认身份，在场确认按这个变量直接答允许或拒绝。
     - 这两个开关只在 test-enrollment 版里编入，release 版打开这个特性会编译失败，所以 W7 证明不了签名校验本身。签名校验由真机验收（M5 B7）覆盖。
@@ -27,7 +27,7 @@
   - W4 里，CLI 的 `daemon status`、`models`、`daemon stop` 都按用户的用法直接跑。
   - W4r 按 main 上桌面的方式拉起 daemon：`agent24d serve --port 0`，legacy 模式，stdin 不接。
   - W7 按 M5 服务模式走：LaunchAgent 的启动参数是 `agent24d serve --port 0 --auth-mode capabilities --enroll-endpoint`（`rust/apps/agent24-cli/src/service.rs`），没有宿主管道，ready 行里没有令牌。外壳在 `<数据目录>/enroll.sock` 上登记：daemon 先发 `challenge`，外壳回 `hello`（带 nonce 和 ready 行里的 generation），拿到 `enrolled` 里的令牌。提升级操作先收到 403 `presence_required`，再在同一条登记连接上发 `elevate`（method、path、body 的 sha256），换一次性 grant，然后带 `X-Agent24-Elevation` 重发。帧格式与 `rust/apps/agent24-cli/src/enroll.rs`、桌面的 `daemon-enroll.ts` 一致。
-  - W6 走桌面端文档功能的路径（documenting r6，`apps/desktop/src/main/documents-cli.ts`）。documents 包按模块 README 的方式组装：本 checkout 的 `domain-os.yml` 加上二进制目录里的 `agent24-documents`，不带读取引擎，因为 W6 只问模块能力、列文档，用不到。先 `agent24 os install`，再按桌面的方式拉起 daemon。然后像桌面那样调 `agent24 documents request --host-stdin --json`，daemon 的地址、凭据和请求都走 stdin。模块握手要一点时间，W6a 会反复问 `capabilities`，每次调用都以剩下的时间为限，总共最多等 30 秒；过了 30 秒才答上来也算 FAIL。
+  - W6 走桌面端文档功能的路径（documenting r6，`apps/desktop/src/main/documents-cli.ts`）。documents 包按模块 README 的方式组装：本 checkout 的 `domain-os.yml` 加上二进制目录里的 `agent24-documents`，不带读取引擎，因为 W6 只问模块能力、列文档，用不到。先 `agent24 os install`，再按桌面的方式拉起 daemon。然后通过 App 使用的文档客户端发起请求，daemon 的地址、凭据和请求都走 stdin。模块握手要一点时间，W6a 会反复问 `capabilities`，每次调用都以剩下的时间为限，总共最多等 30 秒；过了 30 秒才答上来也算 FAIL。
 - **不碰用户数据**：
   - 每个 daemon 和每次 CLI 调用都用工作目录下自己的 `AGENT24_DATA_DIR`、`A24_OS_PACKAGES`，`HOME` 也指到工作目录下。
   - 调用者 shell 里以 `A24_`、`AGENT24` 开头的变量全部清掉。`AGENT24D_BIN` 也在其中，否则 CLI 拉起的会是别处的 daemon，反面对照就失真了。
@@ -79,10 +79,10 @@
 | W7f | 在场确认被拒 | 另起一个服务模式 daemon，在场确认答「拒绝」；登记成桌面外壳，先发一次不带 grant 的请求，再 `elevate` | 先 403；`elevate` 得 `presence_denied`；指名 binding 建 run 得 409 `knowledge_binding_inactive` |
 | W7g | CLI 外壳不是宿主 | 另起一个服务模式 daemon，登记身份为 CLI（`agent24`），改 binding、指名 binding 建 run | 两个都直接 403 `host_authority_required`，不进在场确认 |
 | W7h | 其余三个绑定路由（M5 B6） | 接着 W7d 做：推凭据 `PUT …/credential`（seq 2）、撤凭据 `DELETE …/credential`（seq 3）、停用 `DELETE …/bindings/kb-accept`（seq 4）。每个先不带 grant 发一次，`elevate` 后带 grant 重发；最后指名 binding 建 run | 每个都是先 403 `presence_required`，带 grant 后 204；建 run 得 409 `knowledge_binding_inactive`。桌面的 KnowledgeHost 在服务模式下也是这样逐个确认（knowledge-host.ts `elevatingTransport`） |
-| W6a | 桌面端的文档功能 | 装上 documents 包，按 W1 的方式拉起发布 head 的 daemon，用宿主凭据经 `agent24 documents request --host-stdin --json` 问 `{"op":"capabilities"}` | 30 秒内退出 0，`result` 行 `ok` 为 true，状态 200 |
+| W6a | 桌面端的文档功能 | 装上 documents 包，按 W1 的方式拉起发布 head 的 daemon，由 App 的文档客户端带宿主凭据询问 `{"op":"capabilities"}` | 30 秒内退出 0，`result` 行 `ok` 为 true，状态 200 |
 | W6b | 同上 | 同样的方式问 `{"op":"list"}` | 退出 0，200，`documents` 是空数组（新数据目录） |
 | W6c | 同上 | 同样的请求，凭据换成一个错的 | 退出 1，401 `unauthorized`。说明 W6a、W6b 的 200 确实经过了鉴权 |
-| W6r | 对照 | 按 main 上桌面的方式（legacy，W4r 那样）拉起 main 的 daemon，用 main 的 CLI 做 W6a | 同样 200。说明桌面端的文档功能在这次发布前后都能用 |
+| W6r | 对照 | 按 main 上桌面的方式（legacy，W4r 那样）拉起 main 的 daemon，用新版文档客户端做 W6a | 同样 200。说明桌面端的文档功能在这次发布前后都能用 |
 | Z1 | 不碰用户数据 | 对比运行前后的 `~/.agent24`，包括它本身是否存在、它的 mtime | 没有变化：原来不存在的，不能被建出来，空目录也不行 |
 
 **W4 里签名与未签名分开（2026-11-10 起）**：

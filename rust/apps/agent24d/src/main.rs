@@ -59,7 +59,6 @@ mod knowledge_backend;
 mod knowledge_routes;
 mod knowledge_tools;
 mod late_adopt;
-mod legacy_resident_stop;
 #[cfg(not(unix))]
 mod host_bootstrap {
     #![allow(

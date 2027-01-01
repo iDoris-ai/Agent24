@@ -31,6 +31,18 @@
     }
   ],
   "requires": { "kernel": ["events", "models"], "operations": [] },
+  "host_reads": {
+    "bundled_program": "documents-module/bin/agent24-documents",
+    "tools": [
+      "documents.get",
+      "documents.fields",
+      "documents.list",
+      "documents.paragraphs",
+      "documents.compare",
+      "documents.preflight"
+    ]
+  },
+  "sandbox": ["office_pipe"],
   "assurance": [],
   "skills": []
 }

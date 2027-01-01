@@ -447,9 +447,15 @@ describe('L8-S02 真机 0.7.122: a form turn that says it made a document it did
 
   it('reads as unchanged when the run wrote nothing', () => {
     expect(formClaimUnbacked(prompt, said, null)).toEqual({ attempted: true, jobs: [], failed: [] })
-    expect(formClaimUnbacked(prompt, said, undefined)).toEqual({ attempted: true, jobs: [], failed: [] })
     for (const s of ['表已经填好了。', '已保存到文档页。', '生成好了，请查看。', '已为你创建新文档。']) {
       expect(formClaimUnbacked(prompt, s, null)).not.toBeNull()
+    }
+  })
+
+  it('does not invent an unchanged line when the trajectory was not read', () => {
+    expect(formClaimUnbacked(prompt, said, undefined)).toBeUndefined()
+    for (const s of ['表已经填好了。', '已保存到文档页。', '生成好了，请查看。', '已为你创建新文档。']) {
+      expect(formClaimUnbacked(prompt, s, undefined)).toBeUndefined()
     }
   })
 

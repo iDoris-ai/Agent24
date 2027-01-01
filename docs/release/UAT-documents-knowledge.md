@@ -231,7 +231,7 @@ W 组的细节（断线、超时、取消、内容变化、提示注入、撤权
 
 | 脚本 | 覆盖 | 用例文档 | 最近一次结果 |
 |---|---|---|---|
-| `scripts/doc1-r6-accept.sh --bin <目录> --old <上一版的目录> --next` | 文档 CLI 与桌面共用的导入、读取、取消、重试、查找、渲染、抽取，以及升级和退回 | `docs/documenting/acceptance/R6-RELEASE-USECASES.md` | 7f8c41e5：60 PASS、1 KNOWN（T1，#705）、0 FAIL（没带 `--old`） |
+| `scripts/doc1-r6-accept.sh --bin <目录> --old <上一版的目录> --next` | App 文档客户端的导入、读取、取消、重试、查找、渲染、抽取，以及升级和退回 | `docs/documenting/acceptance/R6-RELEASE-USECASES.md` | 7f8c41e5：60 PASS、1 KNOWN（T1，#705）、0 FAIL（没带 `--old`） |
 | `python3 -I scripts/kb-r1-accept.py --old <目录> --new <目录>` | 桌面托管 daemon 的鉴权、knowledge binding 的激活与停用、非宿主调用被拒 | `docs/agent/KB-R1-ACCEPTANCE.md` | 7f8c41e5：21 PASS、4 FAIL，4 条都是已知项（W2r、W3r、W5r 的反面对照已过时，W4b 来自 #1497） |
 | `python3 -I scripts/kb-m5-accept.py --bin <目录> --weknora <地址>` | 样本库端到端：检索、读回、引用、同源例外，以及断线、超时、取消、内容变化、提示注入、在途关闭、撤权、关闭跨重启 | `docs/agent/KB-M5-ACCEPTANCE.md` | #1561 head 757ecc9e：18/18 PASS（stub 模型） |
 

@@ -1,22 +1,21 @@
-//! `agent24 documents …`: the Documenting OS from the command line, through
-//! the same client code the desktop runs (`agent24-documents-client`), so a
-//! use case passing here passes for the desktop too (AGENTS.md).
+//! The host supplies a local endpoint and bearer on the first line of stdin.
+//! Only the host can arrange a delegation for a write.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use agent24_documents_client::http::HttpTransport;
-use agent24_documents_client::{Progress, Response, call, import_file, refused, route};
-use clap::Subcommand;
+use agent24_documents_client::{Progress, Response, call, import_file};
+use clap::Parser;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-#[derive(Subcommand)]
-pub(crate) enum DocumentsAction {
+#[derive(Parser)]
+#[command(version)]
+enum DocumentsAction {
     /// Import a file (PDF, JPG or PNG) into the Documenting OS and print the
-    /// import job. Needs a running daemon (`agent24 daemon start`): the job
-    /// goes on in it after this returns. Only the file's base name is sent.
+    /// import job. Only the file's base name is sent.
     Import {
         /// The file to import
         path: Option<PathBuf>,
@@ -25,8 +24,7 @@ pub(crate) enum DocumentsAction {
         #[arg(long)]
         json: bool,
         /// Read `{"base","token","path"}` as one JSON object from stdin
-        /// instead of finding the daemon: how the desktop runs it, so the
-        /// token and the path stay out of the process list
+        /// to keep the path out of the process list
         #[arg(long, conflicts_with = "path")]
         host_stdin: bool,
     },
@@ -101,7 +99,7 @@ pub(crate) enum DocumentsAction {
         json: bool,
     },
     /// Extract fields from a document's revision with the local model; prints
-    /// the extraction job (`documents job` follows it, `documents extraction`
+    /// the extraction job (`job` follows it, `extraction`
     /// reads its values)
     Extract {
         /// The document's id (`doc_…`)
@@ -109,7 +107,7 @@ pub(crate) enum DocumentsAction {
         /// The revision (1 is the imported file)
         revision: u64,
         /// A JSON file with the fields to extract (`{"fields":[{"key",
-        /// "description","type"},..]}`), or `-` for stdin
+        /// "description","type"},..]}`), or `-` for stdin after the credentials line
         #[arg(long)]
         schema: PathBuf,
         /// Extract again although this schema was extracted before; needs --key
@@ -186,7 +184,7 @@ pub(crate) enum DocumentsAction {
         json: bool,
     },
     /// Delete a document (L6-F2): it leaves the list and every read, and can
-    /// be restored for 7 days (`documents restore`)
+    /// be restored for 7 days (`restore`)
     Delete {
         /// The document's id (`doc_…`)
         document_id: String,
@@ -221,9 +219,9 @@ pub(crate) enum DocumentsAction {
     Revert {
         /// The document's id (`doc_…`)
         document_id: String,
-        /// The version to bring back (from `documents versions`)
+        /// The version to bring back (from `versions`)
         revision: u64,
-        /// The current version as `documents versions` showed it; if the
+        /// The current version as `versions` showed it; if the
         /// document has moved on since, nothing is written
         #[arg(long)]
         expect: u64,
@@ -255,7 +253,7 @@ pub(crate) enum DocumentsAction {
         #[arg(long)]
         json: bool,
     },
-    /// List a DOCX document's paragraphs, by index (for `documents patch`)
+    /// List a DOCX document's paragraphs, by index (for `patch`)
     Paragraphs {
         /// The document's id (`doc_…`)
         document_id: String,
@@ -268,7 +266,7 @@ pub(crate) enum DocumentsAction {
     Patch {
         /// The document's id (`doc_…`)
         document_id: String,
-        /// `INDEX=TEXT`: paragraph INDEX (from `documents paragraphs`) becomes TEXT; repeatable
+        /// `INDEX=TEXT`: paragraph INDEX (from `paragraphs`) becomes TEXT; repeatable
         #[arg(long = "edit", value_name = "INDEX=TEXT", required = true)]
         edits: Vec<String>,
         /// Write the edits as Word tracked changes, to be accepted or rejected
@@ -339,23 +337,23 @@ pub(crate) enum DocumentsAction {
         #[arg(long)]
         json: bool,
         /// Read `{"base","token","request"}` as one JSON object from stdin
-        /// instead of finding the daemon: how the desktop runs it
+        /// to keep the operation out of the process list
         #[arg(long, conflicts_with = "request")]
         host_stdin: bool,
     },
 }
 
-const NO_DAEMON: &str =
-    "no running daemon: open the Agent24 app, or start one with `agent24 daemon start`";
-/// C1: the app (or a service) is running, but would not take this CLI.
-const ENROLL_FAILED: &str =
-    "a daemon is running (the Agent24 app or its service), but this CLI could not enrol with it";
-const DELEGATION_REFUSED: &str =
-    "writing to documents needs a one-time confirmation on this Mac's screen, which was not given";
 /// A request body reaches the OS only up to the kernel's 1 MiB
 /// (`agent24-domain` `MAX_BODY_BYTES`), an extract's schema near that at
 /// most; with room for the base and token, a bound so stdin cannot grow us.
 const MAX_HOST_INPUT: u64 = 1024 * 1024 + 64 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Credentials {
+    base: String,
+    token: String,
+}
 
 /// `--host-stdin` for `import`.
 #[derive(Debug, Deserialize)]
@@ -375,11 +373,11 @@ struct HostRequest {
     request: Value,
 }
 
-fn host_input<T: DeserializeOwned>(reader: impl Read, shape: &str) -> Result<T, String> {
+fn host_input<T: DeserializeOwned>(reader: impl BufRead, shape: &str) -> Result<T, String> {
     let mut text = String::new();
     reader
         .take(MAX_HOST_INPUT + 1)
-        .read_to_string(&mut text)
+        .read_line(&mut text)
         .map_err(|_| "stdin could not be read".to_owned())?;
     if text.len() as u64 > MAX_HOST_INPUT {
         return Err("stdin is too large".to_owned());
@@ -387,7 +385,24 @@ fn host_input<T: DeserializeOwned>(reader: impl Read, shape: &str) -> Result<T, 
     serde_json::from_str(&text).map_err(|_| format!("stdin must be one JSON object {shape}"))
 }
 
-pub(crate) async fn cmd_documents(action: DocumentsAction) -> Result<(), String> {
+fn transport() -> Result<HttpTransport, Response> {
+    let input: Credentials =
+        host_input(std::io::stdin().lock(), r#"{"base","token"}"#).map_err(invalid)?;
+    HttpTransport::new(&input.base, Some(input.token)).map_err(invalid)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> std::process::ExitCode {
+    match run(DocumentsAction::parse()).await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(action: DocumentsAction) -> Result<(), String> {
     match action {
         DocumentsAction::Import {
             path,
@@ -461,10 +476,17 @@ pub(crate) async fn cmd_documents(action: DocumentsAction) -> Result<(), String>
             rerun,
             key,
             json,
-        } => match extract_request(document_id, revision, &schema, rerun, key) {
-            Ok(req) => operation(req, json).await,
-            Err(res) => report(&res, json),
-        },
+        } => {
+            // With --schema -, the schema follows the credentials on stdin.
+            let transport = match transport() {
+                Ok(transport) => transport,
+                Err(res) => return report(&res, json),
+            };
+            match extract_request(document_id, revision, &schema, rerun, key) {
+                Ok(req) => report(&call(&req, &transport).await, json),
+                Err(res) => report(&res, json),
+            }
+        }
         DocumentsAction::Extraction {
             extraction_id,
             cursor,
@@ -659,7 +681,7 @@ fn fill_request(
     Ok(req)
 }
 
-/// `documents save`: the document's file, written whole or not at all.
+/// `save`: the document's file, written whole or not at all.
 async fn save(document_id: String, out: PathBuf, json: bool) -> Result<(), String> {
     let mut res = against_daemon(&json!({"op": "content", "documentId": document_id})).await;
     if let Response::Ok { data, .. } = &res
@@ -826,99 +848,7 @@ fn invalid(message: String) -> Response {
     Response::fail(400, "invalid_request", &message)
 }
 
-/// The running daemon. A failure to find it, like every failure before
-/// anything is sent, is a [`Response`] too, so `--json` still ends with its
-/// result line: 400 `invalid_request` for what was given, 503
-/// `backend_not_ready` for no daemon (the desktop's code for it), 503
-/// `backend_incompatible` for a daemon on another protocol (CORE-4): nothing
-/// is sent to it.
-/// C1 (Loop 4): the daemon reached and, in capabilities mode (the one the
-/// desktop starts, or the service), this CLI enrolled with it on its socket,
-/// as `os consent` does (CORE-2 S4). The endpoint is kept: the enrolled token
-/// lives as long as its connection, and a module delegation is elevated on
-/// that same connection. No daemon is told apart from one that refused this
-/// CLI's enrolment.
-async fn daemon() -> Result<(HttpTransport, super::Endpoint), Response> {
-    let Some(state) = agent24_protocol::state_file::read_live() else {
-        return Err(Response::fail(503, "backend_not_ready", NO_DAEMON));
-    };
-    let ep = match super::attach_discovered_with(&state, true).await {
-        super::DiscoveredAttach::Ready(ep) => ep,
-        super::DiscoveredAttach::Unreachable => {
-            return Err(Response::fail(503, "backend_not_ready", NO_DAEMON));
-        }
-        super::DiscoveredAttach::Incompatible(why) => {
-            return Err(Response::fail(503, "backend_incompatible", &why));
-        }
-        super::DiscoveredAttach::EnrollFailed(err) => {
-            return Err(Response::fail(
-                503,
-                "enroll_failed",
-                &format!("{ENROLL_FAILED}: {} ({})", err.message, err.code),
-            ));
-        }
-    };
-    let transport = HttpTransport::new(&ep.base, Some(ep.token().to_owned())).map_err(invalid)?;
-    Ok((transport, ep))
-}
-
-/// A write the module refused for want of delegation (403
-/// `module_delegation_required`): never bypassed, only asked for.
-fn needs_delegation(res: &Response) -> bool {
-    matches!(res, Response::Err { status: 403, .. })
-        && res.code() == Some("module_delegation_required")
-}
-
-/// C1: the delegation a first-party client needs before writing to the
-/// documents module, as the desktop's `sendModuleWrite` asks for it: the
-/// elevated `POST /api/v1/os/documents/delegation`, confirmed on the Mac's
-/// screen. A refusal or no answer is said, and nothing is retried.
-async fn delegate(ep: &super::Endpoint) -> Result<(), Response> {
-    if !ep.token().is_empty() && ep.session.is_none() {
-        // Legacy mode has no delegation to ask for.
-        return Ok(());
-    }
-    let sent = super::send_elevating(
-        ep,
-        reqwest::Method::POST,
-        "/api/v1/os/documents/delegation",
-        None,
-        std::time::Duration::from_secs(10),
-        false,
-    )
-    .await;
-    match sent {
-        Ok(res) if res.status.is_success() => Ok(()),
-        Ok(res) => {
-            let status = res.status.as_u16();
-            let body: Value = res.json_value().await;
-            let code = body["error"]["code"]
-                .as_str()
-                .unwrap_or("delegation_refused")
-                .to_owned();
-            Err(Response::fail(
-                status,
-                &code,
-                &format!(
-                    "{DELEGATION_REFUSED} ({})",
-                    body["error"]["message"].as_str().unwrap_or("not confirmed")
-                ),
-            ))
-        }
-        Err(e) => Err(Response::fail(
-            403,
-            "delegation_refused",
-            &format!("{DELEGATION_REFUSED} ({})", e.parts().1),
-        )),
-    }
-}
-
-/// Where to send and what: from stdin (the desktop) or from the argument and
-/// the running daemon.
-async fn setup(
-    path: Option<PathBuf>,
-    host_stdin: bool,
-) -> Result<(HttpTransport, PathBuf), Response> {
+fn setup(path: Option<PathBuf>, host_stdin: bool) -> Result<(HttpTransport, PathBuf), Response> {
     if host_stdin {
         let input: HostImport =
             host_input(std::io::stdin().lock(), r#"{"base","token","path"}"#).map_err(invalid)?;
@@ -926,26 +856,9 @@ async fn setup(
         return Ok((transport, input.path));
     }
     let path = path.ok_or_else(|| invalid("a file to import is required".to_owned()))?;
-    let (transport, ep) = daemon().await?;
-    // The enrolment (and any delegation) lasts as long as this connection:
-    // kept open until this one-shot command exits.
-    if needs_delegation_for_import(&transport).await {
-        delegate(&ep).await?;
-    }
-    std::mem::forget(ep);
-    Ok((transport, path))
+    Ok((transport()?, path))
 }
 
-/// Whether this daemon would refuse an import for want of delegation: asked
-/// with a request that changes nothing (an empty upload is refused as
-/// invalid once delegation is in place).
-async fn needs_delegation_for_import(transport: &HttpTransport) -> bool {
-    let probe = json!({"op": "cancelJob", "jobId": "job_00000000000000000000000000"});
-    needs_delegation(&call(&probe, transport).await)
-}
-
-/// `request`: the operation from stdin with the daemon (the desktop), or
-/// from the argument.
 async fn request_op(request: Option<String>, json: bool, host_stdin: bool) -> Result<(), String> {
     let found = if host_stdin {
         host_input::<HostRequest>(std::io::stdin().lock(), r#"{"base","token","request"}"#)
@@ -973,29 +886,15 @@ async fn operation(req: Value, json: bool) -> Result<(), String> {
     report(&against_daemon(&req).await, json)
 }
 
-/// A request that is not one is [`refused`] before the daemon is looked
-/// for, so it is 400 with or without one, as on the desktop.
 async fn against_daemon(req: &Value) -> Response {
-    if route(req).is_none() {
-        return refused();
+    match transport() {
+        Ok(transport) => call(req, &transport).await,
+        Err(res) => res,
     }
-    let (transport, ep) = match daemon().await {
-        Ok(found) => found,
-        Err(res) => return res,
-    };
-    let mut res = call(req, &transport).await;
-    if needs_delegation(&res) {
-        res = match delegate(&ep).await {
-            Ok(()) => call(req, &transport).await,
-            Err(refused) => refused,
-        };
-    }
-    super::finish(ep).await;
-    res
 }
 
 async fn import(path: Option<PathBuf>, json: bool, host_stdin: bool) -> Result<(), String> {
-    let (transport, path) = match setup(path, host_stdin).await {
+    let (transport, path) = match setup(path, host_stdin) {
         Ok(found) => found,
         Err(res) => return report(&res, json),
     };
@@ -1072,6 +971,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use agent24_documents_client::{refused, route};
 
     #[test]
     fn compare_takes_two_documents_or_one_with_versions() {
@@ -1159,13 +1059,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_malformed_request_is_refused_before_any_daemon_is_looked_for() {
+    async fn a_malformed_request_is_refused_before_sending() {
+        let transport = HttpTransport::new("http://127.0.0.1:1", Some("t".into())).unwrap();
         for req in [
             json!({"op": "list", "limit": 0}),
             json!({"op": "get", "documentId": "bad"}),
             json!({"op": "proxy"}),
         ] {
-            assert_eq!(against_daemon(&req).await, refused(), "{req}");
+            assert_eq!(call(&req, &transport).await, refused(), "{req}");
         }
     }
 
@@ -1203,9 +1104,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn no_file_given_is_an_invalid_request_before_any_daemon_is_looked_for() {
-        let Err(res) = setup(None, false).await else {
+    #[test]
+    fn no_file_given_is_an_invalid_request() {
+        let Err(res) = setup(None, false) else {
             panic!("expected an error")
         };
         assert_eq!(
@@ -1350,14 +1251,10 @@ mod tests {
 
     #[test]
     fn the_os_not_clap_judges_a_rerun_without_its_key_and_a_block_with_a_cursor() {
-        use clap::Parser;
-        #[derive(Parser)]
-        struct Cli {
-            #[command(subcommand)]
-            action: DocumentsAction,
-        }
-        let parse =
-            |args: &[&str]| Cli::try_parse_from(["documents"].iter().chain(args)).map(|_| ());
+        let parse = |args: &[&str]| {
+            DocumentsAction::try_parse_from(["agent24-documents-client"].iter().chain(args))
+                .map(|_| ())
+        };
         assert!(
             parse(&[
                 "extract", "doc_x", "1", "--schema", "a.json", "--rerun", "--key", "k"
@@ -1432,14 +1329,10 @@ mod tests {
     /// into the original only with the version they read.
     #[test]
     fn versions_revert_and_saving_into_the_original_go_with_the_version_read() {
-        use clap::Parser;
-        #[derive(Parser)]
-        struct Cli {
-            #[command(subcommand)]
-            action: DocumentsAction,
-        }
-        let parse =
-            |args: &[&str]| Cli::try_parse_from(["documents"].iter().chain(args)).map(|_| ());
+        let parse = |args: &[&str]| {
+            DocumentsAction::try_parse_from(["agent24-documents-client"].iter().chain(args))
+                .map(|_| ())
+        };
         assert!(parse(&["versions", "doc_x"]).is_ok());
         assert!(parse(&["revert", "doc_x", "1", "--expect", "2"]).is_ok());
         assert!(parse(&["revert", "doc_x", "1"]).is_err());
@@ -1457,25 +1350,5 @@ mod tests {
         let id = "doc_01K74Z3QJ8V5N2W9RTX6YB4MCD";
         let real = patch_request(id.into(), &["3=新".into()], false, None).unwrap();
         assert!(route(&to_original(real, Some(2))).is_some());
-    }
-
-    #[test]
-    fn only_a_403_module_delegation_required_asks_for_delegation() {
-        assert!(needs_delegation(&Response::fail(
-            403,
-            "module_delegation_required",
-            "x"
-        )));
-        for other in [
-            Response::fail(403, "presence_denied", "x"),
-            Response::fail(401, "module_delegation_required", "x"),
-            Response::fail(404, "not_found", "x"),
-            Response::Ok {
-                status: 200,
-                data: json!({}),
-            },
-        ] {
-            assert!(!needs_delegation(&other));
-        }
     }
 }

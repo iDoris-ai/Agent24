@@ -16,6 +16,8 @@
 #[cfg(all(feature = "test-support", not(debug_assertions)))]
 compile_error!("test-support must not be enabled in release builds");
 
+pub mod bundled;
+pub mod dev_installs;
 pub mod discovery;
 pub mod install;
 pub mod package_integrity;
