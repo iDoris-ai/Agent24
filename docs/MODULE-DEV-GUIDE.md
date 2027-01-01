@@ -1,49 +1,14 @@
 # Agent24 模块开发手册
 
-给第一次为 Agent24 写模块的人（其他团队，或者 AI 编码代理）。读完就能开工；细节看唯一标准 [模块加载标准 v1](architecture/COMPONENT-SPEC-v1.md)（下文写成「规范 甲.x」）。本页和规范冲突时，以规范和解析代码为准。
+写给第一次为 Agent24 写模块的人（其他团队，或 AI 编码代理）：照第 1–7 节从空目录做，就能在你自己的仓库里做出一个被 Agent24 加载、能经内核调用的**领域包**——外部团队能做的只有这种形态（由 Agent24 启动、在沙箱里运行、给界面提供 HTTP 操作或给 Agent 提供工具），其它四种见第 9 节。唯一标准是 [模块加载标准 v1](architecture/COMPONENT-SPEC-v1.md)（下文「规范 甲.x」）；本页与规范或解析代码冲突时，以后两者为准。目前只支持 macOS（arm64）。
 
-## 1. 三条原则：对你意味着什么
+## 1. 目录结构
 
-1. **安全**：内核不认识你的名字，只认你交上来的清单或锁。你能做什么，全看清单或锁里的声明，声明以外一律拒绝（规范 甲.2、甲.6 声明了操作表就按关闭式处理）。领域包要签名、带 `files.json`，在 macOS 上跑在沙箱里；常驻服务没有沙箱，所以只能用随内核编译进去的锁登记，外部团队不能做常驻服务（甲.3，甲.7 J-6）。
-2. **轻便**：默认不启动，用到才启动（`start` 缺省就是 `on_demand`）；按需服务空闲 10 分钟内核会停掉它。你的模块启动失败或者慢，只影响你自己，内核和基础对话照常可用（甲.9）。
-3. **简单的模块化**：只有五种加载形态，不会再加。选一种，按它的协议适配就行。缺了标准里没有的东西，算「按标准加载不了」，内核不为你加特例（甲.1、甲.2）。
+你的仓库里放 `Cargo.toml`、`src/main.rs`、`domain-os.yml`（清单源文件，编进程序）。第 4 节把产物组装到 `pkg/`：`pkg/domain-os.yml`（清单副本，会被追加 `integrity` 段）、`pkg/bin/notes`（可执行文件）、`pkg/files.json`。安装的是 `pkg/`。
 
-## 2. 先选形态
-
-| 你要做的东西 | 形态 | 你要交付的文件 | 仓库里可以照抄的例子 |
-|---|---|---|---|
-| 由 Agent24 启动、给 Agent 提供工具或给界面提供 HTTP 操作的业务模块（外部团队只能选这个） | 1 领域包 | `domain-os.yml` + 签过名的可执行文件 + `files.json` | `rust/apps/agent24-documents/domain-os.yml`（用 SDK `rust/crates/agent24-os-sdk/`）；随包钉版本：`apps/desktop/scripts/sin90-pin.json` |
-| 现成的独立程序（HTTP 服务），要内核替你下载、校验、启停 | 2 常驻服务 / 按需服务（仅第一方） | `locks/<id>.lock.json` | 一直开着：`locks/idoris.lock.json`；用到才开、带下载内容：`locks/ark.lock.json`；带界面：`locks/open-design.lock.json` |
-| 用户自己启动的程序，启动后来内核登记 | 3 附着 | 登记用的 `domain-os.yml`（`impl_kind: attached_process`）；第一方另有预留身份 | `locks/expected/agentear.json`；设计 `docs/design/A3-ATTACHED-MODULE.md` |
-| 在别处运行、实现了内核能力协议的服务 | 4 远端服务 | 实现能力协议（现有的只有 `knowledge/v1`），用户填地址和凭据 | 协议客户端 `rust/crates/agent24-knowledge/src/transport.rs` |
-| 标准的 MCP server | 5 MCP | 用户的 `~/.agent24/mcp.json` 里加一项 `{command, args, env}` | 格式见 `rust/apps/agent24d/src/mcp.rs` 文件头；规范 乙.1 |
-
-## 3. 最小步骤
-
-1. **写清单或锁。** 领域包：字段以 `DomainOsManifest::from_yaml`（`rust/crates/agent24-domain/src/lib.rs`）为准；`route_namespace`、`event_module`、`data_dir` 都必须是从 `name` 推出来的那个值，不能自己另取。锁：字段以 `ComponentLock`（`rust/crates/agent24-components/src/lock.rs`，`deny_unknown_fields`）为准，写错字段名会直接被拒（甲.5）。
-2. **声明能力和风险档位。**
-   - 领域包要用内核哪些能力，写在 `kernel_capabilities` 里，取值只有 `events`、`models`、`assistant`、`scheduler`、`policy`、`memory`、`approval`、`net`。
-   - 给 Agent 用的工具写在 `tools`，每个都带 `risk`，写法照抄 documents 的清单。
-   - 给界面用的 HTTP 操作写在 `operations`：每项选 `read`（日常级）、`write`（要模块委托）或 `confirm`（每次调用都要用户在场确认，必须写 `summary`）。写了 `operations` 就必须写 `min_daemon_protocol: 5`（甲.6）。
-   - 常驻服务对外提供的能力写在锁的 `provides`。
-3. **声明启动时机。** 常驻服务在锁里写 `start: on_demand`（缺省值）或 `background`，没有第三档。只有必须在后台持续工作的才写 `background`（例如 iDoris）。领域包的清单里没有 `start` 字段（甲.9、乙.6）。
-4. **打包、签名、写校验和。**
-   - 领域包：先签好可执行文件，再运行 `agent24 package-integrity generate --root <目录> --executable <spawn.command>`，它会写出 `files.json` 和 `integrity` 段。在 macOS 上，签名的 Team ID 必须是内置团队，或者用户用 `agent24 os trust-team <TEAMID>` 信任过的团队。
-   - 常驻服务：资产只能是 tar.gz。锁里写 `sha256`、`bytes`、`files`（只列普通文件，必须和解包结果完全一致，不能有符号链接）、`executables`（第一个就是启动的程序）。`signing` 二选一：`{macos_team_id, notarized: true}`，或 `{unsigned: "<理由>"}`。上限：压缩后 512 MiB，解包后 1 GiB（甲.3、甲.5）。
-5. **登记进 Agent24。**
-   - 领域包：用户运行 `agent24 os install <目录>` 安装（会弹同意卡，内核下次启动时生效），用 `agent24 os list` 查看状态。
-   - 常驻服务：在 Agent24 仓库里加 `locks/<id>.lock.json`，再在 `rust/apps/agent24d/src/component_lifecycle.rs` 的 `LOCKS` 列表里加一行 `include_str!`。这个列表是数据，不算内核逻辑。
-   - 附着：运行 `agent24 os attach add <清单>`。
-   - **这几种都不需要改内核代码。** 如果你觉得非改不可，说明通用机制有缺口：把卡点写进规范 乙 对应模块的「卡点」行，走甲.7 裁决，不要加专用代码（甲.2 第 4 条）。
-6. **本地用真实内核挂载或启动一次。**
-   - 领域包：`agent24 package-integrity verify --root <目录>`，然后 `agent24 os install`，重启内核，再用 `agent24 os list` 和 `GET /api/v1/os` 确认模块挂上了、`operations` 和你写的一致。
-   - 常驻服务：`agent24 components install <id>` → `start` → `list` → `stop`。
-   - MCP：`agent24 components discover mcp-<名字>`。
-
-## 4. 最小领域包清单示例
+## 2. 清单 `domain-os.yml`
 
 ```yaml
-# domain-os.yml：名字叫 notes 的进程外领域包
 name: notes
 version: "0.1.0"
 route_namespace: /api/v1/notes      # 只能是 /api/v1/<name>
@@ -52,7 +17,6 @@ data_dir: ~/.agent24/os/notes/      # 只能是 ~/.agent24/os/<name>/
 impl_kind: out_of_process_provider
 spawn:
   command: bin/notes                # 包内相对路径，不经 shell
-kernel_capabilities: [events]
 min_daemon_protocol: 5              # 写了 operations 就必须 >= 5
 operations:
   - { name: notes.list,   method: GET,    path: /notes,        access: read }
@@ -60,26 +24,134 @@ operations:
   - { name: notes.purge,  method: DELETE, path: "/notes/{id}", access: confirm, summary: 永久删除一条笔记 }
 ```
 
-常驻服务的锁直接复制 `locks/ark.lock.json` 改：`id`、`version`（`v` 加不带预发布后缀的 semver）、`source`（GitHub 仓库 + 40 位 commit）、`assets`、`run`。
+- 字段以 `DomainOsManifest::from_yaml`（`rust/crates/agent24-domain/src/lib.rs`）为准，未知字段直接拒绝。`name` 只能用小写字母、数字、`-`、`_`，不能用第一方模块已占用的名字（如 `documents`、`sin90`、`idoris`、`hyphae`、`agentear`、`ark`、`open-design`）。
+- `operations`：界面经内核调用的 HTTP 操作，路径相对 `route_namespace`。`access` 三档：`read` 有令牌即可；`write` 要模块委托（`agent24 os delegate <名字>`，App 的正式会话才需要）；`confirm` 每次调用都要用户在场确认，必须写 `summary`。写了 `operations` 就是关闭式：表外请求一律 404（规范 甲.6）。
+- `min_daemon_protocol`：**内核版本门槛**（当前内核是 5，`operations` 要求 ≥ 5）。它和 SDK 里的 `PROTOCOL_MIN/MAX`（=1/2，模块与内核握手的回调协议版本）是两回事，互不影响。
+- `kernel_capabilities`：要用内核能力时才写，取值 `events`、`models`、`assistant`、`scheduler`、`policy`、`memory`、`approval`、`net`。写了就要用户同意（第 6 节），最小例子不写。
+- `tools`：给 Agent 用的工具，每项要 `operation`、`description`、`input_schema`、`risk`（`read`/`write_local`/`exec`/`external`）、`output_privacy`、`timeout_ms`、`inline_wait_ms`；照抄 `rust/apps/agent24-documents/domain-os.yml`。
 
-## 5. 红线
+## 3. 程序怎么和内核说话
 
-- 不要求在 `agent24d`、`agent24-cli` 里出现你的模块名。门禁是 `node scripts/check-kernel-module-ids.mjs --enforce`，CI 会跑（甲.8）。
-- `run.args` 不经 shell；模板变量只有 `{port}`、`{data_dir}`、`{content_files}`，写别的会在解析时被拒。
-- `run.env` 不设 `PATH`、`HOME`、`TMPDIR`、`LANG`、`NODE_OPTIONS`，也不设 `DYLD_*`、`LD_*` 开头的变量。
-- 一次 HTTP 操作首字节不超过 10 秒，总共不超过 30 秒；长任务做成「提交 + 查进度」（甲.6 第 9 条）。
-- 模块之间不直接调用；模型调用经内核路由（ARCHITECTURE 5.2 第 6、7 条）。
-- 不阻塞内核就绪，不要求「随内核立即启动」（甲.9）。
-- 外部团队不声明常驻服务（J-6）；未签名的第三方程序只能出现在内嵌锁里，并且必须写理由（甲.3）。
-- 不把新平台写成已支持：目前发布只有 macOS 包（J-A11）。你的锁里没有某个平台的资产，那个平台就显示 `platform_unsupported`。
+- **内核怎么启动它**（`rust/crates/agent24-os-proto/src/launch.rs`）：第一次有请求打到 `/api/v1/<name>/…` 时，内核运行 `spawn.command`，工作目录是包目录，环境变量清空后只留 `PATH HOME LANG TZ TMPDIR TMP TEMP USER LC_*`，再加四个：`A24_LISTEN_FD`（=3，内核建好的 HTTP 监听口）、`A24_CALLBACK_SOCK`（回调 socket 路径）、`A24_HANDSHAKE_TOKEN`（一次性握手口令）、`A24_DATA_DIR`（你的数据目录，沙箱里唯一可写的地方；不能联网）。模块先连回调 socket 发 `initialize`，然后在 fd 3 上提供 HTTP。这些 SDK 都替你做了，**请用 SDK**。
+- **界面调操作**：客户端请求 `http://127.0.0.1:<端口>/api/v1/notes/notes`，内核按 `operations` 判档，再把**原始完整路径**转发给模块，并加请求头 `X-A24-Caller: shell; audience=…; assurance=…; op=<操作名>`。单次请求首字节 ≤ 10 秒、总共 ≤ 30 秒，长任务做成「提交 + 查进度」。
+- **Agent 调工具**：内核向模块 `POST /api/v1/<name>/_a24/tools/<operation>`，请求体 `{"context":{…},"arguments":{…}}`；模块回 `{"kind":"completed","payload":…}`、`{"kind":"pending","job":…}` 或 `{"kind":"error","code":"…","retryable":false}`（`rust/crates/agent24-os-proto/src/kernel_call.rs`）。
 
-## 6. 交付前自查
+**引用 SDK**：SDK（crate `agent24-os-sdk`）没发布到 crates.io，按 git 引用，标签用**你要装到的 Agent24 的发版标签**（`agent24 --version` 是 0.8.0 就用 `v0.8.0`）。SDK 会用它自带的清单解析器在启动时检查你的清单，标签太旧就不认识新字段。例如 `agent24-os-sdk-v0.3.0` 标签不认识 `operations`，模块一启动就退出，报 `ManifestCheck(InvalidYaml { origin: "embedded" })`。首次构建要拉整个 Agent24 仓库和它的两个 git 子模块，比较慢。
+```toml
+[package]
+name = "notes"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+agent24-os-sdk = { git = "https://github.com/iDoris-ai/Agent24", tag = "v0.8.0" }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+serde_json = "1"
+```
 
-- [ ] 形态选对了，交付文件和第 2 节表里那一行一致
-- [ ] 清单或锁的每个字段都能在解析代码里找到（没有自创字段）
-- [ ] 每个工具都有 `risk`，每个操作都有 `access`；不可逆的操作用 `confirm` 并写了 `summary`
-- [ ] 需要的启动档位写对了（缺省 `on_demand`；只有必须在后台持续工作的才写 `background`）
-- [ ] 签名、`sha256`、`bytes`、`files` 都和真实发布物核对过
-- [ ] 没有任何 HTTP 操作会超过 30 秒
-- [ ] 用真实内核挂载或启动过一次，`list` 显示正常，停止后没有遗留进程
-- [ ] 没有改内核代码；碰到缺口已经写进规范 乙 的卡点
+**最小骨架**（`src/main.rs`；路由写相对路径，`serve` 会挂到 `route_namespace` 下）：
+```rust
+use axum::{Json, Router, extract::{Path, State}, http::StatusCode, routing::{delete, get}};
+use std::{path::PathBuf, sync::Arc};
+type Db = Arc<tokio::sync::Mutex<PathBuf>>; // 数据文件；锁让读写串行
+
+fn load(f: &PathBuf) -> Vec<String> {
+    std::fs::read(f).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+fn save(f: &PathBuf, v: &[String]) -> StatusCode {
+    let ok = std::fs::write(f, serde_json::to_vec(v).unwrap_or_default()).is_ok();
+    if ok { StatusCode::OK } else { StatusCode::INTERNAL_SERVER_ERROR }
+}
+async fn list(State(db): State<Db>) -> Json<Vec<String>> { Json(load(&*db.lock().await)) }
+async fn create(State(db): State<Db>, Json(text): Json<String>) -> StatusCode {
+    let f = db.lock().await; let mut v = load(&f); v.push(text); save(&f, &v)
+}
+async fn purge(State(db): State<Db>, Path(i): Path<usize>) -> StatusCode {
+    let f = db.lock().await; let mut v = load(&f);
+    if i >= v.len() { return StatusCode::NOT_FOUND; }
+    v.remove(i); save(&f, &v)
+}
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let module = agent24_os_sdk::Module::builder(include_str!("../domain-os.yml")).connect().await?;
+    std::fs::create_dir_all(module.data_dir())?;
+    let db: Db = Arc::new(tokio::sync::Mutex::new(module.data_dir().join("notes.json")));
+    let app = Router::new().route("/notes", get(list).post(create)).route("/notes/{i}", delete(purge));
+    module.serve(app.with_state(db)).await?;
+    Ok(())
+}
+```
+
+`connect()` 会拿包目录里的 `domain-os.yml` 和编进去的那份比对（忽略 `integrity` 段），不一致就退出，所以改了清单要重新构建。内核能力用 `module.events()`、`models()`、`memory()`、`scheduler()`、`approval()`、`net()` 取客户端，没被同意的返回 `None`。
+
+## 4. 构建与打包
+
+```sh
+cargo build --release                 # 链接器自带 ad-hoc 签名，开发模式够用
+rm -rf pkg && mkdir -p pkg/bin && cp target/release/notes pkg/bin/notes
+cp domain-os.yml pkg/                 # 每次从源文件重新复制
+agent24 package-integrity generate --root pkg --executable bin/notes && agent24 package-integrity verify --root pkg
+```
+
+`generate` 写出 `pkg/files.json`，并**改写** `pkg/domain-os.yml`（追加 `integrity:` 段），所以只在 `pkg/` 副本上跑，别对源文件跑。可执行文件必须在 `generate` 之前签好，之后再动就对不上。
+
+## 5. 本机安装（开发模式）
+
+`agent24`、`agent24d` 两个命令：装了 Agent24 App 的机器在 `~/.agent24/bin/` 下；也可以从 Agent24 源码构建（`cargo build -p agent24-cli -p agent24d`，产物在 `rust/target/debug/`）。`agent24 os install --help` 里要有 `--dev` 才能用开发模式。第 7 节要改 `HOME`，改之前先把它们所在目录的**绝对路径**加进 `PATH`。
+
+安装：`agent24 os install --dev --yes pkg`（交互终端可去掉 `--yes`，按提示输入「我确认安装」）。开发模式只跳过「Developer ID + Hardened Runtime + 受信任团队」这一项；清单、`files.json`、沙箱、同意都照旧。安装在**下次内核启动**时生效。改了代码或清单：重新构建打包 → `agent24 os uninstall notes` → 再 `--dev` 安装 → 重启内核。
+
+## 6. 同意（只在写了 `kernel_capabilities` 时需要）
+
+安装**不会**弹同意卡，同意要单独做。先 `agent24 os consent show <名字>`，它打印 `<名字> missing`、`指纹 k=events;o=` 和每项能力一句说明；再 `agent24 os consent grant <名字> --fingerprint 'k=events;o=' --capabilities events`。没同意时模块照样挂载，HTTP 操作照样能用，只是 `GET /api/v1/os` 里 `granted: []`，内核能力一项都拿不到。**限制（如实写）**：内核只接受两种来源写入同意：桌面 App，或经过在场确认的已登记终端会话（capabilities 模式）。也就是说，只有在**装了 Agent24 App 的机器上、对 App 的后台服务**操作才能完成同意，由 App 弹确认框或系统认证。第 7 节的隔离内核是旧令牌模式：`show` 能用；`grant` 会报「旧令牌无法请求桌面确认…」；直接 `curl` 也只会得到 403 `consent_host_required`。所以**需要内核能力的功能，目前没法只靠命令行在隔离内核里验证**。
+
+## 7. 验证：起一个隔离内核
+
+用一个假 HOME 起独立内核，不影响本机正在用的 Agent24。**另开一个终端**做（构建用的终端别改 HOME，cargo/rustup 要用它），路径要短（回调 socket 路径上限 103 字节）：
+
+```sh
+export W=$(mktemp -d /tmp/a24dev.XXXXXX); export HOME=$W TMPDIR=$W A24_COMM_PASSWORD_STORE=memory   # 不碰真实数据和钥匙串
+agent24 os install --dev --yes <你的仓库>/pkg
+agent24d serve --port 0 > $W/daemon.log 2>&1 & echo $! > $W/daemon.pid; sleep 3
+agent24 os list                        # 看到 notes、mounted 和开发标记
+PORT=$(jq -r .port $W/.agent24/daemon.json); A="Authorization: Bearer $(jq -r .token $W/.agent24/daemon.json)"
+U=http://127.0.0.1:$PORT/api/v1/notes
+curl -s -H "$A" $U/notes                                                     # read
+curl -s -w '%{http_code}\n' -X POST -H "$A" -H 'Content-Type: application/json' -d '"第一条"' $U/notes   # write
+curl -s -H "$A" $U/notes                                                     # 再读，能看到刚写的
+curl -s -H "$A" http://127.0.0.1:$PORT/api/v1/os | jq '.modules[] | select(.name=="notes")'
+kill $(cat $W/daemon.pid)              # 结束：只停自己这个 PID，再删 $W
+```
+
+预期结果：`os list` 显示 `notes  0.1.0  [mounted]  [开发模式·未签名]`（第一次请求前下面一行是 `standby`，模块用到才启动）；第一次读返回 `[]`，写返回 `200`，再读返回 `["第一条"]`；`/api/v1/os` 里能看到 `"dev":true` 和三项 `operations`。模块数据在 `$W/.agent24/os/notes/`，模块的 stderr 会进 `$W/daemon.log`，出错先看这里。隔离内核是旧令牌模式：`write` 不需要委托，`confirm` 一律 403 `elevation_unavailable`。App 的后台服务是 capabilities 模式，`daemon.json` 里没有令牌，上面的 `curl` 只能对隔离内核用。在 App 上，`write` 要先 `agent24 os delegate notes`，`confirm` 会弹确认框。
+
+## 8. 正式分发：签名
+
+开发模式只在本机、只对 `--dev` 装的那份生效。正式分发：可执行文件用 **Developer ID Application** 证书签名并打开 Hardened Runtime（`codesign -o runtime`），然后再 `generate`；用户要先 `agent24 os trust-team <你的 10 位 Team ID>`，否则安装报 `signature_invalid`。ad-hoc 签名和 Apple Development 证书都没有可信的 Team ID，过不了（规范 甲.3）。
+
+## 9. 其它四种形态
+
+- **常驻 / 按需服务**（形态 2，仅第一方）：现成的 HTTP 程序，内核按编进内核的锁 `locks/<id>.lock.json` 下载、校验、启停。字段见 `ComponentLock`（`rust/crates/agent24-components/src/lock.rs`）和规范 甲.5；`start` 只有 `on_demand`（缺省）和 `background`（甲.9）。外部团队不能做（甲.7 J-6）。
+- **附着**（形态 3）：用户自己启动的程序，运行时用 `agent24 os attach add <清单>` 登记（`impl_kind: attached_process`）。没有 `/api/v1/<name>` HTTP 操作。见 `docs/design/A3-ATTACHED-MODULE.md`。
+- **远端服务**（形态 4）：在别处运行、实现内核能力协议的服务，现在只有 `knowledge/v1`（`rust/crates/agent24-knowledge/src/transport.rs`），用户在设置里填地址和凭据（规范 乙.2）。
+- **MCP**（形态 5）：在用户的 `~/.agent24/mcp.json` 加一项 `{command, args, env}`，格式见 `rust/apps/agent24d/src/mcp.rs` 文件头（规范 乙.1）。
+
+## 10. 常见报错
+
+| 报错原文 | 原因 | 怎么办 |
+|---|---|---|
+| `integrity_manifest_invalid: manifest: operations requires min_daemon_protocol >= 5 (this manifest says 0)` | 写了 `operations` 没写 `min_daemon_protocol: 5` | 补上这一行 |
+| `source package rejected: signature_invalid: bin/notes (requires Developer ID and Hardened Runtime)` | 没加 `--dev`，或正式包签名不符 | 开发加 `--dev`；分发见第 8 节 |
+| `开发模式安装需要确认：非交互环境请加 --yes` | 脚本里没有终端可确认 | 加 `--yes` |
+| `a domain OS named "notes" is already installed; uninstall it first` | 重复安装 | `agent24 os uninstall notes` 再装 |
+| `daemon not running; start it with ...` | 当前 `HOME` 下没有运行中的内核 | 隔离环境用 `agent24d serve --port 0`，并确认 `HOME` 和起内核时一样 |
+| `os list` 里 `[refused]`、`signature_rejected: signature_rejected` | 用了预留名字，开发模式不放行 | 改 `name` |
+| 请求返回 `module_not_ready` `exited (the module exited with code 1)`；日志里 `Error: ManifestCheck(InvalidYaml { origin: "embedded" })` | SDK 标签太旧，不认识清单里的字段 | 换成与 Agent24 版本相同的标签（第 3 节） |
+| 日志里 `Error: ManifestCheck(Mismatch { keys: ... })` | 包里的清单和编进程序的不一致 | 重新构建，再从第 4 节打包 |
+| 401 `unauthorized` / 404 `operation_not_declared` | 没带或带错 `Authorization: Bearer` / 方法加路径不在 `operations` 里 | 令牌从 `$HOME/.agent24/daemon.json` 取 / 在清单里补上 |
+| 403 `elevation_unavailable` | 旧令牌模式调了 `confirm` 操作 | 预期行为；在 App 上验证 |
+| `旧令牌无法请求桌面确认。…` / 403 `consent_host_required` | 隔离内核里做同意 | 见第 6 节的限制 |
+
+## 11. 红线
+
+不要求在 `agent24d`、`agent24-cli` 里出现你的模块名，也不改内核代码，缺机制就写进规范 乙 的「卡点」走甲.7 裁决（甲.2、甲.8）；模块之间不直接调用，模型调用经内核（`models` 能力）；不阻塞内核就绪（甲.9）；目前只有 macOS 包，别把别的平台写成已支持。
