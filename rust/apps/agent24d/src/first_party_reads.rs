@@ -42,7 +42,18 @@ use sha2::{Digest, Sha256};
 /// then nothing is first-party and every tool keeps `External`.
 #[must_use]
 pub fn app_resources() -> Option<PathBuf> {
-    crate::late_adopt::installer_resources_dir()
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.canonicalize().ok());
+    resources_for(
+        exe.as_deref(),
+        std::env::var_os(crate::late_adopt::BUNDLED_RESOURCES_ENV),
+    )
+}
+
+/// [`app_resources`] for an executable and a recorded directory.
+fn resources_for(exe: Option<&Path>, recorded: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    crate::late_adopt::installer_resources_from(exe, recorded)
 }
 
 fn sha256(path: &Path) -> Option<[u8; 32]> {
@@ -378,10 +389,7 @@ mod tests {
         std::fs::create_dir_all(data.join("bin")).unwrap();
         let exe = data.join("bin/agent24d");
         std::fs::write(&exe, b"daemon copy").unwrap();
-        let resources = crate::late_adopt::installer_resources_from(
-            Some(&exe),
-            Some(shipped.clone().into_os_string()),
-        );
+        let resources = resources_for(Some(&exe), Some(shipped.clone().into_os_string()));
         assert_eq!(resources.as_deref(), Some(shipped.as_path()));
         let real = data.join("packages/documents");
         package(&real, &[(PROGRAM, b"the program this app ships")]);
@@ -396,9 +404,8 @@ mod tests {
         // The copy's parent is not the app's resources.
         let grants = verified("documents", &real, Some(&spawn(PROGRAM, &[])), Some(&data));
         assert_eq!(grants, crate::component_routes::HostGrants::default());
-        // This test binary is neither in `Resources/backend` nor given a
-        // recorded directory: no app resources (the executable's
-        // grandparent, the build directory, is not one).
-        assert_eq!(app_resources(), None);
+        // Without a recorded directory the copy has no app resources: its
+        // grandparent, the data directory, is not one.
+        assert_eq!(resources_for(Some(&exe), None), None);
     }
 }

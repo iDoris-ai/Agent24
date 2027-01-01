@@ -3434,7 +3434,9 @@ while f.readline():
     /// host grant, not the directory name: a package in the reserved
     /// directory with the compiled-in catalog, whose program is not the one
     /// this app ships (a unit test runs from no app bundle at all), is started
-    /// without it. Observed in the sandbox profile its launcher is handed.
+    /// without it. Observed in the sandbox profile its launcher is handed;
+    /// only macOS builds one (Seatbelt), so only macOS runs this.
+    #[cfg(target_os = "macos")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unverified_package_in_the_reserved_directory_gets_no_office_pipe() {
         let tmp = tempfile::Builder::new()
