@@ -762,6 +762,42 @@ describe('ChatPage with Knowledge', () => {
     await waitFor(() => expect(screen.getByText(line)).toBeInTheDocument(), { timeout: 3000 })
   })
 
+  // PR #2446 B1: a form answer that says 已生成 must not be painted 「这次没有改动文档」
+  // when the trajectory could not be read. null (read, no write) still is.
+  it.each([
+    ['500', { ok: false, status: 500, data: null }],
+    ['payload_too_large', { ok: false, status: 413, data: { error: { code: 'payload_too_large', message: 'too big' } } }],
+  ])('a form answer that says 已生成 does not say the document was unchanged when the trajectory is %s', async (_name, trajectory) => {
+    const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    const docs = [
+      { document_id: 'doc_01M679KMY6D75P0EZACBS95JYI', title: '个人信息.docx', media_type: DOCX, head_revision: 1, created_at: '2026-11-20T01:00:00.000Z' },
+      { document_id: 'doc_01M679KMY6D75P0EZACBS95JYF', title: '入职登记表.docx', media_type: DOCX, head_revision: 1, created_at: '2026-11-20T01:00:00.000Z' },
+    ]
+    const request = vi.fn(async (req: { op: string; documentId?: string }) => req.op === 'list'
+      ? { ok: true, data: { documents: docs, next_cursor: null } }
+      : req.op === 'fields'
+        ? { ok: true, data: { document_id: req.documentId, revision: 1, fields: [{ name: '部门', count: 1 }] } }
+        : { ok: false, error: { code: 'x', message: 'x' } })
+    const agentAccess = vi.fn().mockResolvedValue({ enabled: true, until: '2026-12-23T00:00:00.000Z', ok: true })
+    Object.defineProperty(window, 'agent24', {
+      value: { backendProxy: aside(mockBackendProxy), documents: { request, agentAccess } },
+      writable: true,
+      configurable: true,
+    })
+    mockBackendProxy.mockImplementation(async (req: { method: string; path: string }) => {
+      if (req.path === '/api/v1/sessions') return { ok: true, status: 201, data: { id: 's1' } }
+      if (req.method === 'POST' && req.path === '/api/v1/runs') return { ok: true, status: 201, data: { id: 'r_fill' } }
+      if (req.path.endsWith('/trajectory')) return trajectory
+      return { ok: true, status: 200, data: { status: 'completed', output: { text: '已生成《入职登记表》。' } } }
+    })
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: '把这张入职登记表填一下，资料在《个人信息.docx》里' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    await waitFor(() => expect(screen.getByText('已生成《入职登记表》。')).toBeInTheDocument(), { timeout: 3000 })
+    expect(screen.queryByText(/这次没有改动文档/)).not.toBeInTheDocument()
+  })
+
   // L6-F2 (General, 0.6.105): the App names the document a delete is for. Two
   // answer to 《中文测试合同》: a card lists them (title, import time, pages),
   // the model is not asked; the one picked goes to the model by its id only.

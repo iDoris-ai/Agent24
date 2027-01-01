@@ -26,8 +26,10 @@ export interface RunView {
    *  without a binding): shown only after `grounding` checked it. */
   output: string | null
   knowledge: RunKnowledge | null
-  /** M1: what a completed run's document writes came to (null: none asked). */
-  documents?: RunDocuments | null
+  /** M1: what a completed run's document writes came to.
+   *  null: the trajectory was read and no write was asked.
+   *  undefined: the trajectory could not be read. */
+  documents?: RunDocuments | null | undefined
 }
 
 /** At most this many runs are asked at once; the others wait their turn. */
@@ -70,7 +72,7 @@ const proxy = () => (typeof window === 'undefined' ? undefined : window.agent24?
 
 const same = (a: RunView | undefined, b: RunView) =>
   !!a && a.status === b.status && a.started_at === b.started_at && a.ended_at === b.ended_at && a.error === b.error
-  && a.output === b.output && JSON.stringify(a.knowledge) === JSON.stringify(b.knowledge) && JSON.stringify(a.documents ?? null) === JSON.stringify(b.documents ?? null)
+  && a.output === b.output && JSON.stringify(a.knowledge) === JSON.stringify(b.knowledge) && JSON.stringify(a.documents) === JSON.stringify(b.documents)
 
 function publish(runId: string, view: RunView): void {
   if (same(views.get(runId), view)) return

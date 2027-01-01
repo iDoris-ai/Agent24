@@ -6,11 +6,12 @@
 
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   DOCUMENT_READ_OPERATIONS,
   isDocumentWriteTool,
   runDocumentsFromMessages,
+  runDocumentsOfRun,
   type TrajectoryMessage,
 } from './DocumentsOutcome'
 
@@ -221,5 +222,39 @@ describe('L6-F5: a write saved as a new version (port)', () => {
     expect(got?.attempted).toBe(true)
     expect(got?.jobs).toEqual([])
     expect(got?.revisions).toBeUndefined()
+  })
+})
+
+describe('runDocumentsOfRun: an unread trajectory is unknown, not "wrote nothing"', () => {
+  const wrote = [
+    ask('b', 'documents.fill', '{}'),
+    answer('b', job),
+  ]
+  const proxyOf = (answers: Array<{ ok: boolean; status: number; data: unknown } | 'throw'>) => {
+    let i = 0
+    return vi.fn(async () => {
+      const next = answers[Math.min(i, answers.length - 1)]!
+      i += 1
+      if (next === 'throw') throw new Error('trajectory down')
+      return next
+    })
+  }
+
+  it('returns the writes when the first read fails and the second succeeds', async () => {
+    const proxy = proxyOf([
+      { ok: false, status: 500, data: null },
+      { ok: true, status: 200, data: { messages: wrote } },
+    ])
+    await expect(runDocumentsOfRun(proxy as unknown as Window['agent24']['backendProxy'], 'run_1')).resolves.toEqual({ attempted: true, jobs: ['job_1'], failed: [] })
+    expect(proxy).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns undefined when both reads fail (thrown, then payload_too_large)', async () => {
+    const proxy = proxyOf([
+      'throw',
+      { ok: false, status: 413, data: { error: { code: 'payload_too_large', message: 'too big' } } },
+    ])
+    await expect(runDocumentsOfRun(proxy as unknown as Window['agent24']['backendProxy'], 'run_1')).resolves.toBeUndefined()
+    expect(proxy).toHaveBeenCalledTimes(2)
   })
 })

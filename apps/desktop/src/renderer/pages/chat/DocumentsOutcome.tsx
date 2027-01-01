@@ -169,15 +169,31 @@ export function runDocumentsFromMessages(messages: readonly TrajectoryMessage[])
   return { attempted, jobs, failed, ...(revisions.length > 0 ? { revisions } : {}) }
 }
 
-/** A completed run's document writes, asked from its trajectory once; null
- * when the trajectory cannot be read or says no write was asked for. */
+/** One read of a completed run's trajectory. `null` when it was read and no
+ * write was asked for; `undefined` when the body could not be read (not ok,
+ * thrown, or not a message list) — unknown, not "wrote nothing". */
+async function readRunDocuments(
+  proxy: Window['agent24']['backendProxy'],
+  runId: string,
+): Promise<RunDocuments | null | undefined> {
+  const res = await proxy({ method: 'GET', path: `/api/v1/runs/${encodeURIComponent(runId)}/trajectory` }).catch(() => null)
+  if (!res?.ok) return undefined
+  const messages = (res.data as { messages?: unknown } | null)?.messages
+  return Array.isArray(messages) ? runDocumentsFromMessages(messages as TrajectoryMessage[]) : undefined
+}
+
+/** A completed run's document writes. A read that fails is tried once more
+ * on the next turn (a timer would stick under the page's fake-timer tests,
+ * which stop advancing once the run answer is due). Still unreadable is
+ * `undefined`, never the "wrote nothing" `null`. */
 export async function runDocumentsOfRun(
   proxy: Window['agent24']['backendProxy'],
   runId: string,
-): Promise<RunDocuments | null> {
-  const res = await proxy({ method: 'GET', path: `/api/v1/runs/${encodeURIComponent(runId)}/trajectory` }).catch(() => null)
-  const messages = res?.ok ? (res.data as { messages?: unknown } | null)?.messages : null
-  return Array.isArray(messages) ? runDocumentsFromMessages(messages as TrajectoryMessage[]) : null
+): Promise<RunDocuments | null | undefined> {
+  const first = await readRunDocuments(proxy, runId)
+  if (first !== undefined) return first
+  await Promise.resolve()
+  return readRunDocuments(proxy, runId)
 }
 
 type Made = { kind: 'made'; title: string; documentId?: string } | { kind: 'failed' } | { kind: 'pending' }
@@ -267,7 +283,9 @@ export function DocumentsOutcome({ documents }: { documents: RunDocuments | null
     void Promise.all(jobs.split(',').map((j) => jobOutcome(window.agent24?.documents, j))).then((m) => { if (live) setMade(m) })
     return () => { live = false }
   }, [jobs])
-  if (!documents?.attempted) return null
+  // Unread (`undefined`) is not a write that came to nothing: no line, and
+  // not 「这次没有改动文档」, which needs a read that found a write asked.
+  if (documents == null || !documents.attempted) return null
   const saved = documents.revisions ?? []
   const unchanged = saved.length === 0 && (documents.jobs.length === 0 || (made !== null && made.every((m) => m.kind === 'failed')))
   if (unchanged) return <Note role="note" tone="danger">{t('task.documentUnchanged')}</Note>

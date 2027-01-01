@@ -73,7 +73,7 @@ type Proxy = Window['agent24']['backendProxy']
 /** `knowledge`: what the run's Knowledge tools did, as the daemon tells it
  * (null when the run had no binding). */
 export type KnowledgeTurn =
-  | { kind: 'answer'; text: string; knowledge: RunKnowledge | null; runId: string; documents: RunDocuments | null }
+  | { kind: 'answer'; text: string; knowledge: RunKnowledge | null; runId: string; documents: RunDocuments | null | undefined }
   | { kind: 'failed'; code: string; message: string }
   /** M4 A4: the turn stopped waiting, the run goes on: it is the
    *  conversation's task from now on, its card shows how it does. */
