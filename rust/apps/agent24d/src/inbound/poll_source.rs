@@ -1,81 +1,6 @@
-//! Hyphae inbound adapter (X11-2e).
-//!
-//! Polls the local Hyphae CLI and calls [`super::service::InboundService::ingest`].
-//! The CLI is a [`HyphaeCli`] so tests never start a real `hyphae`. `agent24-comm`
-//! stays transport-only: this module does not add a dependency and does not
-//! change that crate's allowlist.
-//!
-//! # Fields checked against Hyphae v0.30.1 (local tree `v0.30.1-25-g2a57be27`)
-//!
-//! DM `history inbox --json` (no password). `data` is a JSON array, oldest
-//! not guaranteed: `GetInbox` orders `created_at DESC` and there is no
-//! `--after-id` (`internal/storage/message.go`, JOINT-ROUND1, COMM-FRIENDS).
-//! Each element is `StoredMessage` (`pkg/types/types.go`):
-//! `id` (this is the hex event id; JOINT-ROUND1: it matches `agent msg`'s
-//! `event_id`), `sender_npub`, `recipient_npub`, `content`, `plaintext`,
-//! `created_at` (unix seconds), `received_at` (unix seconds, not used for
-//! `at`), `is_encrypted`, `is_incoming`, `relay`. No `kind`, no mention
-//! list. Ordinary DMs are also kind 30078, so kind is not a protocol bit
-//! (COMM-HYPHAE).
-//!
-//! Group `groupchat history --json` needs the keystore password. `data` is
-//! `{"messages":[...]}`, oldest first. `GroupMessage` (`pkg/types/group.go`,
-//! same fields as Hyphae `docs/agent/group-chat-agent24-interface-20261025.md`):
-//! `id` (logical id), `event_id` (empty on the sender's own row), `group_id`,
-//! `sender` (npub), `content`, `plaintext`, `created_at` (unix seconds),
-//! `is_encrypted`. No mention field. With no cursor Hyphae returns the newest
-//! `limit` rows, oldest first (`GroupMessagesPage` orders `DESC` then
-//! `sortGroupMessages`). `--after-id` is `(created_at, logical_id) > cursor`,
-//! not local receive order: a late row with an earlier `created_at` is missed
-//! forever, and a future `created_at` pins the cursor in the future. This
-//! poller does not pass `--after-id`. `inbound_cursor` stays in the store
-//! (the table and its read/write API are unused here). 游标表保留，当前按最新页
-//! + 去重；Hyphae 若提供按本地接收序的游标再启用。已入库的 id 不再 `ingest`。
-//!
-//! 例外是 `run_state=start_failed`：交给 `redispatch_failed`。重派前按当前
-//! 名单、速率、水位、时延再准入；不再允许则留在 `start_failed`。600 秒窗口按
-//! `received_at`（注入时钟），不是事件时间 `at`。重派的启动失败只记限频
-//! warn，不挡住同页后面的消息。写入失败仍停当前私信或群。
-//!
-//! `identity list` `data` is an array of `{nickname, npub, ...}`.
-//! `groupchat list` `data` is `{"groups":[{"group_id", ...}]}`.
-//!
-//! Unverified and therefore conservative: a group @ is only the local npub
-//! or `@nickname` in the text (no mention array → not a mention →
-//! `addressed=none`). `@nickname` needs a boundary on both sides. A neighbor
-//! that is a Unicode alphanumeric, or `-`, `_`, or `.`, is still part of the
-//! token, except a trailing `.` whose next character is whitespace or the end
-//! of the text (`@ann.`). `bob@me.com`, `@ann-bot`, `@ann.x`, and `@ann其他`
-//! are not mentions. `@ann你好` (CJK glued on) is not a mention either: a
-//! Chinese nickname is ambiguous, so a miss is the deliberate conservative
-//! call. There is no
-//! per-message human/bot flag; `human` is the content rule below, and a
-//! body we cannot classify as protocol is `human=true` (the written §3.3
-//! rule). An empty `event_id` is not ingested. A body whose trimmed text
-//! starts with `hyphae.group/` is protocol: Hyphae already drops that
-//! prefix on its three receive paths; this is the same check on our side.
-//!
-//! # When the poll runs
-//!
-//! Jason 2026-11-12: the default is not to pull. A round pulls only when
-//! the comm slot currently has a CLI and either `inbound_allowlist` has a
-//! `source=hyphae` row, or `inbound_policy` exists with `accept_mode` of
-//! `observe` or `auto` (a value the user stored). No policy row and an
-//! empty allowlist does not pull. A stored `accept_mode=off` always stops
-//! pulling, allowlist or not: off means off. The decision is read from the
-//! store before every CLI call and before every ingest, not frozen at
-//! process start or at the start of the round. `off` drops the rest of
-//! that round.
-//!
-//! # `human`
-//!
-//! `human=true` only when the body is not a machine protocol message.
-//! Protocol (always `category=protocol`, `human=false`, admit
-//! `ignore(protocol)`): JSON `version=="f4/1"` (ask envelope and ack
-//! receipt), JSON `protocol=="hyphae-behavior/1"` with `type` `query` or
-//! `response`, a body whose trimmed text starts with `a24-liveness-canary`,
-//! or a body whose trimmed text starts with `agent24.friend/v1`. Kind is
-//! ignored. Anything else is human. The model is not asked.
+//! Inbound messaging. Direct messages have a local arrival sequence per identity.
+//! Group history is ordered by sender time, so reread the latest page and
+//! deduplicate by event id to allow late arrivals.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -90,85 +15,117 @@ use tokio_util::sync::CancellationToken;
 
 use super::service::{INBOUND_MAX_AGE_SECS, InboundMessage, InboundService};
 
-/// Background poll period. Fixed; the task also wakes on the stop token.
-pub(crate) const HYPHAE_POLL_INTERVAL: Duration = Duration::from_secs(15);
-/// `history inbox` / `groupchat history` page size. Comm caps both at 200.
-/// One round reads one page. Rows older than that page are left unseen.
-/// They do not start a run, and a stranger can fill the page so an
-/// allowlisted sender is crowded off this round. That availability gap is
-/// recorded on X11-2h (at most 200 per round, DMs and groups).
-const HISTORY_LIMIT: u32 = 200;
-/// Locked keystore / missing binary: warn at most this often, per category.
+use agent24_comm::client::{Upstream, enc};
+use agent24_components::ResidentRegistry;
+
+const POLL_INTERVAL: Duration = Duration::from_secs(15);
+const HISTORY_LIMIT: usize = 200;
+const INBOX: &str = "inbox";
+/// Locked keystore / unavailable provider: warn at most this often, per category.
 const QUIET_WARN_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Same unreadable group row for this many rounds, then skip it.
 const STUCK_ROUNDS: u32 = 3;
 
-const SOURCE: &str = agent24_comm::HYPHAE_COMPONENT_ID;
 const CANARY_PREFIX: &str = "a24-liveness-canary";
 const FRIEND_PREFIX: &str = "agent24.friend/v1";
-const GROUP_PREFIX: &str = "hyphae.group/";
 
-/// Something the poller calls at the start of every round to get the CLI
-/// the comm slot currently holds. `None` means Hyphae is not configured.
-pub(crate) type HyphaeCliSource = Arc<dyn Fn() -> Option<Arc<dyn HyphaeCli>> + Send + Sync>;
+type ProviderFn = Arc<dyn Fn() -> Option<Arc<dyn MessageSource>> + Send + Sync>;
 
-/// One Hyphae invocation. `with_password` asks the caller to pass the
-/// keystore password on stdin (`groupchat` needs it; `history inbox` and
-/// `identity list` do not).
 #[async_trait::async_trait]
-pub(crate) trait HyphaeCli: Send + Sync {
-    async fn run(&self, args: &[String], with_password: bool) -> Result<Value, HyphaeCliError>;
+trait MessageSource: Send + Sync {
+    async fn get(&self, path: &str) -> Result<Value, ReadError>;
+
+    async fn identities(&self) -> Result<Value, ReadError> {
+        self.get("/v1/identities").await
+    }
+
+    async fn inbox(&self, identity: &str, after: u64) -> Result<Value, ReadError> {
+        self.get(&format!(
+            "/v1/inbox?identity={}&after={after}&limit={HISTORY_LIMIT}",
+            enc(identity)
+        ))
+        .await
+    }
+
+    async fn groups(&self, identity: &str) -> Result<Value, ReadError> {
+        self.get(&format!("/v1/groups?identity={}", enc(identity)))
+            .await
+    }
+
+    async fn history(&self, identity: &str, group: &str) -> Result<Value, ReadError> {
+        if matches!(group, "." | "..") {
+            return Err(ReadError::Failed("invalid group id".into()));
+        }
+        self.get(&format!(
+            "/v1/groups/{}/history?identity={}&limit={HISTORY_LIMIT}",
+            enc(group),
+            enc(identity)
+        ))
+        .await
+    }
 }
 
-/// Why a CLI call did not return data. `Failed` is a short message, not the
-/// child output.
+#[async_trait::async_trait]
+impl MessageSource for Upstream {
+    async fn get(&self, path: &str) -> Result<Value, ReadError> {
+        self.data("GET", path.to_owned(), None)
+            .await
+            .map_err(|e| match e {
+                agent24_comm::CommError::Locked(_) => ReadError::Locked,
+                _ => ReadError::Failed(e.to_string()),
+            })
+    }
+}
+
 #[derive(Debug, Clone)]
-pub(crate) enum HyphaeCliError {
-    /// No verified binary, or the process could not be spawned.
-    NotInstalled,
-    /// Keystore password missing, or Hyphae exit `auth_error`.
+enum ReadError {
     Locked,
     Failed(String),
 }
 
-impl HyphaeCliError {
+impl ReadError {
     fn text(&self) -> String {
         match self {
-            Self::NotInstalled => "hyphae is not installed".to_owned(),
-            Self::Locked => "hyphae keystore is locked".to_owned(),
+            Self::Locked => "messaging keystore is locked".to_owned(),
             Self::Failed(message) => message.clone(),
         }
     }
 }
 
-/// Start the poll loop. It exits when `cancel` fires. The join handle is
-/// detached. Whether a round pulls is decided inside the loop.
-pub(crate) async fn start_hyphae_inbound(
+pub(crate) fn start_polling(
     store: &Store,
     runs: Arc<RunManager>,
-    cli: impl Fn() -> Option<Arc<dyn HyphaeCli>> + Send + Sync + 'static,
+    registry: &ResidentRegistry,
     cancel: CancellationToken,
 ) {
-    let source = HyphaeInbound::new(store.clone(), runs, Arc::new(cli), Arc::new(Utc::now));
-    tokio::spawn(source.run(HYPHAE_POLL_INTERVAL, cancel));
+    let Some(component) = registry
+        .provider(super::sources::INBOUND_CAPABILITY)
+        .cloned()
+    else {
+        return;
+    };
+    let source = component.lock().id.clone();
+    let current: ProviderFn = Arc::new(move || {
+        crate::comm_routes::transport(&component)
+            .map(|t| Arc::new(Upstream(t)) as Arc<dyn MessageSource>)
+    });
+    let poller = Poller::new(store.clone(), runs, source, current, Arc::new(Utc::now));
+    tokio::spawn(poller.run(POLL_INTERVAL, cancel));
 }
 
-/// Pull this round. `accept_mode` is the stored row, or `None` when the
-/// user has not written one. `hyphae_allowlisted` is "at least one
-/// `source=hyphae` allowlist row". Either opt-in is enough; a stored `off`
-/// overrides both.
-pub(crate) fn hyphae_poll_enabled(accept_mode: Option<&str>, hyphae_allowlisted: bool) -> bool {
+pub(crate) fn poll_enabled(accept_mode: Option<&str>, allowlisted: bool) -> bool {
     match accept_mode {
         Some("off") => false,
         Some("observe" | "auto") => true,
-        _ => hyphae_allowlisted,
+        _ => allowlisted,
     }
 }
 
-struct HyphaeInbound {
+struct Poller {
     store: Store,
     service: InboundService,
-    cli: HyphaeCliSource,
+    source: String,
+    client: ProviderFn,
     now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     /// Last warn instant per category. Categories do not share a timer.
     warned_at: Mutex<HashMap<String, std::time::Instant>>,
@@ -178,18 +135,20 @@ struct HyphaeInbound {
     direct_attempts: std::sync::atomic::AtomicUsize,
 }
 
-impl HyphaeInbound {
+impl Poller {
     fn new(
         store: Store,
         runs: Arc<RunManager>,
-        cli: HyphaeCliSource,
+        source: String,
+        client: ProviderFn,
         now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     ) -> Self {
         let service = InboundService::with_clock(store.clone(), runs, Arc::clone(&now));
         Self {
             store,
             service,
-            cli,
+            source,
+            client,
             now,
             warned_at: Mutex::new(HashMap::new()),
             stuck: Mutex::new(HashMap::new()),
@@ -212,7 +171,7 @@ impl HyphaeInbound {
         }
     }
 
-    /// One round. Opt-in and the current CLI are read here, then the pull.
+    /// One round. Opt-in and the current provider are read here, then the pull.
     async fn poll_round(&self) -> Result<(), String> {
         let mode = self
             .store
@@ -221,33 +180,30 @@ impl HyphaeInbound {
             .map_err(|err| err.to_string())?;
         let allowlisted = self
             .store
-            .inbound_source_allowlisted(SOURCE)
+            .inbound_source_allowlisted(&self.source)
             .await
             .map_err(|err| err.to_string())?;
-        if !hyphae_poll_enabled(mode.as_deref(), allowlisted) {
+        if !poll_enabled(mode.as_deref(), allowlisted) {
             return Ok(());
         }
-        let Some(cli) = (self.cli)() else {
+        let Some(client) = (self.client)() else {
             return Ok(());
         };
-        self.poll_once(cli.as_ref()).await
+        self.poll_once(client.as_ref()).await
     }
 
-    async fn poll_once(&self, cli: &dyn HyphaeCli) -> Result<(), String> {
+    async fn poll_once(&self, client: &dyn MessageSource) -> Result<(), String> {
         let now = (self.now)();
         let stamp = format_inbound_timestamp(now);
         self.store
             .ensure_inbound_watermark(
-                SOURCE,
+                &self.source,
                 &stamp,
                 i64::try_from(INBOUND_MAX_AGE_SECS).unwrap_or(i64::MAX),
             )
             .await
             .map_err(|err| err.to_string())?;
-        let identities = match self
-            .call_cli(cli, &args(&["identity", "list"]), false)
-            .await
-        {
+        let identities = match client.identities().await {
             Ok(data) => match identity_rows(&data) {
                 Some(rows) => rows,
                 None => {
@@ -255,28 +211,25 @@ impl HyphaeInbound {
                     return Ok(());
                 }
             },
-            Err(PullError::Off) => return Ok(()),
-            Err(PullError::Cli(err)) => {
-                self.note_cli(err);
+            Err(err) => {
+                self.note_source(err);
                 return Ok(());
             }
-            Err(PullError::Store(err)) => return Err(err),
         };
         let locals: HashSet<String> = identities.iter().map(|(_, npub)| npub.clone()).collect();
         for (nickname, npub) in &identities {
-            match self.poll_direct(cli, nickname, npub, &locals).await {
+            match self.poll_direct(client, nickname, npub, &locals).await {
                 Ok(()) => {}
                 Err(PullError::Off) => return Ok(()),
-                Err(PullError::Cli(err)) => self.note_cli(err),
+                Err(PullError::Source(err)) => self.note_source(err),
                 // This identity's inbox stops. Its groups, and later
-                // identities, still run. The missed rows are still on the
-                // next latest page.
+                // identities, still run. The cursor stays put.
                 Err(PullError::Store(err)) => self.quiet_warn("store", &err),
             }
-            match self.poll_groups(cli, nickname, npub, &locals).await {
+            match self.poll_groups(client, nickname, npub, &locals).await {
                 Ok(()) => {}
                 Err(PullError::Off) => return Ok(()),
-                Err(PullError::Cli(err)) => self.note_cli(err),
+                Err(PullError::Source(err)) => self.note_source(err),
                 Err(PullError::Store(err)) => self.quiet_warn("store", &err),
             }
         }
@@ -285,69 +238,120 @@ impl HyphaeInbound {
 
     async fn poll_direct(
         &self,
-        cli: &dyn HyphaeCli,
+        client: &dyn MessageSource,
         nickname: &str,
         npub: &str,
         locals: &HashSet<String>,
     ) -> Result<(), PullError> {
-        let data = self
-            .call_cli(
-                cli,
-                &args_limit(&["history", "inbox", "--as", nickname]),
-                false,
-            )
-            .await?;
-        let Some(mut rows) = array_rows(&data) else {
-            return Err(PullError::Cli(HyphaeCliError::Failed(
-                "history inbox data is not an array".to_owned(),
-            )));
-        };
-        // Inbox is newest first. The earliest of a burst has to be the one
-        // that can start a run.
-        rows.sort_by(|left, right| direct_order(left).cmp(&direct_order(right)));
-        for row in rows {
+        let saved = self
+            .store
+            .inbound_cursor(&self.source, npub, INBOX)
+            .await
+            .map_err(|e| PullError::Store(e.to_string()))?
+            .and_then(|s| s.parse::<u64>().ok());
+        let mut after = saved.unwrap_or(0);
+        let mut bootstrap = saved.is_none();
+        let mut last = None;
+        loop {
             self.ensure_polling().await?;
-            if own_direct(row, locals) {
-                continue;
+            let page = client
+                .inbox(nickname, after)
+                .await
+                .map_err(PullError::Source)?;
+            let Some(rows) = page.get("messages").and_then(array_rows) else {
+                return Err(PullError::Source(ReadError::Failed(
+                    "history inbox data is not an array".into(),
+                )));
+            };
+            if rows.is_empty() {
+                if !bootstrap && after > 0 {
+                    // An empty page alone cannot distinguish a quiet inbox from
+                    // a replaced data directory whose sequence started over.
+                    let path = format!("/v1/inbox?identity={}&order=desc&limit=1", enc(nickname));
+                    self.ensure_polling().await?;
+                    let head = client.get(&path).await.map_err(PullError::Source)?;
+                    let invalid_head =
+                        || PullError::Source(ReadError::Failed("invalid inbox head".into()));
+                    let max = match head.get("messages").and_then(array_rows) {
+                        Some(items) if items.is_empty() => 0,
+                        Some(items) => items[0]["seq"].as_u64().ok_or_else(invalid_head)?,
+                        None => return Err(invalid_head()),
+                    };
+                    if max < after {
+                        bootstrap = true;
+                        after = 0;
+                        continue;
+                    }
+                }
+                break;
             }
-            if let Some(event_id) = row
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-            {
-                let stored_id = format!("hyphae:{event_id}");
-                if self.already_seen(&stored_id).await? {
+            let Some(next) = page["next_after"].as_u64().filter(|next| *next > after) else {
+                return Err(PullError::Source(ReadError::Failed(
+                    "invalid inbox cursor".into(),
+                )));
+            };
+            after = next;
+            let full = rows.len() == HISTORY_LIMIT;
+            last = Some(page);
+            if !bootstrap || !full {
+                break;
+            }
+        }
+        let mut retry = false;
+        if let Some(page) = last {
+            let mut rows = array_rows(&page["messages"]).unwrap_or_default();
+            rows.sort_by(|left, right| direct_order(left).cmp(&direct_order(right)));
+            for row in rows {
+                self.ensure_polling().await?;
+                if own_direct(row, locals) {
                     continue;
                 }
+                if let Some(event_id) = row
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                {
+                    let stored_id = format!("{}:{event_id}", self.source);
+                    match self.already_seen(&stored_id).await? {
+                        Seen::New => {}
+                        Seen::Done => continue,
+                        Seen::Retry => {
+                            retry = true;
+                            continue;
+                        }
+                    }
+                }
+                self.count_direct_attempt();
+                self.ingest_direct(npub, nickname, row).await?;
             }
-            self.count_direct_attempt();
-            self.ingest_direct(npub, nickname, row).await?;
+        }
+        // Save only after admission, so a failed ingest is retried next round.
+        if !retry && saved != Some(after) {
+            self.store
+                .set_inbound_cursor(&self.source, npub, INBOX, &after.to_string())
+                .await
+                .map_err(|e| PullError::Store(e.to_string()))?;
         }
         Ok(())
     }
 
     async fn poll_groups(
         &self,
-        cli: &dyn HyphaeCli,
+        client: &dyn MessageSource,
         nickname: &str,
         npub: &str,
         locals: &HashSet<String>,
     ) -> Result<(), PullError> {
-        let data = self
-            .call_cli(
-                cli,
-                &args(&["groupchat", "list", "--identity", nickname]),
-                true,
-            )
-            .await?;
+        self.ensure_polling().await?;
+        let data = client.groups(nickname).await.map_err(PullError::Source)?;
         let Some(groups) = active_group_ids(&data) else {
-            return Err(PullError::Cli(HyphaeCliError::Failed(
+            return Err(PullError::Source(ReadError::Failed(
                 "groupchat list data has no groups array".to_owned(),
             )));
         };
         for group_id in groups {
             match self
-                .poll_group(cli, nickname, npub, &group_id, locals)
+                .poll_group(client, nickname, npub, &group_id, locals)
                 .await
             {
                 Ok(()) => {}
@@ -356,7 +360,7 @@ impl HyphaeInbound {
                 Err(PullError::Store(err)) => {
                     self.quiet_warn("store", &format!("group {group_id}: {err}"));
                 }
-                Err(PullError::Cli(err)) => {
+                Err(PullError::Source(err)) => {
                     self.quiet_warn(
                         &format!("group:{group_id}"),
                         &format!("group {group_id} history: {}", err.text()),
@@ -366,39 +370,19 @@ impl HyphaeInbound {
         }
         Ok(())
     }
-
-    /// Latest page only. No `--after-id`: that cursor is
-    /// `(created_at, logical_id)`, so a late earlier row never returns and a
-    /// future stamp moves the cursor ahead of every later real message.
-    /// Already-stored ids are skipped, except `start_failed`, which is
-    /// redispatched. Anything else is ingested. A retryable ingest error
-    /// stops this group for the round. The next round reads the latest page
-    /// again.
-    ///
-    /// Hyphae with no cursor returns the newest [`HISTORY_LIMIT`] rows,
-    /// oldest first. A backlog past that page is not fetched. Those older
-    /// rows do not start a run, and a stranger can fill the page so an
-    /// allowlisted sender is crowded off this round. X11-2h: DMs and groups
-    /// are at most 200 messages per round.
     async fn poll_group(
         &self,
-        cli: &dyn HyphaeCli,
+        client: &dyn MessageSource,
         nickname: &str,
         npub: &str,
         group_id: &str,
         locals: &HashSet<String>,
     ) -> Result<(), PullError> {
-        let argv = vec![
-            "groupchat".to_owned(),
-            "history".to_owned(),
-            "--group-id".to_owned(),
-            group_id.to_owned(),
-            "--identity".to_owned(),
-            nickname.to_owned(),
-            "--limit".to_owned(),
-            HISTORY_LIMIT.to_string(),
-        ];
-        let data = self.call_cli(cli, &argv, true).await?;
+        self.ensure_polling().await?;
+        let data = client
+            .history(nickname, group_id)
+            .await
+            .map_err(PullError::Source)?;
         let Some(rows) = data.get("messages").and_then(array_rows).or_else(|| {
             // A missing key is an empty page. A non-array is an error.
             if data.get("messages").is_none() || data["messages"].is_null() {
@@ -407,7 +391,7 @@ impl HyphaeInbound {
                 None
             }
         }) else {
-            return Err(PullError::Cli(HyphaeCliError::Failed(
+            return Err(PullError::Source(ReadError::Failed(
                 "groupchat history messages is not an array".to_owned(),
             )));
         };
@@ -454,20 +438,10 @@ impl HyphaeInbound {
             .map_err(|err| PullError::Store(err.to_string()))?;
         let allowlisted = self
             .store
-            .inbound_source_allowlisted(SOURCE)
+            .inbound_source_allowlisted(&self.source)
             .await
             .map_err(|err| PullError::Store(err.to_string()))?;
-        Ok(hyphae_poll_enabled(mode.as_deref(), allowlisted))
-    }
-
-    async fn call_cli(
-        &self,
-        cli: &dyn HyphaeCli,
-        argv: &[String],
-        with_password: bool,
-    ) -> Result<Value, PullError> {
-        self.ensure_polling().await?;
-        cli.run(argv, with_password).await.map_err(PullError::Cli)
+        Ok(poll_enabled(mode.as_deref(), allowlisted))
     }
 
     async fn ingest_direct(
@@ -495,7 +469,7 @@ impl HyphaeInbound {
             return Ok(());
         };
         let text = body_text(row);
-        let protocol = is_protocol(&text);
+        let protocol = is_protocol(&text, &self.source);
         let allowlisted = self.allowlisted(actor).await;
         let category = if protocol {
             "protocol"
@@ -505,8 +479,8 @@ impl HyphaeInbound {
             "stranger"
         };
         self.ingest(InboundMessage {
-            id: format!("hyphae:{event_id}"),
-            source: SOURCE.to_owned(),
+            id: format!("{}:{event_id}", self.source),
+            source: self.source.clone(),
             category: category.to_owned(),
             recipient_identity: Some(npub.to_owned()),
             thread_key: None,
@@ -554,8 +528,8 @@ impl HyphaeInbound {
                 reason: "missing event id",
             });
         };
-        let stored_id = format!("hyphae:{event_id}");
-        if self.already_seen(&stored_id).await? {
+        let stored_id = format!("{}:{event_id}", self.source);
+        if !matches!(self.already_seen(&stored_id).await?, Seen::New) {
             return Ok(Handled::Done);
         }
         let Some(actor) = row
@@ -575,7 +549,7 @@ impl HyphaeInbound {
             });
         };
         let text = body_text(row);
-        let protocol = is_protocol(&text);
+        let protocol = is_protocol(&text, &self.source);
         let mentioned = mentions(&text, npub, nickname);
         let allowlisted = self.allowlisted(actor).await;
         let (category, addressed) = if protocol {
@@ -594,7 +568,7 @@ impl HyphaeInbound {
             .unwrap_or(group_id);
         self.ingest(InboundMessage {
             id: stored_id,
-            source: SOURCE.to_owned(),
+            source: self.source.clone(),
             category: category.to_owned(),
             recipient_identity: Some(npub.to_owned()),
             thread_key: Some(thread.to_owned()),
@@ -610,7 +584,11 @@ impl HyphaeInbound {
     }
 
     async fn allowlisted(&self, actor: &str) -> bool {
-        match self.store.inbound_actor_allowlisted(SOURCE, actor).await {
+        match self
+            .store
+            .inbound_actor_allowlisted(&self.source, actor)
+            .await
+        {
             Ok(yes) => yes,
             Err(err) => {
                 self.quiet_warn("allowlist", &format!("allowlist lookup failed: {err}"));
@@ -619,37 +597,33 @@ impl HyphaeInbound {
         }
     }
 
-    /// `true` when `stored_id` is already in the table and this round must
-    /// not `ingest` it. `start_failed` is the exception: retry through
-    /// [`InboundService::redispatch_failed`] (still not a second insert).
-    /// A start error on that retry is warned and the rest of the page still
-    /// runs. A store error stops this inbox or group.
-    async fn already_seen(&self, stored_id: &str) -> Result<bool, PullError> {
+    // A second failed start must keep the inbox cursor in place without
+    // blocking later messages on the same page. Groups reread that page anyway.
+    async fn already_seen(&self, stored_id: &str) -> Result<Seen, PullError> {
         match self.store.get_inbound_event(stored_id).await {
             Ok(Some(event)) if event.run_state.as_deref() == Some("start_failed") => {
-                self.redispatch_stored(stored_id).await?;
-                Ok(true)
+                self.redispatch_stored(stored_id).await
             }
-            Ok(Some(_)) => Ok(true),
-            Ok(None) => Ok(false),
+            Ok(Some(_)) => Ok(Seen::Done),
+            Ok(None) => Ok(Seen::New),
             Err(err) => Err(PullError::Store(format!("lookup {stored_id}: {err}"))),
         }
     }
 
-    async fn redispatch_stored(&self, stored_id: &str) -> Result<(), PullError> {
+    async fn redispatch_stored(&self, stored_id: &str) -> Result<Seen, PullError> {
         self.ensure_polling().await?;
         match self.service.redispatch_failed(stored_id).await {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(Seen::Done),
             Err(super::service::IngestError::Store(err)) => Err(PullError::Store(err.to_string())),
             // The row stays `start_failed`. The next round can try it again.
             // Stopping here used to hold every later message on this page.
             Err(super::service::IngestError::Start(err)) => {
                 self.quiet_warn("redispatch", &format!("redispatch start failed: {err}"));
-                Ok(())
+                Ok(Seen::Retry)
             }
             Err(err) => {
                 self.quiet_warn("ingest", &format!("redispatch failed: {err:?}"));
-                Ok(())
+                Ok(Seen::Done)
             }
         }
     }
@@ -683,8 +657,8 @@ impl HyphaeInbound {
         let stamp = format_inbound_timestamp((self.now)());
         let at = created_at(row).unwrap_or_else(|| stamp.clone());
         let id = match logical_id {
-            Some(logical_id) => format!("hyphae:filtered:{npub}:{group_id}:{logical_id}"),
-            None => format!("hyphae:filtered:{npub}:{group_id}:idx{index}"),
+            Some(logical_id) => format!("{}:filtered:{npub}:{group_id}:{logical_id}", self.source),
+            None => format!("{}:filtered:{npub}:{group_id}:idx{index}", self.source),
         };
         let actor = row
             .get("sender")
@@ -694,7 +668,7 @@ impl HyphaeInbound {
         let text = body_text(row);
         let event = agent24_store::NewInboundEvent {
             id,
-            source: SOURCE.to_owned(),
+            source: self.source.clone(),
             category: "group".to_owned(),
             recipient_identity: Some(npub.to_owned()),
             thread_key: Some(group_id.to_owned()),
@@ -731,11 +705,10 @@ impl HyphaeInbound {
         slot.1
     }
 
-    fn note_cli(&self, err: HyphaeCliError) {
+    fn note_source(&self, err: ReadError) {
         let (category, message) = match &err {
-            HyphaeCliError::NotInstalled => ("cli-missing", err.text()),
-            HyphaeCliError::Locked => ("cli-locked", err.text()),
-            HyphaeCliError::Failed(_) => ("cli-failed", err.text()),
+            ReadError::Locked => ("provider-locked", err.text()),
+            ReadError::Failed(_) => ("provider-failed", err.text()),
         };
         self.quiet_warn(category, &message);
     }
@@ -754,8 +727,14 @@ impl HyphaeInbound {
         if !take_warn_slot(&mut slots, category, now, QUIET_WARN_INTERVAL) {
             return;
         }
-        tracing::warn!(target: "hyphae_inbound", category, "{message}");
+        tracing::warn!(target: "message_inbound", category, "{message}");
     }
+}
+
+enum Seen {
+    New,
+    Done,
+    Retry,
 }
 
 enum Handled {
@@ -770,7 +749,7 @@ enum Handled {
 /// dropped. `Store` is retryable; the caller stops the current inbox or
 /// group and lets the next round read the latest page again.
 enum PullError {
-    Cli(HyphaeCliError),
+    Source(ReadError),
     Store(String),
     Off,
 }
@@ -779,22 +758,11 @@ impl PullError {
     #[cfg(test)]
     fn text(&self) -> String {
         match self {
-            Self::Cli(err) => err.text(),
+            Self::Source(err) => err.text(),
             Self::Store(message) => message.clone(),
             Self::Off => "inbound polling is off".to_owned(),
         }
     }
-}
-
-fn args(parts: &[&str]) -> Vec<String> {
-    parts.iter().map(|part| (*part).to_owned()).collect()
-}
-
-fn args_limit(parts: &[&str]) -> Vec<String> {
-    let mut argv = args(parts);
-    argv.push("--limit".to_owned());
-    argv.push(HISTORY_LIMIT.to_string());
-    argv
 }
 
 fn identity_rows(data: &Value) -> Option<Vec<(String, String)>> {
@@ -875,12 +843,9 @@ fn body_text(row: &Value) -> String {
 }
 
 /// Machine protocol. See the module comment. Not a model call.
-fn is_protocol(text: &str) -> bool {
+fn is_protocol(text: &str, source: &str) -> bool {
     let trimmed = text.trim();
-    if trimmed.starts_with(CANARY_PREFIX)
-        || trimmed.starts_with(FRIEND_PREFIX)
-        || trimmed.starts_with(GROUP_PREFIX)
-    {
+    if trimmed.starts_with(CANARY_PREFIX) || trimmed.starts_with(FRIEND_PREFIX) {
         return true;
     }
     let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
@@ -892,7 +857,11 @@ fn is_protocol(text: &str) -> bool {
     if object.get("version").and_then(Value::as_str) == Some("f4/1") {
         return true;
     }
-    object.get("protocol").and_then(Value::as_str) == Some("hyphae-behavior/1")
+    object
+        .get("protocol")
+        .and_then(Value::as_str)
+        .and_then(|v| v.strip_suffix("-behavior/1"))
+        == Some(source)
         && matches!(
             object.get("type").and_then(Value::as_str),
             Some("query" | "response")
@@ -1009,6 +978,7 @@ mod tests {
 
     use super::*;
 
+    const SOURCE: &str = "hyphae";
     const FIXTURE: &str =
         include_str!("../../../../crates/agent24-comm/tests/fixtures/comm_inbound_six.json");
     const SELF_NPUB: &str = "npub1selflocalidentity000000000000000000000000000000000000000";
@@ -1048,38 +1018,59 @@ mod tests {
         }
     }
 
+    fn param<'a>(path: &'a str, key: &str) -> Option<&'a str> {
+        path.split_once('?')?
+            .1
+            .split('&')
+            .filter_map(|p| p.split_once('='))
+            .find(|p| p.0 == key)
+            .map(|p| p.1)
+    }
+
+    fn group_id(path: &str) -> Option<&str> {
+        path.strip_prefix("/v1/groups/")?
+            .split_once("/history")
+            .map(|p| p.0)
+    }
+
     struct Script {
-        calls: StdMutex<Vec<(Vec<String>, bool)>>,
+        calls: StdMutex<Vec<String>>,
         directs: StdMutex<Vec<Value>>,
         groups: StdMutex<Vec<Value>>,
-        fail: StdMutex<Option<HyphaeCliError>>,
+        fail: StdMutex<Option<ReadError>>,
     }
 
     #[async_trait]
-    impl HyphaeCli for Script {
-        async fn run(&self, args: &[String], with_password: bool) -> Result<Value, HyphaeCliError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((args.to_vec(), with_password));
+    impl MessageSource for Script {
+        async fn get(&self, path: &str) -> Result<Value, ReadError> {
+            self.calls.lock().unwrap().push(path.to_owned());
             if let Some(err) = self.fail.lock().unwrap().clone() {
                 return Err(err);
             }
-            if args.first().map(String::as_str) == Some("identity") {
+            if path == "/v1/identities" {
                 return Ok(json!([{ "nickname": NICK, "npub": SELF_NPUB, "default": true }]));
             }
-            if args.first().map(String::as_str) == Some("history") {
-                return Ok(Value::Array(self.directs.lock().unwrap().clone()));
+            if path.starts_with("/v1/inbox?") {
+                let rows = self.directs.lock().unwrap();
+                let mut messages = rows.clone();
+                for (i, row) in messages.iter_mut().enumerate() {
+                    row["seq"] = json!(i + 1);
+                }
+                if path.contains("order=desc") {
+                    messages.reverse();
+                    messages.truncate(1);
+                } else {
+                    let after: usize = param(path, "after").unwrap().parse().unwrap();
+                    assert_eq!(param(path, "limit"), Some("200"));
+                    messages = messages.into_iter().skip(after).take(200).collect();
+                }
+                let next = messages.last().map(|row| &row["seq"]);
+                return Ok(json!({"messages":messages, "next_after":next}));
             }
-            if args.get(1).map(String::as_str) == Some("list") {
+            if path.starts_with("/v1/groups?") {
                 return Ok(json!({ "groups": [{ "group_id": GROUP, "state": "active" }] }));
             }
-            let after = args.windows(2).find(|pair| pair[0] == "--after-id");
-            let messages = if after.is_some() {
-                Vec::new()
-            } else {
-                self.groups.lock().unwrap().clone()
-            };
+            let messages = self.groups.lock().unwrap().clone();
             Ok(json!({ "messages": messages }))
         }
     }
@@ -1122,14 +1113,14 @@ mod tests {
     async fn open_managed(
         script: Arc<Script>,
         now: DateTime<Utc>,
-    ) -> (HyphaeInbound, Store, Arc<RunManager>) {
+    ) -> (Poller, Store, Arc<RunManager>) {
         open_managed_clock(script, Arc::new(move || now)).await
     }
 
     async fn open_managed_clock(
         script: Arc<Script>,
         now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
-    ) -> (HyphaeInbound, Store, Arc<RunManager>) {
+    ) -> (Poller, Store, Arc<RunManager>) {
         let store = Store::open_memory().await.unwrap();
         let runs = RunManager::new(
             store.clone(),
@@ -1142,12 +1133,13 @@ mod tests {
             CancellationToken::new(),
         );
         crate::inbound::install_inbound_sources(&runs);
-        let inbound = HyphaeInbound::new(
+        let inbound = Poller::new(
             store.clone(),
             Arc::clone(&runs),
+            SOURCE.to_owned(),
             Arc::new({
                 let script = Arc::clone(&script);
-                move || Some(Arc::clone(&script) as Arc<dyn HyphaeCli>)
+                move || Some(Arc::clone(&script) as Arc<dyn MessageSource>)
             }),
             now,
         );
@@ -1172,7 +1164,7 @@ mod tests {
         }
     }
 
-    async fn open(script: Arc<Script>, now: DateTime<Utc>) -> (HyphaeInbound, Store) {
+    async fn open(script: Arc<Script>, now: DateTime<Utc>) -> (Poller, Store) {
         let (inbound, store, _) = open_managed(script, now).await;
         (inbound, store)
     }
@@ -1237,15 +1229,15 @@ mod tests {
     /// the fourth goes red.
     #[test]
     fn poll_requires_an_allowlist_row_or_an_explicit_mode() {
-        assert!(!hyphae_poll_enabled(None, false), "no policy and no list");
-        assert!(hyphae_poll_enabled(None, true), "hyphae allowlist");
-        assert!(hyphae_poll_enabled(Some("observe"), false));
-        assert!(hyphae_poll_enabled(Some("auto"), false));
-        assert!(!hyphae_poll_enabled(Some("off"), false));
+        assert!(!poll_enabled(None, false), "no policy and no list");
+        assert!(poll_enabled(None, true), "hyphae allowlist");
+        assert!(poll_enabled(Some("observe"), false));
+        assert!(poll_enabled(Some("auto"), false));
+        assert!(!poll_enabled(Some("off"), false));
         // `accept_mode=off` is not an opt-in. A hyphae allowlist row does
         // not pull while the stored mode is off.
         assert!(
-            !hyphae_poll_enabled(Some("off"), true),
+            !poll_enabled(Some("off"), true),
             "off overrides the allowlist"
         );
     }
@@ -1403,23 +1395,10 @@ mod tests {
         assert_eq!(runs(&store).await, 1);
 
         let calls = script.calls.lock().unwrap().clone();
-        assert!(
-            calls.iter().any(|(argv, password)| {
-                argv[..2] == ["history", "inbox"]
-                    && argv.iter().any(|arg| arg == "--as")
-                    && argv.iter().any(|arg| arg == NICK)
-                    && !password
-            }),
-            "DM pull is history inbox --as without a password: {calls:?}"
-        );
-        assert!(
-            calls.iter().any(|(argv, password)| {
-                argv.first().map(String::as_str) == Some("groupchat")
-                    && argv.get(1).map(String::as_str) == Some("history")
-                    && *password
-            }),
-            "group history passes the keystore password: {calls:?}"
-        );
+        assert!(calls.contains(&format!("/v1/inbox?identity={NICK}&after=0&limit=200")));
+        assert!(calls.contains(&format!(
+            "/v1/groups/{GROUP}/history?identity={NICK}&limit=200"
+        )));
     }
 
     /// Mutation: drop the `own_direct` / `own_group` filters and this row appears.
@@ -1562,7 +1541,7 @@ mod tests {
     }
 
     /// Mutation: persist a `(created_at, logical_id)` cursor and pass it as
-    /// `--after-id` on the second poll. `Script` then returns an empty page,
+    /// `after_id` on the second poll. `Script` then returns an empty page,
     /// which still happens to avoid a replay, but the late-row test goes red
     /// because that cursor never sees `(100, a)` after `(100, z)`.
     #[tokio::test]
@@ -1597,10 +1576,11 @@ mod tests {
         let (second, _) = open(Arc::clone(&script), now_at).await;
         // Same store: rebuild the poller the way a restart would, sharing
         // the script so the second history call is visible.
-        let second = HyphaeInbound {
+        let second = Poller {
             store: store.clone(),
             service: second.service,
-            cli: second.cli,
+            source: SOURCE.to_owned(),
+            client: second.client,
             now: second.now,
             warned_at: Mutex::new(HashMap::new()),
             stuck: Mutex::new(HashMap::new()),
@@ -1611,18 +1591,10 @@ mod tests {
         let calls = script.calls.lock().unwrap().clone();
         let history: Vec<_> = calls
             .iter()
-            .filter(|(argv, _)| {
-                argv.first().map(String::as_str) == Some("groupchat")
-                    && argv.get(1).map(String::as_str) == Some("history")
-            })
+            .filter(|path| group_id(path).is_some())
             .collect();
         assert!(history.len() >= 2, "{history:?}");
-        assert!(
-            history
-                .iter()
-                .all(|(argv, _)| !argv.iter().any(|arg| arg == "--after-id")),
-            "group history is the latest page, not a cursor: {history:?}"
-        );
+        assert!(history.iter().all(|path| !path.contains("after_id=")));
     }
 
     #[tokio::test]
@@ -1631,7 +1603,7 @@ mod tests {
             calls: StdMutex::new(Vec::new()),
             directs: StdMutex::new(Vec::new()),
             groups: StdMutex::new(Vec::new()),
-            fail: StdMutex::new(Some(HyphaeCliError::Locked)),
+            fail: StdMutex::new(Some(ReadError::Locked)),
         });
         let (inbound, store) = open(Arc::clone(&script), wall_now()).await;
         observe(&store, "observe").await;
@@ -1639,7 +1611,7 @@ mod tests {
         inbound.poll_round().await.unwrap();
         assert!(
             !script.calls.lock().unwrap().is_empty(),
-            "an explicit observe mode still calls the CLI"
+            "an explicit observe mode still calls the provider"
         );
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inbound_events")
             .fetch_one(agent24_store::test_hooks::pool(&store))
@@ -1655,7 +1627,7 @@ mod tests {
             calls: StdMutex::new(Vec::new()),
             directs: StdMutex::new(Vec::new()),
             groups: StdMutex::new(Vec::new()),
-            fail: StdMutex::new(Some(HyphaeCliError::NotInstalled)),
+            fail: StdMutex::new(Some(ReadError::Locked)),
         });
         let (inbound, _) = open(script, wall_now()).await;
         let cancel = CancellationToken::new();
@@ -1740,6 +1712,127 @@ mod tests {
             groups: StdMutex::new(Vec::new()),
             fail: StdMutex::new(None),
         })
+    }
+
+    async fn cursor(store: &Store) -> Option<String> {
+        store
+            .inbound_cursor(SOURCE, SELF_NPUB, INBOX)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn first_poll_pages_to_the_end_and_ingests_only_the_last_page() {
+        let now = wall_now();
+        let script = one_direct("first", now);
+        for i in 1..402 {
+            script.directs.lock().unwrap().push(direct(
+                &format!("m{i}"),
+                PEER,
+                now.timestamp(),
+                "hi",
+                true,
+            ));
+        }
+        let (poller, store) = open(script.clone(), now).await;
+        observe(&store, "observe").await;
+        poller.poll_round().await.unwrap();
+        assert_eq!(cursor(&store).await.as_deref(), Some("402"));
+        assert_eq!(
+            poller
+                .direct_attempts
+                .load(std::sync::atomic::Ordering::Relaxed),
+            2
+        );
+        assert!(
+            store
+                .get_inbound_event("hyphae:m399")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .get_inbound_event("hyphae:m400")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .get_inbound_event("hyphae:m401")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let calls = script.calls.lock().unwrap();
+        let pages: Vec<_> = calls.iter().filter_map(|p| param(p, "after")).collect();
+        assert_eq!(pages, ["0", "200", "400"]);
+    }
+
+    #[tokio::test]
+    async fn a_rebuilt_poller_resumes_at_the_persisted_cursor() {
+        let now = wall_now();
+        let script = one_direct("first", now);
+        let (poller, store, runs) = open_managed(script.clone(), now).await;
+        observe(&store, "observe").await;
+        poller.poll_round().await.unwrap();
+        drop(poller);
+        script.calls.lock().unwrap().clear();
+        script
+            .directs
+            .lock()
+            .unwrap()
+            .push(direct("next", PEER, now.timestamp(), "hi", true));
+        let current = script.clone();
+        let next = Poller::new(
+            store.clone(),
+            runs,
+            SOURCE.to_owned(),
+            Arc::new(move || Some(current.clone())),
+            Arc::new(move || now),
+        );
+        next.poll_round().await.unwrap();
+        assert_eq!(cursor(&store).await.as_deref(), Some("2"));
+        assert!(
+            store
+                .get_inbound_event("hyphae:next")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let calls = script.calls.lock().unwrap();
+        let pages: Vec<_> = calls.iter().filter_map(|p| param(p, "after")).collect();
+        assert_eq!(pages, ["1"]);
+    }
+
+    #[tokio::test]
+    async fn a_cursor_above_the_maximum_resets_after_data_replacement() {
+        let now = wall_now();
+        let script = one_direct("fresh", now);
+        let (poller, store) = open(script.clone(), now).await;
+        observe(&store, "observe").await;
+        store
+            .set_inbound_cursor(SOURCE, SELF_NPUB, INBOX, "900")
+            .await
+            .unwrap();
+        poller.poll_round().await.unwrap();
+        assert_eq!(cursor(&store).await.as_deref(), Some("1"));
+        assert!(
+            store
+                .get_inbound_event("hyphae:fresh")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            script
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p.ends_with("order=desc&limit=1"))
+        );
     }
 
     async fn inbound_state(store: &Store, id: &str) -> String {
@@ -1905,15 +1998,19 @@ mod tests {
         let (inbound, store, manager) = open_managed(Arc::clone(&script), now_at).await;
         observe(&store, "observe").await;
         allow(&store, PEER).await;
+        // Give B its own sender so its inflight run cannot rate-limit A.
+        allow(&store, STRANGER).await;
         manager.fail_next_inbound_start();
         inbound.poll_round().await.unwrap();
         assert_eq!(inbound_state(&store, "hyphae:evt-a").await, "start_failed");
 
-        script
-            .directs
-            .lock()
-            .unwrap()
-            .push(direct("evt-b", PEER, now + 1, "please run b", true));
+        script.directs.lock().unwrap().push(direct(
+            "evt-b",
+            STRANGER,
+            now + 1,
+            "please run b",
+            true,
+        ));
         manager.fail_next_inbound_start();
         inbound.poll_round().await.unwrap();
 
@@ -1927,6 +2024,9 @@ mod tests {
             "B is stored in the same round as the failed redispatch"
         );
         assert_eq!(runs(&store).await, 1);
+        assert_eq!(cursor(&store).await, None);
+        inbound.poll_round().await.unwrap();
+        assert_eq!(runs(&store).await, 2, "A must still be retried");
     }
 
     /// `remove` drops the actor between the failed start and the retry.
@@ -2009,40 +2109,10 @@ mod tests {
         assert_eq!(runs(&store).await, 0);
     }
 
-    /// Mutation: drop the `hyphae.group/` arm. This row becomes a human
-    /// direct and starts a run.
-    #[tokio::test]
-    async fn group_envelope_is_protocol_zero_run() {
-        let now_at = wall_now();
-        let body = "hyphae.group/v1\n{\"type\":\"message\",\"id\":\"m1\"}";
-        let (store, _) = poll_directs(
-            vec![direct(
-                "evt-group-env",
-                PEER,
-                now_at.timestamp(),
-                body,
-                true,
-            )],
-            now_at,
-        )
-        .await;
-        let row = store
-            .get_inbound_event("hyphae:evt-group-env")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(row.category, "protocol");
-        assert!(!row.human);
-        assert_eq!(row.disposition_reason.as_deref(), Some("protocol"));
-        assert_eq!(runs(&store).await, 0);
-        assert!(is_protocol("hyphae.group/not-a-version"));
-        assert!(!is_protocol("see hyphae.group/v1 later"));
-    }
-
     /// Mutation: pull when the policy row is missing and the allowlist is
-    /// empty, and the first assert sees CLI calls. Ignore the allowlist and
+    /// empty, and the first assert sees provider calls. Ignore the allowlist and
     /// the second poll stays quiet. Treat `off` as opt-in and the last poll
-    /// calls the CLI.
+    /// calls the provider.
     #[tokio::test]
     async fn poll_stays_off_until_an_allowlist_row_or_an_explicit_mode() {
         let now_at = wall_now();
@@ -2130,7 +2200,7 @@ mod tests {
             "the next round must not call hyphae"
         );
 
-        // The CLI handle is read again each round, so a binary that appears
+        // The provider handle is read again each round, so a service that appears
         // after startup is used once the mode opts in.
         let later = Arc::new(Script {
             calls: StdMutex::new(Vec::new()),
@@ -2139,25 +2209,25 @@ mod tests {
             fail: StdMutex::new(None),
         });
         let cell = Arc::new(StdMutex::new(None::<Arc<Script>>));
-        let cell_for_cli = Arc::clone(&cell);
-        inbound.cli = Arc::new(move || {
-            cell_for_cli
+        let cell_for_source = Arc::clone(&cell);
+        inbound.client = Arc::new(move || {
+            cell_for_source
                 .lock()
                 .unwrap()
                 .as_ref()
-                .map(|script| Arc::clone(script) as Arc<dyn HyphaeCli>)
+                .map(|script| Arc::clone(script) as Arc<dyn MessageSource>)
         });
         observe(&store, "observe").await;
         inbound.poll_round().await.unwrap();
         assert!(
             later.calls.lock().unwrap().is_empty(),
-            "no CLI in the slot means no pull"
+            "no provider in the slot means no pull"
         );
         *cell.lock().unwrap() = Some(Arc::clone(&later));
         inbound.poll_round().await.unwrap();
         assert!(
             !later.calls.lock().unwrap().is_empty(),
-            "a CLI configured after startup is picked up on the next round"
+            "a provider configured after startup is picked up on the next round"
         );
     }
 
@@ -2216,10 +2286,11 @@ mod tests {
     #[tokio::test]
     async fn every_local_npub_is_self() {
         let now_at = wall_now();
-        let cli = Arc::new(TwoIdentities {
+        let client = Arc::new(TwoIdentities {
             now: now_at.timestamp(),
         });
-        let (inbound, store) = open_cli(Arc::clone(&cli) as Arc<dyn HyphaeCli>, now_at).await;
+        let (inbound, store) =
+            open_source(Arc::clone(&client) as Arc<dyn MessageSource>, now_at).await;
         allow(&store, PEER).await;
         inbound.poll_round().await.unwrap();
 
@@ -2270,11 +2341,12 @@ mod tests {
     #[tokio::test]
     async fn a_left_group_does_not_block_later_groups() {
         let now_at = wall_now();
-        let cli = Arc::new(MixedGroups {
+        let client = Arc::new(MixedGroups {
             calls: StdMutex::new(Vec::new()),
             now: now_at.timestamp(),
         });
-        let (inbound, store) = open_cli(Arc::clone(&cli) as Arc<dyn HyphaeCli>, now_at).await;
+        let (inbound, store) =
+            open_source(Arc::clone(&client) as Arc<dyn MessageSource>, now_at).await;
         allow(&store, PEER).await;
         inbound.poll_round().await.unwrap();
         assert!(
@@ -2285,30 +2357,26 @@ mod tests {
                 .is_some(),
             "the active group after a left group is ingested"
         );
-        let calls = cli.calls.lock().unwrap().clone();
+        let calls = client.calls.lock().unwrap().clone();
         let history: Vec<_> = calls
             .iter()
-            .filter(|argv| argv.get(1).map(String::as_str) == Some("history"))
+            .filter(|path| group_id(path).is_some())
             .collect();
         assert!(
-            history
-                .iter()
-                .any(|argv| argv.iter().any(|arg| arg == GOOD)),
+            history.iter().any(|path| group_id(path) == Some(GOOD)),
             "{history:?}"
         );
         assert!(
-            history
-                .iter()
-                .all(|argv| !argv.iter().any(|arg| arg == LEFT)),
+            history.iter().all(|path| group_id(path) != Some(LEFT)),
             "left groups are not polled: {history:?}"
         );
         assert!(
-            history.iter().any(|argv| argv.iter().any(|arg| arg == BAD)),
+            history.iter().any(|path| group_id(path) == Some(BAD)),
             "the failing active group is attempted, then the loop continues"
         );
     }
 
-    /// Mutation: page with `--after-id` of `z`. Hyphae then hides `(100, a)`
+    /// Mutation: page with `after_id` of `z`. Hyphae then hides `(100, a)`
     /// (`(created_at, logical_id)` is not greater) and the second assert goes
     /// red. `OrderingPage` applies that comparison when the flag is present.
     #[tokio::test]
@@ -2316,12 +2384,12 @@ mod tests {
         let now_at = wall_now();
         let z = group_msg("z", "evt-z", PEER, 100, "first");
         let a = group_msg("a", "evt-a", PEER, 100, "late");
-        let cli = Arc::new(OrderingPage {
+        let client = Arc::new(OrderingPage {
             calls: StdMutex::new(Vec::new()),
             pages: StdMutex::new(vec![vec![z.clone()], vec![a.clone(), z.clone()]]),
-            known: vec![a.clone(), z],
         });
-        let (inbound, store) = open_cli(Arc::clone(&cli) as Arc<dyn HyphaeCli>, now_at).await;
+        let (inbound, store) =
+            open_source(Arc::clone(&client) as Arc<dyn MessageSource>, now_at).await;
         allow(&store, PEER).await;
         inbound.poll_round().await.unwrap();
         assert!(
@@ -2349,32 +2417,33 @@ mod tests {
             "the late (100, a) is on the next latest page"
         );
         assert!(
-            cli.calls.lock().unwrap().iter().all(|argv| {
-                argv.first().map(String::as_str) != Some("groupchat")
-                    || argv.get(1).map(String::as_str) != Some("history")
-                    || !argv.iter().any(|arg| arg == "--after-id")
-            }),
-            "group history must not pass --after-id"
+            client
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|path| !path.contains("after_id=")),
+            "group history must not pass after_id"
         );
     }
 
     /// Mutation: advance a cursor to the future row. The next poll's
-    /// `--after-id` drops the normal stamp and this assert goes red.
+    /// `after_id` drops the normal stamp and this assert goes red.
     #[tokio::test]
     async fn a_future_stamp_does_not_hide_a_later_normal_message() {
         let now_at = wall_now();
         let now = now_at.timestamp();
         let future = group_msg("future", "evt-future", PEER, now + 1_000_000_000, "ahead");
         let normal = group_msg("normal", "evt-normal", PEER, now, "on time");
-        let cli = Arc::new(OrderingPage {
+        let client = Arc::new(OrderingPage {
             calls: StdMutex::new(Vec::new()),
             pages: StdMutex::new(vec![
                 vec![future.clone()],
                 vec![normal.clone(), future.clone()],
             ]),
-            known: vec![normal.clone(), future],
         });
-        let (inbound, store) = open_cli(Arc::clone(&cli) as Arc<dyn HyphaeCli>, now_at).await;
+        let (inbound, store) =
+            open_source(Arc::clone(&client) as Arc<dyn MessageSource>, now_at).await;
         allow(&store, PEER).await;
         inbound.poll_round().await.unwrap();
         assert!(
@@ -2408,16 +2477,17 @@ mod tests {
     /// is the safe direction (they do not start a run). X11-2h records the
     /// same cap for DMs and groups.
     ///
-    /// Mutation: drop `--limit` or follow the page with `--before-id`.
+    /// Mutation: drop `limit` or follow the page with `before_id`.
     /// `LatestPage` then includes `evt-0000` and the first assert goes red.
     #[tokio::test]
     async fn a_backlog_past_one_page_leaves_the_older_rows_unseen() {
         let now_at = wall_now();
-        let cli = Arc::new(LatestPage {
+        let client = Arc::new(LatestPage {
             calls: StdMutex::new(Vec::new()),
             now: now_at.timestamp(),
         });
-        let (inbound, store) = open_cli(Arc::clone(&cli) as Arc<dyn HyphaeCli>, now_at).await;
+        let (inbound, store) =
+            open_source(Arc::clone(&client) as Arc<dyn MessageSource>, now_at).await;
         allow(&store, PEER).await;
         inbound.poll_round().await.unwrap();
 
@@ -2444,29 +2514,17 @@ mod tests {
                 .is_some()
         );
         assert_eq!(runs(&store).await, 0, "an unseen older row starts nothing");
-        let history: Vec<_> = cli
+        let history: Vec<_> = client
             .calls
             .lock()
             .unwrap()
             .iter()
-            .filter(|argv| argv.get(1).map(String::as_str) == Some("history"))
+            .filter(|path| group_id(path).is_some())
             .cloned()
             .collect();
         assert_eq!(history.len(), 1, "one group, one page: {history:?}");
-        assert!(
-            history[0]
-                .windows(2)
-                .any(|pair| pair[0] == "--limit" && pair[1] == "200"),
-            "{history:?}"
-        );
-        assert!(
-            history.iter().all(|argv| {
-                !argv
-                    .iter()
-                    .any(|arg| arg == "--after-id" || arg == "--before-id")
-            }),
-            "{history:?}"
-        );
+        assert_eq!(param(&history[0], "limit"), Some("200"));
+        assert!(!history[0].contains("after_id=") && !history[0].contains("before_id="));
     }
 
     /// Mutation: read the switch only at the start of the round. The second
@@ -2521,8 +2579,8 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .all(|(argv, _)| argv[0] != "groupchat"),
-            "off stops the rest of the round, including later CLI calls"
+                .all(|path| !path.starts_with("/v1/groups")),
+            "off stops the rest of the round, including later provider calls"
         );
     }
 
@@ -2532,11 +2590,12 @@ mod tests {
     #[tokio::test]
     async fn a_retryable_ingest_error_retries_on_the_next_page() {
         let now_at = wall_now();
-        let cli = Arc::new(TwoGroups {
+        let client = Arc::new(TwoGroups {
             calls: StdMutex::new(Vec::new()),
             now: now_at.timestamp(),
         });
-        let (inbound, store) = open_cli(Arc::clone(&cli) as Arc<dyn HyphaeCli>, now_at).await;
+        let (inbound, store) =
+            open_source(Arc::clone(&client) as Arc<dyn MessageSource>, now_at).await;
         allow(&store, PEER).await;
         sqlx::query(
             "CREATE TRIGGER hyphae_fail_once BEFORE INSERT ON inbound_events \
@@ -2659,25 +2718,18 @@ mod tests {
     }
 
     #[async_trait]
-    impl HyphaeCli for TwoIdentities {
-        async fn run(
-            &self,
-            args: &[String],
-            _with_password: bool,
-        ) -> Result<Value, HyphaeCliError> {
-            if args.first().map(String::as_str) == Some("identity") {
+    impl MessageSource for TwoIdentities {
+        async fn get(&self, path: &str) -> Result<Value, ReadError> {
+            if path == "/v1/identities" {
                 return Ok(json!([
                     { "nickname": "ann", "npub": NPUB_A },
                     { "nickname": "bob", "npub": NPUB_B }
                 ]));
             }
-            if args.first().map(String::as_str) == Some("history") {
-                let whom = args
-                    .windows(2)
-                    .find(|pair| pair[0] == "--as")
-                    .map(|pair| pair[1].as_str());
+            if path.starts_with("/v1/inbox?") {
+                let whom = param(path, "identity");
                 if whom == Some("bob") {
-                    return Ok(json!([
+                    return Ok(json!({"messages":[
                         {
                             "id": "evt-a-to-b",
                             "sender_npub": NPUB_A,
@@ -2696,20 +2748,14 @@ mod tests {
                             "created_at": self.now,
                             "is_incoming": true,
                         }
-                    ]));
+                    ], "next_after":2}));
                 }
-                return Ok(json!([]));
+                return Ok(json!({"messages":[], "next_after":0}));
             }
-            if args.get(1).map(String::as_str) == Some("list") {
+            if path.starts_with("/v1/groups?") {
                 return Ok(json!({ "groups": [{ "group_id": GROUP, "state": "active" }] }));
             }
-            if args.windows(2).any(|pair| pair[0] == "--after-id") {
-                return Ok(json!({ "messages": [] }));
-            }
-            let identity = args
-                .windows(2)
-                .find(|pair| pair[0] == "--identity")
-                .map(|pair| pair[1].as_str());
+            let identity = param(path, "identity");
             if identity == Some("ann") {
                 return Ok(json!({
                     "messages": [{
@@ -2749,25 +2795,21 @@ mod tests {
     }
 
     struct MixedGroups {
-        calls: StdMutex<Vec<Vec<String>>>,
+        calls: StdMutex<Vec<String>>,
         now: i64,
     }
 
     #[async_trait]
-    impl HyphaeCli for MixedGroups {
-        async fn run(
-            &self,
-            args: &[String],
-            _with_password: bool,
-        ) -> Result<Value, HyphaeCliError> {
-            self.calls.lock().unwrap().push(args.to_vec());
-            if args.first().map(String::as_str) == Some("identity") {
+    impl MessageSource for MixedGroups {
+        async fn get(&self, path: &str) -> Result<Value, ReadError> {
+            self.calls.lock().unwrap().push(path.to_owned());
+            if path == "/v1/identities" {
                 return Ok(json!([{ "nickname": NICK, "npub": SELF_NPUB }]));
             }
-            if args.first().map(String::as_str) == Some("history") {
-                return Ok(json!([]));
+            if path.starts_with("/v1/inbox?") {
+                return Ok(json!({"messages":[], "next_after":0}));
             }
-            if args.get(1).map(String::as_str) == Some("list") {
+            if path.starts_with("/v1/groups?") {
                 return Ok(json!({
                     "groups": [
                         { "group_id": LEFT, "state": "left" },
@@ -2776,15 +2818,12 @@ mod tests {
                     ]
                 }));
             }
-            let group = args
-                .windows(2)
-                .find(|pair| pair[0] == "--group-id")
-                .map(|pair| pair[1].as_str());
+            let group = group_id(path);
             if group == Some(BAD) {
-                return Err(HyphaeCliError::Failed("group is not active".to_owned()));
+                return Err(ReadError::Failed("group is not active".to_owned()));
             }
             if group == Some(LEFT) {
-                return Err(HyphaeCliError::Failed("group was left locally".to_owned()));
+                return Err(ReadError::Failed("group was left locally".to_owned()));
             }
             Ok(json!({
                 "messages": [{
@@ -2800,30 +2839,24 @@ mod tests {
         }
     }
 
-    /// Group history whose uncursored page changes per call. `--after-id`
-    /// applies Hyphae's `(created_at, logical_id)` comparison so a cursor
+    /// Group history whose page changes per call.
     /// regression fails the late-row and future-stamp tests.
     struct OrderingPage {
-        calls: StdMutex<Vec<Vec<String>>>,
+        calls: StdMutex<Vec<String>>,
         pages: StdMutex<Vec<Vec<Value>>>,
-        known: Vec<Value>,
     }
 
     #[async_trait]
-    impl HyphaeCli for OrderingPage {
-        async fn run(
-            &self,
-            args: &[String],
-            _with_password: bool,
-        ) -> Result<Value, HyphaeCliError> {
-            self.calls.lock().unwrap().push(args.to_vec());
-            if args.first().map(String::as_str) == Some("identity") {
+    impl MessageSource for OrderingPage {
+        async fn get(&self, path: &str) -> Result<Value, ReadError> {
+            self.calls.lock().unwrap().push(path.to_owned());
+            if path == "/v1/identities" {
                 return Ok(json!([{ "nickname": NICK, "npub": SELF_NPUB }]));
             }
-            if args.first().map(String::as_str) == Some("history") {
-                return Ok(json!([]));
+            if path.starts_with("/v1/inbox?") {
+                return Ok(json!({"messages":[], "next_after":0}));
             }
-            if args.get(1).map(String::as_str) == Some("list") {
+            if path.starts_with("/v1/groups?") {
                 return Ok(json!({ "groups": [{ "group_id": GROUP, "state": "active" }] }));
             }
             let mut pages = self.pages.lock().unwrap();
@@ -2832,66 +2865,32 @@ mod tests {
             } else {
                 pages.first().cloned().unwrap_or_default()
             };
-            let Some(cursor) = args
-                .windows(2)
-                .find(|pair| pair[0] == "--after-id")
-                .map(|pair| pair[1].as_str())
-            else {
-                return Ok(json!({ "messages": page }));
-            };
-            let Some(cursor_at) = self
-                .known
-                .iter()
-                .find(|row| row.get("id").and_then(Value::as_str) == Some(cursor))
-                .and_then(|row| row.get("created_at").and_then(Value::as_i64))
-            else {
-                return Err(HyphaeCliError::Failed(
-                    "history cursor is not a message of this group".to_owned(),
-                ));
-            };
-            let messages: Vec<_> = page
-                .into_iter()
-                .filter(|row| {
-                    let at = row.get("created_at").and_then(Value::as_i64).unwrap_or(0);
-                    let id = row.get("id").and_then(Value::as_str).unwrap_or("");
-                    (at, id) > (cursor_at, cursor)
-                })
-                .collect();
-            Ok(json!({ "messages": messages }))
+            Ok(json!({"messages": page}))
         }
     }
 
-    /// 201 rows. A single `--limit 200` call receives the newest 200.
+    /// 201 rows. A single `limit=200` call receives the newest 200.
     /// A missing limit, or a cursor flag, also receives the older row so the
     /// cap test goes red.
     struct LatestPage {
-        calls: StdMutex<Vec<Vec<String>>>,
+        calls: StdMutex<Vec<String>>,
         now: i64,
     }
 
     #[async_trait]
-    impl HyphaeCli for LatestPage {
-        async fn run(
-            &self,
-            args: &[String],
-            _with_password: bool,
-        ) -> Result<Value, HyphaeCliError> {
-            self.calls.lock().unwrap().push(args.to_vec());
-            if args.first().map(String::as_str) == Some("identity") {
+    impl MessageSource for LatestPage {
+        async fn get(&self, path: &str) -> Result<Value, ReadError> {
+            self.calls.lock().unwrap().push(path.to_owned());
+            if path == "/v1/identities" {
                 return Ok(json!([{ "nickname": NICK, "npub": SELF_NPUB }]));
             }
-            if args.first().map(String::as_str) == Some("history") {
-                return Ok(json!([]));
+            if path.starts_with("/v1/inbox?") {
+                return Ok(json!({"messages":[], "next_after":0}));
             }
-            if args.get(1).map(String::as_str) == Some("list") {
+            if path.starts_with("/v1/groups?") {
                 return Ok(json!({ "groups": [{ "group_id": GROUP, "state": "active" }] }));
             }
-            let capped = args
-                .windows(2)
-                .any(|pair| pair[0] == "--limit" && pair[1] == "200")
-                && !args
-                    .iter()
-                    .any(|arg| arg == "--after-id" || arg == "--before-id");
+            let capped = param(path, "limit") == Some("200") && !path.contains("_id=");
             let start = u32::from(capped);
             let messages: Vec<_> = (start..=200)
                 .map(|index| {
@@ -2909,25 +2908,21 @@ mod tests {
     }
 
     struct TwoGroups {
-        calls: StdMutex<Vec<Vec<String>>>,
+        calls: StdMutex<Vec<String>>,
         now: i64,
     }
 
     #[async_trait]
-    impl HyphaeCli for TwoGroups {
-        async fn run(
-            &self,
-            args: &[String],
-            _with_password: bool,
-        ) -> Result<Value, HyphaeCliError> {
-            self.calls.lock().unwrap().push(args.to_vec());
-            if args.first().map(String::as_str) == Some("identity") {
+    impl MessageSource for TwoGroups {
+        async fn get(&self, path: &str) -> Result<Value, ReadError> {
+            self.calls.lock().unwrap().push(path.to_owned());
+            if path == "/v1/identities" {
                 return Ok(json!([{ "nickname": NICK, "npub": SELF_NPUB }]));
             }
-            if args.first().map(String::as_str) == Some("history") {
-                return Ok(json!([]));
+            if path.starts_with("/v1/inbox?") {
+                return Ok(json!({"messages":[], "next_after":0}));
             }
-            if args.get(1).map(String::as_str) == Some("list") {
+            if path.starts_with("/v1/groups?") {
                 return Ok(json!({
                     "groups": [
                         { "group_id": GROUP, "state": "active" },
@@ -2935,10 +2930,7 @@ mod tests {
                     ]
                 }));
             }
-            let group = args
-                .windows(2)
-                .find(|pair| pair[0] == "--group-id")
-                .map(|pair| pair[1].as_str());
+            let group = group_id(path);
             if group == Some(GOOD) {
                 return Ok(json!({
                     "messages": [group_msg("logical-other", "evt-other", PEER, self.now, "other group")]
@@ -2953,7 +2945,7 @@ mod tests {
         }
     }
 
-    /// CLI shapes the production guards reject: inbox is an object (no
+    /// provider shapes the production guards reject: inbox is an object (no
     /// array), `groups` is a string, or `messages` is one object. A missing
     /// `groups` / `messages` key is an empty page and is not produced here.
     #[derive(Clone, Copy)]
@@ -2966,7 +2958,7 @@ mod tests {
     struct ShapeScript {
         fault: ShapeFault,
         now: i64,
-        calls: StdMutex<Vec<Vec<String>>>,
+        calls: StdMutex<Vec<String>>,
     }
 
     impl ShapeScript {
@@ -2979,16 +2971,11 @@ mod tests {
         }
 
         fn saw_group(&self, group_id: &str) -> bool {
-            self.calls.lock().unwrap().iter().any(|argv| {
-                argv.windows(2)
-                    .any(|pair| pair[0] == "--group-id" && pair[1] == group_id)
-            })
-        }
-
-        fn arg<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
-            args.windows(2)
-                .find(|pair| pair[0] == flag)
-                .map(|pair| pair[1].as_str())
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|path| self::group_id(path) == Some(group_id))
         }
 
         fn message(&self, logical: &str, event_id: &str, group_id: &str, text: &str) -> Value {
@@ -3003,10 +2990,10 @@ mod tests {
             })
         }
 
-        fn list_body(&self, args: &[String]) -> Value {
+        fn list_body(&self, path: &str) -> Value {
             match self.fault {
                 ShapeFault::GroupsString => {
-                    if Self::arg(args, "--identity") == Some("bob") {
+                    if param(path, "identity") == Some("bob") {
                         json!({ "groups": [{ "group_id": GOOD, "state": "active" }] })
                     } else {
                         json!({ "groups": GROUP })
@@ -3065,14 +3052,10 @@ mod tests {
     }
 
     #[async_trait]
-    impl HyphaeCli for ShapeScript {
-        async fn run(
-            &self,
-            args: &[String],
-            _with_password: bool,
-        ) -> Result<Value, HyphaeCliError> {
-            self.calls.lock().unwrap().push(args.to_vec());
-            if args.first().map(String::as_str) == Some("identity") {
+    impl MessageSource for ShapeScript {
+        async fn get(&self, path: &str) -> Result<Value, ReadError> {
+            self.calls.lock().unwrap().push(path.to_owned());
+            if path == "/v1/identities" {
                 let rows = if matches!(self.fault, ShapeFault::GroupsString) {
                     json!([
                         { "nickname": "ann", "npub": NPUB_A },
@@ -3083,7 +3066,7 @@ mod tests {
                 };
                 return Ok(rows);
             }
-            if args.first().map(String::as_str) == Some("history") {
+            if path.starts_with("/v1/inbox?") {
                 if matches!(self.fault, ShapeFault::InboxObject) {
                     // One DM object where an array belongs. Complete enough
                     // that treating it as a row would ingest `evt-bad-inbox`.
@@ -3097,26 +3080,27 @@ mod tests {
                         "is_incoming": true
                     }));
                 }
-                return Ok(json!([]));
+                return Ok(json!({"messages":[], "next_after":0}));
             }
-            if args.get(1).map(String::as_str) == Some("list") {
-                return Ok(self.list_body(args));
+            if path.starts_with("/v1/groups?") {
+                return Ok(self.list_body(path));
             }
-            Ok(self.history_body(Self::arg(args, "--group-id")))
+            Ok(self.history_body(group_id(path)))
         }
     }
 
     async fn open_shape(
         fault: ShapeFault,
         now_at: DateTime<Utc>,
-    ) -> (HyphaeInbound, Store, Arc<ShapeScript>) {
+    ) -> (Poller, Store, Arc<ShapeScript>) {
         let script = Arc::new(ShapeScript::new(fault, now_at.timestamp()));
-        let (inbound, store) = open_cli(Arc::clone(&script) as Arc<dyn HyphaeCli>, now_at).await;
+        let (inbound, store) =
+            open_source(Arc::clone(&script) as Arc<dyn MessageSource>, now_at).await;
         allow(&store, PEER).await;
         (inbound, store, script)
     }
 
-    fn warned(inbound: &HyphaeInbound, category: &str) -> bool {
+    fn warned(inbound: &Poller, category: &str) -> bool {
         inbound.warned_at.lock().unwrap().contains_key(category)
     }
 
@@ -3128,9 +3112,9 @@ mod tests {
         let now_at = wall_now();
         let (inbound, store, _) = open_shape(ShapeFault::InboxObject, now_at).await;
         let locals = std::collections::HashSet::from([SELF_NPUB.to_owned()]);
-        let cli = (inbound.cli)().expect("cli");
+        let client = (inbound.client)().expect("client");
         let err = inbound
-            .poll_direct(cli.as_ref(), NICK, SELF_NPUB, &locals)
+            .poll_direct(client.as_ref(), NICK, SELF_NPUB, &locals)
             .await
             .unwrap_err();
         assert_eq!(err.text(), "history inbox data is not an array");
@@ -3174,7 +3158,7 @@ mod tests {
             "the object never reached ingest"
         );
         assert!(
-            warned(&inbound, "cli-failed"),
+            warned(&inbound, "provider-failed"),
             "the bad inbox is warned, not a silent empty page"
         );
         assert!(
@@ -3188,7 +3172,7 @@ mod tests {
     }
 
     /// Mutation: drop the error and treat a non-array `groups` as an empty
-    /// page. `poll_groups` returns `Ok`, no `cli-failed` warn, and this
+    /// page. `poll_groups` returns `Ok`, no `provider-failed` warn, and this
     /// assert goes red. Using the string as a group id stores
     /// `evt-from-string` and moves `logical-held`.
     #[tokio::test]
@@ -3200,9 +3184,9 @@ mod tests {
             .await
             .unwrap();
         let locals = std::collections::HashSet::from([NPUB_A.to_owned(), NPUB_B.to_owned()]);
-        let cli = (inbound.cli)().expect("cli");
+        let client = (inbound.client)().expect("client");
         let err = inbound
-            .poll_groups(cli.as_ref(), "ann", NPUB_A, &locals)
+            .poll_groups(client.as_ref(), "ann", NPUB_A, &locals)
             .await
             .unwrap_err();
         assert_eq!(err.text(), "groupchat list data has no groups array");
@@ -3255,7 +3239,7 @@ mod tests {
         );
         assert!(!script.saw_group(GROUP));
         assert!(script.saw_group(GOOD));
-        assert!(warned(&inbound, "cli-failed"));
+        assert!(warned(&inbound, "provider-failed"));
     }
 
     /// Mutation: ingest the `messages` object as one row. `evt-bad-page` is
@@ -3270,9 +3254,9 @@ mod tests {
             .await
             .unwrap();
         let locals = std::collections::HashSet::from([SELF_NPUB.to_owned()]);
-        let cli = (inbound.cli)().expect("cli");
+        let client = (inbound.client)().expect("client");
         let err = inbound
-            .poll_group(cli.as_ref(), NICK, SELF_NPUB, BAD, &locals)
+            .poll_group(client.as_ref(), NICK, SELF_NPUB, BAD, &locals)
             .await
             .unwrap_err();
         assert_eq!(err.text(), "groupchat history messages is not an array");
@@ -3333,7 +3317,7 @@ mod tests {
         );
     }
 
-    async fn open_cli(cli: Arc<dyn HyphaeCli>, now: DateTime<Utc>) -> (HyphaeInbound, Store) {
+    async fn open_source(client: Arc<dyn MessageSource>, now: DateTime<Utc>) -> (Poller, Store) {
         let store = Store::open_memory().await.unwrap();
         let runs = RunManager::new(
             store.clone(),
@@ -3346,10 +3330,11 @@ mod tests {
             CancellationToken::new(),
         );
         crate::inbound::install_inbound_sources(&runs);
-        let held = Arc::clone(&cli);
-        let inbound = HyphaeInbound::new(
+        let held = Arc::clone(&client);
+        let inbound = Poller::new(
             store.clone(),
             runs,
+            SOURCE.to_owned(),
             Arc::new(move || Some(Arc::clone(&held))),
             Arc::new(move || now),
         );

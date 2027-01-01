@@ -122,15 +122,12 @@ dependencies = [
 name = "agent24-comm"
 version = "0.8.0"
 dependencies = [
- "agent24-comm",
  "agent24-components",
  "async-trait",
  "axum",
- "base64 0.22.1",
  "bech32",
  "chacha20poly1305",
  "hex",
- "keyring",
  "rand 0.9.5",
  "rustix 0.38.44",
  "rustix 1.1.6",
@@ -138,7 +135,6 @@ dependencies = [
  "secp256k1",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.19",
  "tokio",
@@ -639,6 +635,7 @@ dependencies = [
  "futures",
  "http-body-util",
  "jsonschema",
+ "keyring",
  "libc",
  "libproc",
  "percent-encoding",

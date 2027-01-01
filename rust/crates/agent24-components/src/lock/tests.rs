@@ -680,16 +680,21 @@ fn ark_lock_in_locks_dir_parses_with_the_real_kiwix_file_lists() {
     }
 }
 
-/// The first-party locks under `locks/` parse. Hyphae keeps its own start path;
-/// iDoris runs by the generic lifecycle: started in the background, launch
-/// secret on stdin (SW-4).
 #[test]
 fn moved_first_party_locks_still_parse() {
     let hyphae =
         VerifiedLock::embedded(include_str!("../../../../../locks/hyphae.lock.json")).unwrap();
     assert_eq!(hyphae.id, "hyphae");
-    assert!(hyphae.contract.is_some() && hyphae.release_url_base.is_some());
-    assert_eq!(hyphae.start, Start::OnDemand);
+    assert_eq!(hyphae.start, Start::Background);
+    assert!(hyphae.accepts_contract("2.1"));
+    assert!(!hyphae.accepts_contract("2.0"));
+    assert!(hyphae.run.as_ref().unwrap().secret.is_some());
+    let contract = hyphae.contract.as_ref().unwrap();
+    assert_eq!(contract.name, hyphae.id);
+    assert_eq!((contract.major, contract.min_minor), (2, 1));
+    for capability in ["nostr-dm", "message-in"] {
+        assert!(hyphae.provides.iter().any(|p| p.id == capability));
+    }
     let idoris =
         VerifiedLock::embedded(include_str!("../../../../../locks/idoris.lock.json")).unwrap();
     assert_eq!(idoris.id, "idoris");

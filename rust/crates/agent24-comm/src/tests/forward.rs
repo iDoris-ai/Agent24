@@ -129,9 +129,9 @@ async fn fake_handler(
     }
 }
 
-async fn start_fake() -> (Arc<Fake>, u16) {
+async fn start_fake() -> std::io::Result<(Arc<Fake>, u16)> {
     let fake = Arc::new(Fake::default());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr().unwrap().port();
     *fake.port.lock().unwrap() = port;
     let app = axum::Router::new()
@@ -140,7 +140,7 @@ async fn start_fake() -> (Arc<Fake>, u16) {
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    (fake, port)
+    Ok((fake, port))
 }
 
 /// What the kernel will wire: the generic endpoint client as comm's transport.
@@ -175,12 +175,50 @@ struct Harness {
     data_dir: tempfile::TempDir,
 }
 
+// Route conversions can be checked even where loopback bind is denied.
+// The transport tests below always require a real socket.
+struct Local(Arc<Fake>);
+
+#[async_trait]
+impl Transport for Local {
+    async fn send(&self, r: UpstreamRequest) -> Result<UpstreamAnswer, TransportError> {
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "127.0.0.1:0".parse().unwrap());
+        headers.insert("content-type", "application/json".parse().unwrap());
+        Endpoint::for_test(0, Some(SECRET)).authorize(&mut headers);
+        let response = fake_handler(
+            axum::extract::State(self.0.clone()),
+            r.method.parse().unwrap(),
+            r.path_and_query.parse().unwrap(),
+            headers,
+            r.body
+                .map_or_else(Bytes::new, |b| Bytes::copy_from_slice(&b)),
+        )
+        .await;
+        Ok(UpstreamAnswer {
+            status: response.status().as_u16(),
+            body: axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        })
+    }
+}
+
 async fn harness() -> Harness {
-    let (fake, port) = start_fake().await;
+    let (fake, transport): (_, Arc<dyn Transport>) = match start_fake().await {
+        Ok((fake, port)) => (
+            fake,
+            Arc::new(EndpointTransport(Endpoint::for_test(port, Some(SECRET)))),
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            let fake = Arc::new(Fake::default());
+            (fake.clone(), Arc::new(Local(fake)))
+        }
+        Err(e) => panic!("cannot start test server: {e}"),
+    };
     let data_dir = tempfile::tempdir().unwrap();
     let dir = data_dir.path().to_path_buf();
-    let transport: Arc<dyn Transport> =
-        Arc::new(EndpointTransport(Endpoint::for_test(port, Some(SECRET))));
     let app = http_router(move || Provider::Ready {
         transport: transport.clone(),
         data_dir: dir.clone(),
@@ -255,7 +293,7 @@ async fn a_provider_that_does_not_answer_is_unavailable() {
 
 #[tokio::test]
 async fn the_fake_refuses_a_wrong_secret_so_passing_tests_prove_the_bearer() {
-    let (fake, port) = start_fake().await;
+    let (fake, port) = start_fake().await.unwrap();
     fake.ok("GET /v1/contacts", json!([]));
     let transport: Arc<dyn Transport> =
         Arc::new(EndpointTransport(Endpoint::for_test(port, Some("wrong"))));
@@ -630,19 +668,28 @@ async fn unlock_answers_the_old_shape() {
         h.fake.only("POST", "/v1/unlock").body,
         Some(json!({"password": "pw"}))
     );
+}
 
-    // `remember:false` cannot be honoured (the provider always stores the
-    // password in its own keychain); the answer says what actually happened.
-    h.fake.ok("POST /v1/unlock", json!({"stored": "keychain"}));
-    let (status, body) = call(
-        &h.app,
-        "POST",
-        "/unlock",
-        Some(json!({"password": "pw", "remember": false})),
-    )
-    .await;
-    assert_eq!(status, 200);
-    assert_eq!(body["data"], json!({"unlocked": true, "remembered": true}));
+#[tokio::test]
+async fn session_only_unlock_never_reaches_persistent_storage() {
+    struct Refuse;
+    #[async_trait]
+    impl Transport for Refuse {
+        async fn send(&self, _: UpstreamRequest) -> Result<UpstreamAnswer, TransportError> {
+            panic!("unlock without consent must never reach the provider")
+        }
+    }
+    let app = http_router(|| Provider::Ready {
+        transport: Arc::new(Refuse),
+        data_dir: "/".into(),
+    });
+    for request in [
+        json!({"password":"pw","remember":false}),
+        json!({"password":"pw"}),
+    ] {
+        let (status, _) = call(&app, "POST", "/unlock", Some(request)).await;
+        assert_eq!(status, 400);
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1078,6 +1125,8 @@ async fn group_reads_forward_and_null_lists_become_arrays() {
         200
     );
 
+    let too_many = format!("/groupchat/{GROUP}/messages?limit=201");
+    assert_eq!(call(&h.app, "GET", &too_many, None).await.0, 400);
     let history = format!("/v1/groups/{GROUP}/history");
     h.fake
         .ok(&format!("GET {history}"), json!({"messages": null}));

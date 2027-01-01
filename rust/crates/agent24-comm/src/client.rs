@@ -227,7 +227,7 @@ pub(crate) fn decode(answer: &UpstreamAnswer) -> Result<Reply, CommError> {
 
 /// A [`Transport`] with the request building and answer decoding comm needs.
 #[derive(Clone)]
-pub(crate) struct Upstream(pub(crate) Arc<dyn Transport>);
+pub struct Upstream(pub Arc<dyn Transport>);
 
 impl Upstream {
     /// `method path` with an optional JSON body, decoded. GET waits
@@ -268,7 +268,7 @@ impl Upstream {
     }
 
     /// [`Self::reply`], a failure mapped to the closed set.
-    pub(crate) async fn data(
+    pub async fn data(
         &self,
         method: &'static str,
         path_and_query: String,
@@ -280,7 +280,7 @@ impl Upstream {
 
 /// Percent-encodes everything but RFC 3986 unreserved characters, for one path
 /// segment or one query value.
-pub(crate) fn enc(text: &str) -> String {
+pub fn enc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {

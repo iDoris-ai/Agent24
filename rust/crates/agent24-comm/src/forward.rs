@@ -1,7 +1,5 @@
-//! `/comm/*` answered by the provider of the messaging capability over HTTP
-//! ([`crate::client`]) instead of by single-shot CLI runs. Same routes and request
-//! bodies as [`crate::router`], and the same answer shapes, minus `/install` and
-//! `/daemon*` (those stay with the kernel's generic component lifecycle). Where
+//! `/comm/*` answered by the provider of the messaging capability over
+//! loopback HTTP. The kernel handles installation and process state. Where
 //! the provider behaves differently the answer follows the provider (e.g.
 //! `/inbox/pull` is a no-op).
 //!
@@ -32,13 +30,11 @@ use crate::client::{
     Provider, Reply, Upstream, WRITE_TIMEOUT, enc, map_upstream_failure, with_query,
 };
 use crate::error::CommError;
-use crate::groupchat::{MAX_BODY_BYTES, MAX_INVITEES, hex32, npub, text};
 use crate::npub::is_valid_npub;
-use crate::password::Password;
-use crate::router::{
-    MAX_RELAYS, UnlockSecret, check_nickname_len, check_relay_url, classify_send_result,
-    conversation_peer_ok, invalid_if_bad_name, invalid_if_blank, validate_contact_target,
-    with_event_id,
+use crate::validation::{
+    MAX_BODY_BYTES, MAX_INVITEES, MAX_RELAYS, UnlockSecret, check_nickname_len, check_relay_url,
+    classify_send_result, conversation_peer_ok, hex32, invalid_if_bad_name, invalid_if_blank, npub,
+    text, validate_contact_target, with_event_id,
 };
 
 type CommResult = Result<Json<Value>, CommError>;
@@ -449,12 +445,7 @@ async fn import_identity(
 #[serde(deny_unknown_fields)]
 struct UnlockReq {
     password: UnlockSecret,
-    /// Accepted to keep the request shape. The provider always keeps the
-    /// password in its own keychain entry on a successful unlock, so
-    /// `remember:false` cannot be honoured: the answer reports what actually
-    /// happened and the request is logged. Refusing it instead is a
-    /// wiring-slice decision to make together with the desktop, whose
-    /// remember checkbox defaults to false.
+    // The provider always persists a successful unlock, so consent must be explicit.
     #[serde(default)]
     remember: bool,
 }
@@ -467,19 +458,17 @@ async fn unlock(
 ) -> CommResult {
     let Json(req) = payload.map_err(|_| CommError::Invalid("invalid unlock request".to_owned()))?;
     let upstream = f.upstream()?;
-    Password::new(req.password.0.as_bytes().to_vec())
-        .map_err(|e| CommError::Invalid(e.to_string()))?;
+    if !req.remember {
+        return Err(CommError::Invalid(
+            "session-only unlock is unavailable; saving the password requires remember:true".into(),
+        ));
+    }
+    req.password.validate()?;
     let body = json!({"password": req.password.0.as_str()});
     let data = upstream
         .data("POST", "/v1/unlock".to_owned(), Some(body))
         .await?;
     let remembered = data.get("stored").and_then(Value::as_str) == Some("keychain");
-    if !req.remember && remembered {
-        tracing::warn!(
-            "unlock was asked to keep the password for the session only (remember:false), \
-             but the messaging service always stores it in its own keychain"
-        );
-    }
     ok(json!({"unlocked": true, "remembered": remembered}))
 }
 
@@ -675,7 +664,7 @@ struct ImportReq {
     #[serde(default)]
     confirm: bool,
     #[serde(default)]
-    password: Option<String>,
+    password: Option<UnlockSecret>,
     #[serde(default)]
     dry_run: bool,
 }
@@ -694,12 +683,11 @@ async fn import(State(f): State<Forward>, Json(req): Json<ImportReq>) -> CommRes
         ));
     }
     if let Some(password) = &req.password {
-        Password::new(password.as_bytes().to_vec())
-            .map_err(|e| CommError::Invalid(e.to_string()))?;
+        password.validate()?;
     }
     let body = object(vec![
         ("from", Some(json!(req.from))),
-        ("password", req.password.map(Value::String)),
+        ("password", req.password.map(|p| json!(p.0.as_str()))),
     ]);
     let data = upstream
         .data(

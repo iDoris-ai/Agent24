@@ -14,9 +14,8 @@
 //!
 //! Stopping is by process group ([`stop_group`]). The kernel's other group-stop code
 //! cannot be called from here: `agent24-os-proto`'s `ModuleProcess` only exists for a
-//! module generation (callback socket, handshake, revocation), the Hyphae one is private
-//! to `agent24-comm`, and iDoris's lives in a crate that depends on this one. The rule
-//! they share is kept: the leader is not reaped until every signal has been sent.
+//! module generation (callback socket, handshake, revocation). Keep the same rule:
+//! the leader is not reaped until every signal has been sent.
 
 mod call;
 mod content;
@@ -313,6 +312,18 @@ impl ResidentComponent {
         LifecycleHold {
             _guard: self.op.lock().await,
         }
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        self.base().join("data")
+    }
+
+    pub fn installed_binary(&self) -> Option<PathBuf> {
+        let asset = self.lock.asset_for(&self.opts.platform)?;
+        let path = self
+            .version_dir(&self.lock)
+            .join(asset.executables.first()?);
+        path.is_file().then_some(path)
     }
 
     fn installed_on_disk(&self) -> bool {
@@ -929,7 +940,7 @@ impl ResidentComponent {
             let _ = tokio::task::spawn_blocking(move || this.clean_leftover()).await;
         }
         let base = self.base();
-        let data = base.join("data");
+        let data = self.data_dir();
         crate::storage::private_directory(&data).map_err(start)?;
         let binary = self.release_binary(&self.lock, network).await?;
         // Content is read at startup: what is on disk now is what the process sees.

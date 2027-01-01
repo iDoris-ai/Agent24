@@ -1153,15 +1153,13 @@ pub(super) fn start_process_host(
     host
 }
 
-/// X11-2e: poll Hyphae into inbound. The task is detached and ends on
-/// `cancel`. `cli` is read every round (the comm slot), not once here.
-/// Pulling also waits for an opt-in read from the store each round.
-pub(super) async fn start_hyphae_inbound(
-    state: &AppState,
-    cli: impl Fn() -> Option<Arc<dyn crate::inbound::HyphaeCli>> + Send + Sync + 'static,
-    cancel: CancellationToken,
-) {
-    crate::inbound::start_hyphae_inbound(&state.store, Arc::clone(&state.runs), cli, cancel).await;
+pub(super) fn start_inbound(state: &AppState, cancel: CancellationToken) {
+    crate::inbound::start_polling(
+        &state.store,
+        Arc::clone(&state.runs),
+        &state.resident_components,
+        cancel,
+    );
 }
 
 /// R-43: the lock-run components stop in the modules' phase of the shutdown. From this
@@ -1188,7 +1186,6 @@ pub(super) fn spawn_ordered_shutdown(
     resident_components: Arc<agent24_components::ResidentRegistry>,
 ) -> (
     Arc<std::sync::OnceLock<Arc<agent24_attach::attach_registry::AttachRegistry>>>,
-    Arc<crate::comm_routes::CommDaemonSlot>,
     tokio::task::JoinHandle<()>,
 ) {
     // Modules are owned by the shutdown from the moment each starts — this
@@ -1217,18 +1214,6 @@ pub(super) fn spawn_ordered_shutdown(
         std::sync::OnceLock<Arc<agent24_attach::attach_registry::AttachRegistry>>,
     > = Arc::new(std::sync::OnceLock::new());
     let stopping_attach_registry = Arc::clone(&attach_registry_cell);
-    // COMM-4a: the Hyphae daemon supervisor (if comm_routes manages to
-    // build one) is, like the attach registry above, only known once
-    // `comm_routes::build` runs — AFTER this task is spawned. PR #626
-    // review, High #1: unlike the attach registry's plain `OnceLock`, this
-    // is a `CommDaemonSlot` — a lock `comm_routes::build_ready_state`
-    // registers into BEFORE any autostart attempt, synchronized with this
-    // same task's own `close()` below, so a shutdown that begins mid-`build`
-    // can never let an autostart spawn a Hyphae daemon nothing will ever be
-    // told to stop. See `comm_routes::CommDaemonSlot`'s own doc comment.
-    let comm_daemon_slot: Arc<crate::comm_routes::CommDaemonSlot> =
-        Arc::new(crate::comm_routes::CommDaemonSlot::new());
-    let stopping_comm_daemon = Arc::clone(&comm_daemon_slot);
     let stopping = tokio::spawn(async move {
         stop_shutdown.token().cancelled().await;
         // Whoever cancelled, the shutdown has begun: fixed here if nothing
@@ -1279,37 +1264,8 @@ pub(super) fn spawn_ordered_shutdown(
             }))
             .collect();
         let params = stop_shutdown.params();
-        // COMM-4a §6.2 / PR #626 review, High #2: comm's stop shares the
-        // SAME absolute deadline every other out-of-process module's stop
-        // does, and runs CONCURRENTLY with them — it used to run
-        // sequentially, AFTER this `timeout_at` had already elapsed, under
-        // its own unvalidated ~5s-default grace (vs. SHUT-1b's validated
-        // 500ms default): a Hyphae daemon that ignored SIGTERM could then
-        // have `agent24d` hit the watchdog and exit before Hyphae was ever
-        // sent SIGKILL or a shutdown record was written for it.
-        // `HyphaeDaemonSupervisor::shutdown` queues its `Cmd::Shutdown`
-        // (channel `send`) before this `.await` ever starts waiting on the
-        // reply, so if the shared deadline is hit below, the actor task
-        // keeps running the stop (TERM, grace, KILL, reap) to completion on
-        // its own schedule regardless of whether anything here is still
-        // waiting on its result.
-        let comm_shutdown = async {
-            // PR #626 review, High #1: `close()`, not a plain read — see
-            // `CommDaemonSlot`'s doc comment; this is the one call that may
-            // ever close this slot. High #2: `deadlines.modules` is the
-            // SAME absolute instant the `timeout_at` below races this
-            // against, handed straight into the actor (not just this
-            // await) so an in-flight config-change restart's own stop of
-            // an OLD generation picks it up on its very next grace-loop
-            // poll, and nothing may spawn past it from here on.
-            match stopping_comm_daemon.close() {
-                Some(daemon) => Some(daemon.shutdown(deadlines.modules).await),
-                None => None,
-            }
-        };
-        let (supervisors_result, comm_result, residents_result) = tokio::join!(
+        let (supervisors_result, residents_result) = tokio::join!(
             tokio::time::timeout_at(deadlines.modules, stop_supervisors(closed, params.drain)),
-            tokio::time::timeout_at(deadlines.modules, comm_shutdown),
             stop_resident_components(&resident_components, deadlines.modules),
         );
         if !residents_result {
@@ -1324,95 +1280,10 @@ pub(super) fn spawn_ordered_shutdown(
                  were dropped (SIGKILL attempted, exit unconfirmed)"
             );
         }
-        let mut records: Vec<_> = tracked
+        let records: Vec<_> = tracked
             .iter()
             .map(|(name, reason, record)| (name.clone(), *reason, record.snapshot()))
             .collect();
-        // COMM-4a §6.2: comm's stop is folded into this same module-stop
-        // phase, recorded as `comm.hyphae` in `last-shutdown.json`'s
-        // `records[]`. `agent24-comm` never depends on
-        // `agent24-os-proto` (COMM-HYPHAE.md §7's zero-run boundary), so the
-        // translation from its own neutral `DaemonShutdownOutcome` into this
-        // crate's `StopRecord` happens here, not there.
-        match comm_result {
-            Ok(None) => {}
-            Ok(Some(outcome)) => {
-                let leader = outcome.leader.map(|l| match l {
-                    agent24_comm::ShutdownLeader::GoneBeforeTerm => {
-                        agent24_os_proto::stop_record::Leader::GoneBeforeTerm
-                    }
-                    agent24_comm::ShutdownLeader::ExitedInGrace => {
-                        agent24_os_proto::stop_record::Leader::ExitedInGrace
-                    }
-                    agent24_comm::ShutdownLeader::KilledAfterGrace => {
-                        agent24_os_proto::stop_record::Leader::KilledAfterGrace
-                    }
-                });
-                // `StopRecord` has two private fields (`drain_began`,
-                // `abandoning`) not meant for a caller outside
-                // `agent24-os-proto` to set, so `..Default::default()` is
-                // unavailable here — plain field assignment on a
-                // `Default::default()` value only touches the public ones
-                // this comm translation actually has an opinion about.
-                let mut record = agent24_os_proto::stop_record::StopRecord::default();
-                record.process = Some(if outcome.had_process {
-                    agent24_os_proto::stop_record::ProcessAtStop::Running
-                } else {
-                    agent24_os_proto::stop_record::ProcessAtStop::None
-                });
-                record.leader = leader;
-                // PR #642 review round 3, Medium #1: `group` now comes
-                // straight from `kill_group_gracefully`'s own final
-                // post-KILL probe (`group_confirmed_gone`), not from
-                // inferring it off how the LEADER alone ended. The previous
-                // version recorded `Gone` for ANY leader outcome other than
-                // `KilledAfterGrace` — including `ExitedInGrace`, where the
-                // leader exiting on TERM says nothing about whether a
-                // helper the leader left behind (still `Ok`/`EPERM` after
-                // its own SIGKILL and the bounded post-KILL probe) was ever
-                // actually confirmed gone. `Failed` (not `KillAttempted`,
-                // which `stop_record.rs` reserves for a stop that was
-                // dropped/cut off before ever reaching this probe) is the
-                // correct fact here: this call always ran to completion and
-                // always sent the KILL — it just could not confirm the
-                // group empty afterwards.
-                record.group = outcome.group_confirmed_gone.map(|confirmed| {
-                    if confirmed {
-                        agent24_os_proto::stop_record::GroupEnd::Gone
-                    } else {
-                        agent24_os_proto::stop_record::GroupEnd::Failed
-                    }
-                });
-                record.supervisor = Some(agent24_os_proto::stop_record::SupervisorEnd::Stopped);
-                records.push((
-                    "comm.hyphae".to_owned(),
-                    crate::lifecycle::Reason::Shutdown,
-                    record,
-                ));
-            }
-            Err(_) => {
-                // The shared deadline was hit before comm's own stop
-                // replied. Its process group is still being cleaned up on
-                // the actor's own task either way (see the comment above) —
-                // this only means the OUTCOME could not be confirmed in
-                // time to record accurately, so the record says exactly
-                // that rather than guessing `Gone`.
-                tracing::warn!(
-                    "comm: the hyphae daemon's stop did not complete by the shared modules \
-                     deadline; its process group is still being cleaned up on the \
-                     supervisor's own task, but the outcome could not be confirmed in time \
-                     to record"
-                );
-                let mut record = agent24_os_proto::stop_record::StopRecord::default();
-                record.process = Some(agent24_os_proto::stop_record::ProcessAtStop::Running);
-                record.supervisor = Some(agent24_os_proto::stop_record::SupervisorEnd::CutOff);
-                records.push((
-                    "comm.hyphae".to_owned(),
-                    crate::lifecycle::Reason::Shutdown,
-                    record,
-                ));
-            }
-        }
         let summary = crate::lifecycle::Summary::new(
             marker
                 .as_ref()
@@ -1446,7 +1317,7 @@ pub(super) fn spawn_ordered_shutdown(
             }
         }
     });
-    (attach_registry_cell, comm_daemon_slot, stopping)
+    (attach_registry_cell, stopping)
 }
 
 pub(super) fn start_usage_and_model_deps(
@@ -2598,7 +2469,7 @@ with Server(("127.0.0.1", int(sys.argv[1])), Handler) as server:
     /// stand-in) over the same data directory, with the archive shipped beside it.
     fn kernel_registry(root: &std::path::Path, archive: &[u8]) -> Arc<ResidentRegistry> {
         use sha2::Digest;
-        let platform = agent24_comm::current_platform();
+        let platform = crate::component_lifecycle::current_platform();
         let lock = serde_json::json!({
             "schema": 2, "id": "standin", "version": "v1.0.0",
             "source": { "repo": "https://github.com/example/standin", "commit": "0123456789abcdef0123456789abcdef01234567" },

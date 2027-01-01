@@ -307,7 +307,7 @@ pub fn render_plist(
 /// Config the daemon reads from the environment. launchd gives a LaunchAgent
 /// NONE of the login shell's environment, so without capturing these the 24/7
 /// daemon silently behaves differently from a manually started one.
-pub const PASSTHROUGH_VARS: [&str; 23] = [
+pub const PASSTHROUGH_VARS: [&str; 20] = [
     // MAINT-03: the data root (`daemon.json`, `agent24.db`, `logs/`, the tool
     // workspace). Without it a LaunchAgent-started daemon keeps using
     // `~/.agent24` while the CLI that ran `service install` and the desktop app
@@ -371,15 +371,6 @@ pub const PASSTHROUGH_VARS: [&str; 23] = [
     // Harmless to pass through: a launchd-started daemon has no reason to
     // have this set at all.
     "A24_LISTEN_FD",
-    // COMM-2a: which Hyphae binary `comm_routes::build` installs and runs
-    // (COMM-HYPHAE.md §3). `A24_SPEAKER_BIN` is the deprecated fallback name
-    // (D8) — both are read literally in `apps/agent24d/src/comm_routes.rs`.
-    "A24_HYPHAE_BIN",
-    "A24_SPEAKER_BIN",
-    // COMM-HYPHAE.md §6.4: which `PasswordStore` backend `comm_routes::build`
-    // constructs (`keyring` default, or `memory` for isolated test/joint-
-    // debug environments that must never touch the real OS keychain).
-    "A24_COMM_PASSWORD_STORE",
 ];
 
 /// Snapshot the environment the daemon should run with.

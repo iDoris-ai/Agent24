@@ -1,12 +1,4 @@
-//! COMM-2a's own acceptance: `/api/v1/comm/*` is mounted, reachable, and —
-//! with no `A24_HYPHAE_BIN` configured (nor its `A24_SPEAKER_BIN` fallback,
-//! nor a sibling `hyphae` binary next to the test binary, which never
-//! exists) — answers `not_configured` rather than stopping the daemon from
-//! starting at all (`comm_routes.rs`'s own brief). A real blackbox test
-//! (spawns the actual `agent24d` binary), same pattern as
-//! `tests/daemon_modules.rs`; everything else (the actual comm routes
-//! against a real Hyphae binary) is covered in-process in
-//! `agent24-comm`'s own `tests/router_lifecycle.rs`.
+//! The kernel stays reachable when no messaging service is installed.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -95,9 +87,6 @@ fn spawn_daemon(
         .tempdir_in("/tmp")
         .unwrap();
     let mut cmd = signature_command::clear_command(env!("CARGO_BIN_EXE_agent24d"));
-    // `env_clear` is the point: no `A24_HYPHAE_BIN`/`A24_SPEAKER_BIN` unless
-    // `extra_env` adds them back, the same shape a real operator who has
-    // never set up comm would run in.
     cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home.path());
     for (k, v) in extra_env {
@@ -160,14 +149,14 @@ fn comm_routes_are_mounted_and_report_not_configured_without_a_binary() {
     assert_eq!(status, 200, "the daemon must be healthy regardless of comm");
 
     let (status, body) = get(port, &token, "/api/v1/comm/identity");
-    assert_eq!(status, 409, "{body}");
+    assert_eq!(status, 503, "{body}");
     assert!(body.contains("not_configured"), "{body}");
 
     // COMM-G1: the groupchat routes sit under the same Host/Origin guard and
     // are reachable through it (a good Host reaches the handler; a foreign
     // Host or a browser Origin is refused before it).
     let (status, body) = get(port, &token, "/api/v1/comm/groupchat");
-    assert_eq!(status, 409, "{body}");
+    assert_eq!(status, 503, "{body}");
     assert!(body.contains("not_configured"), "{body}");
     let (status, body) = raw_get(
         port,
@@ -188,61 +177,4 @@ fn comm_routes_are_mounted_and_report_not_configured_without_a_binary() {
     );
     assert_eq!(status, 403, "{body}");
     assert!(body.contains("forbidden_origin"), "{body}");
-}
-
-/// `A24_COMM_PASSWORD_STORE=memory`: the daemon stays healthy, comm still
-/// mounts (routes past the backend, even though it's `not_configured` here
-/// for the unrelated reason that no Hyphae binary was named), and the
-/// startup warn about the in-memory, non-persistent password store is
-/// printed. This does not need to inspect the real keychain to prove memory
-/// mode never touches it — `comm_routes::select_password_store` never
-/// constructs a `KeyringPasswordStore` on this branch at all (see its unit
-/// tests in `comm_routes.rs`).
-#[test]
-fn memory_password_store_warns_and_still_mounts_comm() {
-    let (_daemon, port, token, stderr) = spawn_daemon(&[("A24_COMM_PASSWORD_STORE", "memory")]);
-
-    let (status, _) = get(port, &token, "/api/v1/health");
-    assert_eq!(status, 200, "the daemon must be healthy under memory mode");
-
-    let (status, body) = get(port, &token, "/api/v1/comm/identity");
-    assert_eq!(status, 409, "{body}");
-    assert!(body.contains("not_configured"), "{body}");
-
-    // Give the stderr-draining thread a moment to catch up with startup.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let log = stderr.lock().unwrap().clone();
-        if log.contains("A24_COMM_PASSWORD_STORE=memory") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no memory-password-store warning in stderr within 10s; log so far:\n{log}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-/// An unrecognized `A24_COMM_PASSWORD_STORE` value must not be silently
-/// treated as `keyring` or `memory`: the daemon stays healthy, and comm
-/// reports a configuration error carrying the bad value as its reason.
-#[test]
-fn invalid_password_store_value_reports_a_configuration_error() {
-    let (_daemon, port, token, _stderr) =
-        spawn_daemon(&[("A24_COMM_PASSWORD_STORE", "not-a-real-backend")]);
-
-    let (status, _) = get(port, &token, "/api/v1/health");
-    assert_eq!(
-        status, 200,
-        "the daemon must be healthy even with a bad password-store value"
-    );
-
-    let (status, body) = get(port, &token, "/api/v1/comm/identity");
-    assert_eq!(status, 409, "{body}");
-    assert!(body.contains("not_configured"), "{body}");
-    assert!(
-        body.contains("not-a-real-backend"),
-        "the error should name the offending value: {body}"
-    );
 }

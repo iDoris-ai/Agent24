@@ -154,6 +154,7 @@ pub(super) struct BringUp {
 pub(super) struct Restarts {
     /// Moved by every explicit start: a restart that was due when it changed is dropped.
     epoch: u64,
+    generation: u64,
     failures: u32,
     ready_since: Option<Instant>,
     /// A crash was seen and its restart loop has not settled yet: a stop now calls the
@@ -170,6 +171,7 @@ impl Restarts {
     }
 
     pub(super) fn ready(&mut self) {
+        self.generation += 1;
         self.ready_since = Some(Instant::now());
         self.pending = false;
     }
@@ -181,6 +183,11 @@ impl Restarts {
 }
 
 impl ResidentComponent {
+    pub fn restart_counts(&self) -> (u64, u32) {
+        let shared = self.shared();
+        (shared.restarts.generation, shared.restarts.failures)
+    }
+
     /// Whether a crashed process should be started again now.
     fn wants_restart(&self) -> bool {
         if self.closing.load(std::sync::atomic::Ordering::SeqCst) {

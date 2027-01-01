@@ -1126,10 +1126,7 @@ mod legacy_tests {
     #[tokio::test]
     async fn legacy_denied_routes_keep_their_errors() {
         let state = crate::server::tests::state().await;
-        let comm = Router::new().nest(
-            "/api/v1/comm",
-            agent24_comm::router(agent24_comm::CommState::unconfigured("test")),
-        );
+        let comm = crate::comm_routes::build(&state.resident_components);
         let app = crate::server::build_router_with_modules(state, comm);
         for policy in with_legacy(LegacyElevation::is_denied) {
             let (method, template) = (policy.method, policy.template);
