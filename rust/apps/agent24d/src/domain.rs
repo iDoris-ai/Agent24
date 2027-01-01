@@ -1020,6 +1020,91 @@ pub struct ProcessHost {
     /// `supervise`d later through [`crate::component_activation::ComponentActivation::ensure`].
     /// `None` keeps the historical eager start (existing domain tests).
     pub activation: Option<std::sync::Arc<crate::component_activation::ComponentActivation>>,
+    /// Set only when callback sockets were placed in `/tmp/a24-run-<hash>`.
+    /// `serve` holds this host until it returns from a normal stop, so the
+    /// guard's `Drop` removes that one directory on the way out. Held for
+    /// that alone, never read. A crash skips `Drop`.
+    /// FU: two live daemons on the same long root share the directory.
+    pub(crate) _fallback_dir: Option<FallbackDirGuard>,
+}
+
+/// The one `/tmp/a24-run-<16 hex>` directory `callback_root` created for this
+/// run. Removed on drop, and only when the path is still exactly that shape —
+/// never another `/tmp` entry, and never a symlink.
+pub(crate) struct FallbackDirGuard {
+    path: std::path::PathBuf,
+}
+
+impl FallbackDirGuard {
+    /// `Some` when `path` is the directory `callback_root` creates.
+    #[must_use]
+    pub(crate) fn from_callback_root(path: &std::path::Path) -> Option<Self> {
+        is_owned_fallback(path).then(|| Self {
+            path: path.to_path_buf(),
+        })
+    }
+}
+
+impl Drop for FallbackDirGuard {
+    fn drop(&mut self) {
+        remove_owned_fallback(&self.path);
+    }
+}
+
+/// Direct child of `/tmp`, named `a24-run-` plus 16 lowercase hex digits.
+fn is_owned_fallback(path: &std::path::Path) -> bool {
+    let mut comps = path.components();
+    let Some(std::path::Component::RootDir) = comps.next() else {
+        return false;
+    };
+    let Some(std::path::Component::Normal(parent)) = comps.next() else {
+        return false;
+    };
+    let Some(std::path::Component::Normal(name)) = comps.next() else {
+        return false;
+    };
+    if comps.next().is_some() || parent != "tmp" {
+        return false;
+    }
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    let Some(hex) = name.strip_prefix("a24-run-") else {
+        return false;
+    };
+    hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn remove_owned_fallback(path: &std::path::Path) {
+    if !is_owned_fallback(path) {
+        return;
+    }
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Err(err) => {
+            tracing::debug!(
+                path = %path.display(),
+                error = %err,
+                "could not remove the callback fallback directory"
+            );
+            return;
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        tracing::debug!(
+            path = %path.display(),
+            "could not remove the callback fallback directory: not a real directory"
+        );
+        return;
+    }
+    if let Err(err) = std::fs::remove_dir_all(path) {
+        tracing::debug!(
+            path = %path.display(),
+            error = %err,
+            "could not remove the callback fallback directory"
+        );
+    }
 }
 
 /// The daemon's supervised modules: a list the shutdown closes and takes.
@@ -3355,6 +3440,7 @@ while f.readline():
             supervisors: Arc::new(Supervisors::default()),
             shutdown: tokio_util::sync::CancellationToken::new(),
             activation: None,
+            _fallback_dir: None,
         }
     }
 

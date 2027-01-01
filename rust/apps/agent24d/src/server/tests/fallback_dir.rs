@@ -15,6 +15,17 @@
         std::path::PathBuf::from("/tmp").join(format!("a24-run-{:016x}", fallback_dir_hash(root)))
     }
 
+    /// Removes one test-created `/tmp/a24-run-*` directory, including when the
+    /// test panics. Never touches any other name.
+    struct RemoveFallbackDir(std::path::PathBuf);
+
+    impl Drop for RemoveFallbackDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     #[tokio::test]
     async fn callback_root_accounts_for_symlink_expansion_before_choosing_a_socket_path() {
         let base = tempfile::tempdir_in("/tmp").unwrap();
@@ -22,7 +33,7 @@
         std::fs::create_dir(&real).unwrap();
         let alias = base.path().join("short");
         std::os::unix::fs::symlink(&real, &alias).unwrap();
-        let fallback = hashed_fallback_path(&alias);
+        let _cleanup = RemoveFallbackDir(hashed_fallback_path(&alias));
 
         // Exercise the real directory creation and bind, not only the length check.
         let host = process_host(&alias, Duration::from_secs(1), CancellationToken::new()).unwrap();
@@ -30,7 +41,6 @@
         assert!(listener.path().as_os_str().len() <= agent24_os_proto::endpoint::MAX_SOCKET_PATH);
         drop(listener);
         drop(host);
-        std::fs::remove_dir_all(fallback).unwrap();
     }
 
     /// Codex ME4-CODEX-DEBT-10 (#528 High): golden value locking
@@ -126,6 +136,7 @@
             "x".repeat(150)
         ));
         let fallback = hashed_fallback_path(&long_root);
+        let _cleanup = RemoveFallbackDir(fallback.clone());
         let _ = std::fs::remove_dir_all(&fallback);
         let _ = std::fs::remove_file(&fallback);
 
@@ -138,8 +149,37 @@
         std::os::unix::fs::symlink("/nonexistent-elsewhere-for-this-test", &fallback).unwrap();
         let err = callback_root(&long_root).expect_err("a symlinked fallback must be refused");
         assert!(err.contains("symlink"), "{err}");
+    }
 
-        let _ = std::fs::remove_file(&fallback);
+    /// The directory `callback_root` creates under `/tmp` is only for this
+    /// run's sockets. Dropping the host — what `serve` does when it returns
+    /// after a normal stop — must remove that one directory. Deleting the
+    /// `fallback_dir` arm in `process_host` leaves the directory behind and
+    /// fails this test.
+    #[test]
+    fn fallback_dir_is_removed_when_the_process_host_drops() {
+        let long_root = std::path::PathBuf::from(format!(
+            "/callback-fallback-drop-{}-{}",
+            std::process::id(),
+            "x".repeat(150)
+        ));
+        let fallback = hashed_fallback_path(&long_root);
+        let _cleanup = RemoveFallbackDir(fallback.clone());
+        let _ = std::fs::remove_dir_all(&fallback);
+
+        let host = process_host(&long_root, Duration::from_secs(1), CancellationToken::new())
+            .expect("a long root falls back to /tmp");
+        assert!(
+            fallback.is_dir(),
+            "process_host must create {}",
+            fallback.display()
+        );
+        drop(host);
+        assert!(
+            !fallback.exists(),
+            "dropping the process host must remove the fallback directory {}",
+            fallback.display()
+        );
     }
 
     // ── Review (Codex A3 follow-up, §5.5): the `attach_registry_cell` race ──
