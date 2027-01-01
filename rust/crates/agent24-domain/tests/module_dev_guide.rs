@@ -1,6 +1,8 @@
 //! The manifest printed in docs/MODULE-DEV-GUIDE.md is what a first-time
 //! module author copies, so it has to pass the real parser.
 
+#![allow(clippy::expect_used)]
+
 const GUIDE: &str = include_str!("../../../../docs/MODULE-DEV-GUIDE.md");
 
 #[test]
