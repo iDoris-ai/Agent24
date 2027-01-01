@@ -157,6 +157,9 @@ mod flow_tests {
 
     struct AdHoc;
     impl SignatureVerifier for AdHoc {
+        fn verify_any_signature(&self, _: &std::path::Path) -> Result<(), InstallError> {
+            Ok(())
+        }
         fn verify(&self, _: &Path, _: &SigningRequirement) -> Result<(), InstallError> {
             Err(InstallError::SignatureMismatch)
         }
@@ -182,7 +185,7 @@ mod flow_tests {
     fn daemon_policy(record: &Path) -> Policy {
         let mut policy = Policy::new(Arc::new(AdHoc), None);
         policy.dev_record = Some(record.to_owned());
-        policy.dev_name_allowed = |name| name != "reserved1";
+        policy.dev_name_allowed = Arc::new(|name| name != "reserved1");
         policy
     }
 
@@ -204,6 +207,27 @@ mod flow_tests {
         assert!(!pkgs.join("notes").exists());
         let dest = crate::install::install_with_policy(&src, &pkgs, &policy.dev_install()).unwrap();
         assert_eq!(dest, pkgs.join("notes"));
+    }
+
+    /// Development mode still needs an intact (at least ad-hoc) signature.
+    #[test]
+    fn dev_install_refuses_an_unsigned_executable() {
+        struct Unsigned;
+        impl SignatureVerifier for Unsigned {
+            fn verify(&self, _: &Path, _: &SigningRequirement) -> Result<(), InstallError> {
+                Err(InstallError::SignatureMismatch)
+            }
+        }
+        let t = tempfile::tempdir().unwrap();
+        let pkgs = t.path().join("packages");
+        let policy = Policy::new(Arc::new(Unsigned), None).dev_install();
+        let err = crate::install::install_with_policy(&src_pkg(t.path(), "notes"), &pkgs, &policy)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("signature_invalid: bin/notes"),
+            "{err}"
+        );
+        assert!(!pkgs.join("notes").exists());
     }
 
     #[test]

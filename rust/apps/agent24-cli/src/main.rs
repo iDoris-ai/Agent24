@@ -2439,7 +2439,7 @@ fn confirm_dev_install(
     input: &mut impl std::io::BufRead,
 ) -> Result<(), String> {
     eprintln!(
-        "⚠ 开发模式：这个包不校验 Developer ID 签名（未签名），仅供本机开发。不要用 --dev 安装来历不明的包。\n  它照样在沙箱里运行，内核能力照样要 `agent24 os consent grant`；改了代码要先 `agent24 os uninstall` 再重新 --dev 安装。"
+        "⚠ 开发模式：这个包不校验 Developer ID 签名（可执行文件只需 ad-hoc 签名），仅供本机开发。不要用 --dev 安装来历不明的包。\n  在 macOS 上它照样在沙箱里运行；内核能力照样要 `agent24 os consent grant`；改了代码要先 `agent24 os uninstall` 再重新 --dev 安装。"
     );
     if yes {
         return Ok(());
@@ -2475,17 +2475,7 @@ async fn cmd_uninstall(name: &str) -> Result<(), String> {
 
 /// Package files stay untouched until consent revocation has succeeded.
 /// `online == None` is what capabilities mode produces (`attach_only`).
-#[cfg(test)]
-async fn install_with_consent(
-    src: &std::path::Path,
-    packages_root: &std::path::Path,
-    state_dir: Option<&std::path::Path>,
-    online: Option<&Endpoint>,
-) -> Result<(), String> {
-    install_package(src, packages_root, state_dir, online, false).await
-}
-
-/// [`install_with_consent`], optionally as a development install: the signer
+/// With `dev`, a development install: the signer
 /// check is skipped for this install only, and the installed manifest digest
 /// is recorded in the kernel's own state directory so the daemon accepts
 /// exactly these bytes at mount and restart (`dev_installs`).
@@ -2505,6 +2495,12 @@ async fn install_package(
     };
     let module =
         agent24_os_packages::install::source_module_name(src).map_err(|e| e.to_string())?;
+    if dev {
+        refuse_first_party_dev_name(
+            &module,
+            &agent24_os_packages::bundled::installer_package_names(),
+        )?;
+    }
     if agent24_os_packages::install::package_is_installed(&module, packages_root)
         .map_err(|e| e.to_string())?
     {
@@ -2536,6 +2532,11 @@ async fn install_package(
                     return Err(format!("could not record the development install: {e}"));
                 }
             }
+            if dev_record.is_none() {
+                // A normal install under a name once installed with --dev
+                // must not keep that record around.
+                forget_dev_install(&module, state_dir);
+            }
             println!("installed {}", dest.display());
             if dev {
                 println!("  开发模式（未签名，仅供开发）");
@@ -2552,6 +2553,11 @@ async fn install_package(
             );
             Ok(())
         }
+        // The shared message names Developer ID; in development mode the
+        // requirement is only an intact signature.
+        Err(e) if dev && e.to_string().contains("signature_invalid") => Err(format!(
+            "{e}\n  开发模式只要求可执行文件至少 ad-hoc 签名：codesign -s - -f <可执行文件>，然后重新 package-integrity generate"
+        )),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -2584,6 +2590,7 @@ async fn uninstall_with_consent(
         Err(e) => Err(e.to_string()),
         Ok(false) => {
             println!("{name} was not installed; nothing to remove");
+            forget_dev_install(name, state_dir);
             Ok(())
         }
         Ok(true) => {
@@ -2594,6 +2601,23 @@ async fn uninstall_with_consent(
             Ok(())
         }
     }
+}
+
+/// `--dev` may not take a package name the desktop app ships: the daemon
+/// would refuse it as a development install anyway, and a same-named package
+/// would block the real bundled install. Names reserved only inside the
+/// daemon's identity directory are not visible here; the daemon refuses those
+/// at mount.
+fn refuse_first_party_dev_name(
+    module: &str,
+    bundled: &std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    if bundled.contains(module) {
+        return Err(format!(
+            "开发模式不能使用随包第一方模块的名字 {module:?}：请在 domain-os.yml 里换一个名字"
+        ));
+    }
+    Ok(())
 }
 
 /// Drop the development-install record for `name`. Best effort: the record
@@ -5421,17 +5445,6 @@ mod tests {
         write_domain_package(&sources.path().join("plainmod"), "plainmod");
 
         install_package(
-            &sources.path().join("plainmod"),
-            packages.path(),
-            Some(state.path()),
-            None,
-            false,
-        )
-        .await
-        .unwrap();
-        assert!(agent24_os_packages::dev_installs::load(&record).is_empty());
-
-        install_package(
             &sources.path().join("devmod"),
             packages.path(),
             Some(state.path()),
@@ -5446,12 +5459,37 @@ mod tests {
         assert!(agent24_os_packages::dev_installs::contains(
             &record, "devmod", &digest
         ));
-        assert_eq!(agent24_os_packages::dev_installs::load(&record).len(), 1);
+
+        // A record left from an earlier --dev install of the same name is
+        // dropped by a normal install; other records stay.
+        agent24_os_packages::dev_installs::set(&record, "plainmod", Some("sha256:old")).unwrap();
+        install_package(
+            &sources.path().join("plainmod"),
+            packages.path(),
+            Some(state.path()),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let left = agent24_os_packages::dev_installs::load(&record);
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["devmod"]);
 
         uninstall_with_consent("devmod", packages.path(), Some(state.path()), None)
             .await
             .unwrap();
         assert!(agent24_os_packages::dev_installs::load(&record).is_empty());
+    }
+
+    #[test]
+    fn dev_install_refuses_a_name_the_app_ships() {
+        let bundled = std::collections::BTreeSet::from(["sin90".to_owned()]);
+        assert!(
+            refuse_first_party_dev_name("sin90", &bundled)
+                .unwrap_err()
+                .contains("随包第一方模块")
+        );
+        assert!(refuse_first_party_dev_name("mynotes", &bundled).is_ok());
     }
 
     #[test]
@@ -5553,9 +5591,15 @@ mod tests {
         write_domain_package(&installed_src, "busyun");
         write_domain_package(&fresh_src, "busyinst");
 
-        install_with_consent(&installed_src, packages.path(), Some(state.path()), None)
-            .await
-            .unwrap();
+        install_package(
+            &installed_src,
+            packages.path(),
+            Some(state.path()),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         let before = package_tree(packages.path());
         assert!(
             before.iter().any(|(rel, _)| rel == "busyun/"),
@@ -5569,7 +5613,7 @@ mod tests {
         let _holder = hold_singleton(state.path());
 
         assert_busy(
-            install_with_consent(&fresh_src, packages.path(), Some(state.path()), None).await,
+            install_package(&fresh_src, packages.path(), Some(state.path()), None, false).await,
         );
         assert_eq!(
             before,
@@ -5577,7 +5621,7 @@ mod tests {
             "a busy install must not add, remove, or rewrite any package entry"
         );
         assert_busy(
-            install_with_consent(&fresh_src, packages.path(), Some(state.path()), None).await,
+            install_package(&fresh_src, packages.path(), Some(state.path()), None, false).await,
         );
         assert_eq!(
             before,

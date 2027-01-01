@@ -19,7 +19,7 @@ pub struct Policy {
     pub dev_record: Option<PathBuf>,
     /// Names a development install may never take (reserved identities).
     /// Default refuses every name, so setting `dev_record` alone grants nothing.
-    pub dev_name_allowed: fn(&str) -> bool,
+    pub dev_name_allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     /// Resolved for one package: skip the Developer ID check. Private so only
     /// [`Policy::for_package`] (record match) and [`Policy::dev_install`]
     /// (the local CLI's explicit `--dev`) can set it.
@@ -31,7 +31,7 @@ impl Default for Policy {
             verifier: Arc::new(Codesign),
             trust_file: crate::trusted_teams::default_path(),
             dev_record: None,
-            dev_name_allowed: |_| false,
+            dev_name_allowed: Arc::new(|_| false),
             dev: false,
         }
     }
@@ -137,10 +137,16 @@ impl Policy {
             return Ok(());
         }
         // Development install: the integrity check already pinned these
-        // bytes; only the signer identity is not required. macOS itself still
-        // refuses to run an arm64 binary with no signature at all.
+        // bytes, so the signer identity is not required. An intact signature
+        // still is (ad-hoc is enough): macOS will not run an unsigned arm64
+        // binary, and refusing here says so at install time.
         if self.dev {
-            return Ok(());
+            return self
+                .verifier
+                .verify_any_signature(&root.join(executable))
+                .map_err(|_| IntegrityError::SignatureInvalid {
+                    path: executable.to_owned(),
+                });
         }
         let checked = (|| {
             let path = root.join(executable);

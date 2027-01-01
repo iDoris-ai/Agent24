@@ -111,20 +111,25 @@ pub(super) fn os_signature_policy() -> agent24_os_packages::signature::Policy {
         with_dev_installs(
             agent24_os_packages::signature::Policy::default(),
             agent24_os_packages::dev_installs::default_path(),
+            agent24_os_packages::bundled::installer_package_names(),
         )
     }
 }
 
-/// The daemon honours `agent24 os install --dev` records, except for any name
-/// reserved in the identity directory: a development install must never take
-/// a first-party identity (compiled-in catalog, lock, kernel id).
+/// The daemon honours `agent24 os install --dev` records, except for a name
+/// that is first-party: reserved in the identity directory (compiled-in
+/// catalog, lock, kernel id) or shipped in the app's resources directory
+/// (`bundled`, from [`agent24_os_packages::bundled::installer_package_names`],
+/// the directory the bundled catalog reads).
 pub(crate) fn with_dev_installs(
     mut policy: agent24_os_packages::signature::Policy,
     record: Option<std::path::PathBuf>,
+    bundled: std::collections::BTreeSet<String>,
 ) -> agent24_os_packages::signature::Policy {
     policy.dev_record = record;
-    policy.dev_name_allowed =
-        |name| !crate::component_manifest::embedded_identity().is_reserved(name);
+    policy.dev_name_allowed = std::sync::Arc::new(move |name| {
+        !crate::component_manifest::embedded_identity().is_reserved(name) && !bundled.contains(name)
+    });
     policy
 }
 
@@ -243,7 +248,7 @@ pub(super) fn with_discovered_policy(
 
 /// Development installs through the daemon's discovery pass, with a verifier
 /// that sees every executable as ad-hoc signed (no Team ID).
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod dev_install_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
@@ -256,6 +261,9 @@ mod dev_install_tests {
 
     struct AdHoc;
     impl SignatureVerifier for AdHoc {
+        fn verify_any_signature(&self, _: &std::path::Path) -> Result<(), InstallError> {
+            Ok(())
+        }
         fn verify(&self, _: &std::path::Path, _: &SigningRequirement) -> Result<(), InstallError> {
             Err(InstallError::SignatureMismatch)
         }
@@ -287,11 +295,13 @@ mod dev_install_tests {
         dev_installs::set(record, name, Some(&digest)).unwrap();
     }
 
-    /// A development install may not take a reserved first-party package
-    /// name. The identity directory alone does not stop it: a package
-    /// reservation matches any package directory of that name.
+    /// A development install never takes a first-party name: neither one
+    /// reserved in the identity directory (which alone does not stop it: a
+    /// package reservation matches any package directory of that name) nor
+    /// one shipped in the app's resources directory. The same package under
+    /// an unclaimed name stays a development install.
     #[test]
-    fn a_dev_install_is_mounted_as_dev_but_never_under_a_reserved_name() {
+    fn a_dev_install_is_never_honoured_under_a_first_party_name() {
         let reserved = crate::component_manifest::embedded_identity()
             .ids_with_origin(OriginKind::Package)
             .into_iter()
@@ -299,12 +309,25 @@ mod dev_install_tests {
             .expect("at least one reserved package identity")
             .to_owned();
         let t = tempfile::tempdir().unwrap();
+        let resources = t.path().join("Resources");
+        let shipped = resources.join("sin90-module");
+        std::fs::create_dir_all(&shipped).unwrap();
+        std::fs::write(
+            shipped.join("domain-os.yml"),
+            "name: sin90\nversion: \"1.0.0\"\nroute_namespace: /api/v1/sin90\n\
+             event_module: sin90\ndata_dir: ~/.agent24/os/sin90/\n\
+             kernel_capabilities: []\nimpl_kind: out_of_process_provider\n\
+             spawn:\n  command: bin/sin90\n",
+        )
+        .unwrap();
         let record = t.path().join(dev_installs::FILE_NAME);
-        dev_package(t.path(), "devnotes", &record);
-        dev_package(t.path(), &reserved, &record);
+        for name in ["mynotes", "sin90", reserved.as_str()] {
+            dev_package(t.path(), name, &record);
+        }
         let policy = with_dev_installs(
             Policy::new(std::sync::Arc::new(AdHoc), None),
             Some(record.clone()),
+            agent24_os_packages::bundled::package_names(&resources),
         );
         let pass = with_discovered_policy(
             Vec::new(),
@@ -316,20 +339,27 @@ mod dev_install_tests {
             .catalogue
             .iter()
             .map(|entry| match &entry.build {
-                crate::domain::Build::Package(p) => {
-                    (entry.name.clone(), p.dev, p.signing_team.clone())
-                }
+                crate::domain::Build::Package(p) => (entry.name.clone(), p.dev),
                 crate::domain::Build::InProcess(_) => unreachable!(),
             })
             .collect();
-        assert_eq!(mounted, vec![("devnotes".to_owned(), true, None)]);
-        assert_eq!(pass.integrity_refusals.len(), 1);
-        assert_eq!(
-            pass.integrity_refusals[0]
-                .declared
-                .as_ref()
-                .map(|d| d.0.clone()),
-            Some(reserved)
+        assert!(
+            mounted.contains(&("mynotes".to_owned(), true)),
+            "{mounted:?}"
         );
+        for (name, dev) in &mounted {
+            assert_eq!(
+                *dev,
+                name == "mynotes",
+                "{name} must not be a development install"
+            );
+        }
+        // On macOS the two first-party names fall back to the Developer ID
+        // check, which an ad-hoc package fails; elsewhere there is no
+        // signature check, so they mount but never as development installs.
+        if cfg!(target_os = "macos") {
+            assert_eq!(mounted.len(), 1, "{mounted:?}");
+            assert_eq!(pass.integrity_refusals.len(), 2);
+        }
     }
 }
