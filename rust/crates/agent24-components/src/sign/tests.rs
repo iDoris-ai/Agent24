@@ -685,3 +685,35 @@ fn signed_branch_with_notarized_false_is_refused_for_embedded_locks_too() {
         ));
     }
 }
+
+/// Development installs need at least an ad-hoc signature: a linker-signed
+/// binary passes, the same binary with its signature removed does not.
+#[cfg(target_os = "macos")]
+#[test]
+fn any_signature_accepts_adhoc_and_rejects_unsigned() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("stub.c");
+    std::fs::write(&src, "int main(void) { return 0; }\n").unwrap();
+    let exe = dir.path().join("stub");
+    let built = std::process::Command::new("cc")
+        .arg(&src)
+        .arg("-o")
+        .arg(&exe)
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let adhoc = std::process::Command::new("codesign")
+        .args(["-s", "-", "-f"])
+        .arg(&exe)
+        .status()
+        .unwrap();
+    assert!(adhoc.success());
+    Codesign.verify_any_signature(&exe).unwrap();
+    let removed = std::process::Command::new("codesign")
+        .arg("--remove-signature")
+        .arg(&exe)
+        .status()
+        .unwrap();
+    assert!(removed.success());
+    assert!(Codesign.verify_any_signature(&exe).is_err());
+}

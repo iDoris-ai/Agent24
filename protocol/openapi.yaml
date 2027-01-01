@@ -5710,6 +5710,12 @@ components:
           description: "Open enum: ok | missing | unknown | not_checked."
         restart_required:
           type: boolean
+        dev:
+          type: boolean
+          description: >-
+            Installed with `agent24 os install --dev`: not signature-checked,
+            for local development only. Taken from the kernel's own install
+            record, never from the package. Absent from older daemons (false).
         operations:
           description: >-
             Operations the module manifest declares (COMPONENT-SPEC-v1 甲.6 #8).

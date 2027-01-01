@@ -145,7 +145,7 @@ async fn install_allowlisted(state: &AppState, data_dir: &Path, name: &str) -> R
     let _control = state.os_control.clone().lock_owned().await;
     let data_dir = data_dir.to_path_buf();
     let packages_root = (*state.packages_root).clone();
-    let policy = state.os_signature.clone();
+    let policy = state.os_signature.without_dev();
     let slot_name = name.clone();
     let verified =
         tokio::task::spawn_blocking(move || prepare(&data_dir, &slot_name, &policy)).await;
@@ -165,7 +165,7 @@ async fn install_allowlisted(state: &AppState, data_dir: &Path, name: &str) -> R
     if state.store.delete_kernel_consent(&name).await.is_err() {
         return Reply::ConsentFailed;
     }
-    let policy = state.os_signature.clone();
+    let policy = state.os_signature.without_dev();
     let installed = tokio::task::spawn_blocking(move || {
         agent24_os_packages::install::install_with_policy(&source, &packages_root, &policy)
     })

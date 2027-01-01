@@ -999,6 +999,9 @@ pub struct Package {
     /// macOS Developer ID team of the package executable, when it was read.
     /// `None` off macOS, or when the team could not be read. Not a grant.
     pub signing_team: Option<String>,
+    /// Accepted as a development install (`agent24 os install --dev`); its
+    /// signer was not checked, so `signing_team` is always `None`.
+    pub dev: bool,
 }
 
 /// What the daemon lends every out-of-process module: where their callback
@@ -3342,6 +3345,7 @@ while f.readline():
                 dir: d.dir,
                 digest: d.digest,
                 signing_team: None,
+                dev: false,
             })),
         })
         .collect()
@@ -4327,6 +4331,7 @@ raise SystemExit(3)
                     dir: d.dir,
                     digest: d.digest,
                     signing_team: None,
+                    dev: false,
                 })),
             })
             .collect()
@@ -5534,6 +5539,7 @@ raise SystemExit(3)
                 dir: tmp.path().join("alpha"),
                 digest: "sha256:00".to_owned(),
                 signing_team: None,
+                dev: false,
             })),
         };
         let beta = FakeModule::from_yaml(
@@ -7101,6 +7107,7 @@ raise SystemExit(3)
                     dir: d.dir,
                     digest: d.digest,
                     signing_team: None,
+                    dev: false,
                 })),
             })
             .collect();

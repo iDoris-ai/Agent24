@@ -377,6 +377,12 @@ enum OsAction {
     Install {
         /// Directory containing `domain-os.yml`
         path: PathBuf,
+        /// 开发模式：只对本机目录生效，不校验 Developer ID 签名（可执行文件至少要 ad-hoc 签名），仍校验 files.json、仍进沙箱、仍需同意；仅供开发，正式分发必须签名
+        #[arg(long)]
+        dev: bool,
+        /// 跳过开发模式的确认（非交互环境必须带）
+        #[arg(long, requires = "dev")]
+        yes: bool,
     },
     /// Remove an installed domain-OS package (takes effect at the next daemon start)
     ///
@@ -2396,7 +2402,18 @@ async fn os_local(action: &OsAction) -> Option<Result<(), String>> {
         Err(e) => return Some(Err(e)),
     };
     match action {
-        OsAction::Install { path } => {
+        OsAction::Install { path, dev, yes } => {
+            // The development-mode warning and confirmation come before
+            // anything is revoked or written.
+            if *dev
+                && let Err(e) = confirm_dev_install(
+                    *yes,
+                    std::io::stdin().is_terminal(),
+                    &mut std::io::stdin().lock(),
+                )
+            {
+                return Some(Err(e));
+            }
             // `attach_only` is `None` for capabilities mode. The consent step
             // must finish (or be shown impossible) before `install` writes.
             let state = state_file::state_dir();
@@ -2405,9 +2422,41 @@ async fn os_local(action: &OsAction) -> Option<Result<(), String>> {
                 Ok(online) => online,
                 Err(e) => return Some(Err(e)),
             };
-            Some(install_with_consent(path, &root, state.as_deref(), online.as_ref()).await)
+            Some(install_package(path, &root, state.as_deref(), online.as_ref(), *dev).await)
         }
         _ => None,
+    }
+}
+
+const DEV_INSTALL_PHRASE: &str = "我确认安装";
+
+/// `os install --dev`: one prominent warning, then a typed confirmation on a
+/// terminal (`--yes` skips it; non-interactive without `--yes` is refused),
+/// following `session delete`.
+fn confirm_dev_install(
+    yes: bool,
+    interactive: bool,
+    input: &mut impl std::io::BufRead,
+) -> Result<(), String> {
+    eprintln!(
+        "⚠ 开发模式：这个包不校验 Developer ID 签名（可执行文件只需 ad-hoc 签名），仅供本机开发。不要用 --dev 安装来历不明的包。\n  在 macOS 上它照样在沙箱里运行；内核能力照样要 `agent24 os consent grant`；改了代码要先 `agent24 os uninstall` 再重新 --dev 安装。"
+    );
+    if yes {
+        return Ok(());
+    }
+    if !interactive {
+        return Err("开发模式安装需要确认：非交互环境请加 --yes".to_owned());
+    }
+    eprint!("请输入「{DEV_INSTALL_PHRASE}」继续：");
+    let _ = std::io::Write::flush(&mut std::io::stderr());
+    let mut answer = String::new();
+    input
+        .read_line(&mut answer)
+        .map_err(|e| format!("读取确认失败：{e}"))?;
+    if answer.trim() == DEV_INSTALL_PHRASE {
+        Ok(())
+    } else {
+        Err("未确认，已取消，未安装任何内容".to_owned())
     }
 }
 
@@ -2426,14 +2475,32 @@ async fn cmd_uninstall(name: &str) -> Result<(), String> {
 
 /// Package files stay untouched until consent revocation has succeeded.
 /// `online == None` is what capabilities mode produces (`attach_only`).
-async fn install_with_consent(
+/// With `dev`, a development install: the signer
+/// check is skipped for this install only, and the installed manifest digest
+/// is recorded in the kernel's own state directory so the daemon accepts
+/// exactly these bytes at mount and restart (`dev_installs`).
+async fn install_package(
     src: &std::path::Path,
     packages_root: &std::path::Path,
     state_dir: Option<&std::path::Path>,
     online: Option<&Endpoint>,
+    dev: bool,
 ) -> Result<(), String> {
+    let dev_record = match (dev, state_dir) {
+        (false, _) => None,
+        (true, Some(dir)) => Some(dir.join(agent24_os_packages::dev_installs::FILE_NAME)),
+        (true, None) => {
+            return Err("开发模式安装需要状态目录（设置 HOME 或 AGENT24_DATA_DIR）".to_owned());
+        }
+    };
     let module =
         agent24_os_packages::install::source_module_name(src).map_err(|e| e.to_string())?;
+    if dev {
+        refuse_first_party_dev_name(
+            &module,
+            &agent24_os_packages::bundled::installer_package_names(),
+        )?;
+    }
     if agent24_os_packages::install::package_is_installed(&module, packages_root)
         .map_err(|e| e.to_string())?
     {
@@ -2444,10 +2511,36 @@ async fn install_with_consent(
     // Revoke before `install` creates directories. A busy or docked gate must
     // leave the packages root byte-for-byte unchanged.
     revoke_module_consent(&module, state_dir, online).await?;
-    let signature = install_signature_policy();
+    let mut signature = install_signature_policy();
+    if dev {
+        signature = signature.dev_install();
+    }
     match agent24_os_packages::install::install_with_policy(src, packages_root, &signature) {
         Ok(dest) => {
+            if let Some(record) = &dev_record {
+                let recorded =
+                    std::fs::read(dest.join(agent24_os_packages::discovery::MANIFEST_FILE))
+                        .map_err(|e| e.to_string())
+                        .and_then(|bytes| {
+                            let digest = agent24_os_packages::discovery::manifest_digest(&bytes);
+                            agent24_os_packages::dev_installs::set(record, &module, Some(&digest))
+                        });
+                if let Err(e) = recorded {
+                    // Without the record the daemon would refuse the package
+                    // as unsigned; take it back out rather than leave it.
+                    let _ = agent24_os_packages::install::uninstall(&module, packages_root);
+                    return Err(format!("could not record the development install: {e}"));
+                }
+            }
+            if dev_record.is_none() {
+                // A normal install under a name once installed with --dev
+                // must not keep that record around.
+                forget_dev_install(&module, state_dir);
+            }
             println!("installed {}", dest.display());
+            if dev {
+                println!("  开发模式（未签名，仅供开发）");
+            }
             println!(
                 "{}",
                 install_takes_effect_line(service::service_installed())
@@ -2460,6 +2553,11 @@ async fn install_with_consent(
             );
             Ok(())
         }
+        // The shared message names Developer ID; in development mode the
+        // requirement is only an intact signature.
+        Err(e) if dev && e.to_string().contains("signature_invalid") => Err(format!(
+            "{e}\n  开发模式只要求可执行文件至少 ad-hoc 签名：codesign -s - -f <可执行文件>，然后重新 package-integrity generate"
+        )),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -2478,6 +2576,7 @@ async fn uninstall_with_consent(
         Err(e) => return Err(e.to_string()),
         Ok(false) => {
             println!("{name} was not installed; nothing to remove");
+            forget_dev_install(name, state_dir);
             delete_kernel_consent(name, state_dir, online).await?;
             return Ok(());
         }
@@ -2491,14 +2590,43 @@ async fn uninstall_with_consent(
         Err(e) => Err(e.to_string()),
         Ok(false) => {
             println!("{name} was not installed; nothing to remove");
+            forget_dev_install(name, state_dir);
             Ok(())
         }
         Ok(true) => {
+            forget_dev_install(name, state_dir);
             println!("removed {name}");
             println!("  it takes effect at the next daemon start");
             hot_disable_best_effort(name).await;
             Ok(())
         }
+    }
+}
+
+/// `--dev` may not take a package name the desktop app ships: the daemon
+/// would refuse it as a development install anyway, and a same-named package
+/// would block the real bundled install. Names reserved only inside the
+/// daemon's identity directory are not visible here; the daemon refuses those
+/// at mount.
+fn refuse_first_party_dev_name(
+    module: &str,
+    bundled: &std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    if bundled.contains(module) {
+        return Err(format!(
+            "开发模式不能使用随包第一方模块的名字 {module:?}：请在 domain-os.yml 里换一个名字"
+        ));
+    }
+    Ok(())
+}
+
+/// Drop the development-install record for `name`. Best effort: the record
+/// is bound to a manifest digest, so a stale entry accepts nothing else.
+fn forget_dev_install(name: &str, state_dir: Option<&std::path::Path>) {
+    let Some(dir) = state_dir else { return };
+    let record = dir.join(agent24_os_packages::dev_installs::FILE_NAME);
+    if let Err(e) = agent24_os_packages::dev_installs::set(&record, name, None) {
+        eprintln!("warning: could not clear the development-install record for {name}: {e}");
     }
 }
 
@@ -4285,6 +4413,15 @@ fn print_os(list: &agent24_protocol::DomainOsList) {
     print_os_with(list, service::service_installed())
 }
 
+/// Name, version and running state; a development install is marked.
+fn os_head_line(m: &agent24_protocol::DomainOsView) -> String {
+    let mut line = format!("{}  {}  [{}]", m.name, m.version, m.state);
+    if m.dev {
+        line.push_str("  [开发模式·未签名]");
+    }
+    line
+}
+
 fn print_os_with(list: &agent24_protocol::DomainOsList, service_installed: bool) {
     // The registry problem FIRST, because until it is fixed nothing else the user
     // does here takes effect — including the toggle they probably just tried.
@@ -4302,7 +4439,7 @@ fn print_os_with(list: &agent24_protocol::DomainOsList, service_installed: bool)
         // request will hit, and the config follows in parentheses when it differs
         // from what is running. An earlier version printed the config only when
         // `restart_required` was set, which hid it entirely for a REFUSED module.
-        let mut line = format!("{}  {}  [{}]", m.name, m.version, m.state);
+        let mut line = os_head_line(m);
         if m.state != if m.enabled { "mounted" } else { "disabled" } {
             line.push_str(if m.enabled {
                 "  (config: enabled)"
@@ -5293,6 +5430,106 @@ mod tests {
         agent24_os_packages::test_support::seal_exit_stub(dir, "bin/stub").unwrap();
     }
 
+    /// `os install --dev` writes the kernel-side record bound to the
+    /// installed manifest digest; a normal install writes none; uninstall
+    /// clears it.
+    #[tokio::test]
+    async fn dev_install_records_the_digest_and_uninstall_clears_it() {
+        let state = tempfile::tempdir().unwrap();
+        let packages = tempfile::tempdir().unwrap();
+        let sources = tempfile::tempdir().unwrap();
+        let record = state
+            .path()
+            .join(agent24_os_packages::dev_installs::FILE_NAME);
+        write_domain_package(&sources.path().join("devmod"), "devmod");
+        write_domain_package(&sources.path().join("plainmod"), "plainmod");
+
+        install_package(
+            &sources.path().join("devmod"),
+            packages.path(),
+            Some(state.path()),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        let digest = agent24_os_packages::discovery::manifest_digest(
+            &std::fs::read(packages.path().join("devmod/domain-os.yml")).unwrap(),
+        );
+        assert!(agent24_os_packages::dev_installs::contains(
+            &record, "devmod", &digest
+        ));
+
+        // A record left from an earlier --dev install of the same name is
+        // dropped by a normal install; other records stay.
+        agent24_os_packages::dev_installs::set(&record, "plainmod", Some("sha256:old")).unwrap();
+        install_package(
+            &sources.path().join("plainmod"),
+            packages.path(),
+            Some(state.path()),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let left = agent24_os_packages::dev_installs::load(&record);
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["devmod"]);
+
+        uninstall_with_consent("devmod", packages.path(), Some(state.path()), None)
+            .await
+            .unwrap();
+        assert!(agent24_os_packages::dev_installs::load(&record).is_empty());
+    }
+
+    #[test]
+    fn dev_install_refuses_a_name_the_app_ships() {
+        let bundled = std::collections::BTreeSet::from(["sin90".to_owned()]);
+        assert!(
+            refuse_first_party_dev_name("sin90", &bundled)
+                .unwrap_err()
+                .contains("随包第一方模块")
+        );
+        assert!(refuse_first_party_dev_name("mynotes", &bundled).is_ok());
+    }
+
+    #[test]
+    fn dev_install_needs_a_typed_confirmation_or_yes() {
+        let mut empty = std::io::Cursor::new(Vec::new());
+        assert!(confirm_dev_install(true, false, &mut empty).is_ok());
+        assert_eq!(
+            confirm_dev_install(false, false, &mut empty).unwrap_err(),
+            "开发模式安装需要确认：非交互环境请加 --yes"
+        );
+        let mut wrong = std::io::Cursor::new(b"yes\n".to_vec());
+        assert!(confirm_dev_install(false, true, &mut wrong).is_err());
+        let mut right = std::io::Cursor::new(format!("{DEV_INSTALL_PHRASE}\n").into_bytes());
+        assert!(confirm_dev_install(false, true, &mut right).is_ok());
+        // `--yes` alone is not a way into development mode.
+        assert!(Cli::try_parse_from(["agent24", "os", "install", "/p", "--yes"]).is_err());
+        assert!(Cli::try_parse_from(["agent24", "os", "install", "/p", "--dev", "--yes"]).is_ok());
+    }
+
+    #[test]
+    fn os_list_marks_a_development_package() {
+        let view: agent24_protocol::DomainOsView = serde_json::from_value(serde_json::json!({
+            "name": "notes", "namespace": "/api/v1/notes", "version": "0.1.0",
+            "enabled": true, "state": "mounted", "granted": [], "missing_models": [],
+            "resources": "not_checked", "restart_required": false, "dev": true
+        }))
+        .unwrap();
+        assert_eq!(
+            os_head_line(&view),
+            "notes  0.1.0  [mounted]  [开发模式·未签名]"
+        );
+        let plain: agent24_protocol::DomainOsView = serde_json::from_value(serde_json::json!({
+            "name": "notes", "namespace": "/api/v1/notes", "version": "0.1.0",
+            "enabled": true, "state": "mounted", "granted": [], "missing_models": [],
+            "resources": "not_checked", "restart_required": false
+        }))
+        .unwrap();
+        assert_eq!(os_head_line(&plain), "notes  0.1.0  [mounted]");
+    }
+
     /// Every directory and file under `root`, in order. Directory entries end
     /// with `/` and carry no bytes, so an added or removed directory is visible
     /// even when it is empty. File bytes are the contents, not a size.
@@ -5354,9 +5591,15 @@ mod tests {
         write_domain_package(&installed_src, "busyun");
         write_domain_package(&fresh_src, "busyinst");
 
-        install_with_consent(&installed_src, packages.path(), Some(state.path()), None)
-            .await
-            .unwrap();
+        install_package(
+            &installed_src,
+            packages.path(),
+            Some(state.path()),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         let before = package_tree(packages.path());
         assert!(
             before.iter().any(|(rel, _)| rel == "busyun/"),
@@ -5370,7 +5613,7 @@ mod tests {
         let _holder = hold_singleton(state.path());
 
         assert_busy(
-            install_with_consent(&fresh_src, packages.path(), Some(state.path()), None).await,
+            install_package(&fresh_src, packages.path(), Some(state.path()), None, false).await,
         );
         assert_eq!(
             before,
@@ -5378,7 +5621,7 @@ mod tests {
             "a busy install must not add, remove, or rewrite any package entry"
         );
         assert_busy(
-            install_with_consent(&fresh_src, packages.path(), Some(state.path()), None).await,
+            install_package(&fresh_src, packages.path(), Some(state.path()), None, false).await,
         );
         assert_eq!(
             before,

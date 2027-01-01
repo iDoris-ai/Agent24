@@ -119,6 +119,13 @@ pub trait SignatureVerifier {
         Err(InstallError::SignatureMismatch)
     }
 
+    /// Any intact signature, ad-hoc included (`codesign --verify --strict`).
+    /// Only for OS-package development installs, which trust the bytes the
+    /// user pinned, not a signer; never a substitute for Developer ID checks.
+    fn verify_any_signature(&self, _executable: &Path) -> Result<(), InstallError> {
+        Err(InstallError::SignatureMismatch)
+    }
+
     /// Read the claimed team; callers must still verify its signature requirement.
     fn team_id(&self, _executable: &Path) -> Result<String, InstallError> {
         Err(InstallError::SignatureMismatch)
@@ -217,6 +224,10 @@ impl SignatureVerifier for Codesign {
         CodesignWith(SystemRunner).verify_adhoc(executable)
     }
 
+    fn verify_any_signature(&self, executable: &Path) -> Result<(), InstallError> {
+        CodesignWith(SystemRunner).verify_any_signature(executable)
+    }
+
     fn team_id(&self, executable: &Path) -> Result<String, InstallError> {
         CodesignWith(SystemRunner).team_id(executable)
     }
@@ -277,6 +288,19 @@ impl<R: CommandRunner> CodesignWith<R> {
 }
 
 impl<R: CommandRunner> SignatureVerifier for CodesignWith<R> {
+    fn verify_any_signature(&self, executable: &Path) -> Result<(), InstallError> {
+        let path = executable.to_string_lossy();
+        if self
+            .0
+            .run(CODESIGN, &["--verify", "--strict", &path])?
+            .success
+        {
+            Ok(())
+        } else {
+            Err(InstallError::SignatureMismatch)
+        }
+    }
+
     #[cfg(debug_assertions)]
     fn verify_adhoc(&self, executable: &Path) -> Result<(), InstallError> {
         let path = executable.to_string_lossy();

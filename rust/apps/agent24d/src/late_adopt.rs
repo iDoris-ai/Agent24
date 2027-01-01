@@ -43,7 +43,7 @@ pub struct BundledCatalog {
 
 impl BundledCatalog {
     /// Scan `Contents/Resources` beside this daemon, or the directory
-    /// [`BUNDLED_RESOURCES_ENV`] names when the executable is the service-mode copy.
+    /// [`agent24_os_packages::bundled::BUNDLED_RESOURCES_ENV`] names when the executable is the service-mode copy.
     #[must_use]
     pub fn from_installer(policy: &Policy) -> Self {
         installer_resources_dir()
@@ -66,10 +66,7 @@ impl BundledCatalog {
             return Self { entries };
         };
         // User-trusted publishers are not first-party installer packages.
-        let first_party = Policy {
-            verifier: Arc::clone(&policy.verifier),
-            trust_file: None,
-        };
+        let first_party = Policy::new(Arc::clone(&policy.verifier), None);
         let cancel = CancellationToken::new();
         for ent in dir.flatten() {
             let path = ent.path();
@@ -182,59 +179,12 @@ fn warn_if_empty(resources: &Path, entries: &BTreeMap<String, Option<i32>>) {
     }
 }
 
-/// Package name implied by an installer resource directory.
-///
-/// `stage-documents-module.sh` and `stage-sin90-module.sh` copy the package to
-/// `documents-module` and `sin90-module`. The manifest `name` is `documents`
-/// and `sin90`. A directory that does not end in `-module` is the package name.
-fn expected_package_name(dir: &Path) -> Option<&str> {
-    let name = dir.file_name()?.to_str()?;
-    match name.strip_suffix("-module") {
-        Some(package) if !package.is_empty() => Some(package),
-        _ => Some(name),
-    }
-}
-
-/// Absolute directory of the app's `Contents/Resources`, recorded by
-/// `agent24 service install` into the LaunchAgent. The service-mode copy at
-/// `<data dir>/bin/agent24d` is outside the app, so the lookup beside the
-/// executable cannot see the domain packages shipped there.
-pub(crate) const BUNDLED_RESOURCES_ENV: &str = "AGENT24_BUNDLED_RESOURCES";
-
-/// `Contents/Resources` when this daemon runs from the app (`Resources/backend/`).
-/// Otherwise the absolute directory named by [`BUNDLED_RESOURCES_ENV`], when
-/// that directory exists. `None` when neither does.
-pub(crate) fn installer_resources_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.canonicalize().ok());
-    installer_resources_from(exe.as_deref(), std::env::var_os(BUNDLED_RESOURCES_ENV))
-}
-
-/// Pure form of [`installer_resources_dir`]. An environment value must be an
-/// absolute path to a directory that exists. The executable lookup wins when
-/// it names a real directory, so a stale snapshot cannot hide the app the
-/// process was actually started from.
-pub(crate) fn installer_resources_from(
-    exe: Option<&Path>,
-    env: Option<std::ffi::OsString>,
-) -> Option<PathBuf> {
-    if let Some(dir) = exe.and_then(resources_dir_of).filter(|dir| dir.is_dir()) {
-        return Some(dir);
-    }
-    let dir = PathBuf::from(env?);
-    (dir.is_absolute() && dir.is_dir()).then_some(dir)
-}
-
-/// `Contents/Resources` for an executable already resolved to
-/// `Resources/backend/<name>`. Does not consult the environment.
-pub(crate) fn resources_dir_of(exe: &Path) -> Option<PathBuf> {
-    let backend = exe.parent()?;
-    if backend.file_name() != Some(std::ffi::OsStr::new("backend")) {
-        return None;
-    }
-    Some(backend.parent()?.to_path_buf())
-}
+// The installer-resources lookup and the directory-name rule live in
+// `agent24_os_packages::bundled` so the CLI's `os install --dev` refuses the
+// same shipped names this catalog reads.
+pub(crate) use agent24_os_packages::bundled::{expected_package_name, installer_resources_dir};
+#[cfg(test)]
+pub(crate) use agent24_os_packages::bundled::{installer_resources_from, resources_dir_of};
 
 struct Adopted {
     dir: PathBuf,
@@ -649,7 +599,8 @@ pub async fn adopt(
         packages_root: (*state.packages_root).clone(),
         startup: startup_settled(&state),
         board: Arc::clone(&state.late_board),
-        policy: state.os_signature.clone(),
+        // Bundled adoption never honours a development install.
+        policy: state.os_signature.without_dev(),
         name: name.clone(),
         registry,
     };
@@ -728,7 +679,7 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
             "digest": adopted.digest,
         })));
     }
-    let policy = state.os_signature.clone();
+    let policy = state.os_signature.without_dev();
     let dir = adopted.dir.clone();
     let digest = adopted.digest.clone();
     let version = adopted.version.clone();
@@ -746,7 +697,7 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         _ => None,
     };
     let host = crate::domain::ProcessHost {
-        signature: state.os_signature.clone(),
+        signature: state.os_signature.without_dev(),
         callback_dir: spawn.callback_dir.clone(),
         trampoline: spawn.trampoline.clone(),
         timings: spawn.timings,
@@ -875,6 +826,7 @@ fn load_package(
         dir,
         digest,
         signing_team,
+        dev: false,
     })
 }
 
