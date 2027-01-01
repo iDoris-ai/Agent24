@@ -10,7 +10,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import type { RunEvent } from '../../../shared/ipc-types'
 import type { RunKnowledge } from '../knowledge-grounding'
-import { runDocumentsOf, type RunDocuments } from './DocumentsOutcome'
+import { runDocumentsOfRun, type RunDocuments } from './DocumentsOutcome'
 
 /** The daemon's run status, or `missing` when it has no such run. A run not
  *  asked yet, or whose answer did not come, is not in the map. */
@@ -117,12 +117,18 @@ async function answer(runId: string): Promise<void> {
     const res = await backend({ method: 'GET', path: `/api/v1/runs/${encodeURIComponent(runId)}` }).catch(() => null)
     const run = (res?.data ?? null) as {
       status?: unknown; started_at?: unknown; created_at?: unknown; ended_at?: unknown
-      error?: { message?: unknown } | null; output?: { text?: unknown } | null; knowledge?: RunKnowledge | null; documents?: unknown
+      error?: { message?: unknown } | null; output?: { text?: unknown } | null; knowledge?: RunKnowledge | null
     } | null
     const status = run?.status
     if (res?.ok && typeof status === 'string') {
       if (status !== statuses.get(runId)) retryMs = RETRY_FIRST_MS
       eagerSpent = false
+      // M1: the daemon no longer tells a run's document writes on
+      // `GET /runs/{id}`; the page tells them from its trajectory, asked
+      // once the run completed. A run no list shows any more is not asked.
+      const documents = status === 'completed' && (wanted.get(runId) ?? 0) > 0
+        ? await runDocumentsOfRun(backend, runId)
+        : null
       publish(runId, {
         status,
         started_at: text(run?.started_at) ?? text(run?.created_at),
@@ -130,7 +136,7 @@ async function answer(runId: string): Promise<void> {
         error: text(run?.error?.message),
         output: status === 'completed' && typeof run?.output?.text === 'string' ? run.output.text : null,
         knowledge: status === 'completed' ? run?.knowledge ?? null : null,
-        documents: status === 'completed' ? runDocumentsOf(run?.documents) : null,
+        documents,
       })
       if (status === 'awaiting_approval' && lastEvent.get(runId) === 'approval.resolved') askLater(runId)
     } else if (res?.status === 404) {

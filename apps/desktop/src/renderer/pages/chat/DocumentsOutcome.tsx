@@ -1,6 +1,6 @@
 // M1 (General/PM 11-21): what a run's document writes came to, said by the
-// page from the daemon's record of the run (`GET /runs/{id}` `documents`),
-// never from the answer's words: 0.6.82's model said 「已保存为新文档」 with
+// page from the run's trajectory (`GET /runs/{id}/trajectory`), never from
+// the answer's words: 0.6.82's model said 「已保存为新文档」 with
 // nothing made. Every documents write goes through here (compose, fill,
 // patch, and later delete or a saved version); a translation exported on the
 // page says its own outcome already.
@@ -17,21 +17,170 @@ import { Note } from './Note'
 export interface RunDocuments { attempted: boolean; jobs: string[]; failed: string[]; revisions?: SavedRevision[] }
 export interface SavedRevision { document_id: string; title: string; revision: number }
 
-type Made = { kind: 'made'; title: string; documentId?: string } | { kind: 'failed' } | { kind: 'pending' }
+/** The documents module's read-only operations, the `risk: read` tools of
+ * `rust/apps/agent24-documents/domain-os.yml`; every other `documents.*`
+ * tool is a write. run-documents.test.ts checks this list against the yml,
+ * so a newly declared read cannot drift here unnoticed. */
+export const DOCUMENT_READ_OPERATIONS = ['list', 'get', 'paragraphs', 'compare', 'preflight', 'fields'] as const
 
-/** A documents record as the daemon gives it, or null. */
-export function runDocumentsOf(v: unknown): RunDocuments | null {
-  const d = v as { attempted?: unknown; jobs?: unknown; failed?: unknown } | null | undefined
-  if (!d || d.attempted !== true || !Array.isArray(d.jobs)) return null
-  const strings = (a: unknown) => (Array.isArray(a) ? a : []).filter((j): j is string => typeof j === 'string')
-  const revisions = (Array.isArray((d as { revisions?: unknown }).revisions) ? (d as { revisions: unknown[] }).revisions : [])
-    .flatMap((r) => {
-      const x = r as Partial<SavedRevision> | null
-      return x && typeof x.document_id === 'string' && typeof x.title === 'string' && typeof x.revision === 'number'
-        ? [{ document_id: x.document_id, title: x.title, revision: x.revision }] : []
-    })
-  return { attempted: true, jobs: strings(d.jobs), failed: strings(d.failed), ...(revisions.length > 0 ? { revisions } : {}) }
+/** Whether the module tool `name` (`documents.operation`) writes: anything
+ * the module does not declare `risk: read` (COMPONENT-SPEC 乙.8: told by the
+ * declaration, not by the tool's name). */
+export function isDocumentWriteTool(name: string): boolean {
+  return name.startsWith('documents.')
+    && !(DOCUMENT_READ_OPERATIONS as readonly string[]).includes(name.slice('documents.'.length))
 }
+
+/** One message of `GET /api/v1/runs/{id}/trajectory`, as the daemon returns
+ * it (`role`, `content`, `tool_calls`, `tool_call_id`). */
+export interface TrajectoryMessage { role?: unknown; content?: unknown; tool_calls?: unknown; tool_call_id?: unknown }
+
+/** The document a write call was aimed at, as the call named it: its
+ * `document_id` (an id or a file name), else the new document's `title`. */
+function writeTarget(call: Record<string, unknown>): string {
+  const args = call['arguments']
+  let parsed: unknown = null
+  if (typeof args === 'string') {
+    try { parsed = JSON.parse(args) } catch { parsed = null }
+  } else if (args !== undefined) {
+    parsed = args
+  }
+  if (parsed === null || typeof parsed !== 'object') return ''
+  for (const key of ['document_id', 'title']) {
+    const v = (parsed as Record<string, unknown>)[key]
+    if (typeof v === 'string') return v
+  }
+  return ''
+}
+
+/** L6-F5: a patch or fill the module saved as the document's next version. */
+function savedRevision(payload: unknown): SavedRevision | null {
+  if (payload === null || typeof payload !== 'object') return null
+  const p = payload as Record<string, unknown>
+  // `committed: false` is content equal to the head: the module wrote
+  // nothing (and told the model so), so it is no saved version.
+  if (p['saved_as'] !== 'new_revision' || p['committed'] !== true) return null
+  const documentId = p['document_id']
+  const revision = p['revision']
+  if (typeof documentId !== 'string' || typeof revision !== 'number' || !Number.isInteger(revision)) return null
+  return { document_id: documentId, title: typeof p['title'] === 'string' ? p['title'] : '', revision }
+}
+
+/** M1 (General/PM 11-21): what a run's document writes came to, told from
+ * its trajectory messages, never from the answer's text; null when the run
+ * asked for no document write. A port of the computation the daemon used to
+ * do on `GET /runs/{id}` (runs.rs `run_documents`, removed in S2). */
+export function runDocumentsFromMessages(messages: readonly TrajectoryMessage[]): RunDocuments | null {
+  // PR-Daemon #1986 Low 1: a model may reuse a tool_call id across turns, so
+  // each result is paired with the call of that id seen most recently before
+  // it, in thread order, never with a later one.
+  const names = new Map<string, { name: string; target: string }>()
+  let attempted = false
+  const jobs: string[] = []
+  const made: string[] = []
+  const tried: string[] = []
+  let deletedAny = false
+  const revisions: SavedRevision[] = []
+  // PR-Daemon #1994 B1: a document named by its file name in one call and
+  // by its id in another is one document. What the module answered (the
+  // `document_id` of a read, the `source_document_id` of a write) says
+  // which document a name stood for; both sides are compared by that.
+  const alias = new Map<string, string>()
+  for (const m of messages) {
+    if (m.role === 'assistant') {
+      for (const call of (Array.isArray(m.tool_calls) ? m.tool_calls : [])) {
+        const c = call as Record<string, unknown> | null
+        if (c && typeof c['id'] === 'string' && typeof c['name'] === 'string') {
+          names.set(c['id'], { name: c['name'], target: writeTarget(c) })
+        }
+      }
+      continue
+    }
+    if (m.role !== 'tool') continue
+    const entry = typeof m.tool_call_id === 'string' ? names.get(m.tool_call_id) : undefined
+    if (!entry) continue
+    const { name, target } = entry
+    if (!name.startsWith('documents.')) continue
+    let payload: unknown = null
+    if (typeof m.content === 'string') {
+      try {
+        const parsed = JSON.parse(m.content) as Record<string, unknown> | null
+        if (parsed && parsed['kind'] === 'completed') payload = parsed['payload'] ?? null
+      } catch { /* not a JSON answer: no payload */ }
+    }
+    const write = isDocumentWriteTool(name)
+    const p = (payload !== null && typeof payload === 'object' ? payload : null) as Record<string, unknown> | null
+    const resolved = p?.[write ? 'source_document_id' : 'document_id']
+    if (typeof resolved === 'string' && target !== '') alias.set(target, resolved)
+    if (!write) continue
+    // L6-F2: a delete that went through makes no document and changed
+    // what it was asked to; it is not a write that came to nothing, and
+    // it settles earlier tries at that document (refused by the user,
+    // then approved). PR-Daemon #2026 ①.
+    if (p?.['deleted'] === true) {
+      const id = p['document_id']
+      if (typeof id === 'string' && target !== '') alias.set(target, id)
+      made.push(target)
+      deletedAny = true
+      continue
+    }
+    // L6-F5: saved as the document's next version: a write that went
+    // through, with no import job.
+    const saved = savedRevision(payload)
+    if (saved) {
+      attempted = true
+      made.push(target)
+      if (!revisions.some((r) => r.document_id === saved.document_id && r.title === saved.title && r.revision === saved.revision)) {
+        revisions.push(saved)
+      }
+      continue
+    }
+    // A delete the kernel refused before any card (a file name for its
+    // id, `off_pattern`) asked nothing of the user: the model is told
+    // to call again with the id, so it is not a try that failed.
+    // Only the two pre-card refusals (`missing_required`, `off_pattern`);
+    // an approved call refused later (`unknown tool`) still counts.
+    if (name === 'documents.delete' && typeof m.content === 'string'
+      && m.content.startsWith('tool error: invalid: ')
+      && (m.content.includes(' needs the argument ') || m.content.includes(' is not in the form it needs '))) {
+      continue
+    }
+    attempted = true
+    const job = p?.['job_id']
+    if (typeof job === 'string') {
+      jobs.push(job)
+      made.push(target)
+    } else {
+      tried.push(target)
+    }
+  }
+  const key = (t: string) => alias.get(t) ?? t
+  const madeSet = new Set(made.map(key))
+  const failed: string[] = []
+  for (const t of tried.filter((t) => t !== '').map(key)) {
+    if (!madeSet.has(t) && !failed.includes(t)) failed.push(t)
+  }
+  // PR-Daemon #2026 round 2: every try was a delete that a later delete of
+  // the same document settled (refused, then approved): nothing reads as
+  // unchanged. A try with no target (never settled) keeps it as before.
+  const unsettled = tried.some((t) => t === '' || !madeSet.has(key(t)))
+  if (deletedAny && jobs.length === 0 && !unsettled) return null
+  if (!attempted) return null
+  return { attempted, jobs, failed, ...(revisions.length > 0 ? { revisions } : {}) }
+}
+
+/** A completed run's document writes, asked from its trajectory once; null
+ * when the trajectory cannot be read or says no write was asked for. */
+export async function runDocumentsOfRun(
+  proxy: Window['agent24']['backendProxy'],
+  runId: string,
+): Promise<RunDocuments | null> {
+  const res = await proxy({ method: 'GET', path: `/api/v1/runs/${encodeURIComponent(runId)}/trajectory` }).catch(() => null)
+  const messages = res?.ok ? (res.data as { messages?: unknown } | null)?.messages : null
+  return Array.isArray(messages) ? runDocumentsFromMessages(messages as TrajectoryMessage[]) : null
+}
+
+type Made = { kind: 'made'; title: string; documentId?: string } | { kind: 'failed' } | { kind: 'pending' }
 
 /** L6-F5: a document's current version, by its id or the name the model gave; null when unread. */
 export async function headOf(api: Window['agent24']['documents'] | undefined, ref: string): Promise<number | null> {

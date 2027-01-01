@@ -21,7 +21,7 @@ import { SAVE_MARK } from './doc-version'
 let dir: string
 let store: ReturnType<typeof createChatHistoryStore>
 const wrap = <A extends unknown[], R>(f: (...a: A) => R) => vi.fn(async (...a: A) => f(...a))
-type Run = { status: string; started_at?: string; ended_at?: string | null; output?: { text: string } | null; knowledge?: unknown; error?: { code: string; message: string } | null; input?: { prompt: string } }
+type Run = { status: string; started_at?: string; ended_at?: string | null; output?: { text: string } | null; knowledge?: unknown; error?: { code: string; message: string } | null; input?: { prompt: string }; messages?: unknown[] }
 let runs: Record<string, Run>
 let approvals: { id: string; run_id: string; available_decisions: string[]; summary?: string; payload?: unknown }[] | null
 let proxy: ReturnType<typeof vi.fn>
@@ -57,6 +57,11 @@ beforeEach(() => {
     }
     const listed = /^\/api\/v1\/runs\?status=(\w+)$/.exec(req.path)
     if (listed) return { ok: true, status: 200, data: { runs: Object.entries(runs).filter(([, r]) => r.status === listed[1]).map(([id, r]) => ({ id, ...r })) } }
+    // S2: a completed run's document writes come from its trajectory.
+    const trajectory = /^\/api\/v1\/runs\/([^/]+)\/trajectory$/.exec(req.path)
+    if (trajectory) return trajectory[1]! in runs
+      ? { ok: true, status: 200, data: { messages: runs[trajectory[1]!]!.messages ?? [] } }
+      : { ok: false, status: 404, data: null }
     const id = decodeURIComponent(req.path.replace('/api/v1/runs/', ''))
     return id in runs ? { ok: true, status: 200, data: { id, ...runs[id] } } : { ok: false, status: 404, data: null }
   })
@@ -637,7 +642,12 @@ describe('task cards (M4 A4)', () => {
     store.promoteRun('chat_a', 'run_1')
     runs.run_1 = {
       status: 'completed', started_at: at, ended_at: at, output: { text: 'ANSWER-TEXT' },
-      knowledge: { searched: true, read_chunks: [] }, ...{ documents: { attempted: true, jobs: [] } },
+      knowledge: { searched: true, read_chunks: [] },
+      // A patch the user refused: asked, nothing made (S2: told from the trajectory).
+      messages: [
+        { role: 'assistant', content: null, tool_calls: [{ id: 'b', name: 'documents.patch', arguments: '{}' }], tool_call_id: null },
+        { role: 'tool', content: 'denied by policy: denied by user: 【未完成】…', tool_calls: [], tool_call_id: 'b' },
+      ],
     }
     await refreshHistory()
     render(<TaskCards conversation="chat_a" answered={new Set(answered ? ['run_1'] : [])} />)
@@ -650,14 +660,17 @@ describe('task cards (M4 A4)', () => {
   // UI polish 05 (FU-153 on the card): a document instruction is not searched
   // first, so its card does not say 「没有检索知识库」; a plain question's still does.
   it.each([
-    ['a document write', { attempted: true, jobs: [] }, false],
-    ['a plain question', undefined, true],
-  ])('「没有检索知识库」 on a completed card: %s', async (_name, documents, said) => {
+    ['a document write', [
+      { role: 'assistant', content: null, tool_calls: [{ id: 'b', name: 'documents.patch', arguments: '{}' }], tool_call_id: null },
+      { role: 'tool', content: 'denied by policy: denied by user: 【未完成】…', tool_calls: [], tool_call_id: 'b' },
+    ], false],
+    ['a plain question', [], true],
+  ])('「没有检索知识库」 on a completed card: %s', async (_name, messages, said) => {
     store.save(record('chat_a', '改写'))
     store.promoteRun('chat_a', 'run_1')
     runs.run_1 = {
       status: 'completed', started_at: at, ended_at: at, output: { text: '好的。' },
-      knowledge: { searched: false, read_chunks: [] }, ...(documents ? { documents } : {}),
+      knowledge: { searched: false, read_chunks: [] }, messages,
     }
     await show()
     await waitFor(() => expect(card('已完成')).toHaveTextContent('好的。'))

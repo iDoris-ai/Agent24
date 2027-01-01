@@ -104,6 +104,9 @@ export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   r('GET', '/api/v1/runs'),
   r('POST', '/api/v1/runs'),
   r('GET', '/api/v1/runs/{id}'),
+  // S2: the page tells a completed run's document writes from its trajectory
+  // (the daemon no longer computes them on `GET /runs/{id}`).
+  r('GET', '/api/v1/runs/{id}/trajectory'),
   r('GET', '/api/v1/runs/{id}/outcome'),
   r('PUT', '/api/v1/runs/{id}/outcome'),
   r('POST', '/api/v1/runs/{id}/cancel'),
