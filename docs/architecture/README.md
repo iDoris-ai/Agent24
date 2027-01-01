@@ -4,6 +4,8 @@
 
 > **唯一标准：[Agent24 架构标准 v2.0](ARCHITECTURE-v2.0.md)**（2026-12-28，取代 v1.0）。模块怎么加载见 [模块加载标准 v1](COMPONENT-SPEC-v1.md)。本页列出的其他架构文档与它冲突时，以它为准。每次更新新建一个带版本号的文件（`ARCHITECTURE-v1.1.md`、`ARCHITECTURE-v2.0.md`），旧文件不改不删，这里只指向最新一版。改法和内核演进方向见 [内核演进与模块接入方案 v1.0](EVOLUTION-v1.0.md)，执行分片见 [重构分片计划 v1.0](REFACTOR-PLAN-v1.0.md)。
 
+第一次写模块先读一页纸的 [模块开发手册](../MODULE-DEV-GUIDE.md)。
+
 这里是看 Agent24 架构的首页。不用在 `docs/architecture/` 和 `docs/adr/` 之间来回找，从这一页出发，两边互相链接。
 
 ## architecture 和 ADR 的分工
