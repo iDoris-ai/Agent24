@@ -445,7 +445,9 @@ async fn import_identity(
 #[serde(deny_unknown_fields)]
 struct UnlockReq {
     password: UnlockSecret,
-    // The provider always persists a successful unlock, so consent must be explicit.
+    // The provider always persists a successful unlock; `false` is still
+    // accepted because the shells send it by default, and the answer's
+    // `remembered` reports what the provider actually did.
     #[serde(default)]
     remember: bool,
 }
@@ -458,17 +460,15 @@ async fn unlock(
 ) -> CommResult {
     let Json(req) = payload.map_err(|_| CommError::Invalid("invalid unlock request".to_owned()))?;
     let upstream = f.upstream()?;
-    if !req.remember {
-        return Err(CommError::Invalid(
-            "session-only unlock is unavailable; saving the password requires remember:true".into(),
-        ));
-    }
     req.password.validate()?;
     let body = json!({"password": req.password.0.as_str()});
     let data = upstream
         .data("POST", "/v1/unlock".to_owned(), Some(body))
         .await?;
     let remembered = data.get("stored").and_then(Value::as_str) == Some("keychain");
+    if !req.remember && remembered {
+        tracing::info!("messaging unlock asked not to remember; the provider saved it anyway");
+    }
     ok(json!({"unlocked": true, "remembered": remembered}))
 }
 

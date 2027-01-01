@@ -671,24 +671,20 @@ async fn unlock_answers_the_old_shape() {
 }
 
 #[tokio::test]
-async fn session_only_unlock_never_reaches_persistent_storage() {
-    struct Refuse;
-    #[async_trait]
-    impl Transport for Refuse {
-        async fn send(&self, _: UpstreamRequest) -> Result<UpstreamAnswer, TransportError> {
-            panic!("unlock without consent must never reach the provider")
-        }
-    }
-    let app = http_router(|| Provider::Ready {
-        transport: Arc::new(Refuse),
-        data_dir: "/".into(),
-    });
+async fn unlock_without_remember_is_forwarded_and_reports_what_was_stored() {
     for request in [
-        json!({"password":"pw","remember":false}),
-        json!({"password":"pw"}),
+        json!({"password": "pw", "remember": false}),
+        json!({"password": "pw"}),
     ] {
-        let (status, _) = call(&app, "POST", "/unlock", Some(request)).await;
-        assert_eq!(status, 400);
+        let h = harness().await;
+        h.fake.ok("POST /v1/unlock", json!({"stored": "keychain"}));
+        let (status, body) = call(&h.app, "POST", "/unlock", Some(request)).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["data"], json!({"unlocked": true, "remembered": true}));
+        assert_eq!(
+            h.fake.only("POST", "/v1/unlock").body,
+            Some(json!({"password": "pw"}))
+        );
     }
 }
 

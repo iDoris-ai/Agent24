@@ -965,7 +965,7 @@ fn json_string(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use std::sync::Mutex as StdMutex;
@@ -1144,6 +1144,70 @@ mod tests {
             now,
         );
         (inbound, store, runs)
+    }
+
+    /// The production poller against a real resident provider, for the
+    /// isolated end-to-end test in `comm_routes`: same wiring as
+    /// `start_polling`, driven one round at a time instead of on a timer.
+    pub(crate) struct LivePoller {
+        poller: Poller,
+        pub(crate) store: Store,
+        pub(crate) source: String,
+        _runs: Arc<RunManager>,
+    }
+
+    impl LivePoller {
+        pub(crate) async fn new(registry: &ResidentRegistry) -> Self {
+            let component = registry
+                .provider(crate::inbound::sources::INBOUND_CAPABILITY)
+                .cloned()
+                .unwrap();
+            let source = component.lock().id.clone();
+            let (_, store, runs) = open_managed(
+                Arc::new(Script {
+                    calls: StdMutex::new(Vec::new()),
+                    directs: StdMutex::new(Vec::new()),
+                    groups: StdMutex::new(Vec::new()),
+                    fail: StdMutex::new(None),
+                }),
+                Utc::now(),
+            )
+            .await;
+            observe(&store, "observe").await;
+            let current: ProviderFn = Arc::new(move || {
+                crate::comm_routes::transport(&component)
+                    .map(|t| Arc::new(Upstream(t)) as Arc<dyn MessageSource>)
+            });
+            let poller = Poller::new(
+                store.clone(),
+                Arc::clone(&runs),
+                source.clone(),
+                current,
+                Arc::new(Utc::now),
+            );
+            Self {
+                poller,
+                store,
+                source,
+                _runs: runs,
+            }
+        }
+
+        /// One round; answers the running count of direct messages that
+        /// reached ingest.
+        pub(crate) async fn round(&self) -> usize {
+            self.poller.poll_round().await.unwrap();
+            self.poller
+                .direct_attempts
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        pub(crate) async fn inbox_cursor(&self, npub: &str) -> Option<String> {
+            self.store
+                .inbound_cursor(&self.source, npub, INBOX)
+                .await
+                .unwrap()
+        }
     }
 
     /// Poller clock. `redispatch_failed` reads this, not `Utc::now`.

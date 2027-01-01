@@ -216,6 +216,9 @@ pub struct ResidentComponent {
     /// The kernel has brought this component up once in this run: a later kernel start
     /// leaves a `stopped` one alone (the user's stop counts).
     kernel_started: AtomicBool,
+    /// Stopped by an explicit [`Self::stop`]: `ensure` (everyday assurance) leaves it
+    /// stopped; only an explicit [`Self::start`] brings it back and clears this.
+    explicitly_stopped: AtomicBool,
     downloads: Mutex<content::Downloads>,
     /// Serializes install, start and stop; holds the running process.
     op: tokio::sync::Mutex<Option<Running>>,
@@ -296,6 +299,7 @@ impl ResidentComponent {
             bundled,
             background_on,
             kernel_started: AtomicBool::new(false),
+            explicitly_stopped: AtomicBool::new(false),
             downloads: Mutex::default(),
             op: tokio::sync::Mutex::new(None),
         };
@@ -583,6 +587,7 @@ impl ResidentComponent {
     /// Verify the installation, start the process and wait until it answers ready. An
     /// explicit start: a verified archive that is gone may be downloaded again.
     pub async fn start(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
+        self.explicitly_stopped.store(false, Ordering::SeqCst);
         let this = self.clone();
         detached(async move { this.start_inner(true).await }).await
     }
@@ -598,7 +603,12 @@ impl ResidentComponent {
     /// SIGTERM to the process group, SIGKILL to the group once the leader is gone or
     /// after the lock's `stop_grace_ms`. `stopped` only once the group is empty.
     pub async fn stop(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
+        self.explicitly_stopped.store(true, Ordering::SeqCst);
         self.stop_by(None).await
+    }
+
+    pub(crate) fn explicitly_stopped(&self) -> bool {
+        self.explicitly_stopped.load(Ordering::SeqCst)
     }
 
     async fn stop_by(

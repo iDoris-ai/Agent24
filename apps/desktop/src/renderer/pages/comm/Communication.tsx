@@ -356,9 +356,14 @@ export default function CommunicationPage() {
     else fail('error.relays', results[2].reason)
     if (results[3].status === 'fulfilled') setDaemon(results[3].value)
     else fail('error.process', results[3].reason)
+    // "Not installed" comes from the structured status; the message match only
+    // covers older daemons, whose wording named the binary.
+    const statusNow = results[3].status === 'fulfilled' ? results[3].value : null
+    const notInstalled = statusNow?.process.state === 'not_configured' && statusNow.installable === true
     setNotConfigured(setupMessages.length === 0 ? null : {
-      kind: setupMessages.some((m) => /A24_COMM_|not a recognized|misconfigur|invalid|malformed|unsupported|unrecognized/i.test(m))
-        ? 'config' : setupMessages.some((m) => /hyphae binary|A24_HYPHAE_BIN/i.test(m)) ? 'binary' : 'identity',
+      kind: notInstalled ? 'binary'
+        : setupMessages.some((m) => /A24_COMM_|not a recognized|misconfigur|invalid|malformed|unsupported|unrecognized/i.test(m))
+          ? 'config' : setupMessages.some((m) => /hyphae binary|A24_HYPHAE_BIN/i.test(m)) ? 'binary' : 'identity',
       detail: [...new Set(setupMessages)].join(translate(communicationMessages, 'error.separator')),
     })
     setLoadError(failures.length ? translate(communicationMessages, 'error.refresh') : null)

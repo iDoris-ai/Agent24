@@ -16,6 +16,8 @@ mod service;
 mod sources;
 
 pub(crate) use poll_source::start_polling;
+#[cfg(test)]
+pub(crate) use poll_source::tests::LivePoller;
 pub(crate) use routes::{
     get_allowlist, get_events, get_policy, post_wechat_event, put_allowlist, put_policy,
     seed_dev_allowlist,

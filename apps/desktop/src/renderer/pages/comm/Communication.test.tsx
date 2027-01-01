@@ -227,6 +227,19 @@ describe('CommunicationPage', () => {
     expect(screen.getByText('Hyphae 已就绪，通信状态已刷新。')).toBeInTheDocument()
   })
 
+  it('offers the download from the structured status when nothing is installed (current kernel wording)', async () => {
+    success()
+    for (const fn of [listCommIdentities, listCommContacts, listCommRelays]) {
+      vi.mocked(fn).mockRejectedValue(new CommApiError('no messaging service is installed', 503, 'not_configured'))
+    }
+    vi.mocked(getCommStatus).mockResolvedValue({
+      ...status, installable: true, installed_version: null,
+      process: { ...status.process, state: 'not_configured', reason: null },
+    })
+    renderSettingsPage()
+    expect(await screen.findByRole('button', { name: '下载并设置' })).toBeInTheDocument()
+  })
+
   it('explains a rejected signature (often offline notarization) instead of a raw message', async () => {
     setLocale('zh')
     success()

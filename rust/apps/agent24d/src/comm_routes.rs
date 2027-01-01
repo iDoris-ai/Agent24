@@ -210,6 +210,18 @@ pub(crate) fn spawn_handover(root: &Path, registry: &Registry, cancel: Cancellat
         if !legacy.is_file() || done.exists() {
             return;
         }
+        let restarting = component.clone();
+        // A first start that copied the old data stays "migration pending"
+        // (unlock answers 423) until the service restarts; restart it once,
+        // never more, so a provider that keeps answering 423 cannot loop.
+        let mut restart = Some(move || async move {
+            if let Err(err) = restarting.stop().await {
+                tracing::warn!("messaging restart for the password handover: stop failed: {err}");
+            }
+            if let Err(err) = restarting.start().await {
+                tracing::warn!("messaging restart for the password handover: start failed: {err}");
+            }
+        });
         let mut previous = None;
         loop {
             tokio::select! {
@@ -220,16 +232,17 @@ pub(crate) fn spawn_handover(root: &Path, registry: &Registry, cancel: Cancellat
             if previous == Some(generation) {
                 continue;
             }
-            let Some(service) = transport(&component) else {
+            if transport(&component).is_none() {
                 continue;
-            };
+            }
             previous = Some(generation);
-            if handover(&legacy, &done, &*service, |account| {
-                keyring::Entry::new("ai.idoris.agent24.comm", account)
-                    .ok()?
-                    .get_password()
-                    .ok()
-            })
+            if attempt_handover(
+                &legacy,
+                &done,
+                || transport(&component),
+                &mut restart,
+                legacy_keychain_password,
+            )
             .await
             {
                 tracing::info!("legacy messaging password handover completed");
@@ -239,14 +252,93 @@ pub(crate) fn spawn_handover(root: &Path, registry: &Registry, cancel: Cancellat
     });
 }
 
+fn legacy_keychain_password(account: &str) -> Option<String> {
+    let entry = match keyring::Entry::new("ai.idoris.agent24.comm", account) {
+        Ok(entry) => entry,
+        Err(err) => {
+            tracing::warn!("legacy messaging password handover: keychain entry unusable: {err}");
+            return None;
+        }
+    };
+    match entry.get_password() {
+        Ok(password) => Some(password),
+        Err(err) => {
+            tracing::warn!("legacy messaging password handover: keychain read failed: {err}");
+            None
+        }
+    }
+}
+
+/// One handover attempt against the current generation; a pending migration
+/// uses up `restart` (when still available) and tries once more on the new
+/// generation.
+async fn attempt_handover<C, R, F, P>(
+    legacy: &Path,
+    done: &Path,
+    current: C,
+    restart: &mut Option<R>,
+    get_password: P,
+) -> bool
+where
+    C: Fn() -> Option<Arc<dyn Transport>>,
+    R: FnOnce() -> F,
+    F: std::future::Future<Output = ()>,
+    P: Fn(&str) -> Option<String> + Clone + Send + 'static,
+{
+    let Some(service) = current() else {
+        return false;
+    };
+    match handover(legacy, done, &*service, get_password.clone()).await {
+        Handover::Done => return true,
+        Handover::Failed => return false,
+        Handover::MigrationPending => {}
+    }
+    let Some(restart) = restart.take() else {
+        tracing::warn!(
+            "legacy messaging password handover: migration still pending after the one restart; not restarting again"
+        );
+        return false;
+    };
+    tracing::info!(
+        "legacy messaging password handover: migration pending, restarting the service once"
+    );
+    restart().await;
+    let Some(service) = current() else {
+        tracing::warn!("legacy messaging password handover: service not ready after the restart");
+        return false;
+    };
+    match handover(legacy, done, &*service, get_password).await {
+        Handover::Done => true,
+        Handover::MigrationPending => {
+            tracing::warn!(
+                "legacy messaging password handover: migration still pending after the restart; not restarting again"
+            );
+            false
+        }
+        Handover::Failed => false,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Handover {
+    Done,
+    /// The provider refused the unlock with 423: its first-start migration
+    /// waits for a restart.
+    MigrationPending,
+    Failed,
+}
+
 async fn handover(
     legacy: &Path,
     done: &Path,
     service: &dyn Transport,
     get_password: impl FnOnce(&str) -> Option<String> + Send + 'static,
-) -> bool {
-    if done.exists() || locked(service).await != Some(true) {
-        return done.exists();
+) -> Handover {
+    if done.exists() {
+        return Handover::Done;
+    }
+    if locked(service).await != Some(true) {
+        return Handover::Failed;
     }
     let path = legacy.to_owned();
     let password = tokio::task::spawn_blocking(move || {
@@ -254,20 +346,37 @@ async fn handover(
         struct Header {
             salt: String,
         }
-        let header: Header = serde_json::from_reader(std::fs::File::open(path).ok()?).ok()?;
+        let header: Header = match std::fs::File::open(path)
+            .map_err(|e| e.to_string())
+            .and_then(|f| serde_json::from_reader(f).map_err(|e| e.to_string()))
+        {
+            Ok(header) => header,
+            Err(err) => {
+                tracing::warn!(
+                    "legacy messaging password handover: old keystore unreadable: {err}"
+                );
+                return None;
+            }
+        };
         if header.salt.is_empty() {
+            tracing::warn!("legacy messaging password handover: old keystore has no salt");
             return None;
         }
         let account = format!("{:x}", Sha256::digest(header.salt.as_bytes()));
         let stored = Zeroizing::new(get_password(&account)?);
-        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(stored.trim())
-            .ok()?;
-        String::from_utf8(raw).ok().map(Zeroizing::new)
+        let Ok(raw) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(stored.trim()) else {
+            tracing::warn!("legacy messaging password handover: stored password is not base64url");
+            return None;
+        };
+        let Ok(text) = String::from_utf8(raw) else {
+            tracing::warn!("legacy messaging password handover: stored password is not UTF-8");
+            return None;
+        };
+        Some(Zeroizing::new(text))
     })
     .await;
     let Ok(Some(password)) = password else {
-        return false;
+        return Handover::Failed;
     };
     #[derive(serde::Serialize)]
     struct Unlock<'a> {
@@ -276,7 +385,7 @@ async fn handover(
     let Ok(body) = serde_json::to_vec(&Unlock {
         password: &password,
     }) else {
-        return false;
+        return Handover::Failed;
     };
     let result = service
         .send(UpstreamRequest {
@@ -286,10 +395,32 @@ async fn handover(
             timeout: agent24_comm::WRITE_TIMEOUT,
         })
         .await;
-    if result.is_ok_and(|a| matches!(a.status, 200 | 409)) {
-        return tokio::fs::write(done, b"").await.is_ok();
+    match result {
+        Ok(a) if matches!(a.status, 200 | 409) => {
+            if let Err(err) = tokio::fs::write(done, b"").await {
+                tracing::warn!("legacy messaging password handover: marker not written: {err}");
+                return Handover::Failed;
+            }
+            Handover::Done
+        }
+        Ok(a) if a.status == 423 => {
+            tracing::warn!(
+                "legacy messaging password handover: unlock refused with 423 (migration pending)"
+            );
+            Handover::MigrationPending
+        }
+        Ok(a) => {
+            tracing::warn!(
+                "legacy messaging password handover: unlock answered status {}",
+                a.status
+            );
+            Handover::Failed
+        }
+        Err(err) => {
+            tracing::warn!("legacy messaging password handover: unlock not delivered: {err:?}");
+            Handover::Failed
+        }
     }
-    false
 }
 
 #[cfg(test)]
