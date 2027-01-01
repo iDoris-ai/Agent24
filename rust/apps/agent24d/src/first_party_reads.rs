@@ -20,7 +20,9 @@
 //!
 //! The catalog's other host grant, the sandbox's office pipe (`domain.rs`),
 //! hangs on the same check ([`verified_host_grants`]): a package that is not
-//! the bundled program gets neither.
+//! the bundled program gets neither. The pipe is decided once, when the
+//! package is mounted; every restart of that mount reuses the supervisor's
+//! `ModuleSpec` and does not re-run this check.
 //!
 //! A read still needs its grant, as any module tool does: resources, expiry
 //! and the package's artifact identity are checked at each call
@@ -32,14 +34,15 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// This app's `Contents/Resources`, beside this daemon at
-/// `Contents/Resources/backend/agent24d`. None when this daemon does not run
-/// from an app bundle (a copy, a dev build): then nothing is first-party and
-/// every tool keeps `External`.
+/// This app's `Contents/Resources`: beside this daemon at
+/// `Contents/Resources/backend/agent24d`, or, for the service-mode copy in
+/// the data directory, the one `service install` recorded
+/// ([`crate::late_adopt::installer_resources_dir`]). The copy's own parent is
+/// user-writable and never serves as the reference. None for a dev build:
+/// then nothing is first-party and every tool keeps `External`.
 #[must_use]
 pub fn app_resources() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    Some(exe.parent()?.parent()?.to_path_buf())
+    crate::late_adopt::installer_resources_dir()
 }
 
 fn sha256(path: &Path) -> Option<[u8; 32]> {
@@ -361,5 +364,41 @@ mod tests {
             verified_host_grants("documents", &real, Some(&spawn(PROGRAM, &[]))),
             crate::component_routes::HostGrants::default()
         );
+    }
+
+    /// Service mode runs a copy of the daemon at `<data>/bin/agent24d`; the
+    /// app's resources are the directory `service install` recorded, never
+    /// the copy's own (user-writable) parent. The real bundled instance gets
+    /// both grants there.
+    #[test]
+    fn the_service_mode_copy_checks_against_the_recorded_app_resources() {
+        let root = tempfile::tempdir().unwrap();
+        let shipped = bundle(root.path());
+        let data = root.path().join("data");
+        std::fs::create_dir_all(data.join("bin")).unwrap();
+        let exe = data.join("bin/agent24d");
+        std::fs::write(&exe, b"daemon copy").unwrap();
+        let resources = crate::late_adopt::installer_resources_from(
+            Some(&exe),
+            Some(shipped.clone().into_os_string()),
+        );
+        assert_eq!(resources.as_deref(), Some(shipped.as_path()));
+        let real = data.join("packages/documents");
+        package(&real, &[(PROGRAM, b"the program this app ships")]);
+        let grants = verified(
+            "documents",
+            &real,
+            Some(&spawn(PROGRAM, &[])),
+            resources.as_deref(),
+        );
+        assert!(grants.office_pipe);
+        assert_eq!(reads_of("documents", &grants).len(), 6);
+        // The copy's parent is not the app's resources.
+        let grants = verified("documents", &real, Some(&spawn(PROGRAM, &[])), Some(&data));
+        assert_eq!(grants, crate::component_routes::HostGrants::default());
+        // This test binary is neither in `Resources/backend` nor given a
+        // recorded directory: no app resources (the executable's
+        // grandparent, the build directory, is not one).
+        assert_eq!(app_resources(), None);
     }
 }
