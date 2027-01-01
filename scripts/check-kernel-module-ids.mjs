@@ -2,7 +2,7 @@
 // COMPONENT-SPEC-v1 甲.8. The Rust CI job runs before any pnpm install.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +29,7 @@ function treeFiles(root) {
       { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
     const top = execFileSync('git', ['rev-parse', '--show-toplevel'],
       { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    if (path.resolve(top) !== path.resolve(root)) return files(root);
+    if (realpathSync(top) !== realpathSync(root)) return files(root);
     return out.split('\0').filter(f => f && !f.split('/').some(part => IGNORE.has(part) || part.startsWith('.cs1-')) && existsSync(path.join(root, f)));
   } catch {
     return files(root);
@@ -632,7 +632,17 @@ function selfTest() {
       'agentear', 'foo', 'foo', 'foo', 'foo', 'foo', 'idoris', 'old', 'old',
       'open-design', 'open-design', 'open-design', 'own-module', 'sin90', 'weknora-lite',
     ]);
-    console.log('self-test: PASS (6 planted hits, stale baseline, update ratchet, duplicates, reason, sources, scope, variants, exclusions, OpenAPI)');
+    // A gitignored directory is not part of the tree: a lock file there with
+    // no id must not stop the scan, and its id must not become a module name.
+    const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+    git('init', '-q');
+    plant('.gitignore', 'vendor/local/\n');
+    plant('vendor/local/broken.lock.json', '{}');
+    plant('vendor/local/other.lock.json', '{"id":"sample"}');
+    assert.deepEqual(scanTree(dir).hits.map(h => h.id).sort(), more.map(h => h.id).sort());
+    plant('.gitignore', '');
+    assert.throws(() => scanTree(dir), /missing or invalid module id/);
+    console.log('self-test: PASS (6 planted hits, stale baseline, update ratchet, duplicates, reason, sources, scope, variants, exclusions, OpenAPI, gitignored)');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
