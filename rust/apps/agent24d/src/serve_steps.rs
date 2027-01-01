@@ -505,29 +505,26 @@ pub(super) async fn register_startup_tools(
         StdArc<dyn agent24_tools::ModuleToolAuthorization>,
     > = std::collections::HashMap::new();
     let mut card_sources = std::collections::HashMap::new();
-    // Loop 4 (option b): the bundled documents module's reads are `Read`.
-    let host_reads = {
-        let package = catalogue
-            .iter()
-            .find(|e| e.name == crate::first_party_reads::MODULE)
-            .and_then(|e| match &e.build {
-                crate::domain::Build::Package(p) => p
-                    .manifest
-                    .spawn()
-                    .map(|spawn| (p.dir.clone(), spawn.clone())),
-                _ => None,
-            });
-        let bundled = crate::first_party_reads::bundled_program();
-        crate::first_party_reads::host_reads(
-            package.as_ref().map(|(dir, spawn)| (dir.as_path(), spawn)),
-            bundled.as_deref(),
-        )
-    };
+    // Loop 4 (option b): a bundled first-party module's reads are `Read`,
+    // as its compiled-in catalog lists them.
+    let host_reads: std::collections::HashSet<(String, String)> = catalogue
+        .iter()
+        .filter_map(|e| match &e.build {
+            crate::domain::Build::Package(p) => Some(crate::first_party_reads::for_package(
+                &e.name,
+                &p.dir,
+                p.manifest.spawn(),
+            )),
+            _ => None,
+        })
+        .flatten()
+        .collect();
     if !host_reads.is_empty() {
-        tracing::info!(
-            module = crate::first_party_reads::MODULE,
-            "the bundled module's reads are first-party reads"
-        );
+        let modules: std::collections::BTreeSet<&str> = host_reads
+            .iter()
+            .map(|(module, _)| module.as_str())
+            .collect();
+        tracing::info!(?modules, "the bundled modules' reads are first-party reads");
     }
     for (_, registered) in module_registry.iter() {
         let module = registered.module().to_owned();
@@ -716,11 +713,8 @@ pub(crate) async fn publish_mounted_package_tools(
         return;
     }
     runtime.admit_operations(operations);
-    let spawn = package.manifest.spawn().cloned();
-    let host_reads = crate::first_party_reads::host_reads(
-        spawn.as_ref().map(|spawn| (package.dir.as_path(), spawn)),
-        crate::first_party_reads::bundled_program().as_deref(),
-    );
+    let host_reads =
+        crate::first_party_reads::for_package(&name, &package.dir, package.manifest.spawn());
     let takes_grants = package.manifest.takes_grants();
     let mut authorizations = std::collections::HashMap::new();
     for (_, registered) in registry.iter() {

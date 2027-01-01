@@ -40,6 +40,41 @@ pub(super) struct PackageCatalog {
     pub(super) requires: Requires,
     pub(super) assurance: Vec<Assurance>,
     skills: Vec<Value>,
+    /// Host treatment this reviewed, compiled-in catalog grants the package
+    /// that holds its reserved id. An installed package's own manifest can
+    /// never declare these; see [`HostGrants`].
+    #[serde(default)]
+    host_reads: Option<HostReads>,
+    #[serde(default)]
+    sandbox: Vec<SandboxOpening>,
+}
+
+/// Tools the host itself knows to only read, for the package whose started
+/// program is byte for byte the one this app bundles
+/// ([`crate::first_party_reads`]).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostReads {
+    /// Relative to the app's `Contents/Resources`.
+    bundled_program: String,
+    /// Full tool names; each must be one of this catalog's `provides[].tools`.
+    tools: Vec<String>,
+}
+
+/// A closed set: an unknown opening fails the parse.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+enum SandboxOpening {
+    /// LibreOffice's single-instance pipe under `/private/var/tmp`.
+    OfficePipe,
+}
+
+/// What a compiled-in catalog grants the package holding its reserved id.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct HostGrants {
+    /// `Some((program relative to Resources, operations))`.
+    pub(crate) reads: Option<(std::path::PathBuf, Vec<String>)>,
+    pub(crate) office_pipe: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,6 +180,19 @@ fn tool_name(component: &str, tool: &str) -> bool {
     }
 }
 
+/// Plain relative path: no root, no prefix, no `.` or `..` segment.
+fn relative_path_ok(value: &str) -> bool {
+    let path = std::path::Path::new(value);
+    !value.starts_with('/')
+        && !value.contains('\\')
+        && path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        && !value
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+}
+
 fn text_ok(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
@@ -226,6 +274,24 @@ impl PackageCatalog {
                 "requires.operations",
             )?;
         }
+        if let Some(reads) = &self.host_reads {
+            require(
+                text_ok(&reads.bundled_program, 512) && relative_path_ok(&reads.bundled_program),
+                "host_reads.bundled_program",
+            )?;
+            require(!reads.tools.is_empty(), "host_reads.tools")?;
+            let mut seen = BTreeSet::new();
+            for tool in &reads.tools {
+                require(
+                    tools.contains(tool.as_str()) && seen.insert(tool.as_str()),
+                    "host_reads.tools",
+                )?;
+            }
+        }
+        let mut openings = BTreeSet::new();
+        for opening in &self.sandbox {
+            require(openings.insert(*opening), "sandbox")?;
+        }
         // D9: skills stay an empty placeholder until ADR-040.
         require(self.skills.is_empty(), "skills")?;
         for level in &self.assurance {
@@ -276,6 +342,21 @@ impl PackageCatalog {
         checked
     }
 
+    /// What this catalog grants, operations without their `<id>.` prefix.
+    pub(crate) fn host_grants(&self) -> HostGrants {
+        HostGrants {
+            reads: self.host_reads.as_ref().map(|reads| {
+                let operations = reads
+                    .tools
+                    .iter()
+                    .filter_map(|tool| tool.split_once('.').map(|(_, op)| op.to_owned()))
+                    .collect();
+                (std::path::PathBuf::from(&reads.bundled_program), operations)
+            }),
+            office_pipe: self.sandbox.contains(&SandboxOpening::OfficePipe),
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn tool_names(&self) -> Vec<&str> {
         self.provides
@@ -295,5 +376,113 @@ impl PackageCatalog {
                 availability: None,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+
+    fn compiled() -> Value {
+        serde_json::from_str(include_str!("../../../agent24-documents/component.json")).unwrap()
+    }
+
+    fn load(value: &Value) -> Result<PackageCatalog, CatalogError> {
+        PackageCatalog::load("documents", Some(&value.to_string()))
+    }
+
+    #[test]
+    fn the_compiled_catalog_grants_its_host_reads_and_the_office_pipe() {
+        let grants = PackageCatalog::embedded("documents").unwrap().host_grants();
+        assert!(grants.office_pipe);
+        let (program, mut tools) = grants.reads.unwrap();
+        assert_eq!(
+            program,
+            std::path::Path::new("documents-module/bin/agent24-documents")
+        );
+        tools.sort_unstable();
+        assert_eq!(
+            tools,
+            [
+                "compare",
+                "fields",
+                "get",
+                "list",
+                "paragraphs",
+                "preflight"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_catalog_without_the_fields_grants_nothing() {
+        let mut bare = compiled();
+        let map = bare.as_object_mut().unwrap();
+        map.remove("host_reads");
+        map.remove("sandbox");
+        assert_eq!(load(&bare).unwrap().host_grants(), HostGrants::default());
+        let mut no_pipe = compiled();
+        no_pipe["sandbox"] = json!([]);
+        let grants = load(&no_pipe).unwrap().host_grants();
+        assert!(!grants.office_pipe);
+        assert!(grants.reads.is_some());
+    }
+
+    #[test]
+    fn an_unknown_sandbox_opening_fails_the_parse() {
+        for bad in [
+            json!(["network"]),
+            json!(["office_pipe", "office_pipe"]),
+            json!("office_pipe"),
+        ] {
+            let mut value = compiled();
+            value["sandbox"] = bad.clone();
+            assert!(load(&value).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_bundled_program_outside_resources_fails_the_parse() {
+        for bad in [
+            "../documents-module/bin/agent24-documents",
+            "documents-module/../../bin/sh",
+            "/Applications/Agent24.app/Contents/Resources/x",
+            "./documents-module/bin/agent24-documents",
+            "documents-module//bin",
+            "documents-module/bin/",
+            "",
+        ] {
+            let mut value = compiled();
+            value["host_reads"]["bundled_program"] = json!(bad);
+            assert!(
+                matches!(
+                    load(&value),
+                    Err(CatalogError::Invalid("host_reads.bundled_program"))
+                ),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_reads_must_be_tools_the_catalog_provides() {
+        for bad in [
+            json!(["documents.get", "documents.convert"]),
+            json!(["get"]),
+            json!(["other.get"]),
+            json!(["documents.get", "documents.get"]),
+            json!([]),
+        ] {
+            let mut value = compiled();
+            value["host_reads"]["tools"] = bad.clone();
+            assert!(
+                matches!(load(&value), Err(CatalogError::Invalid("host_reads.tools"))),
+                "{bad}"
+            );
+        }
+        let mut unknown = compiled();
+        unknown["host_reads"]["risk"] = json!("read");
+        assert!(matches!(load(&unknown), Err(CatalogError::Json(_))));
     }
 }
