@@ -45,11 +45,10 @@ if [[ "${SKIP_NOTARIZE:-0}" != "1" ]]; then
   node "$REPO_ROOT/scripts/release-audit.mjs" --out "$REPO_ROOT/dist/release-audit"
 fi
 
-step "1/6 构建 Rust release（agent24d、agent24、agent24-documents）"
-( cd "$REPO_ROOT" && cargo build --release --locked -p agent24d -p agent24-cli -p agent24-documents --manifest-path rust/Cargo.toml )
+step "1/6 构建 Rust release（agent24d、agent24、agent24-documents-client、agent24-documents）"
+( cd "$REPO_ROOT" && cargo build --release --locked -p agent24d -p agent24-cli -p agent24-documents-client -p agent24-documents --manifest-path rust/Cargo.toml )
 CARGO_OUT="${CARGO_TARGET_DIR:-$REPO_ROOT/rust/target}/release"
-# 两个都进包：extraResources 的 backend/agent24d 和 backend/agent24（文档导入调用 agent24）
-for b in agent24d agent24; do
+for b in agent24d agent24 agent24-documents-client; do
   [[ -x "$CARGO_OUT/$b" ]] || die "缺少 $CARGO_OUT/$b"
   if [[ "$CARGO_OUT" != "$REPO_ROOT/rust/target/release" ]]; then
     mkdir -p "$REPO_ROOT/rust/target/release"

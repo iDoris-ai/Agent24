@@ -120,7 +120,7 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | **agent24d** | L5 | agent, attach, comm, components, core, decide, domain, hw, knowledge, mcp, memory, models, os-packages, os-proc, os-proto, os-sqlite, policy, protocol, redact, scheduler, skill, store, tools, workspace | os-sdk |
 | documents | L6 | os-sdk | domain, os-proto |
 | sidecar-host | L6 | sidecar-host-protocol | — |
-| cli | L7 | documents-client, domain, hw, mcp, os-packages, os-proc, protocol, skill, store | — |
+| cli | L7 | domain, hw, mcp, os-packages, os-proc, protocol, skill, store | — |
 
 共 33 个 crate（`cargo metadata` 的 workspace member 数）。
 <!-- END GENERATED: layer-deps -->
@@ -135,7 +135,7 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 - `agent24-cli` 直接链接 `store`（`decide export`/`delete` 直接读写 `agent24.db`，不经过 daemon，见 ADR-034），也直接链接 `os-packages`、`mcp`、`hw`。
 - `sidecar-host` 只依赖自己的协议 crate，没有任何 app 依赖它，Desktop 也不调用。
 - `os-proc`、`os-sqlite` 是操作系统原语，不是领域 OS；`os-` 前缀有两种意思（见 §2 L4½ 的说明和 Q7 的结论：不改名，文档里写清）。
-- `documents-client` 是 L6 组件 documents 的客户端库，只被 CLI 使用，暂放 L3。
+- `documents-client` 是 L6 组件 documents 的客户端库，桌面 App 通过同名二进制调用，暂放 L3。
 
 ---
 
@@ -192,7 +192,7 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | `agent24-mcp` | 外部 MCP server 适配 | 外部工具包装成普通 `Tool`，与内建工具走同一条审批流水线 |
 | `agent24-comm`（**显式例外**） | Hyphae（Nostr）CLI 调用、keystore 串行化、密码存储、daemon 监管、NIP-49 备份恢复、群聊，**以及自带的 axum REST 路由** | 锁里的 sha256 加 macOS 签名或公证校验（D2a），拒绝原因 `signature_rejected` / `hash_mismatch`；密码只走 stdin（[COMM-HYPHAE](design/COMM-HYPHAE.md)）。**例外**：L3 里只有它自带对外 REST 面（`comm/src/router.rs`；axum 依赖见 `comm/Cargo.toml`），路由前缀 `/api/v1/comm` 却由 agent24d 的 `comm_routes.rs` 挂载；别的 L3 crate 都只给 trait / 类型，路由留在 L5。这是已知例外，不要照着新增；Q6 已拍板旧 nostr-bridge 以后并入 comm（R1 §3.3） |
 | `agent24-worker` | 已于 2026-12-25 删除（未进产品路径） | — |
-| `agent24-documents-client` | L6 组件 documents 的 HTTP 客户端库 | 无内部依赖，只被 `agent24-cli` 使用；归 L3 是本文的暂定放法（R1 §3.1） |
+| `agent24-documents-client` | L6 组件 documents 的 HTTP 客户端库 | 无内部依赖，提供桌面 App 使用的独立客户端，暂归 L3（R1 §3.1） |
 | `agent24-idoris` | 已于 2026-12-30 删除：iDoris 改走 `agent24-components` 的通用常驻组件机制（`COMPONENT-SPEC-v1`），模型网关按能力 `model-gateway` 查找 | — |
 | `agent24-components` ✅ | 通用组件机制（ADR-038 C1 / C3）：schema-2 `ComponentLock`、通用下载器（`download_locked_asset` / `download_pinned`）、不可变安装器、macOS 签名或公证校验（`SignatureVerifier`，Install / AtRest 两种模式）、组件状态机 `ComponentState` | **没有内部依赖**，被 `idoris` 和 agent24d 的 `hyphae_install.rs` 使用（C1，#1539）；Hyphae 的按需安装走它。`fetch_verified` 已不存在 |
 | `agent24-knowledge` ✅ | Knowledge v1 wire 类型、HTTP 传输、Mock、Provider 与工具调用层 | agent24d 提供宿主接口（`knowledge_host`，仅 ProductHost 可用）、后端（`knowledge_backend`）和 `knowledge_search` / `knowledge_read` 工具；仅绑定了 Knowledge 的 run 才会拿到这些工具；crate 内 Provider 尚未接线（见 `knowledge_backend.rs` 注释） |

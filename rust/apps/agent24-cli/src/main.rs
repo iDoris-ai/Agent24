@@ -27,7 +27,6 @@ mod acp;
 mod bridge_token;
 mod comm_groups;
 mod component_content;
-mod documents;
 mod enroll;
 mod module_tools;
 mod offline_db;
@@ -98,11 +97,6 @@ enum Command {
     Os {
         #[command(subcommand)]
         action: OsAction,
-    },
-    /// The Documenting OS: import files (the same code the desktop runs)
-    Documents {
-        #[command(subcommand)]
-        action: documents::DocumentsAction,
     },
     /// Manage the embedded Hyphae-based agent communication layer:
     /// identities, contacts, and relays (COMM-HYPHAE.md §4). A REST client
@@ -4795,7 +4789,6 @@ async fn main() -> std::process::ExitCode {
         Command::Tui => cmd_tui().await,
         Command::Os { action } => cmd_os(action).await,
         Command::Components { action } => cmd_components(action).await,
-        Command::Documents { action } => documents::cmd_documents(action).await,
         Command::Comm { action, json } => cmd_comm(action, json).await,
         Command::ModuleConsents { action } => module_tools::run(action).await,
         Command::Mcp => cmd_mcp().await,
@@ -4857,6 +4850,11 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn documents_is_not_a_cli_subcommand() {
+        assert!(Cli::try_parse_from(["agent24", "documents", "list"]).is_err());
+    }
 
     async fn attach_discovered(state: &DaemonState) -> DiscoveredAttach {
         attach_discovered_with(state, true).await
