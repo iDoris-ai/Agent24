@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG_VER="${{ steps.ver.outputs.version }}"
-          for toml in rust/apps/agent24-cli/Cargo.toml rust/apps/agent24d/Cargo.toml; do
+          for toml in rust/apps/agent24-cli/Cargo.toml rust/apps/agent24d/Cargo.toml rust/crates/agent24-documents-client/Cargo.toml; do
             CRATE_VER="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$toml" | head -1)"
             echo "$toml: $CRATE_VER (tag: $TAG_VER)"
             if [ "$CRATE_VER" != "$TAG_VER" ]; then
@@ -92,7 +92,7 @@ jobs:
           set -euo pipefail
           # Capture first: a failing `cargo tree` (bad -p, resolver error) must
           # fail the step, not read as "no match".
-          out=$(cargo tree -e normal,build,features -p agent24d -p agent24-cli) || {
+          out=$(cargo tree -e normal,build,features -p agent24d -p agent24-cli -p agent24-documents-client) || {
             echo "::error::cargo tree failed"
             exit 1
           }
@@ -103,7 +103,7 @@ jobs:
 
       - name: Build
         working-directory: rust
-        run: cargo build --release --bin agent24 --bin agent24d
+        run: cargo build --release --bin agent24 --bin agent24d --bin agent24-documents-client
 
       - name: Package
         id: pkg
@@ -115,7 +115,7 @@ jobs:
           STAGE="$RUNNER_TEMP/pkg"
           rm -rf "$STAGE"
           mkdir -p "$STAGE/$NAME"
-          cp rust/target/release/agent24 rust/target/release/agent24d "$STAGE/$NAME/"
+          cp rust/target/release/agent24 rust/target/release/agent24d rust/target/release/agent24-documents-client "$STAGE/$NAME/"
           ARCHIVE="$NAME.tar.gz"
           ( cd "$STAGE" && tar -czf "$ARCHIVE" "$NAME" )
           mv "$STAGE/$ARCHIVE" "$ARCHIVE"
@@ -126,7 +126,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for bin in rust/target/release/agent24 rust/target/release/agent24d; do
+          for bin in rust/target/release/agent24 rust/target/release/agent24d rust/target/release/agent24-documents-client; do
             file "$bin"
             archs="$(lipo -archs "$bin")"
             echo "archs: $archs"
@@ -145,7 +145,7 @@ jobs:
           mkdir -p "$WORKDIR/home" "$WORKDIR/extract"
           tar -xzf "${{ steps.pkg.outputs.archive }}" -C "$WORKDIR/extract"
           BIN="$WORKDIR/extract/${{ steps.pkg.outputs.name }}"
-          chmod +x "$BIN/agent24" "$BIN/agent24d"
+          chmod +x "$BIN/agent24" "$BIN/agent24d" "$BIN/agent24-documents-client"
           export HOME="$WORKDIR/home"
           "$BIN/agent24" daemon start
           PORT="$(jq -r '.port' "$HOME/.agent24/daemon.json")"
@@ -173,7 +173,7 @@ jobs:
           set -euo pipefail
           NAME="${{ steps.pkg.outputs.name }}"
           ACTUAL="$(tar -tzf "${{ steps.pkg.outputs.archive }}" | sort)"
-          EXPECTED="$(printf '%s/\n%s/agent24\n%s/agent24d\n' "$NAME" "$NAME" "$NAME" | sort)"
+          EXPECTED="$(printf '%s/\n%s/agent24\n%s/agent24d\n%s/agent24-documents-client\n' "$NAME" "$NAME" "$NAME" "$NAME" | sort)"
           if [ "$ACTUAL" != "$EXPECTED" ]; then
             echo "::error::archive contents mismatch for ${{ steps.pkg.outputs.archive }}"
             echo "expected:"; echo "$EXPECTED"

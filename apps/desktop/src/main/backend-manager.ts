@@ -219,7 +219,7 @@ function publishConnection(
   }
 }
 
-/** The daemon's port and main's credential, for the `agent24` CLI that main
+/** The daemon's port and main's credential, for the documents client that main
  * runs and hands them to on stdin (documents-cli.ts). Null in the same cases
  * as `daemonConnection`; the node mock takes no credential, so it is empty. */
 export interface CliEndpoint {
@@ -348,6 +348,11 @@ export function resolveRustBinary(packaged: boolean): string {
   return process.env['AGENT24D_BIN'] || resolveBundledRustBinary('agent24d', packaged)
 }
 
+// Module installation needs the general CLI even when the app overrides the documents client.
+export function resolveCliBinary(): string {
+  return process.env['AGENT24_CLI_BIN'] || resolveBundledRustBinary('agent24')
+}
+
 /** Set once by main.ts from `app.isPackaged` for callers that have no
  * BackendManager at hand (documents-cli.ts). Default `true` = fail closed:
  * use the bundled binary, never the dev build tree. */
@@ -356,8 +361,8 @@ export function setBundledPackaged(packaged: boolean): void {
   bundledPackaged = packaged
 }
 
-/** A Rust binary the app ships: `agent24d`, or the `agent24` CLI whose
- * commands main runs (documents-cli.ts). `packaged` as for `resolveRustBinary`;
+/** A bundled Rust binary such as `agent24d` or the documents client.
+ * `packaged` as for `resolveRustBinary`;
  * omitted → the value main.ts registered via `setBundledPackaged`. */
 export function resolveBundledRustBinary(name: string, packaged: boolean = bundledPackaged): string {
   const exe = process.platform === 'win32' ? `${name}.exe` : name

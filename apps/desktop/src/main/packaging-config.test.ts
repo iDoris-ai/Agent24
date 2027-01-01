@@ -52,6 +52,21 @@ describe('installer excludes node-daemon (ADR-037)', () => {
   })
 })
 
+it('builds and bundles the documents client on each platform and signs it on macOS', () => {
+  for (const platform of ['mac', 'win', 'linux'] as const) {
+    const exe = platform === 'win' ? 'agent24-documents-client.exe' : 'agent24-documents-client'
+    expect(pkg.build[platform].extraResources).toContainEqual({
+      from: `../../rust/target/release/${exe}`,
+      to: `backend/${exe}`,
+    })
+  }
+  for (const script of ['build:rust', 'build:rust:debug']) {
+    expect(pkg.scripts[script]).toContain('-p agent24-documents-client')
+  }
+  const binaries = (pkg.build.mac as { binaries?: string[] }).binaries
+  expect(binaries).toContain('Contents/Resources/backend/agent24-documents-client')
+})
+
 // T1-1 (#1159 Q1 = A, ADR-DOC-01 D6): the mac installer carries the documents
 // module package staged by scripts/stage-documents-module.sh; Linux/Windows do
 // not (decided 2026-11-03). build:mac stages it before electron-builder runs,
@@ -99,7 +114,8 @@ describe('mac installer carries the documents module (T1-1)', () => {
 
   it('release-mac.sh builds the module, stages it, and only then runs electron-builder (T1-3)', () => {
     const release = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'release-mac.sh'), 'utf8')
-    const cargo = release.indexOf('-p agent24-documents')
+    const cargo = release.indexOf('-p agent24-documents ')
+    expect(release).toContain('-p agent24-documents-client ')
     const stage = release.indexOf('scripts/stage-documents-module.sh" "$CARGO_OUT"')
     const builder = release.indexOf('pnpm exec electron-builder')
     expect(cargo).toBeGreaterThan(-1)

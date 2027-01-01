@@ -1,9 +1,5 @@
-// Main runs the CLI's `agent24 documents …` for the Documenting OS
-// (ADR-DOC-01 D5): the one implementation the desktop and the CLI share
-// (AGENTS.md; the agent24-documents-client crate), so a use case run through
-// the CLI covers the desktop too. The daemon's address and token, and what
-// to run on (a file's path, an operation), go on stdin, never in argv; the
-// CLI's JSON lines come back on stdout.
+// The desktop passes the endpoint and operation over stdin so the token
+// and local file paths stay out of the process list.
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import type { DocumentsError, DocumentsImportProgress, DocumentsResponse } from '../shared/ipc-types'
@@ -29,14 +25,13 @@ function isError(v: unknown): v is DocumentsError {
   return typeof e['code'] === 'string' && typeof e['message'] === 'string'
 }
 
-/** `AGENT24_CLI_BIN`, or the `agent24` shipped with the app. */
 export function cliBinary(): string {
-  return process.env['AGENT24_CLI_BIN'] || resolveBundledRustBinary('agent24')
+  return process.env['AGENT24_DOCUMENTS_CLIENT_BIN'] || resolveBundledRustBinary('agent24-documents-client')
 }
 
 export const spawnCli: Spawner = (bin, args) => spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] })
 
-/** Runs `agent24 <args>` (a `--host-stdin --json` command) for the daemon
+/** Runs `agent24-documents-client <args>` (a `--host-stdin --json` command) for the daemon
  * at `endpoint()`: stdin gets `{"base","token",...input}`, `progress` lines
  * go to `onProgress`, and the answer is the `result` line. */
 export function runDocumentsCli(

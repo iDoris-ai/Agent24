@@ -1,5 +1,5 @@
 // Importing a file into the Documenting OS (ADR-DOC-01 D5, ADR-DOC-02 §5.6)
-// runs `agent24 documents import` (documents-cli.ts). The renderer never
+// runs `agent24-documents-client import` (documents-cli.ts). The renderer never
 // sees the path, and the public API only ever gets the base name (ADR-001).
 
 import type { DocumentsImportProgress, DocumentsResponse } from '../shared/ipc-types'
@@ -18,7 +18,7 @@ export function importFile(
   bin: string = cliBinary(),
   delegation: DelegationDeps = daemonDelegationDeps(),
 ): Promise<DocumentsResponse<'job'>> {
-  const args = ['documents', 'import', '--host-stdin', '--json']
+  const args = ['import', '--host-stdin', '--json']
   return retryDocumentsWrite(
     () => runDocumentsCli(args, { path }, endpoint, onProgress, run, bin),
     delegation,

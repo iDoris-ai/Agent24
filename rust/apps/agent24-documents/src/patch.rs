@@ -482,7 +482,7 @@ pub struct ContentQuery {
 
 /// `GET /documents/{id}/content`: the head revision's bytes as imported, with
 /// its media type, so a filled template or patched document can be saved as a
-/// file (the desktop's 「保存到下载」, `agent24 documents save`). L6-F5:
+/// file (the desktop's 「保存到下载」). L6-F5:
 /// `?revision=N` is that version's bytes instead (「打开」 an old version).
 pub async fn content(
     State(state): State<AppState>,

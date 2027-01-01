@@ -1,4 +1,4 @@
-// The bridge to `agent24 documents import`: what main sends the CLI and how
+// The bridge to `agent24-documents-client import`: what main sends the CLI and how
 // it reads the CLI's answer. The import itself (chunks, keys, retries, the
 // upload chain) is the CLI's, tested in rust/crates/agent24-documents-client.
 
@@ -53,12 +53,12 @@ function fakeCli(lines: string[], opts: { error?: boolean; stderr?: string; hang
 const result = (v: object): string => `${JSON.stringify({ type: 'result', ...v })}\n`
 const progress = (sent: number, total: number): string => `${JSON.stringify({ type: 'progress', sent, total })}\n`
 
-describe('importFile through agent24 documents import', () => {
+describe('importFile through agent24-documents-client import', () => {
   it('runs the CLI with the endpoint, token and path on stdin, none of them in argv', async () => {
     const cli = fakeCli([result({ ok: true, status: 202, data: JOB })])
-    const res = await importFile('/Users/me/私密/a b.pdf', () => EP, () => {}, cli.spawn, '/app/agent24')
+    const res = await importFile('/Users/me/私密/a b.pdf', () => EP, () => {}, cli.spawn, '/app/agent24-documents-client')
     expect(res).toEqual({ ok: true, status: 202, data: JOB })
-    expect(cli.calls).toEqual([{ bin: '/app/agent24', args: ['documents', 'import', '--host-stdin', '--json'] }])
+    expect(cli.calls).toEqual([{ bin: '/app/agent24-documents-client', args: ['import', '--host-stdin', '--json'] }])
     expect(JSON.parse(cli.stdin())).toEqual({ base: 'http://127.0.0.1:4321', token: 'tok-secret', path: '/Users/me/私密/a b.pdf' })
   })
 
@@ -66,7 +66,7 @@ describe('importFile through agent24 documents import', () => {
     const seen: unknown[] = []
     const error = { code: 'unsupported_format', message: 'slice 1 imports PDF, JPEG and PNG', hint: 'pick a PDF' }
     const cli = fakeCli([progress(0, 10), progress(10, 10), result({ ok: false, status: 422, error })])
-    const res = await importFile('/a.txt', () => EP, (p) => seen.push(p), cli.spawn, 'agent24')
+    const res = await importFile('/a.txt', () => EP, (p) => seen.push(p), cli.spawn, 'agent24-documents-client')
     expect(seen).toEqual([{ sent: 0, total: 10 }, { sent: 10, total: 10 }])
     expect(res).toEqual({ ok: false, status: 422, error })
   })
@@ -75,29 +75,29 @@ describe('importFile through agent24 documents import', () => {
     const line = result({ ok: true, status: 200, data: JOB })
     const seen: unknown[] = []
     const cli = fakeCli(['not json\n', '{"type":"progress","sent":"x","total":1}\n', line.slice(0, 9), line.slice(9).trimEnd()])
-    expect(await importFile('/a.pdf', () => EP, (p) => seen.push(p), cli.spawn, 'agent24')).toEqual({ ok: true, status: 200, data: JOB })
+    expect(await importFile('/a.pdf', () => EP, (p) => seen.push(p), cli.spawn, 'agent24-documents-client')).toEqual({ ok: true, status: 200, data: JOB })
     expect(seen).toEqual([])
   })
 
   it('no daemon yet is backend_not_ready, and the CLI is not run', async () => {
     const cli = fakeCli([])
-    const res = await importFile('/a.pdf', () => null, () => {}, cli.spawn, 'agent24')
+    const res = await importFile('/a.pdf', () => null, () => {}, cli.spawn, 'agent24-documents-client')
     expect(res).toEqual({ ok: false, status: 503, error: { code: 'backend_not_ready', message: 'Backend daemon has not announced readiness yet' } })
     expect(cli.calls).toEqual([])
   })
 
   it('a CLI that cannot start is backend_unreachable, without the error text', async () => {
     const cli = fakeCli([], { error: true })
-    const res = await importFile('/a.pdf', () => EP, () => {}, cli.spawn, 'agent24')
+    const res = await importFile('/a.pdf', () => EP, () => {}, cli.spawn, 'agent24-documents-client')
     expect(res).toEqual({ ok: false, status: 503, error: { code: 'backend_unreachable', message: 'the documents tool could not be started' } })
     const throwing: Spawner = () => {
       throw new Error('EACCES /secret/path')
     }
-    expect(await importFile('/a.pdf', () => EP, () => {}, throwing, 'agent24')).toEqual(res)
+    expect(await importFile('/a.pdf', () => EP, () => {}, throwing, 'agent24-documents-client')).toEqual(res)
   })
 
   it('an exit with no result, or a result that does not fit, is invalid_response; stderr is never shown', async () => {
-    const none = await importFile('/a.pdf', () => EP, () => {}, fakeCli([progress(0, 5)], { stderr: '/Users/me/a.pdf' }).spawn, 'agent24')
+    const none = await importFile('/a.pdf', () => EP, () => {}, fakeCli([progress(0, 5)], { stderr: '/Users/me/a.pdf' }).spawn, 'agent24-documents-client')
     expect(none).toEqual({ ok: false, status: 502, error: { code: 'invalid_response', message: 'the documents tool ended without a result' } })
     for (const bad of [
       { ok: true, status: 200 },
@@ -107,7 +107,7 @@ describe('importFile through agent24 documents import', () => {
       { ok: false, status: 409, error: { code: 1 } },
       { ok: false, status: 409 },
     ]) {
-      const res = await importFile('/a.pdf', () => EP, () => {}, fakeCli([result(bad)]).spawn, 'agent24')
+      const res = await importFile('/a.pdf', () => EP, () => {}, fakeCli([result(bad)]).spawn, 'agent24-documents-client')
       expect(res).toEqual({ ok: false, status: 502, error: { code: 'invalid_response', message: 'the documents tool gave a result that does not fit' } })
     }
   })
@@ -115,7 +115,7 @@ describe('importFile through agent24 documents import', () => {
   it("keeps the status of the CLI's own invalid_response, a 302 or a 200 included", async () => {
     for (const status of [200, 302]) {
       const error = { code: 'invalid_response', message: `unexpected ${status} reply from the daemon` }
-      const res = await importFile('/a.pdf', () => EP, () => {}, fakeCli([result({ ok: false, status, error })]).spawn, 'agent24')
+      const res = await importFile('/a.pdf', () => EP, () => {}, fakeCli([result({ ok: false, status, error })]).spawn, 'agent24-documents-client')
       expect(res).toEqual({ ok: false, status, error })
     }
   })
@@ -127,14 +127,14 @@ describe('importFile through agent24 documents import', () => {
       calls += 1
       throw new Error('window gone')
     }
-    expect(await importFile('/a.pdf', () => EP, throwing, cli.spawn, 'agent24')).toEqual({ ok: true, status: 202, data: JOB })
+    expect(await importFile('/a.pdf', () => EP, throwing, cli.spawn, 'agent24-documents-client')).toEqual({ ok: true, status: 202, data: JOB })
     expect(calls).toBe(2)
   })
 
   it('stderr goes to no log either', async () => {
     const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}))
     try {
-      await importFile('/a.pdf', () => EP, () => {}, fakeCli([], { stderr: '/Users/me/secret.pdf\n' }).spawn, 'agent24')
+      await importFile('/a.pdf', () => EP, () => {}, fakeCli([], { stderr: '/Users/me/secret.pdf\n' }).spawn, 'agent24-documents-client')
       for (const spy of spies) expect(spy).not.toHaveBeenCalled()
     } finally {
       for (const spy of spies) spy.mockRestore()
@@ -146,7 +146,7 @@ describe('importFile through agent24 documents import', () => {
     try {
       const cli = fakeCli([result({ ok: true, status: 202, data: JOB })], { hang: true })
       let settled: unknown = 'pending'
-      void importFile('/a.pdf', () => EP, () => {}, cli.spawn, 'agent24').then((r) => (settled = r))
+      void importFile('/a.pdf', () => EP, () => {}, cli.spawn, 'agent24-documents-client').then((r) => (settled = r))
       await vi.advanceTimersByTimeAsync(RESULT_GRACE_MS - 1)
       expect([settled, cli.killed()]).toEqual(['pending', false])
       await vi.advanceTimersByTimeAsync(1)
@@ -161,7 +161,7 @@ describe('importFile through agent24 documents import', () => {
     const long = result({ ok: true, status: 200, data: { ...JOB, pad: 'x'.repeat(4 * 1024 * 1024) } })
     for (const lines of [['x'.repeat(4 * 1024 * 1024 + 1)], [long], ['x'.repeat(4 * 1024 * 1024 - 1), 'xx\n' + result({ ok: true, status: 200, data: JOB })]]) {
       const cli = fakeCli(lines)
-      const res = await importFile('/a.pdf', () => EP, () => {}, cli.spawn, 'agent24')
+      const res = await importFile('/a.pdf', () => EP, () => {}, cli.spawn, 'agent24-documents-client')
       expect(res).toEqual({ ok: false, status: 502, error: { code: 'invalid_response', message: 'the documents tool wrote a line too long' } })
       expect(cli.killed()).toBe(true)
     }
