@@ -2415,8 +2415,14 @@ async fn mount_package(
         manifest_digest: package.digest.clone(),
         trampoline: host.trampoline.clone(),
         // Only a reviewed, compiled-in catalog opens the sandbox, and only
-        // for the package holding its reserved identity.
-        office_pipe: crate::component_routes::compiled_host_grants(&name, &package.dir).office_pipe,
+        // for the package that is the program this app ships — the same
+        // check that decides its first-party reads.
+        office_pipe: crate::first_party_reads::verified_host_grants(
+            &name,
+            &package.dir,
+            Some(command),
+        )
+        .office_pipe,
     };
     // FU-61: re-checked right before every restart, not just at this mount —
     // `agent24-os-proto` stays unaware of `agent24-os-packages`'s on-disk
