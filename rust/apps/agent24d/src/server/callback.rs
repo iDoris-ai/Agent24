@@ -175,14 +175,17 @@ pub(super) fn process_host(
     stop_grace: Duration,
     shutdown: CancellationToken,
 ) -> Result<crate::domain::ProcessHost, String> {
-    let root = &callback_root(root)?;
-    for gone in agent24_os_proto::endpoint::remove_stale(root) {
+    let root = callback_root(root)?;
+    // Held by the host `serve` keeps until it returns. Drop removes this
+    // directory after a normal stop; a crash does not (FU: leftovers stay).
+    let fallback_dir = crate::domain::FallbackDirGuard::from_callback_root(&root);
+    for gone in agent24_os_proto::endpoint::remove_stale(&root) {
         tracing::info!(
             "removed the callback directory of a daemon that is gone: {}",
             gone.display()
         );
     }
-    let callback_dir = agent24_os_proto::endpoint::CallbackDir::create(root)
+    let callback_dir = agent24_os_proto::endpoint::CallbackDir::create(&root)
         .map_err(|e| format!("callback directory: {e}"))?;
     // Checked now, for the longest name a socket there can get, rather than
     // failing every module's start — and then its restarts — one by one: a long
@@ -221,5 +224,6 @@ pub(super) fn process_host(
             shutdown.clone(),
         )),
         shutdown,
+        _fallback_dir: fallback_dir,
     })
 }

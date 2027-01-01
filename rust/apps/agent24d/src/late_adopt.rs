@@ -753,6 +753,8 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         supervisors,
         shutdown: state.shutdown.token().clone(),
         activation: Some(Arc::clone(&activation)),
+        // The directory belongs to the host `serve` holds, not this copy.
+        _fallback_dir: None,
     };
     let deps = crate::domain::CallbackDeps {
         scheduler: state.scheduler.clone(),
