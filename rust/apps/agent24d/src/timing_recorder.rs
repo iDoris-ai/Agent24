@@ -35,10 +35,10 @@ pub const RETENTION_MAX_ROWS: u32 = 100_000;
 /// "定期清理" — every this many written rows, prune again.
 const PRUNE_EVERY: u32 = 200;
 
-// Single definition lives in `agentear_timings` so the attach-side bridge
+// Single definition lives in `module_timing` so the attach-side bridge
 // and this writer share one type. Re-exported here; `model_callback` and
 // `routes` keep importing it from this module.
-pub use agent24_attach::agentear_timings::{TimingObservation, TimingSink};
+pub use agent24_attach::module_timing::{TimingObservation, TimingSink};
 
 /// Test-only in-memory sink — nothing in the production path constructs it
 /// (production always goes through `TimingRecorder::spawn`'s channel sink).
@@ -89,7 +89,7 @@ fn to_new_call_timing(obs: TimingObservation) -> NewCallTiming {
         ok: obs.ok,
         error_kind: obs.error_kind,
         step: obs.step,
-        // Review M2: `agentear_timings.rs` now records THROUGH this same
+        // Review M2: `module_timing.rs` records THROUGH this same
         // sink/writer (unified counting, periodic pruning, and serialized
         // writes — no more separate direct-to-store path) — so its
         // session_id/seq simply pass through here like every other field.
@@ -186,7 +186,7 @@ mod tests {
         let reader = store.clone();
         let (sink, _handle) = TimingRecorder::spawn(store);
         sink.record(obs("chat", 100));
-        sink.record(obs("module:agentear", 200));
+        sink.record(obs("module:voice-mod", 200));
 
         // The writer task is a separate tokio task — poll until both rows
         // land rather than assuming a fixed delay is enough.
@@ -207,7 +207,7 @@ mod tests {
         assert!(rows.iter().any(|r| r.source == "chat" && r.total_ms == 100));
         assert!(
             rows.iter()
-                .any(|r| r.source == "module:agentear" && r.total_ms == 200)
+                .any(|r| r.source == "module:voice-mod" && r.total_ms == 200)
         );
     }
 

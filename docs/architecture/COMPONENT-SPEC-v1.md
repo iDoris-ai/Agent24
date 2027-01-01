@@ -298,7 +298,7 @@ CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已
 | 形态 | 3 附着。建议档位：不适用（模块自己起） |
 | 今天的专用代码 | `d/module_notify.rs:404`（播报回退 `"agentear"`）、`:47,428`（私有 `agentear.command/1`）；`cr/agent24-attach/src/agentear_timings.rs`（502 行，其中非测试命中在 `:83-229`）与 `cr/agent24-attach/src/lib.rs:7`；`d/server/state.rs:334-335`、`events.rs:110`、`timing_recorder.rs:41`、`model_callback.rs:65`。共 24 处命中，AE-0 起登记在检查脚本基线里（J-8）。期望清单 `locks/expected/agentear.json`（AE-0 新增）；测试里另有手拼清单（`d/capabilities/requires.rs:381-387`） |
 | 按标准要改什么 | 模块方：播报改能力契约、耗时改通用事件（契约见下）、清单声明 `provides: [{id: speech-out}]` 与内部语音模型例外。内核：删上列专用代码。外壳：无 |
-| 已知卡点 | **E-1**（复核 H10）已解决（AE-0）：身份目录接受预留给附着模块的身份，AgentEar 本人登记即认领（甲.4）。**E-2** 已定契约（J-8，见下），内核实现待模块发版后做。**E-3** 内部模型例外的声明字段标准里还没有（审计 R23），延后单独成片（J-8） |
+| 已知卡点 | **E-1**（复核 H10）已解决（AE-0）：身份目录接受预留给附着模块的身份，AgentEar 本人登记即认领（甲.4）。**E-2** 已解决（AE-1）：模块方已发版（manifest v3 声明 `provides: [{id: speech-out}]`、`host_commands` 含 `speak`），内核一次切换完成（J-8 过渡第 2 步）：播报只发 `speech-out.command/1`、只按能力找提供者，耗时只认 `module.timing/1`，上表专用代码与基线 24 条同片删除，不保留双路径。**E-3** 内部模型例外的声明字段标准里还没有（审计 R23），仍延后单独成片（J-8） |
 | 验收 | `agentear` 内核非测试零命中；签名包真机播报与耗时页照常 |
 
 **播报契约 `speech-out.command/1`（J-8）**

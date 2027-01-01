@@ -40,7 +40,7 @@ const DEDUP_CAPACITY: usize = 256;
 const NOTIFICATION_TITLE: &str = "Agent24 提醒";
 const SPEECH_OUT: &str = "speech-out";
 const SPEAK_COMMAND: &str = "speak";
-const AGENTEAR_COMMAND_SCHEMA: &str = "agentear.command/1";
+const SPEECH_OUT_COMMAND_SCHEMA: &str = "speech-out.command/1";
 
 /// Kinds each module declared in `notifies`. A module absent from the map
 /// omitted the field and notifies for nothing.
@@ -389,21 +389,23 @@ impl AlertActions for SystemActions {
         // Registration is the trust boundary: a registered, authenticated module
         // declaring speech-out and speak may receive plaintext reminders.
         // The kernel's offer lists callbacks the module can call on the kernel.
-        let provider = self
+        // Providers are found by capability, never by name; with none attached
+        // the speech action is skipped (a debug log, not a failure).
+        let Some(module) = self
             .attach_registry
-            .ready_command_provider(SPEECH_OUT, SPEAK_COMMAND);
-        // TODO: Remove this fallback before R-26 once the oldest supported AgentEar
-        // manifest declares both speech-out and the speak host command.
-        let module = provider.as_deref().unwrap_or("agentear");
-        if provider.is_some() {
-            tracing::info!(provider = %module, "speech provider selected");
-        }
+            .ready_command_provider(SPEECH_OUT, SPEAK_COMMAND)
+        else {
+            tracing::debug!("speech skipped: no attached module provides speech-out with speak");
+            return Ok(());
+        };
+        tracing::info!(provider = %module, "speech provider selected");
         let body = speak_command_body(&speech, &format!("cmd_{}", uuid::Uuid::new_v4().simple()));
-        match send_host_command(&self.attach_registry, module, SPEAK_COMMAND, body).await {
+        match send_host_command(&self.attach_registry, &module, SPEAK_COMMAND, body).await {
             Ok(_accepted) => Ok(()),
             Err(HostCommandError::Refused(
                 CommandRefusal::NotDeclared | CommandRefusal::NotReady,
             )) => {
+                // The provider rotated or drained between selection and send.
                 tracing::debug!(%module, "speech skipped: module not attached or speak unavailable");
                 Ok(())
             }
@@ -415,10 +417,10 @@ impl AlertActions for SystemActions {
     }
 }
 
-/// The `agentear.command/1` envelope, same shape as the desktop's `sendSpeak`.
+/// The `speech-out.command/1` envelope, same shape as the desktop's `sendSpeak`.
 fn speak_command_body(speech: &Speech, command_id: &str) -> Map<String, Value> {
     let mut body = Map::new();
-    body.insert("schema".to_owned(), json!(AGENTEAR_COMMAND_SCHEMA));
+    body.insert("schema".to_owned(), json!(SPEECH_OUT_COMMAND_SCHEMA));
     body.insert("command_id".to_owned(), json!(command_id));
     body.insert("type".to_owned(), json!(SPEAK_COMMAND));
     body.insert(
@@ -669,7 +671,7 @@ mod tests {
     fn another_module_or_kind_is_unrelated() {
         assert_eq!(
             parse_notice(
-                &module_event("agentear", "reminder.due", payload("f")),
+                &module_event("voice-mod", "reminder.due", payload("f")),
                 &sin90_declared()
             ),
             Err(NotANotice::Unrelated)
@@ -976,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn the_speak_body_is_an_agentear_command_envelope() {
+    fn the_speak_body_is_a_speech_out_command_envelope() {
         let body = speak_command_body(
             &Speech {
                 text: "提醒：喝水".to_owned(),
@@ -987,7 +989,7 @@ mod tests {
         assert_eq!(
             Value::Object(body),
             json!({
-                "schema": "agentear.command/1",
+                "schema": "speech-out.command/1",
                 "command_id": "cmd_1",
                 "type": "speak",
                 "payload": { "text": "提醒：喝水", "lang": "zh-CN" },
@@ -1042,6 +1044,7 @@ mod tests {
         registry: &AttachRegistry,
         name: &str,
         provides: &str,
+        host_commands: &str,
     ) -> tokio::sync::oneshot::Receiver<Value> {
         use agent24_os_proto::initialize::{Accepted, AttachedAccepted, InitializeResult, Offer};
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -1049,7 +1052,7 @@ mod tests {
         let manifest = agent24_domain::DomainOsManifest::from_yaml(&format!(
             "name: {name}\nversion: \"1\"\nroute_namespace: /api/v1/{name}\n\
              event_module: {name}\ndata_dir: ~/.agent24/os/{name}/\n\
-             impl_kind: attached_process\nhost_commands: [speak]\nprovides: [{provides}]\n"
+             impl_kind: attached_process\nhost_commands: [{host_commands}]\nprovides: [{provides}]\n"
         ))
         .unwrap();
         registry.on_change(&agent24_attach::attached::Change::Registered {
@@ -1142,7 +1145,8 @@ mod tests {
         let actions = SystemActions {
             attach_registry: Arc::clone(&state.attach_registry),
         };
-        let mut speaker = attach_speaker(&state.attach_registry, "voice", "{id: speech-out}");
+        let mut speaker =
+            attach_speaker(&state.attach_registry, "voice", "{id: speech-out}", "speak");
         let log = SpeechLog::default();
         let _guard = log.capture();
         actions.speak(speech_for(&due("喝水", None))).await.unwrap();
@@ -1158,29 +1162,46 @@ mod tests {
         let actions = SystemActions {
             attach_registry: Arc::clone(&state.attach_registry),
         };
-        let mut legacy = attach_speaker(&state.attach_registry, "agentear", "");
-        let mut speaker = attach_speaker(&state.attach_registry, "voice", "{id: speech-out}");
+        // Attached and declaring `speak`, but NOT the speech-out capability:
+        // providers are found by capability, never by name or by command alone.
+        let mut plain = attach_speaker(&state.attach_registry, "plain-mod", "", "speak");
+        let mut speaker =
+            attach_speaker(&state.attach_registry, "voice", "{id: speech-out}", "speak");
         actions.speak(speech_for(&due("喝水", None))).await.unwrap();
         let request = speaker.try_recv().expect("voice must receive the command");
         assert_eq!(request["params"]["name"], "speak");
-        assert_eq!(request["params"]["body"]["schema"], "agentear.command/1");
+        assert_eq!(request["params"]["body"]["schema"], "speech-out.command/1");
         assert_eq!(request["params"]["body"]["payload"]["text"], "提醒：喝水");
-        assert!(legacy.try_recv().is_err());
+        assert!(plain.try_recv().is_err());
     }
 
     #[tokio::test]
-    async fn speaking_falls_back_to_legacy_agentear_without_speech_out() {
+    async fn a_module_declaring_speech_out_without_speak_is_not_a_provider() {
         let state = crate::server::tests::state().await;
         let actions = SystemActions {
             attach_registry: Arc::clone(&state.attach_registry),
         };
-        let mut legacy = attach_speaker(&state.attach_registry, "agentear", "");
-        actions.speak(speech_for(&due("喝水", None))).await.unwrap();
-        assert_eq!(legacy.try_recv().unwrap()["params"]["name"], "speak");
+        let mut cap_only = attach_speaker(
+            &state.attach_registry,
+            "cap-only",
+            "{id: speech-out}",
+            "stop_playback",
+        );
+        let log = SpeechLog::default();
+        let _guard = log.capture();
+        let outcome = actions
+            .speak(Speech {
+                text: "提醒：喝水".to_owned(),
+                lang: "zh-CN",
+            })
+            .await;
+        assert_eq!(outcome, Ok(()));
+        assert!(cap_only.try_recv().is_err(), "no command may be sent");
+        assert!(log.text().contains("speech skipped"));
     }
 
     #[tokio::test]
-    async fn speaking_with_agentear_absent_logs_a_debug_skip() {
+    async fn speaking_without_a_provider_logs_a_debug_skip() {
         let state = crate::server::tests::state().await;
         let actions = SystemActions {
             attach_registry: Arc::clone(&state.attach_registry),
