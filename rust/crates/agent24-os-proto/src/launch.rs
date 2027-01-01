@@ -579,6 +579,8 @@ pub struct LaunchSpec<'a> {
     pub callback_sock: &'a Path,
     /// What the module is started through (see [`Trampoline`]).
     pub trampoline: &'a Trampoline,
+    /// See [`crate::supervisor::ModuleSpec::office_pipe`].
+    pub office_pipe: bool,
     /// The socket the module serves its HTTP on (FU-60: a Unix domain socket,
     /// not a TCP port). Passed as fd [`LISTEN_FD`] and closed in this process
     /// once the child has it — so when the module dies, a connection to it is
@@ -708,8 +710,7 @@ fn start(
         spec.extra_read_dir,
         spec.callback_sock,
         program,
-        // D1: only the documents module runs LibreOffice.
-        spec.name == "documents",
+        spec.office_pipe,
     )?;
     #[cfg(not(target_os = "macos"))]
     let exec_program = program.to_path_buf();
@@ -1129,6 +1130,7 @@ mod tests {
             extra_read_dir: None,
             callback_sock: &t.path().join("cb.sock"),
             trampoline: &trampoline,
+            office_pipe: false,
             listener: l,
             http_path,
         })
@@ -1213,6 +1215,7 @@ mod tests {
             extra_read_dir: None,
             callback_sock: &t.join("cb.sock"),
             trampoline: &trampoline,
+            office_pipe: false,
             listener,
             http_path,
         })
@@ -2025,6 +2028,7 @@ dump()
             extra_read_dir: None,
             callback_sock: &cb_path,
             trampoline: &trampoline,
+            office_pipe: false,
             listener: http_listener,
             http_path,
         })
@@ -2171,6 +2175,7 @@ dump()
             extra_read_dir: None,
             callback_sock: &cb_path,
             trampoline: &trampoline,
+            office_pipe: false,
             listener: http_listener,
             http_path,
         })
