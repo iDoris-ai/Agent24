@@ -40,6 +40,8 @@ beforeEach(() => {
   store = createChatHistoryStore(dir)
   runs = {}
   proxy = vi.fn(async (req: { method: string; path: string }) => {
+    // S2: a completed run's document writes come from its trajectory.
+    if (req.path.endsWith('/trajectory')) return { ok: true, status: 200, data: { messages: [] } }
     const id = decodeURIComponent(req.path.replace('/api/v1/runs/', ''))
     return id in runs ? { ok: true, status: 200, data: { id, status: runs[id] } } : { ok: false, status: 404, data: null }
   })
@@ -98,7 +100,8 @@ describe('the history list\'s four filters (M4 A3)', () => {
     expect(filter(/^待我处理/)).toHaveTextContent('待我处理 (1)')
     expect(filter(/^已完成/)).toHaveTextContent('已完成 (1)')
     expect(filter(/^全部/).selected).toBe(true)
-    expect(proxy).toHaveBeenCalledTimes(2)
+    // run_a, run_b, and run_b's trajectory (S2: asked once it completed).
+    expect(proxy).toHaveBeenCalledTimes(3)
   })
 
   it('shows a filter\'s conversations flat, and goes back to the groups under "all"', async () => {

@@ -7,7 +7,7 @@
 
 import type { RunKnowledge } from './knowledge-grounding'
 import { asksAcrossLibraries } from './chat/cross-knowledge'
-import { runDocumentsOf, type RunDocuments } from './chat/DocumentsOutcome'
+import { runDocumentsOfRun, type RunDocuments } from './chat/DocumentsOutcome'
 
 /** David 2026-12-01 (2026-11-30-scene1-d1, C): the model decides whether to
  * search. Searching every plain turn first put what it found into the
@@ -73,7 +73,7 @@ type Proxy = Window['agent24']['backendProxy']
 /** `knowledge`: what the run's Knowledge tools did, as the daemon tells it
  * (null when the run had no binding). */
 export type KnowledgeTurn =
-  | { kind: 'answer'; text: string; knowledge: RunKnowledge | null; runId: string; documents: RunDocuments | null }
+  | { kind: 'answer'; text: string; knowledge: RunKnowledge | null; runId: string; documents: RunDocuments | null | undefined }
   | { kind: 'failed'; code: string; message: string }
   /** M4 A4: the turn stopped waiting, the run goes on: it is the
    *  conversation's task from now on, its card shows how it does. */
@@ -137,14 +137,19 @@ export async function askWithKnowledge(
     await sleep(POLL_MS)
     const res = await deps.proxy({ method: 'GET', path: `/api/v1/runs/${encodeURIComponent(runId)}` })
     if (!res.ok) continue
-    const run = res.data as { status?: string; output?: { text?: string } | null; error?: { code?: string; message?: string } | null; knowledge?: RunKnowledge | null; documents?: unknown }
+    const run = res.data as { status?: string; output?: { text?: string } | null; error?: { code?: string; message?: string } | null; knowledge?: RunKnowledge | null }
     if (typeof run.status === 'string') last = run.status
     const approval = run.status === 'awaiting_approval'
     if (approval !== waiting) {
       waiting = approval
       deps.onAwaitingApproval?.(approval)
     }
-    if (run.status === 'completed') return { kind: 'answer', text: run.output?.text ?? '', knowledge: run.knowledge ?? null, runId, documents: runDocumentsOf(run.documents) }
+    if (run.status === 'completed') {
+      // M1: the daemon no longer tells the run's document writes on
+      // `GET /runs/{id}`; the page tells them from its trajectory.
+      const documents = await runDocumentsOfRun(deps.proxy, runId)
+      return { kind: 'answer', text: run.output?.text ?? '', knowledge: run.knowledge ?? null, runId, documents }
+    }
     if (run.status === 'failed' || run.status === 'cancelled') return failure(run, `run_${run.status}`)
   }
   // M4 A4: a run still going on is left to go on, as the conversation's

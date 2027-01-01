@@ -216,7 +216,10 @@ describe('run statuses for the history list (M4 A3)', () => {
 
   it(`asks at most ${MAX_ASKING} runs at once (Codex A3 C3)`, async () => {
     const pending: ((a: Answer) => void)[] = []
-    answer = () => new Promise(resolve => { pending.push(resolve) })
+    // S2: a completed run's trajectory is asked too; it answers at once.
+    answer = (id: string) => (id.endsWith('/trajectory')
+      ? Promise.resolve({ ok: true, status: 200, data: { messages: [] } })
+      : new Promise<Answer>(resolve => { pending.push(resolve) }))
     const ids = Array.from({ length: 10 }, (_, i) => `run_${i}`)
     const { result } = renderHook(() => useRunStatuses(ids))
     await flush()
@@ -224,7 +227,8 @@ describe('run statuses for the history list (M4 A3)', () => {
     for (let i = 0; i < 10; i++) {
       await act(async () => { pending[i](ok('completed')) })
       await flush()
-      expect(proxy.mock.calls.length).toBeLessThanOrEqual(Math.min(10, MAX_ASKING + i + 1))
+      // Each answered run costs its trajectory request beside the next run's.
+      expect(proxy.mock.calls.length).toBeLessThanOrEqual(Math.min(10, MAX_ASKING + i + 1) + (i + 1))
     }
     expect([...result.current.values()]).toEqual(Array(10).fill('completed'))
   })

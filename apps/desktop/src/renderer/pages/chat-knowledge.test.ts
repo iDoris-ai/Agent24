@@ -11,6 +11,8 @@ function proxyWith(statuses: unknown[]) {
     calls.push(req)
     if (req.method === 'POST' && req.path === '/api/v1/runs') return ok({ id: 'run_1' })
     if (req.method === 'POST' && req.path === '/api/v1/sessions') return { ok: true, status: 201, data: { id: 'sess_1' } }
+    // S2: a completed run's document writes come from its trajectory.
+    if (req.method === 'GET' && req.path.endsWith('/trajectory')) return ok({ messages: [] })
     if (req.method === 'GET') return ok(statuses[Math.min(i++, statuses.length - 1)])
     return ok({})
   })
@@ -30,7 +32,8 @@ describe('chat-knowledge', () => {
     const turn = await askWithKnowledge('报销流程？', 'sess_1', { proxy, sleep: async () => {} })
     expect(turn).toEqual({ kind: 'answer', text: '答案 [来源]', knowledge, runId: 'run_1', documents: null })
     expect(calls[0]).toEqual({ method: 'POST', path: '/api/v1/runs', body: { prompt: '报销流程？', session_id: 'sess_1' } })
-    expect(calls.filter((c) => c.method === 'GET').every((c) => c.path === '/api/v1/runs/run_1')).toBe(true)
+    expect(calls.filter((c) => c.method === 'GET').map((c) => c.path))
+      .toEqual(['/api/v1/runs/run_1', '/api/v1/runs/run_1', '/api/v1/runs/run_1/trajectory'])
   })
 
   it('sends the iDoris headroom confirmation only when the user gave it', async () => {

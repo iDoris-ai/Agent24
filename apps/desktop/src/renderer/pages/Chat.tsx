@@ -102,8 +102,9 @@ interface AssistantMessage {
   /** P3-A: a failure the App says (not a reply), shown with the warning
    *  icon its text no longer starts with. On the page only, not in the history. */
   warning?: boolean
-  /** M1: what the run's document writes came to, from the daemon's record. */
-  documents?: RunDocuments | null
+  /** M1: what the run's document writes came to, from its trajectory.
+   *  null: read, no write asked. undefined: the trajectory was not read. */
+  documents?: RunDocuments | null | undefined
   /** F3: the 「抽取结果」 card; the history keeps its text only. */
   extraction?: ExtractCardData
   /** L6-F2: the documents a delete turn may mean, to pick one; text only in the history. */

@@ -290,7 +290,7 @@ v1.0 第 7.1 节记的「模块名 25 处」是旧脚本口径（只扫 agentd�
 | 编号 | 规则 | 现状 | 目标 | 归属 |
 |---|---|---|---|---|
 | G-80 | §5.2-3 | `documents` 字面量（`d/component_manifest.rs:139`、`component_routes.rs:156,204,208,916,989,1006,1057`、`domain.rs:503,597,606`、`first_party_reads.rs:29`）；第二份清单 `component.json` 与 `documents_catalog.rs`；`openapi.yaml` 14 条 `/documents/*` | 删；以 `domain-os.yml` 为唯一清单 | R-24a/b、乙.8 |
-| G-81 | §5.2-3 | `d/runs.rs:905-976` 的 `RunDocuments`、`DOCUMENT_READS` 写死读操作名单并解析模块返回，已进 v1 契约（`openapi.yaml:7888,7987`）；草稿免审例外 `cr/agent24-policy/src/consent_gate.rs:61,469-486`；LibreOffice 沙箱特权 `cr/agent24-os-proto/src/launch.rs:705-713` | 写入结果由模块产出；可信声明表达哪些、宿主验证哪些 | 乙.8（卡点 D-2～D-5） |
+| G-81 | §5.2-3 | `d/runs.rs` 的 `RunDocuments` 已删除，结果由外壳从 trajectory 计算（D-3 已解决）；草稿免审例外 `cr/agent24-policy/src/consent_gate.rs:61,469-486`；LibreOffice 沙箱特权 `cr/agent24-os-proto/src/launch.rs:705-713` | 写入结果由模块产出；可信声明表达哪些、宿主验证哪些 | 乙.8（卡点 D-2～D-5） |
 | G-82 | §6-5 | 引擎（LibreOffice、pdf2docx）由桌面下载写进模块数据目录（`desk/office-engine.ts:52-53`、`pdf-word-engine.ts`） | 由内核按锁下载 | 乙.8（卡点 D-6） |
 | G-83 | §6-2、§6-6 | Agent 访问文档的授权由桌面写文件、桌面定 30 天期限、工具名单写死（`desk/doc-agent-access.ts:11-13,70,89-160`） | 授权与期限在内核 | 乙.8（随 Documents 片） |
 | G-84 | §6-2 | 翻译导出在桌面主进程实现 | 归 Documents 工具 | R-42 |
