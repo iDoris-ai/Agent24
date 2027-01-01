@@ -27,7 +27,8 @@ pub struct SeatbeltInputs<'a> {
     pub home_dir: Option<&'a Path>,
     /// D1: the module runs LibreOffice (documents' Office → PDF), whose
     /// single-instance pipe must be created at `/var/tmp/OSL_PIPE_*`. Only
-    /// that module gets the rule; see [`seatbelt_profile`].
+    /// a module the daemon grants it gets the rule; see
+    /// [`seatbelt_profile`].
     pub office_pipe: bool,
 }
 
