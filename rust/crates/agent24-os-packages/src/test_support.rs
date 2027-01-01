@@ -266,10 +266,7 @@ pub fn signature_policy() -> crate::signature::Policy {
             Ok(())
         }
     }
-    crate::signature::Policy {
-        verifier: std::sync::Arc::new(Accept),
-        trust_file: None,
-    }
+    crate::signature::Policy::new(std::sync::Arc::new(Accept), None)
 }
 pub fn scan(
     root: &std::path::Path,

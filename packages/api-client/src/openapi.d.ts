@@ -2528,6 +2528,8 @@ export interface components {
             /** @description Open enum: ok | missing | unknown | not_checked. */
             resources: string;
             restart_required: boolean;
+            /** @description Installed with `agent24 os install --dev`: not signature-checked, for local development only. Taken from the kernel's own install record, never from the package. Absent from older daemons (false). */
+            dev?: boolean;
             /** @description Operations the module manifest declares (COMPONENT-SPEC-v1 甲.6 #8). null when it declares none and the whole namespace is open; a list means the namespace is closed to everything else. */
             operations?: components["schemas"]["ModuleOperation"][] | null;
         };

@@ -277,6 +277,7 @@ fn view_with_service(
         missing_models,
         resources: resources.to_owned(),
         restart_required,
+        dev: false,
         operations: report
             .d9
             .as_ref()
@@ -359,7 +360,7 @@ pub(crate) fn render_at(state: &AppState, path: Option<std::path::PathBuf>) -> R
                 .is_some_and(|activation| activation.is_retired(&r.name));
             let mut shown = r.clone();
             shown.outcome = state.os_outcome(&r.name, &r.outcome);
-            view_with_service(
+            let mut view = view_with_service(
                 &shown,
                 cfg.is_enabled(&r.name),
                 registry_error.is_none(),
@@ -368,7 +369,13 @@ pub(crate) fn render_at(state: &AppState, path: Option<std::path::PathBuf>) -> R
                 launch_agent_installed(),
                 standby,
                 retired,
-            )
+            );
+            view.dev = state
+                .os_dev_packages
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&r.name);
+            view
         })
         .collect();
     Json(DomainOsList {
@@ -2445,6 +2452,25 @@ mod tests {
             serde_json::from_str(include_str!("../../../../protocol/fixtures/os/list.json"))
                 .unwrap();
         assert_eq!(actual, fixture);
+    }
+
+    /// `GET /os` marks a package the startup pass accepted as a development
+    /// install, and only that one.
+    #[tokio::test]
+    async fn rendered_os_list_marks_development_installs() {
+        let (mut st, _dir, path) = t8_state().await;
+        st.os_reports = std::sync::Arc::new(vec![
+            report("devnotes", MountOutcome::Mounted),
+            report("signed", MountOutcome::Mounted),
+        ]);
+        st.os_dev_packages
+            .write()
+            .unwrap()
+            .insert("devnotes".to_owned());
+        let actual = body_json(render_at(&st, Some(path))).await;
+        assert_eq!(actual["modules"][0]["name"], "devnotes");
+        assert_eq!(actual["modules"][0]["dev"], true);
+        assert_eq!(actual["modules"][1]["dev"], false);
     }
 
     /// Judgement criterion 1 — a `Refused` module's `enable` is blocked and

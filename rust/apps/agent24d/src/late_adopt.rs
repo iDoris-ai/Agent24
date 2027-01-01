@@ -66,10 +66,7 @@ impl BundledCatalog {
             return Self { entries };
         };
         // User-trusted publishers are not first-party installer packages.
-        let first_party = Policy {
-            verifier: Arc::clone(&policy.verifier),
-            trust_file: None,
-        };
+        let first_party = Policy::new(Arc::clone(&policy.verifier), None);
         let cancel = CancellationToken::new();
         for ent in dir.flatten() {
             let path = ent.path();
@@ -649,7 +646,8 @@ pub async fn adopt(
         packages_root: (*state.packages_root).clone(),
         startup: startup_settled(&state),
         board: Arc::clone(&state.late_board),
-        policy: state.os_signature.clone(),
+        // Bundled adoption never honours a development install.
+        policy: state.os_signature.without_dev(),
         name: name.clone(),
         registry,
     };
@@ -728,7 +726,7 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
             "digest": adopted.digest,
         })));
     }
-    let policy = state.os_signature.clone();
+    let policy = state.os_signature.without_dev();
     let dir = adopted.dir.clone();
     let digest = adopted.digest.clone();
     let version = adopted.version.clone();
@@ -873,6 +871,7 @@ fn load_package(
         dir,
         digest,
         signing_team,
+        dev: false,
     })
 }
 

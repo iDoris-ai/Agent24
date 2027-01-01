@@ -50,7 +50,7 @@ fn read_user_teams(path: &Path) -> io::Result<BTreeSet<String>> {
 }
 
 /// One fd: nofollow open, then fstat, then a bounded read of that same fd.
-fn read_trust_file(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn read_trust_file(path: &Path) -> io::Result<Vec<u8>> {
     const MAX_BYTES: u64 = 64 * 1024;
     #[cfg(unix)]
     {
@@ -68,13 +68,13 @@ fn read_trust_file(path: &Path) -> io::Result<Vec<u8>> {
         if !meta.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "trusted teams file is not a regular file",
+                "policy file is not a regular file",
             ));
         }
         if meta.uid() != rustix::process::getuid().as_raw() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "trusted teams file is not owned by the current user",
+                "policy file is not owned by the current user",
             ));
         }
         // Write side creates the file mode 0600. Group/other write is enough
@@ -82,13 +82,13 @@ fn read_trust_file(path: &Path) -> io::Result<Vec<u8>> {
         if meta.mode() & 0o022 != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "trusted teams file is writable by group or other",
+                "policy file is writable by group or other",
             ));
         }
         if meta.len() > MAX_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "trusted teams file is too large",
+                "policy file is too large",
             ));
         }
         let mut bytes = Vec::new();
@@ -101,7 +101,7 @@ fn read_trust_file(path: &Path) -> io::Result<Vec<u8>> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "trusted teams file is too large",
+                "policy file is too large",
             ));
         }
         Ok(bytes)
