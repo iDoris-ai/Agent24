@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // COMPONENT-SPEC-v1 甲.8. The Rust CI job runs before any pnpm install.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,21 @@ function* files(root, dir = '') {
     if (entry.isDirectory() && !IGNORE.has(entry.name) && !entry.name.startsWith('.cs1-')) {
       yield* files(root, file);
     } else if (entry.isFile()) yield file;
+  }
+}
+
+// In a git checkout, scan what git tracks plus untracked files it does not
+// ignore: a gitignored local clone (vendor/berd) is not part of the tree.
+function treeFiles(root) {
+  try {
+    const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+      { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
+    const top = execFileSync('git', ['rev-parse', '--show-toplevel'],
+      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    if (path.resolve(top) !== path.resolve(root)) return files(root);
+    return out.split('\0').filter(f => f && !f.split('/').some(part => IGNORE.has(part) || part.startsWith('.cs1-')) && existsSync(path.join(root, f)));
+  } catch {
+    return files(root);
   }
 }
 
@@ -448,7 +464,7 @@ function scanOpenApi(source, ids, add) {
 
 function scanTree(root) {
   const read = file => readFileSync(path.join(root, file), 'utf8');
-  const paths = new Set(files(root));
+  const paths = new Set(treeFiles(root));
   const sources = collectIds(paths, read);
   const ids = new Map([...sources.keys()].map(id => [compact(id), id]));
   const crates = kernelCrates(paths, read);
