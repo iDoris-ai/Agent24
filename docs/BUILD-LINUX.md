@@ -34,7 +34,7 @@ cargo build --release --bin agent24 --bin agent24d
 
 - 依据：`.github/workflows/release.yml` 的 `Build` 步骤；v0.7.15 及以前这一步在 `ubuntu-22.04` / `ubuntu-22.04-arm` 上跑过（`git show v0.7.15:.github/workflows/release.yml`）。未在本机验证。
 - 产物：`rust/target/release/agent24`、`rust/target/release/agent24d`。
-- 也可以用 `apps/desktop/package.json` 的脚本 `build:rust`（`cargo build --release -p agent24d -p agent24-cli --manifest-path ../../rust/Cargo.toml`），效果相同。
+- 也可以用 `apps/desktop/package.json` 的脚本 `build:rust`，它还会构建桌面端用的 `agent24-documents-client`。
 
 可选：自己跑一遍 CI 的测试（依据 `ci.yml` 的 `rust` 作业，未在本机验证）：
 
@@ -85,7 +85,7 @@ pnpm --filter @agent24/desktop build:linux
 - 安装依赖时**不要**设 `ELECTRON_SKIP_BINARY_DOWNLOAD=1`：打包需要真实的 Electron 二进制（CI 的 `typecheck-test` 作业设了它，是因为那个作业不打包）。
 - 产物在 `apps/desktop/release/`（`build.directories.output`）；deb 文件名为 `agent24-desktop_<版本>_<架构>.deb`（`build.deb.artifactName`）。
 - v0.7.15 及以前的发布工作流在 `ubuntu-22.04` 上做过同样的打包：`git show v0.7.15:.github/workflows/release-desktop.yml`。那里装 deb 用的是 `sudo apt-get install -y ./agent24-desktop_<版本>_amd64.deb`，在无图形环境下试运行 AppImage 用的是 `xvfb-run -a <AppImage> --appimage-extract-and-run --no-sandbox`。**本文的步骤没有在 Linux 上验证过。**
-- 自建的桌面包里只带 `agent24d` 和 `agent24` 两个二进制（`build.linux.extraResources`）。Sin90、Documents、iDoris 这些随包组件只在 macOS 的打包配置里（`build.mac.extraResources`），Linux 包里没有。
+- 自建的桌面包带有 `agent24d`、`agent24` 和文档客户端 `agent24-documents-client`（`build.linux.extraResources`）。Sin90、Documents、iDoris 这些随包组件只在 macOS 的打包配置里（`build.mac.extraResources`），Linux 包里没有。
 
 ## 5. 各模块在 Linux 上的情况
 

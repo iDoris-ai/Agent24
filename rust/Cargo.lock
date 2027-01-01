@@ -89,7 +89,6 @@ dependencies = [
 name = "agent24-cli"
 version = "0.8.0"
 dependencies = [
- "agent24-documents-client",
  "agent24-domain",
  "agent24-hw",
  "agent24-mcp",
@@ -98,7 +97,6 @@ dependencies = [
  "agent24-protocol",
  "agent24-skill",
  "agent24-store",
- "base64 0.22.1",
  "chrono",
  "clap",
  "crossterm",
@@ -222,6 +220,7 @@ name = "agent24-documents-client"
 version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
+ "clap",
  "reqwest",
  "serde",
  "serde_json",

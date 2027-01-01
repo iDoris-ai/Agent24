@@ -189,6 +189,8 @@ Agent24 只连接 iDoris（本机 loopback 网关，随包附带、自动安装�
 
 ## CLI 快速开始（Rust daemon，M-B 起）
 
+导入、查看和管理文档，请在 Agent24 App 的「文档」页操作。
+
 > **Linux 用户**：0.7.15 之后的版本发布不再包含 Linux 预编译包（命令行包、AppImage / deb），请按 [docs/BUILD-LINUX.md](docs/BUILD-LINUX.md) 从源码自行构建。CI 仍在 Linux 上编译与测试。
 
 ```bash

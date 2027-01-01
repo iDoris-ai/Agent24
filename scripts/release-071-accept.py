@@ -40,10 +40,11 @@ def pdf(text):
 
 
 class Profile:
-    def __init__(self, work, name, bins):
+    def __init__(self, work, name, bins, client_bins=None):
         self.root = Path(work) / name
         self.root.mkdir()
         self.bins = bins
+        self.client = (client_bins or bins) / "agent24-documents-client"
         self.env = {"HOME": str(self.root), "AGENT24_DATA_DIR": str(self.root), "TMPDIR": str(work),
                     "A24_OS_PACKAGES": str(self.root / "packages"), "PATH": os.environ["PATH"]}
         self.proc = None
@@ -51,6 +52,12 @@ class Profile:
 
     def cli(self, *args, timeout=90):
         p = subprocess.run([self.bins / "agent24", *map(str, args)], env=self.env, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout + p.stderr).strip()
+
+    def doc(self, *args):
+        host = {"base": f"http://127.0.0.1:{self.port}", "token": self.token}
+        p = subprocess.run([self.client, *map(str, args)], env=self.env, input=json.dumps(host) + "\n",
+                           capture_output=True, text=True, timeout=90)
         return p.returncode, (p.stdout + p.stderr).strip()
 
     def start(self, capabilities=False):
@@ -120,7 +127,7 @@ class Profile:
 
 
 def listed(profile):
-    rc, out = profile.cli("documents", "list", "--json")
+    rc, out = profile.doc("list", "--json")
     return (json.loads(out.splitlines()[-1]).get("data") or {}).get("documents", []) if rc == 0 and out else []
 
 
@@ -207,7 +214,7 @@ def cli_flow(work, bins, packages, sample):
         case("B6 adopt 拒绝名单外的名字", rc != 0 and "must be one of" in out, out[:80])
         rc, out = p.cli("os", "bundled-install", "sin90")
         case("B7 单令牌模式拒绝在线安装", rc != 0 and "capabilities mode" in out, out[:80])
-        rc, out = p.cli("documents", "import", sample)
+        rc, out = p.doc("import", sample)
         case("B8 导入 PDF", rc == 0, out.splitlines()[-1][:80] if out else "")
         docs = []
         for _ in range(150):
@@ -217,7 +224,7 @@ def cli_flow(work, bins, packages, sample):
             time.sleep(0.2)
         case("B9 文档列表有刚导入的文件", [d["title"] for d in docs] == [sample.name], str([d["title"] for d in docs]))
         if docs:
-            rc, out = p.cli("documents", "text", docs[0]["document_id"], 1, "--json")
+            rc, out = p.doc("text", docs[0]["document_id"], 1, "--json")
             case("B10 读出正文", rc == 0 and "Agent24 acceptance" in out, out[:80] if rc else "")
         rc, out = p.cli("os", "disable", "sin90")
         s = p.until("/sin90/today", want=503, timeout=35)
@@ -244,14 +251,14 @@ def cli_flow(work, bins, packages, sample):
 
 
 def upgrade(work, bins, old, packages, sample):
-    p = Profile(work, "upgrade", old)
+    p = Profile(work, "upgrade", old, client_bins=bins)
     for n in NAMES:
         p.cli("os", "install", packages / n)
     p.start()
     try:
         p.components_ready()
         before_today = p.until("/sin90/today")
-        rc, _ = p.cli("documents", "import", sample)
+        rc, _ = p.doc("import", sample)
         docs = []
         for _ in range(150):
             docs = listed(p)
@@ -268,7 +275,7 @@ def upgrade(work, bins, old, packages, sample):
         case("C2 0.7.1 打开同一个数据目录，两个组件就绪", p.components_ready())
         now = listed(p)
         case("C3 文档编号和标题不变", [(d["document_id"], d["title"]) for d in now] == [(d["document_id"], d["title"]) for d in docs])
-        case("C4 升级后正文可读", docs and "Agent24 acceptance" in p.cli("documents", "text", docs[0]["document_id"], 1, "--json")[1])
+        case("C4 升级后正文可读", docs and "Agent24 acceptance" in p.doc("text", docs[0]["document_id"], 1, "--json")[1])
         case("C5 Sin90 今天页可读", p.until("/sin90/today")[0] == 200)
         rc, out = p.cli("os", "list")
         case("C6 启用状态不变", rc == 0 and all(n in out for n in NAMES))
@@ -278,14 +285,14 @@ def upgrade(work, bins, old, packages, sample):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__)
-    a.add_argument("--bins", type=Path, required=True, help="0.7.1 的 agent24、agent24d 所在目录")
+    a.add_argument("--bins", type=Path, required=True, help="0.7.1 的 agent24、agent24d、agent24-documents-client 所在目录")
     a.add_argument("--old", type=Path, required=True, help="0.7.0 的二进制目录")
     a.add_argument("--resources", type=Path, required=True, help="已签名正式包的 Contents/Resources（取 sin90-module、documents-module）")
     a.add_argument("--version", default="0.7.1")
     args = a.parse_args()
     with tempfile.TemporaryDirectory(prefix="a24-071-") as work:
         work = os.path.realpath(work)
-        v = {b: subprocess.run([args.bins / b, "--version"], capture_output=True, text=True).stdout.strip() for b in ("agent24", "agent24d")}
+        v = {b: subprocess.run([args.bins / b, "--version"], capture_output=True, text=True).stdout.strip() for b in ("agent24", "agent24d", "agent24-documents-client")}
         case("V1 版本号", all(x.endswith(args.version) for x in v.values()), str(v))
         packages = Path(work) / "pkg"
         packages.mkdir()

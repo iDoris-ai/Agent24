@@ -265,16 +265,7 @@ pub async fn serve(
     };
     crate::component_activation::spawn_after_ready(&host, warmup_store, cancel.clone());
     // Lock-run components start by their declared `start`, never before this line.
-    // SW-4 migration (SW-7 removes it): a resident process the previous release
-    // recorded under the user's home is stopped first, off the ready path.
-    let legacy_home = (!ephemeral).then(|| std::env::var_os("HOME")).flatten();
-    let after_ready_cancel = cancel.clone();
-    tokio::spawn(async move {
-        if let Some(home) = legacy_home {
-            crate::legacy_resident_stop::stop_previous(std::path::Path::new(&home)).await;
-        }
-        crate::component_lifecycle::spawn_after_ready(&scheduled_components, after_ready_cancel);
-    });
+    crate::component_lifecycle::spawn_after_ready(&scheduled_components, cancel.clone());
     // After the ready line. Awaiting the probe here would hold startup on the
     // embedding server (cold load, or a connection that never answers).
     if let (Some(backfill), Some(model_router)) = (embed_backfill, model_router) {

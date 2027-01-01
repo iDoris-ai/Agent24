@@ -159,6 +159,23 @@ pub(crate) fn kernel_consent_operations(name: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// What the compiled-in catalog of `name` grants the package in `dir`. Only a
+/// package holding that reserved identity gets anything: the identity's origin
+/// is the directory named after the id (COMPONENT-SPEC-v1 甲.4), so a package
+/// elsewhere that declares the name, or any package without a compiled-in
+/// catalog, gets nothing. What an installed package declares itself is never
+/// read here.
+pub(crate) fn compiled_host_grants(name: &str, dir: &std::path::Path) -> HostGrants {
+    if dir.file_name().and_then(|file| file.to_str()) != Some(name) {
+        return HostGrants::default();
+    }
+    package_catalog::PackageCatalog::embedded(name)
+        .map(|catalog| catalog.host_grants())
+        .unwrap_or_default()
+}
+
+pub(crate) use package_catalog::HostGrants;
+
 /// The reserved domain packages whose catalog is compiled into the daemon
 /// (COMPONENT-SPEC-v1 甲.4): a `Package` reservation in the identity directory
 /// plus an entry `has_catalog` finds. Each gets the row [`package_item`] builds.

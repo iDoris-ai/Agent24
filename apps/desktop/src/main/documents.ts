@@ -1,6 +1,6 @@
 // Documenting OS desktop channel (ADR-DOC-01 D5): `window.agent24.documents.*`.
 // The renderer names an operation, never a path. Main runs it through
-// `agent24 documents request` (documents-cli.ts), where each operation maps
+// `agent24-documents-client request` (documents-cli.ts), where each operation maps
 // to a fixed route under /api/v1/documents and every id is checked against
 // its pattern first; it does not go through the generic `backendProxy`.
 
@@ -38,7 +38,7 @@ export function documentsCall(
   } catch {
     return Promise.resolve(fail(400, 'invalid_request', 'not an allowed documents operation'))
   }
-  const args = ['documents', 'request', '--host-stdin', '--json']
+  const args = ['request', '--host-stdin', '--json']
   return retryDocumentsWrite(
     () => runDocumentsCli(args, { request: req }, endpoint, () => {}, run, bin),
     delegation,

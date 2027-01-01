@@ -1069,6 +1069,7 @@ mod tests {
             extra_read_dir: None,
             callback_sock: &dir.join("cb.sock"),
             trampoline: &trampoline,
+            office_pipe: false,
             listener: g.http_listener,
             http_path: g.http_path,
         })

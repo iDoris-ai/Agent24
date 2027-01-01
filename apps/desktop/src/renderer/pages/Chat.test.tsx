@@ -714,14 +714,25 @@ describe('ChatPage with Knowledge', () => {
     expect(mockBackendProxy).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: '/api/v1/runs', body: { prompt: `${KNOWLEDGE_HINT}\nsecond`, session_id: 's1', thinking: 'direct', ...knowledgeBody('second', 'first') } }))
   })
 
-  // M1 (General/PM 11-21): the line under the answer is the daemon's record
-  // of the run's document writes, never the answer's words.
+  // M1 (General/PM 11-21): the line under the answer is the run's trajectory
+  // record of its document writes, never the answer's words.
   it.each([
-    ['nothing made', { attempted: true, jobs: [] }, /这次没有改动文档/],
-    ['a document made', { attempted: true, jobs: ['job_1'] }, /已生成：《合同-链接与脚注（修改）》/],
+    ['nothing made', [
+      { role: 'assistant', content: null, tool_calls: [{ id: 'b', name: 'documents.patch', arguments: '{}' }], tool_call_id: null },
+      { role: 'tool', content: 'denied by policy: denied by user: 【未完成】…', tool_calls: [], tool_call_id: 'b' },
+    ], /这次没有改动文档/],
+    ['a document made', [
+      { role: 'assistant', content: null, tool_calls: [{ id: 'b', name: 'documents.patch', arguments: '{"document_id": "doc_A"}' }], tool_call_id: null },
+      { role: 'tool', content: '{"kind":"completed","payload":{"job_id":"job_1","kind":"import","status":"queued"}}', tool_calls: [], tool_call_id: 'b' },
+    ], /已生成：《合同-链接与脚注（修改）》/],
     // General 0.6.94: A made, B refused: B is said too, by its title.
-    ['one made, one not', { attempted: true, jobs: ['job_1'], failed: ['doc_B'] }, /没能修改：《合同-公式修订分页.docx》/],
-  ])('a reply whose run asked for a document write says what came of it: %s', async (_case, documents, line) => {
+    ['one made, one not', [
+      { role: 'assistant', content: null, tool_calls: [{ id: 'b', name: 'documents.patch', arguments: '{"document_id": "doc_A"}' }], tool_call_id: null },
+      { role: 'tool', content: '{"kind":"completed","payload":{"job_id":"job_1","kind":"import","status":"queued"}}', tool_calls: [], tool_call_id: 'b' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c', name: 'documents.patch', arguments: '{"document_id": "doc_B"}' }], tool_call_id: null },
+      { role: 'tool', content: '{"kind":"completed","payload":{"written":false,"reason":"anchor_mismatch"}}', tool_calls: [], tool_call_id: 'c' },
+    ], /没能修改：《合同-公式修订分页.docx》/],
+  ])('a reply whose run asked for a document write says what came of it: %s', async (_case, messages, line) => {
     const request = vi.fn(async (req: { op: string; documentId?: string }) => req.op === 'job'
       ? { ok: true, data: { job_id: 'job_1', status: 'succeeded', result: { document_id: 'doc_new' } } }
       : req.documentId === 'doc_B'
@@ -739,8 +750,9 @@ describe('ChatPage with Knowledge', () => {
     mockBackendProxy.mockImplementation(async (req: { method: string; path: string }) => {
       if (req.path === '/api/v1/sessions') return { ok: true, status: 201, data: { id: 's1' } }
       if (req.method === 'POST' && req.path === '/api/v1/runs') return { ok: true, status: 201, data: { id: 'r_patch' } }
+      if (req.path === '/api/v1/runs/r_patch/trajectory') return { ok: true, status: 200, data: { messages } }
       // 0.6.82: the model said it saved a document whatever came of it.
-      return { ok: true, status: 200, data: { status: 'completed', output: { text: '已保存为新文档《合同-修订版.docx》' }, documents } }
+      return { ok: true, status: 200, data: { status: 'completed', output: { text: '已保存为新文档《合同-修订版.docx》' } } }
     })
     render(<ChatPage />)
     const textarea = screen.getByPlaceholderText(/输入消息/)
@@ -748,6 +760,42 @@ describe('ChatPage with Knowledge', () => {
     fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
     await waitFor(() => expect(screen.getByText('已保存为新文档《合同-修订版.docx》')).toBeInTheDocument(), { timeout: 3000 })
     await waitFor(() => expect(screen.getByText(line)).toBeInTheDocument(), { timeout: 3000 })
+  })
+
+  // PR #2446 B1: a form answer that says 已生成 must not be painted 「这次没有改动文档」
+  // when the trajectory could not be read. null (read, no write) still is.
+  it.each([
+    ['500', { ok: false, status: 500, data: null }],
+    ['payload_too_large', { ok: false, status: 413, data: { error: { code: 'payload_too_large', message: 'too big' } } }],
+  ])('a form answer that says 已生成 does not say the document was unchanged when the trajectory is %s', async (_name, trajectory) => {
+    const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    const docs = [
+      { document_id: 'doc_01M679KMY6D75P0EZACBS95JYI', title: '个人信息.docx', media_type: DOCX, head_revision: 1, created_at: '2026-11-20T01:00:00.000Z' },
+      { document_id: 'doc_01M679KMY6D75P0EZACBS95JYF', title: '入职登记表.docx', media_type: DOCX, head_revision: 1, created_at: '2026-11-20T01:00:00.000Z' },
+    ]
+    const request = vi.fn(async (req: { op: string; documentId?: string }) => req.op === 'list'
+      ? { ok: true, data: { documents: docs, next_cursor: null } }
+      : req.op === 'fields'
+        ? { ok: true, data: { document_id: req.documentId, revision: 1, fields: [{ name: '部门', count: 1 }] } }
+        : { ok: false, error: { code: 'x', message: 'x' } })
+    const agentAccess = vi.fn().mockResolvedValue({ enabled: true, until: '2026-12-23T00:00:00.000Z', ok: true })
+    Object.defineProperty(window, 'agent24', {
+      value: { backendProxy: aside(mockBackendProxy), documents: { request, agentAccess } },
+      writable: true,
+      configurable: true,
+    })
+    mockBackendProxy.mockImplementation(async (req: { method: string; path: string }) => {
+      if (req.path === '/api/v1/sessions') return { ok: true, status: 201, data: { id: 's1' } }
+      if (req.method === 'POST' && req.path === '/api/v1/runs') return { ok: true, status: 201, data: { id: 'r_fill' } }
+      if (req.path.endsWith('/trajectory')) return trajectory
+      return { ok: true, status: 200, data: { status: 'completed', output: { text: '已生成《入职登记表》。' } } }
+    })
+    render(<ChatPage />)
+    const textarea = screen.getByPlaceholderText(/输入消息/)
+    fireEvent.change(textarea, { target: { value: '把这张入职登记表填一下，资料在《个人信息.docx》里' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    await waitFor(() => expect(screen.getByText('已生成《入职登记表》。')).toBeInTheDocument(), { timeout: 3000 })
+    expect(screen.queryByText(/这次没有改动文档/)).not.toBeInTheDocument()
   })
 
   // L6-F2 (General, 0.6.105): the App names the document a delete is for. Two

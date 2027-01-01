@@ -1,10 +1,6 @@
-//! The client side of the Documenting OS routes (`/api/v1/documents`), shared
-//! by the `agent24` CLI and the desktop, which runs `agent24 documents import`
-//! instead of keeping its own copy (AGENTS.md: the CLI and the desktop share
-//! their business logic). How the requests travel is the caller's
-//! [`Transport`]; what to send, when to send it again and what the replies
-//! mean is here, once. The desktop's other document operations
-//! (`window.agent24.documents.request`) are here too ([`ops`]).
+//! The desktop uses the module's client binary for both file imports and
+//! document operations. The host owns authentication, while [`Transport`]
+//! carries the requests constructed here.
 
 pub mod http;
 pub mod import;

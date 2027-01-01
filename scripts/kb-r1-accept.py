@@ -6,7 +6,8 @@
 
 Cases: docs/agent/KB-R1-ACCEPTANCE.md. Each bin dir holds `agent24d`,
 `agent24` and `agent24-documents` (`cargo build -p agent24d -p agent24-cli
--p agent24-documents`); --enroll-new holds the release head's `agent24d`
+-p agent24-documents`); --new also needs `-p agent24-documents-client`.
+--enroll-new holds the release head's `agent24d`
 built with `--features test-enrollment` (W7, service mode: the test build
 takes an unsigned peer as the identity AGENT24_TEST_ENROLL_IDENTIFIER names
 and answers presence with AGENT24_TEST_PRESENCE). Every daemon and CLI call
@@ -55,6 +56,8 @@ for d in (OLD, NEW):
     for b in ("agent24d", "agent24"):
         if not os.access(os.path.join(d, b), os.X_OK):
             sys.exit(f"missing binary: {os.path.join(d, b)}")
+if not os.access(os.path.join(NEW, "agent24-documents-client"), os.X_OK):
+    sys.exit(f"missing binary: {os.path.join(NEW, 'agent24-documents-client')}")
 if not os.access(os.path.join(ENROLL_NEW, "agent24d"), os.X_OK):
     sys.exit(f"missing binary: {os.path.join(ENROLL_NEW, 'agent24d')}")
 REAL = os.path.realpath(os.path.join(os.environ.get("HOME", "/nonexistent"), ".agent24"))
@@ -460,7 +463,7 @@ def install_documents(bin_dir, data):
 
 
 def documents_request(bin_dir, data, daemon, request, token=None, timeout=90):
-    """`agent24 documents request --host-stdin --json` the desktop's way
+    """`agent24-documents-client request --host-stdin --json` the desktop's way
     (apps/desktop/src/main/documents-cli.ts): the daemon's address, the token
     and the request on stdin, none of them in argv. The token is the
     daemon's own unless one is given. (exit code, the last stdout line as
@@ -468,7 +471,7 @@ def documents_request(bin_dir, data, daemon, request, token=None, timeout=90):
     body = {"base": f"http://127.0.0.1:{daemon.port}",
             "token": daemon.token if token is None else token, "request": request}
     try:
-        out = subprocess.run([os.path.join(bin_dir, "agent24"), "documents", "request", "--host-stdin", "--json"],
+        out = subprocess.run([os.path.join(bin_dir, "agent24-documents-client"), "request", "--host-stdin", "--json"],
                              input=json.dumps(body).encode(), env=env_for(data), cwd=data,
                              capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -771,7 +774,7 @@ def case_w6():
             return
         code, answer, waited = documents_ready(NEW, data, host)
         ok, status, err = result_of(answer)
-        check("W6a", "桌面的方式（CLI `--host-stdin` 带宿主凭据）问 documents 模块，能答",
+        check("W6a", "桌面的方式（文档客户端 `--host-stdin` 带宿主凭据）问 documents 模块，能答",
               code == 0 and ok is True and status == 200 and waited <= MODULE_READY_TIMEOUT,
               f"退出 {code}，{status} {err or ''}，等了 {waited:.1f} 秒")
         code, answer = documents_request(NEW, data, host, {"op": "list"})
@@ -798,7 +801,7 @@ def case_w6():
         if not old.port:
             check("W6r", "对照：main 桌面方式起的 daemon 就绪", False, "没有 ready 行")
             return
-        code, answer, waited = documents_ready(OLD, data, old)
+        code, answer, waited = documents_ready(NEW, data, old)
         ok, status, err = result_of(answer)
         check("W6r", "对照：main 的桌面方式（legacy daemon）同样能答",
               code == 0 and ok is True and status == 200 and waited <= MODULE_READY_TIMEOUT,
