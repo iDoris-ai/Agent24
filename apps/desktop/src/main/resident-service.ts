@@ -35,12 +35,13 @@ function semver(v: string | null): [number, number, number, string | null] | nul
   return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] ?? null] : null
 }
 
-/** Only a newer bundled version: never an older daemon over a store a newer
+/** A newer bundle or the same version with a stale plist: never an older daemon over a store a newer
  * one migrated (PR-Daemon B5a B1); an unknown version is never a reason. */
-export function upgradeNeeded(bundled: string | null, running: string | null): boolean {
+export function upgradeNeeded(bundled: string | null, running: string | null, plistStale = false): boolean {
   const b = semver(bundled)
   const r = semver(running)
   if (!b || !r) return false
+  if (bundled === running) return plistStale
   for (const i of [0, 1, 2] as const) if (b[i] !== r[i]) return b[i] > r[i]
   return b[3] === null && r[3] !== null
 }
@@ -138,10 +139,31 @@ export function bootstrapService(uid: number, plist: string, run: typeof execFil
   })
 }
 
+/** The CLI that may check and refresh the plist, or null when this app runs
+ * from a disk image or a translocated copy: its resource paths are gone once
+ * it quits, so they must never be written into the service's plist. */
+export function plistCli(bundle: string | null, cli: string): string | null {
+  return bundle === null ? null : cli
+}
+
+/** Only the bundled CLI knows how to render the service install snapshot. */
+export function servicePlist(cli: string, action: 'check' | 'refresh', run: typeof execFile = execFile): Promise<boolean> {
+  const args = ['service', 'plist']
+  if (action === 'refresh') args.push('--refresh')
+  return new Promise((resolve, reject) => {
+    run(cli, args, { timeout: 10_000 }, (err, stdout) => {
+      if (err) reject(err)
+      else resolve(stdout.trim() === 'stale')
+    })
+  })
+}
+
 /** U1: what the launchd upgrade needs besides `UpgradeDeps`. */
 export interface LaunchdUpgrade {
   uid: number
   plist: string
+  /** `plistCli`: null leaves the installed plist as it is. */
+  cli: string | null
   /** The installed copy launchd runs, and the bundled file it is made from. */
   dest: string
   src: string
@@ -201,6 +223,13 @@ export function upgradeServiceByLaunchd(deps: UpgradeDeps, o: LaunchdUpgrade): P
       }
     }
     try { await deps.between?.() } catch { /* reported by the work itself */ }
+    if (o.cli !== null) {
+      try {
+        await servicePlist(o.cli, 'refresh', o.run)
+      } catch (err) {
+        console.warn('[service] plist refresh failed, starting with the previous plist', err)
+      }
+    }
     if (await start()) return { ok: true, copied }
     if (!copied || !putBack()) return { ok: false, stage: 'rollback', code: 'rollback_failed' }
     // bootstrap may have loaded the job that then failed: out again, then the old file in.
@@ -368,6 +397,7 @@ export class ServiceUpgrader {
   constructor(private readonly deps: {
     bundled: () => string | null
     running: () => string | null
+    plistStale?: () => boolean
     /** The LaunchAgent's plist is there: kickstart restarts that job only (Codex B5a C2). */
     installed: () => boolean
     pid: () => number | null
@@ -379,16 +409,20 @@ export class ServiceUpgrader {
     now?: () => number
   }) {}
 
+  private needed(): boolean {
+    return upgradeNeeded(this.deps.bundled(), this.deps.running(), !this.tried && this.deps.plistStale?.())
+  }
+
   /** Wait for any automatic upgrade before offering a separate module restart. */
   due(): boolean {
-    return this.running || (!this.tried && this.deps.installed() && upgradeNeeded(this.deps.bundled(), this.deps.running()))
+    return this.running || (!this.tried && this.deps.installed() && this.needed())
   }
 
   tick(): void {
     const now = (this.deps.now ?? Date.now)()
     const pid = this.deps.pid()
     if (this.tried || this.running || now < this.retryAt || pid === null || !this.deps.ready()) return
-    if (!this.deps.installed() || !upgradeNeeded(this.deps.bundled(), this.deps.running())) return
+    if (!this.deps.installed() || !this.needed()) return
     this.running = true
     this.attempts++
     void this.deps.run(pid).then(
@@ -410,7 +444,7 @@ export class ServiceUpgrader {
   hint(modulesPending = false): UpgradeHint {
     if (modulesPending && !this.due()) return { kind: 'module_update' }
     if (this.failed !== null) return { kind: 'failed', code: this.failed }
-    return upgradeNeeded(this.deps.bundled(), this.deps.running()) ? { kind: 'needed' } : null
+    return this.needed() ? { kind: 'needed' } : null
   }
 }
 
