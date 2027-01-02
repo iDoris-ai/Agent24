@@ -18,6 +18,12 @@
 //! #1954 F1), matches nothing and keeps `External`. Every other tool of every
 //! module, and the listed module's own writes, keep `External`.
 //!
+//! The catalog's other host grant, the sandbox's office pipe (`domain.rs`),
+//! hangs on the same check ([`verified_host_grants`]): a package that is not
+//! the bundled program gets neither. The pipe is decided once, when the
+//! package is mounted; every restart of that mount reuses the supervisor's
+//! `ModuleSpec` and does not re-run this check.
+//!
 //! A read still needs its grant, as any module tool does: resources, expiry
 //! and the package's artifact identity are checked at each call
 //! (K1-6a-G §2.2), so a package swapped while the daemon runs has no grant.
@@ -28,14 +34,26 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// This app's `Contents/Resources`, beside this daemon at
-/// `Contents/Resources/backend/agent24d`. None when this daemon does not run
-/// from an app bundle (a copy, a dev build): then nothing is first-party and
-/// every tool keeps `External`.
+/// This app's `Contents/Resources`: beside this daemon at
+/// `Contents/Resources/backend/agent24d`, or, for the service-mode copy in
+/// the data directory, the one `service install` recorded
+/// ([`agent24_os_packages::bundled::installer_resources_dir`]). The copy's own parent is
+/// user-writable and never serves as the reference. None for a dev build:
+/// then nothing is first-party and every tool keeps `External`.
 #[must_use]
 pub fn app_resources() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    Some(exe.parent()?.parent()?.to_path_buf())
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.canonicalize().ok());
+    resources_for(
+        exe.as_deref(),
+        std::env::var_os(agent24_os_packages::bundled::BUNDLED_RESOURCES_ENV),
+    )
+}
+
+/// [`app_resources`] for an executable and a recorded directory.
+fn resources_for(exe: Option<&Path>, recorded: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    agent24_os_packages::bundled::installer_resources_from(exe, recorded)
 }
 
 fn sha256(path: &Path) -> Option<[u8; 32]> {
@@ -74,47 +92,63 @@ pub fn is_bundled(
 }
 
 /// The `(module, tool)` pairs that are first-party reads for package
-/// `module` in `package_dir`, started by `spawn`: the compiled-in catalog's
-/// grant for it, checked against this app's bundle.
+/// `module` in `package_dir`, started by `spawn`: the reads of
+/// [`verified_host_grants`].
 #[must_use]
 pub fn for_package(
     module: &str,
     package_dir: &Path,
     spawn: Option<&agent24_domain::SpawnCommand>,
 ) -> HashSet<(String, String)> {
-    let grants = crate::component_routes::compiled_host_grants(module, package_dir);
-    let Some((program, tools)) = grants.reads.as_ref() else {
-        return HashSet::new();
-    };
-    host_reads(
-        module,
-        spawn.map(|spawn| (package_dir, spawn)),
-        Some((program.as_path(), tools.as_slice())),
-        app_resources().as_deref(),
-    )
+    reads_of(module, &verified_host_grants(module, package_dir, spawn))
 }
 
-/// The `(module, tool)` pairs `reads` lists (the bundled program relative to
-/// `resources`, and the operations), when the package at `package_dir`
-/// started by `spawn` runs that very program. Empty for no package, no spawn,
-/// no listed reads, or no app bundle.
+/// What the compiled-in catalog of `module` grants the package in
+/// `package_dir` started by `spawn`, checked against this app's bundle. Every
+/// host grant of a catalog (its reads and its sandbox openings) hangs on this
+/// one check, so a package that is not the bundled program gets none of them.
 #[must_use]
-pub fn host_reads(
+pub(crate) fn verified_host_grants(
     module: &str,
-    package: Option<(&Path, &agent24_domain::SpawnCommand)>,
-    reads: Option<(&Path, &[String])>,
+    package_dir: &Path,
+    spawn: Option<&agent24_domain::SpawnCommand>,
+) -> crate::component_routes::HostGrants {
+    verified(module, package_dir, spawn, app_resources().as_deref())
+}
+
+/// [`verified_host_grants`] against `resources`: the catalog's grants only
+/// when the package holds the reserved identity and runs, with no arguments,
+/// the very program the catalog names in `resources`. The bundled program is
+/// the only thing that identifies the module, so a catalog without one grants
+/// nothing.
+fn verified(
+    module: &str,
+    package_dir: &Path,
+    spawn: Option<&agent24_domain::SpawnCommand>,
     resources: Option<&Path>,
-) -> HashSet<(String, String)> {
-    let (Some((dir, spawn)), Some((program, tools)), Some(resources)) = (package, reads, resources)
+) -> crate::component_routes::HostGrants {
+    let grants = crate::component_routes::compiled_host_grants(module, package_dir);
+    let (Some(spawn), Some((program, _)), Some(resources)) =
+        (spawn, grants.reads.as_ref(), resources)
     else {
-        return HashSet::new();
+        return crate::component_routes::HostGrants::default();
     };
     let bundled = resources.join(program);
-    if !bundled.is_file() || !is_bundled(dir, spawn, &bundled) {
-        return HashSet::new();
+    if bundled.is_file() && is_bundled(package_dir, spawn, &bundled) {
+        grants
+    } else {
+        crate::component_routes::HostGrants::default()
     }
-    tools
+}
+
+fn reads_of(
+    module: &str,
+    grants: &crate::component_routes::HostGrants,
+) -> HashSet<(String, String)> {
+    grants
+        .reads
         .iter()
+        .flat_map(|(_, tools)| tools.iter())
         .map(|tool| (module.to_owned(), tool.clone()))
         .collect()
 }
@@ -170,13 +204,11 @@ mod tests {
         package: Option<(&Path, &SpawnCommand)>,
         resources: Option<&Path>,
     ) -> HashSet<(String, String)> {
-        let (program, tools) = compiled();
-        host_reads(
-            "documents",
-            package,
-            Some((program.as_path(), tools.as_slice())),
-            resources,
-        )
+        let (dir, spawn) = match package {
+            Some((dir, spawn)) => (dir, Some(spawn)),
+            None => (Path::new("/nonexistent/documents"), None),
+        };
+        reads_of("documents", &verified("documents", dir, spawn, resources))
     }
 
     #[test]
@@ -257,7 +289,8 @@ mod tests {
     fn only_the_reserved_package_with_a_compiled_catalog_has_host_reads() {
         let reserved =
             crate::component_routes::compiled_host_grants("documents", Path::new("/p/documents"));
-        // The same grant opens the sandbox for the office pipe (`domain.rs`).
+        // The catalog also opens the office pipe, once verified
+        // (`verified_host_grants`, used by `domain.rs`).
         assert!(reserved.office_pipe);
         let (program, tools) = reserved.reads.unwrap();
         assert_eq!(program, Path::new("documents-module/bin/agent24-documents"));
@@ -293,5 +326,86 @@ mod tests {
         package(&elsewhere, &[(PROGRAM, b"the program this app ships")]);
         assert!(for_package("documents", &elsewhere, Some(&spawn(PROGRAM, &[]))).is_empty());
         assert!(for_package("elsewhere", &elsewhere, Some(&spawn(PROGRAM, &[]))).is_empty());
+    }
+
+    /// One verification decides both host grants: the office pipe is never
+    /// given to a package that does not get the reads, and the other way round.
+    #[test]
+    fn both_host_grants_need_the_same_verified_bundled_program() {
+        let root = tempfile::tempdir().unwrap();
+        let shipped = bundle(root.path());
+        let both = |dir: &Path, name: &str, spawn: &SpawnCommand| {
+            let grants = verified(name, dir, Some(spawn), Some(&shipped));
+            (grants.office_pipe, reads_of(name, &grants).len())
+        };
+
+        // The real bundled instance: both.
+        let real = root.path().join("real/documents");
+        package(&real, &[(PROGRAM, b"the program this app ships")]);
+        assert_eq!(both(&real, "documents", &spawn(PROGRAM, &[])), (true, 6));
+
+        // The reserved directory name, another program: neither.
+        let other = root.path().join("other/documents");
+        package(&other, &[(PROGRAM, b"a third party's program")]);
+        assert_eq!(both(&other, "documents", &spawn(PROGRAM, &[])), (false, 0));
+
+        // The real program, started with arguments: neither.
+        assert_eq!(
+            both(&real, "documents", &spawn(PROGRAM, &["--other"])),
+            (false, 0)
+        );
+
+        // The real program under any other name: neither.
+        let renamed = root.path().join("renamed/notes");
+        package(&renamed, &[(PROGRAM, b"the program this app ships")]);
+        assert_eq!(both(&renamed, "notes", &spawn(PROGRAM, &[])), (false, 0));
+        assert_eq!(
+            both(&renamed, "documents", &spawn(PROGRAM, &[])),
+            (false, 0)
+        );
+
+        // No spawn, or no app bundle (a dev build): neither.
+        let grants = verified("documents", &real, None, Some(&shipped));
+        assert_eq!(grants, crate::component_routes::HostGrants::default());
+        let grants = verified("documents", &real, Some(&spawn(PROGRAM, &[])), None);
+        assert_eq!(grants, crate::component_routes::HostGrants::default());
+        // This test binary is not inside an app bundle, so the entry point the
+        // mount uses grants nothing either.
+        assert_eq!(
+            verified_host_grants("documents", &real, Some(&spawn(PROGRAM, &[]))),
+            crate::component_routes::HostGrants::default()
+        );
+    }
+
+    /// Service mode runs a copy of the daemon at `<data>/bin/agent24d`; the
+    /// app's resources are the directory `service install` recorded, never
+    /// the copy's own (user-writable) parent. The real bundled instance gets
+    /// both grants there.
+    #[test]
+    fn the_service_mode_copy_checks_against_the_recorded_app_resources() {
+        let root = tempfile::tempdir().unwrap();
+        let shipped = bundle(root.path());
+        let data = root.path().join("data");
+        std::fs::create_dir_all(data.join("bin")).unwrap();
+        let exe = data.join("bin/agent24d");
+        std::fs::write(&exe, b"daemon copy").unwrap();
+        let resources = resources_for(Some(&exe), Some(shipped.clone().into_os_string()));
+        assert_eq!(resources.as_deref(), Some(shipped.as_path()));
+        let real = data.join("packages/documents");
+        package(&real, &[(PROGRAM, b"the program this app ships")]);
+        let grants = verified(
+            "documents",
+            &real,
+            Some(&spawn(PROGRAM, &[])),
+            resources.as_deref(),
+        );
+        assert!(grants.office_pipe);
+        assert_eq!(reads_of("documents", &grants).len(), 6);
+        // The copy's parent is not the app's resources.
+        let grants = verified("documents", &real, Some(&spawn(PROGRAM, &[])), Some(&data));
+        assert_eq!(grants, crate::component_routes::HostGrants::default());
+        // Without a recorded directory the copy has no app resources: its
+        // grandparent, the data directory, is not one.
+        assert_eq!(resources_for(Some(&exe), None), None);
     }
 }
