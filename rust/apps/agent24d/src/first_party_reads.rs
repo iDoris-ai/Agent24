@@ -37,7 +37,7 @@ use sha2::{Digest, Sha256};
 /// This app's `Contents/Resources`: beside this daemon at
 /// `Contents/Resources/backend/agent24d`, or, for the service-mode copy in
 /// the data directory, the one `service install` recorded
-/// ([`crate::late_adopt::installer_resources_dir`]). The copy's own parent is
+/// ([`agent24_os_packages::bundled::installer_resources_dir`]). The copy's own parent is
 /// user-writable and never serves as the reference. None for a dev build:
 /// then nothing is first-party and every tool keeps `External`.
 #[must_use]
@@ -47,13 +47,13 @@ pub fn app_resources() -> Option<PathBuf> {
         .and_then(|path| path.canonicalize().ok());
     resources_for(
         exe.as_deref(),
-        std::env::var_os(crate::late_adopt::BUNDLED_RESOURCES_ENV),
+        std::env::var_os(agent24_os_packages::bundled::BUNDLED_RESOURCES_ENV),
     )
 }
 
 /// [`app_resources`] for an executable and a recorded directory.
 fn resources_for(exe: Option<&Path>, recorded: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    crate::late_adopt::installer_resources_from(exe, recorded)
+    agent24_os_packages::bundled::installer_resources_from(exe, recorded)
 }
 
 fn sha256(path: &Path) -> Option<[u8; 32]> {
