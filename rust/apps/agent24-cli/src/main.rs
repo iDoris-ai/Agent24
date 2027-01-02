@@ -897,6 +897,7 @@ fn parse_ready_state(value: &serde_json::Value, pid: u32) -> Result<DaemonState,
         auth_mode,
         protocol_version,
         enroll_endpoint: value["enroll_endpoint"].as_str().map(str::to_owned),
+        host_child: value.get("product_host_token").is_some(),
         startup_state: None,
     };
     state
@@ -952,17 +953,46 @@ fn start_failure(line: &serde_json::Value) -> SpawnError {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn cli_can_enroll() -> bool {
+    // Both ends belong to this process. Use the same kernel audit token and
+    // running-code checks as the endpoint, which still verifies every client.
+    let Ok((socket, _peer)) = std::os::unix::net::UnixStream::pair() else {
+        return false;
+    };
+    let Ok(token) = agent24_os_proc::peer_audit_token(&socket) else {
+        return false;
+    };
+    agent24_os_proc::verify_code_identity(
+        token,
+        agent24_os_proc::DEVELOPER_ID_TEAM_ID,
+        agent24_os_proc::ENROLL_IDENTIFIERS,
+    )
+    .is_ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn cli_can_enroll() -> bool {
+    false
+}
+
+fn daemon_args(ephemeral: bool, can_enroll: impl FnOnce() -> bool) -> Vec<&'static str> {
+    let mut args = vec!["serve", "--port", "0", "--auth-mode"];
+    if !ephemeral && can_enroll() {
+        args.extend(["capabilities", "--enroll-endpoint"]);
+    } else {
+        args.push("legacy-single-token");
+        if ephemeral {
+            args.push("--ephemeral");
+        }
+    }
+    args
+}
+
 async fn spawn_daemon(ephemeral: bool) -> Result<(DaemonState, tokio::process::Child), SpawnError> {
     let bin = agent24d_binary();
     let mut cmd = tokio::process::Command::new(&bin);
-    // Explicit: `serve` now defaults to capability mode with the enrolment
-    // endpoint, and an --ephemeral daemon must name its mode.
-    let mut args = vec!["serve", "--port", "0", "--auth-mode", "legacy-single-token"];
-    if ephemeral {
-        // Private instance: no singleton lock, no discovery file
-        args.push("--ephemeral");
-    }
-    cmd.args(&args)
+    cmd.args(daemon_args(ephemeral, cli_can_enroll))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         // Ephemeral children die with the CLI no matter which return path runs
@@ -973,6 +1003,12 @@ async fn spawn_daemon(ephemeral: bool) -> Result<(DaemonState, tokio::process::C
         .spawn()
         .map_err(|e| format!("failed to spawn {bin}: {e}"))?;
     let state = wait_daemon_ready(&mut child, Duration::from_secs(15)).await?;
+    // The child's stderr is discarded. Report only an actual new legacy start.
+    if state.auth_mode == state_file::AuthMode::LegacySingleToken {
+        eprintln!(
+            "agent24d: legacy single-token mode: write operations need no delegation; for testing only"
+        );
+    }
     Ok((state, child))
 }
 
@@ -3066,7 +3102,7 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
     if let Some(done) = os_local(&action).await {
         return done;
     }
-    let ep = match attach_only().await {
+    let ep = match attach_only_with_enrollment(true).await {
         Ok(Some(ep)) => ep,
         // A daemon that answered on the wrong protocol is not "not running".
         // Enable/disable must fail with that error and must not PATCH it.
@@ -3089,7 +3125,8 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
             return Err(hint);
         }
     };
-    let req = match &action {
+    use reqwest::Method;
+    let (method, path, body) = match &action {
         // Handled before the daemon lookup above; see `os_local`.
         OsAction::Install { .. } | OsAction::Uninstall { .. } => unreachable!(),
         // Handled at the top of this function, before it ever reaches here.
@@ -3101,21 +3138,19 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
         | OsAction::Consent { .. }
         | OsAction::Adopt { .. }
         | OsAction::BundledInstall { .. } => unreachable!(),
-        OsAction::TrustedTeams => bearer(
-            &ep,
-            client().get(format!("{}/api/v1/os/trusted-teams", ep.base)),
-        ),
-        OsAction::List => bearer(&ep, client().get(format!("{}/api/v1/os", ep.base))),
+        OsAction::TrustedTeams => (Method::GET, "/api/v1/os/trusted-teams".to_owned(), None),
+        OsAction::List => (Method::GET, "/api/v1/os".to_owned(), None),
         OsAction::Enable { name } | OsAction::Disable { name } => {
             let enabled = matches!(action, OsAction::Enable { .. });
-            bearer(&ep, client().patch(format!("{}/api/v1/os/{name}", ep.base)))
-                .json(&agent24_protocol::DomainOsUpdate { enabled })
+            let body = serde_json::to_vec(&agent24_protocol::DomainOsUpdate { enabled })
+                .map_err(|e| e.to_string())?;
+            (Method::PATCH, format!("/api/v1/os/{name}"), Some(body))
         }
     };
-    let out = match req.timeout(Duration::from_secs(10)).send().await {
-        Ok(res) if res.status().is_success() => {
+    let out = match send_elevating(&ep, method, &path, body, Duration::from_secs(10), true).await {
+        Ok(res) if res.status.is_success() => {
             if matches!(action, OsAction::TrustedTeams) {
-                let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+                let body: serde_json::Value = res.json().await?;
                 for team in body["teams"]
                     .as_array()
                     .ok_or("invalid trusted teams response")?
@@ -3131,8 +3166,7 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
                     );
                 }
             } else {
-                let body: agent24_protocol::DomainOsList =
-                    res.json().await.map_err(|e| e.to_string())?;
+                let body: agent24_protocol::DomainOsList = res.json().await?;
                 print_os(&body);
             }
             Ok(())
@@ -3140,15 +3174,15 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
         // Surface the daemon's own message: for a bad name it names the modules
         // that DO exist, which is the whole point of asking the daemon.
         Ok(res) => {
-            let status = res.status();
-            let body: serde_json::Value = res.json().await.unwrap_or_default();
+            let status = res.status;
+            let body = res.json_value().await;
             Err(if body["error"]["message"].as_str().is_some() {
                 daemon_error_line(&body)
             } else {
                 format!("daemon returned {status}")
             })
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e.parts().1),
     };
     finish(ep).await;
     out
@@ -4596,10 +4630,9 @@ async fn cmd_daemon(action: DaemonAction) -> Result<(), String> {
                     // daemon that stalls mid-response must not hang `status`
                     // (review of SHUT-1c, round 2).
                     if state.auth_mode.is_capabilities() {
-                        // C1 (General 11-20): the shutdown report needs the
-                        // host's own token, which the app keeps; nothing is
-                        // wrong, so nothing alarming is printed.
-                        println!("  (started by the Agent24 app or its background service)");
+                        // The shutdown report requires host authority. A CLI
+                        // can also start this mode, so don't infer its owner.
+                        println!("{}", service_mode_line(&state));
                     } else {
                         match client()
                             .get(format!("{base}/api/v1/shutdown"))
@@ -4640,31 +4673,36 @@ async fn cmd_daemon(action: DaemonAction) -> Result<(), String> {
         },
         DaemonAction::Stop => match state_file::read_live() {
             Some(state) => {
-                if state.auth_mode.is_capabilities() {
-                    // M5 B1: the one the service runs — launchd's process
-                    // for the job is daemon.json's — is stopped through
-                    // launchd (Codex B1 C6, R2 C1); any other, such as one a
-                    // desktop runs, is its host's to stop.
-                    if service::service_pid() != Some(state.pid) {
+                let ep = if state.auth_mode.is_capabilities() {
+                    if service::service_pid() == Some(state.pid) {
+                        service::stop_service_daemon()?;
+                        return wait_for_stop(&state).await;
+                    }
+                    // A desktop child can publish an enrolment socket too.
+                    if state.host_child || state.enroll_endpoint.is_none() {
                         return Err(HOST_AUTHORITY_UNAVAILABLE.to_owned());
                     }
-                    service::stop_service_daemon()?;
-                    return wait_for_stop(&state).await;
-                }
-                // Authenticated shutdown: the bearer token proves this is OUR
-                // daemon — a reused pid of an unrelated process can never be
-                // hit (review B6)
-                let base = format!("http://127.0.0.1:{}", state.port);
-                let res = client()
-                    .post(format!("{base}/api/v1/shutdown"))
-                    .bearer_auth(host_token(&state).map_err(|e| e.to_owned())?)
-                    .timeout(Duration::from_secs(5))
-                    .send()
-                    .await;
+                    attach_only_from(&state, true)
+                        .await?
+                        .ok_or_else(|| HOST_AUTHORITY_UNAVAILABLE.to_owned())?
+                } else {
+                    endpoint_from_state(state.clone())?
+                };
+                // Authenticate the discovered daemon. Never signal a possibly reused pid.
+                let res = send_elevating(
+                    &ep,
+                    reqwest::Method::POST,
+                    "/api/v1/shutdown",
+                    None,
+                    Duration::from_secs(5),
+                    false,
+                )
+                .await;
                 match res {
-                    Ok(r) if r.status().is_success() => wait_for_stop(&state).await,
-                    Ok(r) => Err(format!("daemon refused shutdown: {}", r.status())),
-                    Err(_) => Err(format!(
+                    Ok(r) if r.status.is_success() => wait_for_stop(&state).await,
+                    Ok(r) => Err(format!("daemon refused shutdown: {}", r.status)),
+                    Err(SendError::Enroll(e)) => Err(format!("{}: {}", e.code, e.message)),
+                    Err(SendError::Http(_)) => Err(format!(
                         "daemon not responding on port {} — if it is truly gone, remove ~/.agent24/daemon.json",
                         state.port
                     )),
@@ -4958,6 +4996,7 @@ mod tests {
             auth_mode,
             protocol_version: None,
             enroll_endpoint: enroll_endpoint.map(str::to_owned),
+            host_child: false,
             startup_state: None,
         };
         assert_eq!(
@@ -5803,6 +5842,46 @@ mod tests {
         assert_eq!(v["outcomes"][0]["label"]["answer"], true);
     }
 
+    #[test]
+    fn daemon_args_enrollable_cli_opens_enrolment() {
+        assert_eq!(
+            daemon_args(false, || true),
+            [
+                "serve",
+                "--port",
+                "0",
+                "--auth-mode",
+                "capabilities",
+                "--enroll-endpoint"
+            ]
+        );
+    }
+
+    #[test]
+    fn daemon_args_unenrollable_cli_explicitly_uses_legacy() {
+        assert_eq!(
+            daemon_args(false, || false),
+            ["serve", "--port", "0", "--auth-mode", "legacy-single-token"]
+        );
+    }
+
+    #[test]
+    fn daemon_args_ephemeral_skips_identity_and_never_enrolls() {
+        assert_eq!(
+            daemon_args(true, || panic!(
+                "ephemeral startup must skip identity checks"
+            )),
+            [
+                "serve",
+                "--port",
+                "0",
+                "--auth-mode",
+                "legacy-single-token",
+                "--ephemeral"
+            ]
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn ready_timeout_reaps_the_unready_daemon() {
@@ -6085,9 +6164,12 @@ mod tests {
     fn capability_ready_line_never_mints_a_host_token() {
         let ready = serde_json::json!({
             "type": "ready", "port": 8080, "version": "v",
-            "auth_mode": "capabilities", "generation": "gen-1"
+            "auth_mode": "capabilities", "generation": "gen-1",
+            "enroll_endpoint": "/d/enroll.sock"
         });
         let state = parse_ready_state(&ready, 7).unwrap();
+        assert_eq!(state.enroll_endpoint.as_deref(), Some("/d/enroll.sock"));
+        assert_eq!(state.generation, "gen-1");
         assert!(state.token.is_empty());
         assert_eq!(
             host_token(&state),

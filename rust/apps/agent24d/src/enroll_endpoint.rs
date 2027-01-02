@@ -31,7 +31,6 @@ const MAX_CONCURRENT: usize = 8;
 const MAX_BRIDGES: usize = 32;
 // Frozen code-signing allowlist from design D5; filenames are not identities.
 const TEAM_ID: &str = agent24_os_proc::DEVELOPER_ID_TEAM_ID;
-const IDENTIFIERS: &[&str] = &["ai.idoris.agent24", "agent24", "agent24d"];
 
 use crate::enroll_api::*;
 use std::sync::Arc;
@@ -62,7 +61,7 @@ impl IdentityVerifier for SystemIdentityVerifier {
         let identity = agent24_os_proc::verify_code_identity(
             audit_token.ok_or(EnrollErrorCode::IdentityRejected)?,
             TEAM_ID,
-            IDENTIFIERS,
+            agent24_os_proc::ENROLL_IDENTIFIERS,
         )
         .map_err(|_| EnrollErrorCode::IdentityRejected)?;
         Ok(VerifiedIdentity {

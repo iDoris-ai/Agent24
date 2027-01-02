@@ -55,6 +55,9 @@ pub struct DaemonState {
     /// credential; absent for legacy daemons and for older files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enroll_endpoint: Option<String>,
+    /// A parent owns this daemon over stdio even though it also accepts enrolment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_child: bool,
     /// `"docked"` while the daemon runs only the migration-guard diagnostics
     /// (CORE-5 D6); absent for a normal daemon. Never a credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,6 +82,7 @@ impl DaemonState {
             auth_mode: AuthMode::LegacySingleToken,
             protocol_version: Some(crate::PROTOCOL_VERSION),
             enroll_endpoint: None,
+            host_child: false,
             startup_state: None,
         };
         state.validate().map(|()| state)
@@ -101,6 +105,7 @@ impl DaemonState {
             auth_mode: AuthMode::Capabilities,
             protocol_version: Some(crate::PROTOCOL_VERSION),
             enroll_endpoint: None,
+            host_child: false,
             startup_state: None,
         };
         state.validate().map(|()| state)
@@ -571,6 +576,7 @@ mod tests {
             auth_mode: AuthMode::Capabilities,
             protocol_version: Some(crate::PROTOCOL_VERSION),
             enroll_endpoint: None,
+            host_child: false,
             startup_state: None,
         };
         assert!(with_token.validate().is_err());
@@ -583,6 +589,7 @@ mod tests {
             auth_mode: AuthMode::LegacySingleToken,
             protocol_version: None,
             enroll_endpoint: None,
+            host_child: false,
             startup_state: None,
         };
         assert!(without_token.validate().is_err());
