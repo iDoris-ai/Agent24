@@ -688,10 +688,17 @@ describe('three columns (VI V1.1)', () => {
   it('tells main the theme, so the window material follows it', async () => {
     const setUiTheme = vi.fn(() => Promise.resolve())
     Object.assign(window.agent24, { setUiTheme })
+    localStorage.removeItem('agent24.theme')
+    const first = await act(async () => render(<App />))
+    expect(setUiTheme).toHaveBeenLastCalledWith('light')
+    fireEvent.click(screen.getByTitle('切换夜间模式'))
+    expect(setUiTheme).toHaveBeenLastCalledWith('dark')
+    // The choice outlives the window: the next launch starts from it.
+    first.unmount()
+    setUiTheme.mockClear()
     await act(async () => { render(<App />) })
     expect(setUiTheme).toHaveBeenLastCalledWith('dark')
-    fireEvent.click(screen.getByTitle('切换白天模式'))
-    expect(setUiTheme).toHaveBeenLastCalledWith('light')
+    localStorage.removeItem('agent24.theme')
   })
 
   it('is see-through only where the window has a material (macOS)', async () => {
