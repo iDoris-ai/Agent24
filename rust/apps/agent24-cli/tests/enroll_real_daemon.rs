@@ -1282,3 +1282,44 @@ fn stamp(unix: i64) -> String {
     let second = sod % 60;
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
+
+#[test]
+fn default_sandbox_denies_shell_mach_and_home_but_allows_data() {
+    use agent24_os_packages::test_support;
+    use std::fs;
+
+    let home = Arc::new(tempfile::tempdir_in("/tmp").unwrap());
+    let dir = home.path();
+    fs::write(dir.join("probe-input"), "readable outside sandbox").unwrap();
+    let pkg = dir.join("pkg");
+    fs::create_dir(&pkg).unwrap();
+    fs::write(pkg.join("domain-os.yml"), include_str!("support/probe.yml")).unwrap();
+    test_support::compile_c(&pkg, "bin/launch", include_str!("support/probe.c")).unwrap();
+    test_support::seal(&pkg, &["bin/launch"]).unwrap();
+    let install = signature_command::clear_command(env!("CARGO_BIN_EXE_agent24"))
+        .env("HOME", dir)
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .args(["os", "install", "--dev", "--yes"])
+        .arg(&pkg)
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "{:?}", cli_text(&install));
+
+    let host = Host::start_in(
+        home.clone(),
+        daemon_binary(),
+        "",
+        &[],
+        "--host-bootstrap-stdio",
+    );
+    let (status, body) = host.request_raw("POST", "/api/v1/probe/run", &host.token, "");
+    assert_eq!(status, 200, "{body}");
+    // EPERM for exec and read, BOOTSTRAP_NOT_PRIVILEGED for lookup.
+    let results: Value = serde_json::from_str(&body).unwrap();
+    eprintln!("POST /probe/run {status} {results}");
+    assert_eq!(results, json!({"exec":1, "mach":1100, "home":1, "data":0}));
+    assert_eq!(
+        fs::read_to_string(dir.join(".agent24/os/probe/output")).unwrap(),
+        "ok"
+    );
+}
