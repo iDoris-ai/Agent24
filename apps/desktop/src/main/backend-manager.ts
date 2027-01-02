@@ -19,6 +19,7 @@ import {
   protocolCompatibility,
   protocolVersionOf,
 } from './protocol-compatibility'
+import { LEGACY_LABEL } from './legacy-service.json'
 import { joinLiteral, readDaemonState, tryDataDir } from './data-dir'
 import { enrol, EnrolError, RENEW_EVERY_MS, type EnrolSession, type EnrolTarget } from './daemon-enroll'
 
@@ -573,10 +574,19 @@ function readyToken(ready: ReadyLine, authMode: DaemonAuthMode): string {
   return legacy && typeof ready.token === 'string' ? ready.token : ''
 }
 
-/** Mirrors `agent24-cli`'s `service::plist_path()`. */
-export function launchAgentPlistExists(): boolean {
+function hasLaunchAgent(label: string): boolean {
   const home = process.env['HOME']
-  return home !== undefined && fs.existsSync(path.join(home, 'Library', 'LaunchAgents', 'ai.auraai.agent24.plist'))
+  return home !== undefined && fs.existsSync(path.join(home, 'Library', 'LaunchAgents', `${label}.plist`))
+}
+
+/** Only the current plist can skip installation. The CLI retires the old job. */
+export function currentLaunchAgentPlistExists(): boolean {
+  return hasLaunchAgent('ai.idoris.agent24')
+}
+
+/** Avoid spawning over either service while a pre-rename install is being replaced. */
+export function launchAgentPlistExists(): boolean {
+  return currentLaunchAgentPlistExists() || hasLaunchAgent(LEGACY_LABEL)
 }
 
 async function fetchWithToken(endpoint: BackendEndpoint, route: string, token: string, method = 'GET'): Promise<Response | null> {

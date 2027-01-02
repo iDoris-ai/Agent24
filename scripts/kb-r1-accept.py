@@ -340,7 +340,7 @@ class ServiceDaemon:
     for the signature check (IDENTIFIER) and for the person at the desk
     (PRESENCE: allow or deny)."""
 
-    def __init__(self, data, presence, identifier="ai.auraai.agent24"):
+    def __init__(self, data, presence, identifier="ai.idoris.agent24"):
         os.makedirs(data, exist_ok=True)
         self.data = data
         self.log_path = data + ".serve.log"

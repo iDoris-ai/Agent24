@@ -100,8 +100,8 @@ pub enum PresenceOutcome { Allowed, Denied, Unavailable, TimedOut }
   - legacy 模式不绑定 `enroll.sock`。
 - **握手**：
   - daemon 照常先发 `challenge`。桌面回 `hello`，比令牌连接多一个 `"role":"presence"`。不带 `role` 的是令牌连接；`role` 取其他值得 `bad_frame`。
-  - daemon 照令牌连接的办法核对代码签名和 audit token，另外要求 identifier **恰好**是 `ai.auraai.agent24`。CLI 的 `agent24`、`agent24d` 都会得到 `identity_rejected`。
-  - 通过后 daemon 回 `{"v":1,"op":"presence_ready","identity":{"kind":"macos_seccode","identifier":"ai.auraai.agent24"}}`。**不签发令牌**，帧里没有 `token`、`http_port`、`expires_in`。
+  - daemon 照令牌连接的办法核对代码签名和 audit token，另外要求 identifier **恰好**是 `ai.idoris.agent24`。CLI 的 `agent24`、`agent24d` 都会得到 `identity_rejected`。
+  - 通过后 daemon 回 `{"v":1,"op":"presence_ready","identity":{"kind":"macos_seccode","identifier":"ai.idoris.agent24"}}`。**不签发令牌**，帧里没有 `token`、`http_port`、`expires_in`。
 - **同一时刻只有一条**：
   - 已有在场连接、而且它的对端进程还活着（audit token 仍然有效），新连接得到 `presence_conflict`。
   - 对端已经退出、但 daemon 还没读到 EOF 时，新连接直接接替。旧连接的挑战结算为 `Unavailable`，旧连接随后关闭。
@@ -163,7 +163,7 @@ pub enum PresenceOutcome { Allowed, Denied, Unavailable, TimedOut }
 - **已知局限**：文字按第一次被拒时 daemon 查到的数据生成。到批准执行之前，审批或日程如果在别处被改了，grant 仍按 method、path、body 绑定，handler 照常复验状态，但框里的文字可能略旧。
 - **测试开关**（只在 `--features test-enrollment` 下编译，release 构建是 `compile_error`）：
   - `AGENT24_TEST_PRESENCE=allow|deny`：放行未签名身份，**并且**把提供者换成固定答复。
-  - `AGENT24_TEST_UNSIGNED=1`：只放行未签名身份，提供者不换，挑战照常经在场连接下发。配合 `AGENT24_TEST_ENROLL_IDENTIFIER=ai.auraai.agent24`，构建机上未签名的桌面也能走完「挑战 → 原生框 → 应答」。
+  - `AGENT24_TEST_UNSIGNED=1`：只放行未签名身份，提供者不换，挑战照常经在场连接下发。配合 `AGENT24_TEST_ENROLL_IDENTIFIER=ai.idoris.agent24`，构建机上未签名的桌面也能走完「挑战 → 原生框 → 应答」。
 
 ### 3.5 路由等级
 
@@ -173,7 +173,7 @@ pub enum PresenceOutcome { Allowed, Denied, Unavailable, TimedOut }
 
 | 片 | 内容 | 依赖 | 派给 |
 |---|---|---|---|
-| S1 2c-mac | 新 crate `agent24-os-proc`（默认 deny unsafe，仅窄封装允许）：`proc_pidpath`、进程启动时间、accept 时用 `LOCAL_PEERTOKEN` 捕获 audit token，SecCode 用 `kSecGuestAttributeAudit` 校验，签名 flags 必须含 runtime；requirement `anchor apple generic and certificate leaf[subject.OU] = "HYAP444FN9"` + identifier ∈ {`ai.auraai.agent24`,`agent24`,`agent24d`}，且 SecCode 路径与 `proc_pidpath` 一致；非 macOS 返回 `Unsupported`。`enroll_endpoint.rs`：§3.1 的 hello/challenge/身份/前后复核，签发经 `TokenIssuer` trait（S2 实现，S1 用测试桩） | — | mini Codex |
+| S1 2c-mac | 新 crate `agent24-os-proc`（默认 deny unsafe，仅窄封装允许）：`proc_pidpath`、进程启动时间、accept 时用 `LOCAL_PEERTOKEN` 捕获 audit token，SecCode 用 `kSecGuestAttributeAudit` 校验，签名 flags 必须含 runtime；requirement `anchor apple generic and certificate leaf[subject.OU] = "HYAP444FN9"` + identifier ∈ {`ai.idoris.agent24`,`agent24`,`agent24d`}，且 SecCode 路径与 `proc_pidpath` 一致；非 macOS 返回 `Unsupported`。`enroll_endpoint.rs`：§3.1 的 hello/challenge/身份/前后复核，签发经 `TokenIssuer` trait（S2 实现，S1 用测试桩） | — | mini Codex |
 | S2 2b-min | FirstPartyShell 令牌（claims：pid、start_time、audit token、身份摘要、tier、generation；TTL 3600（单调时钟）；内存只存摘要）；HTTP 校验接入 route_policy；D4 提升授权（挑战 60 s、授权 60 s、原子消费、并发最多一成功）；`PresenceProvider` trait 与 elevate/renew 处理；§10 R1 模块委托记录 | S1 接口 | mini Codex |
 | S3 2d-desktop | §3.4 两条路由与挑战队列；桌面主进程长轮询 + 原生确认框（三语）；backendProxy 拒绝 `/presence/` | S2 trait | 本机 Sonnet |
 | S4 2f-CLI | CLI：capabilities 模式发现 enroll_endpoint → 登记 → 带令牌请求；收到 `presence_required` 时在同一连接 elevate，stderr 打印等待提示，拿到 grant 后重试一次；`os attach add --json` 输出形状不变（A3 §3.6）；错误码映射 `presence_denied`/`presence_unavailable` 进 `--json` 错误体 | §3.1/§3.2 | 本机 Sonnet |

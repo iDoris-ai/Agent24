@@ -89,6 +89,7 @@ function BackendOffline({ failure, reasonOpen, onToggleReason, onRetry }: {
 }
 
 // VI-04: the macOS traffic lights sit over the sidebar's top-left (hiddenInset).
+const THEME_STORAGE_KEY = 'agent24.theme'
 const isMacPlatform = (): boolean => typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac')
 
 export function App({ rememberPage = false, backendReady = true, startup = null }: {
@@ -154,7 +155,10 @@ function AppShell({ backendReady, startup }: {
   const [version, setVersion] = useState<string>('')
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [searching, setSearching] = useState(false)
-  const [darkMode, setDarkMode] = useState(true)
+  // Light unless the user chose dark; the choice is kept across launches and upgrades.
+  const [darkMode, setDarkMode] = useState(() => {
+    try { return globalThis.localStorage?.getItem(THEME_STORAGE_KEY) === 'dark' } catch { return false }
+  })
   // Domain-OS modules actually mounted (state==='mounted') in the daemon (`GET /api/v1/os`) — the Home card.
   const [osModuleCount, setOsModuleCount] = useState(0)
   const [daemonDefaultModel, setDaemonDefaultModel] = useState<string | null>(null)
@@ -180,7 +184,10 @@ function AppShell({ backendReady, startup }: {
   const { back, forward } = useNavigation({ page, mac })
   // The window's material takes the page's theme; the page is see-through
   // only where the window has a material.
-  useEffect(() => { void window.agent24.setUiTheme?.(darkMode ? 'dark' : 'light') }, [darkMode])
+  useEffect(() => {
+    void window.agent24.setUiTheme?.(darkMode ? 'dark' : 'light')
+    try { globalThis.localStorage?.setItem(THEME_STORAGE_KEY, darkMode ? 'dark' : 'light') } catch { /* not kept; still applies now */ }
+  }, [darkMode])
   useEffect(() => {
     if (!mac) return
     document.documentElement.classList.add('glass-window')

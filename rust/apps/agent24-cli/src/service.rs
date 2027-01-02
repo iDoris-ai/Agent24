@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 /// launchd job label; matches the desktop bundle's appId.
-pub const LABEL: &str = "ai.auraai.agent24";
+pub const LABEL: &str = "ai.idoris.agent24";
 
 /// Best-effort mirror of desktop service consent, shared with the packaged app.
 pub fn write_resident_consent(answer: &str) -> Result<(), String> {
@@ -38,10 +38,18 @@ fn keeps_consent(value: Option<&str>) -> bool {
 }
 
 fn write_resident_consent_at(file: &Path, answer: &str, at: &str) -> Result<(), String> {
+    let bytes = serde_json::to_vec(&serde_json::json!({"version": 2, "answer": answer, "at": at}))
+        .map_err(|e| e.to_string())?;
+    write_private_file(file, "resident-consent", &bytes)
+}
+
+/// Replace only after the owner-only file is complete. A failed refresh must
+/// leave launchd a usable old plist to bootstrap.
+fn write_private_file(file: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let dir = file.parent().ok_or("consent path has no parent")?;
+    let dir = file.parent().ok_or("file has no parent")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let temp = dir.join(format!(".resident-consent.{}.tmp", std::process::id()));
+    let temp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&temp);
     let result = (|| {
         let mut opts = std::fs::OpenOptions::new();
@@ -52,9 +60,7 @@ fn write_resident_consent_at(file: &Path, answer: &str, at: &str) -> Result<(), 
             opts.mode(0o600);
         }
         let mut f = opts.open(&temp)?;
-        let bytes =
-            serde_json::to_vec(&serde_json::json!({"version": 2, "answer": answer, "at": at}))?;
-        f.write_all(&bytes)?;
+        f.write_all(bytes)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -70,7 +76,7 @@ fn write_resident_consent_at(file: &Path, answer: &str, at: &str) -> Result<(), 
     Ok(())
 }
 
-/// `~/Library/LaunchAgents/ai.auraai.agent24.plist`
+/// `~/Library/LaunchAgents/ai.idoris.agent24.plist`
 pub fn plist_path() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| plist_path_in(Path::new(&h)))
 }
@@ -438,8 +444,8 @@ fn uid() -> u32 {
 }
 
 /// `launchctl bootout` the job if loaded. Not-loaded is success, not an error.
-fn bootout_if_loaded() {
-    let target = format!("gui/{}/{LABEL}", uid());
+fn bootout_if_loaded(label: &str) {
+    let target = format!("gui/{}/{label}", uid());
     let _ = launchctl(&["bootout", &target]);
 }
 
@@ -456,7 +462,11 @@ const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(EXIT_TIMEO
 /// `pid = N`. None when the job is not loaded, or is loaded with no process
 /// (between the runs of one that keeps exiting).
 pub fn service_pid() -> Option<u32> {
-    let out = launchctl(&["print", &format!("gui/{}/{LABEL}", uid())]).ok()?;
+    job_pid_for_label(LABEL)
+}
+
+fn job_pid_for_label(label: &str) -> Option<u32> {
+    let out = launchctl(&["print", &format!("gui/{}/{label}", uid())]).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -501,13 +511,28 @@ pub fn wait_until_exited(pid: u32, budget: std::time::Duration) -> Result<(), St
 /// `launchctl bootout`, then wait until the process that job was running has
 /// exited. No loaded job, or a loaded job with no process, returns at once.
 /// Same path for `install` and `uninstall`.
-fn unload_and_wait() -> Result<(), String> {
-    let running = service_pid();
-    bootout_if_loaded();
+fn unload_and_wait(label: &str) -> Result<(), String> {
+    let running = job_pid_for_label(label);
+    bootout_if_loaded(label);
     if let Some(pid) = running {
         wait_until_exited(pid, STOP_WAIT)?;
     }
     Ok(())
+}
+
+/// The label before the rename to iDoris. Only this handoff reads it: an install
+/// or uninstall takes the old job and its plist away. Remove once upgrades from
+/// versions up to 0.8.0 are retired.
+const LEGACY_LABEL: &str = "ai.auraai.agent24";
+
+fn unload_services(plist: &Path) -> Result<(), String> {
+    let legacy = LEGACY_LABEL;
+    let old = plist.with_file_name(format!("{legacy}.plist"));
+    if old.exists() {
+        unload_and_wait(legacy)?;
+        remove_if_there(&old)?;
+    }
+    unload_and_wait(LABEL)
 }
 
 /// M5 B1: stops the daemon the service runs, as `agent24 daemon stop` does a
@@ -583,33 +608,139 @@ fn secure_log_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Everything `install` puts on disk, idempotently: logs dir 0700 and log files
-/// 0600 (tightening ones an older install left loose), then the plist rewritten
-/// from the current template (so an old install gains service mode, M5 B1) and
-/// kept owner-only because the captured env can include `OMLX_API_KEY`.
+fn log_paths(logs: &Path) -> [PathBuf; 2] {
+    [logs.join("agent24d.out.log"), logs.join("agent24d.err.log")]
+}
+
+fn service_plist(copy: &Path, logs: &Path, env: &[(String, String)]) -> String {
+    let [out, err] = log_paths(logs);
+    render_plist(copy, &out, &err, env)
+}
+
+fn write_plist(plist: &Path, body: &str) -> Result<(), String> {
+    write_private_file(plist, LABEL, body.as_bytes())
+        .map_err(|e| format!("writing {}: {e}", plist.display()))
+}
+
 fn write_install_files(
-    exec: &Path,
+    copy: &Path,
     plist: &Path,
-    out_log: &Path,
-    err_log: &Path,
+    logs: &Path,
     env: &[(String, String)],
 ) -> Result<(), String> {
-    if let Some(dir) = out_log.parent() {
-        prepare_log_files(dir, &[out_log, err_log])?;
-    }
-    if let Some(parent) = plist.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("creating {}: {e}", parent.display()))?;
-    }
-    let body = render_plist(exec, out_log, err_log, env);
-    std::fs::write(plist, body).map_err(|e| format!("writing {}: {e}", plist.display()))?;
-    #[cfg(unix)]
+    let [out, err] = log_paths(logs);
+    prepare_log_files(logs, &[&out, &err])?;
+    write_plist(plist, &service_plist(copy, logs, env))
+}
+
+/// Only the packaged desktop's resource paths (main.ts, app.whenReady) follow
+/// the app on upgrade. Also accept the old iDoris name when explicitly supplied.
+/// Everything else, including PATH, belongs to the original install environment.
+const APP_RESOURCE_VARS: [&str; 3] = [
+    "AGENT24_BUNDLED_COMPONENTS",
+    "AGENT24_BUNDLED_RESOURCES",
+    "AGENT24_IDORIS_BUNDLE",
+];
+
+/// Read one text node emitted by render_plist. Decode ampersands last so
+/// literal entity names survive, and reject unknown entities or nested markup.
+fn plist_text(input: &mut &str, open: &str, close: &str) -> Option<String> {
+    let (raw, rest) = input.strip_prefix(open)?.split_once(close)?;
+    let value = raw
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    *input = rest;
+    (xml_escape(&value) == raw).then_some(value)
+}
+
+/// Recognize our job while allowing older daemon paths, flags and launchd
+/// settings. An absent environment is valid only at the template's log section.
+fn installed_env(body: &str) -> Option<Vec<(String, String)>> {
+    let (header, mut job) = body.split_once("    <key>ProgramArguments</key>\n    <array>\n")?;
+    if !header.starts_with("<?xml version=\"1.0\"")
+        || !header.ends_with(&format!(
+            "<plist version=\"1.0\">\n<dict>\n    <key>Label</key>\n    <string>{LABEL}</string>\n"
+        ))
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(plist, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("securing {}: {e}", plist.display()))?;
+        return None;
     }
-    Ok(())
+    plist_text(&mut job, "        <string>", "</string>\n")?;
+    job = job.strip_prefix("        <string>serve</string>\n")?;
+    while job.starts_with("        <string>") {
+        plist_text(&mut job, "        <string>", "</string>\n")?;
+    }
+    let mut tail = job.strip_prefix(concat!(
+        "    </array>\n    <key>RunAtLoad</key>\n    <true/>\n",
+        "    <key>KeepAlive</key>\n    <dict>\n",
+        "        <key>SuccessfulExit</key>\n        <false/>\n    </dict>\n",
+    ))?;
+    for key in ["ThrottleInterval", "ExitTimeOut"] {
+        if let Some(rest) = tail.strip_prefix(&format!("    <key>{key}</key>\n")) {
+            tail = rest;
+            plist_text(&mut tail, "    <integer>", "</integer>\n")?
+                .parse::<u64>()
+                .ok()?;
+        }
+    }
+    tail = tail.strip_prefix("    <key>ProcessType</key>\n    <string>Background</string>\n")?;
+    let mut env = Vec::new();
+    if let Some(entries) = tail.strip_prefix("    <key>EnvironmentVariables</key>\n    <dict>\n") {
+        tail = entries;
+        while tail.starts_with("        <key>") {
+            let key = plist_text(&mut tail, "        <key>", "</key>\n")?;
+            let value = plist_text(&mut tail, "        <string>", "</string>\n")?;
+            env.push((key, value));
+        }
+        tail = tail.strip_prefix("    </dict>\n")?;
+    }
+    for key in ["StandardOutPath", "StandardErrorPath"] {
+        tail = tail.strip_prefix(&format!("    <key>{key}</key>\n"))?;
+        plist_text(&mut tail, "    <string>", "</string>\n")?;
+    }
+    (tail == "</dict>\n</plist>\n").then_some(env)
+}
+
+/// Check the installed snapshot without calling launchctl or changing consent.
+pub fn installed_plist_stale(refresh: bool) -> Result<bool, String> {
+    let plist = plist_path().ok_or("HOME not set")?;
+    let copy = daemon_copy_path().ok_or("HOME not set")?;
+    let logs = log_dir().ok_or("HOME not set")?;
+    sync_plist(&plist, &copy, &logs, refresh, |key| std::env::var(key).ok())
+}
+
+fn sync_plist(
+    plist: &Path,
+    copy: &Path,
+    logs: &Path,
+    refresh: bool,
+    current: impl Fn(&str) -> Option<String>,
+) -> Result<bool, String> {
+    let installed =
+        std::fs::read(plist).map_err(|e| format!("reading {}: {e}", plist.display()))?;
+    let Some(mut env) = std::str::from_utf8(&installed).ok().and_then(installed_env) else {
+        if refresh {
+            return Err(format!("unrecognized Agent24 plist: {}", plist.display()));
+        }
+        return Ok(false);
+    };
+    for key in APP_RESOURCE_VARS {
+        let Some(value) = current(key) else { continue };
+        if let Some((_, old)) = env.iter_mut().find(|(k, _)| k == key) {
+            *old = value;
+        } else {
+            env.push((key.to_owned(), value));
+        }
+    }
+    let expected = service_plist(copy, logs, &env);
+    let stale = installed != expected.as_bytes();
+    if stale && refresh {
+        write_plist(plist, &expected)?;
+        return Ok(false);
+    }
+    Ok(stale)
 }
 
 /// Install (or reinstall) the LaunchAgent and start it, running a copy of
@@ -632,19 +763,17 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
     // not by walking up to HOME or /tmp.
     agent24_protocol::data_dir::ensure_owner_only_dir(&data)
         .map_err(|e| format!("securing {}: {e}", data.display()))?;
-    let out_log = logs.join("agent24d.out.log");
-    let err_log = logs.join("agent24d.err.log");
     // Reinstall must unload the old job first, or launchd keeps running the
     // previous ProgramArguments and the new plist looks like it did nothing.
     // It also stops the old daemon, and its file is replaced only once it
     // has exited.
-    unload_and_wait()?;
+    unload_services(&plist)?;
     copy_daemon(exec, &copy)?;
     copy_sysauth_helper(exec, &copy)?;
     copy_cli(exec, &copy);
 
     let env = capture_env();
-    write_install_files(&copy, &plist, &out_log, &err_log, &env)?;
+    write_install_files(&copy, &plist, &logs, &env)?;
 
     let steps = install_launchctl_args(uid(), LABEL, &plist);
     // Best-effort. A disabled label refuses bootstrap; enable failing (the job
@@ -667,8 +796,9 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
 
 /// Stop and remove the LaunchAgent. Idempotent.
 pub fn uninstall() -> Result<(), String> {
-    unload_and_wait()?;
-    remove_if_there(&plist_path().ok_or("HOME not set")?)?;
+    let plist = plist_path().ok_or("HOME not set")?;
+    unload_services(&plist)?;
+    remove_if_there(&plist)?;
     let copy = daemon_copy_path().ok_or("HOME not set")?;
     remove_if_there(&copy.with_file_name(SYSAUTH_HELPER))?;
     remove_if_there(&copy)
@@ -700,7 +830,7 @@ pub fn service_installed() -> bool {
 /// so launchd still owns the process. Not installed: the manual pair.
 pub fn restart_command(service_installed: bool) -> &'static str {
     if service_installed {
-        "launchctl kickstart -k gui/$(id -u)/ai.auraai.agent24"
+        "launchctl kickstart -k gui/$(id -u)/ai.idoris.agent24"
     } else {
         "agent24 daemon stop && agent24 daemon start"
     }
@@ -752,7 +882,7 @@ mod tests {
             Path::new("/logs/err.log"),
             &[],
         );
-        assert!(p.contains("<string>ai.auraai.agent24</string>"));
+        assert!(p.contains("<string>ai.idoris.agent24</string>"));
         assert!(p.contains("<string>/opt/agent24d</string>"));
         // starts at login
         assert!(p.contains("<key>RunAtLoad</key>\n    <true/>"));
@@ -965,10 +1095,10 @@ mod tests {
 
     #[test]
     fn the_jobs_pid_is_its_own_line_not_a_nested_one() {
-        let print = "gui/501/ai.auraai.agent24 = {\n\tactive count = 1\n\tstate = running\n\
+        let print = "gui/501/ai.idoris.agent24 = {\n\tactive count = 1\n\tstate = running\n\
                      \tendpoints = {\n\t\tpid = 9\n\t}\n\tpid = 4242\n}\n";
         assert_eq!(job_pid(print), Some(4242));
-        let between_runs = "gui/501/ai.auraai.agent24 = {\n\tstate = not running\n\
+        let between_runs = "gui/501/ai.idoris.agent24 = {\n\tstate = not running\n\
                             \tendpoints = {\n\t\tpid = 9\n\t}\n}\n";
         assert_eq!(job_pid(between_runs), None);
     }
@@ -1134,10 +1264,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("a24-reinstall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let logs = root.join("logs");
-        let plist = root.join("LaunchAgents/ai.auraai.agent24.plist");
+        let plist = root.join("LaunchAgents/ai.idoris.agent24.plist");
         std::fs::create_dir_all(&logs).unwrap();
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
-        let (out, err) = (logs.join("o.log"), logs.join("e.log"));
+        let [out, err] = log_paths(&logs);
         // An install from before service mode: legacy flags, loose permissions.
         let old = render_plist(Path::new("/old/agent24d"), &out, &err, &[]).replace(
             "        <string>--auth-mode</string>\n        <string>capabilities</string>\n        <string>--enroll-endpoint</string>\n",
@@ -1158,7 +1288,7 @@ mod tests {
             "control: the old plist is not in service mode"
         );
 
-        write_install_files(Path::new("/new/agent24d"), &plist, &out, &err, &[]).unwrap();
+        write_install_files(Path::new("/new/agent24d"), &plist, &logs, &[]).unwrap();
 
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert!(service_mode(&plist));
@@ -1177,6 +1307,127 @@ mod tests {
         assert_eq!(mode(&out), 0o600);
         assert_eq!(mode(&err), 0o600);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn sync_with_env(
+        plist: &Path,
+        current: &[(&str, &str)],
+        refresh: bool,
+    ) -> Result<bool, String> {
+        let copy = Path::new("/daemon");
+        let logs = Path::new("/logs");
+        sync_plist(plist, copy, logs, refresh, |key| {
+            current
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    #[test]
+    fn plist_refresh_adds_resources_and_preserves_the_install_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let plist = plist_path_in(home.path());
+        let copy = Path::new("/daemon");
+        let logs = Path::new("/logs");
+        let mut env = vec![
+            ("PATH".into(), "/opt/R&D <beta>/bin:/usr/bin".into()),
+            ("OMLX_API_KEY".into(), "dummy&<>'\"&lt;".into()),
+        ];
+        let old = service_plist(copy, logs, &env);
+        write_plist(&plist, &old).unwrap();
+        let resources = "AGENT24_BUNDLED_RESOURCES";
+        let path = "/App/R&D <Resources>";
+        let finder = [("PATH", "/usr/bin"), (resources, path)];
+        assert!(sync_with_env(&plist, &finder, false).unwrap());
+        assert_eq!(std::fs::read_to_string(&plist).unwrap(), old);
+        assert!(!sync_with_env(&plist, &finder, true).unwrap());
+        env.push((resources.into(), path.into()));
+        assert_eq!(
+            std::fs::read_to_string(&plist).unwrap(),
+            service_plist(copy, logs, &env)
+        );
+        assert!(!sync_with_env(&plist, &finder, false).unwrap());
+    }
+
+    #[test]
+    fn plist_refresh_updates_only_supplied_app_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let plist = plist_path_in(home.path());
+        let components = "AGENT24_BUNDLED_COMPONENTS";
+        let legacy = "AGENT24_IDORIS_BUNDLE";
+        let mut env = [
+            (components.into(), "/old/components".into()),
+            (legacy.into(), "/old/idoris".into()),
+        ];
+        let render =
+            |env: &[(String, String)]| service_plist(Path::new("/daemon"), Path::new("/logs"), env);
+        write_plist(&plist, &render(&env)).unwrap();
+        for (i, (key, path)) in [(components, "/components"), (legacy, "/idoris")]
+            .into_iter()
+            .enumerate()
+        {
+            let current = [(key, path)];
+            assert!(sync_with_env(&plist, &current, false).unwrap());
+            sync_with_env(&plist, &current, true).unwrap();
+            env[i].1 = path.into();
+            assert_eq!(std::fs::read_to_string(&plist).unwrap(), render(&env));
+        }
+    }
+
+    #[test]
+    fn plist_refresh_still_updates_program_and_flags_without_an_env_block() {
+        let home = tempfile::tempdir().unwrap();
+        let plist = plist_path_in(home.path());
+        let fresh = service_plist(Path::new("/daemon"), Path::new("/logs"), &[]);
+        for old in [
+            fresh.replace("/daemon", "/old/daemon"),
+            fresh.replace("--enroll-endpoint", "--ready-omit-token"),
+            fresh.replace("<integer>10</integer>", "<integer>20</integer>"),
+        ] {
+            write_plist(&plist, &old).unwrap();
+            assert!(sync_with_env(&plist, &[], false).unwrap());
+            sync_with_env(&plist, &[], true).unwrap();
+            assert_eq!(std::fs::read_to_string(&plist).unwrap(), fresh);
+        }
+    }
+
+    #[test]
+    fn plist_ignores_shell_changes_and_absent_resource_vars() {
+        let home = tempfile::tempdir().unwrap();
+        let plist = plist_path_in(home.path());
+        let resources = "AGENT24_BUNDLED_RESOURCES";
+        let env = [
+            ("PATH".into(), "/opt/bin:/usr/bin".into()),
+            (resources.into(), "/App/Resources".into()),
+        ];
+        let old = service_plist(Path::new("/daemon"), Path::new("/logs"), &env);
+        write_plist(&plist, &old).unwrap();
+        let finder = [("PATH", "/usr/bin"), (resources, "/App/Resources")];
+        assert!(!sync_with_env(&plist, &finder, false).unwrap());
+        assert!(!sync_with_env(&plist, &[], false).unwrap());
+        assert!(!sync_with_env(&plist, &[], true).unwrap());
+        assert_eq!(std::fs::read_to_string(&plist).unwrap(), old);
+    }
+
+    #[test]
+    fn plist_check_skips_unrecognized_files_and_refresh_refuses_them() {
+        let home = tempfile::tempdir().unwrap();
+        let plist = plist_path_in(home.path());
+        let env = [("PATH".into(), "/opt/bin".into())];
+        let valid = service_plist(Path::new("/daemon"), Path::new("/logs"), &env);
+        for old in [
+            "not a plist".into(),
+            valid.replace(LABEL, "other.job"),
+            valid.replace("<integer>10</integer>", "<integer>10"),
+            valid.replace("<string>/opt/bin</string>", "<true/>"),
+            valid.replace("/opt/bin", "&unknown;"),
+        ] {
+            write_plist(&plist, &old).unwrap();
+            assert!(!sync_with_env(&plist, &[], false).unwrap());
+            assert!(sync_with_env(&plist, &[], true).is_err());
+            assert_eq!(std::fs::read_to_string(&plist).unwrap(), old);
+        }
     }
 
     #[test]
@@ -1470,13 +1721,13 @@ mod tests {
         let p = plist_path_in(Path::new("/Users/tester"));
         assert_eq!(
             p,
-            PathBuf::from("/Users/tester/Library/LaunchAgents/ai.auraai.agent24.plist")
+            PathBuf::from("/Users/tester/Library/LaunchAgents/ai.idoris.agent24.plist")
         );
     }
 
     #[test]
     fn install_enables_the_label_before_bootstrap() {
-        let plist = Path::new("/Users/tester/Library/LaunchAgents/ai.auraai.agent24.plist");
+        let plist = Path::new("/Users/tester/Library/LaunchAgents/ai.idoris.agent24.plist");
         let steps = install_launchctl_args(501, LABEL, plist);
         assert_eq!(
             steps[0],
@@ -1495,7 +1746,7 @@ mod tests {
     #[test]
     fn restart_command_kickstarts_an_installed_launch_agent() {
         let cmd = restart_command(true);
-        assert_eq!(cmd, "launchctl kickstart -k gui/$(id -u)/ai.auraai.agent24");
+        assert_eq!(cmd, "launchctl kickstart -k gui/$(id -u)/ai.idoris.agent24");
         assert!(
             !cmd.contains("daemon stop"),
             "an installed service must not be told to stop and start by hand: {cmd}"

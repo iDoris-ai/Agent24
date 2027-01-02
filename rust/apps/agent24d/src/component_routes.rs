@@ -169,7 +169,9 @@ pub(crate) fn kernel_consent_operations(name: &str) -> Vec<String> {
 /// is the directory named after the id (COMPONENT-SPEC-v1 甲.4), so a package
 /// elsewhere that declares the name, or any package without a compiled-in
 /// catalog, gets nothing. What an installed package declares itself is never
-/// read here.
+/// read here. The directory name alone does not show the package runs the
+/// program this app ships, so nothing grants from this directly: callers go
+/// through [`crate::first_party_reads::verified_host_grants`].
 pub(crate) fn compiled_host_grants(name: &str, dir: &std::path::Path) -> HostGrants {
     if dir.file_name().and_then(|file| file.to_str()) != Some(name) {
         return HostGrants::default();

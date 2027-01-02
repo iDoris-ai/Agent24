@@ -113,8 +113,8 @@ afterEach(() => resetMainLocaleForTest())
 describe('background service confirmation', () => {
   const box = (reason: string, kind: 'desktop' | 'cli' = 'desktop') => presenceDialogOptions(challenge({
     operation: 'shutdown',
-    requester: { identifier: 'ai.auraai.agent24', pid: 4242, kind },
-    summary: `ai.auraai.agent24 (the Agent24 app, pid 4242) wants to: restart the Agent24 background service to ${reason} (running work stops)`,
+    requester: { identifier: 'ai.idoris.agent24', pid: 4242, kind },
+    summary: `ai.idoris.agent24 (the Agent24 app, pid 4242) wants to: restart the Agent24 background service to ${reason} (running work stops)`,
   }), mt, ['documents'])
 
   it.each([
@@ -130,7 +130,7 @@ describe('background service confirmation', () => {
       expect(opts.message).toContain(label)
       expect(opts.detail).toContain(restart)
       expect(opts.detail).toContain(warning)
-      expect(opts.message + opts.detail).not.toMatch(/shutdown|pid|wants to|ai\.auraai/i)
+      expect(opts.message + opts.detail).not.toMatch(/shutdown|pid|wants to|ai\.idoris/i)
       expect(opts).toMatchObject({ defaultId: 1, cancelId: 1 })
     }
     const stop = box('update built-in modules', 'cli')
@@ -388,10 +388,10 @@ describe('presence poller', () => {
 describe('requesterLabel (Loop 4: who asks, as the daemon says)', () => {
   const t = ((key: string, vars?: Record<string, unknown>) => `${key}:${String(vars?.identifier ?? '')}`) as Parameters<typeof requesterLabel>[1]
   it('names the command line, the app, another program; an older daemon as before', () => {
-    expect(requesterLabel({ identifier: 'ai.auraai.agent24', pid: 1, kind: 'cli' }, t)).toBe('presence.requester.cli:ai.auraai.agent24')
-    expect(requesterLabel({ identifier: 'ai.auraai.agent24', pid: 1, kind: 'desktop' }, t)).toBe('presence.requester.desktop:ai.auraai.agent24')
+    expect(requesterLabel({ identifier: 'ai.idoris.agent24', pid: 1, kind: 'cli' }, t)).toBe('presence.requester.cli:ai.idoris.agent24')
+    expect(requesterLabel({ identifier: 'ai.idoris.agent24', pid: 1, kind: 'desktop' }, t)).toBe('presence.requester.desktop:ai.idoris.agent24')
     expect(requesterLabel({ identifier: 'x', pid: 1, kind: 'other' }, t)).toBe('presence.requester.other:x')
-    expect(requesterLabel({ identifier: 'ai.auraai.agent24', pid: 1 }, t)).toBe('ai.auraai.agent24')
+    expect(requesterLabel({ identifier: 'ai.idoris.agent24', pid: 1 }, t)).toBe('ai.idoris.agent24')
   })
   it('keeps the kind the daemon sent, and drops one it does not know', () => {
     expect(parseChallenge(challenge({ requester: { identifier: 'a', pid: 2, kind: 'cli' } }))?.requester).toEqual({ identifier: 'a', pid: 2, kind: 'cli' })

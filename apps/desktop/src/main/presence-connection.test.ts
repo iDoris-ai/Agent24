@@ -60,7 +60,7 @@ async function fakeDaemon(script: (peer: Peer, n: number) => Promise<void>) {
 async function handshake(peer: Peer): Promise<Record<string, unknown>> {
   peer.send({ op: 'challenge', nonce: NONCE })
   const hello = await peer.line()
-  peer.send({ op: PRESENCE.ready, identity: { kind: 'macos_seccode', identifier: 'ai.auraai.agent24' } })
+  peer.send({ op: PRESENCE.ready, identity: { kind: 'macos_seccode', identifier: 'ai.idoris.agent24' } })
   return hello
 }
 
@@ -72,7 +72,7 @@ const challenge = (over: Record<string, unknown> = {}) => ({
   method: 'POST',
   path: '/api/v1/approvals/apr_1',
   summary: 'Approve run run_1',
-  requester: { identifier: 'ai.auraai.agent24', pid: 42 },
+  requester: { identifier: 'ai.idoris.agent24', pid: 42 },
   expires_at: Math.floor(Date.now() / 1000) + 60,
   ...over,
 })
@@ -106,7 +106,7 @@ describe('presence connection (M5 B3, K-B3 frames)', () => {
     const asked: SocketChallenge[] = []
     connection(sock, async (c) => { asked.push(c); return 'allow' })
     await vi.waitFor(() => expect(answer).toEqual({ v: 1, op: PRESENCE.answer, challenge_id: 'ch1', nonce: 'n-ch1', decision: 'allow' }))
-    expect(asked[0]).toMatchObject({ challenge_id: 'ch1', method: 'POST', path: '/api/v1/approvals/apr_1', summary: 'Approve run run_1', requester: { identifier: 'ai.auraai.agent24', pid: 42 } })
+    expect(asked[0]).toMatchObject({ challenge_id: 'ch1', method: 'POST', path: '/api/v1/approvals/apr_1', summary: 'Approve run run_1', requester: { identifier: 'ai.idoris.agent24', pid: 42 } })
   })
 
   it('a late answer the daemon did not take (accepted:false) keeps the connection and is not answered again (R15)', async () => {

@@ -7,6 +7,8 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import {
+  currentLaunchAgentPlistExists,
+  launchAgentPlistExists,
   deriveStatus,
   daemonStatePath,
   fetchDaemonHealth,
@@ -30,6 +32,7 @@ import {
   type ExternalDaemonSource,
   type ExternalDaemonState,
 } from './backend-manager'
+import { LEGACY_LABEL } from './legacy-service.json'
 import { serviceDaemonOf } from './service-daemon'
 import { CLIENT_PROTOCOL_VERSION } from './protocol-compatibility'
 import { EnrolError } from './daemon-enroll'
@@ -79,6 +82,20 @@ describe('readExternalDaemonState (DEP-A5 daemon.json discovery)', () => {
     if (originalDataDir === undefined) delete process.env['AGENT24_DATA_DIR']
     else process.env['AGENT24_DATA_DIR'] = originalDataDir
     fs.rmSync(tmpHome, { recursive: true, force: true })
+  })
+
+  it('waits for a legacy LaunchAgent but still lets the bundled CLI replace it', () => {
+    const dir = path.join(tmpHome, 'Library', 'LaunchAgents')
+    fs.mkdirSync(dir, { recursive: true })
+    expect(launchAgentPlistExists()).toBe(false)
+    const legacy = path.join(dir, `${LEGACY_LABEL}.plist`)
+    fs.writeFileSync(legacy, '')
+    expect(launchAgentPlistExists()).toBe(true)
+    expect(currentLaunchAgentPlistExists()).toBe(false)
+    fs.unlinkSync(legacy)
+    fs.writeFileSync(path.join(dir, 'ai.idoris.agent24.plist'), '')
+    expect(launchAgentPlistExists()).toBe(true)
+    expect(currentLaunchAgentPlistExists()).toBe(true)
   })
 
   function writeState(json: unknown): void {

@@ -60,6 +60,7 @@ chmod 0755 "$tmp/bin/agent24-documents"
 "$module_src/engines/pdfkit/build.sh" "$tmp/bin"
 [[ -x "$tmp/bin/agent24-documents-pdfkit" ]] || die "the pdfkit engine did not build"
 
+"$here/check-staged-manifest.sh" documents "$tmp/domain-os.yml"
 
 rm -rf "$out"
 mv "$tmp" "$out"

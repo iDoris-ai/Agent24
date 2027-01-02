@@ -29,6 +29,14 @@ pub async fn serve(
             &cancel,
         )?;
     let _singleton = serve_steps::acquire_singleton(ephemeral)?;
+    if mode == StartupMode::Service
+        && agent24_os_packages::bundled::installer_resources_dir().is_none()
+    {
+        tracing::warn!(
+            "App resources not found. Bundled modules will not be recognized as first-party. \
+             Reinstall the service from the desktop app."
+        );
+    }
     let mut phases = serve_steps::start_phase("run_marker_and_credentials", startup);
     let (evidence, marker) = serve_steps::install_run_marker(ephemeral, &mut config_warnings);
     let (daemon_generation, token, capability_store, product_host_token) =

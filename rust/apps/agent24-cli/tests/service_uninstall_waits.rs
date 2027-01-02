@@ -59,3 +59,65 @@ fn uninstall_hands_off_the_lock_before_returning() {
         "uninstall returned while the old daemon still held the lock"
     );
 }
+
+#[test]
+fn install_and_uninstall_retire_the_legacy_job_before_replacing_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let agents = home.join("Library/LaunchAgents");
+    fs::create_dir_all(&agents).unwrap();
+    let labels: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../apps/desktop/src/main/legacy-service.json"
+    ))
+    .unwrap();
+    let label = labels["LEGACY_LABEL"].as_str().unwrap();
+    let old = agents.join(format!("{label}.plist"));
+    let new = agents.join("ai.idoris.agent24.plist");
+    let daemon = home.join("agent24d");
+    fs::write(&daemon, "test daemon").unwrap();
+    // Only stubs are on PATH. Simulate a legacy job that is no longer loaded.
+    for (name, script) in [
+        ("id", "echo 501"),
+        (
+            "launchctl",
+            r#"case "$1" in
+  print) exit 1;;
+  bootout) if [ "$2" = "gui/501/$LEGACY" ] && [ -f "$OLD" ]; then
+    [ ! -f "$NEW" ] && echo "$2" >> "$HOME/retired"
+  fi
+  exit 1;;
+  bootstrap) [ ! -f "$OLD" ] && [ -f "$NEW" ];;
+esac"#,
+        ),
+    ] {
+        let stub = home.join(name);
+        fs::write(&stub, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(stub, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for action in ["install", "uninstall"] {
+        fs::write(&old, "old").unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_agent24"))
+            .args(["service", action])
+            .env_clear()
+            .env("HOME", home)
+            .env("TMPDIR", home)
+            .env("PATH", home)
+            .env("AGENT24D_BIN", &daemon)
+            .env("LEGACY", label)
+            .env("OLD", &old)
+            .env("NEW", &new)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(!old.exists());
+        assert_eq!(new.exists(), action == "install");
+        assert_eq!(
+            fs::read_to_string(home.join("retired")).unwrap(),
+            format!("gui/501/{label}\n")
+        );
+        fs::remove_file(home.join("retired")).unwrap();
+        if action == "install" {
+            fs::remove_file(&new).unwrap();
+        }
+    }
+}

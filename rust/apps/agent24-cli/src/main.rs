@@ -715,6 +715,12 @@ enum ServiceAction {
     Install,
     /// Stop and remove the LaunchAgent
     Uninstall,
+    /// Report whether the installed LaunchAgent plist is stale or current
+    Plist {
+        /// Refresh the template and app resource paths, preserving the installed environment
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Show whether 24/7 operation is installed and loaded
     Status,
 }
@@ -4740,6 +4746,11 @@ fn cmd_service(action: ServiceAction) -> Result<(), String> {
             println!("24/7 disabled; the LaunchAgent and its daemon copy are stopped and removed.");
             Ok(())
         }
+        ServiceAction::Plist { refresh } => {
+            let stale = service::installed_plist_stale(refresh)?;
+            println!("{}", if stale { "stale" } else { "current" });
+            Ok(())
+        }
         ServiceAction::Status => {
             let (installed, plist, loaded) = service::status();
             println!("installed: {}", if installed { "yes" } else { "no" });
@@ -4882,7 +4893,7 @@ mod tests {
     fn restart_hints_kickstart_when_the_launch_agent_is_installed() {
         let apply = restart_apply_line(true, true);
         assert!(
-            apply.contains("launchctl kickstart -k gui/$(id -u)/ai.auraai.agent24"),
+            apply.contains("launchctl kickstart -k gui/$(id -u)/ai.idoris.agent24"),
             "{apply}"
         );
         assert!(

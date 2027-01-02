@@ -26,8 +26,8 @@ import { glassWindowOptions } from './window-glass'
 import { createDaemonRetry, createFirstFrameWait, type FirstFrameWait } from './first-frame-boot'
 import { startupTiming } from './startup-timing'
 import { createAppUrlPolicy, createIpcGuard, installNavigationGuards } from './ipc/guard'
-import { BackendManager, daemonAuthMode, daemonCliEndpoint, daemonConnection, daemonElevation, launchAgentPlistExists, onDaemonReady, processAlive, readExternalDaemonState, resolveBundledRustBinary, resolveCliBinary, resolveRustBinary, setBundledPackaged } from './backend-manager'
-import { SERVICE_LABEL, serviceDaemonCopyPath, upgradeServiceByLaunchd } from './resident-service'
+import { BackendManager, currentLaunchAgentPlistExists, daemonAuthMode, daemonCliEndpoint, daemonConnection, daemonElevation, launchAgentPlistExists, onDaemonReady, processAlive, readExternalDaemonState, resolveBundledRustBinary, resolveCliBinary, resolveRustBinary, setBundledPackaged } from './backend-manager'
+import { SERVICE_LABEL, plistCli, serviceDaemonCopyPath, servicePlist, upgradeServiceByLaunchd } from './resident-service'
 import { whileServiceStopped, bundledDaemonVersion, consentPath, CrashLoopDetector, enrolRefusal, refusedThisApp, installedAndEnrolled, installService, readConsent, residentOps, autoInstallService, serviceInstallDeps, serviceRecordPid, serviceRuns, serviceStopDeps, ServiceUpgrader, serviceUpgradeDeps, setResident, shouldAutoInstall, stopFailureKey, stopService, upgradesFromBundle, writeConsent, type ConsentAnswer, type InstallOutcome, type StopOutcome } from './resident-service'
 import { PresencePoller, defaultPresenceDeps, presenceDialogOptions, showPresenceDialog } from './presence-poller'
 import { PresenceConnection } from './presence-connection'
@@ -73,7 +73,7 @@ import { CREATIVE_SESSION_PARTITION, CreativeViewRequestFence, classifyCreativeU
 import { DesignService } from './design-service'
 import { createCreativeShutdown } from './creative-quit'
 import { createSignalQuit } from './signal-quit'
-import { AppUpdater } from './app-update'
+import { AppUpdater, installedBundle } from './app-update'
 import { WeknoraLiteHost, installedWeknoraLiteProgram } from './weknora-lite-host'
 import { WeknoraLiteInstaller } from './weknora-lite-component'
 import { LiteKnowledge, fetchLiteEmbedding } from './knowledge-lite'
@@ -202,14 +202,20 @@ if (app.getVersion().includes('-dev')) process.env['A24_MODULE_TOOL_GRANTS'] ??=
 const backendManager = new BackendManager({ isPackaged: app.isPackaged })
 // M5 B5: the service daemon brought up to the agent24d this app ships.
 let bundledVersion: string | null = null
+let plistStale = false
+const servicePlistCli = (): string | null =>
+  plistCli(installedBundle(process.execPath), resolveBundledRustBinary('agent24', app.isPackaged))
 const bundledVersionReady = upgradesFromBundle(app.isPackaged, process.env)
   ? bundledDaemonVersion(resolveRustBinary(app.isPackaged)).then((v) => { bundledVersion = v })
   : Promise.resolve()
 const moduleUpdates = new ServiceModuleUpdates()
 const serviceUpgrader = new ServiceUpgrader({
   bundled: () => bundledVersion,
+  plistStale: () => plistStale,
   running: () => backendManager.serviceDaemonVersion(),
-  installed: launchAgentPlistExists,
+  // Only a service under the current label is upgraded in place; one still under the
+  // pre-rename label is replaced whole by the automatic install.
+  installed: currentLaunchAgentPlistExists,
   pid: () => serviceDaemonOf(backendManager)?.pid ?? null,
   // U1: enrolled and the presence connection up (the Knowledge replay that follows asks through it).
   ready: () => moduleUpdates.pending !== null && presenceConnection?.ready === true,
@@ -223,6 +229,7 @@ const serviceUpgrader = new ServiceUpgrader({
     const deps = serviceUpgradeDeps({ bin, dataDir, pid, hold })
     const outcome = await upgradeServiceByLaunchd(moduleUpdates.upgradeDeps(deps), {
       uid: process.getuid!(),
+      cli: servicePlistCli(),
       plist: path.join(app.getPath('home'), 'Library', 'LaunchAgents', `${SERVICE_LABEL}.plist`),
       dest: serviceDaemonCopyPath(dataDir),
       src: bin,
@@ -929,6 +936,16 @@ app.whenReady().then(async () => {
       return
     }
     await bundledVersionReady
+    // Check once, after the packaged app has set both resource paths and before
+    // pending unlocks the upgrade. A failed check must not block a version upgrade.
+    const plistCheckCli = servicePlistCli()
+    if (plistCheckCli !== null && bundledVersion !== null && process.platform === 'darwin' && currentLaunchAgentPlistExists()) {
+      try {
+        plistStale = await servicePlist(plistCheckCli, 'check')
+      } catch (err) {
+        console.warn('[service] plist check failed', err)
+      }
+    }
     moduleUpdates.pending = failed
   })
   async function updateModules(): Promise<boolean> {
@@ -1362,7 +1379,7 @@ function residentInstall(documentsReady: Promise<unknown>): Promise<InstallOutco
     ready: documentsReady,
     hold: (work) => backendManager.whileStopped(work),
     spawned: (pid) => backendManager.spawned(pid),
-    installed: launchAgentPlistExists,
+    installed: currentLaunchAgentPlistExists,
   })),
   // Enrolled at the next tick (≤ 5 s), the presence connection up at its next
   // look (≤ 5 s more): then a stop can ask (Codex B4c3 R2 C1).
@@ -1396,7 +1413,7 @@ async function autoInstallResidentService(documentsReady: Promise<unknown>): Pro
   if (dataDir === null) return
   const file = consentPath(dataDir)
   const fromBundle = upgradesFromBundle(app.isPackaged, process.env)
-  if (!shouldAutoInstall({ platform: process.platform, fromBundle, installed: launchAgentPlistExists(), consent: readConsent(file) })) return
+  if (!shouldAutoInstall({ platform: process.platform, fromBundle, installed: currentLaunchAgentPlistExists(), consent: readConsent(file) })) return
   const outcome = await autoInstallService({
     install: () => residentInstall(documentsReady),
     record: () => writeConsent(file, 'allow', new Date()),

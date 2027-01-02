@@ -2503,8 +2503,15 @@ async fn mount_package(
         manifest_digest: package.digest.clone(),
         trampoline: host.trampoline.clone(),
         // Only a reviewed, compiled-in catalog opens the sandbox, and only
-        // for the package holding its reserved identity.
-        office_pipe: crate::component_routes::compiled_host_grants(&name, &package.dir).office_pipe,
+        // for the package that is the program this app ships — the same
+        // check that decides its first-party reads. Decided once here: the
+        // supervisor reuses this spec for every restart of this mount.
+        office_pipe: crate::first_party_reads::verified_host_grants(
+            &name,
+            &package.dir,
+            Some(command),
+        )
+        .office_pipe,
     };
     // FU-61: re-checked right before every restart, not just at this mount —
     // `agent24-os-proto` stays unaware of `agent24-os-packages`'s on-disk
@@ -3508,6 +3515,72 @@ while f.readline():
         };
         assert_eq!(body, "hello from remote");
 
+        for s in host.supervisors.close().running {
+            s.handle.stop().await.expect("a clean stop");
+        }
+    }
+
+    /// The office pipe a mounted package's sandbox gets is the verified
+    /// host grant, not the directory name: a package in the reserved
+    /// directory with the compiled-in catalog, whose program is not the one
+    /// this app ships (a unit test runs from no app bundle at all), is started
+    /// without it. Observed in the sandbox profile its launcher is handed;
+    /// only macOS builds one (Seatbelt), so only macOS runs this.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unverified_package_in_the_reserved_directory_gets_no_office_pipe() {
+        let tmp = tempfile::Builder::new()
+            .prefix("a24")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let packages = tmp.path().join("packages");
+        let id = "documents";
+        let script = format!(
+            "import os\nopen(os.environ['A24_DATA_DIR'] + '/profile', 'w').write(os.environ.get('A24_SEATBELT_PROFILE', 'unset'))\n{PACKAGE_MODULE}"
+        );
+        write_package_with(&packages, id, "[]", &script);
+        append_provides(&packages, id, &[id]);
+        assert!(
+            crate::component_routes::compiled_host_grants(id, &packages.join(id)).office_pipe,
+            "the directory and catalog alone would open the pipe"
+        );
+        let host = test_host(tmp.path());
+        let hub = crate::events::EventsHub::default();
+        let root = tmp.path().join("os");
+        let (_app, reports, _) = mount_all(
+            &discovered(&packages),
+            &root,
+            &hub,
+            Ok(&all_enabled()),
+            &no_models(),
+            None,
+            Ok(&host),
+            &test_approval_broker(&hub).await,
+            test_callback_deps().await,
+        )
+        .await;
+        assert_eq!(
+            reports[0].outcome,
+            MountOutcome::Mounted,
+            "{:?}",
+            reports[0]
+        );
+        let written = root.join(id).join("profile");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let profile = loop {
+            if let Ok(text) = std::fs::read_to_string(&written)
+                && !text.is_empty()
+            {
+                break text;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the module never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        assert!(profile.contains("(version 1)"), "{profile}");
+        assert!(!profile.contains("OSL_PIPE"), "{profile}");
         for s in host.supervisors.close().running {
             s.handle.stop().await.expect("a clean stop");
         }
