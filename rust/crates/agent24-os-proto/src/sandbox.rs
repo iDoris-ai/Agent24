@@ -157,7 +157,6 @@ pub fn seatbelt_profile(inputs: &SeatbeltInputs<'_>) -> Result<String, ProfileEr
     for path in std::iter::once(inputs.program).chain(inputs.also_programs.iter().copied()) {
         profile.push_str(&format!("    (literal {})\n", quote(&canonical(path)?)?));
     }
-    let mut readonly = Vec::new();
     for root in inputs.exec_roots {
         // Anchor the validated segments without following a module-created
         // symlink. The desktop may install an engine after the module starts.
@@ -169,16 +168,17 @@ pub fn seatbelt_profile(inputs: &SeatbeltInputs<'_>) -> Result<String, ProfileEr
             root.path.clone()
         };
         let kind = if root.directory { "subpath" } else { "literal" };
-        let filter = format!("({kind} {})", quote(&path)?);
-        profile.push_str(&format!("    {filter}\n"));
-        if path.starts_with(&data_dir) {
-            readonly.push(filter);
-        }
+        profile.push_str(&format!("    ({kind} {})\n", quote(&path)?));
     }
     profile.push_str(")\n");
     // Later rules win over the general data write grant.
-    for filter in readonly {
-        profile.push_str(&format!("(deny file-write* {filter})\n"));
+    for rule in inputs.write_rules {
+        if let WriteRule::ReadOnlyData(dir) = rule {
+            profile.push_str(&format!(
+                "(deny file-write* (subpath {}))\n",
+                quote(&data_dir.join(dir))?
+            ));
+        }
     }
     let groups = grants::Groups::load()?;
     let mut services = BTreeSet::new();
@@ -556,12 +556,44 @@ mod tests {
     }
 
     #[test]
+    fn data_exec_requires_a_covering_readonly_directory() {
+        for entries in [
+            vec!["exec:data/bin/tool"],
+            vec!["readonly:data/bin/", "exec:data/bin2/tool"],
+            vec!["exec:data/bin/", "readonly:data/bin/sub/"],
+        ] {
+            let err = serde_json::from_value::<SandboxGrants>(serde_json::json!(entries))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("exec:data/") && err.contains("readonly:data/"),
+                "{err}"
+            );
+        }
+        for invalid in [
+            "readonly:data/",
+            "readonly:data/bin",
+            "readonly:data//bin/",
+            "readonly:data/bin/../",
+            "readonly:package/bin/",
+        ] {
+            assert!(serde_json::from_value::<SandboxGrants>(serde_json::json!([invalid])).is_err());
+        }
+    }
+
+    #[test]
     fn merging_reviewed_declarations_keeps_each_grant_once() {
-        let mut catalog = grants(&["mach:frameworks", "exec:data/bin/", "office_pipe"]);
+        let mut catalog = grants(&[
+            "mach:frameworks",
+            "exec:data/bin/",
+            "readonly:data/bin/",
+            "office_pipe",
+        ]);
         let list = grants(&[
             "mach:frameworks",
             "mach:audio",
             "exec:data/bin/",
+            "readonly:data/bin/",
             "exec-system:os-version",
             "office_pipe",
         ]);
@@ -597,13 +629,16 @@ mod tests {
         assert!(exec.contains(&format!("(subpath \"{}/pkg/bin\")", root.display())));
         assert!(exec.contains("(literal \"/usr/bin/sw_vers\")"));
         let writes = text.split_once("(allow file-write*").unwrap().1;
-        for engine in [
-            "libreoffice/26.8.3/LibreOffice.app/Contents/MacOS/soffice",
-            "pdf2docx/0.5.13-a24.2/a24-pdf2docx/a24-pdf2docx",
+        for (version, program) in [
+            (
+                "libreoffice/26.8.3",
+                "LibreOffice.app/Contents/MacOS/soffice",
+            ),
+            ("pdf2docx/0.5.13-a24.2", "a24-pdf2docx/a24-pdf2docx"),
         ] {
-            let rule = format!("(literal \"{}/data/engines/{engine}\")", root.display());
-            assert!(exec.contains(&rule));
-            assert!(writes.contains(&format!("(deny file-write* {rule})")));
+            let dir = format!("{}/data/engines/{version}", root.display());
+            assert!(exec.contains(&format!("(literal \"{dir}/{program}\")")));
+            assert!(writes.contains(&format!("(deny file-write* (subpath \"{dir}\"))")));
         }
         assert_eq!(text.matches("(global-name ").count(), 23);
         for service in [
@@ -624,8 +659,10 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let root = canonical(t.path()).unwrap();
         std::fs::create_dir(root.join("pkg")).unwrap();
-        std::fs::create_dir(root.join("data")).unwrap();
-        let engine = root.join("data/engine");
+        let libs = root.join("data/engine/lib");
+        std::fs::create_dir_all(&libs).unwrap();
+        std::fs::write(libs.join("existing"), b"original").unwrap();
+        let engine = root.join("data/engine/tool");
         let source = root.join("engine.c");
         std::fs::write(
             &source,
@@ -659,12 +696,28 @@ mod tests {
                 .success()
         );
         assert!(!run(&default, &engine, &[]).status.success());
-        let declared = profile(&root, &grants(&["exec:data/engine", "mach:graphics"]));
+        let declared = profile(
+            &root,
+            &grants(&[
+                "exec:data/engine/tool",
+                "readonly:data/engine/",
+                "mach:graphics",
+            ]),
+        );
         let ok = run(&declared, &engine, &[]);
         assert!(ok.status.success(), "{ok:?}");
         assert_eq!(ok.stdout, b"ok\n");
-        assert!(run(&declared, tee, &["ordinary"]).status.success());
-        assert!(!run(&declared, tee, &["engine"]).status.success());
+        assert!(run(&declared, tee, &["other"]).status.success());
+        assert!(root.join("data/other").is_file());
+        assert!(!run(&declared, tee, &["engine/lib/new"]).status.success());
+        assert!(!libs.join("new").exists());
+        assert!(
+            !run(&declared, tee, &["engine/lib/existing"])
+                .status
+                .success()
+        );
+        assert_eq!(std::fs::read(libs.join("existing")).unwrap(), b"original");
+        assert!(!run(&declared, tee, &["engine/tool"]).status.success());
         assert!(run(&declared, &engine, &[]).status.success());
     }
 

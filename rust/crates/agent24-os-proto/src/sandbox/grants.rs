@@ -29,6 +29,13 @@ impl Groups {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteRule {
     OfficePipe,
+    ReadOnlyData(PathBuf),
+}
+
+fn plain_relative(path: &str) -> bool {
+    !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && !path.split('/').any(|s| matches!(s, "" | "." | ".."))
 }
 
 /// Relative paths retain their anchor until the launch directories are canonical.
@@ -88,12 +95,17 @@ impl TryFrom<Vec<String>> for SandboxGrants {
                     path: path.clone(),
                     directory: false,
                 }));
+            } else if let Some(path) = entry.strip_prefix("readonly:data/") {
+                let Some(dir) = path.strip_suffix('/').filter(|dir| plain_relative(dir)) else {
+                    return Err(ProfileError(format!(
+                        "invalid sandbox entry {entry:?}: expected readonly:data/<relative directory>/"
+                    )));
+                };
+                grants.write_rules.push(WriteRule::ReadOnlyData(dir.into()));
             } else if let Some(path) = entry.strip_prefix("exec:") {
                 let relative = path.strip_suffix('/').unwrap_or(path);
                 if !(relative.starts_with("package/") || relative.starts_with("data/"))
-                    || relative.contains(['\\', ':'])
-                    || relative.chars().any(char::is_control)
-                    || relative.split('/').any(|s| matches!(s, "" | "." | ".."))
+                    || !plain_relative(relative)
                 {
                     return Err(ProfileError(format!(
                         "invalid sandbox exec path {path:?}: expected package/ or data/ and a plain relative path"
@@ -105,6 +117,20 @@ impl TryFrom<Vec<String>> for SandboxGrants {
                 });
             } else {
                 return Err(ProfileError(format!("unknown sandbox entry {entry:?}")));
+            }
+        }
+        for root in &grants.exec_roots {
+            let Ok(path) = root.path.strip_prefix("data") else {
+                continue;
+            };
+            if !grants.write_rules.iter().any(|rule| {
+                matches!(rule, WriteRule::ReadOnlyData(dir)
+                    if path.starts_with(dir) && (root.directory || path != dir))
+            }) {
+                return Err(ProfileError(format!(
+                    "exec:{} must be inside a declared readonly:data/<relative directory>/",
+                    root.path.display()
+                )));
             }
         }
         Ok(grants)

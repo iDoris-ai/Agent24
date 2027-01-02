@@ -44,12 +44,12 @@ operations:
 
 ```json
 {
-  "sandbox": ["exec:package/bin/", "exec:data/engines/1.0/tool", "exec-system:os-version", "mach:frameworks", "mach:audio"]
+  "sandbox": ["exec:package/bin/", "readonly:data/engines/1.0/", "exec:data/engines/1.0/tool", "exec-system:os-version", "mach:frameworks", "mach:audio"]
 }
 ```
 
 - `exec:package/<路径>` 相对包目录，`exec:data/<路径>` 相对 `A24_DATA_DIR`。末尾带 `/` 放行目录及其内容，否则只放行精确文件。包内程序默认已可运行，显式列出 `bin/` 便于核对。路径不得是绝对路径，也不得包含空段、`.`、`..`、反斜杠、冒号或控制字符。
-- 数据目录中放行执行的路径同时禁止模块写入。引擎由桌面端安装，建议写明版本和具体文件名，升级时同步更新声明。
+- 每条 `exec:data/` 路径都必须位于同一声明列表中的 `readonly:data/<相对目录>/` 下，否则内核拒绝挂载。目录末尾的 `/` 必填，模块不能在该目录及其子目录中写入。引擎由桌面端安装，升级时同步更新版本目录和程序路径。
 - `exec-system:os-version` 只放行 `/usr/bin/sw_vers`。系统程序只能按内置组声明。
 - `mach:<组名>` 可选 `base`（启动基础服务，自动加入）、`frameworks`（框架偏好和分析）、`audio`（音频播放）、`graphics`（图形和 PDF）、`fonts`（字体）和 `libreoffice`（含图形服务，不含字体）。播放音频需要 `frameworks` 和 `audio`，PDFKit 需要 `frameworks`、`graphics` 和 `fonts`。
 - `office_pipe` 允许写入 `/private/var/tmp` 目录节点及指定格式的 `OSL_PIPE_…_SingleOfficeIPC_…` 管道，其他文件仍不可写。

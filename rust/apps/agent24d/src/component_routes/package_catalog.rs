@@ -388,9 +388,11 @@ mod tests {
             grants.sandbox.mach_groups,
             ["frameworks", "graphics", "fonts", "libreoffice"]
         );
-        assert_eq!(
-            grants.sandbox.write_rules,
-            [agent24_os_proto::sandbox::WriteRule::OfficePipe]
+        assert!(
+            grants
+                .sandbox
+                .write_rules
+                .contains(&agent24_os_proto::sandbox::WriteRule::OfficePipe)
         );
         let (program, mut tools) = grants.reads.unwrap();
         assert_eq!(
