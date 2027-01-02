@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { execFile } from 'node:child_process'
-import { SERVICE_LABEL, ServiceUpgrader, copyDaemonIfChanged, upgradeServiceByLaunchd, type UpgradeDeps } from './resident-service'
+import { SERVICE_LABEL, ServiceUpgrader, copyDaemonIfChanged, servicePlist, upgradeServiceByLaunchd, type UpgradeDeps } from './resident-service'
 import { ServiceModuleUpdates, type WarmupModule } from './bundled-warmup'
 import * as modules from './documents-module'
 
@@ -11,12 +11,14 @@ const dirs: string[] = []
 afterEach(() => vi.restoreAllMocks())
 afterEach(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); dirs.length = 0 })
 
-/** A fake `execFile` recording each launchctl call; `fail(args, n)` says which fail. */
+/** A fake `execFile` recording launchctl and bundled CLI calls; `fail(args, n)` says which fail. */
 function launchctl(fail: (args: string[], n: number) => boolean = () => false) {
   const calls: string[][] = []
-  const run = ((_cmd: string, args: string[], _opts: unknown, cb: (err: Error | null) => void) => {
+  const run = ((cmd: string, args: string[], _opts: unknown, cb: (err: Error | null, stdout: string) => void) => {
+    if (args[0] === 'service') expect(path.basename(cmd)).toBe('agent24')
     calls.push(args)
-    cb(fail(args, calls.filter((c) => c[0] === args[0]).length) ? new Error(`${args[0]} failed`) : null)
+    const stdout = args[0] === 'service' && args.length === 2 ? 'stale\n' : 'current\n'
+    cb(fail(args, calls.filter((c) => c[0] === args[0]).length) ? new Error(`${args[0]} failed`) : null, stdout)
   }) as unknown as typeof execFile
   return { calls, run }
 }
@@ -30,7 +32,7 @@ function files() {
   fs.writeFileSync(src, 'NEW')
   fs.mkdirSync(path.dirname(dest))
   fs.writeFileSync(dest, 'OLD')
-  return { src, dest }
+  return { src, dest, cli: path.join(dir, 'agent24') }
 }
 
 function deps(f: { src: string; dest: string }) {
@@ -47,6 +49,7 @@ function deps(f: { src: string; dest: string }) {
 
 const versionOf = (bin: string) => Promise.resolve(fs.readFileSync(bin, 'utf8') === 'NEW' ? '0.6.50' : '0.6.49')
 const BOOTOUT = ['bootout', `gui/501/${SERVICE_LABEL}`]
+const REFRESH = ['service', 'plist', '--refresh']
 const BOOTSTRAP = ['bootstrap', 'gui/501', '/p']
 
 describe('U1 option C: the upgrade stops and starts the service through launchd', () => {
@@ -76,7 +79,7 @@ describe('U1 option C: the upgrade stops and starts the service through launchd'
     if (due) {
       expect(hint()?.kind).not.toBe('module_update')
       await vi.waitFor(() => expect(upgrader.due()).toBe(false))
-      expect(calls).toEqual([BOOTOUT, ['replace'], BOOTSTRAP])
+      expect(calls).toEqual([BOOTOUT, ['replace'], REFRESH, BOOTSTRAP])
       expect(replace).toHaveBeenCalledWith([doc])
       expect(hint()).toBeNull()
     } else {
@@ -93,8 +96,38 @@ describe('U1 option C: the upgrade stops and starts the service through launchd'
     const out = await upgradeServiceByLaunchd(d, { uid: 501, plist: '/p', ...f, versionOf, run })
     expect(out).toEqual({ ok: true, copied: true })
     expect(d.shutdown).not.toHaveBeenCalled()
-    expect(calls).toEqual([BOOTOUT, BOOTSTRAP])
+    expect(calls).toEqual([BOOTOUT, REFRESH, BOOTSTRAP])
     expect(fs.readFileSync(f.dest, 'utf8')).toBe('NEW')
+  })
+
+  it('records a failed plist refresh and still bootstraps the job', async () => {
+    const f = files()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { calls, run } = launchctl((args) => args[0] === 'service')
+    const out = await upgradeServiceByLaunchd(deps(f), { uid: 501, plist: '/p', ...f, versionOf, run })
+    expect(calls).toEqual([BOOTOUT, REFRESH, BOOTSTRAP])
+    expect(warn).toHaveBeenCalledOnce()
+    expect(out.ok).toBe(true)
+  })
+
+  it('restarts once for a stale plist even when the daemon is identical', async () => {
+    const f = files()
+    fs.copyFileSync(f.src, f.dest)
+    const { calls, run } = launchctl()
+    const d = deps(f)
+    const stale = await servicePlist(f.cli, 'check', run)
+    const upgrader = new ServiceUpgrader({
+      installed: () => true, pid: () => 42, ready: () => true,
+      bundled: () => '0.8.0', running: () => '0.8.0', plistStale: () => stale,
+      run: () => upgradeServiceByLaunchd(d, { uid: 501, plist: '/p', ...f, versionOf, run }),
+    })
+    expect(upgrader.due()).toBe(true)
+    upgrader.tick()
+    await vi.waitFor(() => expect(upgrader.due()).toBe(false))
+    upgrader.tick()
+    expect(calls).toEqual([['service', 'plist'], BOOTOUT, REFRESH, BOOTSTRAP])
+    expect(d.shutdown).not.toHaveBeenCalled()
+    expect(upgrader.hint()).toBeNull()
   })
 
   it('a failed bootout is reported, and nothing is replaced or started', async () => {
@@ -123,7 +156,7 @@ describe('U1 option C: the upgrade stops and starts the service through launchd'
     const out = await upgradeServiceByLaunchd(deps(f), { uid: 501, plist: '/p', ...f, versionOf, run })
     expect(out).toEqual({ ok: false, stage: 'rollback', code: 'rolled_back' })
     expect(fs.readFileSync(f.dest, 'utf8')).toBe('OLD')
-    expect(calls).toEqual([BOOTOUT, BOOTSTRAP, BOOTOUT, BOOTSTRAP])
+    expect(calls).toEqual([BOOTOUT, REFRESH, BOOTSTRAP, BOOTOUT, BOOTSTRAP])
   })
 
   it('says so when even the old one does not start again', async () => {

@@ -715,6 +715,12 @@ enum ServiceAction {
     Install,
     /// Stop and remove the LaunchAgent
     Uninstall,
+    /// Report whether the installed LaunchAgent plist is stale or current
+    Plist {
+        /// Refresh the template and app resource paths, preserving the installed environment
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Show whether 24/7 operation is installed and loaded
     Status,
 }
@@ -4738,6 +4744,11 @@ fn cmd_service(action: ServiceAction) -> Result<(), String> {
                 eprintln!("warning: could not update resident consent: {e}");
             }
             println!("24/7 disabled; the LaunchAgent and its daemon copy are stopped and removed.");
+            Ok(())
+        }
+        ServiceAction::Plist { refresh } => {
+            let stale = service::installed_plist_stale(refresh)?;
+            println!("{}", if stale { "stale" } else { "current" });
             Ok(())
         }
         ServiceAction::Status => {

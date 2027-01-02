@@ -27,7 +27,7 @@ import { createDaemonRetry, createFirstFrameWait, type FirstFrameWait } from './
 import { startupTiming } from './startup-timing'
 import { createAppUrlPolicy, createIpcGuard, installNavigationGuards } from './ipc/guard'
 import { BackendManager, daemonAuthMode, daemonCliEndpoint, daemonConnection, daemonElevation, launchAgentPlistExists, onDaemonReady, processAlive, readExternalDaemonState, resolveBundledRustBinary, resolveCliBinary, resolveRustBinary, setBundledPackaged } from './backend-manager'
-import { SERVICE_LABEL, serviceDaemonCopyPath, upgradeServiceByLaunchd } from './resident-service'
+import { SERVICE_LABEL, serviceDaemonCopyPath, servicePlist, upgradeServiceByLaunchd } from './resident-service'
 import { whileServiceStopped, bundledDaemonVersion, consentPath, CrashLoopDetector, enrolRefusal, refusedThisApp, installedAndEnrolled, installService, readConsent, residentOps, autoInstallService, serviceInstallDeps, serviceRecordPid, serviceRuns, serviceStopDeps, ServiceUpgrader, serviceUpgradeDeps, setResident, shouldAutoInstall, stopFailureKey, stopService, upgradesFromBundle, writeConsent, type ConsentAnswer, type InstallOutcome, type StopOutcome } from './resident-service'
 import { PresencePoller, defaultPresenceDeps, presenceDialogOptions, showPresenceDialog } from './presence-poller'
 import { PresenceConnection } from './presence-connection'
@@ -202,12 +202,14 @@ if (app.getVersion().includes('-dev')) process.env['A24_MODULE_TOOL_GRANTS'] ??=
 const backendManager = new BackendManager({ isPackaged: app.isPackaged })
 // M5 B5: the service daemon brought up to the agent24d this app ships.
 let bundledVersion: string | null = null
+let plistStale = false
 const bundledVersionReady = upgradesFromBundle(app.isPackaged, process.env)
   ? bundledDaemonVersion(resolveRustBinary(app.isPackaged)).then((v) => { bundledVersion = v })
   : Promise.resolve()
 const moduleUpdates = new ServiceModuleUpdates()
 const serviceUpgrader = new ServiceUpgrader({
   bundled: () => bundledVersion,
+  plistStale: () => plistStale,
   running: () => backendManager.serviceDaemonVersion(),
   installed: launchAgentPlistExists,
   pid: () => serviceDaemonOf(backendManager)?.pid ?? null,
@@ -223,6 +225,7 @@ const serviceUpgrader = new ServiceUpgrader({
     const deps = serviceUpgradeDeps({ bin, dataDir, pid, hold })
     const outcome = await upgradeServiceByLaunchd(moduleUpdates.upgradeDeps(deps), {
       uid: process.getuid!(),
+      cli: resolveBundledRustBinary('agent24', app.isPackaged),
       plist: path.join(app.getPath('home'), 'Library', 'LaunchAgents', `${SERVICE_LABEL}.plist`),
       dest: serviceDaemonCopyPath(dataDir),
       src: bin,
@@ -929,6 +932,15 @@ app.whenReady().then(async () => {
       return
     }
     await bundledVersionReady
+    // Check once, after the packaged app has set both resource paths and before
+    // pending unlocks the upgrade. A failed check must not block a version upgrade.
+    if (bundledVersion !== null && process.platform === 'darwin' && launchAgentPlistExists()) {
+      try {
+        plistStale = await servicePlist(resolveBundledRustBinary('agent24', app.isPackaged), 'check')
+      } catch (err) {
+        console.warn('[service] plist check failed', err)
+      }
+    }
     moduleUpdates.pending = failed
   })
   async function updateModules(): Promise<boolean> {
