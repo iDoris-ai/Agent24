@@ -144,7 +144,7 @@ fn prepare_seatbelt(
     extra_read_dir: Option<&Path>,
     callback_sock: &Path,
     program: &Path,
-    office_pipe: bool,
+    sandbox: &crate::sandbox::SandboxGrants,
 ) -> Result<(PathBuf, String), LaunchError> {
     ensure_seatbelt_available(Path::new("/usr/bin/sandbox-exec"))?;
     let exec_program = crate::sandbox::canonical(program).map_err(|error| {
@@ -156,12 +156,19 @@ fn prepare_seatbelt(
     let home = std::env::vars_os().find_map(|(k, v)| (k == "HOME").then(|| PathBuf::from(v)));
     let data_dir = crate::sandbox::check_data_dir(data_dir, home.as_deref())
         .map_err(|error| LaunchError::SandboxUnavailable(error.0))?;
-    // A test launcher is a tiny binary that `execv`s an absolute interpreter
-    // path compiled into it. The profile's program is the launcher, so that
-    // interpreter would otherwise be unreadable. Production binaries are not
-    // scanned (the cap) and do not gain the interpreter's prefix.
-    let embedded = embedded_interpreter(program);
-    let also: Vec<&Path> = embedded.iter().map(PathBuf::as_path).collect();
+    // Only test builds can supply external interpreters for the fixtures.
+    #[cfg(test)]
+    let helpers: Vec<_> = sandbox
+        .fixture_programs
+        .iter()
+        .filter_map(|name| which(name))
+        .collect();
+    #[cfg(all(not(test), feature = "test-util", debug_assertions))]
+    let helpers = embedded_interpreter(program);
+    #[cfg(any(test, all(feature = "test-util", debug_assertions)))]
+    let also: Vec<&Path> = helpers.iter().map(PathBuf::as_path).collect();
+    #[cfg(not(any(test, all(feature = "test-util", debug_assertions))))]
+    let also: [&Path; 0] = [];
     let profile = crate::sandbox::seatbelt_profile(&crate::sandbox::SeatbeltInputs {
         package_dir,
         data_dir: &data_dir,
@@ -170,7 +177,9 @@ fn prepare_seatbelt(
         program,
         also_programs: &also,
         home_dir: home.as_deref(),
-        office_pipe,
+        exec_roots: &sandbox.exec_roots,
+        mach_groups: &sandbox.mach_groups,
+        write_rules: &sandbox.write_rules,
     })
     .map_err(|error| LaunchError::SandboxUnavailable(error.0))?;
     Ok((exec_program, profile))
@@ -179,9 +188,17 @@ fn prepare_seatbelt(
 /// `python3`'s absolute path, when `program` is a small file that contains
 /// that path as bytes — the shape of the test launcher in
 /// `agent24-os-packages`. Anything bigger than a launcher is left alone.
-#[cfg(target_os = "macos")]
+#[cfg(all(
+    target_os = "macos",
+    not(test),
+    feature = "test-util",
+    debug_assertions
+))]
 fn embedded_interpreter(program: &Path) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
+    if std::env::var_os("A24_TEST_ACCEPT_ADHOC_SIGNATURES")?.to_str()? != "1" {
+        return None;
+    }
     let meta = std::fs::metadata(program).ok()?;
     if !meta.is_file() || meta.len() > 1024 * 1024 {
         return None;
@@ -579,8 +596,8 @@ pub struct LaunchSpec<'a> {
     pub callback_sock: &'a Path,
     /// What the module is started through (see [`Trampoline`]).
     pub trampoline: &'a Trampoline,
-    /// See [`crate::supervisor::ModuleSpec::office_pipe`].
-    pub office_pipe: bool,
+    /// See [`crate::supervisor::ModuleSpec::sandbox`].
+    pub sandbox: &'a crate::sandbox::SandboxGrants,
     /// The socket the module serves its HTTP on (FU-60: a Unix domain socket,
     /// not a TCP port). Passed as fd [`LISTEN_FD`] and closed in this process
     /// once the child has it — so when the module dies, a connection to it is
@@ -710,7 +727,7 @@ fn start(
         spec.extra_read_dir,
         spec.callback_sock,
         program,
-        spec.office_pipe,
+        spec.sandbox,
     )?;
     #[cfg(not(target_os = "macos"))]
     let exec_program = program.to_path_buf();
@@ -1130,7 +1147,7 @@ mod tests {
             extra_read_dir: None,
             callback_sock: &t.path().join("cb.sock"),
             trampoline: &trampoline,
-            office_pipe: false,
+            sandbox: &Default::default(),
             listener: l,
             http_path,
         })
@@ -1215,7 +1232,10 @@ mod tests {
             extra_read_dir: None,
             callback_sock: &t.join("cb.sock"),
             trampoline: &trampoline,
-            office_pipe: false,
+            sandbox: &crate::sandbox::SandboxGrants {
+                fixture_programs: &["sh", "/bin/bash", "env", "head"],
+                ..Default::default()
+            },
             listener,
             http_path,
         })
@@ -2028,7 +2048,7 @@ dump()
             extra_read_dir: None,
             callback_sock: &cb_path,
             trampoline: &trampoline,
-            office_pipe: false,
+            sandbox: &Default::default(),
             listener: http_listener,
             http_path,
         })
@@ -2175,7 +2195,7 @@ dump()
             extra_read_dir: None,
             callback_sock: &cb_path,
             trampoline: &trampoline,
-            office_pipe: false,
+            sandbox: &Default::default(),
             listener: http_listener,
             http_path,
         })

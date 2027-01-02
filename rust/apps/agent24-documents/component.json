@@ -42,7 +42,17 @@
       "documents.preflight"
     ]
   },
-  "sandbox": ["office_pipe"],
+  "sandbox": [
+    "office_pipe",
+    "exec:package/bin/",
+    "exec-system:os-version",
+    "exec:data/engines/libreoffice/26.8.3/LibreOffice.app/Contents/MacOS/soffice",
+    "exec:data/engines/pdf2docx/0.5.13-a24.2/a24-pdf2docx/a24-pdf2docx",
+    "mach:frameworks",
+    "mach:graphics",
+    "mach:fonts",
+    "mach:libreoffice"
+  ],
   "assurance": [],
   "skills": []
 }

@@ -2367,6 +2367,10 @@ async fn mount_package(
             ),
         );
     }
+    let sandbox = match crate::first_party_reads::verified_host_grants(package) {
+        Ok(grants) => grants.sandbox,
+        Err(why) => return (app, refused(why)),
+    };
     let data_dir = manifest.data_dir_under(root);
     if let Err(why) = prepare_dir(&data_dir).await {
         return degraded(app, why);
@@ -2515,7 +2519,7 @@ async fn mount_package(
         // for the package that is the program this app ships — the same
         // check that decides its first-party reads. Decided once here: the
         // supervisor reuses this spec for every restart of this mount.
-        office_pipe: crate::first_party_reads::verified_host_grants(package).office_pipe,
+        sandbox,
     };
     // FU-61: re-checked right before every restart, not just at this mount —
     // `agent24-os-proto` stays unaware of `agent24-os-packages`'s on-disk
@@ -3547,7 +3551,11 @@ while f.readline():
         write_package_with(&packages, id, "[]", &script);
         append_provides(&packages, id, &[id]);
         assert!(
-            crate::component_routes::compiled_host_grants(id, &packages.join(id)).office_pipe,
+            !crate::component_routes::compiled_host_grants(id, &packages.join(id))
+                .unwrap()
+                .sandbox
+                .write_rules
+                .is_empty(),
             "the directory and catalog alone would open the pipe"
         );
         let host = test_host(tmp.path());
@@ -3587,6 +3595,8 @@ while f.readline():
         };
         assert!(profile.contains("(version 1)"), "{profile}");
         assert!(!profile.contains("OSL_PIPE"), "{profile}");
+        assert!(!profile.contains("/usr/bin/sw_vers"), "{profile}");
+        assert_eq!(profile.matches("(global-name ").count(), 4);
         for s in host.supervisors.close().running {
             s.handle.stop().await.expect("a clean stop");
         }

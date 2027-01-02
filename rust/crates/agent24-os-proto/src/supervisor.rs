@@ -53,10 +53,8 @@ pub struct ModuleSpec {
     /// the same one.
     pub manifest_digest: String,
     pub trampoline: Trampoline,
-    /// Let the module create LibreOffice's pipe (see
-    /// [`crate::sandbox::SeatbeltInputs::office_pipe`]). The caller decides
-    /// from data it trusts; nothing here knows which module that is.
-    pub office_pipe: bool,
+    /// Validated host grants retained across restarts.
+    pub sandbox: crate::sandbox::SandboxGrants,
 }
 
 /// Why a package check refused the next process.
@@ -992,7 +990,7 @@ async fn run_once(
             extra_read_dir: spec.extra_read_dir.as_deref(),
             callback_sock: callback.path(),
             trampoline: &spec.trampoline,
-            office_pipe: spec.office_pipe,
+            sandbox: &spec.sandbox,
             listener,
             http_path,
         }) => spawned,
@@ -1538,7 +1536,7 @@ sys.exit(0)
             extra_read_dir: None,
             manifest_digest: "sha256:x".to_owned(),
             trampoline: crate::launch::test_trampoline(),
-            office_pipe: false,
+            sandbox: Default::default(),
         };
         Fixture {
             _state: state,
@@ -1968,7 +1966,8 @@ sys.exit(0)
     /// `stop()` future only detaches the loop, which then finishes the stop.
     #[test]
     fn a_stop_cancelled_while_draining_output_still_releases_the_slot() {
-        let f = fixture("escape");
+        let mut f = fixture("escape");
+        f.spec.sandbox.fixture_programs = &["sleep"];
         let current = Current::new(Generation::starting());
         let first = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)

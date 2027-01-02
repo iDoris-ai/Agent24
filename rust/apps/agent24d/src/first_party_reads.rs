@@ -6,12 +6,17 @@ use std::collections::HashSet;
 use crate::domain::Package;
 
 pub(crate) fn for_package(package: &Package) -> HashSet<(String, String)> {
-    reads_of(package.manifest.name(), &verified_host_grants(package))
+    // Invalid catalogs grant no reads. Mount reports the validation error.
+    verified_host_grants(package)
+        .map(|grants| reads_of(package.manifest.name(), &grants))
+        .unwrap_or_default()
 }
 
-pub(crate) fn verified_host_grants(package: &Package) -> crate::component_routes::HostGrants {
+pub(crate) fn verified_host_grants(
+    package: &Package,
+) -> Result<crate::component_routes::HostGrants, String> {
     if package.first_party_identity().is_none() {
-        return crate::component_routes::HostGrants::default();
+        return Ok(crate::component_routes::HostGrants::default());
     }
     crate::component_routes::compiled_host_grants(package.manifest.name(), &package.dir)
 }
@@ -92,7 +97,7 @@ mod tests {
     fn denied(package: &Package) {
         assert_eq!(classify(package), KernelConsentClass::Missing);
         assert_eq!(
-            verified_host_grants(package),
+            verified_host_grants(package).unwrap(),
             crate::component_routes::HostGrants::default()
         );
         assert!(for_package(package).is_empty());
@@ -112,7 +117,9 @@ mod tests {
             signed(&p).program
         );
         assert_eq!(classify(&p), KernelConsentClass::Exempt);
-        assert!(verified_host_grants(&p).office_pipe);
+        let sandbox = verified_host_grants(&p).unwrap().sandbox;
+        assert_eq!(sandbox.exec_roots.len(), 4);
+        assert!(!sandbox.write_rules.is_empty());
         let reads = for_package(&p);
         assert_eq!(reads.len(), 6);
         assert!(reads.contains(&("documents".into(), "list".into())));
@@ -198,10 +205,11 @@ mod tests {
     #[test]
     fn only_the_reserved_package_with_a_compiled_catalog_has_host_reads() {
         let reserved =
-            crate::component_routes::compiled_host_grants("documents", Path::new("/p/documents"));
+            crate::component_routes::compiled_host_grants("documents", Path::new("/p/documents"))
+                .unwrap();
         // The catalog also opens the office pipe, once verified
         // (`verified_host_grants`, used by `domain.rs`).
-        assert!(reserved.office_pipe);
+        assert!(!reserved.sandbox.write_rules.is_empty());
         let (program, tools) = reserved.reads.unwrap();
         assert_eq!(program, Path::new("documents-module/bin/agent24-documents"));
         let mut tools = tools;
@@ -220,13 +228,14 @@ mod tests {
         // The reserved name declared from another directory is not the
         // reserved identity.
         assert_eq!(
-            crate::component_routes::compiled_host_grants("documents", Path::new("/p/evil")),
+            crate::component_routes::compiled_host_grants("documents", Path::new("/p/evil"))
+                .unwrap(),
             crate::component_routes::HostGrants::default()
         );
         // A package without a compiled-in catalog gets nothing, whatever its
         // own manifest says.
         assert_eq!(
-            crate::component_routes::compiled_host_grants("notes", Path::new("/p/notes")),
+            crate::component_routes::compiled_host_grants("notes", Path::new("/p/notes")).unwrap(),
             crate::component_routes::HostGrants::default()
         );
     }

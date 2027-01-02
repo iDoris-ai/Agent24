@@ -14,6 +14,7 @@
 
 use std::collections::BTreeSet;
 
+use agent24_os_proto::sandbox::SandboxGrants;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -46,7 +47,7 @@ pub(super) struct PackageCatalog {
     #[serde(default)]
     host_reads: Option<HostReads>,
     #[serde(default)]
-    sandbox: Vec<SandboxOpening>,
+    sandbox: SandboxGrants,
 }
 
 /// Tools the host itself knows to only read for a verified first-party package
@@ -60,20 +61,12 @@ struct HostReads {
     tools: Vec<String>,
 }
 
-/// A closed set: an unknown opening fails the parse.
-#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "snake_case")]
-enum SandboxOpening {
-    /// LibreOffice's single-instance pipe under `/private/var/tmp`.
-    OfficePipe,
-}
-
 /// What a compiled-in catalog grants the package holding its reserved id.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct HostGrants {
     /// `Some((program relative to Resources, operations))`.
     pub(crate) reads: Option<(std::path::PathBuf, Vec<String>)>,
-    pub(crate) office_pipe: bool,
+    pub(crate) sandbox: SandboxGrants,
 }
 
 #[derive(Debug, Deserialize)]
@@ -287,10 +280,6 @@ impl PackageCatalog {
                 )?;
             }
         }
-        let mut openings = BTreeSet::new();
-        for opening in &self.sandbox {
-            require(openings.insert(*opening), "sandbox")?;
-        }
         // D9: skills stay an empty placeholder until ADR-040.
         require(self.skills.is_empty(), "skills")?;
         for level in &self.assurance {
@@ -352,7 +341,7 @@ impl PackageCatalog {
                     .collect();
                 (std::path::PathBuf::from(&reads.bundled_program), operations)
             }),
-            office_pipe: self.sandbox.contains(&SandboxOpening::OfficePipe),
+            sandbox: self.sandbox.clone(),
         }
     }
 
@@ -394,7 +383,15 @@ mod tests {
     #[test]
     fn the_compiled_catalog_grants_its_host_reads_and_the_office_pipe() {
         let grants = PackageCatalog::embedded("documents").unwrap().host_grants();
-        assert!(grants.office_pipe);
+        assert_eq!(grants.sandbox.exec_roots.len(), 4);
+        assert_eq!(
+            grants.sandbox.mach_groups,
+            ["frameworks", "graphics", "fonts", "libreoffice"]
+        );
+        assert_eq!(
+            grants.sandbox.write_rules,
+            [agent24_os_proto::sandbox::WriteRule::OfficePipe]
+        );
         let (program, mut tools) = grants.reads.unwrap();
         assert_eq!(
             program,
@@ -424,7 +421,7 @@ mod tests {
         let mut no_pipe = compiled();
         no_pipe["sandbox"] = json!([]);
         let grants = load(&no_pipe).unwrap().host_grants();
-        assert!(!grants.office_pipe);
+        assert_eq!(grants.sandbox, SandboxGrants::default());
         assert!(grants.reads.is_some());
     }
 
@@ -432,6 +429,13 @@ mod tests {
     fn an_unknown_sandbox_opening_fails_the_parse() {
         for bad in [
             json!(["network"]),
+            json!(["mach:unknown"]),
+            json!(["exec-system:unknown"]),
+            json!(["exec:/bin/sh"]),
+            json!(["exec:package/../bin/sh"]),
+            json!(["exec:data/a/../b"]),
+            json!(["exec:data//bin/sh"]),
+            json!(["exec:data/"]),
             json!(["office_pipe", "office_pipe"]),
             json!("office_pipe"),
         ] {
