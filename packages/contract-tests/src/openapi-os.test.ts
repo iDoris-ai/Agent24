@@ -54,6 +54,14 @@ describe('Bundled resources in health and OS responses', () => {
 })
 
 describe('DomainOsList OpenAPI schema', () => {
+  it('accepts verified permission sources and rejects unknown sources', () => {
+    const doc = sample as { modules: Array<Record<string, unknown>> }
+    for (const source of ['first_party', 'market', 'development', 'trusted_team']) {
+      expect(validate({ modules: [{ ...doc.modules[0], source }] })).toBe(true)
+    }
+    expect(validate({ modules: [{ ...doc.modules[0], source: 'self_declared' }] })).toBe(false)
+  })
+
   it('accepts the representative daemon response with registry_error and missing resources', () => {
     expect(validate(sample), JSON.stringify(validate.errors)).toBe(true)
   })

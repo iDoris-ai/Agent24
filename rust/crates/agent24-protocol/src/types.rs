@@ -138,6 +138,9 @@ pub struct Model {
 /// a later enable, which, like any enable, waits for the next start.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DomainOsView {
+    /// Verified source of the effective permissions; absent if not classified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PackageSource>,
     pub name: String,
     /// `/api/v1/<name>`, always derived from the kernel's CATALOGUE name — which
     /// exists before any module does. A constructed module whose manifest states a
@@ -198,6 +201,15 @@ pub struct DomainOsView {
     /// means the namespace is closed to everything else.
     #[serde(default)]
     pub operations: Option<Vec<ModuleOperation>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageSource {
+    FirstParty,
+    Market,
+    Development,
+    TrustedTeam,
 }
 
 /// One declared module operation, as the manifest states it.

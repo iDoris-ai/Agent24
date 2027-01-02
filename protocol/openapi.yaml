@@ -5684,6 +5684,10 @@ components:
       type: object
       required: [name, namespace, version, enabled, state, granted, missing_models, resources, restart_required]
       properties:
+        source:
+          type: string
+          enum: [first_party, market, development, trusted_team]
+          description: Verified source of the effective permissions; absent when not classified.
         name:
           type: string
         namespace:

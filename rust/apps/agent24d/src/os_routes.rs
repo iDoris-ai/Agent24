@@ -267,6 +267,7 @@ fn view_with_service(
     };
 
     DomainOsView {
+        source: report.d9.as_ref().and_then(|d9| d9.permissions.source),
         name: report.name.clone(),
         namespace: report.namespace.clone(),
         version: report.version.clone(),

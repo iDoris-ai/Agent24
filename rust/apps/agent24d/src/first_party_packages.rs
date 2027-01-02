@@ -120,6 +120,9 @@ impl crate::domain::Package {
         packages: &[FirstPartyPackage],
         codesign: Option<impl CommandRunner>,
     ) -> Option<&agent24_domain::SpawnCommand> {
+        if self.market.is_some() {
+            return None;
+        }
         self.first_party
             .get_or_init(|| {
                 let row = packages

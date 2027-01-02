@@ -698,6 +698,7 @@ pub(crate) async fn publish_mounted_package_tools(
             dir: package.dir.clone(),
             digest: package.digest.clone(),
             signing_team: package.signing_team.clone(),
+            market: package.market.clone(),
             first_party: package.first_party.clone(),
             dev: package.dev,
         })),
@@ -2341,6 +2342,7 @@ spawn:
             dir: std::path::PathBuf::from("/tmp/a24-late-tools"),
             digest: "sha256:abc".to_owned(),
             signing_team: None,
+            market: None,
             first_party: Default::default(),
             dev: false,
         }

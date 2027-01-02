@@ -10,6 +10,9 @@ description = "Agent24 domain-OS packages on disk (ME-3a): discovery and atomic 
 agent24-os-proc = { path = "../agent24-os-proc" }
 agent24-protocol = { path = "../agent24-protocol" }
 serde_json = "1"
+serde = { workspace = true }
+# Reuse the workspace's existing TLS crypto implementation for Ed25519.
+ring = "0.17.14"
 fs2 = "0.4"
 tracing = "0.1"
 

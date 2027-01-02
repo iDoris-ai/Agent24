@@ -541,9 +541,21 @@ fn team_reader_rejects_unsigned_adhoc_duplicate_and_malformed_claims() {
         );
     }
     assert_eq!(
-        CodesignWith(Details(true, "TeamIdentifier=HYAP444FN9\n"))
-            .team_id(Path::new("binary"))
-            .unwrap(),
+        CodesignWith(Details(
+            true,
+            "Identifier=market.demo\nTeamIdentifier=HYAP444FN9\n"
+        ))
+        .signing_identity(Path::new("binary"))
+        .unwrap(),
+        ("HYAP444FN9".into(), "market.demo".into())
+    );
+    assert_eq!(
+        CodesignWith(Details(
+            true,
+            "Identifier=market.demo\nTeamIdentifier=HYAP444FN9\n"
+        ))
+        .team_id(Path::new("binary"))
+        .unwrap(),
         "HYAP444FN9"
     );
 }

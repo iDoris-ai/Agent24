@@ -35,6 +35,7 @@ pub const MANIFEST_FILE: &str = "domain-os.yml";
 /// One package found on disk, with its manifest already validated.
 #[derive(Debug, Clone)]
 pub struct Discovered {
+    pub market: Option<crate::market::VerifiedEntry>,
     pub manifest: DomainOsManifest,
     /// The directory the manifest was read from. Kept for diagnostics and for
     /// ME-3b, which needs it to resolve a spawn command relative to the package.
@@ -488,7 +489,13 @@ fn read_package_with_policy(
         }
     };
     let declared = Some((manifest.name().to_owned(), manifest.version().to_owned()));
-    let policy = &policy.for_package(manifest.name(), &digest);
+    let market = match policy.market.pinned(manifest.name(), dir, policy) {
+        Ok(entry) => entry,
+        Err(detail) => return refused_integrity(IntegrityError::CheckFailed { detail }, declared),
+    };
+    let policy = &policy
+        .for_package(manifest.name(), &digest)
+        .with_market_entry(market.as_ref());
     // Integrity is required. Hash and native-format checks run inside
     // `verify_with_policy` before the signature policy. Cancel is not success
     // and not a hash mismatch: the package stays off `found`.
@@ -509,6 +516,7 @@ fn read_package_with_policy(
         return PackageRead::Cancelled;
     }
     PackageRead::Found(Box::new(Discovered {
+        market,
         manifest,
         dir: dir.to_owned(),
         digest,

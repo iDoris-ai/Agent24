@@ -374,6 +374,9 @@ enum OsAction {
     Install {
         /// Directory containing `domain-os.yml`
         path: PathBuf,
+        /// 已签名的市场条目 JSON；安装时验签并钉住到状态目录
+        #[arg(long, conflicts_with = "dev")]
+        entry: Option<PathBuf>,
         /// 开发模式：只对本机目录生效，不校验 Developer ID 签名（可执行文件至少要 ad-hoc 签名），仍校验 files.json、仍进沙箱、仍需同意；仅供开发，正式分发必须签名
         #[arg(long)]
         dev: bool,
@@ -2443,7 +2446,12 @@ async fn os_local(action: &OsAction) -> Option<Result<(), String>> {
         Err(e) => return Some(Err(e)),
     };
     match action {
-        OsAction::Install { path, dev, yes } => {
+        OsAction::Install {
+            path,
+            entry,
+            dev,
+            yes,
+        } => {
             // The development-mode warning and confirmation come before
             // anything is revoked or written.
             if *dev
@@ -2463,7 +2471,17 @@ async fn os_local(action: &OsAction) -> Option<Result<(), String>> {
                 Ok(online) => online,
                 Err(e) => return Some(Err(e)),
             };
-            Some(install_package(path, &root, state.as_deref(), online.as_ref(), *dev).await)
+            Some(
+                install_package_with_entry(
+                    path,
+                    &root,
+                    state.as_deref(),
+                    online.as_ref(),
+                    *dev,
+                    entry.as_deref(),
+                )
+                .await,
+            )
         }
         _ => None,
     }
@@ -2520,6 +2538,7 @@ async fn cmd_uninstall(name: &str) -> Result<(), String> {
 /// check is skipped for this install only, and the installed manifest digest
 /// is recorded in the kernel's own state directory so the daemon accepts
 /// exactly these bytes at mount and restart (`dev_installs`).
+#[cfg(test)]
 async fn install_package(
     src: &std::path::Path,
     packages_root: &std::path::Path,
@@ -2527,6 +2546,49 @@ async fn install_package(
     online: Option<&Endpoint>,
     dev: bool,
 ) -> Result<(), String> {
+    install_package_with_entry(src, packages_root, state_dir, online, dev, None).await
+}
+
+async fn install_package_with_entry(
+    src: &std::path::Path,
+    packages_root: &std::path::Path,
+    state_dir: Option<&std::path::Path>,
+    online: Option<&Endpoint>,
+    dev: bool,
+    entry: Option<&std::path::Path>,
+) -> Result<(), String> {
+    install_package_with_policy(
+        src,
+        packages_root,
+        state_dir,
+        online,
+        dev,
+        entry,
+        install_signature_policy(),
+    )
+    .await
+}
+
+async fn install_package_with_policy(
+    src: &std::path::Path,
+    packages_root: &std::path::Path,
+    state_dir: Option<&std::path::Path>,
+    online: Option<&Endpoint>,
+    dev: bool,
+    entry: Option<&std::path::Path>,
+    mut signature: agent24_os_packages::signature::Policy,
+) -> Result<(), String> {
+    if dev && entry.is_some() {
+        return Err("--entry cannot be combined with --dev".into());
+    }
+    signature.market.record = state_dir.map(|dir| dir.join(agent24_os_packages::market::FILE_NAME));
+    let raw = entry
+        .map(std::fs::read_to_string)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    if let Some(raw) = &raw {
+        signature.market.prepare(raw, src, &signature)?;
+    }
     let dev_record = match (dev, state_dir) {
         (false, _) => None,
         (true, Some(dir)) => Some(dir.join(agent24_os_packages::dev_installs::FILE_NAME)),
@@ -2552,11 +2614,16 @@ async fn install_package(
     // Revoke before `install` creates directories. A busy or docked gate must
     // leave the packages root byte-for-byte unchanged.
     revoke_module_consent(&module, state_dir, online).await?;
-    let mut signature = install_signature_policy();
     if dev {
         signature = signature.dev_install();
     }
-    match agent24_os_packages::install::install_with_policy(src, packages_root, &signature) {
+    let installed = match raw.as_deref() {
+        Some(raw) => {
+            agent24_os_packages::install::install_with_entry(src, packages_root, &signature, raw)
+        }
+        None => agent24_os_packages::install::install_with_policy(src, packages_root, &signature),
+    };
+    match installed {
         Ok(dest) => {
             if let Some(record) = &dev_record {
                 let recorded =
@@ -4910,6 +4977,9 @@ fn install_signature_policy() -> agent24_os_packages::signature::Policy {
 
 #[cfg(test)]
 mod coverage_tests;
+
+#[cfg(test)]
+mod market_tests;
 
 #[cfg(test)]
 mod tests {

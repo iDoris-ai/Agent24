@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct Policy {
+    pub market: crate::market::Policy,
     pub verifier: Arc<dyn SignatureVerifier + Send + Sync>,
     pub trust_file: Option<PathBuf>,
     /// Development-install record ([`crate::dev_installs`]) that discovery
@@ -24,19 +25,30 @@ pub struct Policy {
     /// [`Policy::for_package`] (record match) and [`Policy::dev_install`]
     /// (the local CLI's explicit `--dev`) can set it.
     dev: bool,
+    /// Set only by install/discovery after verifying the entry against this package.
+    market_verified: bool,
 }
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            market: crate::market::Policy::default(),
             verifier: Arc::new(Codesign),
             trust_file: crate::trusted_teams::default_path(),
             dev_record: None,
             dev_name_allowed: Arc::new(|_| false),
             dev: false,
+            market_verified: false,
         }
     }
 }
 impl Policy {
+    pub(crate) fn with_market_entry(&self, entry: Option<&crate::market::VerifiedEntry>) -> Self {
+        Self {
+            market_verified: entry.is_some(),
+            ..self.clone()
+        }
+    }
+
     /// A policy built from explicit parts; development mode off.
     pub fn new(
         verifier: Arc<dyn SignatureVerifier + Send + Sync>,
@@ -136,25 +148,29 @@ impl Policy {
         if platform != "macos" {
             return Ok(());
         }
-        // Development install: the integrity check already pinned these
-        // bytes, so the signer identity is not required. An intact signature
-        // still is (ad-hoc is enough): macOS will not run an unsigned arm64
-        // binary, and refusing here says so at install time.
-        if self.dev {
-            return self
-                .verifier
-                .verify_any_signature(&root.join(executable))
-                .map_err(|_| IntegrityError::SignatureInvalid {
-                    path: executable.to_owned(),
-                });
-        }
         let checked = (|| {
             let path = root.join(executable);
             let invalid = || IntegrityError::SignatureInvalid {
                 path: executable.to_owned(),
             };
-            let team = match self.verifier.team_id(&path) {
-                Ok(team) => team,
+            let identity = self.verifier.signing_identity(&path);
+            if let Ok((team, identifier)) = &identity
+                && team == agent24_os_proc::DEVELOPER_ID_TEAM_ID
+                && identifier.starts_with("market.")
+                && !self.market_verified
+            {
+                return Err(IntegrityError::MarketEntryRequired);
+            }
+            // Development installs accept ad-hoc signatures, but cannot turn a
+            // market-signed program into a package with self-declared permissions.
+            if self.dev {
+                return self
+                    .verifier
+                    .verify_any_signature(&path)
+                    .map_err(|_| invalid());
+            }
+            let team = match identity {
+                Ok((team, _)) => team,
                 #[cfg(debug_assertions)]
                 Err(_) if _accept_adhoc => {
                     return self.verifier.verify_adhoc(&path).map_err(|_| invalid());
@@ -234,6 +250,9 @@ mod tests {
         valid: bool,
     }
     impl SignatureVerifier for Fake {
+        fn signing_identity(&self, path: &Path) -> Result<(String, String), InstallError> {
+            self.team_id(path).map(|team| (team, "test.stub".into()))
+        }
         fn team_id(&self, _: &Path) -> Result<String, InstallError> {
             self.team
                 .map(str::to_owned)
@@ -264,6 +283,9 @@ mod tests {
             valid: bool,
         }
         impl SignatureVerifier for Fixture {
+            fn signing_identity(&self, path: &Path) -> Result<(String, String), InstallError> {
+                self.team_id(path).map(|team| (team, "test.stub".into()))
+            }
             fn team_id(&self, _: &Path) -> Result<String, InstallError> {
                 self.team
                     .map(str::to_owned)
@@ -410,6 +432,9 @@ mod macos_tests {
         reject: AtomicBool,
     }
     impl SignatureVerifier for Recorder {
+        fn signing_identity(&self, path: &Path) -> Result<(String, String), InstallError> {
+            self.team_id(path).map(|team| (team, "test.stub".into()))
+        }
         fn team_id(&self, _: &Path) -> Result<String, InstallError> {
             Ok("HYAP444FN9".into())
         }
@@ -525,6 +550,9 @@ mod macos_tests {
     fn cancellation_during_team_read_beats_signature_failure() {
         struct Cancel(CancellationToken);
         impl SignatureVerifier for Cancel {
+            fn signing_identity(&self, path: &Path) -> Result<(String, String), InstallError> {
+                self.team_id(path).map(|team| (team, "test.stub".into()))
+            }
             fn team_id(&self, _: &Path) -> Result<String, InstallError> {
                 self.0.cancel();
                 Err(InstallError::SignatureMismatch)

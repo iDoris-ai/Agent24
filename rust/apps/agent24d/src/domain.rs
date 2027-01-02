@@ -995,6 +995,7 @@ pub enum Build {
 
 /// A discovered package: what a supervisor needs to start it.
 pub struct Package {
+    pub market: Option<agent24_os_packages::market::VerifiedEntry>,
     pub manifest: agent24_domain::DomainOsManifest,
     /// Where the manifest was read from; the spawn command resolves under it.
     pub dir: std::path::PathBuf,
@@ -3367,6 +3368,7 @@ while f.readline():
                 dir: d.dir,
                 digest: d.digest,
                 signing_team: None,
+                market: None,
                 first_party: Default::default(),
                 dev: false,
             })),
@@ -4426,6 +4428,7 @@ raise SystemExit(3)
                     dir: d.dir,
                     digest: d.digest,
                     signing_team: None,
+                    market: None,
                     first_party: Default::default(),
                     dev: false,
                 })),
@@ -5635,6 +5638,7 @@ raise SystemExit(3)
                 dir: tmp.path().join("alpha"),
                 digest: "sha256:00".to_owned(),
                 signing_team: None,
+                market: None,
                 first_party: Default::default(),
                 dev: false,
             })),
@@ -7204,6 +7208,7 @@ raise SystemExit(3)
                     dir: d.dir,
                     digest: d.digest,
                     signing_team: None,
+                    market: None,
                     first_party: Default::default(),
                     dev: false,
                 })),

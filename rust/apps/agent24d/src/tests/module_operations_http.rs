@@ -209,21 +209,76 @@ async fn undeclared_paths_are_404_and_declared_reads_carry_the_caller() {
 }
 
 #[tokio::test]
-async fn delete_declared_as_read_needs_delegation_only_for_trusted_team() {
+async fn delete_declared_as_read_needs_delegation_for_trusted_team_and_market() {
     use crate::domain::{Build, Installed, Package};
     let yaml = NOTES_YAML.replace("access: confirm, summary: 永久删除一条笔记", "access: read");
     let path = "/api/v1/notes/items/7";
-    for dev in [true, false] {
+    for source in ["development", "trusted_team", "market"] {
+        let dev = source == "development";
         let (mut state, _, shell, dir) = shell_state().await;
         let surface = with_modules(&mut state);
+        let market = if source == "market" {
+            use agent24_os_packages::{discovery, install, test_support};
+            let src = dir.path().join("source");
+            std::fs::create_dir(&src).unwrap();
+            std::fs::write(
+                src.join("domain-os.yml"),
+                yaml.replace("bin/notes", "bin/run"),
+            )
+            .unwrap();
+            test_support::seal_exit_stub(&src, "bin/run").unwrap();
+            let signer = test_support::MarketSigner::generate().unwrap();
+            let mut signed = signer.entry(&src, 1).unwrap();
+            signed["permissions"] = serde_json::json!({"notes.purge": "write", "notes.get": "read", "notes.archive": "confirm"});
+            signed["sandbox"] = serde_json::json!(["mach:audio"]);
+            let mut policy = test_support::signature_policy();
+            policy.market = policy.market.with_test_keys(vec![signer.public_key()]);
+            policy.market.record = Some(dir.path().join(agent24_os_packages::market::FILE_NAME));
+            let packages = dir.path().join("packages");
+            install::install_with_entry(&src, &packages, &policy, &signer.sign(signed).unwrap())
+                .unwrap();
+            let mut scan = discovery::scan_with_policy(&packages, &Default::default(), &policy);
+            assert!(scan.refused.is_empty(), "{:?}", scan.refused);
+            Some(scan.found.remove(0))
+        } else {
+            None
+        };
         let package = Package {
-            manifest: agent24_domain::DomainOsManifest::from_yaml(&yaml).unwrap(),
-            dir: dir.path().join("notes"),
-            digest: agent24_os_proto::manifest::manifest_digest(yaml.as_bytes()),
+            manifest: market
+                .as_ref()
+                .map(|p| p.manifest.clone())
+                .unwrap_or_else(|| agent24_domain::DomainOsManifest::from_yaml(&yaml).unwrap()),
+            dir: market
+                .as_ref()
+                .map(|p| p.dir.clone())
+                .unwrap_or_else(|| dir.path().join("notes")),
+            digest: market
+                .as_ref()
+                .map(|p| p.digest.clone())
+                .unwrap_or_else(|| agent24_os_proto::manifest::manifest_digest(yaml.as_bytes())),
             signing_team: (!dev).then(|| "TEAM123456".into()),
+            market: market.and_then(|p| p.market),
             first_party: Default::default(),
             dev,
         };
+        let table = crate::package_permissions::PermissionTable::for_package(&package).unwrap();
+        if source == "market" {
+            assert_eq!(table.host.sandbox.mach_groups, ["audio"]);
+            assert!(table.host.reads.is_none());
+            assert_eq!(
+                table.access("notes.get"),
+                agent24_domain::operation::OperationAccess::Read
+            );
+            assert_eq!(
+                table.access("notes.archive"),
+                agent24_domain::operation::OperationAccess::Confirm
+            );
+            assert_eq!(
+                table.access("unreviewed"),
+                agent24_domain::operation::OperationAccess::Write
+            );
+            assert!(package.first_party_identity().is_none());
+        }
         let entry = Installed {
             name: "notes".into(),
             version: "0.1.0".into(),
@@ -235,6 +290,7 @@ async fn delete_declared_as_read_needs_delegation_only_for_trusted_team() {
         state.os_reports = Arc::new(reports);
         let response = crate::os_routes::render_at(&state, Some(dir.path().join("os.json")));
         let (_, list) = json(response).await;
+        assert_eq!(list["modules"][0]["source"], source, "{list}");
         let purge = &list["modules"][0]["operations"][3];
         assert_eq!(
             purge["access"],
