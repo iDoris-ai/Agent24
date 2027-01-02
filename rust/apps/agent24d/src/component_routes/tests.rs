@@ -359,7 +359,7 @@ async fn components_show_the_mount_grant_not_the_resolver() {
     use crate::capabilities::requires::{self, Consent, GrantForm};
 
     let (mut state, host) = server_tests::capability_state().await;
-    state.late_board = bundled_board(&["sin90"]);
+    state.os_first_party.write().unwrap().insert("sin90".into());
     let first_party = state
         .first_party
         .as_ref()
@@ -430,7 +430,7 @@ fn bundled_board(names: &[&str]) -> Arc<crate::late_adopt::LateBoard> {
 }
 
 #[tokio::test]
-async fn kernel_consent_origin_and_exemption_follow_the_installer_catalog() {
+async fn kernel_consent_origin_does_not_grant_exemption() {
     let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["widget"]);
     let builtin = agent24_os_proc::DEVELOPER_ID_TEAM_ID.to_owned();
@@ -445,7 +445,7 @@ async fn kernel_consent_origin_and_exemption_follow_the_installer_catalog() {
     )]);
     let app = build_router(state);
     for (name, origin, class) in [
-        ("widget", "bundled", "exempt"),
+        ("widget", "bundled", "missing"),
         ("documents", "local", "missing"),
     ] {
         let path = format!("/api/v1/os/{name}/kernel-consent");
@@ -456,13 +456,16 @@ async fn kernel_consent_origin_and_exemption_follow_the_installer_catalog() {
     }
 }
 
-/// Bundled name plus the built-in team is `exempt`. The same name with
-/// another team, and any other package, is `missing`. The redacted view
-/// does not carry the field. Grants are still the mount list.
+/// Verified packages keep their mount grants without an installer catalog.
+/// The redacted view does not carry the field.
 #[tokio::test]
-async fn kernel_consent_classifies_bundled_packages_without_changing_grants() {
+async fn kernel_consent_uses_verified_packages_without_changing_grants() {
     let (mut state, host) = server_tests::capability_state().await;
-    state.late_board = bundled_board(&["documents", "sin90"]);
+    state
+        .os_first_party
+        .write()
+        .unwrap()
+        .extend(["documents".to_owned(), "sin90".to_owned()]);
     let first_party = state
         .first_party
         .as_ref()
@@ -737,7 +740,11 @@ async fn a_denied_or_empty_or_mismatched_consent_writes_nothing() {
 #[tokio::test]
 async fn an_exempt_module_does_not_open_a_dialog() {
     let (mut state, host) = server_tests::capability_state().await;
-    state.late_board = bundled_board(&["documents"]);
+    state
+        .os_first_party
+        .write()
+        .unwrap()
+        .insert("documents".into());
     let calls = Arc::new(AtomicUsize::new(0));
     state.presence_provider = Some(Arc::new(ScriptedPresence {
         outcome: PresenceOutcome::Allowed,
@@ -765,7 +772,11 @@ async fn an_exempt_module_does_not_open_a_dialog() {
 #[tokio::test]
 async fn revoke_of_an_exempt_module_is_conflict_and_a_missing_module_is_not_found() {
     let (mut state, host) = server_tests::capability_state().await;
-    state.late_board = bundled_board(&["documents"]);
+    state
+        .os_first_party
+        .write()
+        .unwrap()
+        .insert("documents".into());
     let store = state.store.clone();
     state.os_signing_teams = Arc::new(RwLock::new(HashMap::from([(
         "documents".into(),
@@ -1122,7 +1133,6 @@ impl crate::capabilities::presence::PresenceProvider for ScriptedPresence {
 }
 
 /// Same module name, team is not the built-in team: the card applies.
-/// Off macOS there is no team to read, so a bundled name stays exempt.
 #[tokio::test]
 #[cfg(target_os = "macos")]
 async fn a_bundled_name_signed_by_another_team_is_not_exempt() {
@@ -1141,10 +1151,10 @@ async fn a_bundled_name_signed_by_another_team_is_not_exempt() {
     assert_eq!(find(&full, "sin90")["kernel_consent"], "missing");
 }
 
-/// Off macOS the bundled names are exempt by name alone.
+/// Off macOS a bundled name still requires a verified manifest.
 #[tokio::test]
 #[cfg(not(target_os = "macos"))]
-async fn a_bundled_name_is_exempt_by_name_where_there_is_no_team() {
+async fn a_bundled_name_alone_is_not_exempt_where_there_is_no_team() {
     let (mut state, host) = server_tests::capability_state().await;
     state.late_board = bundled_board(&["sin90"]);
     state.os_signing_teams = std::sync::Arc::new(std::sync::RwLock::new(
@@ -1157,7 +1167,7 @@ async fn a_bundled_name_is_exempt_by_name_where_there_is_no_team() {
     )]);
     let app = build_router(state);
     let (_, full) = call(&app, Method::GET, GET, Some(&host), "").await;
-    assert_eq!(find(&full, "sin90")["kernel_consent"], "exempt");
+    assert_eq!(find(&full, "sin90")["kernel_consent"], "missing");
 }
 
 fn denial_code<'a>(row: &'a Value, item: &str) -> Option<&'a str> {

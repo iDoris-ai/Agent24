@@ -54,8 +54,11 @@ for b in agent24d agent24 agent24-documents-client; do
     mkdir -p "$REPO_ROOT/rust/target/release"
     cp -f "$CARGO_OUT/$b" "$REPO_ROOT/rust/target/release/$b"
   fi
-  # 每次都从未签名的干净二进制起步，避免 electron-builder 对已签名文件重复处理
-  codesign --remove-signature "$REPO_ROOT/rust/target/release/$b" 2>/dev/null || true
+  # 清单校验要运行 agent24。保留其链接器签名，确保下次复用构建也能执行。
+  # electron-builder 会在 App 内重签它的副本。
+  if [[ "$b" != agent24 ]]; then
+    codesign --remove-signature "$REPO_ROOT/rust/target/release/$b" 2>/dev/null || true
+  fi
 done
 # 系统认证辅助程序（CORE-2 D7）：swiftc 现编，放在 agent24d 旁边进包（extraResources 的
 # backend/agent24-sysauth），由 electron-builder 以同一身份签名（package.json mac.binaries）。

@@ -21,8 +21,22 @@ fn package_integrity_cli_generates_verifies_and_reports_relative_failure() {
         cmd.output().unwrap()
     };
     assert!(!run("verify").status.success());
+    let digest = || {
+        let output = signature_command::command(env!("CARGO_BIN_EXE_agent24"))
+            .args(["package-integrity", "manifest-digest"])
+            .arg(dir.path().join("domain-os.yml"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let before = digest();
+    let source = fs::read(dir.path().join("domain-os.yml")).unwrap();
+    let expected = agent24_os_proto::manifest::manifest_semantic_digest(&source).unwrap();
+    assert_eq!(before, format!("{expected}\n"));
     let generated = run("generate");
     assert!(generated.status.success(), "{:?}", generated);
+    assert_eq!(digest(), before);
     let yaml = fs::read(dir.path().join("domain-os.yml")).unwrap();
     let json = fs::read(dir.path().join("files.json")).unwrap();
     assert!(run("generate").status.success());

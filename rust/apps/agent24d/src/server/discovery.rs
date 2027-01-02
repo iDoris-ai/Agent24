@@ -236,6 +236,7 @@ pub(super) fn with_discovered_policy(
                 dir: d.dir,
                 digest: d.digest,
                 signing_team,
+                first_party: Default::default(),
                 dev: d.dev,
             })),
         });

@@ -198,20 +198,19 @@ fn has_embedded_catalog(id: &str) -> bool {
     crate::component_manifest::package_catalog_text(id).is_some()
 }
 
-/// OS package classification. A name with no recorded team is `None` on
-/// macOS, which is not the built-in team, so a bundled name is not exempt.
+/// Reuse the mount's decision even when the installer directory is absent.
 fn kernel_consent_of(state: &AppState, name: &str) -> crate::kernel_consent::KernelConsentClass {
-    let teams = state
-        .os_signing_teams
+    use crate::kernel_consent::KernelConsentClass;
+    if state
+        .os_first_party
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let team = teams.get(name).and_then(|team| team.as_deref());
-    crate::kernel_consent::classify(
-        &state.late_board.catalog(),
-        name,
-        team,
-        cfg!(target_os = "macos"),
-    )
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(name)
+    {
+        KernelConsentClass::Exempt
+    } else {
+        KernelConsentClass::Missing
+    }
 }
 
 /// The declaration the consent card and `GET /components` both fingerprint.
@@ -233,12 +232,8 @@ pub(crate) fn os_kernel_declaration(state: &AppState, name: &str) -> Option<OsKe
         .read()
         .unwrap_or_else(PoisonError::into_inner);
     let team = teams.get(name).cloned().flatten();
-    let exempt = crate::kernel_consent::classify(
-        &state.late_board.catalog(),
-        name,
-        team.as_deref(),
-        cfg!(target_os = "macos"),
-    ) == crate::kernel_consent::KernelConsentClass::Exempt;
+    let exempt =
+        kernel_consent_of(state, name) == crate::kernel_consent::KernelConsentClass::Exempt;
     if builtin_packages(&state.identity, has_embedded_catalog).contains(&name) {
         let catalog = package_catalog::PackageCatalog::embedded(name).ok();
         let report = package_report(&reports, name);

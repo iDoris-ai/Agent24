@@ -1,4 +1,4 @@
-//! `agent24 package-integrity` — local generate/verify. No daemon.
+//! `agent24 package-integrity` — local package checks and manifest digest. No daemon.
 
 use std::path::PathBuf;
 
@@ -6,6 +6,11 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum Action {
+    /// 打印清单的 SHA-256 语义摘要，忽略顶层 integrity 和 YAML 排版。
+    ManifestDigest {
+        #[arg(value_name = "domain-os.yml")]
+        manifest: PathBuf,
+    },
     /// 扫描发布目录，写 files.json，并把 integrity 段写入 domain-os.yml。
     /// 不签名。可执行文件要在调用前签完。
     Generate {
@@ -32,6 +37,15 @@ pub enum Action {
 
 pub fn run(action: Action) -> Result<(), String> {
     match action {
+        Action::ManifestDigest { manifest } => {
+            use agent24_os_proto::manifest::{manifest_semantic_digest, read_published_manifest};
+            let bytes = read_published_manifest(&manifest)
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| format!("missing {}", manifest.display()))?;
+            let digest = manifest_semantic_digest(&bytes).map_err(|err| err.to_string())?;
+            println!("{digest}");
+            Ok(())
+        }
         Action::Generate {
             root,
             executable,

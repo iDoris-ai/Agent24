@@ -436,7 +436,12 @@ pub fn retain_rechecked(
             cancel,
             policy,
         ) {
-            Ok(()) => true,
+            Ok(()) => {
+                // Resolve and check signatures on the discovery blocking worker.
+                // A failed identity check leaves an ordinary, gated package.
+                let _ = package.first_party_identity();
+                true
+            }
             Err(agent24_os_packages::discovery::RecheckError::Cancelled) => false,
             Err(agent24_os_packages::discovery::RecheckError::Failed { integrity, message }) => {
                 dropped.push(agent24_os_packages::discovery::Refused {
@@ -999,6 +1004,9 @@ pub struct Package {
     /// macOS Developer ID team of the package executable, when it was read.
     /// `None` off macOS, or when the team could not be read. Not a grant.
     pub signing_team: Option<String>,
+    /// Canonical package-relative command after the first-party check. Cache
+    /// refusal too, so one mount never uses two different trust decisions.
+    pub first_party: std::sync::OnceLock<Option<agent24_domain::SpawnCommand>>,
     /// Accepted as a development install (`agent24 os install --dev`); its
     /// signer was not checked, so `signing_team` is always `None`.
     pub dev: bool,
@@ -1464,8 +1472,8 @@ pub async fn mount_all_with_refusals(
     // call below as `&deps`; dropped when this function returns.
     deps: CallbackDeps,
     // `None` leaves today's grant (tests and `mount_all`). `serve` passes the
-    // store and installer catalog to gate kernel handles on consent.
-    kernel_consent: Option<(&agent24_store::Store, &crate::late_adopt::BundledCatalog)>,
+    // store to gate kernel handles on consent.
+    kernel_consent: Option<&agent24_store::Store>,
 ) -> (Router, Vec<MountReport>, crate::os_memory::OsMemoryCatalog) {
     let mut app = Router::new();
     let mut reports = Vec::new();
@@ -1752,6 +1760,7 @@ pub async fn mount_all_with_refusals(
                 let operations = crate::component_routes::kernel_consent_operations(&name);
                 let narrowed = crate::kernel_consent::narrow_for_mount(
                     kernel_consent,
+                    crate::kernel_consent::classify(package),
                     &name,
                     package.signing_team.as_deref(),
                     &kernel_names,
@@ -1780,7 +1789,7 @@ pub async fn mount_all_with_refusals(
                 )
                 .await;
                 if report.outcome == MountOutcome::Mounted
-                    && let Some((store, _)) = kernel_consent
+                    && let Some(store) = kernel_consent
                 {
                     crate::skill_routes::scan_package_skills(store, &report.name, &package.dir)
                         .await;
@@ -2496,7 +2505,7 @@ async fn mount_package(
     };
     let spec = agent24_os_proto::supervisor::ModuleSpec {
         name: name.clone(),
-        command: command.clone(),
+        command: package.first_party_identity().unwrap_or(command).clone(),
         package_dir: package.dir.clone(),
         data_dir,
         extra_read_dir: crate::module_read_dir::for_launch(root, &name),
@@ -2506,12 +2515,7 @@ async fn mount_package(
         // for the package that is the program this app ships — the same
         // check that decides its first-party reads. Decided once here: the
         // supervisor reuses this spec for every restart of this mount.
-        office_pipe: crate::first_party_reads::verified_host_grants(
-            &name,
-            &package.dir,
-            Some(command),
-        )
-        .office_pipe,
+        office_pipe: crate::first_party_reads::verified_host_grants(package).office_pipe,
     };
     // FU-61: re-checked right before every restart, not just at this mount —
     // `agent24-os-proto` stays unaware of `agent24-os-packages`'s on-disk
@@ -2778,7 +2782,7 @@ pub(crate) async fn admit_late_package(
     host: &ProcessHost,
     approval_broker: &Arc<crate::module_approval_broker::ModuleApprovalBroker>,
     deps: &CallbackDeps,
-    kernel_consent: Option<(&agent24_store::Store, &crate::late_adopt::BundledCatalog)>,
+    kernel_consent: Option<&agent24_store::Store>,
     current: Arc<agent24_os_proto::drain::Current>,
     prior: &[MountReport],
     identity: &IdentityDirectory,
@@ -2840,6 +2844,7 @@ pub(crate) async fn admit_late_package(
     let operations = crate::component_routes::kernel_consent_operations(&name);
     let narrowed = crate::kernel_consent::narrow_for_mount(
         kernel_consent,
+        crate::kernel_consent::classify(package),
         &name,
         package.signing_team.as_deref(),
         &kernel_names,
@@ -3352,6 +3357,7 @@ while f.readline():
                 dir: d.dir,
                 digest: d.digest,
                 signing_team: None,
+                first_party: Default::default(),
                 dev: false,
             })),
         })
@@ -3381,7 +3387,7 @@ while f.readline():
             &[],
             &crate::component_manifest::identity_directory(),
             test_callback_deps().await,
-            Some((&state.store, &state.late_board.catalog())),
+            Some(&state.store),
         )
         .await;
         assert!(matches!(reports[0].outcome, MountOutcome::Degraded(_)));
@@ -3413,7 +3419,7 @@ while f.readline():
             &[],
             &crate::component_manifest::identity_directory(),
             test_callback_deps().await,
-            Some((&state.store, &state.late_board.catalog())),
+            Some(&state.store),
         )
         .await;
         assert_eq!(reports.len(), names.len());
@@ -4052,7 +4058,7 @@ while f.readline():
             &[],
             &crate::component_manifest::identity_directory(),
             test_callback_deps().await,
-            Some((&store, &Default::default())),
+            Some(&store),
         )
         .await;
         assert_eq!(
@@ -4404,6 +4410,7 @@ raise SystemExit(3)
                     dir: d.dir,
                     digest: d.digest,
                     signing_team: None,
+                    first_party: Default::default(),
                     dev: false,
                 })),
             })
@@ -5612,6 +5619,7 @@ raise SystemExit(3)
                 dir: tmp.path().join("alpha"),
                 digest: "sha256:00".to_owned(),
                 signing_team: None,
+                first_party: Default::default(),
                 dev: false,
             })),
         };
@@ -7180,6 +7188,7 @@ raise SystemExit(3)
                     dir: d.dir,
                     digest: d.digest,
                     signing_team: None,
+                    first_party: Default::default(),
                     dev: false,
                 })),
             })

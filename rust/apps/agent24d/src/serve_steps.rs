@@ -510,11 +510,7 @@ pub(super) async fn register_startup_tools(
     let host_reads: std::collections::HashSet<(String, String)> = catalogue
         .iter()
         .filter_map(|e| match &e.build {
-            crate::domain::Build::Package(p) => Some(crate::first_party_reads::for_package(
-                &e.name,
-                &p.dir,
-                p.manifest.spawn(),
-            )),
+            crate::domain::Build::Package(p) => Some(crate::first_party_reads::for_package(p)),
             _ => None,
         })
         .flatten()
@@ -702,6 +698,7 @@ pub(crate) async fn publish_mounted_package_tools(
             dir: package.dir.clone(),
             digest: package.digest.clone(),
             signing_team: package.signing_team.clone(),
+            first_party: package.first_party.clone(),
             dev: package.dev,
         })),
     }];
@@ -714,8 +711,7 @@ pub(crate) async fn publish_mounted_package_tools(
         return;
     }
     runtime.admit_operations(operations);
-    let host_reads =
-        crate::first_party_reads::for_package(&name, &package.dir, package.manifest.spawn());
+    let host_reads = crate::first_party_reads::for_package(package);
     let takes_grants = package.manifest.takes_grants();
     let mut authorizations = std::collections::HashMap::new();
     for (_, registered) in registry.iter() {
@@ -1508,11 +1504,9 @@ pub(super) async fn mount_domain_os(
     crate::os_memory::OsMemoryCatalog,
     std::collections::HashMap<String, std::path::PathBuf>,
 ) {
-    if let Ok(mut teams) = state.os_signing_teams.write() {
-        for entry in catalogue {
-            if let crate::domain::Build::Package(package) = &entry.build {
-                teams.insert(entry.name.clone(), package.signing_team.clone());
-            }
+    for entry in catalogue {
+        if let crate::domain::Build::Package(package) = &entry.build {
+            state.record_package_identity(package);
         }
     }
     if let Ok(mut dev) = state.os_dev_packages.write() {
@@ -1557,7 +1551,7 @@ pub(super) async fn mount_domain_os(
             )),
             net_audit: Some(state.store.clone()),
         },
-        Some((&state.store, &state.late_board.catalog())),
+        Some(&state.store),
     )
     .await;
     let (refusal_rows, package_dirs) =
@@ -2346,6 +2340,7 @@ spawn:
             dir: std::path::PathBuf::from("/tmp/a24-late-tools"),
             digest: "sha256:abc".to_owned(),
             signing_team: None,
+            first_party: Default::default(),
             dev: false,
         }
     }

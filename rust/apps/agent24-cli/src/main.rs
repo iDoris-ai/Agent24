@@ -128,7 +128,7 @@ enum Command {
         #[command(subcommand)]
         action: HwAction,
     },
-    /// 生成或校验 OS 包的 files.json（S1-9）。不连接 daemon，也不验签名。
+    /// 生成或校验 OS 包的 files.json，或打印清单语义摘要。不连接 daemon，也不验签名。
     #[command(name = "package-integrity")]
     PackageIntegrity {
         #[command(subcommand)]

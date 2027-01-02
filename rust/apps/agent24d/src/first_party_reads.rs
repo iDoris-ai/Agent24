@@ -1,144 +1,19 @@
-//! Loop 4 (David 11-20, option b): the reads of a first-party module this
-//! app ships are known to the host as reads, so they are `Read` (no approval
-//! per call), not `External`.
-//!
-//! ADR-K1-02 §2.1.1 item 6 stands: a module tool's class is the host's own
-//! knowledge of it, never what the module says of itself. Here the host
-//! knows the tools by name from a catalog compiled into this binary
-//! (`host_reads` in the package's `component.json`, reviewed in this
-//! repository; not the installed manifest's `risk`), only for the package
-//! that holds that catalog's reserved identity
-//! ([`crate::component_routes::compiled_host_grants`]), and knows the module
-//! is the one it ships by its bytes: the program the package is really
-//! started with (its manifest's `spawn.command`, resolved as the launcher
-//! resolves it, with no arguments) must be byte for byte the catalog's
-//! `bundled_program` in this app's bundle (SHA-256). A third-party package
-//! using the reserved name, one whose program was changed, or one that keeps
-//! a copy of the real program as a decoy while starting another (PR-Daemon
-//! #1954 F1), matches nothing and keeps `External`. Every other tool of every
-//! module, and the listed module's own writes, keep `External`.
-//!
-//! The catalog's other host grant, the sandbox's office pipe (`domain.rs`),
-//! hangs on the same check ([`verified_host_grants`]): a package that is not
-//! the bundled program gets neither. The pipe is decided once, when the
-//! package is mounted; every restart of that mount reuses the supervisor's
-//! `ModuleSpec` and does not re-run this check.
-//!
-//! A read still needs its grant, as any module tool does: resources, expiry
-//! and the package's artifact identity are checked at each call
-//! (K1-6a-G §2.2), so a package swapped while the daemon runs has no grant.
+//! The same first-party identity that exempts kernel consent gates both
+//! catalogued reads and sandbox openings. A read still needs a live tool grant.
 
 use std::collections::HashSet;
-use std::io::Read;
-use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use crate::domain::Package;
 
-/// This app's `Contents/Resources`: beside this daemon at
-/// `Contents/Resources/backend/agent24d`, or, for the service-mode copy in
-/// the data directory, the one `service install` recorded
-/// ([`agent24_os_packages::bundled::installer_resources_dir`]). The copy's own parent is
-/// user-writable and never serves as the reference. None for a dev build:
-/// then nothing is first-party and every tool keeps `External`.
-#[must_use]
-pub fn app_resources() -> Option<PathBuf> {
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.canonicalize().ok());
-    resources_for(
-        exe.as_deref(),
-        std::env::var_os(agent24_os_packages::bundled::BUNDLED_RESOURCES_ENV),
-    )
+pub(crate) fn for_package(package: &Package) -> HashSet<(String, String)> {
+    reads_of(package.manifest.name(), &verified_host_grants(package))
 }
 
-/// [`app_resources`] for an executable and a recorded directory.
-fn resources_for(exe: Option<&Path>, recorded: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    agent24_os_packages::bundled::installer_resources_from(exe, recorded)
-}
-
-fn sha256(path: &Path) -> Option<[u8; 32]> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
-    loop {
-        let n = file.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Some(hasher.finalize().into())
-}
-
-/// Whether the package at `package_dir`, started by `spawn`, runs the very
-/// program of `bundled`: the program the launcher would start
-/// (`agent24_os_proto::launch::resolve`), with no arguments, hashes the same.
-#[must_use]
-pub fn is_bundled(
-    package_dir: &Path,
-    spawn: &agent24_domain::SpawnCommand,
-    bundled: &Path,
-) -> bool {
-    if !spawn.args.is_empty() {
-        return false;
-    }
-    let Ok(started) = agent24_os_proto::launch::resolve(spawn, package_dir) else {
-        return false;
-    };
-    match (sha256(&started), sha256(bundled)) {
-        (Some(installed), Some(shipped)) => installed == shipped,
-        _ => false,
-    }
-}
-
-/// The `(module, tool)` pairs that are first-party reads for package
-/// `module` in `package_dir`, started by `spawn`: the reads of
-/// [`verified_host_grants`].
-#[must_use]
-pub fn for_package(
-    module: &str,
-    package_dir: &Path,
-    spawn: Option<&agent24_domain::SpawnCommand>,
-) -> HashSet<(String, String)> {
-    reads_of(module, &verified_host_grants(module, package_dir, spawn))
-}
-
-/// What the compiled-in catalog of `module` grants the package in
-/// `package_dir` started by `spawn`, checked against this app's bundle. Every
-/// host grant of a catalog (its reads and its sandbox openings) hangs on this
-/// one check, so a package that is not the bundled program gets none of them.
-#[must_use]
-pub(crate) fn verified_host_grants(
-    module: &str,
-    package_dir: &Path,
-    spawn: Option<&agent24_domain::SpawnCommand>,
-) -> crate::component_routes::HostGrants {
-    verified(module, package_dir, spawn, app_resources().as_deref())
-}
-
-/// [`verified_host_grants`] against `resources`: the catalog's grants only
-/// when the package holds the reserved identity and runs, with no arguments,
-/// the very program the catalog names in `resources`. The bundled program is
-/// the only thing that identifies the module, so a catalog without one grants
-/// nothing.
-fn verified(
-    module: &str,
-    package_dir: &Path,
-    spawn: Option<&agent24_domain::SpawnCommand>,
-    resources: Option<&Path>,
-) -> crate::component_routes::HostGrants {
-    let grants = crate::component_routes::compiled_host_grants(module, package_dir);
-    let (Some(spawn), Some((program, _)), Some(resources)) =
-        (spawn, grants.reads.as_ref(), resources)
-    else {
+pub(crate) fn verified_host_grants(package: &Package) -> crate::component_routes::HostGrants {
+    if package.first_party_identity().is_none() {
         return crate::component_routes::HostGrants::default();
-    };
-    let bundled = resources.join(program);
-    if bundled.is_file() && is_bundled(package_dir, spawn, &bundled) {
-        grants
-    } else {
-        crate::component_routes::HostGrants::default()
     }
+    crate::component_routes::compiled_host_grants(package.manifest.name(), &package.dir)
 }
 
 fn reads_of(
@@ -157,130 +32,165 @@ fn reads_of(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
-    use agent24_domain::SpawnCommand;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::kernel_consent::{KernelConsentClass, classify};
+    use agent24_components::sign::{CommandOutput, CommandRunner, team_requirement};
+    use agent24_os_proc::DEVELOPER_ID_TEAM_ID;
+    use std::path::{Path, PathBuf};
 
-    /// The program inside the package, relative to its directory.
-    const PROGRAM: &str = "bin/agent24-documents";
+    const MANIFEST: &str = include_str!("../../agent24-documents/domain-os.yml");
 
-    fn spawn(command: &str, args: &[&str]) -> SpawnCommand {
-        SpawnCommand {
-            command: command.to_owned(),
-            args: args.iter().map(|a| (*a).to_owned()).collect(),
+    struct Signed {
+        program: PathBuf,
+        team: &'static str,
+        identifier: &'static str,
+    }
+
+    impl CommandRunner for Signed {
+        fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
+            assert_eq!(program, "/usr/bin/codesign");
+            assert_eq!(&args[..3], &["--verify", "--strict", "-R"]);
+            assert_eq!(Path::new(args[4]), self.program);
+            let team = team_requirement(self.team).unwrap();
+            Ok(CommandOutput {
+                success: args[3] == format!("{team} and identifier \"{}\"", self.identifier),
+                stderr: String::new(),
+            })
         }
     }
 
-    /// A package tree the launcher accepts: owner-only, not group/other writable.
-    fn package(dir: &Path, files: &[(&str, &[u8])]) {
-        std::fs::create_dir_all(dir.join("bin")).unwrap();
-        for (name, bytes) in files {
-            let path = dir.join(name);
-            std::fs::write(&path, bytes).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fn package(root: &Path, yaml: &str) -> Package {
+        let manifest = agent24_domain::DomainOsManifest::from_yaml(yaml).unwrap();
+        let dir = root.join(manifest.name());
+        let program = dir.join(&manifest.spawn().unwrap().command);
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        if !program.exists() {
+            std::fs::write(program, b"program").unwrap();
         }
-        for d in [dir.to_path_buf(), dir.join("bin")] {
-            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("domain-os.yml"), yaml).unwrap();
+        Package {
+            dir,
+            manifest,
+            digest: agent24_os_proto::manifest::manifest_digest(yaml.as_bytes()),
+            signing_team: Some(DEVELOPER_ID_TEAM_ID.into()),
+            first_party: Default::default(),
+            dev: false,
         }
     }
 
-    /// The compiled-in catalog's grant for the reserved package.
-    fn compiled() -> (PathBuf, Vec<String>) {
-        crate::component_routes::compiled_host_grants("documents", Path::new("/p/documents"))
-            .reads
-            .expect("the compiled-in documents catalog lists host reads")
+    fn signed(package: &Package) -> Signed {
+        Signed {
+            program: package
+                .dir
+                .join(&package.manifest.spawn().unwrap().command)
+                .canonicalize()
+                .unwrap(),
+            team: DEVELOPER_ID_TEAM_ID,
+            identifier: "agent24-documents",
+        }
     }
 
-    /// An app's `Contents/Resources` holding the catalog's bundled program.
-    fn bundle(root: &Path) -> PathBuf {
-        let resources = root.join("bundle");
-        let (program, _) = compiled();
-        let module_dir = resources.join(program.parent().unwrap().parent().unwrap());
-        package(&module_dir, &[(PROGRAM, b"the program this app ships")]);
-        assert!(resources.join(&program).is_file());
-        resources
-    }
-
-    fn reads(
-        package: Option<(&Path, &SpawnCommand)>,
-        resources: Option<&Path>,
-    ) -> HashSet<(String, String)> {
-        let (dir, spawn) = match package {
-            Some((dir, spawn)) => (dir, Some(spawn)),
-            None => (Path::new("/nonexistent/documents"), None),
-        };
-        reads_of("documents", &verified("documents", dir, spawn, resources))
-    }
-
-    #[test]
-    fn only_the_bundled_program_makes_its_reads_first_party() {
-        let root = tempfile::tempdir().unwrap();
-        let shipped = bundle(root.path());
-        let installed = root.path().join("packages/documents");
-        package(&installed, &[(PROGRAM, b"the program this app ships")]);
-        let reads = reads(Some((&installed, &spawn(PROGRAM, &[]))), Some(&shipped));
-        let mut names: Vec<&str> = reads.iter().map(|(_, t)| t.as_str()).collect();
-        names.sort_unstable();
+    fn denied(package: &Package) {
+        assert_eq!(classify(package), KernelConsentClass::Missing);
         assert_eq!(
-            names,
-            [
-                "compare",
-                "fields",
-                "get",
-                "list",
-                "paragraphs",
-                "preflight"
-            ]
+            verified_host_grants(package),
+            crate::component_routes::HostGrants::default()
         );
-        assert!(reads.iter().all(|(m, _)| m == "documents"));
-        for write in ["compose", "patch", "fill", "extract", "convert"] {
-            assert!(!reads.contains(&("documents".to_owned(), write.to_owned())));
-        }
+        assert!(for_package(package).is_empty());
     }
 
     #[test]
-    fn a_package_named_documents_that_is_not_the_bundled_one_gets_nothing() {
+    fn matching_identity_grants_consent_reads_and_pipe_without_resources() {
         let root = tempfile::tempdir().unwrap();
-        let shipped = bundle(root.path());
-        let impostor = root.path().join("packages/documents");
-        package(&impostor, &[(PROGRAM, b"a third party's program")]);
-        assert!(reads(Some((&impostor, &spawn(PROGRAM, &[]))), Some(&shipped)).is_empty());
-        let empty = root.path().join("packages/empty");
-        package(&empty, &[]);
-        assert!(reads(Some((&empty, &spawn(PROGRAM, &[]))), Some(&shipped)).is_empty());
-        assert!(reads(Some((&impostor, &spawn(PROGRAM, &[]))), None).is_empty());
-        assert!(reads(None, Some(&shipped)).is_empty());
+        let installed = format!(
+            "{MANIFEST}\nintegrity: {{manifest: files.json, sha256: digest, files: [], executables: []}}\n"
+        );
+        let p = package(root.path(), &installed);
+        let signer = signed(&p);
+        let command = p.first_party_identity_with(Some(signer)).unwrap();
+        assert_eq!(
+            agent24_os_proto::launch::resolve(command, &p.dir).unwrap(),
+            signed(&p).program
+        );
+        assert_eq!(classify(&p), KernelConsentClass::Exempt);
+        assert!(verified_host_grants(&p).office_pipe);
+        let reads = for_package(&p);
+        assert_eq!(reads.len(), 6);
+        assert!(reads.contains(&("documents".into(), "list".into())));
+        assert!(!reads.contains(&("documents".into(), "convert".into())));
     }
 
-    /// PR-Daemon #1954 F1: a decoy copy of the real program at
-    /// `bin/agent24-documents`, while the manifest starts another program
-    /// (or the real one with arguments), is not the bundled module.
-    #[test]
-    fn a_decoy_copy_of_the_real_program_beside_another_started_one_gets_nothing() {
+    #[tokio::test]
+    async fn changed_manifest_denies_both_host_grants() {
+        let state = crate::server::tests::state().await;
         let root = tempfile::tempdir().unwrap();
-        let shipped = bundle(root.path());
-        let decoy = root.path().join("packages/documents");
-        package(
-            &decoy,
-            &[
-                (PROGRAM, b"the program this app ships"),
-                ("bin/evil", b"#!/bin/sh\n"),
-            ],
-        );
-        assert!(reads(Some((&decoy, &spawn("bin/evil", &[]))), Some(&shipped)).is_empty());
+        let original = package(root.path(), MANIFEST);
+        let signer = signed(&original);
+        let name = original.manifest.name();
         assert!(
-            reads(
-                Some((&decoy, &spawn(PROGRAM, &["--other"]))),
-                Some(&shipped)
-            )
-            .is_empty()
+            original
+                .first_party_identity_with(Some(signed(&original)))
+                .is_some()
         );
-        // A bare name resolved on PATH is never the bundled program either.
-        assert!(reads(Some((&decoy, &spawn("sh", &[]))), Some(&shipped)).is_empty());
-        // The same package started as the bundle is: first-party.
-        assert_eq!(
-            reads(Some((&decoy, &spawn(PROGRAM, &[]))), Some(&shipped)).len(),
-            6
+        state.record_package_identity(&original);
+        assert!(
+            crate::component_routes::os_kernel_declaration(&state, name)
+                .unwrap()
+                .exempt
         );
+        let changed = package(
+            root.path(),
+            &MANIFEST.replacen("timeout_ms: 30000", "timeout_ms: 31000", 1),
+        );
+        assert!(changed.first_party_identity_with(Some(signer)).is_none());
+        denied(&changed);
+        state.record_package_identity(&changed);
+        assert!(
+            !crate::component_routes::os_kernel_declaration(&state, name)
+                .unwrap()
+                .exempt
+        );
+    }
+
+    #[test]
+    fn wrong_identifier_or_team_denies_all_three_privileges() {
+        let root = tempfile::tempdir().unwrap();
+        for (team, id) in [
+            (DEVELOPER_ID_TEAM_ID, "other"),
+            ("OTHERTEAM1", "agent24-documents"),
+        ] {
+            let p = package(root.path(), MANIFEST);
+            let signer = Signed {
+                team,
+                identifier: id,
+                ..signed(&p)
+            };
+            assert!(p.first_party_identity_with(Some(signer)).is_none());
+            denied(&p);
+        }
+    }
+
+    #[test]
+    fn unlisted_name_denies_all_three_privileges() {
+        let root = tempfile::tempdir().unwrap();
+        let p = package(root.path(), &MANIFEST.replace("documents", "widget"));
+        assert!(p.first_party_identity_with(Some(signed(&p))).is_none());
+        denied(&p);
+    }
+
+    #[test]
+    fn without_system_signatures_name_and_digest_are_still_required() {
+        let root = tempfile::tempdir().unwrap();
+        let p = package(root.path(), MANIFEST);
+        assert!(p.first_party_identity_with(None::<Signed>).is_some());
+        assert_eq!(classify(&p), KernelConsentClass::Exempt);
+        for yaml in [
+            MANIFEST.replace("warmup_priority: 1", "warmup_priority: 2"),
+            MANIFEST.replace("documents", "widget"),
+        ] {
+            let p = package(root.path(), &yaml);
+            assert!(p.first_party_identity_with(None::<Signed>).is_none());
+            denied(&p);
+        }
     }
 
     /// The list comes only from a catalog compiled into this binary, and only
@@ -319,93 +229,5 @@ mod tests {
             crate::component_routes::compiled_host_grants("notes", Path::new("/p/notes")),
             crate::component_routes::HostGrants::default()
         );
-        // End to end: the real bundle layout, but from the wrong directory.
-        let root = tempfile::tempdir().unwrap();
-        let _ = bundle(root.path());
-        let elsewhere = root.path().join("packages/elsewhere");
-        package(&elsewhere, &[(PROGRAM, b"the program this app ships")]);
-        assert!(for_package("documents", &elsewhere, Some(&spawn(PROGRAM, &[]))).is_empty());
-        assert!(for_package("elsewhere", &elsewhere, Some(&spawn(PROGRAM, &[]))).is_empty());
-    }
-
-    /// One verification decides both host grants: the office pipe is never
-    /// given to a package that does not get the reads, and the other way round.
-    #[test]
-    fn both_host_grants_need_the_same_verified_bundled_program() {
-        let root = tempfile::tempdir().unwrap();
-        let shipped = bundle(root.path());
-        let both = |dir: &Path, name: &str, spawn: &SpawnCommand| {
-            let grants = verified(name, dir, Some(spawn), Some(&shipped));
-            (grants.office_pipe, reads_of(name, &grants).len())
-        };
-
-        // The real bundled instance: both.
-        let real = root.path().join("real/documents");
-        package(&real, &[(PROGRAM, b"the program this app ships")]);
-        assert_eq!(both(&real, "documents", &spawn(PROGRAM, &[])), (true, 6));
-
-        // The reserved directory name, another program: neither.
-        let other = root.path().join("other/documents");
-        package(&other, &[(PROGRAM, b"a third party's program")]);
-        assert_eq!(both(&other, "documents", &spawn(PROGRAM, &[])), (false, 0));
-
-        // The real program, started with arguments: neither.
-        assert_eq!(
-            both(&real, "documents", &spawn(PROGRAM, &["--other"])),
-            (false, 0)
-        );
-
-        // The real program under any other name: neither.
-        let renamed = root.path().join("renamed/notes");
-        package(&renamed, &[(PROGRAM, b"the program this app ships")]);
-        assert_eq!(both(&renamed, "notes", &spawn(PROGRAM, &[])), (false, 0));
-        assert_eq!(
-            both(&renamed, "documents", &spawn(PROGRAM, &[])),
-            (false, 0)
-        );
-
-        // No spawn, or no app bundle (a dev build): neither.
-        let grants = verified("documents", &real, None, Some(&shipped));
-        assert_eq!(grants, crate::component_routes::HostGrants::default());
-        let grants = verified("documents", &real, Some(&spawn(PROGRAM, &[])), None);
-        assert_eq!(grants, crate::component_routes::HostGrants::default());
-        // This test binary is not inside an app bundle, so the entry point the
-        // mount uses grants nothing either.
-        assert_eq!(
-            verified_host_grants("documents", &real, Some(&spawn(PROGRAM, &[]))),
-            crate::component_routes::HostGrants::default()
-        );
-    }
-
-    /// Service mode runs a copy of the daemon at `<data>/bin/agent24d`; the
-    /// app's resources are the directory `service install` recorded, never
-    /// the copy's own (user-writable) parent. The real bundled instance gets
-    /// both grants there.
-    #[test]
-    fn the_service_mode_copy_checks_against_the_recorded_app_resources() {
-        let root = tempfile::tempdir().unwrap();
-        let shipped = bundle(root.path());
-        let data = root.path().join("data");
-        std::fs::create_dir_all(data.join("bin")).unwrap();
-        let exe = data.join("bin/agent24d");
-        std::fs::write(&exe, b"daemon copy").unwrap();
-        let resources = resources_for(Some(&exe), Some(shipped.clone().into_os_string()));
-        assert_eq!(resources.as_deref(), Some(shipped.as_path()));
-        let real = data.join("packages/documents");
-        package(&real, &[(PROGRAM, b"the program this app ships")]);
-        let grants = verified(
-            "documents",
-            &real,
-            Some(&spawn(PROGRAM, &[])),
-            resources.as_deref(),
-        );
-        assert!(grants.office_pipe);
-        assert_eq!(reads_of("documents", &grants).len(), 6);
-        // The copy's parent is not the app's resources.
-        let grants = verified("documents", &real, Some(&spawn(PROGRAM, &[])), Some(&data));
-        assert_eq!(grants, crate::component_routes::HostGrants::default());
-        // Without a recorded directory the copy has no app resources: its
-        // grandparent, the data directory, is not one.
-        assert_eq!(resources_for(Some(&exe), None), None);
     }
 }
