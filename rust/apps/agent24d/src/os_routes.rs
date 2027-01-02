@@ -278,11 +278,17 @@ fn view_with_service(
         resources: resources.to_owned(),
         restart_required,
         dev: false,
-        operations: report
-            .d9
-            .as_ref()
-            .and_then(|d9| d9.operations.as_ref())
-            .map(|ops| ops.iter().map(|op| op.view()).collect()),
+        operations: report.d9.as_ref().and_then(|d9| {
+            d9.operations.as_ref().map(|ops| {
+                ops.iter()
+                    .map(|op| {
+                        let mut view = op.view();
+                        view.access = d9.permissions.access(op.name()).as_str().to_owned();
+                        view
+                    })
+                    .collect()
+            })
+        }),
     }
 }
 

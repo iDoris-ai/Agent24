@@ -85,6 +85,7 @@ pub struct ModuleOperations {
     pub module: String,
     pub namespace: String,
     pub table: Arc<[ModuleOperation]>,
+    pub(crate) permissions: Arc<crate::package_permissions::PermissionTable>,
 }
 
 /// The declared entry one request matched.
@@ -411,7 +412,8 @@ pub fn decide_with_operations(
     else {
         return RouteDecision::OperationNotDeclared;
     };
-    let (operation, level) = match op.access() {
+    let access = ops.permissions.access(op.name());
+    let (operation, level) = match access {
         OperationAccess::Confirm => (Operation::ModuleConfirm, AssuranceLevel::Elevated),
         OperationAccess::Read | OperationAccess::Write => (Operation::ModuleRoute, MODULE_LEVEL),
     };
@@ -421,7 +423,7 @@ pub fn decide_with_operations(
         declared: DeclaredOperation {
             module: ops.module.clone(),
             name: op.name().to_owned(),
-            access: op.access(),
+            access,
             method: op.method().to_owned(),
             template: format!("{}{}", ops.namespace, op.path()),
             summary: op.summary().map(str::to_owned),

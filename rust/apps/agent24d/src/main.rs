@@ -14,6 +14,7 @@ mod attached_routes;
 mod authz;
 mod first_party_packages;
 mod first_party_reads;
+mod package_permissions;
 // Remaining public capability primitives are staged for the next endpoints.
 mod bundled_install;
 #[allow(

@@ -171,7 +171,7 @@ pub(crate) fn kernel_consent_operations(name: &str) -> Vec<String> {
 /// catalog, gets nothing. What an installed package declares itself is never
 /// read here. The directory name alone does not show the package runs the
 /// program this app ships, so nothing grants from this directly: callers go
-/// through [`crate::first_party_reads::verified_host_grants`].
+/// through [`crate::package_permissions::PermissionTable::for_package`].
 pub(crate) fn compiled_host_grants(
     name: &str,
     dir: &std::path::Path,

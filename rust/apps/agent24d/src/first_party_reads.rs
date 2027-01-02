@@ -15,15 +15,7 @@ pub(crate) fn for_package(package: &Package) -> HashSet<(String, String)> {
 pub(crate) fn verified_host_grants(
     package: &Package,
 ) -> Result<crate::component_routes::HostGrants, String> {
-    if package.first_party_identity().is_none() {
-        return Ok(crate::component_routes::HostGrants::default());
-    }
-    let name = package.manifest.name();
-    let mut grants = crate::component_routes::compiled_host_grants(name, &package.dir)?;
-    if let Some(row) = crate::first_party_packages::first_party_package(name) {
-        grants.sandbox.union_with(&row.sandbox);
-    }
-    Ok(grants)
+    crate::package_permissions::PermissionTable::for_package(package).map(|table| table.host)
 }
 
 fn reads_of(
@@ -108,17 +100,15 @@ mod tests {
         assert!(for_package(package).is_empty());
     }
 
-    #[test]
-    fn listed_package_without_catalog_gets_sandbox_only_after_verification() {
+    fn listed_package(root: &Path, operations: &str, valid: bool) -> Package {
         let row = crate::first_party_packages::first_party_packages()
             .iter()
             .find(|row| crate::component_manifest::package_catalog_text(&row.name).is_none())
             .unwrap();
-        let root = tempfile::tempdir().unwrap();
         let yaml = format!(
             "name: {0}\nversion: \"1\"\nroute_namespace: /api/v1/{0}\nevent_module: {0}\n\
              data_dir: ~/.agent24/os/{0}/\nimpl_kind: out_of_process_provider\n\
-             kernel_capabilities: []\nspawn: {{command: bin/player}}\n",
+             kernel_capabilities: []\nspawn: {{command: bin/player}}\n{operations}",
             row.name
         );
         // The external manifest isn't bundled here. Pin the fixture's digest
@@ -127,25 +117,81 @@ mod tests {
         fixture.manifest_digests =
             vec![agent24_os_proto::manifest::manifest_semantic_digest(yaml.as_bytes()).unwrap()];
         let list = [fixture];
-        let p = package(root.path(), &yaml);
+        let p = package(root, &yaml);
         let signer = Signed {
-            identifier: &row.signing_identifier,
+            identifier: if valid {
+                &row.signing_identifier
+            } else {
+                "other"
+            },
             ..signed(&p)
         };
-        assert!(p.first_party_identity_in(&list, Some(signer)).is_some());
+        assert_eq!(
+            p.first_party_identity_in(&list, Some(signer)).is_some(),
+            valid
+        );
+        p
+    }
+
+    #[test]
+    fn listed_package_without_catalog_gets_sandbox_only_after_verification() {
+        let root = tempfile::tempdir().unwrap();
+        let p = listed_package(root.path(), "", true);
         let grants = verified_host_grants(&p).unwrap();
         assert_eq!(grants.sandbox.mach_groups, ["frameworks", "audio"]);
         assert!(grants.sandbox.exec_roots.is_empty());
         assert!(grants.sandbox.write_rules.is_empty());
         assert!(grants.reads.is_none());
 
-        let other = package(root.path(), &yaml);
-        let wrong = Signed {
-            identifier: "other",
-            ..signed(&other)
-        };
-        assert!(other.first_party_identity_in(&list, Some(wrong)).is_none());
+        let other = listed_package(root.path(), "", false);
         denied(&other);
+    }
+
+    #[test]
+    fn first_party_routes_preserve_all_84_fixture_operations() {
+        use crate::capabilities::{
+            AssuranceLevel, Operation, RouteDecision, decide_with_operations,
+        };
+        use agent24_domain::operation::OperationAccess;
+
+        // The TS array is also a YAML flow sequence. Read it directly to avoid a second fixture.
+        let fixture = include_str!(
+            "../../../../apps/desktop/src/main/__fixtures__/sin90-0.13.1-operations.ts"
+        );
+        let (_, rows) = fixture.split_once(" = [").unwrap();
+        let (rows, _) = rows.split_once("\n]").unwrap();
+        let yaml = format!("min_daemon_protocol: 5\noperations: [{rows}\n]\n");
+        let root = tempfile::tempdir().unwrap();
+        let package = listed_package(root.path(), &yaml, true);
+        let d9 = crate::component_manifest::OsD9::from_package(&package).unwrap();
+        let ops = crate::capabilities::ModuleOperations {
+            module: d9.name,
+            namespace: package.manifest.route_namespace(),
+            table: d9.operations.unwrap(),
+            permissions: d9.permissions,
+        };
+        let namespaces = [ops.namespace.clone()].into();
+        assert_eq!(ops.table.len(), 84);
+        for op in ops.table.iter() {
+            let path = format!("{}{}", ops.namespace, op.path().replace("{id}", "7"));
+            let method = op.method().parse().unwrap();
+            let decision = decide_with_operations(&method, None, &path, &namespaces, Some(&ops));
+            let RouteDecision::ModuleOperation {
+                operation,
+                level,
+                declared,
+            } = decision
+            else {
+                panic!("{}: {decision:?}", op.name());
+            };
+            assert_eq!(declared.name, op.name());
+            assert_eq!(declared.access, op.access(), "{}", op.name());
+            let expected = match op.access() {
+                OperationAccess::Confirm => (Operation::ModuleConfirm, AssuranceLevel::Elevated),
+                _ => (Operation::ModuleRoute, AssuranceLevel::Everyday),
+            };
+            assert_eq!((operation, level), expected, "{}", op.name());
+        }
     }
 
     #[test]
@@ -252,8 +298,7 @@ mod tests {
         let reserved =
             crate::component_routes::compiled_host_grants("documents", Path::new("/p/documents"))
                 .unwrap();
-        // The catalog also opens the office pipe, once verified
-        // (`verified_host_grants`, used by `domain.rs`).
+        // The verified package's permission table also opens the office pipe.
         assert!(!reserved.sandbox.write_rules.is_empty());
         let (program, tools) = reserved.reads.unwrap();
         assert_eq!(program, Path::new("documents-module/bin/agent24-documents"));
