@@ -767,6 +767,11 @@ fn capabilities_without_enroll_endpoint_keeps_host_authority_unavailable() {
     assert_eq!(body["error"]["code"], "daemon_unavailable");
     assert_eq!(body["error"]["message"], "host authority unavailable");
     assert!(stderr.contains("host authority unavailable"), "{stderr}");
+    let (ok, _, stderr) = run_enrolled(home.path(), &["daemon", "stop"]);
+    assert!(
+        !ok && stderr.contains("host authority unavailable"),
+        "{stderr}"
+    );
     assert!(posts.lock().unwrap().is_empty());
 }
 
@@ -1333,6 +1338,26 @@ fn everyday(args: &[&str], mode: HttpMode, request: &str, expected: &str) {
     assert_eq!(
         fake.requests.lock().unwrap().last().unwrap().0,
         format!("{request} HTTP/1.1")
+    );
+}
+
+#[test]
+fn capabilities_os_list_enrolls_without_elevation() {
+    everyday(
+        &["os", "list"],
+        HttpMode::DirectOk(r#"{"modules":[]}"#),
+        "GET /api/v1/os",
+        "(no domain OS installed)",
+    );
+}
+
+#[test]
+fn capabilities_os_enable_elevates() {
+    assert_elevated_write(
+        &["os", "enable", "demo"],
+        "PATCH",
+        "/api/v1/os/demo",
+        r#"{"modules":[]}"#,
     );
 }
 

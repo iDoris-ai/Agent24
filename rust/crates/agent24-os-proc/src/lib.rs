@@ -302,6 +302,9 @@ pub fn start_time(_pid: i32) -> io::Result<ProcStart> {
 /// `tests/team_id_consistency.rs` fails if any of them drifts from it.
 pub const DEVELOPER_ID_TEAM_ID: &str = "HYAP444FN9";
 
+/// Frozen signing identifiers for both the enrolment endpoint and CLI preflight (D5).
+pub const ENROLL_IDENTIFIERS: &[&str] = &["ai.idoris.agent24", "agent24", "agent24d"];
+
 /// The code requirement for "signed by this Developer ID team", shared by the
 /// install-time check (`agent24-components`, which prefixes the `=` that
 /// `codesign -R` needs) and the enrol-time check below, so the two cannot drift.

@@ -80,6 +80,10 @@ impl Host {
     }
 
     fn start_binary(binary: &Path, decision: &str, extra: &[(&str, &str)]) -> Self {
+        Self::start_mode(binary, decision, extra, "--host-bootstrap-stdio")
+    }
+
+    fn start_mode(binary: &Path, decision: &str, extra: &[(&str, &str)], mode: &str) -> Self {
         let home = tempfile::Builder::new()
             .prefix("a24real")
             .tempdir_in("/tmp")
@@ -94,12 +98,7 @@ impl Host {
             cmd.env(key, value);
         }
         let mut child = cmd
-            .args([
-                "serve",
-                "--auth-mode",
-                "capabilities",
-                "--host-bootstrap-stdio",
-            ])
+            .args(["serve", "--auth-mode", "capabilities", mode])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(stderr))
@@ -132,7 +131,11 @@ impl Host {
         });
         assert_eq!(ready["auth_mode"], "capabilities");
         host.port = u16::try_from(ready["port"].as_u64().unwrap()).unwrap();
-        host.token = ready["product_host_token"].as_str().unwrap().to_owned();
+        if mode == "--host-bootstrap-stdio" {
+            host.token = ready["product_host_token"].as_str().unwrap().to_owned();
+        } else {
+            assert!(ready.get("product_host_token").is_none());
+        }
         let discovery: Value = serde_json::from_slice(
             &std::fs::read(host._home.path().join(".agent24/daemon.json")).unwrap(),
         )
@@ -232,6 +235,47 @@ fn manifest_text(name: &str) -> String {
     format!(
         "name: {name}\nversion: \"1\"\nroute_namespace: /api/v1/{name}\nevent_module: {name}\ndata_dir: ~/.agent24/os/{name}/\nimpl_kind: attached_process\nkernel_capabilities: [events, models]\n"
     )
+}
+
+#[test]
+fn daemon_stop_enrolls_elevates_and_waits_for_exit() {
+    let mut daemon = Host::start_mode(daemon_binary(), "allow", &[], "--enroll-endpoint");
+    let out = daemon.cli(&["daemon", "stop"]);
+    let (stdout, stderr) = cli_text(&out);
+    assert!(out.status.success(), "{stdout} {stderr}");
+    assert!(stdout.contains(&format!("stopped (pid {},", daemon.child.id())));
+    let dir = daemon.home().join(".agent24");
+    assert!(
+        agent24_protocol::state_file::try_acquire_singleton_in(&dir)
+            .unwrap()
+            .is_some(),
+        "stop returned before the daemon released its lock"
+    );
+    assert!(daemon.child.wait().unwrap().success());
+}
+
+#[test]
+fn daemon_stop_requires_presence() {
+    let mut daemon = Host::start_mode(daemon_binary(), "deny", &[], "--enroll-endpoint");
+    let out = daemon.cli(&["daemon", "stop"]);
+    let (_, stderr) = cli_text(&out);
+    assert!(
+        !out.status.success() && stderr.contains("presence_denied"),
+        "{stderr}"
+    );
+    assert!(daemon.child.try_wait().unwrap().is_none());
+}
+
+#[test]
+fn daemon_stop_leaves_host_children_alone_even_with_enrollment() {
+    let mut host = Host::start("allow");
+    let out = host.cli(&["daemon", "stop"]);
+    let (_, stderr) = cli_text(&out);
+    assert!(
+        !out.status.success() && stderr.contains("host authority unavailable"),
+        "{stderr}"
+    );
+    assert!(host.child.try_wait().unwrap().is_none());
 }
 
 #[test]
