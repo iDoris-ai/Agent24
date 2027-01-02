@@ -126,6 +126,10 @@ pub(crate) fn with_dev_installs(
     record: Option<std::path::PathBuf>,
     bundled: std::collections::BTreeSet<String>,
 ) -> agent24_os_packages::signature::Policy {
+    policy.market.record = record
+        .as_ref()
+        .and_then(|path| path.parent())
+        .map(|dir| dir.join(agent24_os_packages::market::FILE_NAME));
     policy.dev_record = record;
     policy.dev_name_allowed = std::sync::Arc::new(move |name| {
         !crate::component_manifest::embedded_identity().is_reserved(name) && !bundled.contains(name)
@@ -232,6 +236,7 @@ pub(super) fn with_discovered_policy(
             name,
             version,
             build: crate::domain::Build::Package(Box::new(crate::domain::Package {
+                market: d.market,
                 manifest: d.manifest,
                 dir: d.dir,
                 digest: d.digest,

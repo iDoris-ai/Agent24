@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct Policy {
+    pub market: crate::market::Policy,
     pub verifier: Arc<dyn SignatureVerifier + Send + Sync>,
     pub trust_file: Option<PathBuf>,
     /// Development-install record ([`crate::dev_installs`]) that discovery
@@ -28,6 +29,7 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            market: crate::market::Policy::default(),
             verifier: Arc::new(Codesign),
             trust_file: crate::trusted_teams::default_path(),
             dev_record: None,

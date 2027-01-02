@@ -7,23 +7,20 @@ use agent24_domain::operation::OperationAccess;
 use crate::component_routes::{HostGrants, compiled_host_grants};
 use crate::domain::Package;
 
-enum Source {
-    FirstParty,
-    #[allow(dead_code, reason = "P4-2 will supply verified market entries")]
-    Market,
-    Development,
-    TrustedTeam,
-}
+use agent24_protocol::PackageSource as Source;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PermissionTable {
+    pub(crate) source: Option<Source>,
     access: BTreeMap<String, OperationAccess>,
     pub(crate) host: HostGrants,
 }
 
 impl PermissionTable {
     pub(crate) fn for_package(package: &Package) -> Result<Self, String> {
-        let source = if package.first_party_identity().is_some() {
+        let source = if package.market.is_some() {
+            Source::Market
+        } else if package.first_party_identity().is_some() {
             Source::FirstParty
         } else if package.dev {
             Source::Development
@@ -31,7 +28,9 @@ impl PermissionTable {
             // Discovery has already admitted this package under the team policy.
             Source::TrustedTeam
         };
-        Self::for_source(source, package)
+        let mut table = Self::for_source(source, package)?;
+        table.source = Some(source);
+        Ok(table)
     }
 
     fn for_source(source: Source, package: &Package) -> Result<Self, String> {
@@ -48,7 +47,20 @@ impl PermissionTable {
                     ..Self::declared(manifest)
                 })
             }
-            Source::Market => Err("missing verified market entry".into()),
+            Source::Market => {
+                let entry = package
+                    .market
+                    .as_ref()
+                    .ok_or("missing verified market entry")?;
+                Ok(Self {
+                    source: Some(Source::Market),
+                    access: entry.permissions(),
+                    host: HostGrants {
+                        sandbox: entry.sandbox().clone(),
+                        ..HostGrants::default()
+                    },
+                })
+            }
             Source::Development => Ok(Self::declared(manifest)),
             Source::TrustedTeam => {
                 let mut table = Self::declared(manifest);
@@ -65,6 +77,7 @@ impl PermissionTable {
     /// Compiled-in modules also retain their declared operation levels.
     pub(crate) fn declared(manifest: &DomainOsManifest) -> Self {
         Self {
+            source: None,
             access: manifest
                 .operations()
                 .unwrap_or_default()
@@ -97,6 +110,7 @@ mod tests {
             dir: manifest.name().into(),
             manifest,
             digest: String::new(),
+            market: None,
             first_party: std::sync::OnceLock::from(None),
             signing_team: Some("TEAM123456".into()),
             dev: false,

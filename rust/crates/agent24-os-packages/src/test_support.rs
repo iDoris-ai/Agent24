@@ -252,6 +252,18 @@ fn c_quote(value: &str) -> Result<String, String> {
 pub fn signature_policy() -> crate::signature::Policy {
     struct Accept;
     impl agent24_components::sign::SignatureVerifier for Accept {
+        fn verify_identity(
+            &self,
+            _: &Path,
+            team: &str,
+            identifier: &str,
+        ) -> Result<(), agent24_components::install::InstallError> {
+            if team == agent24_os_proc::DEVELOPER_ID_TEAM_ID && identifier.starts_with("market.") {
+                Ok(())
+            } else {
+                Err(agent24_components::install::InstallError::SignatureMismatch)
+            }
+        }
         fn team_id(
             &self,
             _: &std::path::Path,
@@ -273,6 +285,55 @@ pub fn signature_policy() -> crate::signature::Policy {
         }
     }
     crate::signature::Policy::new(std::sync::Arc::new(Accept), None)
+}
+
+/// An ephemeral Ed25519 signer. The private key is generated in memory per test.
+pub struct MarketSigner(ring::signature::Ed25519KeyPair);
+
+impl MarketSigner {
+    pub fn generate() -> Result<Self, String> {
+        let key = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .map_err(|e| e.to_string())?;
+        ring::signature::Ed25519KeyPair::from_pkcs8(key.as_ref())
+            .map(Self)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn public_key(&self) -> String {
+        use ring::signature::KeyPair;
+        hex(self.0.public_key().as_ref())
+    }
+
+    pub fn sign(&self, mut entry: serde_json::Value) -> Result<String, String> {
+        let object = entry.as_object_mut().ok_or("entry is not an object")?;
+        object.remove("signature");
+        entry.sort_all_objects();
+        let bytes = serde_json::to_vec(&entry).map_err(|e| e.to_string())?;
+        entry["signature"] = hex(self.0.sign(&bytes).as_ref()).into();
+        serde_json::to_string_pretty(&entry).map_err(|e| e.to_string())
+    }
+
+    pub fn entry(&self, dir: &Path, sequence: u64) -> Result<serde_json::Value, String> {
+        let bytes = fs::read(dir.join("domain-os.yml")).map_err(|e| e.to_string())?;
+        let manifest = agent24_domain::DomainOsManifest::from_yaml(
+            std::str::from_utf8(&bytes).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let program = agent24_os_proto::launch::resolve(manifest.spawn().ok_or("no spawn")?, dir)
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "name": manifest.name(), "version": manifest.version(),
+            "manifest_digest": agent24_os_proto::manifest::manifest_semantic_digest(&bytes).map_err(|e| e.to_string())?,
+            "artifact_digest": crate::discovery::manifest_digest(&fs::read(program).map_err(|e| e.to_string())?),
+            "signing_identifier": format!("market.{}", manifest.name()),
+            "permissions": {}, "sandbox": [], "sequence": sequence,
+            "commit": "test-commit", "provenance_digest": crate::discovery::manifest_digest(b"test provenance"),
+        }))
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 pub fn scan(
     root: &std::path::Path,

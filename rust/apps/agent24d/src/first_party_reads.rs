@@ -74,6 +74,7 @@ mod tests {
             manifest,
             digest: agent24_os_proto::manifest::manifest_digest(yaml.as_bytes()),
             signing_team: Some(DEVELOPER_ID_TEAM_ID.into()),
+            market: None,
             first_party: Default::default(),
             dev: false,
         }
@@ -164,6 +165,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let package = listed_package(root.path(), &yaml, true);
         let d9 = crate::component_manifest::OsD9::from_package(&package).unwrap();
+        assert_eq!(
+            d9.permissions.source,
+            Some(agent24_protocol::PackageSource::FirstParty)
+        );
         let ops = crate::capabilities::ModuleOperations {
             module: d9.name,
             namespace: package.manifest.route_namespace(),

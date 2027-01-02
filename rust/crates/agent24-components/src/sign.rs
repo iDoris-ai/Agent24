@@ -113,6 +113,16 @@ pub(crate) fn requirement<'a>(
 }
 
 pub trait SignatureVerifier {
+    /// Bind the program to both the Developer ID team and the reviewed identifier.
+    fn verify_identity(
+        &self,
+        _executable: &Path,
+        _team: &str,
+        _identifier: &str,
+    ) -> Result<(), InstallError> {
+        Err(InstallError::SignatureMismatch)
+    }
+
     /// Debug OS-package fixtures only; never substitutes for Developer ID verification.
     #[cfg(debug_assertions)]
     fn verify_adhoc(&self, _executable: &Path) -> Result<(), InstallError> {
@@ -219,6 +229,15 @@ const SPCTL: &str = "/usr/sbin/spctl";
 /// The system verifier: `codesign` + `spctl`, on any macOS architecture.
 pub struct Codesign;
 impl SignatureVerifier for Codesign {
+    fn verify_identity(
+        &self,
+        executable: &Path,
+        team: &str,
+        identifier: &str,
+    ) -> Result<(), InstallError> {
+        CodesignWith(SystemRunner).verify_identity(executable, team, identifier)
+    }
+
     #[cfg(debug_assertions)]
     fn verify_adhoc(&self, executable: &Path) -> Result<(), InstallError> {
         CodesignWith(SystemRunner).verify_adhoc(executable)
@@ -288,6 +307,20 @@ impl<R: CommandRunner> CodesignWith<R> {
 }
 
 impl<R: CommandRunner> SignatureVerifier for CodesignWith<R> {
+    fn verify_identity(
+        &self,
+        executable: &Path,
+        team: &str,
+        identifier: &str,
+    ) -> Result<(), InstallError> {
+        let requirement = format!(
+            "{} and identifier {:?}",
+            team_requirement(team)?,
+            identifier
+        );
+        self.check_requirement(executable, &requirement, false)
+    }
+
     fn verify_any_signature(&self, executable: &Path) -> Result<(), InstallError> {
         let path = executable.to_string_lossy();
         if self

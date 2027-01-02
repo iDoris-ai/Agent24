@@ -829,6 +829,7 @@ fn load_package(
     }
     let signing_team = crate::server::package_signing_team(&policy, &manifest, &dir);
     let package = crate::domain::Package {
+        market: policy.market.pinned(manifest.name(), &dir, &policy)?,
         manifest,
         dir,
         digest,

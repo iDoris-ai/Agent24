@@ -20,6 +20,7 @@ pub mod bundled;
 pub mod dev_installs;
 pub mod discovery;
 pub mod install;
+pub mod market;
 pub mod package_integrity;
 pub mod signature;
 pub mod trusted_teams;

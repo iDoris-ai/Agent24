@@ -118,6 +118,29 @@ pub fn install_with_policy(
     packages_root: &Path,
     policy: &crate::signature::Policy,
 ) -> Result<PathBuf, InstallError> {
+    install_inner(src, packages_root, policy, None)
+}
+
+/// Verify and pin a market entry before publishing the installed package.
+pub fn install_with_entry(
+    src: &Path,
+    packages_root: &Path,
+    policy: &crate::signature::Policy,
+    raw: &str,
+) -> Result<PathBuf, InstallError> {
+    install_inner(src, packages_root, policy, Some(raw))
+}
+
+fn install_inner(
+    src: &Path,
+    packages_root: &Path,
+    policy: &crate::signature::Policy,
+    raw: Option<&str>,
+) -> Result<PathBuf, InstallError> {
+    let market = raw
+        .map(|raw| policy.market.prepare(raw, src, policy))
+        .transpose()
+        .map_err(InstallError::Source)?;
     let manifest = read_manifest(src)?;
 
     let dest = packages_root.join(manifest.name());
@@ -203,6 +226,16 @@ pub fn install_with_policy(
     // upgrade uninstalls the old package before this runs. Notarization of a
     // downloaded package is Gatekeeper's own first-run check (jason 11-10).
     let verified = read_manifest(&staging).and_then(|copied| {
+        if let Some(entry) = &market {
+            entry
+                .verify_package(&staging, policy)
+                .map_err(InstallError::Source)?;
+        } else {
+            policy
+                .market
+                .pinned(copied.name(), &staging, policy)
+                .map_err(InstallError::Source)?;
+        }
         crate::package_integrity::verify_with_policy(
             &staging,
             &copied,
@@ -240,6 +273,13 @@ pub fn install_with_policy(
         ));
     }
 
+    if let Some(entry) = &market
+        && let Err(error) = policy.market.pin(entry)
+    {
+        remove_quietly(&staging);
+        undo_root();
+        return Err(InstallError::Source(error));
+    }
     std::fs::rename(&staging, &dest).map_err(|e| {
         remove_quietly(&staging);
         undo_root();

@@ -2516,6 +2516,11 @@ export interface components {
             reason: string | null;
         };
         DomainOsView: {
+            /**
+             * @description Verified source of the effective permissions; absent when not classified.
+             * @enum {string}
+             */
+            source?: "first_party" | "market" | "development" | "trusted_team";
             name: string;
             namespace: string;
             version: string;
