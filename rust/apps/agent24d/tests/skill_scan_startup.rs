@@ -150,7 +150,7 @@ fn serve_with(home: &Path, data: &Path, extra: &[(&str, &str)]) -> (u16, String,
         cmd.env(key, value);
     }
     let mut child = cmd
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", "0", "--auth-mode", "legacy-single-token"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

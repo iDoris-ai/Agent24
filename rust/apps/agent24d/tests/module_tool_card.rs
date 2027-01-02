@@ -107,7 +107,7 @@ fn daemon(home: &Path, env: &[(&str, &str)], args: &[&str]) -> Command {
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home)
         .envs(env.iter().copied())
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", "0", "--auth-mode", "legacy-single-token"])
         .args(args);
     command
 }

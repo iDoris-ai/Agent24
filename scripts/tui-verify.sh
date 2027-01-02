@@ -20,7 +20,7 @@ echo "=== tui --help ==="
 echo "=== start ephemeral daemon ==="
 READY_LOG="$(mktemp)"
 HOME_DIR="$(mktemp -d)"
-HOME="$HOME_DIR" "$DAEMON" serve --port 0 --ephemeral >"$READY_LOG" 2>/dev/null &
+HOME="$HOME_DIR" "$DAEMON" serve --port 0 --ephemeral --auth-mode legacy-single-token >"$READY_LOG" 2>/dev/null &
 DAEMON_PID=$!
 trap 'kill "$DAEMON_PID" 2>/dev/null || true; rm -rf "$READY_LOG" "$HOME_DIR"' EXIT
 

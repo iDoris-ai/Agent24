@@ -179,7 +179,7 @@ TS 侧类型由 `protocol/events.schema.json` 生成。**禁止任何一侧手�
 ## 4. 认证与进程握手（M-B 起）
 
 ```
-Electron/CLI spawn: agent24d serve --port 0
+Electron/CLI spawn: agent24d serve --port 0 --auth-mode legacy-single-token
 agent24d stdout 输出一行: {"type":"ready","port":49317,"token":"<32B 随机>","version":"…"}
 之后所有请求: Authorization: Bearer <token>
 ```

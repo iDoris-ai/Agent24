@@ -92,7 +92,7 @@ describe('desktop daemon spawn env', () => {
       expect(spawnMock).toHaveBeenCalledTimes(1)
       const [bin, args, options] = spawnMock.mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }]
       expect(bin).toBe('/tmp/agent24d')
-      expect(args).toEqual(['serve', '--port', '0'])
+      expect(args).toEqual(['serve', '--port', '0', '--auth-mode', 'legacy-single-token'])
       expect(options.env['A24_DEV_TOOL']).toBeUndefined()
       expect(options.env['A24_INBOUND_DEV_ALLOWLIST']).toBeUndefined()
       expect(options.env['AGENT24D_BIN']).toBe('/tmp/agent24d')

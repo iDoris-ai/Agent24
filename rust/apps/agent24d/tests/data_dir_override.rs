@@ -42,7 +42,7 @@ fn start(home: &Path, data_dir: Option<&Path>) -> Running {
         cmd.env("AGENT24_DATA_DIR", dir);
     }
     let mut child = cmd
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", "0", "--auth-mode", "legacy-single-token"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

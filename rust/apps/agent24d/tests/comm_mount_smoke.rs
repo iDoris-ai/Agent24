@@ -104,7 +104,7 @@ fn spawn_daemon(
         cmd.env(k, v);
     }
     let mut daemon = cmd
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", "0", "--auth-mode", "legacy-single-token"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
