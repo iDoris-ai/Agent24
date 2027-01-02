@@ -96,6 +96,8 @@ pkg="${tops[0]}"
 rm -f "$pkg/files.json"
 [[ ! -e "$pkg/files.json" ]] || die "could not remove files.json"
 
+"$here/check-staged-manifest.sh" sin90 "$pkg/domain-os.yml"
+
 rm -rf "$out"
 mv "$pkg" "$out"
 trap - EXIT
