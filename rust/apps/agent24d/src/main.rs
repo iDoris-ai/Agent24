@@ -177,9 +177,13 @@ enum Command {
         #[arg(long, default_value_t = false)]
         ephemeral: bool,
         /// Authentication authority. Capability mode keeps host authority out
-        /// of daemon.json and emits it only on the trusted ready pipe.
-        #[arg(long, value_enum, default_value_t = AuthModeArg::LegacySingleToken)]
-        auth_mode: AuthModeArg,
+        /// of daemon.json and emits it only on the trusted ready pipe. Left
+        /// out, it is capability mode with the enrolment endpoint (service
+        /// mode) unless --host-bootstrap-stdio is given; the legacy single
+        /// token must be asked for and is for testing only. An --ephemeral
+        /// daemon must name it (it cannot open the endpoint).
+        #[arg(long, value_enum)]
+        auth_mode: Option<AuthModeArg>,
         /// Confirm that stdin/stdout are private pipes owned by the host.
         /// Required for capability mode and hidden from ordinary CLI help.
         #[arg(long, hide = true, default_value_t = false)]
@@ -248,14 +252,58 @@ fn main() -> std::process::ExitCode {
             host_bootstrap_stdio,
             enroll_endpoint,
             ready_omit_token,
-        } => run_serve(
-            port,
-            ephemeral,
-            auth_mode.into(),
-            host_bootstrap_stdio,
-            enroll_endpoint,
-            ready_omit_token,
-        ),
+        } => {
+            let (auth_mode, enroll_endpoint) = match resolve_auth_mode(
+                auth_mode,
+                host_bootstrap_stdio,
+                enroll_endpoint,
+                ephemeral,
+            ) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    tracing::error!("{error}");
+                    say_start_failed("start_failed", error);
+                    return std::process::ExitCode::FAILURE;
+                }
+            };
+            if auth_mode == agent24_protocol::state_file::AuthMode::LegacySingleToken {
+                eprintln!("{LEGACY_MODE_NOTICE}");
+            }
+            run_serve(
+                port,
+                ephemeral,
+                auth_mode,
+                host_bootstrap_stdio,
+                enroll_endpoint,
+                ready_omit_token,
+            )
+        }
+    }
+}
+
+/// Printed on stderr whenever the daemon runs with the legacy single token.
+const LEGACY_MODE_NOTICE: &str = "agent24d: legacy single-token mode: write operations need no \
+     delegation; for testing only";
+
+const EPHEMERAL_NEEDS_MODE: &str = "an --ephemeral daemon cannot open the enrolment endpoint; \
+     pass --auth-mode legacy-single-token explicitly";
+
+/// The auth mode and enrolment flag `serve` runs with. Without `--auth-mode`
+/// the daemon is a capability daemon: owned by a host over stdio when
+/// `--host-bootstrap-stdio` is given, otherwise a service with the enrolment
+/// endpoint open. The legacy single token is never a silent fallback.
+fn resolve_auth_mode(
+    auth_mode: Option<AuthModeArg>,
+    host_bootstrap_stdio: bool,
+    enroll_endpoint: bool,
+    ephemeral: bool,
+) -> Result<(agent24_protocol::state_file::AuthMode, bool), &'static str> {
+    use agent24_protocol::state_file::AuthMode;
+    match auth_mode {
+        Some(mode) => Ok((mode.into(), enroll_endpoint)),
+        None if host_bootstrap_stdio => Ok((AuthMode::Capabilities, enroll_endpoint)),
+        None if ephemeral => Err(EPHEMERAL_NEEDS_MODE),
+        None => Ok((AuthMode::Capabilities, true)),
     }
 }
 
@@ -329,6 +377,89 @@ fn say_start_failed(code: &str, error: &str) {
 fn start_failed_line(ready_sent: bool, code: &str, error: &str) -> Option<String> {
     (!ready_sent)
         .then(|| serde_json::json!({ "type": "failed", "code": code, "error": error }).to_string())
+}
+
+#[cfg(test)]
+mod auth_mode_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::{Cli, Command, EPHEMERAL_NEEDS_MODE, LEGACY_MODE_NOTICE, resolve_auth_mode};
+    use agent24_protocol::state_file::AuthMode;
+    use clap::Parser;
+
+    /// Parse `agent24d serve <args>` and resolve it as `main` does.
+    fn resolve(args: &[&str]) -> Result<(AuthMode, bool), &'static str> {
+        let argv = ["agent24d", "serve"].iter().chain(args).copied();
+        let Command::Serve {
+            auth_mode,
+            host_bootstrap_stdio,
+            enroll_endpoint,
+            ephemeral,
+            ..
+        } = Cli::try_parse_from(argv).unwrap().command;
+        resolve_auth_mode(auth_mode, host_bootstrap_stdio, enroll_endpoint, ephemeral)
+    }
+
+    #[test]
+    fn no_flag_means_capabilities_with_the_enrolment_endpoint() {
+        assert_eq!(resolve(&[]), Ok((AuthMode::Capabilities, true)));
+        assert_eq!(
+            resolve(&["--port", "0"]),
+            Ok((AuthMode::Capabilities, true))
+        );
+        assert_eq!(
+            resolve(&["--enroll-endpoint"]),
+            Ok((AuthMode::Capabilities, true))
+        );
+    }
+
+    #[test]
+    fn host_bootstrap_without_a_flag_does_not_add_the_endpoint() {
+        assert_eq!(
+            resolve(&["--host-bootstrap-stdio"]),
+            Ok((AuthMode::Capabilities, false))
+        );
+    }
+
+    #[test]
+    fn explicit_flags_are_kept_as_given() {
+        assert_eq!(
+            resolve(&["--auth-mode", "legacy-single-token"]),
+            Ok((AuthMode::LegacySingleToken, false))
+        );
+        assert_eq!(
+            resolve(&["--auth-mode", "legacy-single-token", "--ephemeral"]),
+            Ok((AuthMode::LegacySingleToken, false))
+        );
+        assert_eq!(
+            resolve(&["--auth-mode", "capabilities", "--enroll-endpoint"]),
+            Ok((AuthMode::Capabilities, true))
+        );
+        assert_eq!(
+            resolve(&["--auth-mode", "capabilities", "--host-bootstrap-stdio"]),
+            Ok((AuthMode::Capabilities, false))
+        );
+    }
+
+    #[test]
+    fn ephemeral_without_a_flag_is_refused() {
+        let err = resolve(&["--ephemeral"]).unwrap_err();
+        assert_eq!(err, EPHEMERAL_NEEDS_MODE);
+        assert!(err.contains("--auth-mode legacy-single-token"));
+        // A host-owned ephemeral daemon needs no endpoint, so it is not refused.
+        assert_eq!(
+            resolve(&["--ephemeral", "--host-bootstrap-stdio"]),
+            Ok((AuthMode::Capabilities, false))
+        );
+    }
+
+    #[test]
+    fn legacy_notice_says_test_only_and_no_delegation() {
+        assert!(LEGACY_MODE_NOTICE.contains("legacy single-token"));
+        assert!(LEGACY_MODE_NOTICE.contains("no delegation"));
+        assert!(LEGACY_MODE_NOTICE.contains("testing only"));
+        assert!(!LEGACY_MODE_NOTICE.contains('\n'));
+    }
 }
 
 #[cfg(test)]

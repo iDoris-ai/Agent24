@@ -186,7 +186,7 @@ fn start(home: &Path, omlx_port: u16) -> Daemon {
             format!("http://127.0.0.1:{omlx_port}/"),
         )
         .env("AGENT24_DEV_IDORIS_KEY", "idk_shutdown_wiring_fixture")
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", "0", "--auth-mode", "legacy-single-token"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

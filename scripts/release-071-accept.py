@@ -62,7 +62,7 @@ class Profile:
 
     def start(self, capabilities=False):
         args = ["serve", "--port", "0"]
-        args += ["--auth-mode", "capabilities", "--host-bootstrap-stdio"] if capabilities else ["--ready-omit-token"]
+        args += ["--auth-mode", "capabilities", "--host-bootstrap-stdio"] if capabilities else ["--auth-mode", "legacy-single-token", "--ready-omit-token"]
         self.log = open(self.root / "daemon.log", "ab")
         t = time.monotonic()
         self.proc = subprocess.Popen([self.bins / "agent24d", *args], env=self.env, stdin=subprocess.PIPE,
