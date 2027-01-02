@@ -171,9 +171,19 @@ pub fn seatbelt_profile(inputs: &SeatbeltInputs<'_>) -> Result<String, ProfileEr
         profile.push_str(&format!("    ({kind} {})\n", quote(&path)?));
     }
     profile.push_str(")\n");
-    // Later rules win over the general data write grant.
+    // Pin each ancestor so a rename cannot move a read-only tree outside its
+    // protected path. Literal filters leave sibling work directories writable.
+    let mut pinned = BTreeSet::new();
     for rule in inputs.write_rules {
         if let WriteRule::ReadOnlyData(dir) = rule {
+            for parent in dir.ancestors().skip(1) {
+                if !parent.as_os_str().is_empty() && pinned.insert(parent) {
+                    profile.push_str(&format!(
+                        "(deny file-write* (literal {}))\n",
+                        quote(&data_dir.join(parent))?
+                    ));
+                }
+            }
             profile.push_str(&format!(
                 "(deny file-write* (subpath {}))\n",
                 quote(&data_dir.join(dir))?
@@ -629,6 +639,11 @@ mod tests {
         assert!(exec.contains(&format!("(subpath \"{}/pkg/bin\")", root.display())));
         assert!(exec.contains("(literal \"/usr/bin/sw_vers\")"));
         let writes = text.split_once("(allow file-write*").unwrap().1;
+        for parent in ["engines", "engines/libreoffice", "engines/pdf2docx"] {
+            let path = root.join("data").join(parent);
+            let rule = format!("(deny file-write* (literal {}))", quote(&path).unwrap());
+            assert_eq!(writes.matches(&rule).count(), 1, "{rule}");
+        }
         for (version, program) in [
             (
                 "libreoffice/26.8.3",
@@ -654,15 +669,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[test]
-    fn seatbelt_blocks_shell_and_writes_but_runs_declared_engine() {
-        let t = tempfile::tempdir().unwrap();
-        let root = canonical(t.path()).unwrap();
-        std::fs::create_dir(root.join("pkg")).unwrap();
-        let libs = root.join("data/engine/lib");
-        std::fs::create_dir_all(&libs).unwrap();
-        std::fs::write(libs.join("existing"), b"original").unwrap();
-        let engine = root.join("data/engine/tool");
+    fn build_test_engine(root: &Path, engine: &Path) {
         let source = root.join("engine.c");
         std::fs::write(
             &source,
@@ -673,11 +680,88 @@ mod tests {
             std::process::Command::new("cc")
                 .arg(source)
                 .arg("-o")
-                .arg(&engine)
+                .arg(engine)
                 .status()
                 .unwrap()
                 .success()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_pins_readonly_engine_ancestors() {
+        let t = tempfile::tempdir().unwrap();
+        let root = canonical(t.path()).unwrap();
+        let (package, data) = (root.join("pkg"), root.join("data"));
+        std::fs::create_dir(&package).unwrap();
+        std::fs::create_dir_all(data.join("ordinary")).unwrap();
+        let callback = root.join("cb.sock");
+        let sh = Path::new("/bin/bash");
+        let mut spec = inputs(&package, &data, &callback, sh, None);
+        let grants = grants(&[
+            "exec:data/engines/x/1.0/tool",
+            "readonly:data/engines/x/1.0/",
+            "readonly:data/engines/y/1.0/",
+        ]);
+        spec.exec_roots = &grants.exec_roots;
+        spec.write_rules = &grants.write_rules;
+        let helpers = [
+            Path::new("/bin/mv"),
+            Path::new("/bin/ln"),
+            Path::new("/bin/mkdir"),
+        ];
+        spec.also_programs = &helpers;
+        let profile = seatbelt_profile(&spec).unwrap();
+        let run = |script: &str| {
+            std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &profile])
+                .arg(sh)
+                .args(["-c", script])
+                .current_dir(&data)
+                .output()
+                .unwrap()
+        };
+        let ordinary = run(
+            "echo ok > ordinary/file && /bin/mv ordinary moved && /bin/ln -s moved link \
+             && /bin/ln moved/file ordinary-link",
+        );
+        assert!(ordinary.status.success(), "{ordinary:?}");
+        assert_eq!(std::fs::read(data.join("moved/file")).unwrap(), b"ok\n");
+
+        // The host can install the engine after the module starts.
+        let version = data.join("engines/x/1.0");
+        std::fs::create_dir_all(&version).unwrap();
+        build_test_engine(&root, &version.join("tool"));
+        eprintln!("mkdir engines/other: {:?}", run("/bin/mkdir engines/other"));
+        let work = run("/bin/mkdir engines/x/work && echo ok > engines/x/work/file");
+        assert!(work.status.success(), "{work:?}");
+        let inner = run("/bin/mv engines/x engines/x.old");
+        let outer = run("/bin/mv engines engines.old");
+        assert!(
+            !inner.status.success() && !outer.status.success(),
+            "{inner:?} {outer:?}"
+        );
+        let symlink = run("/bin/ln -s ../moved engines/y");
+        let hardlink = run("/bin/ln engines/x/1.0/tool alias && echo changed > alias");
+        eprintln!("{inner:?} {outer:?} {symlink:?} {hardlink:?}");
+        assert!(!symlink.status.success());
+        assert!(!hardlink.status.success());
+        let original = run("exec engines/x/1.0/tool");
+        assert!(original.status.success(), "{original:?}");
+        assert_eq!(original.stdout, b"ok\n");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_blocks_shell_and_writes_but_runs_declared_engine() {
+        let t = tempfile::tempdir().unwrap();
+        let root = canonical(t.path()).unwrap();
+        std::fs::create_dir(root.join("pkg")).unwrap();
+        let libs = root.join("data/engine/lib");
+        std::fs::create_dir_all(&libs).unwrap();
+        std::fs::write(libs.join("existing"), b"original").unwrap();
+        let engine = root.join("data/engine/tool");
+        build_test_engine(&root, &engine);
         let run = |profile: &str, program: &Path, args: &[&str]| {
             std::process::Command::new("/usr/bin/sandbox-exec")
                 .args(["-p", profile])
