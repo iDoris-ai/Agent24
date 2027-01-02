@@ -60,7 +60,7 @@
 - 确认没有装 Agent24 服务（F-04 会临时装一次）。贴回：
 
   ```sh
-  launchctl print gui/$(id -u)/ai.auraai.agent24 2>&1 | head -1; ls ~/Library/LaunchAgents/ai.auraai.agent24.plist 2>&1
+  launchctl print gui/$(id -u)/ai.idoris.agent24 2>&1 | head -1; ls ~/Library/LaunchAgents/ai.idoris.agent24.plist 2>&1
   ```
 
   预期两行分别是 `Could not find service` 和 `No such file`。
@@ -213,7 +213,7 @@ W 组的细节（断线、超时、取消、内容变化、提示注入、撤权
 | F-02 | App 开着时命令行停不了它 | 终端 2：`agent24 daemon stop; echo rc=$?` | 报 `host authority unavailable`，rc 不为 0，daemon 仍在跑。这是预期 | |
 | F-03 | 退出 App，daemon 跟着退 | ⌘Q，等 5 秒。终端 2：`agent24 daemon status; ls ~/.agent24/daemon.json 2>&1` | `not running`、`No such file` | |
 | F-04 | 装了服务的用户不被接管 | 终端 2：`agent24 service install; sleep 3; agent24 daemon status`。按 1.3 启动 App，终端 2 贴回 `dm`；鼠标悬停菜单栏图标；新对话问 E-01 | 菜单栏提示里有「外部 daemon · pid …」，并说明 `agent24 service install` 起的 daemon 上知识库不生效、要先 `agent24 service uninstall`。这次启动的日志有 `reusing external daemon`，**没有** `taking over`。回答是普通回答，下方有「⚠️ 知识库已开启但当前未生效，这次回答没有使用知识库。如果 daemon 是 `agent24 service install` 装的，请运行 `agent24 service uninstall` 后重新打开 Agent24…」 | |
-| F-05 | 卸掉服务再打开就接管 | ⌘Q。终端 2：`agent24 service uninstall; ls ~/Library/LaunchAgents/ai.auraai.agent24.plist 2>&1`。按 1.3 启动，问 E-01 | plist 已不在；`resident-consent.json` 的 `answer` 变为 `declined`，重开 App 不会自动装回服务。日志是 `taking over …`（服务卸掉时 daemon 还在跑）或直接 `spawned pid`。回答下方是「经知识库检索回答」，没有「未生效」 | |
+| F-05 | 卸掉服务再打开就接管 | ⌘Q。终端 2：`agent24 service uninstall; ls ~/Library/LaunchAgents/ai.idoris.agent24.plist 2>&1`。按 1.3 启动，问 E-01 | plist 已不在；`resident-consent.json` 的 `answer` 变为 `declined`，重开 App 不会自动装回服务。日志是 `taking over …`（服务卸掉时 daemon 还在跑）或直接 `spawned pid`。回答下方是「经知识库检索回答」，没有「未生效」 | |
 
 ## 9. G 组：跨线联合（两条线第一次在同一个包里）
 

@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppUpdateState } from '../shared/ipc-types'
+import { LEGACY_LABEL } from './legacy-service.json'
 import { AppUpdater, installedBundle, newer, parseRelease, SWAP_SCRIPT, type AppUpdaterDeps } from './app-update'
 
 const DMG = Buffer.from('the new version')
@@ -15,7 +16,7 @@ const release = (over: Record<string, unknown> = {}, asset: Record<string, unkno
   assets: [{ name: NAME, browser_download_url: `https://github.com/iDoris-ai/Agent24/releases/download/v0.8.0/${NAME}`, digest: `sha256:${SHA}`, size: DMG.length, ...asset }],
   ...over,
 })
-const DR = 'identifier "ai.auraai.agent24" and anchor apple generic and certificate leaf[subject.OU] = HYAP444FN9'
+const DR = 'identifier "ai.idoris.agent24" and anchor apple generic and certificate leaf[subject.OU] = HYAP444FN9'
 
 let dir: string
 let bundle: string
@@ -26,7 +27,7 @@ beforeEach(() => {
 })
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }) })
 
-function setup(over: Partial<AppUpdaterDeps> = {}, opts: { signed?: boolean; version?: string; dr?: string } = {}) {
+function setup(over: Partial<AppUpdaterDeps> = {}, opts: { bundleId?: string; signed?: boolean; version?: string; dr?: string } = {}) {
   const calls: string[][] = []
   const states: AppUpdateState[] = []
   const launch = vi.fn()
@@ -38,7 +39,7 @@ function setup(over: Partial<AppUpdaterDeps> = {}, opts: { signed?: boolean; ver
     run: (bin) => async (args) => {
       calls.push([path.basename(bin), ...args])
       if (bin.endsWith('ditto')) fs.mkdirSync(args[1], { recursive: true })
-      if (bin.endsWith('plutil')) return { code: 0, output: args[1] === 'CFBundleIdentifier' ? 'ai.auraai.agent24\n' : `${opts.version ?? '0.8.0'}\n` }
+      if (bin.endsWith('plutil')) return { code: 0, output: args[1] === 'CFBundleIdentifier' ? `${opts.bundleId ?? 'ai.idoris.agent24'}\n` : `${opts.version ?? '0.8.0'}\n` }
       if (bin.endsWith('codesign') && args[0] === '-d') return { code: 0, output: `Executable=x\ndesignated => ${opts.dr ?? DR}\n` }
       if (bin.endsWith('codesign')) return { code: opts.signed === false ? 3 : 0, output: '' }
       return { code: 0, output: '' }
@@ -83,6 +84,7 @@ describe('getting a new version ready', () => {
   })
   it.each([
     ['bytes that are not the registered ones', { fetch: async (url: string) => url.includes('api.github.com') ? Response.json(release({}, { digest: `sha256:${'0'.repeat(64)}` })) : new Response(new Uint8Array(DMG)) }, {}, 'verify_failed'],
+    ['the old bundle identifier', {}, { bundleId: LEGACY_LABEL }, 'verify_failed'],
     ['another signer', {}, { signed: false }, 'signature_mismatch'],
     ['an ad-hoc app, which has no signer to compare with', {}, { dr: 'cdhash H"ab"' }, 'signature_mismatch'],
     ['a package that is another version', {}, { version: '0.9.9' }, 'verify_failed'],

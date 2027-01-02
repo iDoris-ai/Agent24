@@ -60,7 +60,7 @@
     "wait-on": "^8.0.0"
   },
   "build": {
-    "appId": "ai.auraai.agent24",
+    "appId": "ai.idoris.agent24",
     "productName": "Agent24",
     "directories": {
       "output": "release",

@@ -252,7 +252,7 @@ mod tests {
             path: "/api/v1/attached".into(),
             summary: summary.into(),
             requester: RequesterIdentity {
-                identifier: "ai.auraai.agent24".into(),
+                identifier: "ai.idoris.agent24".into(),
                 pid: 42,
                 kind: RequesterKind::CommandLine,
             },

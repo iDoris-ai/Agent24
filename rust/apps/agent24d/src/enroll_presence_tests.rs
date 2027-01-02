@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use std::sync::Mutex;
 
 const GENERATION: &str = "g";
-const DESKTOP: &str = "ai.auraai.agent24";
+const DESKTOP: &str = "ai.idoris.agent24";
 
 /// Real start times (the authority checks the peer is still the process it
 /// enrolled), a fixed signing identity.

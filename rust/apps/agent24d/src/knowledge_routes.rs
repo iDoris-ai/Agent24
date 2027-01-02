@@ -2,7 +2,7 @@
 //! #1085 design v2 §2). Two hosts may use it. The desktop's ProductHost
 //! capability, keyed `product:{capability_id}`. And the desktop
 //! FirstPartyShell whose code-signing identifier is exactly
-//! `ai.auraai.agent24`, keyed `shell:ai.auraai.agent24`. FirstPartyShell is
+//! `ai.idoris.agent24`, keyed `shell:ai.idoris.agent24`. FirstPartyShell is
 //! accepted only here, for the Knowledge host; it is not a ProductHost. The
 //! host activates and deactivates Knowledge bindings and hands the daemon the
 //! short-lived credential C of an active binding, or takes it back. C lives
@@ -53,7 +53,7 @@ use crate::server::{AppState, error_response};
 
 /// Code-signing identifier of the desktop app. Exact match only: a CLI
 /// `agent24` or `agent24d` is not this shell.
-pub const DESKTOP_SHELL_IDENTIFIER: &str = "ai.auraai.agent24";
+pub const DESKTOP_SHELL_IDENTIFIER: &str = "ai.idoris.agent24";
 
 /// Which kind of Knowledge host made the request. The key is prefixed so a
 /// ProductHost capability id cannot collide with the desktop shell key.
@@ -73,7 +73,7 @@ impl HostKey {
 
 /// The host key of this request. Legacy mode has no such authority (its
 /// shared token also reaches every other route), so it gets `None`. A ProductHost is `product:{capability_id}`.
-/// A desktop FirstPartyShell is `shell:ai.auraai.agent24`, and only when its
+/// A desktop FirstPartyShell is `shell:ai.idoris.agent24`, and only when its
 /// peer identifier is exactly [`DESKTOP_SHELL_IDENTIFIER`]. Any other
 /// audience, including a CLI shell, is not a host. FirstPartyShell is accepted
 /// only here; it is not a ProductHost.

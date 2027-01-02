@@ -4893,7 +4893,7 @@ mod tests {
     fn restart_hints_kickstart_when_the_launch_agent_is_installed() {
         let apply = restart_apply_line(true, true);
         assert!(
-            apply.contains("launchctl kickstart -k gui/$(id -u)/ai.auraai.agent24"),
+            apply.contains("launchctl kickstart -k gui/$(id -u)/ai.idoris.agent24"),
             "{apply}"
         );
         assert!(

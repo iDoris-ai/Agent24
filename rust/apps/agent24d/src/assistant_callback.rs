@@ -717,7 +717,7 @@ mod tests {
         state
             .knowledge_host
             .apply(
-                "shell:ai.auraai.agent24",
+                "shell:ai.idoris.agent24",
                 "default",
                 1,
                 agent24_knowledge::host::Change::Activate,

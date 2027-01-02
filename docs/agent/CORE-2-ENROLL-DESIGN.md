@@ -84,7 +84,7 @@ macOS 路径解析固定用 `proc_pidpath`。仿照 `agent24-os-fd` 新建独立
 anchor apple generic and certificate leaf[subject.OU] = "HYAP444FN9"
 ```
 
-同时要求运行进程的签名 flags 含 `CS_RUNTIME`，并检查签名 identifier 在白名单内：桌面 `ai.auraai.agent24`、`agent24`、`agent24d`。这是签名 identifier，不是文件名匹配。路径与 SecCode 指向的对象必须一致。文件改名、处于安装目录或同 Team ID 的其他程序均不足以登记。发布产物的实际 identifier 要由 DEP-B 验证，不能反向扩大白名单。
+同时要求运行进程的签名 flags 含 `CS_RUNTIME`，并检查签名 identifier 在白名单内：桌面 `ai.idoris.agent24`、`agent24`、`agent24d`。这是签名 identifier，不是文件名匹配。路径与 SecCode 指向的对象必须一致。文件改名、处于安装目录或同 Team ID 的其他程序均不足以登记。发布产物的实际 identifier 要由 DEP-B 验证，不能反向扩大白名单。
 
 Linux 读取 `/proc/<pid>/exe`，对所指对象计算哈希，比较安装包附带的签名哈希清单。先验证清单签名与可信签发者，再比较二进制哈希。只有路径属主正确不够。清单验签与可信公钥部署属于发布依赖，不从待校验清单自取信任根。Windows 的 Authenticode、命名管道和 PID→SID 留给 PLT-WIN，不用 Unix 桩宣称已支持。
 

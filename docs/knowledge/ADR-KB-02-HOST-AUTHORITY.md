@@ -67,7 +67,7 @@ C 是 `Bearer` 或 `ApiKey`，`Debug` 打成 `<redacted>`（`host/mod.rs:73-87`�
 | 调用方 | 宿主键 | 何时 |
 |---|---|---|
 | `ProductHost` | `product:{capability_id}` | 子进程模式，桌面 main 持有宿主令牌 |
-| 代码签名标识恰好是 `ai.auraai.agent24` 的 `FirstPartyShell` | `shell:ai.auraai.agent24` | 服务模式。这不是 ProductHost。续期换 capability id，宿主键不变（`knowledge_routes.rs:1-14`、`:54-70`、`:100-108`） |
+| 代码签名标识恰好是 `ai.idoris.agent24` 的 `FirstPartyShell` | `shell:ai.idoris.agent24` | 服务模式。这不是 ProductHost。续期换 capability id，宿主键不变（`knowledge_routes.rs:1-14`、`:54-70`、`:100-108`） |
 
 其它受众，包括 CLI 的一方外壳，都不是宿主。四条路由过不了这道检查就是 `403 host_authority_required`（`:182-186`、`:216`）。服务模式下，中间件在弹出确认之前就用同一条桌面标识拦住 CLI（`capabilities/middleware.rs:566-578`）。因此 CLI、TUI 和其它一方外壳调不通知识库绑定与凭据交接。
 
