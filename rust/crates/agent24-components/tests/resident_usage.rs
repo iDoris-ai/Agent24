@@ -4,9 +4,9 @@
 #![allow(clippy::unwrap_used)]
 
 use agent24_components::{
-    ComponentState,
     lock::Localized,
-    resident::{CallRefused, ContentCatalog, ContentItem, EnsureState, IDLE_STOPPED, UsageTiming},
+    resident::{CallRefused, ContentCatalog, ContentItem, EnsureState, UsageTiming, IDLE_STOPPED},
+    ComponentState,
 };
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ mod fixture;
 #[path = "support/python.rs"]
 mod python;
 
-use fixture::{Fixture, Spec, answers, fixture, fixture_with, server, slow, stubborn, wait_state};
+use fixture::{answers, fixture, fixture_with, server, slow, stubborn, wait_state, Fixture, Spec};
 
 /// Short enough to watch an idle stop, long enough that a renewing holder never
 /// misses a beat on a loaded machine.
@@ -290,7 +290,10 @@ async fn an_ensure_during_a_slow_explicit_stop_leaves_it_stopped() {
     wait_state(&demo, ComponentState::Stopping).await;
 
     let during = demo.ensure(Some(&lease)).unwrap();
-    assert_eq!(stopping.await.unwrap().unwrap().state, ComponentState::Stopped);
+    assert_eq!(
+        stopping.await.unwrap().unwrap().state,
+        ComponentState::Stopped
+    );
     tokio::time::sleep(Duration::from_millis(500)).await;
     let after = demo.status().state;
     if after != ComponentState::Stopped {
