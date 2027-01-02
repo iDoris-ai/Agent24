@@ -19,6 +19,23 @@ pub struct HealthMigrations {
     pub memory: i64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BundledResourcesState {
+    Found,
+    #[default]
+    Missing,
+    Empty,
+}
+
+/// Result of the startup scan of the app's bundled resources.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BundledResources {
+    pub state: BundledResourcesState,
+    /// The resolved directory, or null if none was found.
+    pub path: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Health {
     /// Always "ok" for the normal health (HTTP 200). A docked daemon answers
@@ -31,6 +48,8 @@ pub struct Health {
     pub protocol_version: u32,
     /// Migration watermarks of the run database and the memory database.
     pub migrations: HealthMigrations,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundled_resources: Option<BundledResources>,
 }
 
 /// `GET /api/v1/shutdown` (SHUT-1c): the shutdown budgets this daemon runs
@@ -198,6 +217,9 @@ pub struct ModuleOperation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DomainOsList {
     pub modules: Vec<DomainOsView>,
+    /// Absent on older daemons. Absence does not imply a missing directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundled_resources: Option<BundledResources>,
     /// A problem with the REGISTRY itself rather than with any one module — an
     /// entry that disables something this build does not provide, say.
     ///

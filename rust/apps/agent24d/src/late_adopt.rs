@@ -24,6 +24,7 @@ use agent24_domain::DomainOsManifest;
 use agent24_os_packages::discovery::{self, Discovered};
 use agent24_os_packages::signature::Policy;
 use agent24_os_proto::drain::{Current, Generation};
+use agent24_protocol::{BundledResources, BundledResourcesState};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
@@ -39,6 +40,7 @@ use crate::server::{AppState, error_response};
 #[derive(Clone, Debug, Default)]
 pub struct BundledCatalog {
     entries: BTreeMap<String, Option<i32>>,
+    resources: BundledResources,
 }
 
 impl BundledCatalog {
@@ -62,8 +64,7 @@ impl BundledCatalog {
         let mut entries = BTreeMap::new();
         let Ok(dir) = std::fs::read_dir(resources) else {
             skip_candidate(resources, "directory missing or unreadable");
-            warn_if_empty(resources, &entries);
-            return Self { entries };
+            return Self::default();
         };
         // User-trusted publishers are not first-party installer packages.
         let first_party = Policy::new(Arc::clone(&policy.verifier), None);
@@ -126,8 +127,19 @@ impl BundledCatalog {
                 .entry(manifest.name().to_owned())
                 .or_insert_with(|| manifest.warmup_priority());
         }
-        warn_if_empty(resources, &entries);
-        Self { entries }
+        let state = if entries.is_empty() {
+            tracing::warn!(path = %resources.display(), reason = "no verified package", "bundled catalog is empty");
+            BundledResourcesState::Empty
+        } else {
+            BundledResourcesState::Found
+        };
+        Self {
+            entries,
+            resources: BundledResources {
+                state,
+                path: Some(resources.display().to_string()),
+            },
+        }
     }
 
     #[must_use]
@@ -161,22 +173,13 @@ impl BundledCatalog {
     pub fn from_names(names: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             entries: names.into_iter().map(|name| (name.into(), None)).collect(),
+            ..Self::default()
         }
     }
 }
 
 fn skip_candidate(path: &Path, reason: &str) {
     tracing::warn!(path = %path.display(), reason, "bundled catalog skipped candidate");
-}
-
-fn warn_if_empty(resources: &Path, entries: &BTreeMap<String, Option<i32>>) {
-    if entries.is_empty() {
-        tracing::warn!(
-            path = %resources.display(),
-            reason = "no verified package",
-            "bundled catalog is empty"
-        );
-    }
 }
 
 // The installer-resources lookup and the directory-name rule live in
@@ -243,6 +246,10 @@ impl LateBoard {
     #[must_use]
     pub(crate) fn catalog(&self) -> Arc<BundledCatalog> {
         Arc::clone(&self.bundled)
+    }
+
+    pub(crate) fn bundled_resources(&self) -> &BundledResources {
+        &self.bundled.resources
     }
 
     #[must_use]
@@ -998,6 +1005,35 @@ mod tests {
         (root, catalog)
     }
 
+    #[tokio::test]
+    async fn bundled_resources_snapshot_is_shared_by_health_and_os() {
+        let (empty, empty_catalog) = catalog_of(&[]);
+        let (found, found_catalog) = catalog_of(&["probe"]);
+        let cases = [
+            (Arc::default(), json!({"state": "missing", "path": null})),
+            (
+                empty_catalog,
+                json!({"state": "empty", "path": empty.path()}),
+            ),
+            (
+                found_catalog,
+                json!({"state": "found", "path": found.path()}),
+            ),
+        ];
+        // Neither endpoint should need the directory again after startup.
+        drop((empty, found));
+        for (catalog, expected) in cases {
+            let mut state = crate::server::tests::state().await;
+            state.late_board = Arc::new(LateBoard::new(catalog));
+            let app = crate::server::build_router(state);
+            for uri in ["/api/v1/health", "/api/v1/os"] {
+                let (status, body) = call(&app, "GET", uri, Some("testtoken"), "").await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(body["bundled_resources"], expected, "{uri}");
+            }
+        }
+    }
+
     fn board_with(names: &[&str]) -> (tempfile::TempDir, LateBoard) {
         let (root, catalog) = catalog_of(names);
         let board = LateBoard::new(catalog);
@@ -1187,6 +1223,7 @@ spawn:
                 (sin90.name().to_owned(), sin90.warmup_priority()),
                 (documents.name().to_owned(), documents.warmup_priority()),
             ]),
+            ..BundledCatalog::default()
         };
         assert_eq!(catalog.warmup_order(), ["sin90", "documents"]);
     }
