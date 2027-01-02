@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 /// launchd job label; matches the desktop bundle's appId.
-pub const LABEL: &str = "ai.auraai.agent24";
+pub const LABEL: &str = "ai.idoris.agent24";
 
 /// Best-effort mirror of desktop service consent, shared with the packaged app.
 pub fn write_resident_consent(answer: &str) -> Result<(), String> {
@@ -76,7 +76,7 @@ fn write_private_file(file: &Path, name: &str, bytes: &[u8]) -> Result<(), Strin
     Ok(())
 }
 
-/// `~/Library/LaunchAgents/ai.auraai.agent24.plist`
+/// `~/Library/LaunchAgents/ai.idoris.agent24.plist`
 pub fn plist_path() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| plist_path_in(Path::new(&h)))
 }
@@ -444,8 +444,8 @@ fn uid() -> u32 {
 }
 
 /// `launchctl bootout` the job if loaded. Not-loaded is success, not an error.
-fn bootout_if_loaded() {
-    let target = format!("gui/{}/{LABEL}", uid());
+fn bootout_if_loaded(label: &str) {
+    let target = format!("gui/{}/{label}", uid());
     let _ = launchctl(&["bootout", &target]);
 }
 
@@ -462,7 +462,11 @@ const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(EXIT_TIMEO
 /// `pid = N`. None when the job is not loaded, or is loaded with no process
 /// (between the runs of one that keeps exiting).
 pub fn service_pid() -> Option<u32> {
-    let out = launchctl(&["print", &format!("gui/{}/{LABEL}", uid())]).ok()?;
+    job_pid_for_label(LABEL)
+}
+
+fn job_pid_for_label(label: &str) -> Option<u32> {
+    let out = launchctl(&["print", &format!("gui/{}/{label}", uid())]).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -507,13 +511,28 @@ pub fn wait_until_exited(pid: u32, budget: std::time::Duration) -> Result<(), St
 /// `launchctl bootout`, then wait until the process that job was running has
 /// exited. No loaded job, or a loaded job with no process, returns at once.
 /// Same path for `install` and `uninstall`.
-fn unload_and_wait() -> Result<(), String> {
-    let running = service_pid();
-    bootout_if_loaded();
+fn unload_and_wait(label: &str) -> Result<(), String> {
+    let running = job_pid_for_label(label);
+    bootout_if_loaded(label);
     if let Some(pid) = running {
         wait_until_exited(pid, STOP_WAIT)?;
     }
     Ok(())
+}
+
+/// The label before the rename to iDoris. Only this handoff reads it: an install
+/// or uninstall takes the old job and its plist away. Remove once upgrades from
+/// versions up to 0.8.0 are retired.
+const LEGACY_LABEL: &str = "ai.auraai.agent24";
+
+fn unload_services(plist: &Path) -> Result<(), String> {
+    let legacy = LEGACY_LABEL;
+    let old = plist.with_file_name(format!("{legacy}.plist"));
+    if old.exists() {
+        unload_and_wait(legacy)?;
+        remove_if_there(&old)?;
+    }
+    unload_and_wait(LABEL)
 }
 
 /// M5 B1: stops the daemon the service runs, as `agent24 daemon stop` does a
@@ -748,7 +767,7 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
     // previous ProgramArguments and the new plist looks like it did nothing.
     // It also stops the old daemon, and its file is replaced only once it
     // has exited.
-    unload_and_wait()?;
+    unload_services(&plist)?;
     copy_daemon(exec, &copy)?;
     copy_sysauth_helper(exec, &copy)?;
     copy_cli(exec, &copy);
@@ -777,8 +796,9 @@ pub fn install(exec: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
 
 /// Stop and remove the LaunchAgent. Idempotent.
 pub fn uninstall() -> Result<(), String> {
-    unload_and_wait()?;
-    remove_if_there(&plist_path().ok_or("HOME not set")?)?;
+    let plist = plist_path().ok_or("HOME not set")?;
+    unload_services(&plist)?;
+    remove_if_there(&plist)?;
     let copy = daemon_copy_path().ok_or("HOME not set")?;
     remove_if_there(&copy.with_file_name(SYSAUTH_HELPER))?;
     remove_if_there(&copy)
@@ -810,7 +830,7 @@ pub fn service_installed() -> bool {
 /// so launchd still owns the process. Not installed: the manual pair.
 pub fn restart_command(service_installed: bool) -> &'static str {
     if service_installed {
-        "launchctl kickstart -k gui/$(id -u)/ai.auraai.agent24"
+        "launchctl kickstart -k gui/$(id -u)/ai.idoris.agent24"
     } else {
         "agent24 daemon stop && agent24 daemon start"
     }
@@ -862,7 +882,7 @@ mod tests {
             Path::new("/logs/err.log"),
             &[],
         );
-        assert!(p.contains("<string>ai.auraai.agent24</string>"));
+        assert!(p.contains("<string>ai.idoris.agent24</string>"));
         assert!(p.contains("<string>/opt/agent24d</string>"));
         // starts at login
         assert!(p.contains("<key>RunAtLoad</key>\n    <true/>"));
@@ -1075,10 +1095,10 @@ mod tests {
 
     #[test]
     fn the_jobs_pid_is_its_own_line_not_a_nested_one() {
-        let print = "gui/501/ai.auraai.agent24 = {\n\tactive count = 1\n\tstate = running\n\
+        let print = "gui/501/ai.idoris.agent24 = {\n\tactive count = 1\n\tstate = running\n\
                      \tendpoints = {\n\t\tpid = 9\n\t}\n\tpid = 4242\n}\n";
         assert_eq!(job_pid(print), Some(4242));
-        let between_runs = "gui/501/ai.auraai.agent24 = {\n\tstate = not running\n\
+        let between_runs = "gui/501/ai.idoris.agent24 = {\n\tstate = not running\n\
                             \tendpoints = {\n\t\tpid = 9\n\t}\n}\n";
         assert_eq!(job_pid(between_runs), None);
     }
@@ -1244,7 +1264,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("a24-reinstall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let logs = root.join("logs");
-        let plist = root.join("LaunchAgents/ai.auraai.agent24.plist");
+        let plist = root.join("LaunchAgents/ai.idoris.agent24.plist");
         std::fs::create_dir_all(&logs).unwrap();
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         let [out, err] = log_paths(&logs);
@@ -1701,13 +1721,13 @@ mod tests {
         let p = plist_path_in(Path::new("/Users/tester"));
         assert_eq!(
             p,
-            PathBuf::from("/Users/tester/Library/LaunchAgents/ai.auraai.agent24.plist")
+            PathBuf::from("/Users/tester/Library/LaunchAgents/ai.idoris.agent24.plist")
         );
     }
 
     #[test]
     fn install_enables_the_label_before_bootstrap() {
-        let plist = Path::new("/Users/tester/Library/LaunchAgents/ai.auraai.agent24.plist");
+        let plist = Path::new("/Users/tester/Library/LaunchAgents/ai.idoris.agent24.plist");
         let steps = install_launchctl_args(501, LABEL, plist);
         assert_eq!(
             steps[0],
@@ -1726,7 +1746,7 @@ mod tests {
     #[test]
     fn restart_command_kickstarts_an_installed_launch_agent() {
         let cmd = restart_command(true);
-        assert_eq!(cmd, "launchctl kickstart -k gui/$(id -u)/ai.auraai.agent24");
+        assert_eq!(cmd, "launchctl kickstart -k gui/$(id -u)/ai.idoris.agent24");
         assert!(
             !cmd.contains("daemon stop"),
             "an installed service must not be told to stop and start by hand: {cmd}"

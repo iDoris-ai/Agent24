@@ -16,7 +16,7 @@ import { REJECTED_CODES } from './daemon-enroll'
 import type { BackendRefusalResult, UpgradeHint } from '../shared/ipc-types'
 import { sendElevating } from './elevated-request'
 
-export const SERVICE_LABEL = 'ai.auraai.agent24'
+export const SERVICE_LABEL = 'ai.idoris.agent24'
 
 /** `agent24d --version` prints `agent24d 0.6.0`. */
 export function parseDaemonVersion(stdout: string): string | null {

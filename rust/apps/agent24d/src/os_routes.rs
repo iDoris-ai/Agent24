@@ -63,7 +63,7 @@ fn launch_agent_installed_in(home: Option<&std::ffi::OsStr>) -> bool {
         return false;
     };
     std::path::Path::new(home)
-        .join("Library/LaunchAgents/ai.auraai.agent24.plist")
+        .join("Library/LaunchAgents/ai.idoris.agent24.plist")
         .is_file()
 }
 
@@ -71,7 +71,7 @@ fn launch_agent_installed_in(home: Option<&std::ffi::OsStr>) -> bool {
 /// process). No plist: the manual stop+start, unchanged.
 fn restart_command(service_installed: bool) -> &'static str {
     if service_installed {
-        "launchctl kickstart -k gui/$(id -u)/ai.auraai.agent24"
+        "launchctl kickstart -k gui/$(id -u)/ai.idoris.agent24"
     } else {
         "agent24 daemon stop && agent24 daemon start"
     }
@@ -1732,7 +1732,7 @@ mod tests {
             .detail
             .unwrap();
         assert!(
-            detail.contains("launchctl kickstart -k gui/$(id -u)/ai.auraai.agent24"),
+            detail.contains("launchctl kickstart -k gui/$(id -u)/ai.idoris.agent24"),
             "{detail}"
         );
         assert!(
@@ -1744,7 +1744,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let plist = home
             .path()
-            .join("Library/LaunchAgents/ai.auraai.agent24.plist");
+            .join("Library/LaunchAgents/ai.idoris.agent24.plist");
         assert!(!launch_agent_installed_in(Some(home.path().as_os_str())));
         std::fs::create_dir_all(plist.parent().unwrap()).unwrap();
         std::fs::write(&plist, b"plist").unwrap();

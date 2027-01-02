@@ -98,7 +98,7 @@ pub fn error_response_d6(
 /// `agent24 service status` prints `loaded: yes`/`loaded: no`
 /// ([`service::status`](../../agent24-cli/src/service.rs) via `agent24d`'s
 /// dependents) — that is the field this sentence tells the reader to check,
-/// not an abstract "is it managed". `gui/$(id -u)/ai.auraai.agent24` is the
+/// not an abstract "is it managed". `gui/$(id -u)/ai.idoris.agent24` is the
 /// real `launchctl` service target this daemon's own plist installs under
 /// (`service.rs`'s `LABEL` and its `gui/{uid}/{LABEL}` target format) — not a
 /// placeholder, so it can be copied and run as-is. `agent24 daemon stop &&
@@ -106,7 +106,7 @@ pub fn error_response_d6(
 /// the new process from launchd's supervision, tracked as FU-68) and must
 /// never appear unconditionally — every caller of this constant keeps the
 /// leading "check `agent24 service status` first" clause attached.
-pub const RESTART_DAEMON_INSTRUCTION: &str = "restart the daemon — first run `agent24 service status`: if it says `loaded: yes`, run `launchctl kickstart -k gui/$(id -u)/ai.auraai.agent24`; if it says `loaded: no`, run `agent24 daemon stop && agent24 daemon start`";
+pub const RESTART_DAEMON_INSTRUCTION: &str = "restart the daemon — first run `agent24 service status`: if it says `loaded: yes`, run `launchctl kickstart -k gui/$(id -u)/ai.idoris.agent24`; if it says `loaded: no`, run `agent24 daemon stop && agent24 daemon start`";
 
 /// Read a request body, capped at [`MAX_BODY_BYTES`].
 ///

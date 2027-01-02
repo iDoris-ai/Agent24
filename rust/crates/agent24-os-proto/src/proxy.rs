@@ -5007,7 +5007,7 @@ mod tests {
         // a hand-typed near-duplicate could also satisfy.
         assert!(
             RESTART_DAEMON_INSTRUCTION
-                .contains("launchctl kickstart -k gui/$(id -u)/ai.auraai.agent24")
+                .contains("launchctl kickstart -k gui/$(id -u)/ai.idoris.agent24")
         );
         assert!(RESTART_DAEMON_INSTRUCTION.contains("loaded: no"));
     }

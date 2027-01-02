@@ -62,7 +62,7 @@ async function fakeDaemon(script: (peer: Peer) => Promise<void>): Promise<string
 
 const frame = (f: Record<string, unknown>) => JSON.stringify({ v: 1, ...f }) + '\n'
 const enrolled = (token = TOKEN, port = 5555) =>
-  frame({ op: 'enrolled', token, expires_in: 3600, tier: 'daily', identity: { kind: 'macos_seccode', identifier: 'ai.auraai.agent24' }, http_port: port })
+  frame({ op: 'enrolled', token, expires_in: 3600, tier: 'daily', identity: { kind: 'macos_seccode', identifier: 'ai.idoris.agent24' }, http_port: port })
 
 async function codeOf(p: Promise<unknown>): Promise<string> {
   try {
@@ -210,7 +210,7 @@ describe('enrol (M5 B2, protocol v1)', () => {
   /** An enrolled frame padded so that it is `total` bytes with its newline. */
   const enrolledOf = (total: number) => {
     const base = enrolled().length
-    return frame({ op: 'enrolled', token: TOKEN, expires_in: 3600, tier: 'daily', identity: { kind: 'macos_seccode', identifier: 'ai.auraai.agent24' }, http_port: 5555, pad: 'x'.repeat(total - base - ',"pad":""'.length) })
+    return frame({ op: 'enrolled', token: TOKEN, expires_in: 3600, tier: 'daily', identity: { kind: 'macos_seccode', identifier: 'ai.idoris.agent24' }, http_port: 5555, pad: 'x'.repeat(total - base - ',"pad":""'.length) })
   }
 
   it('takes a frame of exactly 16 KiB with its newline and refuses one byte more, as the Rust readers do (Codex B2 C3)', async () => {

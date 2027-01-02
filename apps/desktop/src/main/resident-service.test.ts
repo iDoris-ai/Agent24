@@ -63,8 +63,8 @@ describe('versions', () => {
   })
 
   it("launchd's pid for the job is its own line, not a nested one, and none between runs", () => {
-    expect(jobPid('gui/501/ai.auraai.agent24 = {\n\tstate = running\n\tpid = 4242\n\tendpoints = {\n\t\tpid = 7\n\t}\n}')).toBe(4242)
-    expect(jobPid('gui/501/ai.auraai.agent24 = {\n\tstate = not running\n\tendpoints = {\n\t\tpid = 7\n\t}\n}')).toBeNull()
+    expect(jobPid('gui/501/ai.idoris.agent24 = {\n\tstate = running\n\tpid = 4242\n\tendpoints = {\n\t\tpid = 7\n\t}\n}')).toBe(4242)
+    expect(jobPid('gui/501/ai.idoris.agent24 = {\n\tstate = not running\n\tendpoints = {\n\t\tpid = 7\n\t}\n}')).toBeNull()
   })
 })
 
@@ -537,7 +537,7 @@ describe('CrashLoopDetector (M5 B5 ②)', () => {
 
   it("reads the job's own runs, not a nested one", () => {
     // As `launchctl print` shows a running job (checked on this machine).
-    expect(jobRuns('gui/501/ai.auraai.agent24 = {\n\tstate = running\n\truns = 1\n\tpid = 54386\n\tlast exit code = (never exited)\n}')).toBe(1)
+    expect(jobRuns('gui/501/ai.idoris.agent24 = {\n\tstate = running\n\truns = 1\n\tpid = 54386\n\tlast exit code = (never exited)\n}')).toBe(1)
     expect(jobRuns('x = {\n\tstate = not running\n\truns = 17\n\tlast exit code = 78: EX_CONFIG\n}')).toBe(17)
     expect(jobRuns('x = {\n\tstate = running\n\tsub = {\n\t\truns = 4\n\t}\n}')).toBeNull()
     expect(jobRuns('')).toBeNull()

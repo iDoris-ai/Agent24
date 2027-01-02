@@ -108,7 +108,7 @@ describe('installService', () => {
     ['no code (a timeout kill)', Object.assign(new Error('killed'), { code: null, killed: true }), 'install_failed'],
     ['not an Error', 'boom', 'install_failed'],
     ['stderr first line', Object.assign(new Error('exit'), { code: 1, stderr: 'Bootstrap failed: 5: Input/output error\nTry again: 1\n' }), 'exit_1: Bootstrap failed: 5: Input/output error'],
-    ['stderr as a buffer', Object.assign(new Error('exit'), { code: 1, stderr: Buffer.from('/Users/tester/Library/LaunchAgents/ai.auraai.agent24.plist: Operation not permitted\n') }), 'exit_1: /Users/tester/Library/LaunchAgents/ai.auraai.agent24.plist: Operation not permitted'],
+    ['stderr as a buffer', Object.assign(new Error('exit'), { code: 1, stderr: Buffer.from('/Users/tester/Library/LaunchAgents/ai.idoris.agent24.plist: Operation not permitted\n') }), 'exit_1: /Users/tester/Library/LaunchAgents/ai.idoris.agent24.plist: Operation not permitted'],
   ])('an install failing with %s is named by it', async (_name, err, code) => {
     const { deps } = fakeInstall({ install: () => Promise.reject(err) })
     expect(await installService(deps)).toEqual({ ok: false, stage: 'install', code })

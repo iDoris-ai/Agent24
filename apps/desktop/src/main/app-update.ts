@@ -15,7 +15,7 @@ import type { RunCli } from './documents-module'
 
 export const FEED_URL = 'https://api.github.com/repos/iDoris-ai/Agent24/releases/latest'
 const DOWNLOAD_PREFIX = 'https://github.com/iDoris-ai/Agent24/releases/download/'
-const BUNDLE_ID = 'ai.auraai.agent24'
+const BUNDLE_ID = 'ai.idoris.agent24'
 const FEED_EVERY_MS = 6 * 60 * 60 * 1000
 const LOCAL_EVERY_MS = 10_000
 const DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000

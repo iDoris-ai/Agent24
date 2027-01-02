@@ -2,7 +2,7 @@
 //! #1085 design v2 §2). Two hosts may use it. The desktop's ProductHost
 //! capability, keyed `product:{capability_id}`. And the desktop
 //! FirstPartyShell whose code-signing identifier is exactly
-//! `ai.auraai.agent24`, keyed `shell:ai.auraai.agent24`. FirstPartyShell is
+//! `ai.idoris.agent24`, keyed `shell:ai.idoris.agent24`. FirstPartyShell is
 //! accepted only here, for the Knowledge host; it is not a ProductHost. The
 //! host activates and deactivates Knowledge bindings and hands the daemon the
 //! short-lived credential C of an active binding, or takes it back. C lives

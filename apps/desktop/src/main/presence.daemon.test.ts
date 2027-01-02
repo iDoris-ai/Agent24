@@ -58,7 +58,7 @@ describe.skipIf(!bin || !unsigned || process.platform === 'win32')('a real servi
     process.env['HOME'] = dir
     process.env['AGENT24_DATA_DIR'] = path.join(dir, 'data')
     delete process.env['AGENT24_BACKEND']
-    const env: NodeJS.ProcessEnv = { ...process.env, AGENT24_TEST_UNSIGNED: '1', AGENT24_TEST_ENROLL_IDENTIFIER: 'ai.auraai.agent24' }
+    const env: NodeJS.ProcessEnv = { ...process.env, AGENT24_TEST_UNSIGNED: '1', AGENT24_TEST_ENROLL_IDENTIFIER: 'ai.idoris.agent24' }
     delete env['AGENT24_TEST_PRESENCE']
     daemon = spawn(bin!, ['serve', '--port', '0', '--auth-mode', 'capabilities', '--enroll-endpoint'], { env, stdio: 'ignore' })
     const recordPath = path.join(dir, 'data', 'daemon.json')
@@ -79,7 +79,7 @@ describe.skipIf(!bin || !unsigned || process.platform === 'win32')('a real servi
   // the old and the generic-component kernel (SW-5 removed the iDoris routes).
   const stop = { method: 'POST' as const, path: '/api/v1/comm/daemon/stop' }
   /** What the presence box shows: the daemon's prefix, then its own text (never main's fallback). */
-  const says = (text: string) => `ai.auraai.agent24 (pid ${process.pid}) wants to: ${text}`
+  const says = (text: string) => `ai.idoris.agent24 (pid ${process.pid}) wants to: ${text}`
 
   it('allow: the challenge comes over the presence connection with the daemon\'s shutdown text, and shutdown is accepted (202)', async () => {
     const { ask } = await start('allow')

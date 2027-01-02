@@ -419,7 +419,7 @@ mod tests {
             path: "/api/v1/host/knowledge/bindings/b1".into(),
             summary: format!("summary {id}"),
             requester: RequesterIdentity {
-                identifier: "ai.auraai.agent24".into(),
+                identifier: "ai.idoris.agent24".into(),
                 pid: 42,
                 kind: crate::capabilities::presence::RequesterKind::CommandLine,
             },
