@@ -44,6 +44,9 @@ pub struct Discovered {
     /// cannot be served under another (SPEC §3). Computed from the bytes that
     /// were parsed, not re-read, so the digest and the manifest are one read.
     pub digest: String,
+    /// Accepted as a development install (`agent24 os install --dev`): the
+    /// host record names this name and digest. Never read from the package.
+    pub dev: bool,
 }
 
 /// `sha256:` and the lowercase hex of `bytes`: the manifest digest format.
@@ -485,6 +488,7 @@ fn read_package_with_policy(
         }
     };
     let declared = Some((manifest.name().to_owned(), manifest.version().to_owned()));
+    let policy = &policy.for_package(manifest.name(), &digest);
     // Integrity is required. Hash and native-format checks run inside
     // `verify_with_policy` before the signature policy. Cancel is not success
     // and not a hash mismatch: the package stays off `found`.
@@ -508,6 +512,7 @@ fn read_package_with_policy(
         manifest,
         dir: dir.to_owned(),
         digest,
+        dev: policy.is_dev(),
     }))
 }
 

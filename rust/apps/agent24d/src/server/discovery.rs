@@ -108,8 +108,29 @@ pub(super) fn os_signature_policy() -> agent24_os_packages::signature::Policy {
     }
     #[cfg(not(test))]
     {
-        agent24_os_packages::signature::Policy::default()
+        with_dev_installs(
+            agent24_os_packages::signature::Policy::default(),
+            agent24_os_packages::dev_installs::default_path(),
+            agent24_os_packages::bundled::installer_package_names(),
+        )
     }
+}
+
+/// The daemon honours `agent24 os install --dev` records, except for a name
+/// that is first-party: reserved in the identity directory (compiled-in
+/// catalog, lock, kernel id) or shipped in the app's resources directory
+/// (`bundled`, from [`agent24_os_packages::bundled::installer_package_names`],
+/// the directory the bundled catalog reads).
+pub(crate) fn with_dev_installs(
+    mut policy: agent24_os_packages::signature::Policy,
+    record: Option<std::path::PathBuf>,
+    bundled: std::collections::BTreeSet<String>,
+) -> agent24_os_packages::signature::Policy {
+    policy.dev_record = record;
+    policy.dev_name_allowed = std::sync::Arc::new(move |name| {
+        !crate::component_manifest::embedded_identity().is_reserved(name) && !bundled.contains(name)
+    });
+    policy
 }
 
 pub(super) struct DiscoveryPass {
@@ -201,7 +222,12 @@ pub(super) fn with_discovered_policy(
             "discovered domain OS {name:?} v{version} at {}",
             d.dir.display()
         );
-        let signing_team = signing_team_of(signature, &d.manifest, &d.dir);
+        // A development install's signer was never checked: it carries no team.
+        let signing_team = if d.dev {
+            None
+        } else {
+            signing_team_of(signature, &d.manifest, &d.dir)
+        };
         catalogue.push(crate::domain::Installed {
             name,
             version,
@@ -210,11 +236,130 @@ pub(super) fn with_discovered_policy(
                 dir: d.dir,
                 digest: d.digest,
                 signing_team,
+                dev: d.dev,
             })),
         });
     }
     DiscoveryPass {
         catalogue,
         integrity_refusals,
+    }
+}
+
+/// Development installs through the daemon's discovery pass, with a verifier
+/// that sees every executable as ad-hoc signed (no Team ID).
+#[cfg(test)]
+mod dev_install_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use agent24_components::{
+        identity::OriginKind,
+        install::InstallError,
+        sign::{SignatureVerifier, SigningRequirement},
+    };
+    use agent24_os_packages::{dev_installs, signature::Policy};
+
+    struct AdHoc;
+    impl SignatureVerifier for AdHoc {
+        fn verify_any_signature(&self, _: &std::path::Path) -> Result<(), InstallError> {
+            Ok(())
+        }
+        fn verify(&self, _: &std::path::Path, _: &SigningRequirement) -> Result<(), InstallError> {
+            Err(InstallError::SignatureMismatch)
+        }
+    }
+
+    fn dev_package(root: &std::path::Path, name: &str, record: &std::path::Path) {
+        let src = root.join(format!("src-{name}"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("domain-os.yml"),
+            format!(
+                "name: {name}\nversion: \"0.1.0\"\nroute_namespace: /api/v1/{name}\n\
+                 event_module: {name}\ndata_dir: ~/.agent24/os/{name}/\n\
+                 kernel_capabilities: []\nimpl_kind: out_of_process_provider\n\
+                 spawn:\n  command: bin/{name}\n"
+            ),
+        )
+        .unwrap();
+        agent24_os_packages::test_support::seal_exit_stub(&src, &format!("bin/{name}")).unwrap();
+        let dest = agent24_os_packages::install::install_with_policy(
+            &src,
+            &root.join("packages"),
+            &Policy::new(std::sync::Arc::new(AdHoc), None).dev_install(),
+        )
+        .unwrap();
+        let digest = agent24_os_packages::discovery::manifest_digest(
+            &std::fs::read(dest.join("domain-os.yml")).unwrap(),
+        );
+        dev_installs::set(record, name, Some(&digest)).unwrap();
+    }
+
+    /// A development install never takes a first-party name: neither one
+    /// reserved in the identity directory (which alone does not stop it: a
+    /// package reservation matches any package directory of that name) nor
+    /// one shipped in the app's resources directory. The same package under
+    /// an unclaimed name stays a development install.
+    #[test]
+    fn a_dev_install_is_never_honoured_under_a_first_party_name() {
+        let reserved = crate::component_manifest::embedded_identity()
+            .ids_with_origin(OriginKind::Package)
+            .into_iter()
+            .next()
+            .expect("at least one reserved package identity")
+            .to_owned();
+        let t = tempfile::tempdir().unwrap();
+        let resources = t.path().join("Resources");
+        let shipped = resources.join("sin90-module");
+        std::fs::create_dir_all(&shipped).unwrap();
+        std::fs::write(
+            shipped.join("domain-os.yml"),
+            "name: sin90\nversion: \"1.0.0\"\nroute_namespace: /api/v1/sin90\n\
+             event_module: sin90\ndata_dir: ~/.agent24/os/sin90/\n\
+             kernel_capabilities: []\nimpl_kind: out_of_process_provider\n\
+             spawn:\n  command: bin/sin90\n",
+        )
+        .unwrap();
+        let record = t.path().join(dev_installs::FILE_NAME);
+        for name in ["mynotes", "sin90", reserved.as_str()] {
+            dev_package(t.path(), name, &record);
+        }
+        let policy = with_dev_installs(
+            Policy::new(std::sync::Arc::new(AdHoc), None),
+            Some(record.clone()),
+            agent24_os_packages::bundled::package_names(&resources),
+        );
+        let pass = with_discovered_policy(
+            Vec::new(),
+            &t.path().join("packages"),
+            &CancellationToken::new(),
+            &policy,
+        );
+        let mounted: Vec<_> = pass
+            .catalogue
+            .iter()
+            .map(|entry| match &entry.build {
+                crate::domain::Build::Package(p) => (entry.name.clone(), p.dev),
+                crate::domain::Build::InProcess(_) => unreachable!(),
+            })
+            .collect();
+        assert!(
+            mounted.contains(&("mynotes".to_owned(), true)),
+            "{mounted:?}"
+        );
+        for (name, dev) in &mounted {
+            assert_eq!(
+                *dev,
+                name == "mynotes",
+                "{name} must not be a development install"
+            );
+        }
+        // On macOS the two first-party names fall back to the Developer ID
+        // check, which an ad-hoc package fails; elsewhere there is no
+        // signature check, so they mount but never as development installs.
+        if cfg!(target_os = "macos") {
+            assert_eq!(mounted.len(), 1, "{mounted:?}");
+            assert_eq!(pass.integrity_refusals.len(), 2);
+        }
     }
 }

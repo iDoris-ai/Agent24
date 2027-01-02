@@ -169,6 +169,11 @@ pub struct DomainOsView {
     /// Low).
     #[serde(default)]
     pub restart_required: bool,
+    /// Installed with `agent24 os install --dev`: unsigned, for local
+    /// development only. Comes from the kernel's own install record, never
+    /// from the package.
+    #[serde(default)]
+    pub dev: bool,
     /// Operations the manifest declares (COMPONENT-SPEC-v1 甲.6 #8). `null`
     /// when it declares none: the whole namespace is open, as before. A list
     /// means the namespace is closed to everything else.

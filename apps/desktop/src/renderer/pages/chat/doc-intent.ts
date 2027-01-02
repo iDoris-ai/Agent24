@@ -292,11 +292,13 @@ const CLAIMS_MADE = /已(?:经)?(?:为(?:你|您))?(?:生成|保存|填好|填�
 
 /** L8-S02 真机 0.7.122 (监工): a form turn's answer said 「已生成…，已保存为…」
  * while the run called only documents.fields. Said by the page from the run's
- * record, never the model's words: no write in a form turn whose answer
- * claims one reads as 「这次没有改动文档」. Any other turn, or a run that did
- * write, keeps what it had. */
+ * record, never the model's words: a form turn whose answer claims a write
+ * the trajectory confirms was not asked reads as 「这次没有改动文档」.
+ * `undefined` means the trajectory was not read: unknown, so no such line.
+ * Any other turn, or a run that did write, keeps what it had. */
 export function formClaimUnbacked(prompt: string, answer: string, documents: RunDocuments | null | undefined): RunDocuments | null | undefined {
-  if (documents || !prompt.includes(FORM_HINT) || !CLAIMS_MADE.test(answer)) return documents ?? null
+  if (documents === undefined) return undefined
+  if (documents || !prompt.includes(FORM_HINT) || !CLAIMS_MADE.test(answer)) return documents
   return { attempted: true, jobs: [], failed: [] }
 }
 

@@ -76,6 +76,9 @@
 | 签名 | `signing` 二选一：`{macos_team_id, notarized: true}`（现规则，`comp/src/sign.rs:48-71`，不放宽）或 `{unsigned: "<非空理由>"}` |
 | 未签名第三方程序的登记条件 | 只能出现在内嵌锁；必须写理由；每个资产必须有 `sha256` 与 `bytes`；下载地址只许 https、≤5 次跳转、不带凭据；GitHub 地址仍走现有白名单与逐跳校验（`comp/src/download.rs`） |
 | 隔离的真实情况 | 常驻服务没有沙箱，权限接近内核；回环地址只说明它报的是本机地址。所以上面的来源限制是常驻服务唯一的安全边界 |
+| 领域包开发模式 | 只有本机 CLI `agent24 os install --dev <目录>` 能开（要确认或 `--yes`）；只跳过「Developer ID + Hardened Runtime + 受信任团队」一项，清单、`files.json`、原生格式、沙箱、同意照旧。macOS 上可执行文件必须至少 ad-hoc 签名（`codesign --verify --strict` 通过即可，链接器默认签名就够），完全未签名的安装时即拒 |
+| 开发模式的记录 | 记在内核状态目录 `os-dev-packages.json`（名字 → 清单 sha256，0600、本用户所有，读法同信任团队文件），不在包里，包不能自称。挂载、`enable` 重扫、重启复核按名字加摘要匹配才放行；内容一变摘要就不符，要重新 `--dev` 安装 |
+| 开发模式的边界 | 身份目录里的任何保留 id（内嵌目录、锁、内核 id）和 App 随包目录（`Contents/Resources`）里的包名都不放行开发模式，按正式包验签（CLI 对随包名直接拒装）；开发包不记签名团队，拿不到第一方豁免；随包安装与领养（`bundled-install`/`adopt`）一律不认开发记录；没有任何 HTTP 接口能写这个记录。正式分发仍必须签名 |
 
 ## 甲.4 模块身份目录
 
@@ -384,11 +387,11 @@ CLI 与桌面**不得新增**写死某个模块操作表的代码（反例：已
 | 行 | 内容 |
 |---|---|
 | 形态 | 1 领域包。建议档位：`on_demand` |
-| 今天的专用代码 | `documents` 字面量 14 处（`d/component_manifest.rs:139`、`component_routes.rs:156,204,208,916,989,1006,1057`、`domain.rs:503,597,606`、`first_party_reads.rs:29`，R-24）；`d/component_routes/documents_catalog.rs` 与 `rust/apps/agent24-documents/component.json`（第二份清单，ML-2）；`d/first_party_reads.rs`（111）；`d/runs.rs:905-976`（`RunDocuments`、`DOCUMENT_READS`，契约同名 schema）；`cr/agent24-policy/src/consent_gate.rs:61,469-486`（草稿审批例外）；`cr/agent24-os-proto/src/launch.rs:705-713`、`sandbox.rs:154-163`（LibreOffice 沙箱特权）；`openapi.yaml` 14 个 `/documents/*`；外壳 `desk/office-engine.ts`、`pdf-word-engine.ts`（引擎下载）、`documents-module.ts` |
-| 按标准要改什么 | 待裁决后定 |
-| 现状（2026-12-29） | 命中 397。分类（条数为调研估计）：OpenAPI 约 279、CLI 与专用客户端约 62、组件行与目录约 39、`runs.rs` 约 12、首方读取 3、沙箱 1、审批 1、`data_dir.rs` 1（是用户主目录下的 `Documents` 文件夹，属误报）。D-1 看来已由 CS-3 解决（`domain.rs` 在基线里无命中，未跑测试验证）。分工见 J-A6。进行中：组件行通用化、写操作按清单 `risk` 判断并删不可达的审批例外、OpenAPI 搬到模块自己的契约文件。要等模块方：CLI 子命令与专用客户端、`RunDocuments` 结果协议、两份清单合并（`component.json` 15 个工具、`domain-os.yml` 10 个）、引擎下载 |
-| 已知卡点 | **D-1**（H10）模块本人登记与预留身份（`d/domain.rs:498-506,582-606`）——甲.4 已修正，实现时验证。**D-2**（N2）分块上传要二进制请求体与请求头（`openapi.yaml:4075-4114`），页面渲染返回 PNG（`:4254-4296`），长文档分页（`:4315-4341`）。**D-3**（N2）写入结果（实际提交、修订号、导入任务）不能按风险等级推出（`d/runs.rs:905-956`），需要模块产出的结果协议。**D-4** 草稿免逐次审批依赖已记录的同意与宿主验证（`consent_gate.rs:464-489`），哪些可由声明表达、哪些必须宿主验证。**D-5** LibreOffice 沙箱权限（`launch.rs:705-713`）。**D-6** 引擎（LibreOffice、pdf2docx）由桌面下载写进模块目录（审计 R20），可执行依赖与数据文件签名语义不同，不预设走 `content` |
-| 验收 | 待裁决后定；至少：`documents` 在内核与 CLI 非测试零命中，`scripts/doc1-r6-accept.sh` 通过 |
+| 今天的专用代码 | 内核 CLI 的 `agent24 documents` 已删（S1，PR #2445，已合入：`cli/documents.rs` 已不存在）。桌面改调模块自带的 `agent24-documents-client`（`cr/agent24-documents-client/Cargo.toml` 的 `[[bin]]`，`src/main.rs` 用 `read_line` 读 stdin 上一行 JSON，形如 `{"base","token",...}`；`desk/documents-cli.ts` 解析这个二进制，`documents.ts` 跑 `request --host-stdin --json`，`documents-import.ts` 跑 `import --host-stdin --json`）。`RunDocuments` 已从 `d/runs.rs` 删除（S2），结果由外壳从 `GET /api/v1/runs/{id}/trajectory` 计算（`apps/desktop/src/renderer/pages/chat/DocumentsOutcome.tsx` 的 `runDocumentsFromMessages`，D-3）。免审批读取与沙箱开口 `office_pipe` 来自编译进内核的目录（S3）：`rust/apps/agent24-documents/component.json` 的 `host_reads` 与 `sandbox`，`d/component_manifest.rs` 的 `PACKAGE_CATALOGS`，`d/component_routes.rs` 的 `compiled_host_grants`，`d/component_routes/package_catalog.rs`，`d/first_party_reads.rs`；`d/domain.rs` 把 `office_pipe` 写入启动规格（D-5）。`d/component_routes/documents_catalog.rs` 已不在。仍在：外壳 `desk/office-engine.ts`、`pdf-word-engine.ts`（引擎下载，D-6）、`documents-module.ts`。Documents 声明 `operations` 后可删客户端二进制 |
+| 按标准要改什么 | 待裁决后定。已落地的见现状；剩下是声明 `operations` 后删客户端二进制，以及引擎下载（D-6） |
+| 现状（2026-12-29） | 命中起点 397（分类为调研估计）。S1、S2、S3 都已合入 `ab/ui`：内核不再从 `runs.rs` 计算写入结果（D-3）；免审批读取与 `office_pipe` 改读编译进内核的目录（D-5）。S1（PR #2445）删掉内核 CLI 子命令。现在`scripts/kernel-module-ids.baseline.json` 里 `documents` 只剩 1 条：`cr/agent24-protocol/src/data_dir.rs` 的 `"Documents"`（用户主目录，误报）。D-1 看来已由 CS-3 解决（`domain.rs` 在基线里无命中，未跑测试验证）。分工见 J-A6。仍未做：Documents 声明 `operations` 后可删客户端二进制；两份清单合并（`component.json` 的 `provides` 15 个工具，`domain-os.yml` 10 个 `operation`）；引擎下载搬进模块（D-6）。组件行是否已通用化、写操作是否已按清单 `risk`、OpenAPI 是否已整份搬到模块契约，不在 S1–S3 的核对里，不在这里改结论 |
+| 已知卡点 | **D-1**（H10）模块本人登记与预留身份（`d/domain.rs:498-506,582-606`）——甲.4 已修正，实现时验证。**D-2**（N2）分块上传要二进制请求体与请求头（`openapi.yaml:4075-4114`），页面渲染返回 PNG（`:4254-4296`），长文档分页（`:4315-4341`）。**D-3**（N2）已完成（S2）：内核不计算写入结果（`d/runs.rs` 无 `RunDocuments`）。桌面 `DocumentsOutcome.tsx` 的 `runDocumentsFromMessages` 读通用的 `GET /api/v1/runs/{id}/trajectory`。没有另做「模块产出的结果协议」。**D-4** 原 `consent_gate.rs:464-489` 已对不上：`cr/agent24-policy/src/consent_gate.rs` 里没有 documents 草稿免审分支（Read 不逐次审批，WriteLocal 与 Exec 仍要）。免审批读取已由目录 `host_reads` 表达，并由宿主核对程序字节（S3）。草稿免审没有新的专用代码，不记成已完成。**D-5** 已完成（S3）：开口写在 `component.json` 的 `sandbox: ["office_pipe"]`，经 `compiled_host_grants` 到 `d/domain.rs`；`cr/agent24-os-proto/src/launch.rs` 只把 `spec.office_pipe` 传给沙箱，不再按模块名开口。**D-6** 引擎（LibreOffice、pdf2docx）由桌面下载写进模块目录（审计 R20），可执行依赖与数据文件签名语义不同，不预设走 `content` |
+| 验收 | 待裁决后定；至少：`documents` 在内核与 CLI 非测试零命中，`scripts/doc1-r6-accept.sh` 通过。三片合入后（`ab/ui` 当前基线）还剩 `data_dir.rs` 1 条误报，零命中尚未达到 |
 
 ## 乙.9 iDoris
 

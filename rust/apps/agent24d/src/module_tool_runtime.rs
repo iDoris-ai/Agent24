@@ -4165,7 +4165,9 @@ mod tests {
     /// deadline is discarded even though the lookup still says current.
     #[tokio::test]
     async fn a_result_after_the_deadline_is_discarded_whatever_the_lookup_says() {
-        let authorization = FeedAuthorization::new(8, false, Some(Duration::from_millis(60)));
+        // 600ms, not 60: on a saturated machine the call must still start inside
+        // the budget, or the module is never invoked and the count below is 0.
+        let authorization = FeedAuthorization::new(8, false, Some(Duration::from_millis(600)));
         let (registry, runtime, _, store, _tool) = fixture_using(
             RiskClass::Read,
             false,
@@ -4176,7 +4178,7 @@ mod tests {
         )
         .await;
         hook(&runtime.on_invoke, || {
-            std::thread::sleep(Duration::from_millis(120));
+            std::thread::sleep(Duration::from_millis(900));
         });
         let error = registry
             .dispatch(

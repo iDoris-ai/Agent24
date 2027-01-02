@@ -162,6 +162,9 @@ pub struct AppState {
     /// `None` means the team was not read (not macOS, or unreadable).
     /// Tests set this directly. Not a grant.
     pub os_signing_teams: Arc<std::sync::RwLock<std::collections::HashMap<String, Option<String>>>>,
+    /// Startup packages accepted as development installs (`os install --dev`),
+    /// shown on `GET /os`.
+    pub os_dev_packages: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
     /// The live status of each out-of-process module, by name: what `agent24
     /// os list` reports beyond the startup verdict (a package can be mounted
     /// and since have given up).
@@ -460,6 +463,7 @@ impl AppState {
             // above — see that field's comment.
             package_dirs: Arc::new(std::collections::HashMap::new()),
             os_signing_teams: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            os_dev_packages: Arc::new(std::sync::RwLock::new(std::collections::HashSet::new())),
             activation: None,
             module_status: Arc::new(std::collections::HashMap::new()),
             supervisors: None,

@@ -702,6 +702,7 @@ pub(crate) async fn publish_mounted_package_tools(
             dir: package.dir.clone(),
             digest: package.digest.clone(),
             signing_team: package.signing_team.clone(),
+            dev: package.dev,
         })),
     }];
     let cancel = state.shutdown.token().clone();
@@ -1511,6 +1512,15 @@ pub(super) async fn mount_domain_os(
         for entry in catalogue {
             if let crate::domain::Build::Package(package) = &entry.build {
                 teams.insert(entry.name.clone(), package.signing_team.clone());
+            }
+        }
+    }
+    if let Ok(mut dev) = state.os_dev_packages.write() {
+        for entry in catalogue {
+            if let crate::domain::Build::Package(package) = &entry.build
+                && package.dev
+            {
+                dev.insert(entry.name.clone());
             }
         }
     }
@@ -2336,6 +2346,7 @@ spawn:
             dir: std::path::PathBuf::from("/tmp/a24-late-tools"),
             digest: "sha256:abc".to_owned(),
             signing_team: None,
+            dev: false,
         }
     }
 
