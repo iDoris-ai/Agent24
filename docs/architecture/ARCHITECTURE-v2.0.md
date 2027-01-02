@@ -289,8 +289,8 @@ v1.0 第 7.1 节记的「模块名 25 处」是旧脚本口径（只扫 agentd�
 
 | 编号 | 规则 | 现状 | 目标 | 归属 |
 |---|---|---|---|---|
-| G-80 | §5.2-3 | `documents` 字面量（`d/component_manifest.rs:139`、`component_routes.rs:156,204,208,916,989,1006,1057`、`domain.rs:503,597,606`、`first_party_reads.rs:29`）；第二份清单 `component.json` 与 `documents_catalog.rs`；`openapi.yaml` 14 条 `/documents/*` | 删；以 `domain-os.yml` 为唯一清单 | R-24a/b、乙.8 |
-| G-81 | §5.2-3 | `d/runs.rs` 的 `RunDocuments` 已删除，结果由外壳从 trajectory 计算（D-3 已解决）；草稿免审例外 `cr/agent24-policy/src/consent_gate.rs:61,469-486`；LibreOffice 沙箱特权 `cr/agent24-os-proto/src/launch.rs:705-713` | 写入结果由模块产出；可信声明表达哪些、宿主验证哪些 | 乙.8（卡点 D-2～D-5） |
+| G-80 | §5.2-3 | `documents_catalog.rs` 已删。免审批读取与 `office_pipe` 来自编译进内核的 `rust/apps/agent24-documents/component.json`（`host_reads`、`sandbox`；S3）：`d/component_manifest.rs` 的 `PACKAGE_CATALOGS`、`d/component_routes/package_catalog.rs`、`d/first_party_reads.rs`。`component.json` 的 `provides` 仍是 15 个工具，`domain-os.yml` 仍是 10 个 `operation`。内核 CLI 子命令已由 S1（PR #2445，已合入）改为 `agent24-documents-client`。本仓库 `protocol/openapi.yaml` 已无 `/documents/*` 路径 | 两份清单尚未并成以 `domain-os.yml` 为唯一清单；声明 `operations` 后可删客户端二进制 | R-24a/b、乙.8（S1、S3） |
+| G-81 | §5.2-3 | D-3 已完成（S2）：`d/runs.rs` 无 `RunDocuments`，桌面 `apps/desktop/src/renderer/pages/chat/DocumentsOutcome.tsx` 从 `GET /api/v1/runs/{id}/trajectory` 计算。D-5 已完成（S3）：沙箱开口由目录 `sandbox` 经 `compiled_host_grants` 到 `d/domain.rs`，`launch.rs` 只转发 `spec.office_pipe`。原草稿免审位置 `consent_gate.rs:61,469-486` 已对不上（该文件无 documents 草稿分支） | 写入结果已由外壳从通用 trajectory 计算，没有模块结果协议。免审批读取与沙箱开口已由编译进内核的目录声明、宿主核对程序字节。草稿免审未另做 | 乙.8（D-3、D-5 已完成；D-2、D-4、D-6 仍在） |
 | G-82 | §6-5 | 引擎（LibreOffice、pdf2docx）由桌面下载写进模块数据目录（`desk/office-engine.ts:52-53`、`pdf-word-engine.ts`） | 由内核按锁下载 | 乙.8（卡点 D-6） |
 | G-83 | §6-2、§6-6 | Agent 访问文档的授权由桌面写文件、桌面定 30 天期限、工具名单写死（`desk/doc-agent-access.ts:11-13,70,89-160`） | 授权与期限在内核 | 乙.8（随 Documents 片） |
 | G-84 | §6-2 | 翻译导出在桌面主进程实现 | 归 Documents 工具 | R-42 |
