@@ -146,7 +146,8 @@ impl Reply {
 ///
 /// | provider answer (v0.35.0) | meaning | outward answer |
 /// |---|---|---|
-/// | 423, any code (`keystore_locked`, migration pending) | keystore locked | 423 `locked`, the provider's message kept |
+/// | 423, migration pending | service restart required | 423 `migration_pending` |
+/// | other 423 (`keystore_locked`) | keystore locked | 423 `locked`, the provider's message kept |
 /// | 401 `auth_error` | the kernel's own bearer was refused — a kernel-side credential bug, not a locked keystore | 503 `unavailable`, logged at error level |
 /// | 403 `auth_error` | a password check failed (e.g. a wrong unlock password) | 423 `locked` (the name this contract always gave `auth_error`) |
 /// | 403 `bad_backup_password` | wrong backup password | 400 `bad_backup_password` |
@@ -170,6 +171,10 @@ pub(crate) fn map_upstream_failure(
     data: Option<Value>,
 ) -> CommError {
     if status == StatusCode::LOCKED.as_u16() {
+        // The provider also uses keystore_locked for a pending migration.
+        if error == "migration_pending" || message.contains("migration pending") {
+            return CommError::Coded(StatusCode::LOCKED, "migration_pending", message.to_owned());
+        }
         return CommError::Locked(message.to_owned());
     }
     match (status, error) {
@@ -382,6 +387,7 @@ mod tests {
             (409, "nickname_exists", 409, "nickname_exists"),
             (409, "write_conflict", 409, "conflict"),
             (423, "keystore_locked", 423, "locked"),
+            (423, "migration_pending", 423, "migration_pending"),
             (502, "network_error", 502, "network"),
             (500, "other_error", 502, "upstream"),
         ];

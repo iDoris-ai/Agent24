@@ -228,7 +228,11 @@ beforeAll(async () => {
       } else if (req.url === '/api/v1/components') {
         res.end(JSON.stringify({ components: [{ id: 'hyphae', state: installFailure ? 'failed' : 'ready', reason: installFailure }] }))
       } else if (req.method === 'POST' && req.url === '/api/v1/comm/unlock') {
-        if (Buffer.concat(chunks).toString().includes('wrong-unlock')) {
+        const password = JSON.parse(Buffer.concat(chunks).toString()).password
+        if (password === 'pending-unlock') {
+          res.statusCode = 423
+          res.end(JSON.stringify({ ok: false, error: 'migration_pending', message: 'restart required' }))
+        } else if (password === 'wrong-unlock') {
           res.statusCode = 423
           res.end(JSON.stringify({ ok: false, error: 'locked', message: 'password verification failed' }))
         } else res.end(JSON.stringify({ ok: true, data: { unlocked: true, remembered: true } }))
@@ -1631,6 +1635,15 @@ describe('L4: whole-home import, relay list and unlock (dedicated IPC)', () => {
     const result = await call(IpcChannels.CommUnlock)
     expect(result.ok).toBe(true)
     expect(JSON.parse(seen[0]!.body)).toEqual({ password: 'right-unlock', remember: true })
+  })
+  it('unlock shows a migration notice and allows retry in the same window', async () => {
+    promptUnlockPassword.mockImplementationOnce(async (_win, work) => {
+      expect(await work('pending-unlock')).toEqual({
+        done: false, error: expect.stringMatching(/migration|迁移|ย้ายข้อมูล/i),
+      })
+      return (await work('right-unlock')).value
+    })
+    expect((await call(IpcChannels.CommUnlock)).ok).toBe(true)
   })
   it('unlock: a wrong password is retried inside the window; closing it is a cancel', async () => {
     typingUnlock('wrong-unlock', 'right-unlock')

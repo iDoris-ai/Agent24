@@ -1847,7 +1847,7 @@ export interface paths {
         put?: never;
         /**
          * Restore an identity from an encrypted (NIP-49) backup file
-         * @description Takes the backup text itself in `ncryptsec` (one `ncryptsec1…` token of at most 200 ASCII characters, no whitespace or line break; the desktop's main process reads and validates the file the user picked, then sends its content, so the daemon never opens a path the caller names) and forwards it to the provider for import. Only the desktop's ProductHost credential may call it (legacy mode and every other audience get `403`). Errors carry stable codes: `bad_backup_password` (400), `invalid_key` (400), `nickname_exists` (409), `locked` (423). Restoring a key that is already stored is not an error: it answers 200 with `data.status = "already_present"`, plus `nickname` and `npub` of the existing identity when known. There is no CLI command yet (CORE-2d).
+         * @description Takes the backup text itself in `ncryptsec` (one `ncryptsec1…` token of at most 200 ASCII characters, no whitespace or line break; the desktop's main process reads and validates the file the user picked, then sends its content, so the daemon never opens a path the caller names) and forwards it to the provider for import. Only the desktop's ProductHost credential may call it (legacy mode and every other audience get `403`). Errors carry stable codes: `bad_backup_password` (400), `invalid_key` (400), `nickname_exists` (409), `locked` or `migration_pending` (423). Restoring a key that is already stored is not an error: it answers 200 with `data.status = "already_present"`, plus `nickname` and `npub` of the existing identity when known. There is no CLI command yet (CORE-2d).
          */
         post: operations["importCommIdentity"];
         delete?: never;
@@ -3994,7 +3994,7 @@ export interface components {
          * @description Closed set (COMM-HYPHAE.md section 4).
          * @enum {string}
          */
-        CommErrorCode: "starting" | "unavailable" | "binary_rejected" | "unsupported_platform" | "locked" | "not_configured" | "invalid" | "not_found" | "confirm_required" | "conflict" | "network" | "partial" | "timeout" | "upstream" | "bad_backup_password" | "invalid_key" | "nickname_exists" | "keystore_locked" | "nickname_too_long" | "still_terminating" | "filesystem_unsupported" | "permission_denied" | "publish_conflict";
+        CommErrorCode: "starting" | "unavailable" | "binary_rejected" | "unsupported_platform" | "locked" | "migration_pending" | "not_configured" | "invalid" | "not_found" | "confirm_required" | "conflict" | "network" | "partial" | "timeout" | "upstream" | "bad_backup_password" | "invalid_key" | "nickname_exists" | "keystore_locked" | "nickname_too_long" | "still_terminating" | "filesystem_unsupported" | "permission_denied" | "publish_conflict";
         /** @description Hyphae's own failure envelope shape, NOT the kernel `Error`: comm routes answer `{ok:false,error,message,data?}`. */
         CommError: {
             /** @constant */
@@ -4160,7 +4160,7 @@ export interface components {
                 "application/json": components["schemas"]["CommError"];
             };
         };
-        /** @description locked (423): keystore password missing or rejected */
+        /** @description `locked` for a locked keystore or rejected password, or `migration_pending` until the messaging service restarts. */
         CommLocked: {
             headers: {
                 [name: string]: unknown;
@@ -8511,7 +8511,7 @@ export interface operations {
                     "application/json": components["schemas"]["CommError"];
                 };
             };
-            /** @description `keystore_locked` or `locked` */
+            /** @description `keystore_locked`, `locked` or `migration_pending` */
             423: {
                 headers: {
                     [name: string]: unknown;

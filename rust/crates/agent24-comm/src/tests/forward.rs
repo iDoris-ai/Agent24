@@ -624,7 +624,7 @@ async fn import_of_a_first_identity_falls_back_to_default_when_the_readback_fail
 }
 
 #[tokio::test]
-async fn import_keeps_the_providers_locked_reason() {
+async fn import_keeps_the_providers_migration_reason() {
     let h = harness().await;
     let ncryptsec = testkit::encrypt_nip49(&testkit::sk(), "correct horse", 4);
     h.fake.ok("GET /v1/identities", json!([]));
@@ -642,13 +642,39 @@ async fn import_keeps_the_providers_locked_reason() {
     )
     .await;
     assert_eq!(status, 423);
-    assert_eq!(body["error"].as_str(), Some("locked"));
+    assert_eq!(body["error"].as_str(), Some("migration_pending"));
     assert!(
         body["message"]
             .as_str()
             .is_some_and(|m| m.contains("migration pending")),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn unlock_distinguishes_pending_migration_from_a_wrong_password() {
+    let h = harness().await;
+    for (status, error, message, expected) in [
+        (
+            423,
+            "keystore_locked",
+            "migration pending: restart the service",
+            "migration_pending",
+        ),
+        (403, "auth_error", "password verification failed", "locked"),
+    ] {
+        h.fake.fail("POST /v1/unlock", status, error, message);
+        let (status, body) = call(
+            &h.app,
+            "POST",
+            "/unlock",
+            Some(json!({"password": "pw", "remember": true})),
+        )
+        .await;
+        assert_eq!(status, 423);
+        assert_eq!(body["error"], expected);
+        assert_eq!(body["message"], message);
+    }
 }
 
 #[tokio::test]

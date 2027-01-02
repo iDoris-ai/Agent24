@@ -1265,6 +1265,9 @@ export function registerIpcHandlers(options: {
           method: 'POST', path: '/api/v1/comm/unlock', body: { password, remember: true },
         })
         const body = response.data as { error?: unknown; message?: unknown } | null
+        if (body?.error === 'migration_pending') {
+          return { done: false, error: mt('backupPw.migrationPending') }
+        }
         if (body?.error === 'locked' && !(typeof body.message === 'string' && body.message.includes('keychain_unavailable'))) {
           return { done: false, error: mt('backupPw.unlockWrong') }
         }

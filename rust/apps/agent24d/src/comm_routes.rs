@@ -156,9 +156,8 @@ fn legacy_keychain_password(account: &str) -> Option<String> {
     }
 }
 
-/// One handover attempt against the current generation; a pending migration
-/// uses up `restart` (when still available) and tries once more on the new
-/// generation.
+/// Restart at most once for migration. Without a usable saved password,
+/// leave the new generation ready for manual unlock.
 async fn attempt_handover<C, R, F, P>(
     legacy: &Path,
     done: &Path,
@@ -175,21 +174,20 @@ where
     let Some(service) = current() else {
         return false;
     };
-    match handover(legacy, done, &*service, get_password.clone()).await {
+    let retry = match handover(legacy, done, &*service, get_password.clone()).await {
         Handover::Done => return true,
         Handover::Failed => return false,
-        Handover::MigrationPending => {}
-    }
+        Handover::MigrationPending => true,
+        Handover::ManualUnlock => false,
+    };
     let Some(restart) = restart.take() else {
-        tracing::warn!(
-            "legacy messaging password handover: migration still pending after the one restart; not restarting again"
-        );
         return false;
     };
-    tracing::info!(
-        "legacy messaging password handover: migration pending, restarting the service once"
-    );
+    tracing::info!("legacy messaging password handover: restarting the locked service once");
     restart().await;
+    if !retry {
+        return false;
+    }
     let Some(service) = current() else {
         tracing::warn!("legacy messaging password handover: service not ready after the restart");
         return false;
@@ -202,7 +200,7 @@ where
             );
             false
         }
-        Handover::Failed => false,
+        Handover::ManualUnlock | Handover::Failed => false,
     }
 }
 
@@ -212,6 +210,8 @@ enum Handover {
     /// The provider refused the unlock with 423: its first-start migration
     /// waits for a restart.
     MigrationPending,
+    /// The old password is unavailable, so we cannot probe for 423.
+    ManualUnlock,
     Failed,
 }
 
@@ -224,7 +224,7 @@ async fn handover(
     if done.exists() {
         return Handover::Done;
     }
-    if agent24_comm::client::locked(service).await != Some(true) {
+    if !legacy.is_file() || agent24_comm::client::locked(service).await != Some(true) {
         return Handover::Failed;
     }
     let path = legacy.to_owned();
@@ -263,7 +263,7 @@ async fn handover(
     })
     .await;
     let Ok(Some(password)) = password else {
-        return Handover::Failed;
+        return Handover::ManualUnlock;
     };
     #[derive(serde::Serialize)]
     struct Unlock<'a> {

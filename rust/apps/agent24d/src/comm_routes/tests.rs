@@ -351,6 +351,35 @@ async fn pending_migration_restarts_once_then_hands_over() {
 }
 
 #[tokio::test]
+async fn missing_or_unusable_password_restarts_once_for_manual_unlock() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("fixture.json");
+    let done = dir.path().join("done");
+    std::fs::write(&legacy, r#"{"salt":"test"}"#).unwrap();
+    for entry in [None, Some("not base64url")] {
+        let fake = Generations::new(&[423, 200]);
+        let mut restart = Some(fake.restart());
+        let password = move |_: &str| entry.map(str::to_owned);
+        assert!(!attempt_handover(&legacy, &done, || fake.service(), &mut restart, password).await);
+        assert_eq!(fake.restarts.load(SeqCst), 1);
+        assert!(!done.exists());
+        let answer = fake
+            .service()
+            .unwrap()
+            .send(UpstreamRequest {
+                method: "POST",
+                path_and_query: "/v1/unlock".into(),
+                body: Some(Zeroizing::new(br#"{"password":"demo"}"#.to_vec())),
+                timeout: agent24_comm::WRITE_TIMEOUT,
+            })
+            .await
+            .unwrap();
+        assert_eq!(answer.status, 200);
+    }
+}
+
+#[tokio::test]
 async fn migration_still_pending_after_the_restart_is_never_restarted_again() {
     use std::sync::atomic::Ordering::SeqCst;
     let dir = tempfile::tempdir().unwrap();
