@@ -18,7 +18,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -58,7 +58,7 @@ fn daemon_binary() -> &'static Path {
 struct Host {
     child: Child,
     _lease: ChildStdin,
-    _home: tempfile::TempDir,
+    _home: Arc<tempfile::TempDir>,
     port: u16,
     token: String,
 }
@@ -88,6 +88,16 @@ impl Host {
             .prefix("a24real")
             .tempdir_in("/tmp")
             .unwrap();
+        Self::start_in(Arc::new(home), binary, decision, extra, mode)
+    }
+
+    fn start_in(
+        home: Arc<tempfile::TempDir>,
+        binary: &Path,
+        decision: &str,
+        extra: &[(&str, &str)],
+        mode: &str,
+    ) -> Self {
         let stderr_path = home.path().join("daemon-stderr.log");
         let stderr = std::fs::File::create(&stderr_path).unwrap();
         let mut cmd = signature_command::clear_command(binary);
@@ -151,7 +161,11 @@ impl Host {
     }
 
     fn request_as(&self, method: &str, path: &str, bearer: &str, body: &Value) -> (u16, Value) {
-        let body = body.to_string();
+        let (status, text) = self.request_raw(method, path, bearer, &body.to_string());
+        (status, serde_json::from_str(&text).unwrap())
+    }
+
+    fn request_raw(&self, method: &str, path: &str, bearer: &str, body: &str) -> (u16, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -161,7 +175,7 @@ impl Host {
         stream.read_to_string(&mut response).unwrap();
         let status = response.split_whitespace().nth(1).unwrap().parse().unwrap();
         let (_, body) = response.split_once("\r\n\r\n").unwrap();
-        (status, serde_json::from_str(body).unwrap())
+        (status, body.to_owned())
     }
 
     /// Run the real CLI with `args`, under the same isolation as [`Self::add`].
@@ -235,6 +249,173 @@ fn manifest_text(name: &str) -> String {
     format!(
         "name: {name}\nversion: \"1\"\nroute_namespace: /api/v1/{name}\nevent_module: {name}\ndata_dir: ~/.agent24/os/{name}/\nimpl_kind: attached_process\nkernel_capabilities: [events, models]\n"
     )
+}
+
+// A service has no ProductHost token. Keep a separate everyday shell session
+// open while probing the list and the module's own HTTP route.
+fn shell_session(host: &Host) -> (std::os::unix::net::UnixStream, String) {
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(host.home().join(".agent24/daemon.json")).unwrap())
+            .unwrap();
+    let mut socket =
+        std::os::unix::net::UnixStream::connect(state["enroll_endpoint"].as_str().unwrap())
+            .unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let frame = |socket: &std::os::unix::net::UnixStream| -> Value {
+        let mut line = String::new();
+        BufReader::new(socket).read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let challenge = frame(&socket);
+    assert_eq!(challenge["op"], "challenge");
+    let hello =
+        json!({"v":1,"op":"hello","generation":state["generation"],"nonce":challenge["nonce"]});
+    writeln!(socket, "{hello}").unwrap();
+    let enrolled = frame(&socket);
+    assert_eq!(enrolled["op"], "enrolled");
+    assert_eq!(enrolled["http_port"], host.port);
+    (socket, enrolled["token"].as_str().unwrap().to_owned())
+}
+
+fn consent_round_trip(allow: bool) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = Arc::new(tempfile::tempdir_in("/tmp").unwrap());
+    let dir = home.path();
+    let daemon = dir.join("agent24d");
+    std::fs::copy(daemon_binary(), &daemon).unwrap();
+    // Only identity is substituted by test-enrollment. Exercise the real
+    // sibling lookup, with_helper, nonce check and system-auth channel.
+    let helper = dir.join("agent24-sysauth");
+    let answer = if allow {
+        r#"printf '{"nonce":"%s","ok":true}\n' "$nonce""#
+    } else {
+        "exit 2"
+    };
+    let script = format!(
+        r#"#!/bin/sh
+read -r line
+nonce=$(printf '%s' "$line" | sed 's/.*"nonce":"\([0-9a-f]*\)".*/\1/')
+{answer}
+"#
+    );
+    std::fs::write(&helper, script).unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let start = || {
+        Host::start_in(
+            home.clone(),
+            &daemon,
+            "",
+            &[
+                ("AGENT24_TEST_UNSIGNED", "1"),
+                ("A24_COMM_PASSWORD_STORE", "memory"),
+            ],
+            "--enroll-endpoint",
+        )
+    };
+    let pkg = dir.join("pkg");
+    std::fs::create_dir(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("domain-os.yml"),
+        include_str!("support/consent.yml"),
+    )
+    .unwrap();
+    std::fs::write(pkg.join("mod.py"), include_str!("support/http_module.py")).unwrap();
+    agent24_os_packages::test_support::seal_python_argv(
+        &pkg,
+        &["python3", "-I", "-S", "mod.py", "noted", "events"],
+    )
+    .unwrap();
+    let installed = Command::new(env!("CARGO_BIN_EXE_agent24"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .args(["os", "install", "--dev", "--yes"])
+        .arg(&pkg)
+        .output()
+        .unwrap();
+    assert!(installed.status.success(), "{:?}", cli_text(&installed));
+
+    let host = start();
+    let show = host.cli(&["os", "consent", "show", "noted"]);
+    let (card, err) = cli_text(&show);
+    assert!(show.status.success(), "{err}");
+    assert!(
+        card.contains("noted missing") && card.contains("以这个模块的名字发出事件"),
+        "{card}"
+    );
+    assert!(!err.contains("Touch ID"), "{err}");
+    let fingerprint = card
+        .lines()
+        .find_map(|line| line.strip_prefix("指纹 "))
+        .unwrap();
+    assert_eq!(fingerprint, "k=events;o=");
+    let grant = host.cli(&[
+        "os",
+        "consent",
+        "grant",
+        "noted",
+        "--fingerprint",
+        fingerprint,
+        "--capabilities",
+        "events",
+    ]);
+    let (card, err) = cli_text(&grant);
+    assert!(err.contains("Touch ID"), "{err}");
+    assert_eq!(grant.status.success(), allow, "{card} {err}");
+    if allow {
+        assert!(
+            card.contains("noted granted") && card.contains("（已同意）"),
+            "{card}"
+        );
+    } else {
+        assert!(err.contains("not confirmed on this Mac"), "{err}");
+    }
+
+    // The mount report reflects capabilities actually lent at startup.
+    drop(host);
+    let mut host = start();
+    let (_session, token) = shell_session(&host);
+    let (status, list) = host.request_as("GET", "/api/v1/os", &token, &Value::Null);
+    assert_eq!(status, 200, "{list}");
+    let module = list["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "noted")
+        .unwrap();
+    assert_eq!(module["state"], "mounted", "{module}");
+    assert_eq!(
+        module["granted"],
+        if allow { json!(["events"]) } else { json!([]) }
+    );
+
+    // Lending events to the module never authorizes a shell to write to it.
+    let write = || host.request_raw("POST", "/api/v1/noted/items", &token, "");
+    let (status, body) = write();
+    assert_eq!(status, 403, "{body}");
+    let error: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(error["error"]["code"], "module_delegation_required");
+    if allow {
+        let delegated = host.cli(&["os", "delegate", "noted"]);
+        assert!(delegated.status.success(), "{:?}", cli_text(&delegated));
+        assert_eq!(write(), (200, "hello".into()));
+        let stop = host.cli(&["daemon", "stop"]);
+        assert!(stop.status.success(), "{:?}", cli_text(&stop));
+        assert!(host.child.wait().unwrap().success());
+    }
+}
+
+#[test]
+fn os_consent_system_auth_allows_grant_and_separate_write_delegation() {
+    consent_round_trip(true);
+}
+
+#[test]
+fn os_consent_system_auth_denial_leaves_no_grants_or_delegation() {
+    consent_round_trip(false);
 }
 
 #[test]
