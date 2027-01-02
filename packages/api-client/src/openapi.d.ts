@@ -2559,7 +2559,15 @@ export interface components {
                 builtin: boolean;
             }[];
         };
+        /** @description Startup scan of the app's bundled resources. A resolved directory is found if it contains a verified module, or empty otherwise. Missing means no resources directory could be resolved. */
+        BundledResources: {
+            /** @enum {string} */
+            state: "found" | "missing" | "empty";
+            /** @description Resolved directory, or null when missing. */
+            path: string | null;
+        };
         DomainOsList: {
+            bundled_resources?: components["schemas"]["BundledResources"];
             modules: components["schemas"]["DomainOsView"][];
             registry_error?: string;
         };
@@ -2890,6 +2898,7 @@ export interface components {
             /** @description Wire protocol version (`PROTOCOL_VERSION`, currently 1). Increment by 1 when a wire change is incompatible (a field removed or renamed, a changed meaning, or a difference a peer must refuse). Adding an optional field does not bump this. Shells refuse a daemon whose value differs from their own, and treat a missing value as an old daemon. */
             protocol_version: number;
             migrations: components["schemas"]["HealthMigrations"];
+            bundled_resources?: components["schemas"]["BundledResources"];
         };
         /**
          * @description Stable public reason code. Never carries paths or raw errors.

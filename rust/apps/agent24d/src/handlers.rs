@@ -34,6 +34,7 @@ pub(super) async fn health(State(state): State<AppState>) -> Json<Health> {
         backend: "rust".to_owned(),
         protocol_version: agent24_protocol::PROTOCOL_VERSION,
         migrations: agent24_protocol::HealthMigrations { store, memory },
+        bundled_resources: Some(state.late_board.bundled_resources().clone()),
     })
 }
 

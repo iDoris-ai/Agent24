@@ -63,6 +63,10 @@ struct FakeDaemon {
 
 impl FakeDaemon {
     fn start(chat_reply: serde_json::Value) -> Self {
+        Self::with_replies(chat_reply, serde_json::json!({"modules": []}))
+    }
+
+    fn with_replies(chat_reply: serde_json::Value, os_reply: serde_json::Value) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let chats = Arc::new(Mutex::new(Vec::new()));
@@ -119,6 +123,8 @@ impl FakeDaemon {
                         continue;
                     }
                     ("200 OK", chat_reply.to_string())
+                } else if line.starts_with("GET /api/v1/os ") {
+                    ("200 OK", os_reply.to_string())
                 } else if line.starts_with("GET /api/v1/runs ") {
                     ("200 OK", r#"{"runs":[]}"#.to_owned())
                 } else {
@@ -149,6 +155,33 @@ impl FakeDaemon {
                 "port": self.port, "token": "t", "pid": std::process::id(),
                 "version": "0.0.0", "generation": "g",
             }),
+        );
+    }
+}
+
+#[test]
+fn os_list_warns_only_for_missing_bundled_resources_in_text_mode() {
+    let warning = "找不到 App 随包目录，随包模块不会自动安装或升级；请从 App 里重新安装后台服务";
+    for state in ["missing", "found", "empty"] {
+        let home = tmp_home();
+        let path = (state != "missing").then_some("/app/Resources");
+        let body = serde_json::json!({
+            "modules": [], "bundled_resources": {"state": state, "path": path}
+        });
+        let daemon = FakeDaemon::with_replies(serde_json::Value::Null, body.clone());
+        daemon.discoverable_in(home.path());
+        let text = cli(home.path(), &["os", "list"]);
+        assert!(text.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&text.stderr).trim(),
+            if state == "missing" { warning } else { "" }
+        );
+        let json = cli(home.path(), &["os", "list", "--json"]);
+        assert!(json.status.success());
+        assert!(json.stderr.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&json.stdout).unwrap(),
+            body
         );
     }
 }

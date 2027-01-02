@@ -822,7 +822,9 @@ mod tests {
         let exec = profile.split_once("(allow process-exec\n").unwrap().1;
         let exec = exec.split_once("\n)").unwrap().0;
         assert!(exec.contains(&format!("(subpath \"{}/pkg\")", root.display())));
-        assert!(exec.contains("(literal \"/bin/echo\")"));
+        // `/bin` is a symlink to `/usr/bin` on Linux. The profile carries the resolved path.
+        let echo = canonical(Path::new("/bin/echo")).unwrap();
+        assert!(exec.contains(&format!("(literal \"{}\")", echo.display())));
         assert!(!exec.contains("(subpath \"/bin\")"));
         assert_eq!(profile.matches("(global-name ").count(), 4);
         assert!(profile.contains("com.apple.logd"));

@@ -5775,10 +5775,26 @@ components:
               builtin:
                 type: boolean
 
+    BundledResources:
+      type: object
+      description: >
+        Startup scan of the app's bundled resources. A resolved directory
+        is found if it contains a verified module, or empty otherwise.
+        Missing means no resources directory could be resolved.
+      required: [state, path]
+      properties:
+        state:
+          type: string
+          enum: [found, missing, empty]
+        path:
+          type: [string, "null"]
+          description: Resolved directory, or null when missing.
     DomainOsList:
       type: object
       required: [modules]
       properties:
+        bundled_resources:
+          $ref: "#/components/schemas/BundledResources"
         modules:
           type: array
           items:
@@ -6333,6 +6349,8 @@ components:
             treat a missing value as an old daemon.
         migrations:
           $ref: "#/components/schemas/HealthMigrations"
+        bundled_resources:
+          $ref: "#/components/schemas/BundledResources"
 
     DockCode:
       type: string
