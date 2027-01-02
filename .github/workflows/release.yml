@@ -105,6 +105,17 @@ jobs:
         working-directory: rust
         run: cargo build --release --bin agent24 --bin agent24d --bin agent24-documents-client
 
+      - name: Build system-auth helper (macOS)
+        if: matrix.os == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # P2-1: agent24d only looks for agent24-sysauth next to its own
+          # binary (presence_system_auth.rs), so the macOS CLI tarball must
+          # carry it beside agent24d. Swift build, not cargo.
+          bash rust/apps/agent24d/helpers/sysauth/build.sh rust/target/release
+          file rust/target/release/agent24-sysauth
+
       - name: Package
         id: pkg
         shell: bash
@@ -116,6 +127,9 @@ jobs:
           rm -rf "$STAGE"
           mkdir -p "$STAGE/$NAME"
           cp rust/target/release/agent24 rust/target/release/agent24d rust/target/release/agent24-documents-client "$STAGE/$NAME/"
+          if [ "${{ matrix.os }}" = "macos" ]; then
+            cp rust/target/release/agent24-sysauth "$STAGE/$NAME/"
+          fi
           ARCHIVE="$NAME.tar.gz"
           ( cd "$STAGE" && tar -czf "$ARCHIVE" "$NAME" )
           mv "$STAGE/$ARCHIVE" "$ARCHIVE"
@@ -126,7 +140,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for bin in rust/target/release/agent24 rust/target/release/agent24d rust/target/release/agent24-documents-client; do
+          BINS=(rust/target/release/agent24 rust/target/release/agent24d rust/target/release/agent24-documents-client)
+          if [ "${{ matrix.os }}" = "macos" ]; then
+            BINS+=(rust/target/release/agent24-sysauth)
+          fi
+          for bin in "${BINS[@]}"; do
             file "$bin"
             archs="$(lipo -archs "$bin")"
             echo "archs: $archs"
@@ -146,6 +164,9 @@ jobs:
           tar -xzf "${{ steps.pkg.outputs.archive }}" -C "$WORKDIR/extract"
           BIN="$WORKDIR/extract/${{ steps.pkg.outputs.name }}"
           chmod +x "$BIN/agent24" "$BIN/agent24d" "$BIN/agent24-documents-client"
+          if [ "${{ matrix.os }}" = "macos" ]; then
+            chmod +x "$BIN/agent24-sysauth"
+          fi
           export HOME="$WORKDIR/home"
           "$BIN/agent24" daemon start
           PORT="$(jq -r '.port' "$HOME/.agent24/daemon.json")"
@@ -173,7 +194,11 @@ jobs:
           set -euo pipefail
           NAME="${{ steps.pkg.outputs.name }}"
           ACTUAL="$(tar -tzf "${{ steps.pkg.outputs.archive }}" | sort)"
-          EXPECTED="$(printf '%s/\n%s/agent24\n%s/agent24d\n%s/agent24-documents-client\n' "$NAME" "$NAME" "$NAME" "$NAME" | sort)"
+          BINS=(agent24 agent24d agent24-documents-client)
+          if [ "${{ matrix.os }}" = "macos" ]; then
+            BINS+=(agent24-sysauth)
+          fi
+          EXPECTED="$( { printf '%s/\n' "$NAME"; for b in "${BINS[@]}"; do printf '%s/%s\n' "$NAME" "$b"; done; } | sort )"
           if [ "$ACTUAL" != "$EXPECTED" ]; then
             echo "::error::archive contents mismatch for ${{ steps.pkg.outputs.archive }}"
             echo "expected:"; echo "$EXPECTED"
