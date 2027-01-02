@@ -1,0 +1,17 @@
+[
+  {
+    "name": "documents",
+    "manifest_digests": [
+      "sha256:626c55bc16034fc206725a2928e223ccffefa3d64ba9a08a2f96051c6e35494c"
+    ],
+    "signing_identifier": "agent24-documents"
+  },
+  {
+    "name": "sin90",
+    "manifest_digests": [
+      "sha256:04c063bd2b8b4c06b54a934ccb00a1e959cd00abf88233f92f34f53c553d15af",
+      "sha256:db08fad710b5855a0b5124067c9375a79dbc9cccb6a0aca412dba9ad51f400e1"
+    ],
+    "signing_identifier": "sin90"
+  }
+]
