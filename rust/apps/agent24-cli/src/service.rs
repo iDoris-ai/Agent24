@@ -92,8 +92,7 @@ pub fn log_dir() -> Option<PathBuf> {
 /// (agent24d `server.rs`, the module trampoline): a path inside the app bundle
 /// breaks when the app is moved, and changes under a running daemon when it
 /// is upgraded. The copy changes only in `install`, between stopping the old
-/// daemon and starting the new one. Under the data dir, as the Hyphae binary
-/// is, so `AGENT24_DATA_DIR` keeps it apart too.
+/// daemon and starting the new one. `AGENT24_DATA_DIR` keeps it apart too.
 pub fn daemon_copy_path() -> Option<PathBuf> {
     agent24_protocol::state_file::state_dir().map(|d| daemon_copy_path_in(&d))
 }
@@ -1420,9 +1419,7 @@ mod tests {
             if p.is_dir() {
                 // Cargo's `tests/` directories hold integration-test binaries, never
                 // daemon production code; the daemon (a LaunchAgent) can't run
-                // anything under them. A test fixture's own config knob (e.g.
-                // `HYPHAE_TEST_BIN`, which points an opt-in test at a local binary)
-                // reads an env var there without the daemon ever needing it
+                // anything under them. A fixture may read an env var without needing it
                 // forwarded — scanning `tests/` would demand `PASSTHROUGH_VARS`
                 // carry test-only knobs the real LaunchAgent never touches.
                 // Positive control: `A24_OS_PACKAGES` (read from

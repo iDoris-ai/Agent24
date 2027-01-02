@@ -207,13 +207,6 @@ fn section_3_rows_match_operation_and_level() {
         level: AssuranceLevel::Everyday,
     });
 
-    fixed.push(DesignRow {
-        method: "POST".into(),
-        path: "/comm/install".into(),
-        operation: "ComponentInstall".into(),
-        level: AssuranceLevel::Elevated,
-    });
-
     // R-43 extends the table: the generic lifecycle of a component with a resident lock.
     for action in ["install", "start", "stop"] {
         fixed.push(DesignRow {
@@ -408,6 +401,9 @@ fn section_3_rows_match_operation_and_level() {
 
     // OD-6 removed the unused Creative mint route from the frozen table.
     fixed.retain(|row| !(row.method == "POST" && row.path == "/capabilities/creative"));
+
+    // The frozen table predates the generic component lifecycle.
+    fixed.retain(|row| !row.path.starts_with("/comm/daemon"));
 
     let mut catalog = BTreeSet::new();
     for policy in policies() {

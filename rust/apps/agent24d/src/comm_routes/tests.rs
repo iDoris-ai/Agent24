@@ -2,6 +2,7 @@
 use super::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 fn braced_route_templates(source: &str, anchor: &str) -> std::collections::BTreeSet<String> {
@@ -67,7 +68,7 @@ async fn raw_call(
 }
 
 #[tokio::test]
-async fn path_param_routes_through_runtime_router_are_not_path_extractor_500s() {
+async fn path_param_routes_through_build_are_not_path_extractor_500s() {
     const GID: &str = "0123456789abcdef0123456789abcdef";
     const LID: &str = "fedcba9876543210fedcba9876543210";
     // (method, template, concrete uri, json body)
@@ -140,7 +141,7 @@ async fn path_param_routes_through_runtime_router_are_not_path_extractor_500s() 
     assert_eq!(
         tested,
         path_param_templates(),
-        "every agent24_comm path-parameter route must be hit through runtime_router"
+        "every agent24_comm path-parameter route must be hit through build"
     );
 
     let app = build(&Arc::default());
@@ -180,7 +181,7 @@ async fn path_param_route_lets_the_host_reach_the_handler() {
     assert_eq!(allowed["error"], "not_configured");
 }
 
-/// Same route, through `runtime_router`, for the two callers the host
+/// Same route, through `build`, for the two callers the host
 /// case does not cover. A docked shell has no `comm.write`, so the outer
 /// match must still classify the template and forbid it. A legacy token
 /// must reach the handler (503), not the path-extractor 500.
@@ -390,24 +391,34 @@ async fn a_withdrawn_endpoint_cannot_receive_another_request() {
 }
 
 #[tokio::test]
-async fn absent_status_matches_the_desktop_contract() {
-    let registry = Arc::new(crate::component_lifecycle::registry_on(
-        "darwin-arm64",
-        tempfile::tempdir().unwrap().path().join("components"),
-    ));
-    let (status, body) =
-        raw_call(&build(&registry), "GET", "/api/v1/comm/daemon", None, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap(),
-        json!({
-            "ok":true, "data":{
-                "installable":true, "installed_version":null, "rejection":null,
-                "process":{"state":"not_configured","reason":null,"generation":0,"consecutive_failures":0},
-                "relay_probe":null, "catch_up":{"state":"unknown","last_incomplete_at_ms":null}
-            }
-        })
-    );
+async fn lifecycle_is_not_mounted_under_comm() {
+    let app = build(&Arc::default());
+    for (method, suffix) in [
+        ("GET", "daemon"),
+        ("POST", "daemon/start"),
+        ("POST", "daemon/stop"),
+        ("POST", "install"),
+    ] {
+        let uri = format!("/api/v1/comm/{suffix}");
+        let (status, _) = raw_call(&app, method, &uri, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn identity_can_require_an_unlocked_provider_before_listing_public_keys() {
+    let app = agent24_comm::http_router(|| Provider::Ready {
+        transport: Arc::new(LegacyService {
+            locked: true,
+            status: 200,
+        }),
+        data_dir: std::path::PathBuf::new(),
+    });
+    let uri = "/identity?require_unlocked=true";
+    let (status, body) = raw_call(&app, "GET", uri, None, None).await;
+    assert_eq!(status, StatusCode::LOCKED);
+    let value: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(value["error"], "locked");
 }
 
 /// Runs `test` again in a child process whose HOME and TMPDIR are a fresh
@@ -546,30 +557,21 @@ async fn isolated_comm_resident() {
     service.install_bundled().await.unwrap();
     service.start().await.unwrap();
     let first = resident_pid(&service);
+    let monitored = service.clone();
     let scenario = tokio::spawn(async move {
-        let initial = read("daemon").await;
-        assert!(matches!(
-            initial["process"]["state"].as_str(),
-            Some("running" | "locked")
-        ));
+        assert_eq!(monitored.status().state, ComponentState::Ready);
         assert!(read("relay").await["configured"].is_boolean());
         assert!(read("contact").await.is_array());
         assert!(read("identity").await.is_array());
         kill_process(first, Signal::Kill).unwrap();
         let mut backoff = false;
         for _ in 0..600 {
-            let (code, body) =
-                raw_call(&app, "GET", "/api/v1/comm/daemon", Some(&host), None).await;
-            if code == StatusCode::OK {
-                let v: Value = serde_json::from_str(&body).unwrap();
-                match v["data"]["process"]["state"].as_str() {
-                    Some("backoff") => backoff = true,
-                    Some("running" | "locked") if backoff => {
-                        assert!(read("identity").await.is_array());
-                        return;
-                    }
-                    _ => {}
-                }
+            let status = monitored.status();
+            if status.reason.as_deref() == Some(agent24_components::resident::RESTARTING) {
+                backoff = true;
+            } else if backoff && status.state == ComponentState::Ready {
+                assert!(read("identity").await.is_array());
+                return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -803,10 +805,8 @@ async fn isolated_comm_write_path() {
             .await;
 
             // 1. Running, unlocked, the pre-made identity listed.
-            let (code, daemon) = step(app, host, "GET", "/daemon", None).await;
-            assert_eq!(code, 200);
-            assert_eq!(daemon["data"]["process"]["state"], "running");
-            let (code, ids) = step(app, host, "GET", "/identity", None).await;
+            let identity_path = "/identity?require_unlocked=true";
+            let (code, ids) = step(app, host, "GET", identity_path, None).await;
             assert_eq!(code, 200);
             assert_eq!(ids["data"][0]["nickname"], "alice");
             assert_eq!(ids["data"][0]["default"], true);
@@ -1172,12 +1172,8 @@ async fn isolated_comm_write_path() {
             );
             service.start().await.unwrap();
             pids.lock().unwrap().push(resident_pid(&service));
-            let (code, v) = step(app, host, "GET", "/daemon", None).await;
-            assert_eq!(
-                (code, v["data"]["process"]["state"].as_str()),
-                (200, Some("locked"))
-            );
-            step(app, host, "GET", "/identity", None).await;
+            let (code, v) = step(app, host, "GET", identity_path, None).await;
+            assert_eq!((code, v["error"].as_str()), (423, Some("locked")));
             let (code, v) = step(
                 app,
                 host,
@@ -1204,7 +1200,8 @@ async fn isolated_comm_write_path() {
                 Some(json!({"password":"locky-password-123","remember":false})),
             )
             .await;
-            step(app, host, "GET", "/daemon", None).await;
+            let (code, _) = step(app, host, "GET", identity_path, None).await;
+            assert_eq!(code, 200);
         })
     };
     let outcome = scenario.await;

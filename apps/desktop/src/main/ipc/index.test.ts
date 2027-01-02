@@ -140,6 +140,7 @@ let seen: { method?: string; url?: string; auth?: string; body: string }[] = []
 // PATCH/DELETE /api/v1/attached/agentear.
 let attachedModules: { name: string; attach_status: string }[] = []
 let attachedFailure: { status: number; code: string } | null = null
+let installFailure: string | null = null
 // does `GET /api/v1/comm/identity` report a default identity?
 let identityListHasDefault = true
 let identityListFails = false
@@ -221,11 +222,16 @@ beforeAll(async () => {
         res.end(JSON.stringify({ ok: true, data: { relays: currentRelays.relays, source: 'config', configured: currentRelays.configured } }))
       } else if (req.method === 'PUT' && req.url === '/api/v1/comm/relay') {
         res.end(JSON.stringify({ ok: true, data: { relays: JSON.parse(Buffer.concat(chunks).toString()).relays, source: 'config', configured: true } }))
+      } else if (req.url === '/api/v1/components/hyphae/install') {
+        res.statusCode = 202
+        res.end(JSON.stringify({ id: 'hyphae', state: 'installing' }))
+      } else if (req.url === '/api/v1/components') {
+        res.end(JSON.stringify({ components: [{ id: 'hyphae', state: installFailure ? 'failed' : 'ready', reason: installFailure }] }))
       } else if (req.method === 'POST' && req.url === '/api/v1/comm/unlock') {
         if (Buffer.concat(chunks).toString().includes('wrong-unlock')) {
           res.statusCode = 423
           res.end(JSON.stringify({ ok: false, error: 'locked', message: 'password verification failed' }))
-        } else res.end(JSON.stringify({ ok: true, data: { unlocked: true, remembered: false } }))
+        } else res.end(JSON.stringify({ ok: true, data: { unlocked: true, remembered: true } }))
       } else if (req.method === 'POST' && req.url === '/api/v1/comm/import') {
         if (Buffer.concat(chunks).toString().includes('wrong-home')) {
           res.statusCode = 423
@@ -288,6 +294,7 @@ beforeEach(() => {
   attachedModules = [{ name: 'agentear', attach_status: 'attached' }, { name: 'other', attach_status: 'attached' }]
   attachedFailure = null
   extraOsModules = []
+  installFailure = null
   identityListHasDefault = true
   identityListFails = false
   showMessageBox.mockReset()
@@ -319,7 +326,6 @@ describe('A1 backendProxy allowlist', () => {
     ['POST', '/api/v1/approvals/abc'],
     ['POST', '/api/v1/module-approvals/abc'],
     ['POST', '/api/v1/shutdown'],
-    ['POST', '/api/v1/comm/install'],
     ['PUT', '/api/v1/tool-overrides/shell'],
     ['DELETE', '/api/v1/tool-overrides/shell'],
     ['DELETE', '/api/v1/standing-grants/g1'],
@@ -651,12 +657,16 @@ describe('CommInstall elevated IPC', () => {
     expect(result.ok).toBe(false)
     expect(seen).toHaveLength(0)
   })
-  it('confirmation sends exactly one fixed install request', async () => {
+  it('confirmation installs the resident component and polls until installed', async () => {
     showMessageBox.mockResolvedValueOnce({ response: 0 })
-    await call(IpcChannels.CommInstall)
+    expect((await call(IpcChannels.CommInstall)).ok).toBe(true)
     expect(showMessageBox).toHaveBeenCalledTimes(1)
-    expect(seen).toHaveLength(1)
-    expect(seen[0]).toMatchObject({ method: 'POST', url: '/api/v1/comm/install' })
+    expect(seen.map(r => [r.method, r.url])).toEqual([['POST', '/api/v1/components/hyphae/install'], ['GET', '/api/v1/components']])
+  })
+  it('passes the install failure reason from the polled component row', async () => {
+    showMessageBox.mockResolvedValueOnce({ response: 0 })
+    installFailure = 'hash_mismatch'
+    expect((await call(IpcChannels.CommInstall)).data.error.code).toBe('hash_mismatch')
   })
 })
 
@@ -1053,19 +1063,19 @@ describe('CommIdentityExport elevated IPC', () => {
     const exporting = call(IpcChannels.CommIdentityExport, 'alice')
     await until(() => promptBackupPassword.mock.calls.length > 0)
     for (const route of ['stop', 'start']) {
-      const refused = await call(IpcChannels.BackendProxy, { method: 'POST', path: `/api/v1/comm/daemon/${route}` })
+      const refused = await call(IpcChannels.BackendProxy, { method: 'POST', path: `/api/v1/components/hyphae/${route}` })
       expect(refused.status).toBe(429)
       expect(refused.data.error.code).toBe('busy')
     }
     // Reads are not blocked.
-    const read = await call(IpcChannels.BackendProxy, { method: 'GET', path: '/api/v1/comm/daemon' })
+    const read = await call(IpcChannels.BackendProxy, { method: 'GET', path: '/api/v1/components' })
     expect(read.status).not.toBe(429)
     release(null)
     await exporting
     seen = []
-    const stop = await call(IpcChannels.BackendProxy, { method: 'POST', path: '/api/v1/comm/daemon/stop' })
+    const stop = await call(IpcChannels.BackendProxy, { method: 'POST', path: '/api/v1/components/hyphae/stop' })
     expect(stop.status).not.toBe(429)
-    expect(seen.map((r) => r.url)).toEqual(['/api/v1/comm/daemon/stop'])
+    expect(seen.map((r) => r.url)).toEqual(['/api/v1/components/hyphae/stop'])
   })
 
   it('the reveal target is cleared when the next export starts, and on failure', async () => {
@@ -1616,26 +1626,20 @@ describe('L4: whole-home import, relay list and unlock (dedicated IPC)', () => {
     expect(seen).toHaveLength(0)
   })
 
-  it('unlock: the password comes from main\'s window; the page only passes the remember flag', async () => {
+  it('unlock: the password comes from main\'s window; saving is automatic', async () => {
     typingUnlock('right-unlock')
-    const result = await call(IpcChannels.CommUnlock, true)
+    const result = await call(IpcChannels.CommUnlock)
     expect(result.ok).toBe(true)
     expect(JSON.parse(seen[0]!.body)).toEqual({ password: 'right-unlock', remember: true })
-    expect(promptUnlockPassword.mock.calls[0]![2]).toEqual({ remember: true })
   })
   it('unlock: a wrong password is retried inside the window; closing it is a cancel', async () => {
     typingUnlock('wrong-unlock', 'right-unlock')
-    expect((await call(IpcChannels.CommUnlock, false)).ok).toBe(true)
+    expect((await call(IpcChannels.CommUnlock)).ok).toBe(true)
     expect(seen.map((r) => JSON.parse(r.body).password)).toEqual(['wrong-unlock', 'right-unlock'])
     seen = []
     typingUnlock()
-    expect((await call(IpcChannels.CommUnlock, false)).data.error.code).toBe('cancelled')
+    expect((await call(IpcChannels.CommUnlock)).data.error.code).toBe('cancelled')
     expect(seen).toHaveLength(0)
-  })
-  it.each([['a string', 'true'], ['an object', { remember: true }], ['a number', 1]])('unlock: refuses %s as the remember flag before any window', async (_name, flag) => {
-    const result = await call(IpcChannels.CommUnlock, flag)
-    expect(result.data.error.code).toBe('invalid_request')
-    expect(promptUnlockPassword).not.toHaveBeenCalled()
   })
 })
 

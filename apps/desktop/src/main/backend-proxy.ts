@@ -163,9 +163,6 @@ export const ALLOWED_PROXY_ROUTES: readonly ProxyRoute[] = [
   // daemon's presence check does not constrain, so an Elevated write must not
   // be reachable here with a body of the page's choosing.
   r('GET', '/api/v1/comm/relay'),
-  r('GET', '/api/v1/comm/daemon'),
-  r('POST', '/api/v1/comm/daemon/start'), // [E]
-  r('POST', '/api/v1/comm/daemon/stop'), // [E]
   // Module routes. Reads come from each module's own `operations` declaration
   // (GET /api/v1/os; `admitProxyRequest` below), not from this table. These
   // rows are Sin90 player writes, which the page sends directly without the

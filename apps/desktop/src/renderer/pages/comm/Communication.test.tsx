@@ -4,13 +4,13 @@ import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within }
 import { setLocale } from '../../i18n'
 import CommunicationPage from './Communication'
 import {
-  getCommStatus, listCommContacts, listCommGroups, listCommIdentities, listCommRelays,
-  startCommDaemon, stopCommDaemon, unlockComm, installComm,
+  listCommContacts, listCommGroups, listCommIdentities, listCommRelays,
+  unlockComm, installComm,
   addCommContact, renameCommContact, removeCommContact, sendCommMessage, listCommHistory, getCommConversationHistory, exportCommIdentity, pickCommBackup, restoreCommIdentity,
   revealCommExport, setCommRelay, probeCommRelay,
-  CommApiError, type CommDaemonStatus, type CommHistoryItem,
+  CommApiError, type CommHistoryItem,
 } from './api'
-import { listComponents, type ComponentView } from '../../components/componentApi'
+import { componentAction, listComponents, type ComponentView } from '../../components/componentApi'
 
 const hyphaeBox = vi.hoisted(() => ({
   mode: 'ready' as 'ready' | 'error' | 'missing',
@@ -20,6 +20,7 @@ const hyphaeBox = vi.hoisted(() => ({
 }))
 
 vi.mock('../../components/componentApi', () => ({
+  componentAction: vi.fn(),
   listComponents: vi.fn(async () => {
     if (hyphaeBox.mode === 'error') throw new Error('components down')
     if (hyphaeBox.mode === 'missing') return []
@@ -32,8 +33,8 @@ vi.mock('./api', async (importActual) => {
   return {
     CommApiError: actual.CommApiError,
     listCommGroups: vi.fn().mockResolvedValue([]),
-    getCommStatus: vi.fn(), listCommContacts: vi.fn(), listCommIdentities: vi.fn(), listCommRelays: vi.fn(),
-    startCommDaemon: vi.fn(), stopCommDaemon: vi.fn(), unlockComm: vi.fn(), installComm: vi.fn(),
+    listCommContacts: vi.fn(), listCommIdentities: vi.fn(), listCommRelays: vi.fn(),
+    unlockComm: vi.fn(), installComm: vi.fn(),
     addCommContact: vi.fn(), renameCommContact: vi.fn(), removeCommContact: vi.fn(), sendCommMessage: vi.fn(), listCommHistory: vi.fn(), getCommConversationHistory: vi.fn(), exportCommIdentity: vi.fn(), pickCommBackup: vi.fn(), restoreCommIdentity: vi.fn(),
     revealCommExport: vi.fn().mockResolvedValue(undefined),
     setCommRelay: vi.fn(), probeCommRelay: vi.fn(),
@@ -50,22 +51,12 @@ function renderSettingsPage() {
 const identity = { nickname: 'alice', npub: 'npub1alice', default: true, encrypted: true }
 const contact = { nickname: 'bob', npub: 'npub1bob', role: 'friend' }
 const relayConfig = { relays: ['wss://relay.example'], source: 'config', configured: true }
-const status: CommDaemonStatus = {
-  process: { state: 'running', generation: 2, consecutive_failures: 0, reason: null },
-  relay_probe: { url: 'wss://relay.example', connected: true, at_ms: 100, error: null },
-  catch_up: { state: 'unknown' as const, last_incomplete_at_ms: null },
-}
-
 const readyHyphae: ComponentView = { id: 'hyphae', version: 'v0.28.1', state: 'ready', form: 'resident', provides: [] }
 
-function mirrorHyphae(state: CommDaemonStatus['process']['state']) {
-  hyphaeBox.mode = 'ready'
-  if (state === 'running') hyphaeBox.component = { ...readyHyphae, state: 'ready' }
-  else if (state === 'stopped' || state === 'not_configured' || state === 'locked') {
-    hyphaeBox.component = state === 'not_configured'
-      ? { ...readyHyphae, state: 'stopped', reason: 'not_configured' }
-      : { ...readyHyphae, state: 'stopped', reason: state === 'locked' ? 'locked' : undefined }
-  } else hyphaeBox.component = { ...readyHyphae, state: 'failed', reason: state }
+function mirrorHyphae(state: 'running' | 'starting' | 'stopped' | 'restarting' | 'crashed_repeatedly' | 'locked') {
+  if (state === 'locked') vi.mocked(listCommIdentities).mockRejectedValue(new CommApiError('locked', 423, 'locked'))
+  else if (state === 'restarting' || state === 'crashed_repeatedly') hyphaeBox.component = { ...readyHyphae, state: 'failed', reason: state }
+  else hyphaeBox.component = { ...readyHyphae, state: state === 'running' ? 'ready' : state }
 }
 
 function success() {
@@ -74,16 +65,13 @@ function success() {
   vi.mocked(listCommIdentities).mockResolvedValue([identity])
   vi.mocked(listCommContacts).mockResolvedValue([contact])
   vi.mocked(listCommRelays).mockResolvedValue(relayConfig)
-  vi.mocked(getCommStatus).mockResolvedValue(status)
-  vi.mocked(startCommDaemon).mockResolvedValue(status)
-  vi.mocked(stopCommDaemon).mockResolvedValue({ ...status, process: { ...status.process, state: 'stopped' } })
-  vi.mocked(unlockComm).mockResolvedValue({ unlocked: true, remembered: false })
+  vi.mocked(componentAction).mockResolvedValue({ id: 'hyphae', state: 'ready' })
+  vi.mocked(unlockComm).mockResolvedValue({ unlocked: true, remembered: true })
   vi.mocked(listCommHistory).mockResolvedValue([])
   vi.mocked(getCommConversationHistory).mockResolvedValue([])
   vi.mocked(setCommRelay).mockResolvedValue(relayConfig)
   vi.mocked(probeCommRelay).mockResolvedValue({ url: 'wss://relay.example', connected: true, error: null })
 }
-const lockedStatus: CommDaemonStatus = { ...status, process: { ...status.process, state: 'locked', reason: 'password_rejected' } }
 
 afterEach(() => {
   cleanup()
@@ -215,42 +203,36 @@ describe('CommunicationPage', () => {
     for (const fn of [listCommIdentities, listCommContacts, listCommRelays]) {
       vi.mocked(fn).mockRejectedValue(new CommApiError('no Hyphae binary is configured', 409, 'not_configured'))
     }
-    vi.mocked(getCommStatus).mockResolvedValue({ ...status, installable: true, installed_version: null })
+    hyphaeBox.component = { ...readyHyphae, state: 'absent' }
     renderSettingsPage()
     vi.mocked(installComm).mockImplementation(async () => {
       success()
-      return { installed_version: 'v0.28.1', path: '/state/components/hyphae/v0.28.1/hyphae', restart_required: false, reason: null }
+      return { installed: true as const }
     })
     fireEvent.click(await screen.findByRole('button', { name: '下载并设置' }))
     expect(await screen.findByText('npub1alice')).toBeInTheDocument()
     expect(installComm).toHaveBeenCalledTimes(1)
-    expect(screen.getByText('Hyphae 已就绪，通信状态已刷新。')).toBeInTheDocument()
+    expect(screen.getByText('Hyphae 已安装。')).toBeInTheDocument()
   })
 
   it('offers the download from the structured status when nothing is installed (current kernel wording)', async () => {
     success()
-    for (const fn of [listCommIdentities, listCommContacts, listCommRelays]) {
-      vi.mocked(fn).mockRejectedValue(new CommApiError('no messaging service is installed', 503, 'not_configured'))
-    }
-    vi.mocked(getCommStatus).mockResolvedValue({
-      ...status, installable: true, installed_version: null,
-      process: { ...status.process, state: 'not_configured', reason: null },
-    })
+    hyphaeBox.component = { ...readyHyphae, state: 'absent' }
     renderSettingsPage()
     expect(await screen.findByRole('button', { name: '下载并设置' })).toBeInTheDocument()
   })
 
-  it('explains a rejected signature (often offline notarization) instead of a raw message', async () => {
+  it('shows the component failure reason instead of raw text', async () => {
     setLocale('zh')
     success()
     for (const fn of [listCommIdentities, listCommContacts, listCommRelays]) {
       vi.mocked(fn).mockRejectedValue(new CommApiError('no Hyphae binary is configured', 409, 'not_configured'))
     }
-    vi.mocked(getCommStatus).mockResolvedValue({ ...status, installable: true, installed_version: null })
-    vi.mocked(installComm).mockRejectedValue(new CommApiError('raw daemon text', 422, 'hyphae_signature_rejected'))
+    hyphaeBox.component = { ...readyHyphae, state: 'absent' }
+    vi.mocked(installComm).mockRejectedValue(new CommApiError('raw daemon text', 422, 'signature_rejected'))
     renderSettingsPage()
     fireEvent.click(await screen.findByRole('button', { name: '下载并设置' }))
-    expect(await screen.findByText(/验证公证需要联网/)).toBeInTheDocument()
+    expect(await screen.findByText(/signature_rejected/)).toBeInTheDocument()
     expect(screen.queryByText(/raw daemon text/)).not.toBeInTheDocument()
   })
 
@@ -262,17 +244,22 @@ describe('CommunicationPage', () => {
     for (const fn of [listCommIdentities, listCommContacts, listCommRelays]) {
       vi.mocked(fn).mockRejectedValue(new CommApiError('Hyphae signature verification failed', 503, 'binary_rejected'))
     }
-    vi.mocked(getCommStatus).mockResolvedValue({
-      ...status, installable: true, installed_version: null, rejection: reason,
-      process: { ...status.process, state: 'not_configured', reason: 'binary_rejected' },
-    })
     hyphaeBox.component = { ...readyHyphae, version: null, state: 'failed', reason }
     renderSettingsPage()
     expect(await screen.findByText(text)).toBeInTheDocument()
-    expect(screen.queryByText('故障')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('故障 · ' + reason)
+    expect(screen.getByRole('button', { name: '下载并设置' })).toBeEnabled()
   })
 
-  it('renders identities, contacts, relay source, and independent status dimensions', async () => {
+  it('offers retry after a redacted install failure', async () => {
+    success()
+    hyphaeBox.component = { ...readyHyphae, state: 'failed' }
+    rtlRender(<CommunicationPage />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('故障')
+    expect(screen.getByRole('button', { name: '下载并设置' })).toBeEnabled()
+  })
+
+  it('renders identities, contacts, relay source, and component status', async () => {
     success()
     renderSettingsPage()
     expect(await screen.findByText('npub1alice')).toBeInTheDocument()
@@ -282,11 +269,8 @@ describe('CommunicationPage', () => {
     expect(screen.getByRole('combobox', { name: 'Relay 服务器' })).toHaveValue('wss://relay.example')
     expect(screen.getByText('来源：config · 已配置')).toBeInTheDocument()
     expect(screen.getByText('运行中')).toBeInTheDocument()
-    expect(screen.getByText('最近一次握手成功')).toBeInTheDocument()
-    expect(screen.getByText('状态未知')).toBeInTheDocument()
     expect(screen.queryByText(/补收完成|已送达/)).not.toBeInTheDocument()
-    expect(startCommDaemon).not.toHaveBeenCalled()
-    expect(stopCommDaemon).not.toHaveBeenCalled()
+    expect(componentAction).not.toHaveBeenCalled()
   })
 
   it('links the relay section to the self-host guide in the system browser', async () => {
@@ -301,7 +285,6 @@ describe('CommunicationPage', () => {
     vi.mocked(listCommIdentities).mockRejectedValue(nc())
     vi.mocked(listCommContacts).mockRejectedValue(nc())
     vi.mocked(listCommRelays).mockRejectedValue(nc())
-    vi.mocked(getCommStatus).mockRejectedValue(nc())
     renderSettingsPage()
     expect(await screen.findByText('通信尚未配置')).toBeInTheDocument()
     expect(screen.getByText('agent24 comm identity create <昵称> --default')).toBeInTheDocument()
@@ -309,15 +292,12 @@ describe('CommunicationPage', () => {
     expect(screen.queryByText(/刷新失败|Refresh failed|not_configured/)).toBeNull()
   })
 
-  it('not_configured because no Hyphae binary: binary guidance (not the identity command) plus the daemon detail', async () => {
-    const nc = () => new CommApiError('no Hyphae binary is configured; set A24_HYPHAE_BIN (COMM-HYPHAE.md §3)', 409, 'not_configured')
-    for (const fn of [listCommIdentities, listCommContacts, listCommRelays, getCommStatus]) vi.mocked(fn).mockRejectedValue(nc())
+  it('does not offer a download for an unsupported platform', async () => {
+    success()
+    hyphaeBox.component = { ...readyHyphae, version: null, state: 'absent', reason: 'platform_unsupported' }
     renderSettingsPage()
-    expect(await screen.findByText('下载并设置 Hyphae，即可在这台电脑上使用通信功能。')).toBeInTheDocument()
-    expect(screen.getByText('当前平台或 Agent24 版本暂不支持下载 Hyphae。')).toBeInTheDocument()
-    expect(screen.getByText(/详情：no Hyphae binary is configured/)).toBeInTheDocument()
-    expect(screen.queryByText('agent24 comm identity create <昵称> --default')).toBeNull()
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(await screen.findByText('当前平台或 Agent24 版本暂不支持下载 Hyphae。')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '下载并设置' })).toBeNull()
   })
 
   it.each([
@@ -326,14 +306,13 @@ describe('CommunicationPage', () => {
     'invalid configuration: relay URL must use wss',
     'misconfigured password store',
   ])('配置错误展示原文且不引导创建身份：%s', async (message) => {
-    for (const fn of [listCommIdentities, listCommContacts, listCommRelays, getCommStatus]) {
+    for (const fn of [listCommIdentities, listCommContacts, listCommRelays]) {
       vi.mocked(fn).mockRejectedValue(new CommApiError(message, 409, 'not_configured'))
     }
     renderSettingsPage()
     expect(await screen.findByRole('heading', { name: '通信配置有误' })).toBeInTheDocument()
     expect(screen.getByText(`详情：${message}`)).toBeInTheDocument()
     expect(screen.queryByText('agent24 comm identity create <昵称> --default')).toBeNull()
-    expect(screen.queryByText('A24_HYPHAE_BIN=/path/to/hyphae')).toBeNull()
   })
 
   it('a real error still shows as an alert, listing only the real failure, next to the not_configured guide', async () => {
@@ -341,7 +320,6 @@ describe('CommunicationPage', () => {
     vi.mocked(listCommIdentities).mockRejectedValue(nc())
     vi.mocked(listCommContacts).mockRejectedValue(nc())
     vi.mocked(listCommRelays).mockRejectedValue(new CommApiError('relay exploded', 500, 'internal'))
-    vi.mocked(getCommStatus).mockRejectedValue(nc())
     renderSettingsPage()
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('relay exploded')
@@ -350,7 +328,7 @@ describe('CommunicationPage', () => {
   })
 
   it('all reads failing with a real error is shown as an error, with no setup guide', async () => {
-    for (const fn of [listCommIdentities, listCommContacts, listCommRelays, getCommStatus]) {
+    for (const fn of [listCommIdentities, listCommContacts, listCommRelays]) {
       vi.mocked(fn).mockRejectedValue(new CommApiError('daemon down', 503, 'unavailable'))
     }
     renderSettingsPage()
@@ -358,18 +336,16 @@ describe('CommunicationPage', () => {
     expect(screen.queryByText('通信尚未配置')).toBeNull()
   })
 
-  it('does not paint locked, gave_up, or missing relay as healthy', async () => {
+  it('does not paint locked, crashed_repeatedly, or missing relay as healthy', async () => {
     success()
     vi.mocked(listCommRelays).mockResolvedValue({ relays: [], source: 'default', configured: false })
     mirrorHyphae('locked')
-    vi.mocked(getCommStatus).mockResolvedValue({ ...status, process: { ...status.process, state: 'locked', reason: 'binary_rejected' } })
     const { rerender } = renderSettingsPage()
     expect(await screen.findByText('已锁定')).toBeInTheDocument()
-    expect(screen.getByText('原因 binary_rejected：Hyphae 二进制校验失败')).toBeInTheDocument()
     expect(screen.getByText('来源：default · 未配置')).toBeInTheDocument()
     expect(screen.getByText('已锁定').className).not.toContain('comm-state-running')
-    mirrorHyphae('gave_up')
-    vi.mocked(getCommStatus).mockResolvedValue({ ...status, process: { ...status.process, state: 'gave_up', reason: 'misconfigured' } })
+    success()
+    mirrorHyphae('crashed_repeatedly')
     fireEvent.click(screen.getByRole('button', { name: '刷新' }))
     await waitFor(() => expect(screen.getByText('已停止重试')).toBeInTheDocument())
     rerender(<CommunicationPage />)
@@ -391,35 +367,39 @@ describe('CommunicationPage', () => {
 
   it('ignores late results from an earlier refresh', async () => {
     success()
-    let resolveOld!: (value: typeof status) => void
-    vi.mocked(getCommStatus).mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve }))
     renderSettingsPage()
-    fireEvent.click(screen.getByRole('button', { name: '启动服务' }))
-    await waitFor(() => expect(getCommStatus).toHaveBeenCalledTimes(2))
+    await screen.findByText('运行中')
+    let resolveOld!: (value: ComponentView[]) => void
+    vi.mocked(listComponents).mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    fireEvent.click(screen.getByRole('button', { name: '停止服务' }))
+    await waitFor(() => expect(listComponents).toHaveBeenCalledTimes(3))
     await waitFor(() => expect(screen.getByText('运行中')).toBeInTheDocument())
-    resolveOld({ ...status, process: { ...status.process, state: 'gave_up' } })
+    resolveOld([{ ...readyHyphae, state: 'failed', reason: 'crashed_repeatedly' }])
     await Promise.resolve()
     expect(screen.queryByText('已停止重试')).not.toBeInTheDocument()
   })
 
   it('does not apply refresh results after unmount', async () => {
     success()
-    let resolvePending!: (value: typeof status) => void
-    vi.mocked(getCommStatus).mockReturnValueOnce(new Promise((resolve) => { resolvePending = resolve }))
+    let resolvePending!: (value: ComponentView[]) => void
+    vi.mocked(listComponents).mockReturnValueOnce(new Promise((resolve) => { resolvePending = resolve }))
     const view = renderSettingsPage()
     view.unmount()
-    resolvePending({ ...status, process: { ...status.process, state: 'gave_up' } })
+    resolvePending([{ ...readyHyphae, state: 'failed', reason: 'crashed_repeatedly' }])
     await Promise.resolve()
     expect(screen.queryByText('已停止重试')).not.toBeInTheDocument()
   })
 
-  it('unlock asks main (which owns the password window) and defaults remember to false', async () => {
+  it('unlock asks main (which owns the password window) and discloses automatic storage', async () => {
     success()
-    vi.mocked(getCommStatus).mockResolvedValue(lockedStatus)
+    mirrorHyphae('locked')
     renderSettingsPage()
     expect(screen.queryByLabelText('Keystore 口令')).toBeNull()
+    expect(await screen.findByText('解锁成功后，口令将保存到系统钥匙串。')).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: '记入系统钥匙串' })).toBeNull()
     fireEvent.click(await screen.findByRole('button', { name: '解锁' }))
-    await waitFor(() => expect(unlockComm).toHaveBeenCalledWith(false))
+    await waitFor(() => expect(unlockComm).toHaveBeenCalledWith())
     vi.mocked(unlockComm).mockRejectedValueOnce(new CommApiError('window closed', 499, 'cancelled'))
     fireEvent.click(screen.getByRole('button', { name: '解锁' }))
     await waitFor(() => expect(unlockComm).toHaveBeenCalledTimes(2))
@@ -428,26 +408,27 @@ describe('CommunicationPage', () => {
 
   it('prevents duplicate daemon actions while the write is pending', async () => {
     success()
-    let finish!: (value: typeof status) => void
-    vi.mocked(startCommDaemon).mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    mirrorHyphae('stopped')
+    let finish!: (value: Awaited<ReturnType<typeof componentAction>>) => void
+    vi.mocked(componentAction).mockReturnValue(new Promise((resolve) => { finish = resolve }))
     renderSettingsPage()
     await screen.findByText('npub1alice')
     const button = screen.getByRole('button', { name: '启动服务' })
     fireEvent.click(button)
     fireEvent.click(button)
-    expect(startCommDaemon).toHaveBeenCalledTimes(1)
+    expect(componentAction).toHaveBeenCalledTimes(1)
+    expect(componentAction).toHaveBeenCalledWith('hyphae', 'start')
     expect(button).toBeDisabled()
-    finish(status)
+    finish({ id: 'hyphae', state: 'ready' })
     await waitFor(() => expect(button).toBeEnabled())
   })
 
   it('uses only IPC proxy wrappers and never invokes fetch or storage for secrets', async () => {
     success()
-    vi.mocked(getCommStatus).mockResolvedValue(lockedStatus)
+    mirrorHyphae('locked')
     const fetchSpy = vi.spyOn(window, 'fetch')
     const storageSet = vi.spyOn(Storage.prototype, 'setItem')
     renderSettingsPage()
-    await screen.findByText('npub1alice')
     fireEvent.click(await screen.findByRole('button', { name: '解锁' }))
     await waitFor(() => expect(unlockComm).toHaveBeenCalled())
     expect(fetchSpy).not.toHaveBeenCalled()
@@ -477,46 +458,56 @@ describe('CommunicationPage usability', () => {
     expect(screen.queryByRole('button', { name: 'Unlock' })).toBeNull()
   })
 
-  it.each([
-    ['locked state', { state: 'locked' as const, reason: null }],
-    ['password_rejected', { state: 'stopped' as const, reason: 'password_rejected' }],
-    ['keychain_unavailable', { state: 'gave_up' as const, reason: 'keychain_unavailable' }],
-  ])('shows the unlock form with an explanation when %s', async (_name, process) => {
+  it.each(['locked', 'keychain_unavailable'])('shows the unlock form when an identity read reports %s', async code => {
     success()
-    vi.mocked(getCommStatus).mockResolvedValue({ ...status, process: { ...status.process, ...process } })
+    vi.mocked(listCommIdentities).mockRejectedValue(new CommApiError(code, 423, code))
     renderSettingsPage()
     expect(await screen.findByRole('button', { name: 'Unlock' })).toBeInTheDocument()
     expect(screen.queryByLabelText('Keystore password')).toBeNull()
-    expect(screen.getByText(/generated and kept in the system keychain automatically/)).toBeInTheDocument()
+    expect(screen.getByText(/saved in the system keychain/)).toBeInTheDocument()
   })
 
   it('shows a keychain failure from unlock instead of staying silent', async () => {
     success()
-    vi.mocked(getCommStatus).mockResolvedValue(lockedStatus)
+    mirrorHyphae('locked')
     vi.mocked(unlockComm).mockRejectedValueOnce(new CommApiError('keychain_unavailable: denied', 423, 'locked'))
     renderSettingsPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Unlock' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('keychain_unavailable')
   })
 
+  it('follows an in-progress install to ready and checks for a locked identity', async () => {
+    success()
+    vi.useFakeTimers()
+    hyphaeBox.component = { ...readyHyphae, state: 'installing', installPhase: 'unpacking' }
+    renderSettingsPage()
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(screen.getByText(/unpacking/)).toBeInTheDocument()
+    hyphaeBox.component = { ...readyHyphae, state: 'installing', installPhase: 'verifying' }
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(screen.getByText(/verifying/)).toBeInTheDocument()
+    hyphaeBox.component = readyHyphae
+    mirrorHyphae('locked')
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(screen.getByRole('button', { name: 'Unlock' })).toBeEnabled()
+    expect(screen.queryByText(/verifying/)).toBeNull()
+  })
+
   it('shows a spinner while starting, polls until running, and shows no spinner once running', async () => {
     success()
     vi.useFakeTimers()
-    const starting: CommDaemonStatus = { ...status, process: { ...status.process, state: 'starting' } }
     mirrorHyphae('starting')
-    vi.mocked(getCommStatus).mockResolvedValue(starting)
     renderSettingsPage()
     await act(async () => { await vi.advanceTimersByTimeAsync(10) })
     expect(screen.getByTestId('comm-spinner')).toBeInTheDocument()
     expect(screen.getByText('Starting…')).toBeInTheDocument()
     mirrorHyphae('running')
-    vi.mocked(getCommStatus).mockResolvedValue(status)
     await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
     expect(screen.getByText('Running')).toBeInTheDocument()
     expect(screen.queryByTestId('comm-spinner')).toBeNull()
-    const calls = vi.mocked(getCommStatus).mock.calls.length
+    const calls = vi.mocked(listComponents).mock.calls.length
     await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
-    expect(vi.mocked(getCommStatus).mock.calls.length).toBe(calls)
+    expect(vi.mocked(listComponents).mock.calls.length).toBe(calls)
   })
 
   it('drops a component poll that resolves after a newer refresh', async () => {
@@ -524,7 +515,6 @@ describe('CommunicationPage usability', () => {
     vi.useFakeTimers()
     const startingComponent: ComponentView = { ...readyHyphae, state: 'starting' }
     const readyComponent: ComponentView = { ...readyHyphae, state: 'ready' }
-    vi.mocked(getCommStatus).mockResolvedValue({ ...status, process: { ...status.process, state: 'starting' } })
     const release: { poll?: (list: ComponentView[]) => void } = {}
     vi.mocked(listComponents)
       .mockImplementationOnce(async () => [startingComponent])
@@ -560,7 +550,6 @@ describe('CommunicationPage usability', () => {
     vi.useFakeTimers()
     const startingComponent: ComponentView = { ...readyHyphae, state: 'starting' }
     const readyComponent: ComponentView = { ...readyHyphae, state: 'ready' }
-    vi.mocked(getCommStatus).mockResolvedValue({ ...status, process: { ...status.process, state: 'starting' } })
     const release: { slow?: (list: ComponentView[]) => void } = {}
     vi.mocked(listComponents)
       .mockImplementationOnce(async () => [startingComponent])
@@ -594,15 +583,15 @@ describe('CommunicationPage usability', () => {
   it('stops polling after about 30 seconds and when unmounted', async () => {
     success()
     vi.useFakeTimers()
-    vi.mocked(getCommStatus).mockResolvedValue({ ...status, process: { ...status.process, state: 'backoff' } })
+    mirrorHyphae('restarting')
     const view = renderSettingsPage()
     await act(async () => { await vi.advanceTimersByTimeAsync(10) })
     await act(async () => { await vi.advanceTimersByTimeAsync(40_000) })
-    const calls = vi.mocked(getCommStatus).mock.calls.length
+    const calls = vi.mocked(listComponents).mock.calls.length
     expect(calls).toBeGreaterThanOrEqual(25)
     expect(calls).toBeLessThanOrEqual(32)
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
-    expect(vi.mocked(getCommStatus).mock.calls.length).toBe(calls)
+    expect(vi.mocked(listComponents).mock.calls.length).toBe(calls)
     view.unmount()
   })
 
@@ -780,7 +769,6 @@ describe('CommunicationPage usability', () => {
     vi.mocked(restoreCommIdentity)
       .mockResolvedValueOnce({ status: 'already_present', nickname: 'alice', npub: 'npub1alice' })
       .mockRejectedValueOnce(new CommApiError('exists', 409, 'nickname_exists'))
-      .mockRejectedValueOnce(new CommApiError('too old', 409, 'hyphae_too_old'))
     renderSettingsPage()
     const open = async () => {
       const opener = await screen.findByRole('button', { name: 'Restore from backup' })
@@ -792,16 +780,6 @@ describe('CommunicationPage usability', () => {
     expect(await screen.findByText('This identity is already on this device (as "alice").')).toBeInTheDocument()
     await open()
     expect(await screen.findByText(/An identity with that nickname already exists\. Choose another nickname\./)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Restore' }))
-    expect(await screen.findByText(/Requires Hyphae v0\.28\.0 or newer/)).toBeInTheDocument()
-  })
-
-  it('shows "Requires Hyphae v0.28.0 or newer" when the key backup is not supported', async () => {
-    success()
-    vi.mocked(exportCommIdentity).mockRejectedValueOnce(new CommApiError('too old', 409, 'hyphae_too_old'))
-    renderSettingsPage()
-    fireEvent.click(await screen.findByRole('button', { name: 'Export private key backup alice' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Requires Hyphae v0.28.0 or newer')
   })
 
   it('offers Restore from backup in the setup wizard when there is no identity yet, defaulting it', async () => {
@@ -942,24 +920,23 @@ describe('CommunicationPage usability', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('still finishing')
   })
 
-  it('explains why Stop is unavailable: locked, no status, or just not running; and allows it after the supervisor gave up', async () => {
-    const stopFor = async (state: CommDaemonStatus['process']['state'] | null) => {
+  it('allows stopping a locked provider and disables stop without status', async () => {
+    const stopFor = async (state: Parameters<typeof mirrorHyphae>[0] | null) => {
       cleanup()
       success()
       if (state === null) {
         hyphaeBox.mode = 'error'
-        vi.mocked(getCommStatus).mockRejectedValue(new CommApiError('down', 503, 'unavailable'))
       } else {
         mirrorHyphae(state)
-        vi.mocked(getCommStatus).mockResolvedValue({ ...status, process: { ...status.process, state } })
       }
       renderSettingsPage()
       return screen.findByRole('button', { name: 'Stop service' })
     }
-    expect(await stopFor('gave_up')).toBeEnabled()
+    expect(await stopFor('crashed_repeatedly')).toBeDisabled()
     const locked = await stopFor('locked')
-    expect(locked).toBeDisabled()
-    expect(locked).toHaveAttribute('title', expect.stringContaining('Locked'))
+    expect(locked).toBeEnabled()
+    fireEvent.click(locked)
+    expect(componentAction).toHaveBeenCalledWith('hyphae', 'stop')
     const unknown = await stopFor(null)
     expect(unknown).toBeDisabled()
     expect(unknown).toHaveAttribute('title', expect.stringContaining('unavailable'))
@@ -1049,13 +1026,8 @@ describe('CommunicationPage usability', () => {
     expect(screen.queryAllByText('wss://relay.example').some((element) => element.tagName === 'LI')).toBe(false)
   })
 
-  it('probes only after an explicit click and leaves catch-up wording alone', async () => {
+  it('probes only after an explicit click', async () => {
     success()
-    vi.mocked(getCommStatus).mockResolvedValueOnce(status).mockResolvedValue({
-      ...status,
-      relay_probe: { url: 'wss://relay.example', connected: false, at_ms: 200, error: 'offline' },
-      catch_up: { state: 'incomplete', last_incomplete_at_ms: 150 },
-    })
     vi.mocked(probeCommRelay).mockResolvedValue({ url: 'wss://relay.example', connected: false, error: 'offline' })
     renderSettingsPage()
     await screen.findByLabelText('Relay addresses (one per line)')
@@ -1063,27 +1035,24 @@ describe('CommunicationPage usability', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Probe relay' }))
     await waitFor(() => expect(probeCommRelay).toHaveBeenCalledTimes(1))
     expect(probeCommRelay).toHaveBeenCalledWith()
-    expect(await screen.findByText('Last handshake failed')).toBeInTheDocument()
-    expect(screen.getByText('Incomplete catch-up detected')).toBeInTheDocument()
+    expect(await screen.findByText(/Manual probe finished: handshake failed/)).toBeInTheDocument()
     expect(screen.queryByText(/补收完成|已送达/)).not.toBeInTheDocument()
   })
 
   it('enables Stop while the service is running, starting, or backing off, and disables it once stopped', async () => {
-    for (const state of ['running', 'starting', 'backoff'] as const) {
+    for (const state of ['running', 'starting', 'restarting'] as const) {
       cleanup()
       success()
       mirrorHyphae(state)
-      vi.mocked(getCommStatus).mockResolvedValue({ ...status, process: { ...status.process, state } })
       renderSettingsPage()
       const stop = await screen.findByRole('button', { name: 'Stop service' })
       expect(stop).toBeEnabled()
       expect(stop).not.toHaveAttribute('title')
-      expect(screen.getByRole('button', { name: 'Start service' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Start service' })).toBeDisabled()
     }
     cleanup()
     success()
     mirrorHyphae('stopped')
-    vi.mocked(getCommStatus).mockResolvedValue({ ...status, process: { ...status.process, state: 'stopped' } })
     renderSettingsPage()
     const stop = await screen.findByRole('button', { name: 'Stop service' })
     expect(stop).toBeDisabled()
@@ -1101,13 +1070,13 @@ describe('group refresh when the keychain is unavailable', () => {
   }
 
   it('does not list groups before communication is ready, then loads them once it is', async () => {
-    let releaseStatus!: (value: CommDaemonStatus) => void
-    vi.mocked(getCommStatus).mockReturnValue(new Promise((resolve) => { releaseStatus = resolve }))
+    let releaseStatus!: (value: ComponentView[]) => void
+    vi.mocked(listComponents).mockReturnValueOnce(new Promise((resolve) => { releaseStatus = resolve }))
     vi.mocked(listCommGroups).mockClear()
     rtlRender(<CommunicationPage />)
     await screen.findByRole('complementary', { name: 'Conversations' })
     expect(listCommGroups).not.toHaveBeenCalled()
-    releaseStatus(status)
+    releaseStatus([readyHyphae])
     await waitFor(() => expect(listCommGroups).toHaveBeenCalledTimes(1))
   })
 
@@ -1143,11 +1112,7 @@ describe('group refresh when the keychain is unavailable', () => {
   })
 
   it('skips group queries while status already reports keychain_unavailable, then loads groups after retry', async () => {
-    const blocked: CommDaemonStatus = {
-      ...status,
-      process: { ...status.process, state: 'gave_up', reason: 'keychain_unavailable' },
-    }
-    vi.mocked(getCommStatus).mockResolvedValueOnce(blocked).mockResolvedValue(status)
+    vi.mocked(listCommIdentities).mockRejectedValueOnce(new CommApiError('keychain_unavailable', 423, 'locked'))
     vi.mocked(listCommGroups).mockResolvedValue([opsGroup])
     rtlRender(<CommunicationPage />)
     const alert = await screen.findByRole('alert')

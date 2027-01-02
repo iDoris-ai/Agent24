@@ -529,12 +529,6 @@
         },
         AllowedRegistration {
             file: "apps/agent24d/src/comm_routes.rs",
-            form: "merge",
-            call: ".merge(runtime_router(registry.clone()))",
-            reason: "合入通信生命周期路由，由目录扫描覆盖",
-        },
-        AllowedRegistration {
-            file: "apps/agent24d/src/comm_routes.rs",
             form: "nest",
             call: ".nest(\"/api/v1/comm\", routes)",
             reason: "通信路由统一挂在内核鉴权层下",
@@ -627,7 +621,6 @@
         let signature = match path {
             "apps/agent24d/src/server.rs" => "pub fn build_router_with_modules",
             "crates/agent24-comm/src/forward.rs" => "fn router_with_hold(",
-            "apps/agent24d/src/comm_routes.rs" => "fn runtime_router(",
             "apps/agent24d/src/docked_router.rs" => "pub fn docked_router",
             _ => return None,
         };
@@ -791,12 +784,7 @@ pub fn build_router_with_modules() {
         );
         assert_eq!(kernel_src.matches(".merge(modules)").count(), 1);
         let kernel = parsed_routes(kernel_src, "pub fn build_router_with_modules", "");
-        let mut comm = parsed_routes(comm_src, "fn router_with_hold(", "/api/v1/comm");
-        comm.extend(parsed_routes(
-            source_of(&files, "apps/agent24d/src/comm_routes.rs"),
-            "fn runtime_router(",
-            "/api/v1/comm",
-        ));
+        let comm = parsed_routes(comm_src, "fn router_with_hold(", "/api/v1/comm");
         let violations = registration_violations(&files);
         assert!(
             violations.is_empty(),

@@ -23,38 +23,6 @@ export interface CommRelayConfig {
   configured: boolean
 }
 
-export type CommDaemonProcessState =
-  | 'stopped'
-  | 'starting'
-  | 'running'
-  | 'backoff'
-  | 'locked'
-  | 'gave_up'
-  | 'not_configured'
-
-export interface CommDaemonStatus {
-  installable?: boolean
-  installed_version?: string | null
-  /** Why the daemon refused the Hyphae binary at its last start (signature_rejected | hash_mismatch), or null. */
-  rejection?: string | null
-  process: {
-    state: CommDaemonProcessState
-    generation: number
-    consecutive_failures: number
-    reason: string | null
-  }
-  relay_probe: {
-    url: string | null
-    connected: boolean
-    at_ms: number
-    error: string | null
-  } | null
-  catch_up: {
-    state: 'unknown' | 'incomplete'
-    last_incomplete_at_ms: number | null
-  }
-}
-
 export interface CommUnlockResult {
   unlocked: true
   remembered: boolean
@@ -184,36 +152,6 @@ function isRelayConfig(value: unknown): value is CommRelayConfig {
   )
 }
 
-function isRelayProbe(value: unknown): value is NonNullable<CommDaemonStatus['relay_probe']> {
-  return (
-    isRecord(value) &&
-    nullableString(value['url']) &&
-    typeof value['connected'] === 'boolean' &&
-    typeof value['at_ms'] === 'number' && Number.isFinite(value['at_ms']) &&
-    nullableString(value['error'])
-  )
-}
-
-function isDaemonStatus(value: unknown): value is CommDaemonStatus {
-  if (!isRecord(value) || !isRecord(value['process']) || !isRecord(value['catch_up'])) return false
-  const process = value['process']
-  const catchUp = value['catch_up']
-  const states: readonly string[] = ['stopped', 'starting', 'running', 'backoff', 'locked', 'gave_up', 'not_configured']
-  return (
-    (value['installable'] === undefined || typeof value['installable'] === 'boolean') &&
-    (value['installed_version'] === undefined || nullableString(value['installed_version'])) &&
-    (value['rejection'] === undefined || nullableString(value['rejection'])) &&
-    string(process['state']) && states.includes(process['state']) &&
-    typeof process['generation'] === 'number' && Number.isInteger(process['generation']) &&
-    typeof process['consecutive_failures'] === 'number' && Number.isInteger(process['consecutive_failures']) &&
-    nullableString(process['reason']) &&
-    (value['relay_probe'] === null || isRelayProbe(value['relay_probe'])) &&
-    (catchUp['state'] === 'unknown' || catchUp['state'] === 'incomplete') &&
-    (catchUp['last_incomplete_at_ms'] === null ||
-      (typeof catchUp['last_incomplete_at_ms'] === 'number' && Number.isFinite(catchUp['last_incomplete_at_ms'])))
-  )
-}
-
 function isUnlockResult(value: unknown): value is CommUnlockResult {
   return isRecord(value) && value['unlocked'] === true && typeof value['remembered'] === 'boolean'
 }
@@ -255,7 +193,7 @@ async function request<T>(
 }
 
 export const listCommIdentities = (): Promise<CommIdentity[]> =>
-  request('GET', '/api/v1/comm/identity', isIdentityList)
+  request('GET', '/api/v1/comm/identity?require_unlocked=true', isIdentityList)
 
 export const listCommContacts = (): Promise<CommContact[]> =>
   request('GET', '/api/v1/comm/contact', isContactList)
@@ -263,34 +201,17 @@ export const listCommContacts = (): Promise<CommContact[]> =>
 export const listCommRelays = (): Promise<CommRelayConfig> =>
   request('GET', '/api/v1/comm/relay', isRelayConfig)
 
-export const getCommStatus = (): Promise<CommDaemonStatus> =>
-  request('GET', '/api/v1/comm/daemon', isDaemonStatus)
-
-export const startCommDaemon = (): Promise<CommDaemonStatus> =>
-  request('POST', '/api/v1/comm/daemon/start', isDaemonStatus)
-
-export const stopCommDaemon = (): Promise<CommDaemonStatus> =>
-  request('POST', '/api/v1/comm/daemon/stop', isDaemonStatus)
-
 /**
  * Unlock goes through a dedicated IPC: main asks for the keystore password in
  * its own isolated window (and retries a wrong one there), so this page never
  * holds the password. A dismissed window rejects with code `cancelled`.
  */
-export const unlockComm = (remember = false): Promise<CommUnlockResult> =>
-  viaIpc(() => window.agent24.commUnlock(remember), isUnlockResult)
+export const unlockComm = (): Promise<CommUnlockResult> =>
+  viaIpc(() => window.agent24.commUnlock(), isUnlockResult)
 
-export type CommInstallResult = components['schemas']['CommInstallResult']
-function isInstallResult(value: unknown): value is CommInstallResult {
-  return isRecord(value) && string(value['installed_version']) && string(value['path']) &&
-    typeof value['restart_required'] === 'boolean' && nullableString(value['reason'])
-}
-
-export async function installComm(): Promise<CommInstallResult> {
-  // Main owns the elevated native confirmation and the fixed installation URL.
-  const response: unknown = await window.agent24.commInstall()
-  return decodeEnvelope(response, isInstallResult)
-}
+export const installComm = () =>
+  viaIpc(() => window.agent24.commInstall(), (value): value is { installed: true } =>
+    isRecord(value) && value['installed'] === true)
 
 // Create responses are passed through by Hyphae; only the public key and
 // nickname are required here. Authoritative identity flags come from list.

@@ -243,24 +243,17 @@ export interface paths {
         };
         /**
          * Lifecycle state of every component (ADR-038 D5)
-         * @description One status model for resident services (iDoris among them), Hyphae, attached modules, Documents, Knowledge and Open
-         *     Design (whose state the desktop reports). Needs `components.read`. The ProductHost audience, and legacy mode (one shared token that already
+         * @description One status model for resident services, attached modules and domain packages.
+         *     Needs `components.read`. The ProductHost audience and legacy mode (one shared token that already
          *     reads every full status route), get `ComponentView`, including `kernel_grants` (what the
          *     mount actually handed out, `MountReport.granted`), `declared` (the `requires` declaration)
-         *     and `denied` (`{item, code}` with a closed code). Hyphae's declared kernel items are
-         *     `no_channel`: it has no kernel callback. Every other audience gets
+         *     and `denied` (`{item, code}` with a closed code). Every other audience gets
          *     `ComponentRedactedView`: id, version, state, provides, `isolation` and, while installing, `progress` only, with no install path, pid,
-         *     port, error message, team id, commit, denial, or Hyphae health probes. `isolation` is on both
+         *     port, error message, team id, commit, denial, or health probes. `isolation` is on both
          *     views: an OS module (`out_of_process_provider`, started by agent24-os-proto) on macOS is
          *     `isolated` / `seatbelt`; the same module on another platform is `not_isolated` /
-         *     `platform_unsupported`; every other form is `not_isolated` / `form_not_covered`. While the Hyphae daemon is
-         *     running, the host view's `detail.health` lists each probe (`relays`, `keystore`, `daemon`,
-         *     or `health` when the command itself did not finish) with `ok` and `consecutive_failures`.
-         *     Three consecutive failures set state `degraded` and `reason` to those probe names; one
-         *     success returns to `ready`. A contract mismatch is state `incompatible` with reason
-         *     `contract_mismatch`, and the daemon is not started. A first-party token carries only the operations it
-         *     was issued with, so one issued by an older daemon gets 403 here until it is re-issued. The older status routes (`/comm/daemon`,
-         *     `/os`) are unchanged.
+         *     `platform_unsupported`; every other form is `not_isolated` / `form_not_covered`. A first-party token carries only the operations it
+         *     was issued with, so one issued by an older daemon gets 403 here until it is re-issued.
          */
         get: operations["listComponents"];
         put?: never;
@@ -478,8 +471,7 @@ export interface paths {
          *     An install the daemon's shutdown interrupts leaves nothing half-installed and the
          *     state it had before (`absent`, reason `install_cancelled`).
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Unregistered ids return 404. Hyphae keeps
-         *     `/comm/*`. No request body. Elevated, operation
+         *     form `resident`. Unregistered ids return 404. No request body. Elevated, operation
          *     `component.install`.
          */
         post: operations["installComponent"];
@@ -507,8 +499,7 @@ export interface paths {
          *     installed, nothing is started: 409 `no_content`, the state stays what it was and
          *     its `reason` reads `no_content`.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Unregistered ids return 404. Hyphae keeps
-         *     `/comm/*`. No request body. Elevated, operation
+         *     form `resident`. Unregistered ids return 404. No request body. Elevated, operation
          *     `component.install`.
          */
         post: operations["startComponent"];
@@ -535,8 +526,7 @@ export interface paths {
          *     `component_stop_failed` and state `failed`. Allowed from `ready` and `degraded`.
          *     The daemon stops every running component the same way when it shuts down.
          *     Only for a component the daemon manages by lock: the lock has a `run` section of
-         *     form `resident`. Unregistered ids return 404. Hyphae keeps
-         *     `/comm/*`. No request body. Elevated, operation
+         *     form `resident`. Unregistered ids return 404. No request body. Elevated, operation
          *     `component.install`.
          */
         post: operations["stopComponent"];
@@ -1815,7 +1805,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Hyphae identities */
+        /** List communication identities */
         get: operations["listCommIdentities"];
         put?: never;
         /** Create an identity (the first one also creates the keystore) */
@@ -1837,7 +1827,7 @@ export interface paths {
         put?: never;
         /**
          * Back up an identity's private key to a password-encrypted file
-         * @description Needs Hyphae v0.28.0 or newer (`409 hyphae_too_old` otherwise, decided from the installed binary's own `--help`). Runs `hyphae identity export --format ncryptsec --password-stdin` (no `--out`) with the keystore password (from the system keychain) and `backup_password` on stdin, one per line; Hyphae answers with the NIP-49 `ncryptsec1…` ciphertext on stdout, so the plaintext key never enters the daemon. The daemon validates it strictly (bech32 checksum, HRP, payload length, version, log_n <= 19), opens it with `backup_password` and checks it derives the identity's npub (a backup that would not restore is never written), and only then creates the file itself, relative to a directory descriptor pinned before the export: exclusive create of a random staging name (mode 0600), write, fsync, `linkat` to `path` (which never replaces anything), unlink the staging name, fsync the directory. After publishing it checks that the final name is the very inode it wrote (`fstatat` without following links, compared by device and inode); if it is not, the file at that name is left untouched and the answer is `409 publish_conflict`. On file systems without hard links (FAT, exFAT, some SMB mounts; `linkat` fails with EPERM, ENOTSUP, EOPNOTSUPP, EXDEV or EMLINK) it renames the staging file with `RENAME_EXCL` (macOS) or `RENAME_NOREPLACE` (Linux), which also never overwrites; if that is unsupported too (exFAT on macOS) it creates the final name directly with `O_EXCL` (never replacing anything; a crash mid-write can leave a partial, undecryptable file) and only if that is refused as well the answer is `422 filesystem_unsupported`. On such file systems there is no atomic publish: a crash mid-write can leave a partial, undecryptable file at the final name (a failed write removes it, and the error names it if it cannot). After publishing the final name must still be the file Agent24 wrote; if another file appeared there it is NEVER deleted or replaced and the answer is `409 publish_conflict`. EPERM/EACCES from any of these steps is `422 permission_denied`. An existing target of any kind is refused with `409 conflict` and `data.reason = "target_exists"`. `path` must be absolute and outside the Hyphae data directory. Neither the key, the backup nor the backup password is part of the response or a log line. Only the desktop's ProductHost credential may call it (legacy shared-token mode and every other audience get `403`), because the caller chooses the password that encrypts the key. One export runs at a time (`409` with `data.reason = "export_in_progress"`). The desktop does not expose it through the renderer proxy; its main process confirms natively, collects the password in its own window and picks `path` with a native save dialog. There is no CLI command yet (it needs the CORE-2d presence proof for CommWrite).
+         * @description The provider returns the NIP-49 ciphertext encrypted with `backup_password`. The daemon publishes it relative to a directory descriptor pinned before the export: exclusive create of a random staging name (mode 0600), write, fsync, `linkat` to `path` (which never replaces anything), unlink the staging name, fsync the directory. After publishing it checks that the final name is the very inode it wrote (`fstatat` without following links, compared by device and inode); if it is not, the file at that name is left untouched and the answer is `409 publish_conflict`. On file systems without hard links (FAT, exFAT, some SMB mounts; `linkat` fails with EPERM, ENOTSUP, EOPNOTSUPP, EXDEV or EMLINK) it renames the staging file with `RENAME_EXCL` (macOS) or `RENAME_NOREPLACE` (Linux), which also never overwrites; if that is unsupported too (exFAT on macOS) it creates the final name directly with `O_EXCL` (never replacing anything; a crash mid-write can leave a partial, undecryptable file) and only if that is refused as well the answer is `422 filesystem_unsupported`. On such file systems there is no atomic publish: a crash mid-write can leave a partial, undecryptable file at the final name (a failed write removes it, and the error names it if it cannot). After publishing the final name must still be the file Agent24 wrote; if another file appeared there it is NEVER deleted or replaced and the answer is `409 publish_conflict`. EPERM/EACCES from any of these steps is `422 permission_denied`. An existing target of any kind is refused with `409 conflict` and `data.reason = "target_exists"`. `path` must be absolute and outside the Hyphae data directory. Neither the key, the backup nor the backup password is part of the response or a log line. Only the desktop's ProductHost credential may call it (legacy shared-token mode and every other audience get `403`), because the caller chooses the password that encrypts the key. One export runs at a time (`409` with `data.reason = "export_in_progress"`). The desktop does not expose it through the renderer proxy; its main process confirms natively, collects the password in its own window and picks `path` with a native save dialog. There is no CLI command yet (it needs the CORE-2d presence proof for CommWrite).
          */
         post: operations["exportCommIdentity"];
         delete?: never;
@@ -1857,7 +1847,7 @@ export interface paths {
         put?: never;
         /**
          * Restore an identity from an encrypted (NIP-49) backup file
-         * @description Needs Hyphae v0.28.0 or newer (`409 hyphae_too_old` otherwise). Takes the backup text itself in `ncryptsec` (one `ncryptsec1…` token of at most 200 ASCII characters, no whitespace or line break; the desktop's main process reads and validates the file the user picked, then sends its content, so the daemon never opens a path the caller names; the bech32 structure is checked too) and runs `hyphae identity import --nickname=<n> --password-stdin --ncryptsec-stdin [--default]` with stdin `keystore password`, `backup_password`, `ncryptsec1…` (one per line, in that order). The keystore password comes from the system keychain; when no identity exists yet a fresh one is generated and promoted exactly like `POST /comm/identity` does for the first identity. The comm daemon is restarted if the restored identity becomes the default. Only the desktop's ProductHost credential may call it (legacy mode and every other audience get `403`). Errors carry stable codes: `bad_backup_password` (400), `invalid_key` (400), `nickname_exists` (409), `keystore_locked` (423, also what Hyphae's plain `auth_error` on import means), `hyphae_too_old` (409). Restoring a key that is already stored is not an error: it answers 200 with `data.status = "already_present"`, plus `nickname` and `npub` of the existing identity when known. There is no CLI command yet (CORE-2d).
+         * @description Takes the backup text itself in `ncryptsec` (one `ncryptsec1…` token of at most 200 ASCII characters, no whitespace or line break; the desktop's main process reads and validates the file the user picked, then sends its content, so the daemon never opens a path the caller names) and forwards it to the provider for import. Only the desktop's ProductHost credential may call it (legacy mode and every other audience get `403`). Errors carry stable codes: `bad_backup_password` (400), `invalid_key` (400), `nickname_exists` (409), `locked` (423). Restoring a key that is already stored is not an error: it answers 200 with `data.status = "already_present"`, plus `nickname` and `npub` of the existing identity when known. There is no CLI command yet (CORE-2d).
          */
         post: operations["importCommIdentity"];
         delete?: never;
@@ -1892,7 +1882,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Verify and remember the keystore password */
+        /**
+         * Unlock and save the password in the system keychain
+         * @description A successful unlock always saves the password, regardless of the optional remember flag.
+         */
         post: operations["unlockComm"];
         delete?: never;
         options?: never;
@@ -1991,80 +1984,6 @@ export interface paths {
         put?: never;
         /** Import an existing Hyphae home */
         post: operations["importCommHome"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/comm/install": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Download and set up the pinned Hyphae release
-         * @description Host-only elevated operation: downloads and installs executable code. No request body or URL overrides. HTTPS redirects are host allowlisted and SHA-256 comes from the embedded upstream lock. Repeated installs reverify existing bytes. The daemon rebuilds comm state without restarting. CLI `agent24 comm install --json` prints the data object from this envelope to stdout; progress is suppressed in JSON mode. Otherwise progress is written to stderr. If restart_required is true, reason explains why communication could not be rebuilt.
-         */
-        post: operations["installCommComponent"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/comm/daemon": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Hyphae daemon status (process, relay probe, catch-up)
-         * @description Always returns 200 when comm is not configured, with process.state not_configured. data.installable indicates a platform the lock has an asset for. data.installed_version is the component tag (v0.30.0) after full hash revalidation, or null when absent or rejected. Developer and sibling binaries do not count as installed components. data.rejection (see HyphaeRejection) is always present: why the last start or install rebuild refused the Hyphae binary it found (signature_rejected: the at-rest code-signature check failed; hash_mismatch: the SHA-256 differs from the lock), or null when nothing was refused (including when nothing is installed). It is cleared by the next start or rebuild that does not refuse a binary.
-         */
-        get: operations["getCommDaemon"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/comm/daemon/start": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Start the Hyphae daemon */
-        post: operations["startCommDaemon"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/comm/daemon/stop": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Stop the Hyphae daemon */
-        post: operations["stopCommDaemon"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2507,14 +2426,6 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        CommInstallResult: {
-            /** @example v0.30.0 */
-            installed_version: string;
-            /** @description Absolute installed component path */
-            path: string;
-            restart_required: boolean;
-            reason: string | null;
-        };
         DomainOsView: {
             name: string;
             namespace: string;
@@ -2603,11 +2514,6 @@ export interface components {
         AttachedList: {
             modules: components["schemas"]["AttachedView"][];
         };
-        /**
-         * @description Why agent24d refused the Hyphae binary at its last start or install rebuild: signature_rejected (D2a at-rest check: Developer ID requirement, Team ID, Hardened Runtime, or the checker could not run) or hash_mismatch (SHA-256 differs from the lock). Null when nothing was refused. Exposed as GET /comm/daemon data.rejection and, host view only, as the hyphae item's reason (state failed) in GET /components.
-         * @enum {string|null}
-         */
-        HyphaeRejection: "signature_rejected" | "hash_mismatch" | null;
         /** @enum {string} */
         ComponentState: "absent" | "installing" | "installed" | "starting" | "ready" | "degraded" | "stopping" | "stopped" | "incompatible" | "failed";
         ComponentProvide: {
@@ -2659,7 +2565,7 @@ export interface components {
             /** @enum {string} */
             form: "resident" | "sidecar" | "cli" | "attach" | "remote" | "mcp";
             provides: components["schemas"]["ComponentProvide"][];
-            /** @description Short machine-readable cause; host only. For hyphae with state failed this includes signature_rejected, hash_mismatch (see HyphaeRejection), and contract_check_failed (the contract command did not return a readable envelope). An OS package that failed its integrity check is state failed (not absent, not incompatible) with one of integrity_manifest_missing, hash_mismatch, integrity_manifest_invalid, signature_rejected, or integrity_check_failed. State incompatible uses contract_mismatch. State degraded lists the failed probe names (for example relays), never a relay URL. A Hyphae that is simply not installed is state absent with no reason. */
+            /** @description Short machine-readable cause, host only. Installation failures include download_failed, signature_rejected and hash_mismatch. An OS package that failed its integrity check is state failed (not absent, not incompatible) with one of integrity_manifest_missing, hash_mismatch, integrity_manifest_invalid, signature_rejected, or integrity_check_failed. State incompatible uses contract_mismatch. */
             reason?: string;
             /** @description Kernel capabilities actually held. A mounted package copies `MountReport.granted`. An attached module copies the admission grant (events, and models when a model callback was built); for attach rows this is the admission grant and does not change with whether the module is currently connected. Empty when nothing was handed out. Not the resolver's grant set: a missing model callback omits `models` even when the declaration and the ceiling would allow it. */
             kernel_grants: string[];
@@ -2675,7 +2581,7 @@ export interface components {
              * @enum {string}
              */
             kernel_consent?: "exempt" | "missing" | "granted";
-            /** @description Ports, contract expectation, counters, messages; host only. For Hyphae, detail.health is {consecutive_failures, degraded, checks: {probe: {ok, consecutive_failures}}} and never includes relay URLs. detail.consecutive_failures remains the daemon restart counter, separate from detail.health.consecutive_failures. */
+            /** @description Ports, contract expectation, counters and messages, host only. */
             detail?: {
                 [key: string]: unknown;
             };
@@ -2700,7 +2606,7 @@ export interface components {
             fingerprint: string;
             capabilities: string[];
         };
-        /** @description What every audience other than the host sees. No path, pid, port, message, team id, commit, kernel grant, denial, or Hyphae health probes. `isolation` is included: it is not sensitive. */
+        /** @description What every audience other than the host sees. No path, pid, port, message, team id, commit, kernel grant, denial, or health probes. `isolation` is included: it is not sensitive. */
         ComponentRedactedView: {
             id: string;
             version: string | null;
@@ -4088,7 +3994,7 @@ export interface components {
          * @description Closed set (COMM-HYPHAE.md section 4).
          * @enum {string}
          */
-        CommErrorCode: "hyphae_unsupported_platform" | "hyphae_download_failed" | "hyphae_hash_mismatch" | "hyphae_signature_rejected" | "binary_rejected" | "unsupported_platform" | "locked" | "not_configured" | "invalid" | "not_found" | "confirm_required" | "conflict" | "network" | "partial" | "timeout" | "upstream" | "hyphae_too_old" | "bad_backup_password" | "invalid_key" | "nickname_exists" | "keystore_locked" | "nickname_too_long" | "still_terminating" | "filesystem_unsupported" | "permission_denied" | "publish_conflict";
+        CommErrorCode: "starting" | "unavailable" | "binary_rejected" | "unsupported_platform" | "locked" | "not_configured" | "invalid" | "not_found" | "confirm_required" | "conflict" | "network" | "partial" | "timeout" | "upstream" | "bad_backup_password" | "invalid_key" | "nickname_exists" | "keystore_locked" | "nickname_too_long" | "still_terminating" | "filesystem_unsupported" | "permission_denied" | "publish_conflict";
         /** @description Hyphae's own failure envelope shape, NOT the kernel `Error`: comm routes answer `{ok:false,error,message,data?}`. */
         CommError: {
             /** @constant */
@@ -4103,17 +4009,6 @@ export interface components {
             /** @constant */
             ok: true;
             data: unknown;
-        };
-        /** @description GET /comm/daemon: the Hyphae daemon status (`process`, `relay_probe`, `catch_up`) with the fields agent24d adds about the installed component. */
-        CommDaemonOk: components["schemas"]["CommOk"] & {
-            data?: {
-                installable: boolean;
-                /** @example v0.30.0 */
-                installed_version: string | null;
-                rejection: components["schemas"]["HyphaeRejection"];
-            } & {
-                [key: string]: unknown;
-            };
         };
         CommGroup: {
             group_id: string;
@@ -4283,7 +4178,7 @@ export interface components {
                 "application/json": components["schemas"]["CommError"];
             };
         };
-        /** @description binary_rejected (503): the configured Hyphae binary failed hash verification */
+        /** @description Messaging provider not installed, starting or unavailable */
         CommUnavailable: {
             headers: {
                 [name: string]: unknown;
@@ -8433,7 +8328,10 @@ export interface operations {
     };
     listCommIdentities: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Return 423 locked if the provider reports a locked keystore, even when public identities are readable. */
+                require_unlocked?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -8530,7 +8428,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["CommNotFound"];
-            /** @description `conflict` (`target_exists`, `export_in_progress`), `publish_conflict` (another file appeared at the destination; left untouched) or `hyphae_too_old` */
+            /** @description `conflict` (`target_exists`, `export_in_progress`), `publish_conflict` (another file appeared at the destination; left untouched) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8604,7 +8502,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["CommNotFound"];
-            /** @description `nickname_exists`, `hyphae_too_old` or `conflict` */
+            /** @description `nickname_exists` or `conflict` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8943,125 +8841,6 @@ export interface operations {
             502: components["responses"]["CommBadGateway"];
             503: components["responses"]["CommUnavailable"];
             504: components["responses"]["CommTimeout"];
-        };
-    };
-    installCommComponent: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Hyphae installed and comm state rebuilt */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @constant */
-                        ok: true;
-                        data: components["schemas"]["CommInstallResult"];
-                    };
-                };
-            };
-            /** @description hyphae_unsupported_platform (the lock has no asset for this platform) */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CommError"];
-                };
-            };
-            /** @description hyphae_hash_mismatch (downloaded or installed bytes do not match the lock's SHA-256), or hyphae_signature_rejected (macOS: the bytes match but the Developer ID / Hardened Runtime / notarization check failed; notarization is an online check, so offline is the usual cause). Messages are fixed texts without paths or tool output. */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CommError"];
-                };
-            };
-            /** @description hyphae_download_failed (network, cancellation, storage or shutdown) */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CommError"];
-                };
-            };
-        };
-    };
-    getCommDaemon: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Hyphae envelope `{ok:true,data}` plus agent24d's component fields */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CommDaemonOk"];
-                };
-            };
-            409: components["responses"]["CommConflict"];
-            503: components["responses"]["CommUnavailable"];
-        };
-    };
-    startCommDaemon: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Hyphae envelope `{ok:true,data}` */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CommOk"];
-                };
-            };
-            409: components["responses"]["CommConflict"];
-            423: components["responses"]["CommLocked"];
-            502: components["responses"]["CommBadGateway"];
-            503: components["responses"]["CommUnavailable"];
-        };
-    };
-    stopCommDaemon: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Hyphae envelope `{ok:true,data}` */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CommOk"];
-                };
-            };
-            409: components["responses"]["CommConflict"];
-            503: components["responses"]["CommUnavailable"];
         };
     };
     sendCommMessage: {

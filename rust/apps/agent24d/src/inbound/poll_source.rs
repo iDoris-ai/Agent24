@@ -1149,6 +1149,7 @@ pub(crate) mod tests {
     /// The production poller against a real resident provider, for the
     /// isolated end-to-end test in `comm_routes`: same wiring as
     /// `start_polling`, driven one round at a time instead of on a timer.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(crate) struct LivePoller {
         poller: Poller,
         pub(crate) store: Store,
@@ -1156,6 +1157,7 @@ pub(crate) mod tests {
         _runs: Arc<RunManager>,
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     impl LivePoller {
         pub(crate) async fn new(registry: &ResidentRegistry) -> Self {
             let component = registry

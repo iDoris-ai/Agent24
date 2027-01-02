@@ -75,9 +75,7 @@ describe.skipIf(!bin || !unsigned || process.platform === 'win32')('a real servi
   }
 
   const deps = { connection: daemonConnection, elevation: daemonElevation }
-  // Any elevated route works for the deny flow; pick one that exists in both
-  // the old and the generic-component kernel (SW-5 removed the iDoris routes).
-  const stop = { method: 'POST' as const, path: '/api/v1/comm/daemon/stop' }
+  const stop = { method: 'POST' as const, path: '/api/v1/components/hyphae/stop' }
   /** What the presence box shows: the daemon's prefix, then its own text (never main's fallback). */
   const says = (text: string) => `ai.auraai.agent24 (pid ${process.pid}) wants to: ${text}`
 

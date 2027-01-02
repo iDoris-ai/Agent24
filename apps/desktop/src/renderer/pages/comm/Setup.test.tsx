@@ -15,15 +15,9 @@ function setup({ installed = true, identities = [identity], configured = true, c
     let data: unknown = {}
     if (method === 'GET') {
       if (path === '/api/v1/components' || path.startsWith('/api/v1/components?')) {
-        return { ok: true, status: 200, data: { components: [{ id: 'hyphae', version: installed ? 'v0.28.1' : null, state: 'stopped', form: 'resident', provides: [] }] } }
+        return { ok: true, status: 200, data: { components: [{ id: 'hyphae', version: 'v0.35.0', state: installed ? 'ready' : 'absent', form: 'resident', provides: [] }] } }
       }
-      if (path.endsWith('/daemon')) data = {
-        installable: true, installed_version: installed ? 'v0.28.1' : null,
-        process: { state: 'stopped', generation: 0, consecutive_failures: 0, reason: null },
-        relay_probe: null, catch_up: { state: 'unknown', last_incomplete_at_ms: null },
-      }
-      else if (!installed) return { ok: false, status: 409, data: { ok: false, error: 'not_configured', message: 'no Hyphae binary is configured' } }
-      else if (path.endsWith('/identity')) data = identities
+      if (path.endsWith('/identity?require_unlocked=true')) data = identities
       else if (path.endsWith('/contact')) data = []
       else if (path.endsWith('/groupchat')) data = { groups: [] }
       else data = { relays: relayList, source: configured ? 'config' : 'default', configured }
@@ -163,6 +157,19 @@ it('imports an existing Hyphae home through its dedicated IPC: the page supplies
   expect(proxy).toHaveBeenCalledWith({ method: 'POST', path: '/api/v1/comm/import' })
 })
 
+it('reads install progress from the generic component list', async () => {
+  setup()
+  const proxy = window.agent24.backendProxy
+  window.agent24 = { ...window.agent24, backendProxy: async req => req.path === '/api/v1/components'
+    ? { ok: true, status: 200, data: { components: [
+      { id: 'hyphae', state: 'installing', version: '1', provides: [], progress: { phase: 'verifying' } },
+    ] } }
+    : proxy(req) }
+  render(<CommunicationPage />)
+  expect(await screen.findByText(/verifying/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Download and set up' })).toBeNull()
+})
+
 it('shows installing while native IPC is pending, then derives the next step from refreshed reads', async () => {
   setup({ installed: false })
   let finish!: (value: Awaited<ReturnType<typeof window.agent24.commInstall>>) => void
@@ -171,7 +178,7 @@ it('shows installing while native IPC is pending, then derives the next step fro
   fireEvent.click(await screen.findByRole('button', { name: 'Download and set up' }))
   expect(screen.getByTestId('comm-setup')).toHaveAttribute('data-state', 'installing')
   setup({ identities: [] })
-  finish({ ok: true, status: 200, data: { ok: true, data: { installed_version: 'v1', path: '/hyphae', restart_required: false, reason: null } } })
+  finish({ ok: true, status: 200, data: { ok: true, data: { installed: true } } })
   await waitFor(() => expect(screen.getByTestId('comm-setup')).toHaveAttribute('data-state', 'no_identity'))
 })
 it('advances after a successful create only when daemon reads confirm the default identity', async () => {
@@ -182,13 +189,13 @@ it('advances after a successful create only when daemon reads confirm the defaul
   fireEvent.click(screen.getByRole('button', { name: 'Create identity' }))
   await waitFor(() => expect(screen.getByTestId('comm-setup')).toHaveAttribute('data-state', 'no_relay'))
 })
-it('shows probe success without treating it as a running daemon', async () => {
+it('keeps the component state separate from a manual probe', async () => {
   setup({ configured: false })
   render(<CommunicationPage />)
   fireEvent.click(await screen.findByRole('button', { name: 'Connect relay' }))
   expect(await screen.findByText('Last handshake succeeded')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-  expect(screen.getByText('Stopped')).not.toHaveClass('comm-state-running')
+  expect(screen.getByText('Running')).toHaveAttribute('data-state', 'ready')
   expect(screen.getByTestId('comm-setup')).toHaveAttribute('data-state', 'no_relay')
 })
 it('keeps setup unchanged and shows the reason when the home import fails; a declined step is silent', async () => {

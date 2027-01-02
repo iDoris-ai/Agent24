@@ -202,8 +202,26 @@ fn router_with_hold(
 // identity
 // ---------------------------------------------------------------------
 
-async fn list_identity(State(f): State<Forward>) -> CommResult {
-    ok(f.upstream()?
+#[derive(Deserialize)]
+struct ListIdentitiesQuery {
+    #[serde(default)]
+    require_unlocked: bool,
+}
+
+async fn list_identity(
+    State(f): State<Forward>,
+    params: Result<Query<ListIdentitiesQuery>, QueryRejection>,
+) -> CommResult {
+    let upstream = f.upstream()?;
+    if query(params)?.require_unlocked {
+        let locked = crate::client::locked(&*upstream.0)
+            .await
+            .ok_or_else(|| CommError::Upstream("messaging health unavailable".into()))?;
+        if locked {
+            return Err(CommError::Locked("messaging service is locked".into()));
+        }
+    }
+    ok(upstream
         .data("GET", "/v1/identities".to_owned(), None)
         .await?)
 }
@@ -446,8 +464,7 @@ async fn import_identity(
 struct UnlockReq {
     password: UnlockSecret,
     // The provider always persists a successful unlock; `false` is still
-    // accepted because the shells send it by default, and the answer's
-    // `remembered` reports what the provider actually did.
+    // accepted for clients that omit the field.
     #[serde(default)]
     remember: bool,
 }

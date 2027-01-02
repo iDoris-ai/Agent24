@@ -75,8 +75,7 @@ enum Command {
         #[command(subcommand)]
         action: Option<ModelsAction>,
     },
-    /// Lifecycle state of every component: resident services, Hyphae, attached modules, Documents,
-    /// and Knowledge (ADR-038 D5)
+    /// List components and manage their lifecycle
     Components {
         #[command(subcommand)]
         action: ComponentsAction,
@@ -98,9 +97,7 @@ enum Command {
         #[command(subcommand)]
         action: OsAction,
     },
-    /// Manage the embedded Hyphae-based agent communication layer:
-    /// identities, contacts, and relays (COMM-HYPHAE.md §4). A REST client
-    /// of `/api/v1/comm/*`, same shape as `agent24 os`.
+    /// Manage communication. For installation and service control use `agent24 components`.
     Comm {
         #[command(subcommand)]
         action: CommAction,
@@ -508,81 +505,52 @@ enum OsAttachAction {
     },
 }
 
-/// `agent24 comm …` (COMM-2a/2b; COMM-HYPHAE.md §4's CLI/REST 1:1 mapping).
 #[derive(Subcommand)]
 enum CommAction {
-    /// Download, verify, and set up the pinned Hyphae component
-    Install {
-        #[arg(long)]
-        json: bool,
-    },
     /// 群聊管理与消息投递
     Groups {
         #[command(subcommand)]
         action: comm_groups::GroupsAction,
     },
-    /// Manage Hyphae identities
+    /// Manage identities
     Identity {
         #[command(subcommand)]
         action: CommIdentityAction,
     },
-    /// Manage Hyphae contacts
+    /// Manage contacts
     Contact {
         #[command(subcommand)]
         action: CommContactAction,
     },
-    /// Manage Hyphae relays
+    /// Manage relays
     Relay {
         #[command(subcommand)]
         action: CommRelayAction,
     },
-    /// Import an existing, unmanaged `~/.hyphae` HOME (COMM-HYPHAE.md §4.1,
-    /// D3). The source is only ever read — nothing is deleted, moved, or
-    /// modified there (non-blocking probes of `outbox.json.lock` and, when
-    /// present, `daemon.lock` aside).
-    ///
-    /// STOP the `hyphae` daemon using `from` before running this. The
-    /// server-side probes catch a daemon mid-outbox-operation, and — only
-    /// on a Hyphae build that ships `daemon.lock` (Hyphae#104+) — an idle
-    /// one too, but neither can prove every daemon touching this HOME has
-    /// actually stopped.
+    /// Import identities and contacts from an unmanaged communication home
     Import {
-        /// The old Hyphae HOME to import — the directory that used to be
-        /// `$HOME` when `hyphae` ran unmanaged (i.e. the parent of its own
-        /// `.hyphae/`, not `.hyphae` itself).
+        /// The previous home directory
         from: PathBuf,
-        /// Confirm the import. Required even with `--dry-run` — import
-        /// always needs an explicit confirmation (COMM-HYPHAE.md §4's
-        /// `confirm_required` row). Make sure the `hyphae` daemon using
-        /// `from` is stopped before passing this — see the command's own
-        /// help text above.
+        /// Confirm the import after stopping the previous service
         #[arg(long)]
         yes: bool,
-        /// Only validate the source and report identity/contact/outbox
-        /// counts; never writes a password or touches the real Hyphae
-        /// HOME.
+        /// Request a preview if the provider supports it
         #[arg(long)]
         dry_run: bool,
     },
-    /// Verify and temporarily unlock the encrypted Hyphae keystore
+    /// Unlock communication and save the password in the system keychain
     Unlock {
-        /// Also persist the verified password in the OS keychain
+        /// Successful unlocks always save the password
         #[arg(long)]
         remember: bool,
     },
-    /// Manage the Hyphae daemon `agent24d` supervises (COMM-4a)
-    Daemon {
-        #[command(subcommand)]
-        action: CommDaemonAction,
-    },
-    /// Send a message (COMM-3; COMM-HYPHAE.md §4/§5.1). There is no "resend"
+    /// Send a message. There is no "resend"
     /// anywhere under `comm` — `outbox retry` is the only way to retry an
     /// already-sent message, and it reuses the original event_id.
     Send {
         /// Recipient nickname or npub
         to: String,
-        /// Message content (COMM-HYPHAE.md §3 M7: this goes to Hyphae via
-        /// argv, so it is visible to `ps` run by other users on this host)
+        /// Message content is visible in the command line
         content: String,
         /// Sender identity nickname (defaults to the default identity)
         #[arg(long)]
@@ -620,21 +588,10 @@ enum CommAction {
 }
 
 #[derive(Subcommand)]
-enum CommDaemonAction {
-    /// Show the supervised Hyphae daemon's state
-    Status,
-    /// Start the Hyphae daemon
-    Start,
-    /// Stop the Hyphae daemon
-    Stop,
-}
-
-#[derive(Subcommand)]
 enum CommIdentityAction {
     /// List every identity
     List,
-    /// Create a new identity (the very first one encrypts the keystore and
-    /// generates its password automatically — see COMM-HYPHAE.md §6.4)
+    /// Create a new identity
     Create {
         nickname: String,
         /// Make this the default identity
@@ -664,8 +621,7 @@ enum CommContactAction {
 
 #[derive(Subcommand)]
 enum CommRelayAction {
-    /// Show the configured relays and whether they were actually configured
-    /// (vs. Hyphae's own built-in default, COMM-HYPHAE.md §9 R1)
+    /// Show relays and whether they are explicitly configured
     List,
     /// Replace the relay set — one call, full replace, not an incremental add
     Set {
@@ -3340,11 +3296,6 @@ fn qs_encode(s: &str) -> String {
     out
 }
 
-/// `agent24 comm …`: a REST client of `/api/v1/comm/*`
-/// (COMM-HYPHAE.md §4) — one method/path/body per leaf subcommand, sent with
-/// the same bearer/timeout/error-reporting shape as `cmd_os`. Unlike `cmd_os`
-/// there is no local/offline path: every comm operation needs a running
-/// daemon (it is the only thing holding the Hyphae runner).
 /// Codex 挑战（B 端 gpt-6-astra）Medium：`send`/`outbox retry` 的
 /// `partial`/`conflict` 错误带着 `data`（`event_id`、relay 接受情况
 /// `published_to`、记账异常 `audit_error`，或 retry 的
@@ -3366,19 +3317,8 @@ fn format_comm_error(body: &serde_json::Value) -> String {
 }
 
 async fn cmd_comm(action: CommAction, json: bool) -> Result<(), String> {
-    // Import's server-side work (copy + verify + a Hyphae-side password
-    // check) is real file and subprocess I/O, not a quick REST round trip —
-    // give it a much longer client-side timeout than every other comm
-    // action's 15s.
-    //
-    // `send`/`outbox retry` can take up to `5s × 8 relays + 10s = 50s`
-    // server-side (COMM-HYPHAE.md §3); give those two a generous timeout too
-    // rather than the default 15s.
-    let installing = matches!(action, CommAction::Install { .. });
-    let install_json = matches!(action, CommAction::Install { json: true });
-    let timeout = if installing {
-        Duration::from_secs(360)
-    } else if matches!(action, CommAction::Unlock { .. }) {
+    // Allow for file I/O during import and multiple relay deadlines on sends.
+    let timeout = if matches!(action, CommAction::Unlock { .. }) {
         Duration::from_secs(30)
     } else if matches!(action, CommAction::Import { .. }) {
         Duration::from_secs(120)
@@ -3394,22 +3334,15 @@ async fn cmd_comm(action: CommAction, json: bool) -> Result<(), String> {
     } else {
         Duration::from_secs(15)
     };
-    let json = json || install_json;
-    if installing && !json {
-        eprintln!("正在下载并校验 Hyphae，随后设置通信服务…");
-    }
     let (method, path, body) = comm_request(action)?;
     let mut body = CommRequestBody(body);
 
     let ep = connect().await.map_err(|e| {
         format!("{e}\n  `agent24 comm` always goes through the daemon — there is no offline path")
     })?;
-    let result = execute_comm(&ep, method, &path, &mut body, timeout, json && !installing).await;
+    let result = execute_comm(&ep, method, &path, &mut body, timeout, json).await;
     finish(ep).await;
     let output = result?;
-    if installing && !json {
-        eprintln!("Hyphae 安装完成。");
-    }
     println!("{output}");
     Ok(())
 }
@@ -3418,11 +3351,6 @@ fn comm_request(
     action: CommAction,
 ) -> Result<(reqwest::Method, String, Option<serde_json::Value>), String> {
     Ok(match action {
-        CommAction::Install { .. } => (
-            reqwest::Method::POST,
-            "/api/v1/comm/install".to_owned(),
-            None,
-        ),
         CommAction::Groups { action } => comm_groups::request(action),
         CommAction::Import { from, yes, dry_run } => {
             let password = if dry_run {
@@ -3506,21 +3434,6 @@ fn comm_request(
                 reqwest::Method::POST,
                 "/api/v1/comm/relay/probe".to_owned(),
                 Some(serde_json::json!({"url": url})),
-            ),
-        },
-        CommAction::Daemon { action } => match action {
-            CommDaemonAction::Status => {
-                (reqwest::Method::GET, "/api/v1/comm/daemon".to_owned(), None)
-            }
-            CommDaemonAction::Start => (
-                reqwest::Method::POST,
-                "/api/v1/comm/daemon/start".to_owned(),
-                None,
-            ),
-            CommDaemonAction::Stop => (
-                reqwest::Method::POST,
-                "/api/v1/comm/daemon/stop".to_owned(),
-                None,
             ),
         },
         CommAction::Send {
@@ -3687,23 +3600,12 @@ impl Drop for EchoGuard {
     }
 }
 
-/// Reads the Hyphae keystore password for `agent24 comm import` and
-/// `agent24 comm unlock` from
-/// stdin — never from a `--password`-style CLI flag, which would put the
-/// plaintext on argv, visible to any other user on the same host via `ps`
-/// (COMM-HYPHAE.md §3's rule for Hyphae's own `--password-stdin`, applied
-/// here too). When stdin is a TTY, local echo is turned off for the
-/// duration of the read (Codex 挑战 Medium #6) and always restored before
-/// returning, including on an error path — a non-TTY pipe (the normal
-/// `echo "$PASSWORD" | agent24 comm import ...` usage) is left completely
-/// untouched. Reads one line and strips exactly one trailing `\n`/`\r\n`
-/// (keeping any other whitespace the password itself might contain, same
-/// rule the design doc uses for message content).
+/// Passwords stay off argv. Restore terminal echo even on a read error.
 fn read_password_from_stdin() -> Result<Zeroizing<String>, String> {
     use std::io::Write;
     let is_tty = std::io::stdin().is_terminal();
     let _echo_guard = if is_tty {
-        eprint!("Hyphae keystore password (input hidden): ");
+        eprint!("communication keystore password (input hidden): ");
         let _ = std::io::stderr().flush();
         EchoGuard::disable()
     } else {
@@ -3734,7 +3636,7 @@ fn read_password_line(reader: &mut impl BufRead) -> Result<Zeroizing<String>, St
     let content = strip_one_password_line_ending(&bytes);
     if content.is_empty() {
         return Err(
-            "no password was read from stdin; pipe the Hyphae keystore password in".to_owned(),
+            "no password was read from stdin; pipe the service keystore password in".to_owned(),
         );
     }
     if content.len() > PASSWORD_MAX_BYTES {
@@ -5002,12 +4904,12 @@ mod tests {
     #[test]
     fn components_list_prints_id_state_version_and_capabilities() {
         let body = serde_json::json!({"components": [
-            {"id": "hyphae", "state": "ready", "version": "v0.28.1",
+            {"id": "messaging", "state": "ready", "version": "v0.28.1",
              "provides": [{"id": "nostr-dm"}, {"id": "nostr-group"}]},
             {"id": "open-design", "state": "absent", "version": null, "provides": []},
         ]});
         let lines = component_lines(&body);
-        assert!(lines[0].starts_with("hyphae") && lines[0].ends_with("nostr-dm,nostr-group"));
+        assert!(lines[0].starts_with("messaging") && lines[0].ends_with("nostr-dm,nostr-group"));
         assert!(lines[0].contains(" ready ") && lines[0].contains("v0.28.1"));
         assert!(lines[1].contains(" absent ") && lines[1].contains(" - "));
         assert!(component_lines(&serde_json::json!({})).is_empty());
@@ -5870,7 +5772,7 @@ mod tests {
         let body = serde_json::json!({
             "ok": false,
             "error": "partial",
-            "message": "hyphae reported a partial result",
+            "message": "provider reported a partial result",
             "data": {
                 "event_id": "e9",
                 "published_to": 1,
@@ -5915,26 +5817,15 @@ mod tests {
     }
 
     #[test]
-    fn comm_install_has_json_mode_and_no_url_or_hash_overrides() {
-        let cli = Cli::try_parse_from(["agent24", "comm", "install", "--json"]).unwrap();
-        assert!(matches!(
-            cli.command,
-            Command::Comm {
-                action: CommAction::Install { json: true },
-                ..
-            }
-        ));
-        assert!(
-            Cli::try_parse_from([
-                "agent24",
-                "comm",
-                "install",
-                "--url",
-                "https://evil.invalid"
-            ])
-            .is_err()
-        );
-        assert!(Cli::try_parse_from(["agent24", "comm", "install", "--sha256", "abc"]).is_err());
+    fn lifecycle_commands_belong_to_components() {
+        assert!(Cli::try_parse_from(["agent24", "comm", "install"]).is_err());
+        for action in ["status", "start", "stop"] {
+            assert!(Cli::try_parse_from(["agent24", "comm", "daemon", action]).is_err());
+        }
+        assert!(Cli::try_parse_from(["agent24", "components", "list"]).is_ok());
+        for action in ["install", "start", "stop", "ensure"] {
+            assert!(Cli::try_parse_from(["agent24", "components", action, "demo"]).is_ok());
+        }
     }
 
     #[test]

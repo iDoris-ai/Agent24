@@ -216,18 +216,14 @@
     #[tokio::test]
     async fn component_install_requires_host_authority_before_dispatch() {
         let (state, host) = capability_state().await;
-        let modules = Router::new().route(
-            "/api/v1/comm/install",
-            axum::routing::post(|| async { StatusCode::NO_CONTENT }),
-        );
-        let app = build_router_with_modules(state, modules);
+        let app = build_router_with_modules(state, Router::new());
         for (bearer, expected) in [
             (None, StatusCode::UNAUTHORIZED),
-            (Some(host), StatusCode::NO_CONTENT),
+            (Some(host), StatusCode::NOT_FOUND),
         ] {
             let mut req = Request::builder()
                 .method(Method::POST)
-                .uri("/api/v1/comm/install");
+                .uri("/api/v1/components/unknown/install");
             if let Some(bearer) = bearer {
                 req = req.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
             }

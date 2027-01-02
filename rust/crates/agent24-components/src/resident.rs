@@ -603,8 +603,11 @@ impl ResidentComponent {
     /// SIGTERM to the process group, SIGKILL to the group once the leader is gone or
     /// after the lock's `stop_grace_ms`. `stopped` only once the group is empty.
     pub async fn stop(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
+        // Marked only once the stop went through: a refused stop (nothing was
+        // running) must not leave `ensure` refusing to bring the service up.
+        let stopped = self.stop_by(None).await?;
         self.explicitly_stopped.store(true, Ordering::SeqCst);
-        self.stop_by(None).await
+        Ok(stopped)
     }
 
     pub(crate) fn explicitly_stopped(&self) -> bool {

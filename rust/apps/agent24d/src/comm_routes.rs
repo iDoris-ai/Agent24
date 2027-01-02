@@ -1,26 +1,18 @@
-//! The legacy shell lifecycle routes stay mounted until HY-6.
-
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent24_comm::{
-    CommError, Provider, Transport, TransportError, UpstreamAnswer, UpstreamRequest,
-};
-use agent24_components::resident::{CallError, Endpoint, RESTARTING};
-use agent24_components::{ComponentState, ResidentComponent, ResidentError, ResidentRegistry};
-use axum::extract::State;
-use axum::routing::{get, post};
-use axum::{Json, Router};
+use agent24_comm::{Provider, Transport, TransportError, UpstreamAnswer, UpstreamRequest};
+use agent24_components::resident::{CallError, Endpoint};
+use agent24_components::{ComponentState, ResidentComponent, ResidentRegistry};
+use axum::Router;
 use base64::Engine;
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 const MESSAGING: &str = "nostr-dm";
 type Registry = Arc<ResidentRegistry>;
-type ResultBody = Result<Json<Value>, CommError>;
 
 struct ResidentTransport {
     component: Arc<ResidentComponent>,
@@ -86,116 +78,8 @@ fn provider(registry: &ResidentRegistry) -> Provider {
 
 pub(crate) fn build(registry: &Registry) -> Router {
     let providers = registry.clone();
-    let routes = agent24_comm::http_router(move || provider(&providers))
-        .merge(runtime_router(registry.clone()));
+    let routes = agent24_comm::http_router(move || provider(&providers));
     Router::new().nest("/api/v1/comm", routes)
-}
-
-fn runtime_router(registry: Registry) -> Router {
-    Router::new()
-        .route("/install", post(install))
-        .route("/daemon", get(status))
-        .route("/daemon/start", post(start))
-        .route("/daemon/stop", post(stop))
-        .with_state(registry)
-}
-
-fn failure(error: ResidentError) -> CommError {
-    match error {
-        ResidentError::InvalidState(_) => CommError::Conflict(error.to_string(), None),
-        _ => {
-            tracing::warn!("messaging component lifecycle failed: {error}");
-            CommError::Upstream("messaging component operation failed".into())
-        }
-    }
-}
-
-async fn install(State(registry): State<Registry>) -> ResultBody {
-    let component = registry
-        .provider(MESSAGING)
-        .ok_or(CommError::UnsupportedPlatform)?;
-    let installed = component.install().await.map_err(failure)?;
-    // The background scheduler may already have started it after installation.
-    if component.endpoint().is_none()
-        && let Err(err) = component.start().await
-        && component.endpoint().is_none()
-    {
-        return Err(failure(err));
-    }
-    let path = component
-        .installed_binary()
-        .ok_or_else(|| CommError::Upstream("missing executable".into()))?;
-    Ok(Json(json!({"ok": true, "data": {
-        "installed_version": installed.version, "path": path, "restart_required": false, "reason": null
-    }})))
-}
-
-async fn start(State(registry): State<Registry>) -> ResultBody {
-    let component = registry
-        .provider(MESSAGING)
-        .ok_or(CommError::UnsupportedPlatform)?;
-    if component.endpoint().is_none() {
-        component.start().await.map_err(failure)?;
-    }
-    status(State(registry)).await
-}
-
-async fn stop(State(registry): State<Registry>) -> ResultBody {
-    let component = registry
-        .provider(MESSAGING)
-        .ok_or(CommError::UnsupportedPlatform)?;
-    component.stop().await.map_err(failure)?;
-    status(State(registry)).await
-}
-
-async fn locked(service: &dyn Transport) -> Option<bool> {
-    let answer = service
-        .send(UpstreamRequest {
-            method: "GET",
-            path_and_query: "/health".into(),
-            body: None,
-            timeout: Duration::from_secs(2),
-        })
-        .await
-        .ok()?;
-    if answer.status != 200 {
-        return None;
-    }
-    serde_json::from_slice::<Value>(&answer.body).ok()?["locked"].as_bool()
-}
-
-async fn status(State(registry): State<Registry>) -> ResultBody {
-    use ComponentState as S;
-    let component = registry.provider(MESSAGING);
-    let current = component.map(|c| c.status());
-    let reason = current.as_ref().and_then(|s| s.reason.as_deref());
-    let state = match current.as_ref().map(|s| s.state) {
-        None | Some(S::Absent) => "not_configured",
-        Some(S::Installing | S::Starting) => "starting",
-        Some(S::Ready | S::Degraded) => {
-            let Some(service) = component.and_then(transport) else {
-                return Err(CommError::Upstream("no ready messaging endpoint".into()));
-            };
-            match locked(&*service).await {
-                Some(true) => "locked",
-                Some(false) => "running",
-                None => return Err(CommError::Upstream("messaging health unavailable".into())),
-            }
-        }
-        Some(S::Failed) if reason == Some(RESTARTING) => "backoff",
-        Some(S::Failed | S::Incompatible) => "gave_up",
-        Some(S::Stopped | S::Stopping | S::Installed) => "stopped",
-    };
-    let version = component
-        .filter(|c| c.installed_binary().is_some())
-        .map(|c| &c.lock().version);
-    let (generation, failures) = component.map_or((0, 0), |c| c.restart_counts());
-    let rejection = reason.filter(|r| matches!(*r, "hash_mismatch" | "signature_rejected"));
-    Ok(Json(json!({"ok": true, "data": {
-        "installable": component.is_some(), "installed_version": version, "rejection": rejection,
-        "process": {"state":state, "generation":generation, "consecutive_failures":failures, "reason":reason},
-        "relay_probe": null, "catch_up": {"state":"unknown", "last_incomplete_at_ms":null}
-    }})))
 }
 
 // FU HY-4: delete next version. The prior account hashes the salt's literal
@@ -215,8 +99,11 @@ pub(crate) fn spawn_handover(root: &Path, registry: &Registry, cancel: Cancellat
         // (unlock answers 423) until the service restarts; restart it once,
         // never more, so a provider that keeps answering 423 cannot loop.
         let mut restart = Some(move || async move {
+            // A stop that fails means the service is not running (the user may
+            // have stopped it): starting it here would undo that.
             if let Err(err) = restarting.stop().await {
                 tracing::warn!("messaging restart for the password handover: stop failed: {err}");
+                return;
             }
             if let Err(err) = restarting.start().await {
                 tracing::warn!("messaging restart for the password handover: start failed: {err}");
@@ -337,7 +224,7 @@ async fn handover(
     if done.exists() {
         return Handover::Done;
     }
-    if locked(service).await != Some(true) {
+    if agent24_comm::client::locked(service).await != Some(true) {
         return Handover::Failed;
     }
     let path = legacy.to_owned();

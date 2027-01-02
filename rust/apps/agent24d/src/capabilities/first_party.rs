@@ -423,12 +423,6 @@ impl FirstPartyAuthority {
                     &target.path,
                 );
             }
-            "/api/v1/comm/install" => {
-                return Some(
-                    "download, verify and set up the pinned Hyphae communication component"
-                        .to_owned(),
-                );
-            }
             "/api/v1/capabilities/bridge" => {
                 return Some("签发 8 小时微信桥开发令牌，只能写入入站事件".to_owned());
             }
@@ -791,12 +785,10 @@ pub fn resolve_target(request: &ElevateRequest) -> Result<Target, EnrollErrorCod
                 | ("PUT", "/api/v1/os/trusted-teams/{team}")
                 | ("DELETE", "/api/v1/os/trusted-teams/{team}")
         ))
-        // The Hyphae component install: the bytes are pinned by the embedded lock.
         || (policy.operation == Operation::ComponentInstall
             && matches!(
                 (method.as_str(), policy.template),
-                ("POST", "/api/v1/comm/install")
-                    | ("DELETE", "/api/v1/components/{id}/content/{item}")
+                ("DELETE", "/api/v1/components/{id}/content/{item}")
                     | ("POST", "/api/v1/components/{id}/install")
                     | ("POST", "/api/v1/components/{id}/start")
                     | ("POST", "/api/v1/components/{id}/stop")
@@ -1047,7 +1039,7 @@ pub(crate) const DERIVED_ROUTES: [(&str, &str); 17] = [
 /// [`DERIVED_ROUTES`]: not every `comm.write` row is here (identity export
 /// and import, unlock, HOME import and the inbox/outbox maintenance stay
 /// unelevatable).
-pub(crate) const COMM_DERIVED_ROUTES: [(&str, &str); 15] = [
+pub(crate) const COMM_DERIVED_ROUTES: [(&str, &str); 13] = [
     ("POST", "/api/v1/comm/identity"),
     ("POST", "/api/v1/comm/identity/default"),
     ("POST", "/api/v1/comm/contact"),
@@ -1055,8 +1047,6 @@ pub(crate) const COMM_DERIVED_ROUTES: [(&str, &str); 15] = [
     ("DELETE", "/api/v1/comm/contact/{name}"),
     ("PUT", "/api/v1/comm/relay"),
     ("POST", "/api/v1/comm/relay/probe"),
-    ("POST", "/api/v1/comm/daemon/start"),
-    ("POST", "/api/v1/comm/daemon/stop"),
     ("POST", "/api/v1/comm/send"),
     ("POST", "/api/v1/comm/outbox/{event_id}/retry"),
     ("POST", "/api/v1/comm/groupchat"),
@@ -2160,19 +2150,6 @@ mod tests {
             assert!(summary.is_none(), "{bad}");
         }
         let with_body = resolve_target(&elevate("DELETE", path, b"{}")).unwrap();
-        assert!(authority.target_summary("id", &with_body).is_none());
-    }
-
-    #[test]
-    fn hyphae_install_is_elevatable_with_a_fixed_summary() {
-        // Service mode routes the desktop's install through elevation; without
-        // this row the daemon refused it and Hyphae could not be installed.
-        let authority = FirstPartyAuthority::new(CapabilityStore::new("g"));
-        let target = resolve_target(&elevate("POST", "/api/v1/comm/install", b"")).unwrap();
-        assert_eq!(target.operation, Operation::ComponentInstall);
-        let summary = authority.target_summary("id", &target).unwrap();
-        assert!(summary.contains("Hyphae"), "{summary}");
-        let with_body = resolve_target(&elevate("POST", "/api/v1/comm/install", b"{}")).unwrap();
         assert!(authority.target_summary("id", &with_body).is_none());
     }
 

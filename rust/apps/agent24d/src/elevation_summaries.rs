@@ -663,14 +663,6 @@ fn comm(method: &str, template: &str, path: &str, body: &[u8]) -> Option<String>
             Some(Value::String(url)) if url.is_empty() => "检测当前通信中继是否可连".to_owned(),
             Some(url) => format!("检测通信中继 {} 是否可连", shown(url.as_str()?)?),
         },
-        ("POST", "/api/v1/comm/daemon/start") => {
-            object(&[])?;
-            "启动 Hyphae 通信后台".to_owned()
-        }
-        ("POST", "/api/v1/comm/daemon/stop") => {
-            object(&[])?;
-            "停止 Hyphae 通信后台".to_owned()
-        }
         ("POST", "/api/v1/comm/send") => {
             let map = object(&["to", "content", "encrypt"])?;
             if !matches!(map.get("encrypt"), None | Some(Value::Bool(true))) {
@@ -796,7 +788,7 @@ mod tests {
 
     #[test]
     fn every_comm_route_has_a_text_naming_what_runs() {
-        let rows: [(&str, &str, String, String, &[&str]); 15] = [
+        let rows: [(&str, &str, String, String, &[&str]); 13] = [
             (
                 "POST",
                 "/api/v1/comm/identity",
@@ -845,20 +837,6 @@ mod tests {
                 "/api/v1/comm/relay/probe".into(),
                 r#"{"url":"wss://r.example"}"#.into(),
                 &["\"wss://r.example\""],
-            ),
-            (
-                "POST",
-                "/api/v1/comm/daemon/start",
-                "/api/v1/comm/daemon/start".into(),
-                String::new(),
-                &["启动"],
-            ),
-            (
-                "POST",
-                "/api/v1/comm/daemon/stop",
-                "/api/v1/comm/daemon/stop".into(),
-                "{}".into(),
-                &["停止"],
             ),
             (
                 "POST",

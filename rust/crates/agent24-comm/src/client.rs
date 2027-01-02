@@ -79,6 +79,23 @@ pub trait Transport: Send + Sync {
     async fn send(&self, request: UpstreamRequest) -> Result<UpstreamAnswer, TransportError>;
 }
 
+/// Public identity reads can succeed even while the provider cannot sign.
+pub async fn locked(service: &dyn Transport) -> Option<bool> {
+    let answer = service
+        .send(UpstreamRequest {
+            method: "GET",
+            path_and_query: "/health".into(),
+            body: None,
+            timeout: Duration::from_secs(2),
+        })
+        .await
+        .ok()?;
+    if answer.status != 200 {
+        return None;
+    }
+    serde_json::from_slice::<Value>(&answer.body).ok()?["locked"].as_bool()
+}
+
 /// Where the messaging capability stands right now, as the kernel sees it.
 #[derive(Clone)]
 pub enum Provider {

@@ -21,12 +21,11 @@ const backendProxy = vi.fn(async ({ path }: { path: string }) => {
   if (path.endsWith('/members')) return envelope({ members: [{ npub: bob, state: 'accepted', is_creator: true }, { npub: me, state: 'pending', is_creator: false }] })
   if (path.includes(`/groupchat/${groupId}/messages/`)) return envelope(report(path.split('/').at(-1) ?? '', relayState))
   if (path.includes(`/groupchat/${groupId}/messages`)) return envelope({ messages })
-  if (path === '/api/v1/comm/identity') return envelope([{ nickname: 'alice', npub: me, default: true, encrypted: true }])
+  if (path === '/api/v1/comm/identity?require_unlocked=true') return envelope([{ nickname: 'alice', npub: me, default: true, encrypted: true }])
   if (path === '/api/v1/comm/contact') return envelope([{ nickname: 'Bob', npub: bob, role: '' }])
   if (path === '/api/v1/comm/relay') return envelope({ relays: ['wss://relay.example'], source: 'config', configured: true })
-  if (path === '/api/v1/comm/daemon') return envelope({ process: { state: 'running', generation: 1, consecutive_failures: 0, reason: null }, relay_probe: null, catch_up: { state: 'unknown', last_incomplete_at_ms: null } })
   if (path.startsWith('/api/v1/comm/history')) return envelope([{ id: 'dm', sender: bob, recipient: me, plaintext: '私聊', created_at: 1700000100 }])
-  if (path === '/api/v1/components') return { ok: true, status: 200, data: { components: [] } }
+  if (path === '/api/v1/components') return { ok: true, status: 200, data: { components: [{ id: 'hyphae', state: 'ready', version: '1', provides: [] }] } }
   throw new Error(`Unexpected GET ${path}`)
 })
 const commGroupCreate = vi.fn(async (_name: string, _invitees: string[]) => envelope({ group_id: groupId }))

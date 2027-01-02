@@ -41,13 +41,10 @@
     // COMM routes are mounted by server::serve, outside the scanned builder, so
     // their literals are scanned from the agent24-comm sources instead
     // (`comm_route_literals`); they are covered by the same gate, no exemption.
-    const COMM_ROUTE_SOURCES: [(&str, &str); 2] = [
-        (
-            include_str!("../../../../../crates/agent24-comm/src/forward.rs"),
-            "fn router_with_hold(",
-        ),
-        (include_str!("../../comm_routes.rs"), "fn runtime_router("),
-    ];
+    const COMM_ROUTE_SOURCES: [(&str, &str); 1] = [(
+        include_str!("../../../../../crates/agent24-comm/src/forward.rs"),
+        "fn router_with_hold(",
+    )];
 
     const HTTP_METHODS: [&str; 7] = ["get", "put", "post", "delete", "patch", "head", "options"];
 
@@ -255,7 +252,7 @@
         assert!(extra_in_openapi.is_empty());
     }
 
-    /// The comm scan reads `.route(` literals out of two functions. A route
+    /// The comm scan reads `.route(` literals from the forwarding router. A route
     /// added through `.merge(`/`.nest(` of another module (or a second
     /// `routes()`) would be invisible to it AND absent from OpenAPI, i.e. the
     /// gate would pass an unregistered route. Pin the composition instead.

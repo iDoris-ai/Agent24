@@ -1086,12 +1086,13 @@ mod legacy_tests {
                 .iter()
                 .filter(|p| p.level == AssuranceLevel::Elevated)
                 .count(),
-            // SW-4 removed the six elevated `/api/v1/idoris/*` routes (all historical).
-            66
+            // SW-4 removed the six elevated `/api/v1/idoris/*` routes and HY-6 the
+            // three elevated `/api/v1/comm/{install,daemon/start,daemon/stop}` (all historical).
+            63
         );
         let historical = with_legacy(|l| l == LegacyElevation::Historical);
         let exempt = with_legacy(|l| l == LegacyElevation::Exempt);
-        assert_eq!(historical.len(), 39);
+        assert_eq!(historical.len(), 36);
         assert_eq!(exempt.len(), 4);
         let state = crate::server::tests::state().await;
         // Exercise the original bearer contract without running any business handler.
