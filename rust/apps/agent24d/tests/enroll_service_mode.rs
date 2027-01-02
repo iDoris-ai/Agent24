@@ -155,7 +155,12 @@ fn term(d: &mut Daemon) {
 fn rejected_matrix_rows_do_not_start() {
     let (_root, data) = data_dir();
     // legacy + enroll
-    assert_fails_without_ready(&data, &["--enroll-endpoint"]);
+    assert_fails_without_ready(
+        &data,
+        &["--auth-mode", "legacy-single-token", "--enroll-endpoint"],
+    );
+    // ephemeral with no explicit mode: refused, no silent legacy fallback
+    assert_fails_without_ready(&data, &["--ephemeral"]);
     // capabilities with neither bootstrap nor enroll
     assert_fails_without_ready(&data, &["--auth-mode", "capabilities"]);
     // capabilities + bootstrap + enroll (ambiguous, Q5)

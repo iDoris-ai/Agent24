@@ -105,7 +105,7 @@ start_daemon() {
   local bin=$1; DATA=$2; shift 2
   mkdir -p "$DATA"; rm -f "$DATA/daemon.json"
   env AGENT24_DATA_DIR="$DATA" A24_OS_PACKAGES="$DATA.pk" "$@" \
-    "$bin/agent24d" serve > "$DATA.serve.log" 2>&1 &
+    "$bin/agent24d" serve --auth-mode legacy-single-token > "$DATA.serve.log" 2>&1 &
   PID=$!
   for _ in $(seq 1 60); do
     if [ -s "$DATA/daemon.json" ]; then

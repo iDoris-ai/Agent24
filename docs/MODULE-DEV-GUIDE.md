@@ -112,7 +112,7 @@ agent24 package-integrity generate --root pkg --executable bin/notes && agent24 
 ```sh
 export W=$(mktemp -d /tmp/a24dev.XXXXXX); export HOME=$W TMPDIR=$W A24_COMM_PASSWORD_STORE=memory   # 不碰真实数据和钥匙串
 agent24 os install --dev --yes <你的仓库>/pkg
-agent24d serve --port 0 > $W/daemon.log 2>&1 & echo $! > $W/daemon.pid; sleep 3
+agent24d serve --port 0 --auth-mode legacy-single-token > $W/daemon.log 2>&1 & echo $! > $W/daemon.pid; sleep 3
 agent24 os list                        # 看到 notes、mounted 和开发标记
 PORT=$(jq -r .port $W/.agent24/daemon.json); A="Authorization: Bearer $(jq -r .token $W/.agent24/daemon.json)"
 U=http://127.0.0.1:$PORT/api/v1/notes
@@ -123,7 +123,7 @@ curl -s -H "$A" http://127.0.0.1:$PORT/api/v1/os | jq '.modules[] | select(.name
 kill $(cat $W/daemon.pid)              # 结束：只停自己这个 PID，再删 $W
 ```
 
-预期结果：`os list` 显示 `notes  0.1.0  [mounted]  [开发模式·未签名]`（第一次请求前下面一行是 `standby`，模块用到才启动）；第一次读返回 `[]`，写返回 `200`，再读返回 `["第一条"]`；`/api/v1/os` 里能看到 `"dev":true` 和三项 `operations`。模块数据在 `$W/.agent24/os/notes/`，模块的 stderr 会进 `$W/daemon.log`，出错先看这里。隔离内核是旧令牌模式：`write` 不需要委托，`confirm` 一律 403 `elevation_unavailable`。App 的后台服务是 capabilities 模式，`daemon.json` 里没有令牌，上面的 `curl` 只能对隔离内核用。在 App 上，`write` 要先 `agent24 os delegate notes`，`confirm` 会弹确认框。
+预期结果：`os list` 显示 `notes  0.1.0  [mounted]  [开发模式·未签名]`（第一次请求前下面一行是 `standby`，模块用到才启动）；第一次读返回 `[]`，写返回 `200`，再读返回 `["第一条"]`；`/api/v1/os` 里能看到 `"dev":true` 和三项 `operations`。模块数据在 `$W/.agent24/os/notes/`，模块的 stderr 会进 `$W/daemon.log`，出错先看这里。隔离内核是旧令牌模式：`write` 不需要委托，`confirm` 一律 403 `elevation_unavailable`。旧令牌模式要显式写 `--auth-mode legacy-single-token`，内核启动时在 `daemon.log` 里打一行「只供测试」的提示；不写时 `agent24d serve` 默认是 capabilities + 登记口的服务模式，`daemon.json` 里没有令牌。App 的后台服务是 capabilities 模式，`daemon.json` 里没有令牌，上面的 `curl` 只能对隔离内核用。在 App 上，`write` 要先 `agent24 os delegate notes`，`confirm` 会弹确认框。
 
 ## 8. 正式分发：签名
 
@@ -144,7 +144,7 @@ kill $(cat $W/daemon.pid)              # 结束：只停自己这个 PID，再�
 | `source package rejected: signature_invalid: bin/notes (requires Developer ID and Hardened Runtime)` | 没加 `--dev`，或正式包签名不符 | 开发加 `--dev`；分发见第 8 节 |
 | `开发模式安装需要确认：非交互环境请加 --yes` | 脚本里没有终端可确认 | 加 `--yes` |
 | `a domain OS named "notes" is already installed; uninstall it first` | 重复安装 | `agent24 os uninstall notes` 再装 |
-| ``daemon not running; start it with `agent24 daemon start`.`` | 当前 `HOME` 下没有运行中的内核 | 隔离环境用 `agent24d serve --port 0`，并确认 `HOME` 和起内核时一样 |
+| ``daemon not running; start it with `agent24 daemon start`.`` | 当前 `HOME` 下没有运行中的内核 | 隔离环境用 `agent24d serve --port 0 --auth-mode legacy-single-token`，并确认 `HOME` 和起内核时一样 |
 | `os list` 里 `[refused]`、`signature_rejected: signature_rejected` | 用了预留名字，开发模式不放行 | 改 `name` |
 | 请求返回 `module_not_ready` `exited (the module exited with code 1)`；日志里 `Error: ManifestCheck(InvalidYaml { origin: "embedded" })` | SDK 标签太旧，不认识清单里的字段 | 换成与 Agent24 版本相同的标签（第 3 节） |
 | 日志里 `Error: ManifestCheck(Mismatch { keys: ... })` | 包里的清单和编进程序的不一致 | 重新构建，再从第 4 节打包 |

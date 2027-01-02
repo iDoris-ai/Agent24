@@ -955,7 +955,9 @@ fn start_failure(line: &serde_json::Value) -> SpawnError {
 async fn spawn_daemon(ephemeral: bool) -> Result<(DaemonState, tokio::process::Child), SpawnError> {
     let bin = agent24d_binary();
     let mut cmd = tokio::process::Command::new(&bin);
-    let mut args = vec!["serve", "--port", "0"];
+    // Explicit: `serve` now defaults to capability mode with the enrolment
+    // endpoint, and an --ephemeral daemon must name its mode.
+    let mut args = vec!["serve", "--port", "0", "--auth-mode", "legacy-single-token"];
     if ephemeral {
         // Private instance: no singleton lock, no discovery file
         args.push("--ephemeral");

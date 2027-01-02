@@ -101,7 +101,7 @@ impl Daemon {
         let mut child = signature_command::clear_command(agent24d_bin())
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", home)
-            .args(["serve", "--port", "0"])
+            .args(["serve", "--port", "0", "--auth-mode", "legacy-single-token"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

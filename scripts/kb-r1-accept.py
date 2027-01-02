@@ -287,6 +287,8 @@ class SpawnedDaemon:
         args = [os.path.join(bin_dir, "agent24d"), "serve", "--port", "0"]
         if capabilities:
             args += ["--auth-mode", "capabilities", "--host-bootstrap-stdio"]
+        else:
+            args += ["--auth-mode", "legacy-single-token"]
         self.proc = subprocess.Popen(
             args, stdin=subprocess.PIPE if capabilities else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=self.log, env=env_for(data), cwd=data)

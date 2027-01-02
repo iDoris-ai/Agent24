@@ -59,7 +59,7 @@ main 基线的预览包再打开它会报 `migration N was previously applied bu
 AGENT24_DATA_DIR="$HOME/.agent24-preview" /Applications/Agent24.app/Contents/MacOS/Agent24
 
 # 或者只跑 daemon / CLI
-AGENT24_DATA_DIR=/tmp/a24-x agent24d serve
+AGENT24_DATA_DIR=/tmp/a24-x agent24d serve --auth-mode legacy-single-token   # 旧令牌、只供测试；不写默认是登记口服务模式
 AGENT24_DATA_DIR=/tmp/a24-x agent24 daemon status
 ```
 

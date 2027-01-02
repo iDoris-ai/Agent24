@@ -112,6 +112,7 @@ fn wait_exit(d: &mut Daemon) -> std::process::ExitStatus {
 
 const SERVICE: &[&str] = &["--auth-mode", "capabilities", "--enroll-endpoint"];
 const CHILD: &[&str] = &["--auth-mode", "capabilities", "--host-bootstrap-stdio"];
+const LEGACY: &[&str] = &["--auth-mode", "legacy-single-token"];
 
 /// Nothing a business daemon creates may exist: no database, no workspace,
 /// no hardware snapshot, no OS tree.
@@ -179,7 +180,7 @@ fn host_child_mode_sends_docked_on_the_pipe_without_a_token() {
 #[test]
 fn legacy_mode_docks_without_an_enrolment_endpoint() {
     let (_root, data) = data_dir(true);
-    let d = start(&data, true, &[]);
+    let d = start(&data, true, LEGACY);
     assert_eq!(d.line["type"], "docked");
     assert!(d.line["enroll_endpoint"].is_null());
     assert!(!data.join("enroll.sock").exists());
@@ -192,7 +193,7 @@ fn legacy_mode_docks_without_an_enrolment_endpoint() {
 #[test]
 fn guard_off_starts_normally_even_with_a_marker() {
     let (_root, data) = data_dir(true);
-    let d = start(&data, false, &[]);
+    let d = start(&data, false, LEGACY);
     assert_eq!(d.line["type"], "ready");
     assert!(data.join("agent24.db").exists());
 }
