@@ -21,7 +21,10 @@ impl Fixture {
         std::fs::write(src.join("domain-os.yml"), "name: notes\nversion: '1.0.0'\nroute_namespace: /api/v1/notes\nevent_module: notes\ndata_dir: ~/.agent24/os/notes/\nimpl_kind: out_of_process_provider\nmin_daemon_protocol: 5\nspawn:\n  command: bin/run\noperations:\n  - {name: purge, method: DELETE, path: \"/items/{id}\", access: read}\n").unwrap();
         test_support::seal_exit_stub(&src, "bin/run").unwrap();
         let signer = MarketSigner::generate().unwrap();
-        let mut policy = test_support::signature_policy();
+        let mut policy = test_support::signature_policy_with_identity(
+            agent24_os_proc::DEVELOPER_ID_TEAM_ID,
+            "market.notes",
+        );
         policy.market = policy.market.with_test_keys(vec![signer.public_key()]);
         policy.market.record = Some(root.path().join("state").join(market::FILE_NAME));
         let mut entry = signer.entry(&src, 2).unwrap();
@@ -70,6 +73,75 @@ fn cli_accepts_entry_and_refuses_development_combination() {
         ])
         .is_err()
     );
+}
+
+#[cfg(target_os = "macos")]
+async fn assert_market_entry_required(dev: bool) {
+    let mut f = Fixture::new();
+    f.policy.verifier = test_support::signature_policy_with_identity(
+        agent24_os_proc::DEVELOPER_ID_TEAM_ID,
+        "market.other-name",
+    )
+    .verifier;
+    let error = install_package_with_policy(
+        &f.src,
+        &f.packages(),
+        Some(&f.root.path().join("state")),
+        None,
+        dev,
+        None,
+        f.policy.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("market_entry_required"), "{error}");
+    assert!(!f.packages().exists());
+    assert!(!f.policy.market.record.as_ref().unwrap().exists());
+    assert!(
+        !f.root
+            .path()
+            .join("state")
+            .join(agent24_os_packages::dev_installs::FILE_NAME)
+            .exists()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn market_entry_required_for_plain_install() {
+    assert_market_entry_required(false).await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn market_entry_required_for_dev_install() {
+    assert_market_entry_required(true).await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn market_prefix_from_another_trusted_team_does_not_require_entry() {
+    let mut f = Fixture::new();
+    f.policy = test_support::signature_policy_with_identity("ABCDE12345", "market.notes");
+    let trust = f.root.path().join("trusted-teams.json");
+    agent24_os_packages::trusted_teams::update(&trust, "ABCDE12345", true).unwrap();
+    f.policy.trust_file = Some(trust);
+    install_package_with_policy(
+        &f.src,
+        &f.packages(),
+        Some(&f.root.path().join("state")),
+        None,
+        false,
+        None,
+        f.policy.clone(),
+    )
+    .await
+    .unwrap();
+    let scan = discovery::scan_with_policy(&f.packages(), &Default::default(), &f.policy);
+    assert!(scan.refused.is_empty(), "{:?}", scan.refused);
+    assert_eq!(scan.found.len(), 1);
+    assert!(scan.found[0].market.is_none());
+    assert!(!scan.found[0].dev);
 }
 
 #[tokio::test]

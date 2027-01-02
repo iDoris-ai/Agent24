@@ -1734,15 +1734,21 @@ spawn:
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn late_adopt_trusted_team_delete_declared_as_read_needs_delegation() {
-        assert_late_delete_needs_delegation(false).await;
+        assert_late_delete_needs_delegation(false, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn late_adopt_market_delete_missing_permission_needs_delegation() {
-        assert_late_delete_needs_delegation(true).await;
+        assert_late_delete_needs_delegation(true, false).await;
     }
 
-    async fn assert_late_delete_needs_delegation(market: bool) {
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn market_entry_required_for_late_adopt_after_record_removal() {
+        assert_late_delete_needs_delegation(true, true).await;
+    }
+
+    async fn assert_late_delete_needs_delegation(market: bool, remove_entry: bool) {
         use crate::capabilities::first_party::test_peer;
         use crate::enroll_api::EnrollAuthority;
         use agent24_os_packages::test_support;
@@ -1771,12 +1777,24 @@ spawn:
         state.os_signature = test_support::signature_policy();
         let signer = test_support::MarketSigner::generate().unwrap();
         if market {
+            state.os_signature = test_support::signature_policy_with_identity(
+                agent24_os_proc::DEVELOPER_ID_TEAM_ID,
+                "market.latepermissions",
+            );
             state.os_signature.market = state
                 .os_signature
                 .market
                 .with_test_keys(vec![signer.public_key()]);
             state.os_signature.market.record =
                 Some(tmp.path().join(agent24_os_packages::market::FILE_NAME));
+        } else {
+            state.os_signature = test_support::signature_policy_with_identity(
+                "ABCDE12345",
+                "market.latepermissions",
+            );
+            let trust = tmp.path().join("trusted-teams.json");
+            agent24_os_packages::trusted_teams::update(&trust, "ABCDE12345", true).unwrap();
+            state.os_signature.trust_file = Some(trust);
         }
         state.os_spawn = Some(Arc::new(crate::domain::OsSpawn {
             callback_dir: Arc::new(
@@ -1829,6 +1847,9 @@ spawn:
                 &signer.sign(entry).unwrap(),
             )
             .unwrap();
+            if remove_entry {
+                std::fs::remove_file(state.os_signature.market.record.as_ref().unwrap()).unwrap();
+            }
         } else {
             std::fs::rename(&dir, packages.join("latepermissions")).unwrap();
         }
@@ -1840,6 +1861,17 @@ spawn:
             "{}",
         )
         .await;
+        if remove_entry {
+            stop_running(&supervisors).await;
+            assert_eq!(adopt_status, StatusCode::CONFLICT, "{adopted}");
+            assert!(
+                adopted.to_string().contains("market_entry_required"),
+                "{adopted}"
+            );
+            assert!(board.surface_named("latepermissions").is_none());
+            assert!(board.reports(&[]).is_empty());
+            return;
+        }
         let (denied_status, denied) = call(&app, "DELETE", path, Some(&shell), "").await;
         let surface = board.surface_named("latepermissions");
         if let Some(surface) = &surface {

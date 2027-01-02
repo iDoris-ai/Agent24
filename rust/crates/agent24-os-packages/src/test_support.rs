@@ -250,15 +250,26 @@ fn c_quote(value: &str) -> Result<String, String> {
 
 /// Explicit injection for native, ad-hoc signed test fixtures only.
 pub fn signature_policy() -> crate::signature::Policy {
-    struct Accept;
+    signature_policy_with_identity(agent24_os_proc::DEVELOPER_ID_TEAM_ID, "test.stub")
+}
+
+/// Explicit signer metadata for package admission tests; no signing keys on disk.
+pub fn signature_policy_with_identity(team: &str, identifier: &str) -> crate::signature::Policy {
+    struct Accept(String, String);
     impl agent24_components::sign::SignatureVerifier for Accept {
+        fn signing_identity(
+            &self,
+            _: &Path,
+        ) -> Result<(String, String), agent24_components::install::InstallError> {
+            Ok((self.0.clone(), self.1.clone()))
+        }
         fn verify_identity(
             &self,
             _: &Path,
             team: &str,
             identifier: &str,
         ) -> Result<(), agent24_components::install::InstallError> {
-            if team == agent24_os_proc::DEVELOPER_ID_TEAM_ID && identifier.starts_with("market.") {
+            if team == self.0 && identifier.starts_with("market.") {
                 Ok(())
             } else {
                 Err(agent24_components::install::InstallError::SignatureMismatch)
@@ -268,7 +279,7 @@ pub fn signature_policy() -> crate::signature::Policy {
             &self,
             _: &std::path::Path,
         ) -> Result<String, agent24_components::install::InstallError> {
-            Ok(agent24_os_proc::DEVELOPER_ID_TEAM_ID.to_owned())
+            Ok(self.0.clone())
         }
         fn verify(
             &self,
@@ -284,7 +295,10 @@ pub fn signature_policy() -> crate::signature::Policy {
             Ok(())
         }
     }
-    crate::signature::Policy::new(std::sync::Arc::new(Accept), None)
+    crate::signature::Policy::new(
+        std::sync::Arc::new(Accept(team.to_owned(), identifier.to_owned())),
+        None,
+    )
 }
 
 /// An ephemeral Ed25519 signer. The private key is generated in memory per test.

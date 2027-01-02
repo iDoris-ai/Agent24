@@ -71,6 +71,7 @@ pub enum IntegrityError {
     SignatureInvalid {
         path: String,
     },
+    MarketEntryRequired,
     NotarizationFailed {
         path: String,
     },
@@ -141,7 +142,8 @@ impl IntegrityError {
             Self::ManifestInvalid { .. } | Self::NotNativeExecutable { .. } => {
                 Some(IntegrityReason::ManifestInvalid)
             }
-            Self::SignatureInvalid { .. }
+            Self::MarketEntryRequired
+            | Self::SignatureInvalid { .. }
             | Self::NotarizationFailed { .. }
             | Self::UntrustedTeam { .. }
             | Self::SignatureRejected { .. } => Some(IntegrityReason::SignatureRejected),
@@ -157,6 +159,7 @@ impl IntegrityError {
     pub fn public_message(&self) -> String {
         match self {
             Self::Missing => "integrity manifest is missing".to_owned(),
+            Self::MarketEntryRequired => "market_entry_required".to_owned(),
             Self::HashMismatch { path } => format!("hash_mismatch: {path}"),
             Self::ManifestInvalid { detail } => public_detail(detail),
             Self::NotNativeExecutable { path } => format!("not_native_executable: {path}"),
@@ -205,6 +208,7 @@ fn public_detail(detail: &str) -> String {
 impl fmt::Display for IntegrityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MarketEntryRequired => f.write_str("market_entry_required"),
             Self::SignatureInvalid { path } => write!(
                 f,
                 "signature_invalid: {path} (requires Developer ID and Hardened Runtime)"

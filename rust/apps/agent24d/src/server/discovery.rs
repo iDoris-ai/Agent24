@@ -265,6 +265,50 @@ mod dev_install_tests {
     };
     use agent24_os_packages::{dev_installs, signature::Policy};
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn market_entry_required_at_startup_after_record_removal() {
+        use agent24_os_packages::{install, market, test_support};
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("source");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("domain-os.yml"), "name: marketprobe\nversion: '1.0.0'\nroute_namespace: /api/v1/marketprobe\nevent_module: marketprobe\ndata_dir: ~/.agent24/os/marketprobe/\nimpl_kind: out_of_process_provider\nspawn:\n  command: bin/run\n").unwrap();
+        test_support::seal_exit_stub(&src, "bin/run").unwrap();
+        let signer = test_support::MarketSigner::generate().unwrap();
+        let mut policy = test_support::signature_policy_with_identity(
+            agent24_os_proc::DEVELOPER_ID_TEAM_ID,
+            "market.marketprobe",
+        );
+        let record = root.path().join(market::FILE_NAME);
+        policy.market = policy.market.with_test_keys(vec![signer.public_key()]);
+        policy.market.record = Some(record.clone());
+        let raw = signer.sign(signer.entry(&src, 1).unwrap()).unwrap();
+        let packages = root.path().join("packages");
+        install::install_with_entry(&src, &packages, &policy, &raw).unwrap();
+        let discover =
+            || with_discovered_policy(Vec::new(), &packages, &CancellationToken::new(), &policy);
+        let accepted = discover();
+        assert!(accepted.integrity_refusals.is_empty());
+        assert_eq!(accepted.catalogue.len(), 1);
+        let crate::domain::Build::Package(package) = &accepted.catalogue[0].build else {
+            panic!("expected package")
+        };
+        assert_eq!(
+            crate::package_permissions::PermissionTable::for_package(package)
+                .unwrap()
+                .source,
+            Some(agent24_protocol::PackageSource::Market)
+        );
+        std::fs::remove_file(record).unwrap();
+        let restarted = discover();
+        assert!(
+            restarted.catalogue.is_empty(),
+            "missing entry must never reach mount_all"
+        );
+        assert_eq!(restarted.integrity_refusals.len(), 1);
+        assert_eq!(restarted.integrity_refusals[0].why, "market_entry_required");
+    }
+
     struct AdHoc;
     impl SignatureVerifier for AdHoc {
         fn verify_any_signature(&self, _: &std::path::Path) -> Result<(), InstallError> {

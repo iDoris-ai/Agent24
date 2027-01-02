@@ -113,6 +113,11 @@ pub(crate) fn requirement<'a>(
 }
 
 pub trait SignatureVerifier {
+    /// Read the claimed team and identifier together; callers still verify the seal.
+    fn signing_identity(&self, _executable: &Path) -> Result<(String, String), InstallError> {
+        Err(InstallError::SignatureMismatch)
+    }
+
     /// Bind the program to both the Developer ID team and the reviewed identifier.
     fn verify_identity(
         &self,
@@ -229,6 +234,10 @@ const SPCTL: &str = "/usr/sbin/spctl";
 /// The system verifier: `codesign` + `spctl`, on any macOS architecture.
 pub struct Codesign;
 impl SignatureVerifier for Codesign {
+    fn signing_identity(&self, executable: &Path) -> Result<(String, String), InstallError> {
+        CodesignWith(SystemRunner).signing_identity(executable)
+    }
+
     fn verify_identity(
         &self,
         executable: &Path,
@@ -360,6 +369,10 @@ impl<R: CommandRunner> SignatureVerifier for CodesignWith<R> {
     }
 
     fn team_id(&self, executable: &Path) -> Result<String, InstallError> {
+        self.signing_identity(executable).map(|(team, _)| team)
+    }
+
+    fn signing_identity(&self, executable: &Path) -> Result<(String, String), InstallError> {
         let path = executable.to_string_lossy();
         let details = self.0.run(CODESIGN, &["-dv", "--verbose=4", &path])?;
         let teams: Vec<_> = details
@@ -367,8 +380,17 @@ impl<R: CommandRunner> SignatureVerifier for CodesignWith<R> {
             .lines()
             .filter_map(|line| line.strip_prefix("TeamIdentifier="))
             .collect();
-        match teams.as_slice() {
-            [team] if details.success && valid_team_id(team) => Ok((*team).to_owned()),
+        let identifiers: Vec<_> = details
+            .stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("Identifier="))
+            .collect();
+        match (teams.as_slice(), identifiers.as_slice()) {
+            ([team], [identifier])
+                if details.success && valid_team_id(team) && !identifier.is_empty() =>
+            {
+                Ok(((*team).to_owned(), (*identifier).to_owned()))
+            }
             _ => Err(InstallError::SignatureMismatch),
         }
     }

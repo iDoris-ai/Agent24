@@ -493,7 +493,9 @@ fn read_package_with_policy(
         Ok(entry) => entry,
         Err(detail) => return refused_integrity(IntegrityError::CheckFailed { detail }, declared),
     };
-    let policy = &policy.for_package(manifest.name(), &digest);
+    let policy = &policy
+        .for_package(manifest.name(), &digest)
+        .with_market_entry(market.as_ref());
     // Integrity is required. Hash and native-format checks run inside
     // `verify_with_policy` before the signature policy. Cancel is not success
     // and not a hash mismatch: the package stays off `found`.

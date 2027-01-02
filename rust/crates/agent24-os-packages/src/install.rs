@@ -226,21 +226,23 @@ fn install_inner(
     // upgrade uninstalls the old package before this runs. Notarization of a
     // downloaded package is Gatekeeper's own first-run check (jason 11-10).
     let verified = read_manifest(&staging).and_then(|copied| {
-        if let Some(entry) = &market {
+        let pinned = if let Some(entry) = &market {
             entry
                 .verify_package(&staging, policy)
                 .map_err(InstallError::Source)?;
+            None
         } else {
             policy
                 .market
                 .pinned(copied.name(), &staging, policy)
-                .map_err(InstallError::Source)?;
-        }
+                .map_err(InstallError::Source)?
+        };
+        let policy = policy.with_market_entry(market.as_ref().or(pinned.as_ref()));
         crate::package_integrity::verify_with_policy(
             &staging,
             &copied,
             &tokio_util::sync::CancellationToken::new(),
-            policy,
+            &policy,
             agent24_components::sign::VerifyMode::AtRest,
         )
         .map_err(|error| InstallError::Source(error.to_string()))
