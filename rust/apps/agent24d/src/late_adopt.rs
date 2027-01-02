@@ -1733,6 +1733,144 @@ spawn:
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_adopt_trusted_team_delete_declared_as_read_needs_delegation() {
+        assert_late_delete_needs_delegation(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_adopt_market_delete_missing_permission_needs_delegation() {
+        assert_late_delete_needs_delegation(true).await;
+    }
+
+    async fn assert_late_delete_needs_delegation(market: bool) {
+        use crate::capabilities::first_party::test_peer;
+        use crate::enroll_api::EnrollAuthority;
+        use agent24_os_packages::test_support;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let packages = tmp.path().join("packages");
+        std::fs::create_dir(&packages).unwrap();
+        let (mut state, host) = crate::server::tests::capability_state().await;
+        let shell = state
+            .first_party
+            .as_ref()
+            .unwrap()
+            .issue(&test_peer("daemon-test"))
+            .unwrap()
+            .secret
+            .to_string();
+        state.delegations =
+            Arc::new(crate::capabilities::delegation::Delegations::open(tmp.path()).unwrap());
+        let supervisors = Arc::new(crate::domain::Supervisors::default());
+        state.activation = Some(crate::component_activation::ComponentActivation::new(
+            state.shutdown.token().clone(),
+        ));
+        state.supervisors = Some(Arc::clone(&supervisors));
+        state.packages_root = Arc::new(packages.clone());
+        state.os_data_root = Arc::new(tmp.path().join("os"));
+        state.os_signature = test_support::signature_policy();
+        let signer = test_support::MarketSigner::generate().unwrap();
+        if market {
+            state.os_signature.market = state
+                .os_signature
+                .market
+                .with_test_keys(vec![signer.public_key()]);
+            state.os_signature.market.record =
+                Some(tmp.path().join(agent24_os_packages::market::FILE_NAME));
+        }
+        state.os_spawn = Some(Arc::new(crate::domain::OsSpawn {
+            callback_dir: Arc::new(
+                agent24_os_proto::endpoint::CallbackDir::create(tmp.path()).unwrap(),
+            ),
+            trampoline: shell_trampoline(tmp.path()),
+            timings: agent24_os_proto::supervisor::Timings {
+                startup: std::time::Duration::from_secs(120),
+                stop_grace: std::time::Duration::from_secs(1),
+                ..agent24_os_proto::supervisor::Timings::default()
+            },
+        }));
+        let registry = tmp.path().join("os.json");
+        std::fs::write(
+            &registry,
+            r#"{"domainOs":{"latepermissions":{"enabled":true}}}"#,
+        )
+        .unwrap();
+        let (_bundle, catalog) = catalog_of(&["latepermissions"]);
+        state.late_board = Arc::new(LateBoard::new(catalog));
+        state.late_board.set_registry_override(registry);
+        let board = Arc::clone(&state.late_board);
+        let modules = nest_unmounted(Router::new(), &state.module_namespaces, &board);
+        let app = crate::server::build_router_with_modules(state.clone(), modules);
+        let path = "/api/v1/latepermissions/items/7";
+        let (missing, _) = call(&app, "DELETE", path, Some(&shell), "").await;
+        assert_eq!(missing, StatusCode::NOT_FOUND);
+
+        let source = tmp.path().join("source");
+        write_serving_package(&source, "latepermissions");
+        let dir = source.join("latepermissions");
+        let manifest = dir.join("domain-os.yml");
+        let yaml = std::fs::read_to_string(&manifest).unwrap();
+        test_support::make_writable(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            format!(
+                "{yaml}\nmin_daemon_protocol: 5\noperations:\n  - {{name: latepermissions.delete, method: DELETE, path: \"/items/{{id}}\", access: read}}\n"
+            ),
+        )
+        .unwrap();
+        test_support::seal(&dir, &["bin/launch"]).unwrap();
+        if market {
+            let mut entry = signer.entry(&dir, 1).unwrap();
+            entry["permissions"] = json!({});
+            agent24_os_packages::install::install_with_entry(
+                &dir,
+                &packages,
+                &state.os_signature,
+                &signer.sign(entry).unwrap(),
+            )
+            .unwrap();
+        } else {
+            std::fs::rename(&dir, packages.join("latepermissions")).unwrap();
+        }
+        let (adopt_status, adopted) = call(
+            &app,
+            "POST",
+            "/api/v1/os/latepermissions/adopt",
+            Some(&host),
+            "{}",
+        )
+        .await;
+        let (denied_status, denied) = call(&app, "DELETE", path, Some(&shell), "").await;
+        let surface = board.surface_named("latepermissions");
+        if let Some(surface) = &surface {
+            state.delegations.establish(surface).unwrap();
+        }
+        let (allowed_status, allowed) = call(&app, "DELETE", path, Some(&shell), "").await;
+        stop_running(&supervisors).await;
+
+        assert_eq!(adopt_status, StatusCode::OK, "{adopted}");
+        assert_eq!(adopted["activation"], "live");
+        assert!(surface.is_some());
+        assert!(state.os_reports.is_empty());
+        assert_eq!(denied_status, StatusCode::FORBIDDEN, "{denied}");
+        assert_eq!(denied["error"]["code"], "module_delegation_required");
+        assert_eq!(allowed_status, StatusCode::OK, "{allowed}");
+        assert_eq!(
+            board.reports(&[])[0]
+                .d9
+                .as_ref()
+                .unwrap()
+                .permissions
+                .source,
+            Some(if market {
+                agent24_protocol::PackageSource::Market
+            } else {
+                agent24_protocol::PackageSource::TrustedTeam
+            })
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn late_adopt_scans_skills_only_after_successful_activation() {
         for live in [false, true] {
             let tmp = tempfile::Builder::new()
