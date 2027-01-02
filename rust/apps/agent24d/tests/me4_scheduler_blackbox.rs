@@ -456,7 +456,7 @@ fn start(home: &Path) -> Daemon {
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home)
         .env("A24_SCHEDULER_TICK_SECS", "1")
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", "0", "--auth-mode", "legacy-single-token"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

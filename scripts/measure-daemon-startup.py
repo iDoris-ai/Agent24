@@ -47,7 +47,7 @@ def sample(daemon, root, env, names):
         start = time.monotonic()
         def elapsed():
             return round(1000 * (time.monotonic() - start), 1)
-        process = subprocess.Popen([daemon, "serve", "--port", "0", "--ready-omit-token"],
+        process = subprocess.Popen([daemon, "serve", "--port", "0", "--auth-mode", "legacy-single-token", "--ready-omit-token"],
                                    env=env, stdout=subprocess.PIPE, stderr=log)
         try:
             if not select.select([process.stdout], [], [], 30)[0]:

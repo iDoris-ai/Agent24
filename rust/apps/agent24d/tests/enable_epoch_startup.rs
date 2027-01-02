@@ -38,7 +38,7 @@ fn start_and_stop(home: &Path) {
     let mut daemon = signature_command::clear_command(env!("CARGO_BIN_EXE_agent24d"))
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home)
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", "0", "--auth-mode", "legacy-single-token"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

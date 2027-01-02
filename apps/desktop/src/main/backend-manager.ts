@@ -541,7 +541,8 @@ function defaultSpawnProcess(kind: BackendKind, authMode: DaemonAuthMode, packag
         env: daemonChildEnv(),
       })
     }
-    return spawn(bin, ['serve', '--port', '0'], {
+    // Explicit: without --auth-mode, `serve` is a capability service daemon.
+    return spawn(bin, ['serve', '--port', '0', '--auth-mode', 'legacy-single-token'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: daemonChildEnv(),
     })

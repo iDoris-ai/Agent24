@@ -567,7 +567,7 @@ fn start(home: &Path, omlx_url: &str, ollama_url: &str, extra_env: &[(&str, &str
         cmd.env(k, v);
     }
     let mut child = cmd
-        .args(["serve", "--port", "0"])
+        .args(["serve", "--port", "0", "--auth-mode", "legacy-single-token"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
