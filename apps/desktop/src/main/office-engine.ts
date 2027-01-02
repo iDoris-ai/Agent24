@@ -25,17 +25,21 @@ export interface PinnedFile { url: string; sha256: string; size: number }
 
 const LO_BASE = `https://download.documentfoundation.org/libreoffice/stable/${LIBREOFFICE_VERSION}/mac`
 
-/** The DMG by CPU (`process.arch`). */
+/**
+ * The DMG by CPU (`process.arch`). Upstream re-published 26.8.3 on
+ * 2026-11-28 (build 26.8.3.1) under the same file names; these are the
+ * digests of those files, as listed in upstream's own `.sha256` files.
+ */
 export const LIBREOFFICE_DMG: Record<'arm64' | 'x64', PinnedFile> = {
   arm64: {
     url: `${LO_BASE}/aarch64/LibreOffice_${LIBREOFFICE_VERSION}_MacOS_aarch64.dmg`,
-    sha256: 'de943203795e5057785f65515063e2db5eb60b0bb6d8e2534fec59e5cc5fb988',
-    size: 299_927_705,
+    sha256: '66524a2350123ab7dfd48c76be86f3e8e371fb2e2acb606cd0e734e9aa455454',
+    size: 300_731_117,
   },
   x64: {
     url: `${LO_BASE}/x86_64/LibreOffice_${LIBREOFFICE_VERSION}_MacOS_x86-64.dmg`,
-    sha256: 'bb3c35d628780510915ad9e759d7ed898094d7985d01b2181bd1d4ecd94fd159',
-    size: 0, // unknown until downloaded: the sha256 is what is checked
+    sha256: 'b9d0061af6f447c2aa3a866a11a77d66e56fe1b7cbd7020442ade7a92a3a6f6b',
+    size: 309_964_250,
   },
 }
 
