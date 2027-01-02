@@ -10,6 +10,7 @@ use agent24_components::sign::{CodesignWith, CommandRunner, SystemRunner, team_r
 use agent24_os_proto::manifest::{
     manifest_digest, manifest_semantic_digest, read_published_manifest,
 };
+use agent24_os_proto::sandbox::SandboxGrants;
 use serde::Deserialize;
 
 const FIRST_PARTY_PACKAGES_JSON: &str = include_str!("../../../../locks/first-party-packages.json");
@@ -22,6 +23,7 @@ pub(crate) struct FirstPartyPackage {
     /// YAML layout and top-level `integrity` may change during installation.
     pub manifest_digests: Vec<String>,
     pub signing_identifier: String,
+    pub sandbox: SandboxGrants,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -42,12 +44,14 @@ struct RawPackage {
     name: String,
     manifest_digests: Vec<String>,
     signing_identifier: String,
+    #[serde(default)]
+    sandbox: SandboxGrants,
 }
 
 /// Parse a first-party list. A repeated `name` is an error.
 ///
 /// # Errors
-/// Invalid JSON, duplicate names, invalid digests or blank signing identifiers.
+/// Invalid JSON, duplicate names, invalid digests, blank signing identifiers or invalid sandbox grants.
 pub(crate) fn parse_first_party_packages(
     json: &str,
 ) -> Result<Vec<FirstPartyPackage>, FirstPartyListError> {
@@ -75,6 +79,7 @@ pub(crate) fn parse_first_party_packages(
             name: row.name,
             manifest_digests: row.manifest_digests,
             signing_identifier: row.signing_identifier,
+            sandbox: row.sandbox,
         });
     }
     Ok(packages)
@@ -107,9 +112,19 @@ impl crate::domain::Package {
         &self,
         codesign: Option<impl CommandRunner>,
     ) -> Option<&agent24_domain::SpawnCommand> {
+        self.first_party_identity_in(first_party_packages(), codesign)
+    }
+
+    pub(crate) fn first_party_identity_in(
+        &self,
+        packages: &[FirstPartyPackage],
+        codesign: Option<impl CommandRunner>,
+    ) -> Option<&agent24_domain::SpawnCommand> {
         self.first_party
             .get_or_init(|| {
-                let row = first_party_package(self.manifest.name())?;
+                let row = packages
+                    .iter()
+                    .find(|row| row.name == self.manifest.name())?;
                 // Bind this read to discovery's exact handshake bytes before
                 // comparing the semantic digest with the compiled list.
                 let bytes = read_published_manifest(&self.dir.join("domain-os.yml")).ok()??;
@@ -171,6 +186,30 @@ mod tests {
             "manifest_digests": [manifest_semantic_digest(b"name: sample").unwrap()],
             "signing_identifier": "sample.id",
         })
+    }
+
+    #[test]
+    fn compiled_sandbox_declarations_are_valid() {
+        let rows: Vec<serde_json::Value> = serde_json::from_str(FIRST_PARTY_PACKAGES_JSON).unwrap();
+        for row in rows {
+            if let Some(entries) = row.get("sandbox") {
+                serde_json::from_value::<SandboxGrants>(entries.clone())
+                    .unwrap_or_else(|err| panic!("invalid sandbox for {}: {err}", row["name"]));
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_sandbox_declarations() {
+        for entries in [
+            serde_json::json!(["mach:unknown"]),
+            serde_json::json!(["mach:audio", "mach:audio"]),
+            serde_json::json!(["exec:data/../tool"]),
+        ] {
+            let mut sample = row();
+            sample["sandbox"] = entries;
+            assert!(parse_first_party_packages(&serde_json::json!([sample]).to_string()).is_err());
+        }
     }
 
     #[test]

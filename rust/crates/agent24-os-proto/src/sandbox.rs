@@ -556,6 +556,20 @@ mod tests {
     }
 
     #[test]
+    fn merging_reviewed_declarations_keeps_each_grant_once() {
+        let mut catalog = grants(&["mach:frameworks", "exec:data/bin/", "office_pipe"]);
+        let list = grants(&[
+            "mach:frameworks",
+            "mach:audio",
+            "exec:data/bin/",
+            "exec-system:os-version",
+            "office_pipe",
+        ]);
+        catalog.union_with(&list);
+        assert_eq!(catalog, list);
+    }
+
+    #[test]
     fn audio_player_needs_only_base_frameworks_and_audio() {
         let t = tempfile::tempdir().unwrap();
         let text = profile(t.path(), &grants(&["mach:frameworks", "mach:audio"]));

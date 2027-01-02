@@ -1,4 +1,4 @@
-//! Only the host's reviewed catalog is deserialized into these grants.
+//! Sandbox declarations from the host's reviewed catalogs and first-party list.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -46,6 +46,22 @@ pub struct SandboxGrants {
     pub write_rules: Vec<WriteRule>,
     #[cfg(test)]
     pub(crate) fixture_programs: &'static [&'static str],
+}
+
+impl SandboxGrants {
+    /// Combine independently validated declarations, preserving their order.
+    pub fn union_with(&mut self, other: &Self) {
+        fn extend_unique<T: Clone + PartialEq>(target: &mut Vec<T>, source: &[T]) {
+            for entry in source {
+                if !target.contains(entry) {
+                    target.push(entry.clone());
+                }
+            }
+        }
+        extend_unique(&mut self.exec_roots, &other.exec_roots);
+        extend_unique(&mut self.mach_groups, &other.mach_groups);
+        extend_unique(&mut self.write_rules, &other.write_rules);
+    }
 }
 
 impl TryFrom<Vec<String>> for SandboxGrants {

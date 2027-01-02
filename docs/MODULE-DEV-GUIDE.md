@@ -40,7 +40,7 @@ operations:
 
 默认只允许运行模块程序本身和包目录内的程序。能读系统文件不代表能执行它们，例如模块不能直接运行 `/bin/sh`。可以 `fork`，子进程继承同一份规则。查询系统服务（`mach-lookup`）默认只开放 `base` 组。
 
-只有宿主验证通过的第一方包能获得额外授权。宿主从编入内核的 `component.json` 读取 `sandbox` 字符串列表。不要把它写进 `domain-os.yml`。随安装包提交的声明不会生效，第三方包和普通开发包使用默认规则。
+只有宿主验证通过的第一方包能获得额外授权。宿主从编入内核的 `component.json` 读取 `sandbox` 字符串列表。没有编入 `component.json` 的第一方包可在 [第一方名单](../locks/first-party-packages.json) 的对应条目中按相同格式声明 `sandbox`，两处都有声明时合并去重。不要把它写进 `domain-os.yml`。随安装包提交的声明不会生效，第三方包和普通开发包使用默认规则。
 
 ```json
 {

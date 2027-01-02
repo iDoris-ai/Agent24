@@ -11,6 +11,7 @@
     "manifest_digests": [
       "sha256:db9fd8634d1759650aa4b74543e8a957a64dafd0b8fc7a6bfc5c3e037a10c3ef"
     ],
-    "signing_identifier": "sin90"
+    "signing_identifier": "sin90",
+    "sandbox": ["mach:frameworks", "mach:audio"]
   }
 ]

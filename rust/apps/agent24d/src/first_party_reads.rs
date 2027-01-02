@@ -18,7 +18,12 @@ pub(crate) fn verified_host_grants(
     if package.first_party_identity().is_none() {
         return Ok(crate::component_routes::HostGrants::default());
     }
-    crate::component_routes::compiled_host_grants(package.manifest.name(), &package.dir)
+    let name = package.manifest.name();
+    let mut grants = crate::component_routes::compiled_host_grants(name, &package.dir)?;
+    if let Some(row) = crate::first_party_packages::first_party_package(name) {
+        grants.sandbox.union_with(&row.sandbox);
+    }
+    Ok(grants)
 }
 
 fn reads_of(
@@ -101,6 +106,46 @@ mod tests {
             crate::component_routes::HostGrants::default()
         );
         assert!(for_package(package).is_empty());
+    }
+
+    #[test]
+    fn listed_package_without_catalog_gets_sandbox_only_after_verification() {
+        let row = crate::first_party_packages::first_party_packages()
+            .iter()
+            .find(|row| crate::component_manifest::package_catalog_text(&row.name).is_none())
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let yaml = format!(
+            "name: {0}\nversion: \"1\"\nroute_namespace: /api/v1/{0}\nevent_module: {0}\n\
+             data_dir: ~/.agent24/os/{0}/\nimpl_kind: out_of_process_provider\n\
+             kernel_capabilities: []\nspawn: {{command: bin/player}}\n",
+            row.name
+        );
+        // The external manifest isn't bundled here. Pin the fixture's digest
+        // while retaining the compiled row's identifier and grants.
+        let mut fixture = row.clone();
+        fixture.manifest_digests =
+            vec![agent24_os_proto::manifest::manifest_semantic_digest(yaml.as_bytes()).unwrap()];
+        let list = [fixture];
+        let p = package(root.path(), &yaml);
+        let signer = Signed {
+            identifier: &row.signing_identifier,
+            ..signed(&p)
+        };
+        assert!(p.first_party_identity_in(&list, Some(signer)).is_some());
+        let grants = verified_host_grants(&p).unwrap();
+        assert_eq!(grants.sandbox.mach_groups, ["frameworks", "audio"]);
+        assert!(grants.sandbox.exec_roots.is_empty());
+        assert!(grants.sandbox.write_rules.is_empty());
+        assert!(grants.reads.is_none());
+
+        let other = package(root.path(), &yaml);
+        let wrong = Signed {
+            identifier: "other",
+            ..signed(&other)
+        };
+        assert!(other.first_party_identity_in(&list, Some(wrong)).is_none());
+        denied(&other);
     }
 
     #[test]
@@ -232,8 +277,7 @@ mod tests {
                 .unwrap(),
             crate::component_routes::HostGrants::default()
         );
-        // A package without a compiled-in catalog gets nothing, whatever its
-        // own manifest says.
+        // A missing catalog contributes no grants.
         assert_eq!(
             crate::component_routes::compiled_host_grants("notes", Path::new("/p/notes")).unwrap(),
             crate::component_routes::HostGrants::default()
