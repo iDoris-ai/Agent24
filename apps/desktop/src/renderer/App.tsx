@@ -161,6 +161,7 @@ function AppShell({ backendReady, startup }: {
   })
   // Domain-OS modules actually mounted (state==='mounted') in the daemon (`GET /api/v1/os`) — the Home card.
   const [osModuleCount, setOsModuleCount] = useState(0)
+  const [bundledResourcesMissing, setBundledResourcesMissing] = useState(false)
   const [daemonDefaultModel, setDaemonDefaultModel] = useState<string | null>(null)
   const [backendPort, setBackendPort] = useState<number | null>(null)
   // Where pages put what goes in the side columns (components/Columns.tsx).
@@ -253,7 +254,11 @@ function AppShell({ backendReady, startup }: {
             sawOk = true
             setStartupFailure(null)
             void listOsModules()
-              .then((l) => { if (!disposed) setOsModuleCount(Array.isArray(l.modules) ? l.modules.filter((m) => m.state === 'mounted').length : 0) })
+              .then((list) => {
+                if (disposed) return
+                setOsModuleCount(Array.isArray(list.modules) ? list.modules.filter((m) => m.state === 'mounted').length : 0)
+                setBundledResourcesMissing(list.bundled_resources?.state === 'missing')
+              })
               .catch(() => { /* keep the last count */ })
             // FU-93: show the daemon's real port, not a hardcoded guess.
             void window.agent24.backendEndpoint().then((e) => { if (!disposed) setBackendPort(e?.port ?? null) })
@@ -398,6 +403,9 @@ function AppShell({ backendReady, startup }: {
           )}
         </div>
 
+        {backendReady && page === 'home' && backendOk && bundledResourcesMissing && (
+          <Notice tone="warning" role="status">{t('modules.resourcesMissing')}</Notice>
+        )}
         {backendReady && modulesPending && (
           <Notice role="status" action={
             <Button type="button" size="sm" disabled={updatingModules} onClick={() => { void updateModules() }}>{t('modules.update')}</Button>

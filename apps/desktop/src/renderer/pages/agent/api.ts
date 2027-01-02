@@ -248,6 +248,7 @@ export interface DomainOsView {
 
 export interface DomainOsList {
   modules: DomainOsView[]
+  bundled_resources?: components['schemas']['BundledResources']
   /** A problem with the registry itself, not with any one module. */
   registry_error?: string | null
 }

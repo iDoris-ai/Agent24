@@ -29,14 +29,6 @@ pub async fn serve(
             &cancel,
         )?;
     let _singleton = serve_steps::acquire_singleton(ephemeral)?;
-    if mode == StartupMode::Service
-        && agent24_os_packages::bundled::installer_resources_dir().is_none()
-    {
-        tracing::warn!(
-            "App resources not found. Bundled modules will not be recognized as first-party. \
-             Reinstall the service from the desktop app."
-        );
-    }
     let mut phases = serve_steps::start_phase("run_marker_and_credentials", startup);
     let (evidence, marker) = serve_steps::install_run_marker(ephemeral, &mut config_warnings);
     let (daemon_generation, token, capability_store, product_host_token) =
@@ -120,6 +112,16 @@ pub async fn serve(
         ephemeral,
     )
     .await?;
+    if state.late_board.bundled_resources().state
+        == agent24_protocol::BundledResourcesState::Missing
+    {
+        const MESSAGE: &str = "App resources not found. Bundled modules will not install or update automatically. Reinstall the service from the desktop app.";
+        if mode == StartupMode::Service {
+            tracing::error!("{MESSAGE}");
+        } else {
+            tracing::warn!("{MESSAGE}");
+        }
+    }
     state.module_tool_runtime = Some(Arc::clone(&module_tool_runtime));
     phases.phase("durable_recovery");
     let os_config = serve_steps::recover_durable_runs(

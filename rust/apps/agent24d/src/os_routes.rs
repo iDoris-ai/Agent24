@@ -380,6 +380,7 @@ pub(crate) fn render_at(state: &AppState, path: Option<std::path::PathBuf>) -> R
         .collect();
     Json(DomainOsList {
         modules,
+        bundled_resources: Some(state.late_board.bundled_resources().clone()),
         registry_error,
     })
     .into_response()
@@ -2440,6 +2441,7 @@ mod tests {
     #[tokio::test]
     async fn rendered_os_list_matches_the_openapi_contract_fixture() {
         let (mut st, _dir, path) = t8_state().await;
+        st.late_board = std::sync::Arc::new(crate::late_adopt::LateBoard::new(Default::default()));
         let mut module = report("sin90", MountOutcome::Mounted);
         module.resources = ResourceStatus::MissingModels(vec!["ornith-9b".to_owned()]);
         st.os_reports = std::sync::Arc::new(vec![module]);

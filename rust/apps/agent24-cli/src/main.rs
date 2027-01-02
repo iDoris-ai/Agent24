@@ -337,7 +337,10 @@ enum OsAction {
     /// List trusted teams; the built-in team is marked and cannot be removed
     TrustedTeams,
     /// Show every domain OS the daemon knows about, and what it did with each
-    List,
+    List {
+        #[arg(long)]
+        json: bool,
+    },
     // `Disable`'s line EXPIRED with SUP-5: the daemon's disable path now drains
     // and stops a running out-of-process module at once, so that line says so,
     // and keeps "the next daemon start" only for a compiled-in module, which
@@ -3080,7 +3083,7 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
                 "daemon not running; start it with `agent24 daemon start`.\n  {}",
                 offline_hint(&path, &action)
             );
-            if matches!(action, OsAction::List) {
+            if matches!(action, OsAction::List { json: false }) {
                 println!("{hint}");
                 return Ok(());
             }
@@ -3103,7 +3106,7 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
             &ep,
             client().get(format!("{}/api/v1/os/trusted-teams", ep.base)),
         ),
-        OsAction::List => bearer(&ep, client().get(format!("{}/api/v1/os", ep.base))),
+        OsAction::List { .. } => bearer(&ep, client().get(format!("{}/api/v1/os", ep.base))),
         OsAction::Enable { name } | OsAction::Disable { name } => {
             let enabled = matches!(action, OsAction::Enable { .. });
             bearer(&ep, client().patch(format!("{}/api/v1/os/{name}", ep.base)))
@@ -3112,7 +3115,10 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
     };
     let out = match req.timeout(Duration::from_secs(10)).send().await {
         Ok(res) if res.status().is_success() => {
-            if matches!(action, OsAction::TrustedTeams) {
+            if matches!(action, OsAction::List { json: true }) {
+                let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+                println!("{body}");
+            } else if matches!(action, OsAction::TrustedTeams) {
                 let body: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
                 for team in body["teams"]
                     .as_array()
@@ -3132,6 +3138,15 @@ async fn cmd_os(action: OsAction) -> Result<(), String> {
                 let body: agent24_protocol::DomainOsList =
                     res.json().await.map_err(|e| e.to_string())?;
                 print_os(&body);
+                if matches!(action, OsAction::List { .. })
+                    && body.bundled_resources.is_some_and(|resources| {
+                        resources.state == agent24_protocol::BundledResourcesState::Missing
+                    })
+                {
+                    eprintln!(
+                        "找不到 App 随包目录，随包模块不会自动安装或升级；请从 App 里重新安装后台服务"
+                    );
+                }
             }
             Ok(())
         }
@@ -4378,7 +4393,7 @@ fn offline_hint(path: &str, action: &OsAction) -> String {
             "start the daemon to manage trusted teams".to_owned()
         }
         OsAction::Consent { .. } => "start the daemon, then run `agent24 os consent`".to_owned(),
-        OsAction::List => format!("read {path} to see what is configured"),
+        OsAction::List { .. } => format!("read {path} to see what is configured"),
         OsAction::Enable { name } | OsAction::Disable { name } => {
             let key = serde_json::to_string(name).unwrap_or_else(|_| "\"?\"".to_owned());
             let enabled = matches!(action, OsAction::Enable { .. });
@@ -6197,7 +6212,7 @@ mod tests {
 
     #[test]
     fn the_list_hint_only_suggests_reading() {
-        let h = offline_hint("/p/os.json", &OsAction::List);
+        let h = offline_hint("/p/os.json", &OsAction::List { json: false });
         assert!(h.contains("read /p/os.json"), "{h}");
         assert!(
             !h.contains("enabled"),
