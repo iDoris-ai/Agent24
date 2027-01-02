@@ -76,17 +76,12 @@ impl SystemAuthPresence {
             .and_then(|exe| exe.canonicalize().ok())
             .and_then(|exe| exe.parent().map(|dir| dir.join(HELPER)))
             .filter(|path| path.is_file());
-        Self {
-            helper,
-            timeout: TIMEOUT,
-            busy: AtomicBool::new(false),
-        }
+        Self::with_helper(helper, TIMEOUT)
     }
 
-    #[cfg(test)]
-    fn with_helper(helper: PathBuf, timeout: Duration) -> Self {
+    fn with_helper(helper: impl Into<Option<PathBuf>>, timeout: Duration) -> Self {
         Self {
-            helper: Some(helper),
+            helper: helper.into(),
             timeout,
             busy: AtomicBool::new(false),
         }

@@ -123,9 +123,21 @@ agent24 package-integrity generate --root pkg --executable bin/notes && agent24 
 
 安装：`agent24 os install --dev --yes pkg`（交互终端可去掉 `--yes`，按提示输入「我确认安装」）。开发模式只跳过「Developer ID + Hardened Runtime + 受信任团队」这一项；清单、`files.json`、沙箱、同意都照旧。安装在**下次内核启动**时生效。改了代码或清单：重新构建打包 → `agent24 os uninstall notes` → 再 `--dev` 安装 → 重启内核。`uninstall` 只移除包，不清 `~/.agent24/os/<名字>/` 里的数据，重装后旧数据还在。安装和卸载的输出会建议 `agent24 daemon stop && agent24 daemon start`——那是给 App 后台服务用的；第 7 节的隔离内核一律用 `agent24d serve --port 0 --auth-mode legacy-single-token` 启动、按 PID 停止。
 
-## 6. 同意（只在写了 `kernel_capabilities` 时需要）
+## 6. 同意（命令行包 + 系统认证）
 
-安装**不会**弹同意卡，同意要单独做。先 `agent24 os consent show <名字>`，它打印 `<名字> missing`、`指纹 k=events;o=` 和每项能力一句说明；再 `agent24 os consent grant <名字> --fingerprint 'k=events;o=' --capabilities events`。没同意时模块照样挂载，HTTP 操作照样能用，只是 `GET /api/v1/os` 里 `granted: []`，内核能力一项都拿不到。**限制（如实写）**：内核只接受两种来源写入同意：桌面 App，或经过在场确认的已登记终端会话（capabilities 模式）。也就是说，只有在**装了 Agent24 App 的机器上、对 App 的后台服务**操作才能完成同意，由 App 弹确认框或系统认证。第 7 节的隔离内核是旧令牌模式：`show` 能用；`grant` 会报「旧令牌无法请求桌面确认…」；直接 `curl` 也只会得到 403 `consent_host_required`。所以**需要内核能力的功能，目前没法只靠命令行在隔离内核里验证**。
+用官方签名的 macOS 命令行包，四个文件放在同一目录。以第 5 节已安装的 `notes` 声明 `kernel_capabilities: [events]` 为例，在隔离 HOME 下执行：
+
+```sh
+agent24 daemon start
+agent24 os consent show notes
+agent24 os consent grant notes --fingerprint 'k=events;o=' --capabilities events
+agent24 daemon stop && agent24 daemon start
+agent24 os list
+```
+
+`show` 显示 `missing` 时核对说明，照抄本次指纹，只填同意的能力（逗号分隔）。无桌面连接时，`grant` 和停内核都要用 Touch ID 或登录密码确认。重启挂载后应见 `grants: events`。终端写模块还需单独执行 `agent24 os delegate notes`。
+
+自编 CLI 无法登记同意。可按第 7 节用 `--dev` 和隔离旧令牌内核测试 HTTP 读写，不能授予内核能力。
 
 ## 7. 验证：起一个隔离内核
 
