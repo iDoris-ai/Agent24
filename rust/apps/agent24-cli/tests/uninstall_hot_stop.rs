@@ -295,6 +295,24 @@ impl Drop for Daemon<'_> {
     }
 }
 
+#[test]
+fn unsigned_cli_warns_only_on_a_new_legacy_start() {
+    let home = tmp_home();
+    let first = cli(home.path()).args(["daemon", "start"]).output().unwrap();
+    assert!(first.status.success(), "{first:?}");
+    let _daemon = Daemon::attached(home.path(), &String::from_utf8_lossy(&first.stdout));
+    let stderr = String::from_utf8_lossy(&first.stderr);
+    assert_eq!(stderr.matches("for testing only").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("write operations need no delegation"),
+        "{stderr}"
+    );
+
+    let (ok, out) = run(home.path(), &["daemon", "start"]);
+    assert!(ok && out.contains("already running"), "{out}");
+    assert!(!out.contains("for testing only"), "{out}");
+}
+
 /// Installing a package, hot-stopping it via `uninstall` while a daemon is
 /// reachable, must not leave any trace in `os.json` — the round-3 design
 /// finding this whole route exists to avoid: the old (rejected) design

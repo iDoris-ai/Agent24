@@ -1924,12 +1924,13 @@ pub(super) async fn advertise_readiness(
             ),
         }
         .map_err(std::io::Error::other)?;
-        let discovery = match &enroll {
+        let mut discovery = match &enroll {
             Some(endpoint) => {
                 discovery.with_enroll_endpoint(endpoint.path().to_string_lossy().into_owned())
             }
             None => discovery,
         };
+        discovery.host_child = mode == StartupMode::HostChild;
         if let Err(err) = agent24_protocol::state_file::write(&discovery) {
             if mode == StartupMode::Service {
                 // Revises facts §8.3 for the service path only: a service
