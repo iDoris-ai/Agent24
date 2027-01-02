@@ -725,7 +725,7 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         &host,
         &state.module_approval_broker,
         &deps,
-        Some((&state.store, &state.late_board.catalog())),
+        Some(&state.store),
         adopted.current,
         &prior,
         &state.identity,
@@ -784,11 +784,7 @@ async fn finish_activation(state: AppState, name: &str, status: &str) -> Respons
         package.manifest.name(),
         package.manifest.notifies(),
     );
-    state
-        .os_signing_teams
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(name.to_owned(), package.signing_team.clone());
+    state.record_package_identity(&package);
     crate::server::publish_mounted_package_tools(&state, &package).await;
     crate::skill_routes::scan_package_skills(&state.store, name, &package.dir).await;
     reply_response(Reply::Body(json!({
@@ -817,17 +813,24 @@ fn load_package(
 ) -> Result<crate::domain::Package, String> {
     let yaml = std::fs::read_to_string(dir.join("domain-os.yml")).map_err(|err| err.to_string())?;
     let manifest = DomainOsManifest::from_yaml(&yaml).map_err(|err| err.to_string())?;
-    if manifest.name() != name || manifest.version() != version {
+    if manifest.name() != name
+        || manifest.version() != version
+        || agent24_os_proto::manifest::manifest_digest(yaml.as_bytes()) != digest
+    {
         return Err("the manifest no longer matches the adopted package".to_owned());
     }
     let signing_team = crate::server::package_signing_team(&policy, &manifest, &dir);
-    Ok(crate::domain::Package {
+    let package = crate::domain::Package {
         manifest,
         dir,
         digest,
         signing_team,
+        first_party: Default::default(),
         dev: false,
-    })
+    };
+    // As at startup, do the signature check on the blocking worker.
+    let _ = package.first_party_identity();
+    Ok(package)
 }
 
 struct AdoptJob {
@@ -1487,10 +1490,10 @@ spawn:
         (status, value)
     }
 
-    /// The daemon is already serving. Sin90 is installed after that, adopted,
-    /// and the first authorized GET is the module's own response. Documents
-    /// uses this same adopt path. No restart, and the namespace is not
-    /// called by the test.
+    // Mounting an unlisted package records a denial in the process-wide
+    // consent map. Keep this fixture separate from callback test modules.
+    /// The daemon is already serving. A package is installed after startup,
+    /// adopted, and the first authorized GET is the module's own response.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_running_daemon_serves_a_package_installed_after_startup() {
         let tmp = tempfile::Builder::new()
@@ -1523,24 +1526,24 @@ spawn:
             },
         }));
         state.module_namespaces = Arc::new(BTreeSet::new());
-        let (_bundle, catalog) = catalog_of(&["sin90"]);
+        let (_bundle, catalog) = catalog_of(&["lateprobe"]);
         state.late_board = Arc::new(LateBoard::new(catalog));
         let board = Arc::clone(&state.late_board);
         let modules = nest_unmounted(Router::new(), &state.module_namespaces, &board);
         let app = crate::server::build_router_with_modules(state, modules);
 
         let (missing_status, missing) =
-            call(&app, "GET", "/api/v1/sin90/hi", Some("testtoken"), "").await;
+            call(&app, "GET", "/api/v1/lateprobe/hi", Some("testtoken"), "").await;
         assert_eq!(missing_status, StatusCode::NOT_FOUND);
         assert_eq!(missing["error"]["code"], "not_found");
-        let (anon_status, _) = call(&app, "GET", "/api/v1/sin90/hi", None, "").await;
+        let (anon_status, _) = call(&app, "GET", "/api/v1/lateprobe/hi", None, "").await;
         assert_eq!(anon_status, StatusCode::UNAUTHORIZED);
 
-        write_serving_package(&packages, "sin90");
+        write_serving_package(&packages, "lateprobe");
         let (adopt_status, adopt_body) = call(
             &app,
             "POST",
-            "/api/v1/os/sin90/adopt",
+            "/api/v1/os/lateprobe/adopt",
             Some("testtoken"),
             "{}",
         )
@@ -1549,16 +1552,27 @@ spawn:
         assert_eq!(adopt_body["status"], "registered");
         assert_eq!(adopt_body["activation"], "live");
         assert_eq!(adopt_body["granted"], serde_json::json!([]));
-        assert!(activation.knows("sin90"));
-        assert!(!board.hides("/api/v1/sin90/hi", &BTreeSet::new()));
+        let (status, card) = call(
+            &app,
+            "GET",
+            "/api/v1/os/lateprobe/kernel-consent",
+            Some("testtoken"),
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{card}");
+        assert_eq!(card["class"], "missing");
+        assert!(activation.knows("lateprobe"));
+        assert!(!board.hides("/api/v1/lateprobe/hi", &BTreeSet::new()));
 
-        let (got_status, _) = call(&app, "GET", "/api/v1/sin90/hi", Some("testtoken"), "").await;
+        let (got_status, _) =
+            call(&app, "GET", "/api/v1/lateprobe/hi", Some("testtoken"), "").await;
         assert_eq!(got_status, StatusCode::OK);
         let raw = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/sin90/hi")
+                    .uri("/api/v1/lateprobe/hi")
                     .header("authorization", "Bearer testtoken")
                     .body(Body::empty())
                     .unwrap(),
@@ -1567,12 +1581,12 @@ spawn:
             .unwrap();
         assert_eq!(raw.status(), StatusCode::OK);
         let text = axum::body::to_bytes(raw.into_body(), 1024).await.unwrap();
-        assert_eq!(String::from_utf8_lossy(&text), "hello from sin90");
+        assert_eq!(String::from_utf8_lossy(&text), "hello from lateprobe");
 
         let (again_status, again) = call(
             &app,
             "POST",
-            "/api/v1/os/sin90/adopt",
+            "/api/v1/os/lateprobe/adopt",
             Some("testtoken"),
             "{}",
         )
@@ -1661,10 +1675,10 @@ spawn:
         let registry = tmp.join("os.json");
         std::fs::write(
             &registry,
-            r#"{"domainOs":{"sin90":{"enabled":true},"documents":{"enabled":true}}}"#,
+            r#"{"domainOs":{"lateprobe":{"enabled":true},"documents":{"enabled":true}}}"#,
         )
         .unwrap();
-        let (_bundle, catalog) = catalog_of(&["sin90", "documents"]);
+        let (_bundle, catalog) = catalog_of(&["lateprobe", "documents"]);
         state.late_board = Arc::new(LateBoard::new(catalog));
         state.late_board.set_registry_override(registry);
         let board = Arc::clone(&state.late_board);
@@ -1697,15 +1711,16 @@ spawn:
             )
             .await;
             let packages = tmp.path().join("packages");
-            let dir = packages.join("sin90");
+            let dir = packages.join("lateprobe");
             crate::skill_routes::module_skills::write_skill(&dir, "pkg-note", "hello");
             if live {
-                write_serving_package(&packages, "sin90");
+                write_serving_package(&packages, "lateprobe");
             } else {
-                seal_named(&dir, "sin90");
+                seal_named(&dir, "lateprobe");
             }
             let token = Some("testtoken");
-            let (status, body) = call(&app, "POST", "/api/v1/os/sin90/adopt", token, "{}").await;
+            let (status, body) =
+                call(&app, "POST", "/api/v1/os/lateprobe/adopt", token, "{}").await;
             let (list_status, list) = call(&app, "GET", "/api/v1/skills", token, "").await;
             stop_running(&supervisors).await;
             if live {
@@ -1743,7 +1758,7 @@ spawn:
         let release = tmp.path().join("release");
         write_serving_package_gated(
             &tmp.path().join("packages"),
-            "sin90",
+            "lateprobe",
             Some((&gate, &release)),
         );
         let app_for_call = app.clone();
@@ -1751,7 +1766,7 @@ spawn:
             call(
                 &app_for_call,
                 "POST",
-                "/api/v1/os/sin90/adopt",
+                "/api/v1/os/lateprobe/adopt",
                 Some("testtoken"),
                 "{}",
             )
@@ -1769,19 +1784,19 @@ spawn:
         let _ = request.await;
         std::fs::write(&release, b"go").unwrap();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-        while board.hides("/api/v1/sin90/hi", &BTreeSet::new()) {
+        while board.hides("/api/v1/lateprobe/hi", &BTreeSet::new()) {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "dropping the client left the namespace hidden"
             );
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         }
-        let (status, _) = call(&app, "GET", "/api/v1/sin90/hi", Some("testtoken"), "").await;
+        let (status, _) = call(&app, "GET", "/api/v1/lateprobe/hi", Some("testtoken"), "").await;
         assert_eq!(status, StatusCode::OK);
         let (stop_status, stop_body) = call(
             &app,
             "POST",
-            "/api/v1/os/sin90/stop",
+            "/api/v1/os/lateprobe/stop",
             Some("testtoken"),
             "{}",
         )
@@ -1800,7 +1815,7 @@ spawn:
             .tempdir_in("/tmp")
             .unwrap();
         let startup = vec![sample_report(
-            "sin90",
+            "lateprobe",
             crate::domain::MountOutcome::Refused("offline uninstall".to_owned()),
         )];
         let (app, board, supervisors) = running_daemon(
@@ -1814,11 +1829,11 @@ spawn:
             },
         )
         .await;
-        seal_named(&tmp.path().join("packages").join("sin90"), "sin90");
+        seal_named(&tmp.path().join("packages").join("lateprobe"), "lateprobe");
         let (status, body) = call(
             &app,
             "POST",
-            "/api/v1/os/sin90/adopt",
+            "/api/v1/os/lateprobe/adopt",
             Some("testtoken"),
             "{}",
         )
@@ -1828,18 +1843,18 @@ spawn:
         let merged = board.reports(&startup);
         let named: Vec<_> = merged
             .iter()
-            .filter(|report| report.name == "sin90")
+            .filter(|report| report.name == "lateprobe")
             .collect();
         assert_eq!(named.len(), 1);
         assert!(matches!(
             named[0].outcome,
             crate::domain::MountOutcome::Mounted
         ));
-        assert!(board.hides("/api/v1/sin90/hi", &BTreeSet::new()));
+        assert!(board.hides("/api/v1/lateprobe/hi", &BTreeSet::new()));
         let (stop_status, stop_body) = call(
             &app,
             "POST",
-            "/api/v1/os/sin90/stop",
+            "/api/v1/os/lateprobe/stop",
             Some("testtoken"),
             "{}",
         )

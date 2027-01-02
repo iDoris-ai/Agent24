@@ -95,6 +95,8 @@ agent24 package-integrity generate --root pkg --executable bin/notes && agent24 
 
 `generate` 写出 `pkg/files.json`，并**改写** `pkg/domain-os.yml`（追加 `integrity:` 段），所以只在 `pkg/` 副本上跑，别对源文件跑。可执行文件必须在 `generate` 之前签好，之后再动就对不上。
 
+用 `agent24 package-integrity manifest-digest pkg/domain-os.yml` 可打印一行清单语义摘要（`sha256:` 加 64 位小写十六进制）。第一方名单用这个值比对。生成或更新顶层 `integrity`、调整注释和映射键顺序都不影响结果。启动握手仍校验整份清单的原始字节。
+
 ## 5. 本机安装（开发模式）
 
 `agent24`、`agent24d` 两个命令：装了 Agent24 App 的机器在 `~/.agent24/bin/` 下；也可以从 Agent24 源码构建（`cargo build -p agent24-cli -p agent24d`，产物在 `rust/target/debug/`）。`agent24 os install --help` 里要有 `--dev` 才能用开发模式。第 7 节要改 `HOME`，改之前先把它们所在目录的**绝对路径**加进 `PATH`。

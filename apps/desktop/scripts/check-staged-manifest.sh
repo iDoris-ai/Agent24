@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Fail unless the staged domain-os.yml digest is one of that package's digests in
-# locks/first-party-packages.json. Prints both digests on mismatch.
-# Usage: check-staged-manifest.sh <package-name> <domain-os.yml>
+# Check the semantic digest (excluding top-level integrity) against the kernel list.
+# Usage: [AGENT24_CLI=/path/to/agent24] check-staged-manifest.sh <package-name> <domain-os.yml>
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -9,11 +8,14 @@ repo="$(cd "$here/../../.." && pwd)"
 name="${1:?package name}"
 manifest="${2:?domain-os.yml}"
 list="$repo/locks/first-party-packages.json"
+# build:mac and release-mac.sh build the backend before staging either module.
+cli="${AGENT24_CLI:-${CARGO_TARGET_DIR:-$repo/rust/target}/release/agent24}"
 
+[[ -f "$cli" && -x "$cli" ]] || { echo "check-staged-manifest: missing executable $cli (set AGENT24_CLI)" >&2; exit 1; }
 [[ -f "$manifest" ]] || { echo "check-staged-manifest: missing $manifest" >&2; exit 1; }
 [[ -f "$list" ]] || { echo "check-staged-manifest: missing $list" >&2; exit 1; }
 
-actual="$("$here/manifest-digest.sh" "$manifest")"
+actual="$("$cli" package-integrity manifest-digest "$manifest")"
 expected="$(node -e '
 const fs = require("fs")
 const name = process.argv[2]

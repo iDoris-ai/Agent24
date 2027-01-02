@@ -21,6 +21,7 @@ use serde::Deserialize;
 pub enum ManifestCheckError {
     InvalidYaml { origin: &'static str },
     InvalidMapping { origin: &'static str },
+    UnsupportedValue,
     Mismatch { keys: String },
     Read(std::io::Error),
     NotRegular,
@@ -34,6 +35,10 @@ impl std::fmt::Display for ManifestCheckError {
             Self::InvalidMapping { origin } => write!(
                 f,
                 "{origin} manifest must be a mapping with string top-level keys"
+            ),
+            Self::UnsupportedValue => write!(
+                f,
+                "manifest requires string keys, finite numbers and untagged YAML values"
             ),
             Self::Mismatch { keys } => write!(
                 f,
@@ -66,6 +71,46 @@ fn parse_baseline(
         }
         _ => Err(ManifestCheckError::InvalidMapping { origin }),
     }
+}
+
+/// Hash compact JSON with recursively sorted keys, preserving sequence order.
+/// First-party identity excludes only the top-level installation metadata.
+///
+/// # Errors
+/// Invalid YAML, non-string keys, tagged values or non-finite numbers.
+pub fn manifest_semantic_digest(bytes: &[u8]) -> Result<String, ManifestCheckError> {
+    use ManifestCheckError::UnsupportedValue;
+    use serde_yaml::Value;
+
+    fn canonical(value: Value) -> Result<serde_json::Value, ManifestCheckError> {
+        match value {
+            Value::Mapping(map) => {
+                let mut sorted = std::collections::BTreeMap::new();
+                for (key, value) in map {
+                    let Value::String(key) = key else {
+                        return Err(UnsupportedValue);
+                    };
+                    sorted.insert(key, canonical(value)?);
+                }
+                Ok(serde_json::Value::Object(sorted.into_iter().collect()))
+            }
+            Value::Sequence(items) => items
+                .into_iter()
+                .map(canonical)
+                .collect::<Result<_, _>>()
+                .map(serde_json::Value::Array),
+            Value::Tagged(_) => Err(UnsupportedValue),
+            Value::Number(n) if !n.as_f64().is_some_and(f64::is_finite) => Err(UnsupportedValue),
+            scalar => serde_json::to_value(scalar).map_err(|_| UnsupportedValue),
+        }
+    }
+
+    let mut map = parse_baseline(bytes, "input")?;
+    map.remove("integrity");
+    let value = canonical(Value::Mapping(map))?;
+    Ok(manifest_digest(
+        &serde_json::to_vec(&value).map_err(|_| UnsupportedValue)?,
+    ))
 }
 
 /// Select exact handshake bytes, comparing published semantics against the compiled baseline.
@@ -201,6 +246,53 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn semantic_digest_ignores_yaml_layout_and_only_top_level_integrity() {
+        let source = b"# source\nname: 'demo'\nspawn:\n  command: bin/demo\n  args: [a, b]\n";
+        let mut installed: serde_yaml::Value = serde_yaml::from_slice(source).unwrap();
+        installed["integrity"]["sha256"] = "first".into();
+        let published = serde_yaml::to_string(&installed).unwrap();
+        let shuffled = b"spawn: {args: [a, b], command: bin/demo}\nname: demo";
+        let digest = manifest_semantic_digest(source).unwrap();
+        assert_eq!(
+            digest,
+            manifest_semantic_digest(published.as_bytes()).unwrap()
+        );
+        assert_eq!(digest, manifest_semantic_digest(shuffled).unwrap());
+        assert_eq!(
+            digest,
+            manifest_semantic_digest(published.replace("first", "second").as_bytes()).unwrap()
+        );
+        assert_eq!(
+            digest,
+            manifest_digest(br#"{"name":"demo","spawn":{"args":["a","b"],"command":"bin/demo"}}"#)
+        );
+        for changed in [
+            "name: other\nspawn: {args: [a, b], command: bin/demo}",
+            "name: demo\nspawn: {args: [b, a], command: bin/demo}",
+            "name: demo\nspawn: {args: [a, b], command: bin/other}",
+            "name: demo\nspawn: {args: [a, b], command: bin/demo, integrity: x}",
+        ] {
+            assert_ne!(
+                digest,
+                manifest_semantic_digest(changed.as_bytes()).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn semantic_digest_rejects_unsupported_yaml() {
+        for yaml in [
+            "1: x",
+            "a: [{1: x}]",
+            "a: !custom value",
+            "a: .nan",
+            "a: .inf",
+        ] {
+            assert!(manifest_semantic_digest(yaml.as_bytes()).is_err(), "{yaml}");
+        }
+    }
 
     #[test]
     fn digest_is_sha256_hex_with_prefix() {

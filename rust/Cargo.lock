@@ -94,6 +94,7 @@ dependencies = [
  "agent24-mcp",
  "agent24-os-packages",
  "agent24-os-proc",
+ "agent24-os-proto",
  "agent24-protocol",
  "agent24-skill",
  "agent24-store",

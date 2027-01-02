@@ -4,8 +4,7 @@
 //! that is already allowed to load skips the consent card, and what the
 //! permission fingerprint of its `requires` declaration is.
 //!
-//! Exemption requires installer catalog membership and, on macOS,
-//! the built-in signing team.
+//! Exemption uses the same verified package identity as host grants.
 //! Attach and MCP are not classified here.
 
 use std::collections::{BTreeSet, HashMap};
@@ -13,8 +12,6 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-
-use crate::late_adopt::BundledCatalog;
 
 /// Host field on an OS package row.
 /// `missing` means the card applies and there is no usable record.
@@ -29,22 +26,8 @@ pub enum KernelConsentClass {
     Granted,
 }
 
-/// `exempt` when `name` is bundled and, on macOS, `team` is the built-in
-/// Developer ID team. Anywhere else a bundled name is exempt: there is no
-/// team to read. A missing team on macOS is not exempt.
-pub fn classify(
-    bundled: &BundledCatalog,
-    name: &str,
-    team: Option<&str>,
-    macos: bool,
-) -> KernelConsentClass {
-    if !bundled.contains(name) {
-        return KernelConsentClass::Missing;
-    }
-    if !macos {
-        return KernelConsentClass::Exempt;
-    }
-    if team == Some(agent24_os_proc::DEVELOPER_ID_TEAM_ID) {
+pub fn classify(package: &crate::domain::Package) -> KernelConsentClass {
+    if package.first_party_identity().is_some() {
         KernelConsentClass::Exempt
     } else {
         KernelConsentClass::Missing
@@ -242,14 +225,15 @@ pub fn live_denies(module: &str, capability: &str) -> bool {
 /// `None`: do not narrow (no store in this process, or the package is exempt).
 /// `Some`: only these names, which may be empty.
 pub async fn narrow_for_mount(
-    consent: Option<(&agent24_store::Store, &BundledCatalog)>,
+    consent: Option<&agent24_store::Store>,
+    class: KernelConsentClass,
     name: &str,
     team: Option<&str>,
     kernel: &[String],
     operations: &[String],
 ) -> Option<BTreeSet<String>> {
-    let (store, bundled) = consent?;
-    if classify(bundled, name, team, cfg!(target_os = "macos")) == KernelConsentClass::Exempt {
+    let store = consent?;
+    if class == KernelConsentClass::Exempt {
         untrack(name);
         return None;
     }
@@ -276,50 +260,6 @@ pub async fn narrow_for_mount(
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-
-    #[test]
-    fn bundled_builtin_team_is_exempt_and_any_other_team_is_missing() {
-        let bundled = BundledCatalog::from_names(["documents", "sin90"]);
-        let builtin = agent24_os_proc::DEVELOPER_ID_TEAM_ID;
-        assert_eq!(
-            classify(&bundled, "documents", Some(builtin), true),
-            KernelConsentClass::Exempt
-        );
-        assert_eq!(
-            classify(&bundled, "sin90", Some(builtin), true),
-            KernelConsentClass::Exempt
-        );
-        assert_eq!(
-            classify(&bundled, "documents", Some("OTHERTEAM1"), true),
-            KernelConsentClass::Missing
-        );
-        assert_eq!(
-            classify(&bundled, "sin90", None, true),
-            KernelConsentClass::Missing,
-            "macOS with no team read is not exempt"
-        );
-        assert_eq!(
-            classify(&bundled, "widget", Some(builtin), true),
-            KernelConsentClass::Missing
-        );
-    }
-
-    #[test]
-    fn a_bundled_name_is_exempt_where_there_is_no_team_to_read() {
-        let bundled = BundledCatalog::from_names(["documents", "sin90"]);
-        assert_eq!(
-            classify(&bundled, "documents", None, false),
-            KernelConsentClass::Exempt
-        );
-        assert_eq!(
-            classify(&bundled, "sin90", None, false),
-            KernelConsentClass::Exempt
-        );
-        assert_eq!(
-            classify(&bundled, "widget", None, false),
-            KernelConsentClass::Missing
-        );
-    }
 
     #[test]
     fn the_fingerprint_ignores_version_and_changes_when_a_capability_is_added() {
@@ -380,8 +320,7 @@ mod tests {
     #[tokio::test]
     async fn a_deleted_row_narrows_the_next_mount_to_nothing() {
         let store = agent24_store::Store::open_memory().await.unwrap();
-        let bundled = BundledCatalog::from_names(["kc-bundled"]);
-        let consent = Some((&store, &bundled));
+        let consent = Some(&store);
         let kernel = vec!["events".into(), "models".into()];
         store
             .upsert_kernel_consent(&agent24_store::KernelConsentRow {
@@ -395,17 +334,32 @@ mod tests {
             })
             .await
             .unwrap();
-        let held = narrow_for_mount(consent, "widget", Some("OTHERTEAM1"), &kernel, &[])
-            .await
-            .unwrap();
+        let held = narrow_for_mount(
+            consent,
+            KernelConsentClass::Missing,
+            "widget",
+            Some("OTHERTEAM1"),
+            &kernel,
+            &[],
+        )
+        .await
+        .unwrap();
         assert!(held.contains("events") && held.contains("models"));
         store.delete_kernel_consent("widget").await.unwrap();
-        let next = narrow_for_mount(consent, "widget", Some("OTHERTEAM1"), &kernel, &[])
-            .await
-            .unwrap();
+        let next = narrow_for_mount(
+            consent,
+            KernelConsentClass::Missing,
+            "widget",
+            Some("OTHERTEAM1"),
+            &kernel,
+            &[],
+        )
+        .await
+        .unwrap();
         assert!(next.is_empty());
         let exempt = narrow_for_mount(
             consent,
+            KernelConsentClass::Exempt,
             "kc-bundled",
             Some(agent24_os_proc::DEVELOPER_ID_TEAM_ID),
             &["events".into()],
@@ -434,7 +388,8 @@ mod tests {
             .await
             .unwrap();
         let held = narrow_for_mount(
-            Some((&store, &BundledCatalog::default())),
+            Some(&store),
+            KernelConsentClass::Missing,
             "kc-team",
             Some("EVILTEAM22"),
             &kernel,
@@ -456,7 +411,8 @@ mod tests {
             .unwrap();
         let kernel = vec!["events".into(), "models".into()];
         let held = narrow_for_mount(
-            Some((&store, &BundledCatalog::default())),
+            Some(&store),
+            KernelConsentClass::Missing,
             "kc-dberr",
             Some("OTHERTEAM1"),
             &kernel,
@@ -485,7 +441,8 @@ mod tests {
             .await
             .unwrap();
         let held = narrow_for_mount(
-            Some((&store, &BundledCatalog::default())),
+            Some(&store),
+            KernelConsentClass::Missing,
             "kc-ops",
             Some("OTHERTEAM1"),
             &kernel,

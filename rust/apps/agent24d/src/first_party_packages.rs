@@ -1,11 +1,15 @@
 //! First-party package list compiled into the kernel (P1-1).
 //!
 //! The list is data (`locks/first-party-packages.json`). This module parses
-//! it and looks a package up by name. It does not decide consent or grants.
+//! it and verifies the installed manifest and launch program.
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
+use agent24_components::sign::{CodesignWith, CommandRunner, SystemRunner, team_requirement};
+use agent24_os_proto::manifest::{
+    manifest_digest, manifest_semantic_digest, read_published_manifest,
+};
 use serde::Deserialize;
 
 const FIRST_PARTY_PACKAGES_JSON: &str = include_str!("../../../../locks/first-party-packages.json");
@@ -14,14 +18,9 @@ const FIRST_PARTY_PACKAGES_JSON: &str = include_str!("../../../../locks/first-pa
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FirstPartyPackage {
     pub name: String,
-    /// Every manifest digest this package ships with (one per build whose
-    /// manifest bytes differ, such as the two macOS architectures).
-    #[allow(dead_code, reason = "P1-2 compares the digest; P1-1 only stores it")]
+    /// Distinct semantic digests from `package-integrity manifest-digest`.
+    /// YAML layout and top-level `integrity` may change during installation.
     pub manifest_digests: Vec<String>,
-    #[allow(
-        dead_code,
-        reason = "P1-2 compares the signing id; P1-1 only stores it"
-    )]
     pub signing_identifier: String,
 }
 
@@ -31,6 +30,10 @@ pub(crate) enum FirstPartyListError {
     Json(String),
     #[error("first-party package list repeats name {0}")]
     DuplicateName(String),
+    #[error("missing or invalid first-party manifest digests for {0}")]
+    InvalidDigests(String),
+    #[error("empty first-party signing identifier for {0}")]
+    EmptyIdentifier(String),
 }
 
 #[derive(Deserialize)]
@@ -44,7 +47,7 @@ struct RawPackage {
 /// Parse a first-party list. A repeated `name` is an error.
 ///
 /// # Errors
-/// The text is not the list's JSON shape, or two rows share a name.
+/// Invalid JSON, duplicate names, invalid digests or blank signing identifiers.
 pub(crate) fn parse_first_party_packages(
     json: &str,
 ) -> Result<Vec<FirstPartyPackage>, FirstPartyListError> {
@@ -56,6 +59,18 @@ pub(crate) fn parse_first_party_packages(
         if !seen.insert(row.name.clone()) {
             return Err(FirstPartyListError::DuplicateName(row.name));
         }
+        if row.manifest_digests.is_empty()
+            || !row.manifest_digests.iter().all(|digest| {
+                digest
+                    .strip_prefix("sha256:")
+                    .is_some_and(agent24_components::integrity::is_sha256_hex)
+            })
+        {
+            return Err(FirstPartyListError::InvalidDigests(row.name));
+        }
+        if row.signing_identifier.trim().is_empty() {
+            return Err(FirstPartyListError::EmptyIdentifier(row.name));
+        }
         packages.push(FirstPartyPackage {
             name: row.name,
             manifest_digests: row.manifest_digests,
@@ -66,10 +81,6 @@ pub(crate) fn parse_first_party_packages(
 }
 
 /// The list compiled into this binary.
-#[allow(
-    dead_code,
-    reason = "P1-2 reads the compiled-in list; P1-1 only makes it available"
-)]
 pub(crate) fn first_party_packages() -> &'static [FirstPartyPackage] {
     static TABLE: OnceLock<Vec<FirstPartyPackage>> = OnceLock::new();
     TABLE
@@ -82,12 +93,53 @@ pub(crate) fn first_party_packages() -> &'static [FirstPartyPackage] {
 }
 
 /// The compiled-in row for `name`, if the list has one.
-#[allow(
-    dead_code,
-    reason = "P1-2 looks packages up by name; P1-1 only provides the lookup"
-)]
 pub(crate) fn first_party_package(name: &str) -> Option<&'static FirstPartyPackage> {
     first_party_packages().iter().find(|row| row.name == name)
+}
+
+impl crate::domain::Package {
+    /// One snapshot per discovered package, shared by consent, host grants and launch.
+    pub(crate) fn first_party_identity(&self) -> Option<&agent24_domain::SpawnCommand> {
+        self.first_party_identity_with(cfg!(target_os = "macos").then_some(SystemRunner))
+    }
+
+    pub(crate) fn first_party_identity_with(
+        &self,
+        codesign: Option<impl CommandRunner>,
+    ) -> Option<&agent24_domain::SpawnCommand> {
+        self.first_party
+            .get_or_init(|| {
+                let row = first_party_package(self.manifest.name())?;
+                // Bind this read to discovery's exact handshake bytes before
+                // comparing the semantic digest with the compiled list.
+                let bytes = read_published_manifest(&self.dir.join("domain-os.yml")).ok()??;
+                if manifest_digest(&bytes) != self.digest
+                    || !row
+                        .manifest_digests
+                        .contains(&manifest_semantic_digest(&bytes).ok()?)
+                {
+                    return None;
+                }
+                let spawn = self.manifest.spawn()?;
+                let program = agent24_os_proto::launch::resolve(spawn, &self.dir).ok()?;
+                let root = self.dir.canonicalize().ok()?;
+                let relative = program.strip_prefix(root).ok()?.to_str()?;
+                if let Some(runner) = codesign {
+                    // A file has no audit token. Apply the enrolment Developer ID
+                    // requirement and the pinned identifier together in one check.
+                    let team = team_requirement(agent24_os_proc::DEVELOPER_ID_TEAM_ID).ok()?;
+                    let requirement = format!("{team} and identifier {:?}", row.signing_identifier);
+                    CodesignWith(runner)
+                        .check_requirement(&program, &requirement, false)
+                        .ok()?;
+                }
+                Some(agent24_domain::SpawnCommand {
+                    command: format!("./{relative}"),
+                    args: spawn.args.clone(),
+                })
+            })
+            .as_ref()
+    }
 }
 
 #[cfg(test)]
@@ -107,37 +159,55 @@ mod tests {
         assert_eq!(sin90.name, "sin90");
         assert_eq!(sin90.signing_identifier, "sin90");
 
-        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../agent24-documents/domain-os.yml");
-        let bytes = std::fs::read(&manifest).unwrap();
-        let digest = agent24_os_proto::manifest::manifest_digest(&bytes);
+        let bytes = include_bytes!("../../agent24-documents/domain-os.yml");
+        let digest = manifest_semantic_digest(bytes).unwrap();
         assert_eq!(documents.manifest_digests, std::slice::from_ref(&digest));
-        assert_eq!(sin90.manifest_digests.len(), 2);
+        assert_eq!(sin90.manifest_digests.len(), 1);
+    }
 
-        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../apps/desktop/scripts/manifest-digest.sh");
-        let output = std::process::Command::new("bash")
-            .arg(script)
-            .arg(manifest)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "manifest-digest.sh failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), digest);
+    fn row() -> serde_json::Value {
+        serde_json::json!({
+            "name": "sample",
+            "manifest_digests": [manifest_semantic_digest(b"name: sample").unwrap()],
+            "signing_identifier": "sample.id",
+        })
     }
 
     #[test]
     fn duplicate_name_is_an_error() {
-        let json = r#"
-        [
-          {"name":"sample","manifest_digests":["sha256:aa"],"signing_identifier":"id-a"},
-          {"name":"sample","manifest_digests":["sha256:bb"],"signing_identifier":"id-b"}
-        ]
-        "#;
-        let err = parse_first_party_packages(json).unwrap_err();
+        let json = serde_json::json!([row(), row()]);
+        let err = parse_first_party_packages(&json.to_string()).unwrap_err();
         assert_eq!(err, FirstPartyListError::DuplicateName("sample".to_owned()));
+    }
+
+    #[test]
+    fn rejects_empty_digest_list() {
+        let mut sample = row();
+        sample["manifest_digests"] = serde_json::json!([]);
+        assert!(parse_first_party_packages(&serde_json::json!([sample]).to_string()).is_err());
+    }
+
+    #[test]
+    fn rejects_any_malformed_digest() {
+        for bad in [
+            "sha256:aa".to_owned(),
+            "a".repeat(64),
+            format!("sha256:{}", "A".repeat(64)),
+            format!("sha256:{}", "g".repeat(64)),
+        ] {
+            let mut sample = row();
+            sample["manifest_digests"]
+                .as_array_mut()
+                .unwrap()
+                .push(bad.into());
+            assert!(parse_first_party_packages(&serde_json::json!([sample]).to_string()).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_empty_signing_identifier() {
+        let mut sample = row();
+        sample["signing_identifier"] = "".into();
+        assert!(parse_first_party_packages(&serde_json::json!([sample]).to_string()).is_err());
     }
 }

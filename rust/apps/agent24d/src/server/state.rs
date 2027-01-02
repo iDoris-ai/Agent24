@@ -162,6 +162,8 @@ pub struct AppState {
     /// `None` means the team was not read (not macOS, or unreadable).
     /// Tests set this directly. Not a grant.
     pub os_signing_teams: Arc<std::sync::RwLock<std::collections::HashMap<String, Option<String>>>>,
+    /// First-party verdict at discovery or late adoption, used by consent views.
+    pub os_first_party: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
     /// Startup packages accepted as development installs (`os install --dev`),
     /// shown on `GET /os`.
     pub os_dev_packages: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
@@ -276,6 +278,24 @@ pub struct AppDeps {
 }
 
 impl AppState {
+    pub(crate) fn record_package_identity(&self, package: &crate::domain::Package) {
+        let name = package.manifest.name();
+        let class = crate::kernel_consent::classify(package);
+        self.os_signing_teams
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name.to_owned(), package.signing_team.clone());
+        let mut verified = self
+            .os_first_party
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if class == crate::kernel_consent::KernelConsentClass::Exempt {
+            verified.insert(name.to_owned());
+        } else {
+            verified.remove(name);
+        }
+    }
+
     // Bind after mounting. The trigger must not keep its own scheduler alive.
     pub(crate) fn bind_schedule_components(&self) -> Arc<Self> {
         let state = Arc::new(self.clone());
@@ -460,6 +480,7 @@ impl AppState {
             // above — see that field's comment.
             package_dirs: Arc::new(std::collections::HashMap::new()),
             os_signing_teams: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            os_first_party: Arc::default(),
             os_dev_packages: Arc::new(std::sync::RwLock::new(std::collections::HashSet::new())),
             activation: None,
             module_status: Arc::new(std::collections::HashMap::new()),

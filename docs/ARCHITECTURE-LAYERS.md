@@ -120,7 +120,7 @@ python3 scripts/gen-layer-deps.py --check   # 与 cargo metadata 不一致时退
 | **agent24d** | L5 | agent, attach, comm, components, core, decide, domain, hw, knowledge, mcp, memory, models, os-packages, os-proc, os-proto, os-sqlite, policy, protocol, redact, scheduler, skill, store, tools, workspace | os-sdk |
 | documents | L6 | os-sdk | domain, os-proto |
 | sidecar-host | L6 | sidecar-host-protocol | — |
-| cli | L7 | domain, hw, mcp, os-packages, os-proc, protocol, skill, store | — |
+| cli | L7 | domain, hw, mcp, os-packages, os-proc, os-proto, protocol, skill, store | — |
 
 共 33 个 crate（`cargo metadata` 的 workspace member 数）。
 <!-- END GENERATED: layer-deps -->

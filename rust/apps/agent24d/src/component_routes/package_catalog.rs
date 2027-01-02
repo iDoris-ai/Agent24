@@ -49,8 +49,7 @@ pub(super) struct PackageCatalog {
     sandbox: Vec<SandboxOpening>,
 }
 
-/// Tools the host itself knows to only read, for the package whose started
-/// program is byte for byte the one this app bundles
+/// Tools the host itself knows to only read for a verified first-party package
 /// ([`crate::first_party_reads`]).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
