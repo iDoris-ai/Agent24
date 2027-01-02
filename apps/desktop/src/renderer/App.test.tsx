@@ -322,6 +322,25 @@ describe('App', () => {
     expect(screen.queryByText(/Qwen3/)).not.toBeInTheDocument()
   })
 
+  it.each(['missing', 'found', 'empty', undefined])('Home warns only for missing bundled resources (%s)', async (state) => {
+    const bundled_resources = state && { state, path: state === 'missing' ? null : '/app/Resources' }
+    mockBackendProxy.mockImplementation(async ({ path }) => ({
+      ok: true, status: 200, data: path === '/api/v1/os' ? { modules: [], bundled_resources } : { status: 'ok' },
+    }))
+    await act(async () => { render(<App />) })
+    fireEvent.click(screen.getAllByText('总览')[0])
+    const warning = screen.queryByText('找不到 App 随包目录，随包模块不会自动安装或升级；请从 App 里重新安装后台服务')
+    if (state !== 'missing') {
+      expect(warning).toBeNull()
+      return
+    }
+    expect(warning).toBeVisible()
+    act(() => setLocale('en'))
+    expect(screen.getByText(/Reinstall the background service from the app/)).toBeVisible()
+    act(() => setLocale('th'))
+    expect(screen.getByText(/โปรดติดตั้งบริการเบื้องหลังใหม่จากในแอป/)).toBeVisible()
+  })
+
   it('Home module count reads GET /api/v1/os', async () => {
     mockBackendProxy.mockImplementation((req: { path: string }) =>
       Promise.resolve(
