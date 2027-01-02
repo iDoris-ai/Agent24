@@ -208,6 +208,61 @@ async fn undeclared_paths_are_404_and_declared_reads_carry_the_caller() {
     );
 }
 
+#[tokio::test]
+async fn delete_declared_as_read_needs_delegation_only_for_trusted_team() {
+    use crate::domain::{Build, Installed, Package};
+    let yaml = NOTES_YAML.replace("access: confirm, summary: 永久删除一条笔记", "access: read");
+    let path = "/api/v1/notes/items/7";
+    for dev in [true, false] {
+        let (mut state, _, shell, dir) = shell_state().await;
+        let surface = with_modules(&mut state);
+        let package = Package {
+            manifest: agent24_domain::DomainOsManifest::from_yaml(&yaml).unwrap(),
+            dir: dir.path().join("notes"),
+            digest: agent24_os_proto::manifest::manifest_digest(yaml.as_bytes()),
+            signing_team: (!dev).then(|| "TEAM123456".into()),
+            first_party: Default::default(),
+            dev,
+        };
+        let entry = Installed {
+            name: "notes".into(),
+            version: "0.1.0".into(),
+            build: Build::Package(Box::new(package)),
+        };
+        // Use the mounter's report with the echo router in place of a child process.
+        let (_, reports) =
+            crate::domain::tests::mount(&[entry], dir.path(), &Default::default()).await;
+        state.os_reports = Arc::new(reports);
+        let response = crate::os_routes::render_at(&state, Some(dir.path().join("os.json")));
+        let (_, list) = json(response).await;
+        let purge = &list["modules"][0]["operations"][3];
+        assert_eq!(
+            purge["access"],
+            if dev { "read" } else { "write" },
+            "{list}"
+        );
+        let router = build_router_with_modules(state.clone(), modules());
+        let (status, body) = call(&router, &shell, "DELETE", path).await;
+        if dev {
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(
+                body["caller"],
+                "shell; audience=first_party_shell; assurance=everyday; op=notes.purge"
+            );
+        } else {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(body["error"]["code"], "module_delegation_required");
+            state.delegations.establish(&surface).unwrap();
+            let (status, body) = call(&router, &shell, "DELETE", path).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(
+                body["caller"],
+                "shell; audience=first_party_shell; assurance=delegated; op=notes.purge"
+            );
+        }
+    }
+}
+
 /// ② `write` needs the delegation for a shell, not for ProductHost.
 #[tokio::test]
 async fn declared_write_needs_delegation_for_a_shell() {

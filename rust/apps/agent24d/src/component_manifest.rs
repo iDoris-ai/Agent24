@@ -13,6 +13,8 @@ use agent24_components::identity::{IdentityDirectory, Origin, Reserved};
 use agent24_domain::DomainOsManifest;
 use serde::Deserialize;
 
+use crate::package_permissions::PermissionTable;
+
 /// ADR-038 D9 capability id: `[a-z0-9][a-z0-9-]{1,31}`.
 pub(crate) fn capability_id_ok(id: &str) -> bool {
     (2..=32).contains(&id.len())
@@ -278,10 +280,21 @@ pub(crate) struct OsD9 {
     pub requires_kernel: Vec<String>,
     /// Declared operations (COMPONENT-SPEC-v1 甲.6 #8). `None`: open namespace.
     pub operations: Option<std::sync::Arc<[agent24_domain::operation::ModuleOperation]>>,
+    pub permissions: std::sync::Arc<PermissionTable>,
 }
 
 impl OsD9 {
+    pub(crate) fn from_package(package: &crate::domain::Package) -> Result<Self, String> {
+        let permissions = PermissionTable::for_package(package)?;
+        Ok(Self::snapshot(&package.manifest, permissions))
+    }
+
+    /// Compiled-in modules have no installation source.
     pub(crate) fn from_manifest(manifest: &DomainOsManifest) -> Self {
+        Self::snapshot(manifest, PermissionTable::declared(manifest))
+    }
+
+    fn snapshot(manifest: &DomainOsManifest, permissions: PermissionTable) -> Self {
         Self {
             name: manifest.name().to_owned(),
             in_process: manifest.is_mountable_in_process(),
@@ -299,6 +312,7 @@ impl OsD9 {
                 .map(|c| c.as_str().to_owned())
                 .collect(),
             operations: manifest.operations().map(std::sync::Arc::from),
+            permissions: std::sync::Arc::new(permissions),
         }
     }
 }

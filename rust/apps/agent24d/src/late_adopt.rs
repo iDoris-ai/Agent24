@@ -412,11 +412,12 @@ impl LateBoard {
                 .filter(|report| !inner.reports.contains_key(&report.name))
                 .find(routed)
         })?;
-        let table = report.d9.as_ref()?.operations.clone()?;
+        let d9 = report.d9.as_ref()?;
         Some(crate::capabilities::ModuleOperations {
             module: report.name.clone(),
             namespace: report.namespace.clone(),
-            table,
+            table: d9.operations.clone()?,
+            permissions: d9.permissions.clone(),
         })
     }
 

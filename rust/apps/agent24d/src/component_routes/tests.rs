@@ -1924,6 +1924,7 @@ fn d9(
         }],
         requires_kernel: kernel.iter().map(|s| (*s).to_owned()).collect(),
         operations: None,
+        permissions: Default::default(),
     }
 }
 
@@ -5548,6 +5549,7 @@ fn report_with(
         provides,
         requires_kernel: vec!["events".into(), "models".into()],
         operations: None,
+        permissions: Default::default(),
     });
     report
 }

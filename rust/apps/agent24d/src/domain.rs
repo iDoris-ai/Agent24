@@ -1555,16 +1555,6 @@ pub async fn mount_all_with_refusals(
         let version = entry.version.clone();
         let namespace = agent24_domain::DomainOsManifest::declared_namespace(&name);
         let enabled_at_start = registry.ok().map(|c| c.is_enabled(&name));
-        // A package's manifest was read at discovery, so its list is known even
-        // when the user switched it off. An in-process manifest appears only
-        // after construction.
-        let catalogue_d9 = match &entry.build {
-            Build::Package(package) => Some(crate::component_manifest::OsD9::from_manifest(
-                &package.manifest,
-            )),
-            Build::InProcess(_) => None,
-        };
-
         let refuse_with = |outcome: MountOutcome,
                            d9: Option<crate::component_manifest::OsD9>,
                            reports: &mut Vec<MountReport>| {
@@ -1588,6 +1578,21 @@ pub async fn mount_all_with_refusals(
                       d9: Option<crate::component_manifest::OsD9>,
                       reports: &mut Vec<MountReport>| {
             refuse_with(MountOutcome::Refused(why), d9, reports);
+        };
+
+        // A package's manifest was read at discovery, so its list is known even
+        // when the user switched it off. An in-process manifest appears only
+        // after construction.
+        let catalogue_d9 = match &entry.build {
+            Build::Package(package) => match crate::component_manifest::OsD9::from_package(package)
+            {
+                Ok(d9) => Some(d9),
+                Err(why) => {
+                    refuse(why, None, &mut reports);
+                    continue;
+                }
+            },
+            Build::InProcess(_) => None,
         };
 
         // IDENTITY. The catalogue names a module before any manifest exists, so the
@@ -1775,6 +1780,7 @@ pub async fn mount_all_with_refusals(
                         namespace,
                         version,
                         enabled_at_start,
+                        d9: catalogue_d9,
                     },
                     root,
                     events,
@@ -2015,6 +2021,7 @@ struct MountTarget {
     namespace: String,
     version: String,
     enabled_at_start: Option<bool>,
+    d9: Option<crate::component_manifest::OsD9>,
 }
 
 /// Builds the `MethodsFor` closure `mount_package` hands to `supervise()` —
@@ -2290,12 +2297,12 @@ async fn mount_package(
         namespace,
         version,
         enabled_at_start,
+        d9,
     } = target;
     // Unchanged (Codex round 2 High 2): `Refused`/`Degraded` never had a
     // `KernelCtx` handed over, so `granted` stays `Vec::new()` for both — only
     // the `Mounted` branch, built separately below, carries `granted_names`.
     let manifest = &package.manifest;
-    let d9 = Some(crate::component_manifest::OsD9::from_manifest(manifest));
     let report = |outcome: MountOutcome, resources: ResourceStatus| MountReport {
         name: name.clone(),
         namespace: namespace.clone(),
@@ -2367,9 +2374,8 @@ async fn mount_package(
             ),
         );
     }
-    let sandbox = match crate::first_party_reads::verified_host_grants(package) {
-        Ok(grants) => grants.sandbox,
-        Err(why) => return (app, refused(why)),
+    let Some(snapshot) = &d9 else {
+        return (app, refused("missing package permissions".into()));
     };
     let data_dir = manifest.data_dir_under(root);
     if let Err(why) = prepare_dir(&data_dir).await {
@@ -2515,11 +2521,8 @@ async fn mount_package(
         extra_read_dir: crate::module_read_dir::for_launch(root, &name),
         manifest_digest: package.digest.clone(),
         trampoline: host.trampoline.clone(),
-        // Only a reviewed, compiled-in catalog opens the sandbox, and only
-        // for the package that is the program this app ships — the same
-        // check that decides its first-party reads. Decided once here: the
-        // supervisor reuses this spec for every restart of this mount.
-        sandbox,
+        // Use the same permission snapshot as routing for every restart.
+        sandbox: snapshot.permissions.host.sandbox.clone(),
     };
     // FU-61: re-checked right before every restart, not just at this mount —
     // `agent24-os-proto` stays unaware of `agent24-os-packages`'s on-disk
@@ -2794,9 +2797,8 @@ pub(crate) async fn admit_late_package(
     let name = package.manifest.name().to_owned();
     let version = package.manifest.version().to_owned();
     let namespace = package.manifest.route_namespace().to_owned();
-    let d9 = Some(crate::component_manifest::OsD9::from_manifest(
-        &package.manifest,
-    ));
+    let snapshot = crate::component_manifest::OsD9::from_package(package);
+    let d9 = snapshot.as_ref().ok().cloned();
     let report = |outcome: MountOutcome| MountReport {
         name: name.clone(),
         namespace: namespace.clone(),
@@ -2807,6 +2809,9 @@ pub(crate) async fn admit_late_package(
         resources: ResourceStatus::NotChecked,
         d9: d9.clone(),
     };
+    if let Err(why) = snapshot {
+        return report(MountOutcome::Refused(why));
+    }
     if version.trim().is_empty() || !agent24_domain::is_valid_module_name(&name) {
         return report(MountOutcome::Refused(
             "the package name or version cannot be routed".to_owned(),
@@ -2864,6 +2869,7 @@ pub(crate) async fn admit_late_package(
             namespace,
             version,
             enabled_at_start: Some(true),
+            d9,
         },
         root,
         events,
@@ -3009,7 +3015,7 @@ pub(crate) mod tests {
     }
 
     /// `mount_all` with the ME-2 knobs defaulted.
-    async fn mount(
+    pub(crate) async fn mount(
         catalogue: &[Installed],
         root: &Path,
         hub: &crate::events::EventsHub,
