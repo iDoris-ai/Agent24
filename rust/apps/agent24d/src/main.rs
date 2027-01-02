@@ -300,8 +300,8 @@ fn resolve_auth_mode(
     use agent24_protocol::state_file::AuthMode;
     match auth_mode {
         Some(mode) => Ok((mode.into(), enroll_endpoint)),
-        None if ephemeral => Err(EPHEMERAL_NEEDS_MODE),
         None if host_bootstrap_stdio => Ok((AuthMode::Capabilities, enroll_endpoint)),
+        None if ephemeral => Err(EPHEMERAL_NEEDS_MODE),
         None => Ok((AuthMode::Capabilities, true)),
     }
 }
@@ -445,6 +445,11 @@ mod auth_mode_tests {
         let err = resolve(&["--ephemeral"]).unwrap_err();
         assert_eq!(err, EPHEMERAL_NEEDS_MODE);
         assert!(err.contains("--auth-mode legacy-single-token"));
+        // A host-owned ephemeral daemon needs no endpoint, so it is not refused.
+        assert_eq!(
+            resolve(&["--ephemeral", "--host-bootstrap-stdio"]),
+            Ok((AuthMode::Capabilities, false))
+        );
     }
 
     #[test]

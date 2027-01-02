@@ -438,7 +438,7 @@ jobs:
 
       - name: Start agent24d and capture ready line
         run: |
-          ./rust/target/debug/agent24d serve --port 0 > daemon.log 2>daemon.err &
+          ./rust/target/debug/agent24d serve --port 0 --auth-mode legacy-single-token > daemon.log 2>daemon.err &
           echo $! > daemon.pid
           for i in $(seq 1 240); do
             grep -q '"type":"ready"' daemon.log && break

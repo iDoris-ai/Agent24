@@ -99,7 +99,7 @@ agent24 package-integrity generate --root pkg --executable bin/notes && agent24 
 
 `agent24`、`agent24d` 两个命令：装了 Agent24 App 的机器在 `~/.agent24/bin/` 下；也可以从 Agent24 源码构建（`cargo build -p agent24-cli -p agent24d`，产物在 `rust/target/debug/`）。`agent24 os install --help` 里要有 `--dev` 才能用开发模式。第 7 节要改 `HOME`，改之前先把它们所在目录的**绝对路径**加进 `PATH`。
 
-安装：`agent24 os install --dev --yes pkg`（交互终端可去掉 `--yes`，按提示输入「我确认安装」）。开发模式只跳过「Developer ID + Hardened Runtime + 受信任团队」这一项；清单、`files.json`、沙箱、同意都照旧。安装在**下次内核启动**时生效。改了代码或清单：重新构建打包 → `agent24 os uninstall notes` → 再 `--dev` 安装 → 重启内核。`uninstall` 只移除包，不清 `~/.agent24/os/<名字>/` 里的数据，重装后旧数据还在。安装和卸载的输出会建议 `agent24 daemon stop && agent24 daemon start`——那是给 App 后台服务用的；第 7 节的隔离内核一律用 `agent24d serve --port 0` 启动、按 PID 停止。
+安装：`agent24 os install --dev --yes pkg`（交互终端可去掉 `--yes`，按提示输入「我确认安装」）。开发模式只跳过「Developer ID + Hardened Runtime + 受信任团队」这一项；清单、`files.json`、沙箱、同意都照旧。安装在**下次内核启动**时生效。改了代码或清单：重新构建打包 → `agent24 os uninstall notes` → 再 `--dev` 安装 → 重启内核。`uninstall` 只移除包，不清 `~/.agent24/os/<名字>/` 里的数据，重装后旧数据还在。安装和卸载的输出会建议 `agent24 daemon stop && agent24 daemon start`——那是给 App 后台服务用的；第 7 节的隔离内核一律用 `agent24d serve --port 0 --auth-mode legacy-single-token` 启动、按 PID 停止。
 
 ## 6. 同意（只在写了 `kernel_capabilities` 时需要）
 
