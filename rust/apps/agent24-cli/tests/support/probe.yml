@@ -1,0 +1,12 @@
+name: probe
+version: "0.1.0"
+route_namespace: /api/v1/probe
+event_module: probe
+data_dir: ~/.agent24/os/probe/
+kernel_capabilities: []
+impl_kind: out_of_process_provider
+spawn:
+  command: bin/launch
+min_daemon_protocol: 5
+operations:
+  - { name: probe.run, method: POST, path: /run, access: write }
