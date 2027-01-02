@@ -4,9 +4,9 @@
 #![allow(clippy::unwrap_used)]
 
 use agent24_components::{
-    lock::Localized,
-    resident::{CallRefused, ContentCatalog, ContentItem, EnsureState, UsageTiming, IDLE_STOPPED},
     ComponentState,
+    lock::Localized,
+    resident::{CallRefused, ContentCatalog, ContentItem, EnsureState, IDLE_STOPPED, UsageTiming},
 };
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ mod fixture;
 #[path = "support/python.rs"]
 mod python;
 
-use fixture::{answers, fixture, fixture_with, server, slow, stubborn, wait_state, Fixture, Spec};
+use fixture::{Fixture, Spec, answers, fixture, fixture_with, server, slow, stubborn, wait_state};
 
 /// Short enough to watch an idle stop, long enough that a renewing holder never
 /// misses a beat on a loaded machine.

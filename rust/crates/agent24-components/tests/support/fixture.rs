@@ -3,10 +3,10 @@
 #![allow(dead_code)]
 
 use agent24_components::{
-    lock::platform_key, resident::UsageTiming, sign::Unsigned, ComponentLock, ComponentState,
-    ResidentComponent, ResidentOptions, ResidentRegistry, VerifiedLock,
+    ComponentLock, ComponentState, ResidentComponent, ResidentOptions, ResidentRegistry,
+    VerifiedLock, lock::platform_key, resident::UsageTiming, sign::Unsigned,
 };
-use flate2::{write::GzEncoder, Compression};
+use flate2::{Compression, write::GzEncoder};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
