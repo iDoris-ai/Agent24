@@ -107,7 +107,7 @@ impl EventsHub {
     }
 }
 
-impl agent24_attach::agentear_timings::AgentEarEventBus for EventsHub {
+impl agent24_attach::module_timing::ModuleEventBus for EventsHub {
     fn subscribe(&self) -> broadcast::Receiver<(String, EventBody)> {
         EventsHub::subscribe(self)
     }
@@ -399,35 +399,31 @@ mod tests {
         );
     }
 
-    /// S2-4b moved the AgentEar timing bridge into `agent24-attach`, whose own
-    /// test uses a stand-in bus. This one keeps the daemon's real wiring under
-    /// test: `EventsHub`'s `AgentEarEventBus` impl and the shared sink.
+    /// S2-4b moved the timing bridge into `agent24-attach`, whose own test
+    /// uses a stand-in bus. This one keeps the daemon's real wiring under
+    /// test: `EventsHub`'s `ModuleEventBus` impl and the shared sink.
     #[tokio::test]
-    async fn the_agentear_timing_bridge_records_from_the_real_hub() {
+    async fn the_module_timing_bridge_records_from_the_real_hub() {
         use crate::timing_recorder::{MemoryTimingSink, TimingSink};
-        use agent24_attach::agentear_timings::{AGENTEAR_MODULE, spawn_agentear_timing_bridge};
+        use agent24_attach::module_timing::spawn_module_timing_bridge;
         use std::sync::Arc;
 
         let sink = Arc::new(MemoryTimingSink::default());
         let hub = EventsHub::default();
-        let _handle = spawn_agentear_timing_bridge(&hub, sink.clone() as Arc<dyn TimingSink>);
+        let _handle = spawn_module_timing_bridge(&hub, sink.clone() as Arc<dyn TimingSink>);
 
         let payload = serde_json::json!({
-            "schema": "agentear.event/1",
-            "event_id": "evt_1",
+            "schema": "module.timing/1",
             "session_id": "ses_1",
             "seq": 7,
-            "type": "turn",
-            "payload": {
-                "phase": "idle",
-                "model": "m",
-                "tier": "local",
-                "timings": { "record_ms": 300, "total_ms": 3500 }
-            }
+            "ok": true,
+            "model": "m",
+            "tier": "local",
+            "steps": { "record": 300, "total": 3500 }
         });
         hub.broadcast(EventBody::Module(agent24_protocol::ModuleEventPayload {
-            module: AGENTEAR_MODULE.to_owned(),
-            kind: "agentear.event".to_owned(),
+            module: "voice-mod".to_owned(),
+            kind: "module.timing".to_owned(),
             payload: payload.as_object().unwrap().clone(),
         }));
 
@@ -439,8 +435,8 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        assert_eq!(recorded.len(), 2, "one row per *_ms field");
-        assert!(recorded.iter().all(|o| o.source == "module:agentear"));
+        assert_eq!(recorded.len(), 2, "one row per step");
+        assert!(recorded.iter().all(|o| o.source == "module:voice-mod"));
     }
 
     use crate::capabilities::first_party::{FirstPartyAuthority, TOKEN_TTL, test_peer};

@@ -23,9 +23,9 @@ pub struct NewCallTiming {
     pub ok: bool,
     pub error_kind: Option<String>,
     pub step: Option<String>,
-    /// AgentEar's own per-turn correlation ids (design ask, AgentEar PR #102
-    /// / agent-speaker v0.26.0) — opaque identifiers, never content. `None`
-    /// for every non-turn-scoped row (`_a24/model/complete`, `/api/v1/chat`).
+    /// A module's own per-round correlation ids (`module.timing/1`) — opaque
+    /// identifiers, never content. `None` for every non-round-scoped row
+    /// (`_a24/model/complete`, `/api/v1/chat`).
     pub session_id: Option<String>,
     pub seq: Option<u64>,
     pub first_token_ms: Option<u64>,
@@ -62,8 +62,8 @@ pub struct CallTimingRow {
 /// Review (ME4-CODEX-DEBT-10 #2): `step` joined the group key so this can no
 /// longer blend unrelated quantities together — a real model-answer call
 /// (`step == ""`, from `_a24/model/complete`/`/api/v1/chat`) versus
-/// AgentEar's own per-turn breakdown steps (`"asr"`, `"llm"`, `"total"`, …,
-/// from `agentear_timings.rs`), which previously shared a group purely by
+/// A module's own per-round breakdown steps (`"asr"`, `"llm"`, `"total"`, …,
+/// from `module_timing.rs`), which previously shared a group purely by
 /// having the same `(source, model_id)` — e.g. a turn's ~900ms `llm` step
 /// and its ~3500ms `total` (whole turn incl. audio playback) used to land in
 /// the SAME p50/p95, making "the model is slow" indistinguishable from "the
@@ -216,7 +216,7 @@ impl Store {
     /// Review (ME4-CODEX-DEBT-10 #2): `step` joined the group key — see
     /// [`CallTimingSummaryRow`]'s doc comment for why grouping by
     /// `(source, model_id)` alone silently blended a real model call's
-    /// latency together with AgentEar's own unrelated per-turn sub-steps
+    /// latency together with a module's own unrelated per-round sub-steps
     /// that happen to share the same source/model.
     ///
     /// # Errors
