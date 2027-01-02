@@ -26,6 +26,7 @@ export interface ComponentView {
   form?: string
   provides: ComponentProvide[]
   reason?: string
+  installPhase?: 'downloading' | 'verifying' | 'unpacking'
   /** Present on the host view. What the mount actually handed out. */
   kernel_grants?: string[]
   /** Present on the host view. The component's requires declaration. */
@@ -130,6 +131,10 @@ export function parseComponentView(value: unknown): ComponentView {
   if (row.reason !== undefined) {
     if (typeof row.reason !== 'string') throw new ComponentApiError('invalid_response')
     view.reason = row.reason
+  }
+  if (row.state === 'installing' && row.progress && typeof row.progress === 'object' && 'phase' in row.progress) {
+    const phase = row.progress.phase
+    if (phase === 'downloading' || phase === 'unpacking' || phase === 'verifying') view.installPhase = phase
   }
   if (row.kernel_grants !== undefined) {
     const grants = parseStringList(row.kernel_grants)

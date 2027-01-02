@@ -17,6 +17,7 @@ import { tryDataDir } from '../data-dir'
 import { revealDaemonLog } from '../startup-log'
 import { startupSnapshot } from '../../shared/startup-gate'
 import { admitProxyRequest, proxyError, timeoutFor, withKnowledgeBinding } from '../backend-proxy'
+import { InstallFailedError, OnDemandService } from '../on-demand-service'
 import { daemonModuleOperations } from '../daemon-module-operations'
 import { openChatStream } from '../chat-stream'
 import { daemonFloorReader } from '../knowledge-entry-floor'
@@ -744,7 +745,7 @@ export function registerIpcHandlers(options: {
     const route = admitted.route
     // M1: starting or stopping the service while a backup, restore or unlock is
     // in flight would pull the daemon from under it.
-    if (sensitiveBusy && req.method === 'POST' && /^\/api\/v1\/comm\/daemon\/(start|stop)$/.test(route.template)) {
+    if (sensitiveBusy && req.method === 'POST' && /^\/api\/v1\/components\/hyphae\/(start|stop)$/.test(decodeURIComponent(req.path.split('?')[0]!))) {
       return { ok: false, status: 429, data: { error: { code: 'busy', message: mt('err.commWriteBusy') } } }
     }
     const forwarded = withKnowledgeBinding(route, req, knowledge()?.bindingForRun() ?? null)
@@ -871,12 +872,21 @@ export function registerIpcHandlers(options: {
     return uploads.cancel(uploadId)
   })
 
-  // Executable installation is elevated and must never use the generic proxy.
+  // Keep the native confirmation before the background download.
   handle(IpcChannels.CommInstall, (event): Promise<BackendProxyResponse> =>
     exclusive(async () => {
       const ok = await confirmNative(event, mt('comm.install'), mt('comm.installDetail'))
       if (!ok) return cancelled()
-      return proxyToBackend({ method: 'POST', path: '/api/v1/comm/install' }, 360_000)
+      const service = new OnDemandService('hyphae', {
+        connection: daemonConnection, elevation: daemonElevation,
+      }, { label: 'Hyphae', address: 'Hyphae' })
+      try {
+        await service.install()
+        return { ok: true, status: 200, data: { ok: true, data: { installed: true } } }
+      } catch (error) {
+        const code = error instanceof InstallFailedError && error.reason ? error.reason : 'install_failed'
+        return { ok: false, status: 500, data: { error: { code, message: code } } }
+      }
     }),
   )
 
@@ -1247,21 +1257,22 @@ export function registerIpcHandlers(options: {
   // Unlock: the keystore password is typed into main's own window and goes
   // straight to the daemon, so the page (which could be compromised) never sees
   // it. A wrong password is retried in the same window.
-  handle(IpcChannels.CommUnlock, (event, remember: unknown): Promise<BackendProxyResponse> =>
+  handle(IpcChannels.CommUnlock, (event): Promise<BackendProxyResponse> =>
     exclusive(async () => {
-      if (remember !== undefined && typeof remember !== 'boolean') return invalidRequest('invalid remember flag')
-      const keep = remember === true
       const win = BrowserWindow.fromWebContents(event.sender)
       const result = await promptUnlockPassword<BackendProxyResponse>(win, async (password) => {
         const response = await proxyToBackend({
-          method: 'POST', path: '/api/v1/comm/unlock', body: { password, remember: keep },
+          method: 'POST', path: '/api/v1/comm/unlock', body: { password, remember: true },
         })
         const body = response.data as { error?: unknown; message?: unknown } | null
+        if (body?.error === 'migration_pending') {
+          return { done: false, error: mt('backupPw.migrationPending') }
+        }
         if (body?.error === 'locked' && !(typeof body.message === 'string' && body.message.includes('keychain_unavailable'))) {
           return { done: false, error: mt('backupPw.unlockWrong') }
         }
         return { done: true, value: response }
-      }, { remember: keep })
+      })
       return result ?? cancelled()
     }),
   )

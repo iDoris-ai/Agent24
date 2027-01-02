@@ -127,6 +127,12 @@ describe('A1 findAllowedRoute', () => {
       expect(rt.template).not.toMatch(/approvals\/\{|shutdown|tool-overrides|standing-grants|capabilities|\/os\/\{name\}\/stop$/)
     }
   })
+  it('does not expose the retired communication lifecycle', () => {
+    for (const path of ['install', 'daemon/start', 'daemon/stop']) {
+      expect(isAllowedProxyRoute('POST', `/api/v1/comm/${path}`)).toBe(false)
+    }
+    expect(isAllowedProxyRoute('GET', '/api/v1/comm/daemon')).toBe(false)
+  })
   it('allows the exact HY-2 setup methods through the proxy', () => {
     for (const [method, route] of [
       ['POST', 'identity'], ['POST', 'relay/probe'], ['GET', 'relay'],

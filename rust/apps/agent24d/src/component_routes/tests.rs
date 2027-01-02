@@ -163,38 +163,13 @@ async fn the_host_sees_everything_and_desktop_rows_are_absent_until_reported() {
     assert_eq!(
         ids,
         [
-            "hyphae",
             "documents",
             "knowledge",
             "weknora-lite",
             "ark",
+            "hyphae",
             "idoris",
             "open-design"
-        ]
-    );
-    // C1b: the lock's contract travels in the detail. No supervisor means no health book.
-    let hyphae = find(&body, "hyphae");
-    assert_eq!(hyphae["state"], "absent");
-    assert_eq!(
-        hyphae["detail"]["contract"],
-        json!({"name": "hyphae-cli", "major": 1, "min_minor": 0})
-    );
-    assert!(hyphae["detail"].get("health").is_none());
-    let provided: Vec<_> = hyphae["provides"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        provided,
-        [
-            "message-in",
-            "nostr-dm",
-            "nostr-friend",
-            "nostr-group",
-            "nostr-identity",
-            "nostr-relay"
         ]
     );
     let lite = find(&body, "weknora-lite");
@@ -208,7 +183,7 @@ async fn the_host_sees_everything_and_desktop_rows_are_absent_until_reported() {
     );
     // The resident locks (SW-4: iDoris is one of them, on the generic row), on a
     // platform none has an asset for: listed, not runnable.
-    for id in ["ark", "idoris", "open-design"] {
+    for id in ["ark", "hyphae", "idoris", "open-design"] {
         let row = find(&body, id);
         assert_eq!(
             (
@@ -252,6 +227,26 @@ async fn idoris_is_a_generic_resident_row_from_its_lock() {
     let app = build_router(state);
     let (status, body) = call(&app, Method::GET, GET, Some(&host), "").await;
     assert_eq!(status, StatusCode::OK);
+    let provider = registry.provider("nostr-dm").unwrap();
+    let row = find(&body, &provider.lock().id);
+    assert_eq!(row["form"], "resident");
+    assert_eq!(row["state"], json!(provider.status().state));
+    assert_eq!(row["version"], provider.lock().version);
+    assert_eq!(row["kernel_grants"], json!([]));
+    assert_eq!(row["declared"]["kernel"], json!(["events"]));
+    assert_eq!(
+        row["denied"],
+        json!([{"item":"events","code":"no_channel"}])
+    );
+    for capability in &provider.lock().provides {
+        assert!(
+            row["provides"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == capability.id)
+        );
+    }
     let idoris = find(&body, "idoris");
     assert_eq!(idoris["form"], "resident");
     assert_eq!(idoris["state"], json!(expected.state), "{idoris}");
@@ -273,7 +268,7 @@ async fn idoris_is_a_generic_resident_row_from_its_lock() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|c| c["id"] != "idoris"),
+            .all(|c| c["id"] != "idoris" && c["id"] != provider.lock().id),
         "{body}"
     );
 }
@@ -1426,16 +1421,7 @@ async fn other_audiences_get_only_id_version_state_provides() {
         find(&full, "weknora-lite")["reason"],
         "crash at /Users/x/od ws://relay.example"
     );
-    assert!(find(&full, "hyphae").get("detail").is_some());
-    // Hyphae declares `events` and has no kernel channel. The host sees that
-    // denial; the grant list stays empty because nothing was mounted.
-    let hyphae = find(&full, "hyphae");
-    assert_eq!(hyphae["kernel_grants"], json!([]));
-    assert_eq!(hyphae["declared"]["kernel"], json!(["events"]));
-    assert_eq!(
-        hyphae["denied"],
-        json!([{"item": "events", "code": "no_channel"}])
-    );
+    assert_eq!(find(&full, "hyphae")["reason"], "platform_unsupported");
 
     let (status, redacted) = call(&app, Method::GET, GET, Some(&first_party), "").await;
     assert_eq!(status, StatusCode::OK);
@@ -1480,7 +1466,7 @@ async fn legacy_mode_reads_the_full_view_but_cannot_report() {
     let app = build_router(server_tests::state().await);
     let (status, body) = call(&app, Method::GET, GET, Some("testtoken"), "").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(find(&body, "hyphae").get("detail").is_some());
+    assert_eq!(find(&body, "hyphae")["reason"], "platform_unsupported");
     let state = r#"{"state":"installed"}"#;
     assert_eq!(
         call(&app, Method::POST, LITE, Some("testtoken"), state)
@@ -1768,19 +1754,6 @@ fn the_mapping_rows() {
         attach_state(true, Some(DrainState::Running)),
         (S::Stopped, Some("disabled"))
     );
-    // Hyphae: pid liveness only, never degraded
-    for (process, want) in [
-        ("running", S::Ready),
-        ("stopped", S::Stopped),
-        ("not_configured", S::Stopped),
-        ("backoff", S::Failed),
-        ("gave_up", S::Failed),
-        ("locked", S::Stopped),
-    ] {
-        let (mapped, _) = from_hyphae(process);
-        assert_eq!(mapped, want, "{process}");
-        assert_ne!(mapped, S::Degraded);
-    }
     // supervised packages
     assert_eq!(from_supervised(&Supervised::Running).0, S::Ready);
     assert_eq!(from_supervised(&Supervised::Stopped).0, S::Stopped);
@@ -1982,17 +1955,17 @@ async fn domain_os_and_mcp_show_up_with_a_list_and_a_d5_state() {
     assert_eq!(
         ids,
         [
-            "hyphae",
             "documents",
+            "knowledge",
+            "weknora-lite",
+            "ark",
+            "hyphae",
+            "idoris",
+            "open-design",
             "broken",
             "cos72",
             "demo",
             "sin90",
-            "knowledge",
-            "weknora-lite",
-            "ark",
-            "idoris",
-            "open-design",
             "mcp-bad-00000001",
             "mcp-files",
         ]
@@ -2732,319 +2705,6 @@ async fn registry_lists_every_capability_id_the_components_emit() {
             "GET /components provides {id}, which is neither registered nor mcp-<server>"
         );
     }
-}
-
-fn health_book(degraded: bool, strikes: u32, relays_ok: bool) -> agent24_comm::HealthView {
-    use agent24_comm::{CheckView, HealthView};
-    let mut checks = std::collections::BTreeMap::new();
-    checks.insert(
-        "relays".into(),
-        CheckView {
-            ok: relays_ok,
-            consecutive_failures: if relays_ok { 0 } else { strikes },
-        },
-    );
-    checks.insert(
-        "keystore".into(),
-        CheckView {
-            ok: true,
-            consecutive_failures: 0,
-        },
-    );
-    HealthView {
-        // These books model a run that has already passed once.
-        confirmed: true,
-        consecutive_failures: if relays_ok { 0 } else { strikes },
-        degraded,
-        failed_probes: if relays_ok {
-            Vec::new()
-        } else {
-            vec!["relays".into()]
-        },
-        checks,
-    }
-}
-
-fn probe_of(
-    contract: agent24_comm::ContractView,
-    health: Option<agent24_comm::HealthView>,
-) -> agent24_comm::ProbeSnapshot {
-    agent24_comm::ProbeSnapshot {
-        health_armed: false,
-        contract,
-        above_tested: false,
-        health,
-    }
-}
-
-fn hyphae_with(
-    process: &str,
-    process_reason: Option<&str>,
-    probe: agent24_comm::ProbeSnapshot,
-) -> Item {
-    let lock = crate::hyphae_install::HyphaeLock::embedded().unwrap();
-    let component = lock.component();
-    let contract = lock.contract();
-    let mut item = Item::new("hyphae", Form::Resident, ComponentState::Absent).with(|item| {
-        item.provides = Item::provides_of(component);
-        item.version = Some(component.version.clone());
-        item.detail = Some(json!({
-            "contract": {
-                "name": contract.name,
-                "major": contract.major,
-                "min_minor": contract.min_minor,
-            }
-        }));
-    });
-    apply_hyphae_runtime(
-        &mut item,
-        process,
-        process_reason.map(str::to_owned),
-        7,
-        0,
-        &probe,
-    );
-    item
-}
-
-fn armed_probe_of(health: Option<agent24_comm::HealthView>) -> agent24_comm::ProbeSnapshot {
-    agent24_comm::ProbeSnapshot {
-        health_armed: true,
-        ..probe_of(agent24_comm::ContractView::Compatible, health)
-    }
-}
-
-/// ADR-038 D5: `starting -> ready` is the first passing health probe.
-#[test]
-fn armed_probe_holds_starting_until_the_first_passing_sample() {
-    use ComponentState as S;
-
-    // Running, armed, no sample yet.
-    let none = hyphae_with("running", None, armed_probe_of(None));
-    assert_eq!(none.state, S::Starting);
-    assert!(none.reason.is_none());
-
-    // First sample passed.
-    let mut passed = health_book(false, 0, true);
-    passed.confirmed = true;
-    let ready = hyphae_with("running", None, armed_probe_of(Some(passed)));
-    assert_eq!(ready.state, S::Ready);
-
-    // A failure after a pass is the ordinary N-strike rule, still ready.
-    let after = hyphae_with(
-        "running",
-        None,
-        armed_probe_of(Some(health_book(false, 1, false))),
-    );
-    assert_eq!(after.state, S::Ready);
-}
-
-#[test]
-fn failed_first_samples_stay_starting_then_degrade_on_the_nth() {
-    use ComponentState as S;
-
-    let mut one = health_book(false, 1, false);
-    one.confirmed = false;
-    let item = hyphae_with("running", None, armed_probe_of(Some(one)));
-    assert_eq!(item.state, S::Starting, "one failed first sample");
-    let body = render(&[item], true);
-    assert_eq!(
-        body["components"][0]["detail"]["health"]["consecutive_failures"], 1,
-        "the host view still shows the strike"
-    );
-
-    let mut n = health_book(true, 3, false);
-    n.confirmed = false;
-    let item = hyphae_with("running", None, armed_probe_of(Some(n)));
-    assert_eq!(item.state, S::Degraded);
-    assert_eq!(item.reason.as_deref(), Some("relays"));
-}
-
-/// SW-4: a skill run counts a degraded provider as well as a ready one (the
-/// provider answers "starting" itself for a call it cannot take yet); a
-/// stopped one is not counted.
-#[tokio::test]
-async fn skill_providers_count_ready_and_degraded_components() {
-    use ComponentState as S;
-    use agent24_agent::SkillProviderSource as _;
-    let (state, _) = server_tests::capability_state().await;
-    let mut book = health_book(true, 3, false);
-    book.confirmed = false;
-    let mut degraded = hyphae_with("running", None, armed_probe_of(Some(book)));
-    assert_eq!(degraded.state, S::Degraded);
-    degraded.id = "degraded-one".into();
-    let mut ready = hyphae_with("running", None, armed_probe_of(None));
-    ready.state = S::Ready;
-    ready.id = "ready-one".into();
-    let mut stopped = hyphae_with("stopped", None, armed_probe_of(None));
-    assert_eq!(stopped.state, S::Stopped);
-    stopped.id = "stopped-one".into();
-    let capability = degraded.provides[0].id.clone();
-    let providers = ComponentProviders {
-        state: &state,
-        items: tokio::sync::OnceCell::new_with(Some(vec![degraded, ready, stopped])),
-    };
-    let mut chosen: Vec<_> = providers
-        .providers(&capability)
-        .await
-        .into_iter()
-        .map(|p| p.component)
-        .collect();
-    chosen.sort();
-    assert_eq!(chosen, ["degraded-one", "ready-one"]);
-}
-
-#[test]
-fn unarmed_probe_keeps_running_as_ready() {
-    use ComponentState as S;
-    use agent24_comm::ContractView;
-
-    let item = hyphae_with("running", None, probe_of(ContractView::Compatible, None));
-    assert_eq!(item.state, S::Ready, "fixtures never arm a probe");
-    // Armed but the process is not running: the process mapping wins.
-    let stopped = hyphae_with("stopped", None, armed_probe_of(None));
-    assert_eq!(stopped.state, S::Stopped);
-}
-
-#[test]
-fn one_health_failure_stays_ready_until_the_book_says_degraded() {
-    use ComponentState as S;
-    use agent24_comm::ContractView;
-
-    let untouched = hyphae_with("running", None, probe_of(ContractView::Compatible, None));
-    assert_eq!(untouched.state, S::Ready, "no sample yet is still ready");
-    assert!(
-        render(&[untouched], true)["components"][0]["detail"]
-            .get("health")
-            .is_none()
-    );
-
-    let one = hyphae_with(
-        "running",
-        None,
-        probe_of(ContractView::Compatible, Some(health_book(false, 1, false))),
-    );
-    assert_eq!(one.state, S::Ready);
-    assert!(one.reason.is_none());
-    let body = render(&[one], true);
-    let health = &body["components"][0]["detail"]["health"];
-    assert_eq!(health["degraded"], false);
-    assert_eq!(health["consecutive_failures"], 1);
-    assert_eq!(health["checks"]["relays"]["ok"], false);
-    assert_eq!(health["checks"]["relays"]["consecutive_failures"], 1);
-    assert_eq!(health["checks"]["keystore"]["consecutive_failures"], 0);
-    assert_eq!(body["components"][0]["detail"]["consecutive_failures"], 0);
-    assert!(!body.to_string().contains("wss://"));
-
-    let nth = hyphae_with(
-        "running",
-        None,
-        probe_of(ContractView::Compatible, Some(health_book(true, 3, false))),
-    );
-    assert_eq!(nth.state, S::Degraded);
-    assert_eq!(nth.reason.as_deref(), Some("relays"));
-
-    let mut both = health_book(true, 3, false);
-    both.failed_probes = vec!["keystore".into(), "relays".into()];
-    both.checks.get_mut("keystore").unwrap().ok = false;
-    let named = hyphae_with(
-        "running",
-        None,
-        probe_of(ContractView::Compatible, Some(both)),
-    );
-    assert_eq!(named.reason.as_deref(), Some("keystore,relays"));
-
-    let back = hyphae_with(
-        "running",
-        None,
-        probe_of(ContractView::Compatible, Some(health_book(false, 0, true))),
-    );
-    assert_eq!(back.state, S::Ready);
-    let body = render(&[back], true);
-    assert_eq!(body["components"][0]["detail"]["health"]["degraded"], false);
-    assert_eq!(
-        body["components"][0]["detail"]["health"]["consecutive_failures"],
-        0
-    );
-    assert_eq!(
-        body["components"][0]["detail"]["health"]["checks"]["relays"]["ok"],
-        true
-    );
-}
-
-#[test]
-fn contract_mismatch_is_incompatible_even_when_the_process_gave_up() {
-    use agent24_comm::ContractView;
-    let item = hyphae_with(
-        "gave_up",
-        Some("contract_mismatch: expected hyphae-cli major 1, got hyphae-cli 2.0"),
-        probe_of(ContractView::Mismatch, None),
-    );
-    assert_eq!(item.state, ComponentState::Incompatible);
-    assert_eq!(item.reason.as_deref(), Some("component_contract_mismatch"));
-}
-
-#[test]
-fn contract_check_failure_is_failed_without_claiming_incompatible() {
-    use agent24_comm::ContractView;
-    let item = hyphae_with(
-        "gave_up",
-        Some("contract_check_failed: timed out"),
-        probe_of(ContractView::CheckFailed, None),
-    );
-    assert_eq!(item.state, ComponentState::Failed);
-    assert_eq!(item.reason.as_deref(), Some("contract_check_failed"));
-}
-
-#[test]
-fn a_stopped_process_ignores_a_stale_degraded_health_book() {
-    use agent24_comm::ContractView;
-    let item = hyphae_with(
-        "stopped",
-        None,
-        probe_of(ContractView::Compatible, Some(health_book(true, 3, false))),
-    );
-    assert_eq!(item.state, ComponentState::Stopped);
-    assert!(item.reason.is_none());
-    assert!(
-        render(&[item], true)["components"][0]["detail"]
-            .get("health")
-            .is_none()
-    );
-}
-
-#[test]
-fn redacted_components_omit_the_health_summary() {
-    use agent24_comm::ContractView;
-    let item = hyphae_with(
-        "running",
-        None,
-        probe_of(ContractView::Compatible, Some(health_book(true, 3, false))),
-    );
-    let full = render(std::slice::from_ref(&item), true);
-    let redacted = render(&[item], false);
-    let text = without_isolation(&redacted).to_string();
-    assert_eq!(redacted["components"][0]["state"], "degraded");
-    assert!(redacted.to_string().contains("nostr-relay"));
-    for forbidden in [
-        "consecutive_failures",
-        "relays",
-        "detail",
-        "health",
-        "contract_mismatch",
-        "reason",
-        "keystore",
-    ] {
-        assert!(
-            !text.contains(forbidden),
-            "{forbidden} leaked into the redacted view: {text}"
-        );
-    }
-    assert_eq!(
-        full["components"][0]["detail"]["health"]["checks"]["relays"]["consecutive_failures"],
-        3
-    );
-    assert_eq!(full["components"][0]["reason"], "relays");
 }
 
 // ---- Knowledge capabilities probe (ADR-038 C5) -----------------------------------------
@@ -5928,25 +5588,6 @@ async fn an_envelope_code_that_underflows_to_zero_is_not_success() {
         let fake = serve(Script::Reply(200, with_code(code))).await;
         let item = knowledge_item(&configured(&fake.base), Instant::now()).await;
         assert_eq!(shown(&item)["state"], "ready", "code {code}");
-    }
-}
-
-#[test]
-fn s1_4_components_render_hyphae_lifecycle() {
-    for (process, expected, reason) in [
-        ("starting", "starting", None),
-        ("locked", "stopped", Some("locked")),
-        ("backoff", "failed", Some("backoff")),
-    ] {
-        let (state, why) = from_hyphae(process);
-        let item = Item::new("hyphae", Form::Resident, state).with(|i| i.reason = why);
-        let payload = render(&[item], true);
-        assert_eq!(payload["components"][0]["state"], expected, "{process}");
-        assert_eq!(
-            payload["components"][0]["reason"],
-            json!(reason),
-            "{process}"
-        );
     }
 }
 

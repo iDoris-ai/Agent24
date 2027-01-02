@@ -41,17 +41,10 @@
     // COMM routes are mounted by server::serve, outside the scanned builder, so
     // their literals are scanned from the agent24-comm sources instead
     // (`comm_route_literals`); they are covered by the same gate, no exemption.
-    const COMM_ROUTE_SOURCES: [(&str, &str); 3] = [
-        (
-            include_str!("../../../../../crates/agent24-comm/src/router.rs"),
-            "pub fn router(",
-        ),
-        (
-            include_str!("../../../../../crates/agent24-comm/src/groupchat.rs"),
-            "pub(crate) fn routes(",
-        ),
-        (include_str!("../../comm_routes.rs"), "fn runtime_router("),
-    ];
+    const COMM_ROUTE_SOURCES: [(&str, &str); 1] = [(
+        include_str!("../../../../../crates/agent24-comm/src/forward.rs"),
+        "fn router_with_hold(",
+    )];
 
     const HTTP_METHODS: [&str; 7] = ["get", "put", "post", "delete", "patch", "head", "options"];
 
@@ -259,14 +252,14 @@
         assert!(extra_in_openapi.is_empty());
     }
 
-    /// The comm scan reads `.route(` literals out of two functions. A route
+    /// The comm scan reads `.route(` literals from the forwarding router. A route
     /// added through `.merge(`/`.nest(` of another module (or a second
     /// `routes()`) would be invisible to it AND absent from OpenAPI, i.e. the
     /// gate would pass an unregistered route. Pin the composition instead.
     fn comm_composition_is_scanned(router_source: &str) -> Result<(), String> {
         let start = router_source
-            .find("pub fn router(")
-            .ok_or("pub fn router( must exist")?;
+            .find("fn router_with_hold(")
+            .ok_or("fn router_with_hold( must exist")?;
         let body = &router_source[start..];
         let body = &body[..body
             .find("\n}\n")
@@ -278,7 +271,7 @@
             .chain(body.match_indices(".route_service("))
             .map(|(i, _)| body[i..].lines().next().unwrap_or("").trim())
             .collect();
-        if composed == [".merge(crate::groupchat::routes())"] {
+        if composed.is_empty() {
             Ok(())
         } else {
             Err(format!(
@@ -292,13 +285,13 @@
         let real = COMM_ROUTE_SOURCES[0].0;
         comm_composition_is_scanned(real).unwrap();
         let sneaky = real.replace(
-            ".merge(crate::groupchat::routes())",
-            ".merge(crate::groupchat::routes())\n        .merge(crate::other::routes())",
+            "Router::new()",
+            "Router::new()\n        .merge(crate::other::routes())",
         );
         assert!(comm_composition_is_scanned(&sneaky).is_err());
         let nested = real.replace(
-            ".merge(crate::groupchat::routes())",
-            ".merge(crate::groupchat::routes())\n        .nest(\"/x\", y())",
+            "Router::new()",
+            "Router::new()\n        .nest(\"/x\", y())",
         );
         assert!(comm_composition_is_scanned(&nested).is_err());
     }

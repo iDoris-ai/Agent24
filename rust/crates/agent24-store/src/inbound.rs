@@ -486,14 +486,8 @@ impl Store {
         Ok(())
     }
 
-    /// Group-history cursor for `(source, recipient_identity, thread_key)`.
-    ///
-    /// `recipient_identity` is the local npub the cursor belongs to. Two
-    /// identities in one group do not share a row.
-    ///
-    /// Hyphae 入站当前不调用本方法和 [`Self::set_inbound_cursor`] /
-    /// [`Self::clear_inbound_cursor`]。群历史按最新一页加事件 id 去重。
-    /// 游标表保留，Hyphae 若提供按本地接收序的游标再启用。
+    /// A provider's local arrival cursor belongs to one recipient and thread.
+    /// Group histories without arrival ordering are deduplicated by event id.
     ///
     /// # Errors
     /// Storage.

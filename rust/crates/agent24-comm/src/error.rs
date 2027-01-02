@@ -1,32 +1,13 @@
-//! COMM-2a: the REST layer's closed error set (COMM-HYPHAE.md §4).
-//!
-//! Every comm route returns exactly one of these — never a bespoke shape —
-//! so a caller (the CLI, the desktop UI, a test) can match on the `error`
-//! field alone. The JSON body is always Hyphae's own envelope shape,
-//! `{"ok":false,"error":...,"message":...,"data"?}`, even for errors comm
-//! raises itself before ever invoking Hyphae (a bad npub, an unconfigured
-//! binary): one shape everywhere, not "Hyphae's shape, except when comm
-//! short-circuits".
-
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-
-use crate::binary::BinaryError;
-use crate::password_store::StoreError;
-use crate::runner::RunnerError;
 
 /// §4's closed set, one variant per row of that table.
 #[derive(Debug, thiserror::Error)]
 pub enum CommError {
     #[error("binary_rejected: {0}")]
     BinaryRejected(String),
-    /// No platform other than darwin/linux-{x64,arm64} is reachable yet
-    /// (§9 R2) — nothing in COMM-2a constructs this today. Kept so the
-    /// Windows gate (a later task) has a variant ready, and so the set this
-    /// enum models stays the same seven-plus-error-shapes the design
-    /// documents rather than a COMM-2a-shaped subset of it.
     #[error("unsupported_platform")]
     #[allow(dead_code)]
     UnsupportedPlatform,
@@ -58,7 +39,7 @@ pub enum CommError {
     #[error("upstream: {0}")]
     Upstream(String),
     /// A stable, route-specific failure code the UI branches on
-    /// (`hyphae_too_old`, `bad_backup_password`, `invalid_key`,
+    /// (`bad_backup_password`, `invalid_key`,
     /// `nickname_exists`, `keystore_locked`): `{ok:false,error:<code>,message}`
     /// with the given HTTP status.
     #[error("{1}: {2}")]
@@ -99,13 +80,13 @@ impl CommError {
             CommError::Partial(data) => (
                 StatusCode::BAD_GATEWAY,
                 "partial",
-                "hyphae reported a partial result".to_owned(),
+                "the provider reported a partial result".to_owned(),
                 Some(data.clone()),
             ),
             CommError::Timeout => (
                 StatusCode::GATEWAY_TIMEOUT,
                 "timeout",
-                "hyphae did not respond in time; the underlying command may still have \
+                "the provider did not respond in time; the underlying command may still have \
                  taken effect"
                     .to_owned(),
                 None,
@@ -127,7 +108,7 @@ impl IntoResponse for CommError {
     }
 }
 
-/// Maps a finished Hyphae invocation's failure half to the closed set, per
+/// Maps a provider failure envelope to the closed set, per
 /// §4's "来源" column. Order matters: `auth_error`/`user_error`/
 /// `write_conflict` are classified by name regardless of whether they carry
 /// `data` (the table gives them no such qualifier); everything else that
@@ -147,49 +128,6 @@ pub fn map_envelope_failure(error: &str, message: &str, data: Option<Value>) -> 
     match error {
         "network_error" => CommError::Network(message.to_owned()),
         _ => CommError::Upstream(message.to_owned()),
-    }
-}
-
-/// [`RunnerError`] never reaches Hyphae's own envelope (it means the
-/// invocation itself never produced one) — §4's `timeout` and `upstream`
-/// rows are the only ones that apply.
-pub fn map_runner_error(err: RunnerError) -> CommError {
-    match err {
-        RunnerError::Timeout(_) => CommError::Timeout,
-        RunnerError::StillTerminating(_) => CommError::Coded(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "still_terminating",
-            "Hyphae is still shutting down after a timeout; try again in a moment".to_owned(),
-        ),
-        RunnerError::Signaled
-        | RunnerError::UnknownExit(_)
-        | RunnerError::BadEnvelope { .. }
-        | RunnerError::OutputTooLarge
-        | RunnerError::PasswordLength(_)
-        | RunnerError::Spawn(_)
-        | RunnerError::Io(_) => CommError::Upstream(err.to_string()),
-    }
-}
-
-/// §4: `binary_rejected` is the ONLY row [`BinaryError`] maps to — comm
-/// reports "no binary was ever configured" separately, as `not_configured`
-/// (see `router::CommState::unconfigured`), because that is a different
-/// fact from "a binary was named and failed verification".
-pub fn map_binary_error(err: BinaryError) -> CommError {
-    CommError::BinaryRejected(err.to_string())
-}
-
-/// Not a row of its own in §4: a password comm cannot retrieve is the same
-/// externally-visible fact as a password Hyphae itself rejected — both mean
-/// the caller cannot act on the keystore right now.
-pub fn map_store_error(err: StoreError) -> CommError {
-    match err {
-        StoreError::NotFound => {
-            CommError::Locked("no password is on file for this keystore".to_owned())
-        }
-        StoreError::Unavailable(reason) => {
-            CommError::Locked(format!("keychain_unavailable: {reason}"))
-        }
     }
 }
 

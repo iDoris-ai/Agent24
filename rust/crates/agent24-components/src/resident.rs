@@ -14,9 +14,8 @@
 //!
 //! Stopping is by process group ([`stop_group`]). The kernel's other group-stop code
 //! cannot be called from here: `agent24-os-proto`'s `ModuleProcess` only exists for a
-//! module generation (callback socket, handshake, revocation), the Hyphae one is private
-//! to `agent24-comm`, and iDoris's lives in a crate that depends on this one. The rule
-//! they share is kept: the leader is not reaped until every signal has been sent.
+//! module generation (callback socket, handshake, revocation). Keep the same rule:
+//! the leader is not reaped until every signal has been sent.
 
 mod call;
 mod content;
@@ -217,6 +216,9 @@ pub struct ResidentComponent {
     /// The kernel has brought this component up once in this run: a later kernel start
     /// leaves a `stopped` one alone (the user's stop counts).
     kernel_started: AtomicBool,
+    /// Stopped by an explicit [`Self::stop`]: `ensure` (everyday assurance) leaves it
+    /// stopped; only an explicit [`Self::start`] brings it back and clears this.
+    explicitly_stopped: AtomicBool,
     downloads: Mutex<content::Downloads>,
     /// Serializes install, start and stop; holds the running process.
     op: tokio::sync::Mutex<Option<Running>>,
@@ -297,6 +299,7 @@ impl ResidentComponent {
             bundled,
             background_on,
             kernel_started: AtomicBool::new(false),
+            explicitly_stopped: AtomicBool::new(false),
             downloads: Mutex::default(),
             op: tokio::sync::Mutex::new(None),
         };
@@ -313,6 +316,18 @@ impl ResidentComponent {
         LifecycleHold {
             _guard: self.op.lock().await,
         }
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        self.base().join("data")
+    }
+
+    pub fn installed_binary(&self) -> Option<PathBuf> {
+        let asset = self.lock.asset_for(&self.opts.platform)?;
+        let path = self
+            .version_dir(&self.lock)
+            .join(asset.executables.first()?);
+        path.is_file().then_some(path)
     }
 
     fn installed_on_disk(&self) -> bool {
@@ -572,6 +587,7 @@ impl ResidentComponent {
     /// Verify the installation, start the process and wait until it answers ready. An
     /// explicit start: a verified archive that is gone may be downloaded again.
     pub async fn start(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
+        self.explicitly_stopped.store(false, Ordering::SeqCst);
         let this = self.clone();
         detached(async move { this.start_inner(true).await }).await
     }
@@ -587,7 +603,18 @@ impl ResidentComponent {
     /// SIGTERM to the process group, SIGKILL to the group once the leader is gone or
     /// after the lock's `stop_grace_ms`. `stopped` only once the group is empty.
     pub async fn stop(self: &Arc<Self>) -> Result<ResidentStatus, ResidentError> {
-        self.stop_by(None).await
+        // Block ensure before Stopping becomes visible, so a renewal cannot
+        // queue a start behind the stop. A refused stop leaves the prior mark.
+        let previous = self.explicitly_stopped.swap(true, Ordering::SeqCst);
+        let result = self.stop_by(None).await;
+        if result.is_err() {
+            self.explicitly_stopped.store(previous, Ordering::SeqCst);
+        }
+        result
+    }
+
+    pub(crate) fn explicitly_stopped(&self) -> bool {
+        self.explicitly_stopped.load(Ordering::SeqCst)
     }
 
     async fn stop_by(
@@ -929,7 +956,7 @@ impl ResidentComponent {
             let _ = tokio::task::spawn_blocking(move || this.clean_leftover()).await;
         }
         let base = self.base();
-        let data = base.join("data");
+        let data = self.data_dir();
         crate::storage::private_directory(&data).map_err(start)?;
         let binary = self.release_binary(&self.lock, network).await?;
         // Content is read at startup: what is on disk now is what the process sees.

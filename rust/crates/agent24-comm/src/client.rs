@@ -79,6 +79,23 @@ pub trait Transport: Send + Sync {
     async fn send(&self, request: UpstreamRequest) -> Result<UpstreamAnswer, TransportError>;
 }
 
+/// Public identity reads can succeed even while the provider cannot sign.
+pub async fn locked(service: &dyn Transport) -> Option<bool> {
+    let answer = service
+        .send(UpstreamRequest {
+            method: "GET",
+            path_and_query: "/health".into(),
+            body: None,
+            timeout: Duration::from_secs(2),
+        })
+        .await
+        .ok()?;
+    if answer.status != 200 {
+        return None;
+    }
+    serde_json::from_slice::<Value>(&answer.body).ok()?["locked"].as_bool()
+}
+
 /// Where the messaging capability stands right now, as the kernel sees it.
 #[derive(Clone)]
 pub enum Provider {
@@ -129,7 +146,8 @@ impl Reply {
 ///
 /// | provider answer (v0.35.0) | meaning | outward answer |
 /// |---|---|---|
-/// | 423, any code (`keystore_locked`, migration pending) | keystore locked | 423 `locked`, the provider's message kept |
+/// | 423, message names the "first-start migration" | service restart required | 423 `migration_pending` |
+/// | other 423 (`keystore_locked`) | keystore locked | 423 `locked`, the provider's message kept |
 /// | 401 `auth_error` | the kernel's own bearer was refused — a kernel-side credential bug, not a locked keystore | 503 `unavailable`, logged at error level |
 /// | 403 `auth_error` | a password check failed (e.g. a wrong unlock password) | 423 `locked` (the name this contract always gave `auth_error`) |
 /// | 403 `bad_backup_password` | wrong backup password | 400 `bad_backup_password` |
@@ -153,6 +171,12 @@ pub(crate) fn map_upstream_failure(
     data: Option<Value>,
 ) -> CommError {
     if status == StatusCode::LOCKED.as_u16() {
+        // The provider also uses keystore_locked for a pending migration.
+        // Hyphae v0.35.0 reports a pending first-start migration as 423
+        // `keystore_locked` whose message names the "first-start migration".
+        if error == "migration_pending" || message.contains("first-start migration") {
+            return CommError::Coded(StatusCode::LOCKED, "migration_pending", message.to_owned());
+        }
         return CommError::Locked(message.to_owned());
     }
     match (status, error) {
@@ -227,7 +251,7 @@ pub(crate) fn decode(answer: &UpstreamAnswer) -> Result<Reply, CommError> {
 
 /// A [`Transport`] with the request building and answer decoding comm needs.
 #[derive(Clone)]
-pub(crate) struct Upstream(pub(crate) Arc<dyn Transport>);
+pub struct Upstream(pub Arc<dyn Transport>);
 
 impl Upstream {
     /// `method path` with an optional JSON body, decoded. GET waits
@@ -268,7 +292,7 @@ impl Upstream {
     }
 
     /// [`Self::reply`], a failure mapped to the closed set.
-    pub(crate) async fn data(
+    pub async fn data(
         &self,
         method: &'static str,
         path_and_query: String,
@@ -280,7 +304,7 @@ impl Upstream {
 
 /// Percent-encodes everything but RFC 3986 unreserved characters, for one path
 /// segment or one query value.
-pub(crate) fn enc(text: &str) -> String {
+pub fn enc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
@@ -365,6 +389,7 @@ mod tests {
             (409, "nickname_exists", 409, "nickname_exists"),
             (409, "write_conflict", 409, "conflict"),
             (423, "keystore_locked", 423, "locked"),
+            (423, "migration_pending", 423, "migration_pending"),
             (502, "network_error", 502, "network"),
             (500, "other_error", 502, "upstream"),
         ];

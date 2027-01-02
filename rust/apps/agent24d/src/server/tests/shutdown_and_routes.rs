@@ -216,18 +216,14 @@
     #[tokio::test]
     async fn component_install_requires_host_authority_before_dispatch() {
         let (state, host) = capability_state().await;
-        let modules = Router::new().route(
-            "/api/v1/comm/install",
-            axum::routing::post(|| async { StatusCode::NO_CONTENT }),
-        );
-        let app = build_router_with_modules(state, modules);
+        let app = build_router_with_modules(state, Router::new());
         for (bearer, expected) in [
             (None, StatusCode::UNAUTHORIZED),
-            (Some(host), StatusCode::NO_CONTENT),
+            (Some(host), StatusCode::NOT_FOUND),
         ] {
             let mut req = Request::builder()
                 .method(Method::POST)
-                .uri("/api/v1/comm/install");
+                .uri("/api/v1/components/unknown/install");
             if let Some(bearer) = bearer {
                 req = req.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
             }
@@ -351,12 +347,10 @@
                     .body(body(uri))
                     .unwrap()
             };
-            let dir = tempfile::tempdir().unwrap();
-            let slot = Arc::new(crate::comm_routes::CommDaemonSlot::new());
+
 
             // legacy mode, correct token: refused
-            let comm =
-                crate::comm_routes::build(dir.path(), Duration::from_millis(500), &slot).await;
+            let comm = crate::comm_routes::build(&Arc::default());
             let legacy = build_router_with_modules(state().await, comm);
             let res = legacy.oneshot(post("testtoken")).await.unwrap();
             assert_eq!(res.status(), StatusCode::FORBIDDEN);
@@ -364,21 +358,19 @@
             // capabilities mode: ProductHost reaches the handler
             // (no Hyphae binary here, so it answers its own not_configured)
             let (state, host) = capability_state().await;
-            let comm =
-                crate::comm_routes::build(dir.path(), Duration::from_millis(500), &slot).await;
+            let comm = crate::comm_routes::build(&Arc::default());
             let app = build_router_with_modules(state, comm);
             let res = app.oneshot(post(&host)).await.unwrap();
             assert_ne!(res.status(), StatusCode::FORBIDDEN);
-            assert_eq!(res.status(), StatusCode::CONFLICT);
+            assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
         }
     }
 
     #[tokio::test]
     async fn hot_comm_router_preserves_core2_matched_templates() {
         let (state, host) = capability_state().await;
-        let dir = tempfile::tempdir().unwrap();
-        let slot = Arc::new(crate::comm_routes::CommDaemonSlot::new());
-        let comm = crate::comm_routes::build(dir.path(), Duration::from_millis(500), &slot).await;
+
+        let comm = crate::comm_routes::build(&Arc::default());
         let app = build_router_with_modules(state, comm);
         let response = app
             .oneshot(
@@ -390,7 +382,7 @@
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body_json(response).await["error"], "not_configured");
     }
 

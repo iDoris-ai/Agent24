@@ -52,7 +52,6 @@ mod grant_expiry;
 mod hardware;
 #[cfg(unix)]
 mod host_bootstrap;
-mod hyphae_install;
 mod inbound;
 mod kernel_consent;
 mod kernel_consent_routes;

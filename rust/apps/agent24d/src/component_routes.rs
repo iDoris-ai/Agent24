@@ -1,14 +1,10 @@
 //! `GET /api/v1/components` and `POST /api/v1/components/{id}/report` (ADR-038 D5, C3a).
 //!
 //! One status model for every component. The daemon reads the sources it owns (the
-//! Hyphae daemon, attached modules, the Documents package, other domain OS modules, Knowledge,
+//! attached modules, the Documents package, other domain OS modules, Knowledge,
 //! configured MCP servers and the resident locks). Only ids the identity directory reserves as
 //! desktop-reported accept desktop reports (WeKnora Lite today). WeKnora Lite has no reporter
 //! yet, so that row reads `not_reported`.
-//! The old status routes stay as they are and are not called from here; for Hyphae,
-//! attached modules and Documents this route reads the same objects (the comm daemon
-//! supervisor, `AttachRegistry`, `os_reports` + `module_status`) at request time.
-
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -26,7 +22,6 @@ use serde_json::{Value, json};
 
 use crate::capabilities::requires::{self, Consent, DenyReason, GrantForm};
 use crate::capabilities::{Audience, Authorization};
-use crate::comm_routes::BuildMark;
 use crate::component_activation::ModuleReading;
 use crate::domain::{MountOutcome, MountReport};
 use crate::server::AppState;
@@ -430,7 +425,7 @@ fn unique_by_item(denied: Vec<Denial>) -> Vec<Denial> {
         .collect()
 }
 
-/// A resident with no kernel callback (Hyphae). Declared tokens are
+/// A resident with no kernel callback. Declared tokens are
 /// `no_channel`; an invalid declaration is `requires_invalid` and grants nothing.
 fn kernel_without_channel(kernel: &[String], operations: &[String]) -> KernelView {
     let spec = requires::RequiresSpec::parse(kernel, operations);
@@ -540,187 +535,6 @@ fn from_supervised(status: &Supervised) -> (ComponentState, Option<&'static str>
         Supervised::Panicked => (S::Failed, Some("panicked")),
         Supervised::Killed => (S::Failed, Some("killed")),
     }
-}
-
-/// The Hyphae daemon, from the supervisor's process state alone (is the child
-/// alive, did it exit). This mapping never returns `degraded`: that comes from
-/// [`overlay_hyphae`] after N consecutive `hyphae health` failures (ADR-038 D5).
-/// A process that died and will be restarted or gave up is `failed`; one that
-/// needs its password, is not configured, or was stopped is `stopped`.
-fn from_hyphae(process: &str) -> (ComponentState, Option<String>) {
-    use ComponentState as S;
-    match process {
-        "running" => (S::Ready, None),
-        "starting" => (S::Starting, None),
-        "locked" => (S::Stopped, Some("locked".to_owned())),
-        "stopped" => (S::Stopped, None),
-        "not_configured" => (S::Stopped, Some("not_configured".to_owned())),
-        other => (S::Failed, Some(other.to_owned())),
-    }
-}
-
-/// Process state first, then the contract verdict and the health book (ADR-038
-/// D3/D5). A contract mismatch or a handshake that never produced a report wins
-/// over the process string (`gave_up` would otherwise read as `failed`). Health
-/// moves `running` to `degraded`, and holds it in `starting` until the first passing sample; a stopped process keeps its process
-/// mapping so a stale book cannot flap the component.
-fn overlay_hyphae(
-    process_state: &str,
-    probe: &agent24_comm::ProbeSnapshot,
-) -> (ComponentState, Option<String>) {
-    use agent24_comm::ContractView;
-    match probe.contract {
-        ContractView::Mismatch => {
-            return (
-                ComponentState::Incompatible,
-                Some("component_contract_mismatch".into()),
-            );
-        }
-        ContractView::CheckFailed => {
-            return (ComponentState::Failed, Some("contract_check_failed".into()));
-        }
-        ContractView::Unknown | ContractView::Compatible => {}
-    }
-    let (mapped, reason) = from_hyphae(process_state);
-    if process_state == "running" && probe.health.as_ref().is_some_and(|health| health.degraded) {
-        return (ComponentState::Degraded, Some(degraded_reason(probe)));
-    }
-    // ADR-038 D5: `starting -> ready` is "健康探测首次通过". With a probe armed, a
-    // running process that has no passing sample yet is still `starting`; the
-    // first N failures stay `starting` too, then the rule above says `degraded`.
-    // Without an arm (fixtures, old path) nothing probes, so keep `ready`.
-    if process_state == "running"
-        && probe.health_armed
-        && !probe.health.as_ref().is_some_and(|health| health.confirmed)
-    {
-        return (ComponentState::Starting, None);
-    }
-    (mapped, reason)
-}
-
-fn degraded_reason(probe: &agent24_comm::ProbeSnapshot) -> String {
-    let Some(health) = probe.health.as_ref() else {
-        return "health".to_owned();
-    };
-    if health.failed_probes.is_empty() {
-        return "health".to_owned();
-    }
-    let mut names = health.failed_probes.clone();
-    names.sort();
-    names.dedup();
-    names.join(",")
-}
-
-/// Host-only health summary. Probe names and counters only — never a relay URL.
-fn health_json(health: &agent24_comm::HealthView) -> Value {
-    let checks = health
-        .checks
-        .iter()
-        .map(|(name, check)| {
-            (
-                name.clone(),
-                json!({
-                    "ok": check.ok,
-                    "consecutive_failures": check.consecutive_failures,
-                }),
-            )
-        })
-        .collect::<serde_json::Map<_, _>>();
-    json!({
-        "consecutive_failures": health.consecutive_failures,
-        "degraded": health.degraded,
-        "checks": checks,
-    })
-}
-
-fn apply_hyphae_runtime(
-    item: &mut Item,
-    process_state: &str,
-    process_reason: Option<String>,
-    generation: u64,
-    process_failures: u32,
-    probe: &agent24_comm::ProbeSnapshot,
-) {
-    let (mapped, reason) = overlay_hyphae(process_state, probe);
-    item.state = mapped;
-    item.reason = reason.or(process_reason);
-    if let Some(Value::Object(detail)) = item.detail.as_mut() {
-        detail.insert("generation".into(), json!(generation));
-        detail.insert("consecutive_failures".into(), json!(process_failures));
-        if process_state == "running"
-            && let Some(health) = probe.health.as_ref()
-        {
-            detail.insert("health".into(), health_json(health));
-        }
-    }
-}
-
-// ---- sources ---------------------------------------------------------------------------
-
-fn hyphae_item(state: &AppState) -> Item {
-    // C1b: contract and provides come from the embedded schema-2 lock (ADR-038 §7.4).
-    let lock = match crate::hyphae_install::HyphaeLock::embedded() {
-        Ok(lock) => lock,
-        Err(_) => {
-            return Item::new(
-                agent24_comm::HYPHAE_COMPONENT_ID,
-                Form::Resident,
-                ComponentState::Failed,
-            )
-            .with(|i| i.reason = Some("lock_invalid".into()));
-        }
-    };
-    let contract = lock.contract();
-    let lock = lock.component();
-    let kernel = kernel_without_channel(&lock.requires.kernel, &lock.requires.operations);
-    let item = Item::new(
-        agent24_comm::HYPHAE_COMPONENT_ID,
-        Form::Resident,
-        ComponentState::Absent,
-    )
-    .with(|i| {
-        i.provides = Item::provides_of(lock);
-        i.detail = Some(json!({"contract": {
-            "name": contract.name, "major": contract.major,
-            "min_minor": contract.min_minor,
-        }}));
-        i.set_kernel(kernel);
-    });
-    // A binary the last start (or install rebuild) refused is `failed` with the stable
-    // code, ahead of any supervisor left registered from before. Host view only: the
-    // redacted view drops `reason`. Not installed at all keeps the plain `absent`.
-    // A start that failed without a binary verdict (missing file, I/O) is the same
-    // `failed`, with `start_failed`: D5 reserves `failed` for a start that did not
-    // come up, and `absent` only for nothing installed. The code carries no path.
-    if let Some(slot) = state.comm_slot.as_ref() {
-        // One `BuildNote` lock. Two reads can both miss if `note()` lands
-        // between them, and this GET would fall through to the supervisor or `absent`.
-        if let Some(mark) = slot.build_mark() {
-            return item.with(|i| {
-                i.state = ComponentState::Failed;
-                i.reason = Some(match mark {
-                    BuildMark::Rejected(rejection) => rejection.as_str().to_owned(),
-                    BuildMark::StartFailed => "start_failed".into(),
-                });
-            });
-        }
-    }
-    let Some(daemon) = state.comm_slot.as_ref().and_then(|slot| slot.current()) else {
-        return item;
-    };
-    let process = daemon.status();
-    let probe = daemon.probe_snapshot();
-    item.with(|i| {
-        i.version = Some(lock.version.clone());
-        apply_hyphae_runtime(
-            i,
-            process.state,
-            process.reason,
-            process.generation,
-            process.consecutive_failures,
-            &probe,
-        );
-    })
 }
 
 /// An attached module: `ready` while a generation is running, `stopped` when not connected,
@@ -1282,7 +1096,12 @@ fn resident_items(state: &AppState) -> Vec<Item> {
                 i.detail = status.port.map(|port| json!({ "port": port }));
                 i.ui = status.ui;
                 i.progress = status.progress;
-                i.provides = Item::provides_of(component.lock());
+                let lock = component.lock();
+                i.provides = Item::provides_of(lock);
+                let req = &lock.requires;
+                if !req.kernel.is_empty() || !req.operations.is_empty() {
+                    i.set_kernel(kernel_without_channel(&req.kernel, &req.operations));
+                }
             })
         })
         // A resident lock with no asset for this platform is listed, not hidden.
@@ -1294,8 +1113,7 @@ fn resident_items(state: &AppState) -> Vec<Item> {
 }
 
 async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
-    let mut items = vec![hyphae_item(state)];
-    items.extend(attach_items(state));
+    let mut items = attach_items(state);
     let reports = state.late_board.reports(&state.os_reports);
     let packages = builtin_packages(&state.identity, has_embedded_catalog);
     items.extend(packages.iter().map(|id| {
@@ -1306,7 +1124,6 @@ async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
             package_catalog::PackageCatalog::embedded(id),
         )
     }));
-    items.extend(os_module_items(state, &reports, &packages));
     items.push(knowledge_item(&state.knowledge_host, now).await);
     items.extend(
         state
@@ -1316,6 +1133,9 @@ async fn collect(state: &AppState, now: Instant) -> Vec<Item> {
             .map(|id| desktop_item(state, id, now)),
     );
     items.extend(resident_items(state));
+    // The first row owns its id. A refused package must never displace
+    // the registered provider whose name it tried to use.
+    items.extend(os_module_items(state, &reports, &packages));
     items.extend(mcp_items(state));
     dedupe_component_ids(&mut items);
     overlay_kernel_consent(state, &mut items).await;

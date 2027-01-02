@@ -98,8 +98,7 @@ pub fn log_dir() -> Option<PathBuf> {
 /// (agent24d `server.rs`, the module trampoline): a path inside the app bundle
 /// breaks when the app is moved, and changes under a running daemon when it
 /// is upgraded. The copy changes only in `install`, between stopping the old
-/// daemon and starting the new one. Under the data dir, as the Hyphae binary
-/// is, so `AGENT24_DATA_DIR` keeps it apart too.
+/// daemon and starting the new one. `AGENT24_DATA_DIR` keeps it apart too.
 pub fn daemon_copy_path() -> Option<PathBuf> {
     agent24_protocol::state_file::state_dir().map(|d| daemon_copy_path_in(&d))
 }
@@ -313,7 +312,7 @@ pub fn render_plist(
 /// Config the daemon reads from the environment. launchd gives a LaunchAgent
 /// NONE of the login shell's environment, so without capturing these the 24/7
 /// daemon silently behaves differently from a manually started one.
-pub const PASSTHROUGH_VARS: [&str; 23] = [
+pub const PASSTHROUGH_VARS: [&str; 20] = [
     // MAINT-03: the data root (`daemon.json`, `agent24.db`, `logs/`, the tool
     // workspace). Without it a LaunchAgent-started daemon keeps using
     // `~/.agent24` while the CLI that ran `service install` and the desktop app
@@ -377,15 +376,6 @@ pub const PASSTHROUGH_VARS: [&str; 23] = [
     // Harmless to pass through: a launchd-started daemon has no reason to
     // have this set at all.
     "A24_LISTEN_FD",
-    // COMM-2a: which Hyphae binary `comm_routes::build` installs and runs
-    // (COMM-HYPHAE.md §3). `A24_SPEAKER_BIN` is the deprecated fallback name
-    // (D8) — both are read literally in `apps/agent24d/src/comm_routes.rs`.
-    "A24_HYPHAE_BIN",
-    "A24_SPEAKER_BIN",
-    // COMM-HYPHAE.md §6.4: which `PasswordStore` backend `comm_routes::build`
-    // constructs (`keyring` default, or `memory` for isolated test/joint-
-    // debug environments that must never touch the real OS keychain).
-    "A24_COMM_PASSWORD_STORE",
 ];
 
 /// Snapshot the environment the daemon should run with.
@@ -1680,9 +1670,7 @@ mod tests {
             if p.is_dir() {
                 // Cargo's `tests/` directories hold integration-test binaries, never
                 // daemon production code; the daemon (a LaunchAgent) can't run
-                // anything under them. A test fixture's own config knob (e.g.
-                // `HYPHAE_TEST_BIN`, which points an opt-in test at a local binary)
-                // reads an env var there without the daemon ever needing it
+                // anything under them. A fixture may read an env var without needing it
                 // forwarded — scanning `tests/` would demand `PASSTHROUGH_VARS`
                 // carry test-only knobs the real LaunchAgent never touches.
                 // Positive control: `A24_OS_PACKAGES` (read from

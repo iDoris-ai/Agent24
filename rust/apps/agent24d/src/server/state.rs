@@ -78,8 +78,6 @@ pub struct AppState {
     /// so a downed local provider backs off and a LocalOnly task never leaks.
     pub router: Arc<ModelRouter>,
     pub assistant_admission: Arc<crate::model_callback::ModelAdmission>,
-    /// Where the Hyphae daemon supervisor lives, once `serve` has one (`/api/v1/components`).
-    pub comm_slot: Option<Arc<crate::comm_routes::CommDaemonSlot>>,
     /// What the desktop reported about the components it owns (ADR-038 D5).
     pub component_reports: Arc<crate::component_routes::ComponentReports>,
     /// Components the kernel installs, starts and stops by lock (R-43).
@@ -431,7 +429,6 @@ impl AppState {
             mcp_servers: Arc::new(mcp_servers),
             mcp_roster: Arc::new(crate::mcp::McpRoster::default()),
             router,
-            comm_slot: None,
             component_reports: Arc::default(),
             resident_components: Arc::default(),
             tools,

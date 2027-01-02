@@ -100,7 +100,7 @@ async fn the_cli_follows_a_background_install_to_the_end() {
                 .unwrap(),
         );
 
-    let platform = agent24_comm::current_platform();
+    let platform = crate::component_lifecycle::current_platform();
     // `demo` is installed without a terminal, `demo-tty` under `script` (a terminal).
     let lock = |id: &str| {
         serde_json::json!({

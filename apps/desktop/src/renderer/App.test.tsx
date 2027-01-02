@@ -596,10 +596,7 @@ describe('App navigation integration', () => {
             { id: 'hyphae', version: '1', state: 'ready', form: 'resident', provides: [] },
           ],
         }
-        : path === '/api/v1/comm/daemon' ? { ok: true, data: {
-          process: { state: 'running', generation: 1, consecutive_failures: 0, reason: null },
-          relay_probe: null, catch_up: { state: 'unknown', last_incomplete_at_ms: null },
-        } } : { status: 'ok' },
+        : { status: 'ok' },
     }))
     await act(async () => { render(<App />) })
     // M6 C2: the assistant's count is the list's "Needs you", not the

@@ -1,57 +1,11 @@
-//! Private-key backup and restore on top of Hyphae's non-interactive
-//! `identity export --password-stdin --format ncryptsec` and
-//! `identity import --password-stdin --ncryptsec-stdin` (Hyphae >= v0.28.0).
-//!
-//! Hyphae does the encrypting (NIP-49: scrypt + XChaCha20-Poly1305) and, on
-//! restore, the decrypting. This module adds what only the daemon can:
-//!
-//! - **The daemon, not Hyphae, writes the file.** Export is run WITHOUT
-//!   `--out`, so Hyphae returns `{nickname, npub, ncryptsec}` on stdout: that
-//!   is ciphertext, and Hyphae never prints the plaintext key. (The daemon does
-//!   briefly decrypt the backup itself to verify it, see below.) The daemon
-//!   validates it strictly (bech32 checksum, HRP, payload length, version,
-//!   log_n), proves it opens with the user's backup password and yields the
-//!   identity's npub (so a backup that would not restore is never written),
-//!   and only then creates the file itself, relative to a directory descriptor
-//!   pinned *before* the export: `openat(O_CREAT|O_EXCL|O_NOFOLLOW, 0600)` to a
-//!   random staging name, write, `fsync`, `linkat` to the final name (which
-//!   fails rather than replace anything; on file systems without hard links an
-//!   exclusive rename takes over, and failing that `filesystem_unsupported`),
-//!   then prove the final name is the very inode that was written (`fstatat`
-//!   without following links, compared by device and inode; otherwise the name
-//!   is removed again), unlink the staging name, `fsync` the directory. There is no window between "check" and "use" in which a path
-//!   component or the file itself could be swapped: nothing is checked after
-//!   the fact, the daemon creates what it writes.
-//! - The "destination is outside the Hyphae home" check, decided from the
-//!   directory descriptor's identity rather than a path string.
-//! - A capability probe: older Hyphae (v0.27.x) lacks the flags, and the answer
-//!   is a clear `hyphae_too_old` instead of a confusing usage error.
-//!
-//! **What is and is not erased.** To prove a backup restores, the daemon
-//! decrypts it once with the user's backup password and derives the public key.
-//! Everything it owns that holds the key or a password (the decrypted key, the
-//! derived key, the normalised password, the stdin and stdout buffers) is
-//! zero-on-drop and allocated at its final size so it never moves. NOT erased:
-//! scrypt 0.12's internal work buffers (its `b`/`v`/`t` vectors), the JSON
-//! request body held by axum/serde, and library-internal copies in
-//! secp256k1/bech32/chacha20poly1305. The crate is not replaced. Non-zeroized
-//! remnants can persist in freed memory until it is overwritten, so this is a
-//! reduction, not a guarantee. Disabling core dumps for the daemon and its
-//! children (agent24d `harden_process`) removes only ONE path to disk; swap and
-//! a debugger or memory read by a same-user process are unaffected.
-//!
-//! Known Hyphae behaviours this relies on or works around: a backup made with
-//! an EMPTY password cannot be imported (our >= 8 character rule prevents it),
-//! and an unencrypted keystore would make Hyphae read the first stdin line as
-//! the backup password (the in-daemon round-trip check catches that: the
-//! result would not open with the user's password).
+//! Verify the encrypted backup against the requested identity before publishing
+//! it outside the provider's data directory with exclusive file creation.
 
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use axum::http::StatusCode;
 use bech32::{Bech32, Hrp};
@@ -62,23 +16,12 @@ use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
-use crate::error::{CommError, map_envelope_failure, map_runner_error};
-use crate::password::Password;
-use crate::runner::{Envelope, HyphaeRunner, Invocation, RunnerError, hold_until_reaped};
+use crate::error::{CommError, map_envelope_failure};
 
 pub(crate) const BACKUP_PASSWORD_MIN_CHARS: usize = 8;
 pub(crate) const BACKUP_PASSWORD_MAX_BYTES: usize = 1024;
-const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
-/// Hyphae's `{nickname, npub, ncryptsec}` line is 8 KiB at most. This is the
-/// hard size of the preallocated stdout/stderr buffers, which therefore never
-/// reallocate. It suffices because the nickname contract (<= 512 bytes, no
-/// control or format characters, so at most `"` and `\` need escaping and the
-/// JSON form is <= ~1 KiB) plus the 63-byte npub and the <= 200-byte ncryptsec
-/// come to ~1.4 KiB. A name that is already longer is refused up front
-/// (`nickname_too_long`) rather than failing here.
-const EXPORT_OUTPUT_CAP: usize = 8 * 1024;
 /// NIP-49: version 0x02, 1 <= log_n <= 19 (scrypt r = 8: 2^19 is ~512 MiB;
-/// Hyphae >= 0.28.1 rejects log_n 0 as `invalid_key`, so do we).
+/// the provider >= 0.28.1 rejects log_n 0 as `invalid_key`, so do we).
 const NIP49_MAX_LOG_N: u8 = 19;
 const NIP49_PAYLOAD_LEN: usize = 91;
 const NCRYPTSEC_MAX_LEN: usize = 200;
@@ -86,14 +29,6 @@ const NCRYPTSEC_PREFIX: &str = "ncryptsec1";
 
 fn upstream(msg: &str) -> CommError {
     CommError::Upstream(msg.to_owned())
-}
-
-pub(crate) fn hyphae_too_old(what: &str) -> CommError {
-    CommError::Coded(
-        StatusCode::CONFLICT,
-        "hyphae_too_old",
-        format!("{what} requires Hyphae v0.28.0 or newer"),
-    )
 }
 
 fn target_exists() -> CommError {
@@ -109,7 +44,7 @@ fn target_exists() -> CommError {
 
 /// The one rule for a NEW backup password, mirrored in the desktop main
 /// process and OpenAPI: at least 8 characters, at most 1024 UTF-8 bytes, a
-/// single line (no CR, LF or NUL: Hyphae reads one value per stdin line) and
+/// single line (no CR, LF or NUL) and
 /// not whitespace only.
 pub(crate) fn validate_backup_password(password: &str) -> Result<(), CommError> {
     let bad = |m: &str| Err(CommError::Invalid(m.to_owned()));
@@ -124,7 +59,7 @@ pub(crate) fn validate_backup_password(password: &str) -> Result<(), CommError> 
 }
 
 /// Restoring accepts whatever the backup was made with (it may come from
-/// another tool): only the stdin-line constraints apply.
+/// another tool): only the line constraints apply.
 pub(crate) fn validate_restore_password(password: &str) -> Result<(), CommError> {
     if password.is_empty() {
         return Err(CommError::Invalid(
@@ -148,34 +83,8 @@ fn validate_password_line(password: &str, what: &str) -> Result<(), CommError> {
     Ok(())
 }
 
-/// Hyphae reads secrets one per stdin line, so a keychain password that
-/// contains a line break (or NUL) cannot be passed. Generated passwords are 43
-/// base64url characters.
-fn check_line_safe(password: &Password) -> Result<(), CommError> {
-    let pw = password.as_bytes();
-    if pw.is_empty() || pw.iter().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
-        return Err(CommError::Invalid(
-            "the keystore password cannot be passed on a stdin line (line break or NUL)".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-/// `line1\nline2[\nline3]\n` in one zero-on-drop buffer sized exactly up front
-/// (it never grows while it holds a secret).
-pub(crate) fn stdin_lines(lines: &[&[u8]]) -> Result<Password, CommError> {
-    let total: usize = lines.iter().map(|l| l.len() + 1).sum();
-    let mut buf: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(total));
-    for line in lines {
-        buf.extend_from_slice(line);
-        buf.push(b'\n');
-    }
-    // `Password::new` takes ownership of a Vec; hand it a copy-free move.
-    Password::new(std::mem::take(&mut *buf)).map_err(|e| CommError::Invalid(e.to_string()))
-}
-
 // ---------------------------------------------------------------------
-// NIP-49 (decrypt + validate only: Hyphae encrypts)
+// NIP-49 (decrypt + validate only: the provider encrypts)
 // ---------------------------------------------------------------------
 
 pub(crate) type SecretKey = Zeroizing<[u8; 32]>;
@@ -185,7 +94,7 @@ pub(crate) type SecretKey = Zeroizing<[u8; 32]>;
 /// log_n <= 19 and a key-security byte of 0, 1 or 2. Returns the payload.
 /// (Ciphertext, not a secret.)
 pub(crate) fn validate_ncryptsec(text: &str) -> Result<Vec<u8>, CommError> {
-    let bad = || upstream("the backup Hyphae returned is not a valid ncryptsec");
+    let bad = || upstream("the backup the provider returned is not a valid ncryptsec");
     if text.len() > NCRYPTSEC_MAX_LEN
         || !text.starts_with(NCRYPTSEC_PREFIX)
         || !text
@@ -261,42 +170,6 @@ pub(crate) fn npub_of_secret(secret: &[u8; 32]) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------
-// capability probe
-// ---------------------------------------------------------------------
-
-#[derive(Clone, Copy)]
-pub(crate) enum Feature {
-    Export,
-    Import,
-}
-
-/// `hyphae_too_old` unless the installed binary advertises the flags this
-/// module drives (decided from its own `--help`, not from a version string).
-pub(crate) async fn require_feature(
-    runner: &HyphaeRunner,
-    feature: Feature,
-) -> Result<(), CommError> {
-    let (args, flags, what): (&[&str], &[&str], &str) = match feature {
-        Feature::Export => (
-            &["identity", "export", "--help"],
-            &["--password-stdin", "--format", "--out"],
-            "Exporting a key backup",
-        ),
-        Feature::Import => (
-            &["identity", "import", "--help"],
-            &["--ncryptsec-stdin", "--password-stdin"],
-            "Restoring from a backup",
-        ),
-    };
-    let help = runner.help_text(args).await.map_err(map_runner_error)?;
-    if flags.iter().all(|f| help.contains(f)) {
-        Ok(())
-    } else {
-        Err(hyphae_too_old(what))
-    }
-}
-
-// ---------------------------------------------------------------------
 // directory-descriptor file operations
 // ---------------------------------------------------------------------
 
@@ -308,9 +181,9 @@ struct Destination {
 
 /// Opens the destination's parent directory ONCE and keeps the descriptor:
 /// every later step is relative to it. Refuses a parent that is, or lies
-/// inside, the Hyphae home (decided from the descriptor's identity by walking
+/// inside, the provider data directory (decided from the descriptor's identity by walking
 /// `..`, not from a path string), and a name that is not a plain file name.
-fn open_destination(dest: &Path, hyphae_home: &Path) -> Result<Destination, CommError> {
+fn open_destination(dest: &Path, data_dir: &Path) -> Result<Destination, CommError> {
     if !dest.is_absolute() || dest.as_os_str().as_encoded_bytes().contains(&0) {
         return Err(CommError::Invalid("path must be absolute".to_owned()));
     }
@@ -326,10 +199,10 @@ fn open_destination(dest: &Path, hyphae_home: &Path) -> Result<Destination, Comm
     let parent = rustix::fs::open(&parent_path, dir_flags, Mode::empty())
         .map_err(|_| CommError::Invalid("the destination folder does not exist".to_owned()))?;
     {
-        // Fail closed: if the Hyphae home cannot be identified, nothing is
+        // Fail closed: if the provider data directory cannot be identified, nothing is
         // written (we could not prove the destination is outside it).
-        let home = rustix::fs::stat(hyphae_home)
-            .map_err(|_| upstream("cannot identify the Hyphae data directory"))?;
+        let home = rustix::fs::stat(data_dir)
+            .map_err(|_| upstream("cannot identify the provider data directory"))?;
         let mut current = rustix::io::fcntl_dupfd_cloexec(&parent, 0)
             .map_err(|_| upstream("cannot inspect the destination folder"))?;
         loop {
@@ -337,7 +210,7 @@ fn open_destination(dest: &Path, hyphae_home: &Path) -> Result<Destination, Comm
                 .map_err(|_| upstream("cannot inspect the destination folder"))?;
             if here.st_dev == home.st_dev && here.st_ino == home.st_ino {
                 return Err(CommError::Invalid(
-                    "the destination must be outside the Hyphae data directory".to_owned(),
+                    "the destination must be outside the provider data directory".to_owned(),
                 ));
             }
             let up = rustix::fs::openat(&current, "..", dir_flags, Mode::empty())
@@ -542,16 +415,16 @@ impl Staged {
 }
 
 impl Staged {
-    pub(crate) fn begin(dest: &Path, hyphae_home: &Path) -> Result<Self, CommError> {
-        Self::begin_with(dest, hyphae_home, Faults::default())
+    pub(crate) fn begin(dest: &Path, data_dir: &Path) -> Result<Self, CommError> {
+        Self::begin_with(dest, data_dir, Faults::default())
     }
 
     pub(crate) fn begin_with(
         dest: &Path,
-        hyphae_home: &Path,
+        data_dir: &Path,
         faults: Faults,
     ) -> Result<Self, CommError> {
-        let d = open_destination(dest, hyphae_home)?;
+        let d = open_destination(dest, data_dir)?;
         match rustix::fs::statat(&d.parent, d.name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => return Err(target_exists()),
             Err(rustix::io::Errno::NOENT) => {}
@@ -874,85 +747,6 @@ impl Staged {
 // export
 // ---------------------------------------------------------------------
 
-/// `hyphae identity export --nickname=N --format ncryptsec --password-stdin`
-/// with stdin `keystore-password\nbackup-password\n` (no `--out`: the
-/// ciphertext comes back on stdout). The daemon validates it, proves it opens
-/// with `backup_password` and yields `expected_npub`, and only then writes it
-/// to `staged`.
-pub(crate) async fn export_identity_backup(
-    runner: &HyphaeRunner,
-    keystore_password: Password,
-    nickname: &str,
-    expected_npub: &str,
-    backup_password: &str,
-    staged: Staged,
-    gate: tokio::sync::OwnedMutexGuard<()>,
-) -> Result<PublishOutcome, CommError> {
-    check_line_safe(&keystore_password)?;
-    let stdin = stdin_lines(&[keystore_password.as_bytes(), backup_password.as_bytes()])?;
-    drop(keystore_password);
-    let argv: Vec<OsString> = vec![
-        "identity".into(),
-        "export".into(),
-        format!("--nickname={nickname}").into(),
-        "--format".into(),
-        "ncryptsec".into(),
-    ];
-    let result = runner
-        .run_capped(
-            Invocation {
-                args: argv,
-                password: Some(stdin),
-                timeout: Some(OPERATION_TIMEOUT),
-            },
-            EXPORT_OUTPUT_CAP,
-            true,
-        )
-        .await;
-    let data = match result {
-        Ok(Envelope::Ok { data }) => data,
-        Ok(Envelope::Failed {
-            error,
-            message,
-            data,
-            ..
-        }) => {
-            return Err(map_export_failure(&error, &message, data));
-        }
-        Err(e) => {
-            // Hyphae could not be confirmed dead: keep the one-export-at-a-time
-            // gate until it is, so no second export starts meanwhile.
-            if let RunnerError::StillTerminating(reaped) = &e {
-                hold_until_reaped(gate, reaped.clone());
-            }
-            return Err(map_runner_error(e));
-        }
-    };
-    // `gate` stays held to the end of this function: verify and publish (scrypt,
-    // secret buffers) must not overlap with a second export.
-    let _gate = gate;
-    publish_verified_backup(&data, expected_npub, backup_password, staged).await
-}
-
-/// An export failure as the caller sees it, from the code and message of the answer.
-pub(crate) fn map_export_failure(error: &str, message: &str, data: Option<Value>) -> CommError {
-    if message.contains("not found") {
-        CommError::NotFound("identity not found".to_owned())
-    } else if error == "user_error" {
-        // CLI path: Hyphae >= 0.28.1 answers a `user_error` WITHOUT reading
-        // stdin for an unencrypted keystore (the CLI path only ever has an
-        // encrypted one, so this is unexpected) -- say what it means. The HTTP
-        // path checks the request before sending it, so a `user_error` there
-        // is unexpected too; the same text is shown.
-        CommError::Invalid(
-            "Hyphae refused the export: the keystore must be encrypted for a password-protected backup"
-                .to_owned(),
-        )
-    } else {
-        map_envelope_failure(error, message, data)
-    }
-}
-
 /// The part of an export that does not depend on how the backup was obtained: `data`
 /// is the export answer `{nickname, npub, ncryptsec}`. Validates the backup, proves it
 /// opens with `backup_password` and yields `expected_npub`, and only then writes it to
@@ -967,14 +761,11 @@ pub(crate) async fn publish_verified_backup(
         .get("ncryptsec")
         .and_then(Value::as_str)
         .filter(|_| data.get("npub").and_then(Value::as_str) == Some(expected_npub))
-        .ok_or_else(|| upstream("Hyphae reported an unexpected export result"))?
+        .ok_or_else(|| upstream("the provider reported an unexpected export result"))?
         .to_owned();
     validate_ncryptsec(&ncryptsec)?;
 
-    // Round trip: the backup must open with THE USER'S password and be this
-    // identity's key. This also catches an unencrypted keystore (Hyphae would
-    // have taken our first stdin line as the backup password). scrypt is
-    // CPU-bound, so keep it off the async workers.
+    // Keep the CPU-bound round trip off the async workers.
     let (check, pw) = (
         ncryptsec.clone(),
         Zeroizing::new(backup_password.to_owned()),
@@ -1023,7 +814,7 @@ pub(crate) fn parse_backup_text(text: &str) -> Result<&str, CommError> {
 }
 
 /// The full structural check (bech32 checksum, HRP, payload length, version,
-/// log_n) mapped to a client error. Hyphae decrypts it anyway; this just
+/// log_n) mapped to a client error. the provider decrypts it anyway; this just
 /// refuses obvious garbage before the keystore is touched.
 pub(crate) fn check_backup_structure(text: &str) -> Result<(), CommError> {
     validate_ncryptsec(text)
@@ -1031,7 +822,7 @@ pub(crate) fn check_backup_structure(text: &str) -> Result<(), CommError> {
         .map_err(|_| invalid_key())
 }
 
-/// What Hyphae's `identity import` stable error codes mean to us.
+/// What the provider's `identity import` stable error codes mean to us.
 /// Matched on the code STRING (exit codes 1 and 3 are shared).
 pub(crate) enum ImportFailure {
     /// `npub_exists`: the key is already in the keystore; nothing was written.
@@ -1063,24 +854,11 @@ pub(crate) fn classify_import_failure(
             "invalid_key",
             "The file is not a valid ncryptsec backup",
         ),
-        "nickname_exists" => coded(
-            StatusCode::CONFLICT,
-            "nickname_exists",
-            "An identity with that nickname already exists",
-        ),
-        // Hyphae's release notes: if another process changed the keystore
-        // password, import answers a plain `auth_error` instead of
-        // `keystore_locked`. Same meaning for us.
-        "keystore_locked" | "auth_error" => coded(
-            StatusCode::LOCKED,
-            "keystore_locked",
-            "The keystore password held by Agent24 was rejected (it may have been changed by another program). Hyphae also answers this when the backup password is wrong as well",
-        ),
         other => ImportFailure::Failed(map_envelope_failure(other, message, data)),
     }
 }
 
-/// The nickname Hyphae names in its `npub_exists` message
+/// The nickname the provider names in its `npub_exists` message
 /// ("this key is already stored as identity 'NAME'"), if it can be read; the
 /// caller must still confirm it against `identity list`.
 pub(crate) fn nickname_from_npub_exists(message: &str) -> Option<&str> {
@@ -1089,24 +867,6 @@ pub(crate) fn nickname_from_npub_exists(message: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
-/// stdin for `identity import --password-stdin --ncryptsec-stdin`: keystore
-/// password, backup password, the ncryptsec string (fixed order, one per line).
-pub(crate) fn import_stdin(
-    keystore_password: &Password,
-    backup_password: &str,
-    ncryptsec: &str,
-) -> Result<Password, CommError> {
-    check_line_safe(keystore_password)?;
-    stdin_lines(&[
-        keystore_password.as_bytes(),
-        backup_password.as_bytes(),
-        ncryptsec.as_bytes(),
-    ])
-}
-
-/// Test-only fixtures. `encrypt_nip49` exists only to MAKE fake Hyphae output;
-/// verification always goes through the production decrypt, the official NIP-49
-/// vector, the real Hyphae binary and an independent Python implementation.
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod testkit {
@@ -1251,32 +1011,11 @@ mod tests {
     }
 
     #[test]
-    fn restore_password_only_needs_to_fit_a_stdin_line() {
+    fn restore_password_only_needs_to_fit_one_line() {
         assert!(validate_restore_password("x").is_ok());
         assert!(validate_restore_password("").is_err());
         assert!(validate_restore_password("a\nb").is_err());
         assert!(validate_restore_password(&"a".repeat(1025)).is_err());
-    }
-
-    #[test]
-    fn keystore_passwords_with_line_breaks_cannot_be_passed() {
-        assert!(check_line_safe(&Password::generate([5u8; 32])).is_ok());
-        for bad in [&b"a\nb"[..], b"a\rb", b"a\0b"] {
-            assert!(check_line_safe(&Password::new(bad.to_vec()).unwrap()).is_err());
-        }
-    }
-
-    #[test]
-    fn stdin_is_one_value_per_line_in_the_given_order() {
-        let p = stdin_lines(&[b"ks", b"backup", b"ncryptsec1x"]).unwrap();
-        assert_eq!(p.as_bytes(), b"ks\nbackup\nncryptsec1x\n");
-        let p = import_stdin(
-            &Password::new(b"ks".to_vec()).unwrap(),
-            "backup",
-            "ncryptsec1x",
-        )
-        .unwrap();
-        assert_eq!(p.as_bytes(), b"ks\nbackup\nncryptsec1x\n");
     }
 
     #[test]
@@ -1289,11 +1028,6 @@ mod tests {
         for (code, expect) in [
             ("bad_backup_password", "bad_backup_password"),
             ("invalid_key", "invalid_key"),
-            ("nickname_exists", "nickname_exists"),
-            ("keystore_locked", "keystore_locked"),
-            // Hyphae's release notes: a keystore password changed by another
-            // process surfaces as a plain auth_error on import
-            ("auth_error", "keystore_locked"),
         ] {
             match f(code) {
                 ImportFailure::Failed(CommError::Coded(_, c, _)) => assert_eq!(c, expect, "{code}"),
@@ -1895,7 +1629,7 @@ mod tests {
         let via = tmp.path().join("via");
         std::os::unix::fs::symlink(home.join(".hyphae"), &via).unwrap();
         assert!(Staged::begin(&via.join("x"), &home).is_err());
-        // fail closed when the Hyphae home cannot be identified
+        // fail closed when the provider data directory cannot be identified
         assert!(Staged::begin(&out.join("fresh"), &tmp.path().join("no-such-home")).is_err());
     }
 

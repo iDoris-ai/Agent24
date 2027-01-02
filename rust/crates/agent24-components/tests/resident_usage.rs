@@ -198,23 +198,29 @@ async fn a_lease_nobody_renews_expires_and_then_the_idle_time_runs() {
     assert!(fixture.alive("demo").is_empty());
 }
 
-/// M6: one start, one `started`. The restart waits two seconds behind a stop; every
-/// poll in between is told `starting` and did not start anything.
+/// M6: one start, one `started`. The restart waits two seconds behind an idle stop;
+/// every poll in between is told `starting` and did not start anything.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_call_that_triggers_a_start_reports_started() {
-    let fixture = fixture(&[Spec::new("demo", stubborn())], None).await;
+    let timing = UsageTiming {
+        idle_after: Duration::from_millis(50),
+        lease_ttl: Duration::from_secs(60),
+    };
+    let fixture = fixture(&[Spec::new("demo", stubborn())], Some(timing)).await;
     let demo = fixture.get("demo");
     let lease = demo.ensure(None).unwrap().lease.unwrap();
     wait_state(&demo, ComponentState::Ready).await;
+    demo.release_lease(&lease);
+    tokio::time::sleep(timing.idle_after + Duration::from_millis(20)).await;
     let stopping = {
-        let demo = demo.clone();
-        tokio::spawn(async move { demo.stop().await })
+        let registry = fixture.registry.clone();
+        tokio::spawn(async move { registry.stop_idle().await })
     };
     wait_state(&demo, ComponentState::Stopping).await;
 
     let mut started = Vec::new();
     for _ in 0..4 {
-        let answer = demo.ensure(Some(&lease)).unwrap();
+        let answer = demo.ensure(Some("poller")).unwrap();
         assert_eq!(answer.state, EnsureState::Starting);
         started.push(answer.started);
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -223,18 +229,84 @@ async fn only_the_call_that_triggers_a_start_reports_started() {
     assert_eq!(demo.status().state, ComponentState::Stopping);
     assert_eq!(started, [true, false, false, false]);
 
-    stopping.await.unwrap().unwrap();
+    assert_eq!(stopping.await.unwrap(), 1);
     wait_state(&demo, ComponentState::Ready).await;
-    let ready = demo.ensure(Some(&lease)).unwrap();
+    let ready = demo.ensure(Some("poller")).unwrap();
     assert_eq!((ready.state, ready.started), (EnsureState::Ready, false));
     assert_eq!(fixture.pids("demo").len(), 2);
     assert_eq!(fixture.alive("demo").len(), 1);
-
-    // A later start is a new one and says so again.
     demo.stop().await.unwrap();
-    assert!(demo.ensure(Some(&lease)).unwrap().started);
+}
+
+/// An explicit stop is not undone by `ensure` (everyday assurance): only an explicit
+/// `start` brings it back, and from then on `ensure` starts it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn ensure_never_restarts_what_an_explicit_stop_stopped() {
+    let fixture = fixture(&[Spec::new("demo", server())], None).await;
+    let demo = fixture.get("demo");
+    // A refused stop before the first start must leave ensure usable.
+    assert!(demo.stop().await.is_err());
+    let lease = demo.ensure(None).unwrap().lease.unwrap();
     wait_state(&demo, ComponentState::Ready).await;
     demo.stop().await.unwrap();
+    // A second, refused stop must preserve the first stop.
+    assert!(demo.stop().await.is_err());
+
+    let refused = demo.ensure(Some(&lease)).unwrap();
+    assert_eq!(
+        (refused.state, refused.started, &refused.lease),
+        (EnsureState::NotRunning, false, &None)
+    );
+    let fresh = demo.ensure(None).unwrap();
+    assert_eq!(
+        (fresh.state, fresh.started),
+        (EnsureState::NotRunning, false)
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(demo.status().state, ComponentState::Stopped);
+    assert_eq!(fixture.pids("demo").len(), 1);
+
+    assert_eq!(demo.start().await.unwrap().state, ComponentState::Ready);
+    assert_eq!(fixture.pids("demo").len(), 2);
+    // The explicit start cleared the mark.
+    let again = demo.ensure(None).unwrap();
+    assert_eq!((again.state, again.started), (EnsureState::Ready, false));
+    demo.stop().await.unwrap();
+}
+
+/// A renewal during an explicit stop must not queue a start behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ensure_during_a_slow_explicit_stop_leaves_it_stopped() {
+    let fixture = fixture(&[Spec::new("demo", stubborn())], None).await;
+    let demo = fixture.get("demo");
+    let lease = demo.ensure(None).unwrap().lease.unwrap();
+    wait_state(&demo, ComponentState::Ready).await;
+
+    // The fixture ignores SIGTERM and stays in Stopping for the 2 s grace.
+    let stopping = {
+        let demo = demo.clone();
+        tokio::spawn(async move { demo.stop().await })
+    };
+    wait_state(&demo, ComponentState::Stopping).await;
+
+    let during = demo.ensure(Some(&lease)).unwrap();
+    assert_eq!(
+        stopping.await.unwrap().unwrap().state,
+        ComponentState::Stopped
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let after = demo.status().state;
+    if after != ComponentState::Stopped {
+        // Clean up the unexpected process before failing the regression test.
+        let _ = demo.stop().await;
+    }
+    assert_eq!(after, ComponentState::Stopped);
+    assert_eq!(
+        (during.state, during.started, &during.lease),
+        (EnsureState::NotRunning, false, &None)
+    );
+    assert_eq!(fixture.pids("demo").len(), 1);
+    assert!(fixture.alive("demo").is_empty());
 }
 
 /// M5: a renewal that arrives after its lease was released does not bring it back.

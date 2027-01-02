@@ -52,7 +52,7 @@ const KERNEL_OWNED_IDS: &[&str] = &["knowledge"];
 /// and the kernel's own ids.
 ///
 /// The resident locks come from the generic lifecycle's data list
-/// (`component_lifecycle::LOCKS`); Hyphae is still named here.
+/// (`component_lifecycle::LOCKS`).
 fn identity_sources() -> Vec<Reserved> {
     let resident = |id: String, provides: Vec<String>, which: &str| Reserved {
         id,
@@ -81,15 +81,10 @@ fn identity_sources() -> Vec<Reserved> {
     let expected = |json: &str, which: &'static str| {
         Reserved::from_expected_json(json, which).unwrap_or_else(|err| panic!("{err}"))
     };
-    let mut sources: Vec<Reserved> = compiled_locks()
-        .into_iter()
-        .map(|(json, which)| lock(json, which))
+    let mut sources: Vec<Reserved> = crate::component_lifecycle::LOCKS
+        .iter()
+        .map(|json| lock(json, "embedded resident lock"))
         .collect();
-    sources.extend(
-        crate::component_lifecycle::LOCKS
-            .iter()
-            .map(|json| lock(json, "embedded resident lock")),
-    );
     sources.extend(
         PACKAGE_CATALOGS
             .iter()
@@ -141,12 +136,6 @@ fn builtin_capabilities() -> &'static [BuiltinCapability] {
     TABLE.get_or_init(load_builtin_capabilities).as_slice()
 }
 
-/// The schema-2 locks compiled into this binary outside the generic lifecycle's
-/// [`crate::component_lifecycle::LOCKS`], each with its file name.
-fn compiled_locks() -> [(&'static str, &'static str); 1] {
-    [(agent24_comm::HYPHAE_LOCK_JSON, "hyphae.lock.json")]
-}
-
 /// The catalogs of the reserved domain packages built with the daemon
 /// (COMPONENT-SPEC-v1 甲.4, ADR-038 D9), one line per package. A package's id
 /// is its catalog's own `id`; nothing else names it.
@@ -163,9 +152,6 @@ pub(crate) fn package_catalog_text(id: &str) -> Option<&'static str> {
 /// Built once from the manifests compiled into this binary. Not a handwritten id list.
 fn load_builtin_capabilities() -> Vec<BuiltinCapability> {
     let mut rows = Vec::new();
-    for (json, which) in compiled_locks() {
-        rows.extend(rows_from_lock(json, which));
-    }
     for json in crate::component_lifecycle::LOCKS {
         rows.extend(rows_from_lock(json, "embedded resident lock"));
     }

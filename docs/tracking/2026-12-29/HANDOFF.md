@@ -22,10 +22,19 @@
 | Sin90 | 102 | 19 | 全在 `briefing.rs`。Sin90 0.13.0（带 `operations`，Sin90 仓库 #118，已批准）发版后做 OP-2 |
 | AgentEar | 24 | 24 | 等 AgentEar 发版（AE-1、AE-2） |
 | Documents | 397 | 80 | 等 David |
-| Hyphae | 249 | 249 | 等 Hyphae 新版（HY-3…HY-5） |
+| Hyphae | 249 | 7 | HY-6 清理 OpenAPI |
 | iDoris | 653 | 653 | 等 iDoris v0.8.0（模型网关切通用机制、SW-1、SW-2） |
 
-合计 1026。
+原表合计 1026，其他模块的进度以各自交接记录为准。2027-01-01 本工作树实测共 112 条。
+
+## 2027-01-01 Hyphae 内核切换（HY-4）
+
+- 合入前整份替换 `locks/hyphae.lock.json`。临时锁仅将 v0.34.0 的契约改为 2.1，原资产会被拒绝。正式 v0.35.0 到位后复验只读路由、崩溃恢复和停止。
+- 只使用常驻注册表给出的端口与当次密钥，每次发送前重新核对。401 记为内核凭据错误，403 按口令错误处理。私信历史按降序读取，群聊历史上限 200。
+- HY-5 接随包归档。HY-6 切换桌面与 CLI 的安装启停，处理解锁同意保存的提示，未明确传 `remember:true` 会返回 400。
+- FU 下一版删 Q1。`comm_routes.rs` 的一次性交接只读旧钥匙串条目，200 或 409 记完成。真实钥匙串与旧数据复制留真机验收。
+- 验证记录（2027-01-01）　路由注册、权限、桌面状态快照、游标与口令交接的进程内测试通过。隔离测试读取 `HY4_BUNDLE` 指定的锁和归档，在临时目录按通用打包规则加文件名前缀。v0.34.0 在本沙箱中报 `Install(SignatureMismatch)`，没有启动服务。正式版待在能验签和监听回环端口的环境中复验 `isolated_comm_resident`。
+- 外壳衔接　缺少服务按 HY-3 返回 503 `not_configured`，无默认身份仍为 409 `not_configured`。HY-6 同步 OpenAPI 的 `starting` 和 `unavailable` 枚举及外壳提示。
 
 ## 通用常驻服务机制（`rust/crates/agent24-components/src/resident.rs` 与 `resident/`）
 

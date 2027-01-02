@@ -168,18 +168,18 @@ fn agent24d_is_a_positive_control_for_the_run_stack() {
 
 #[test]
 fn comm_state_does_not_hold_execution_or_persistence_handles() {
-    let source = include_str!("../src/router.rs");
+    let source = include_str!("../src/forward.rs");
     let state_start = source
-        .find("pub struct CommState {")
-        .expect("CommState definition exists");
+        .find("struct Forward {")
+        .expect("Forward definition exists");
     let state_fields = source[state_start..]
         .split_once("\n}")
-        .expect("CommState definition closes")
+        .expect("Forward definition closes")
         .0;
     for forbidden in ["Store", "ModelRouter", "ToolRegistry", "AppState"] {
         assert!(
             !state_fields.contains(forbidden),
-            "CommState must not contain {forbidden}"
+            "Forward must not contain {forbidden}"
         );
     }
 }

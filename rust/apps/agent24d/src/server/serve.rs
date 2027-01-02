@@ -165,7 +165,7 @@ pub async fn serve(
     // From now on the model gateway source finds its provider in this registry.
     let _ = gateway_registry.set(Arc::clone(&resident_components));
     let scheduled_components = Arc::clone(&resident_components);
-    let (attach_registry_cell, comm_daemon_slot, stopping) = serve_steps::spawn_ordered_shutdown(
+    let (attach_registry_cell, stopping) = serve_steps::spawn_ordered_shutdown(
         &shutdown,
         &host,
         ephemeral,
@@ -220,30 +220,15 @@ pub async fn serve(
         &state.notify_table,
         &catalogue,
     );
-    // COMM-2a: `/api/v1/comm/*` — merged into `module_routes` (not a literal
-    // route inside `build_router_with_modules` itself) so this stays behind
-    // kernel auth exactly like every other module route, and so the wiring
-    // itself lives in its own file (`comm_routes.rs`); see that file's own
-    // doc comment for the `RESERVED_KERNEL_SEGMENTS` gap this leaves.
-    // PR #626 review, High #1: `build` now registers the supervisor it
-    // creates into `comm_daemon_slot` ITSELF, synchronized with the
-    // `stopping` task's own `close()` — no more racing a `set()` here
-    // after the fact against a shutdown that may have already decided
-    // there was nothing to stop.
+    // Merge under the kernel auth layer without waiting for any provider.
     phases.phase("communication_and_routes");
-    let comm_router =
-        crate::comm_routes::build(&state_dir, params.stop_grace, &comm_daemon_slot).await;
-    state.comm_slot = Some(Arc::clone(&comm_daemon_slot));
-    // X11-2e: the poller reads the CLI and the opt-in again every round.
-    // Default is not to pull. A Hyphae binary configured after startup is
-    // picked up on the next round.
-    let inbound_slot = Arc::clone(&comm_daemon_slot);
-    serve_steps::start_hyphae_inbound(
-        &state,
-        move || inbound_slot.hyphae_cli(),
+    let comm_router = crate::comm_routes::build(&state.resident_components);
+    serve_steps::start_inbound(&state, shutdown.child_token());
+    crate::comm_routes::spawn_handover(
+        &state_dir,
+        &state.resident_components,
         shutdown.child_token(),
-    )
-    .await;
+    );
 
     serve_steps::fill_module_surfaces(&mut state, &catalogue);
     let _schedule_components = state.bind_schedule_components();

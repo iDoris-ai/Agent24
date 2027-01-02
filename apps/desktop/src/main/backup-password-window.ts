@@ -48,8 +48,6 @@ export interface BackupWindowOptions {
   willBeDefault?: boolean
   /** Could not find out whether a default identity exists: say it MAY become the default. */
   mayBeDefault?: boolean
-  /** Unlock mode: say the password will be saved in the system keychain. */
-  remember?: boolean
 }
 
 export function backupPasswordHtml(mode: BackupPasswordMode = 'export', options: BackupWindowOptions = {}): string {
@@ -72,7 +70,7 @@ ${mode === 'export' ? `<h1>${t('backupPw.title')}</h1>
 <p class="warn">${t('backupPw.warning')}</p>` : `<h1>${t(SINGLE_FIELD[mode].title)}</h1>
 <p class="rules">${t(SINGLE_FIELD[mode].rules)}</p>
 ${options.willBeDefault ? `<p class="warn">${t('backupPw.willBeDefault')}</p>` : options.mayBeDefault ? `<p class="warn">${t('backupPw.mayBeDefault')}</p>` : ''}
-${options.remember ? `<p class="warn">${t('backupPw.willRemember')}</p>` : ''}
+${mode === 'unlock' ? `<p class="warn">${t('backupPw.willRemember')}</p>` : ''}
 <label>${t(SINGLE_FIELD[mode].label)}<input id="p1" type="password" autocomplete="off" autofocus></label>`}
 <p id="err" role="alert"></p>
 <div class="row"><button type="button" id="cancel">${t('backupPw.cancel')}</button><button type="submit" id="go">${t('backupPw.submit')}</button></div>

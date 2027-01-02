@@ -3,7 +3,6 @@
 //! machine, download, verification and process handling live in
 //! `agent24_components::resident`; this file only registers locks and maps HTTP.
 //!
-//! Hyphae keeps its own install and start path and is not listed here.
 //! Which locks are compiled in is the data list [`LOCKS`].
 //!
 //! When a component runs is the lock's `start` declaration and nothing else
@@ -36,6 +35,7 @@ pub const INSTALL_CHILD_ARG: &str = "__component-install-child";
 /// kernel names it. Locks without a resident `run` section do not belong here.
 pub(crate) static LOCKS: &[&str] = &[
     include_str!("../../../../locks/ark.lock.json"),
+    include_str!("../../../../locks/hyphae.lock.json"),
     include_str!("../../../../locks/idoris.lock.json"),
     include_str!("../../../../locks/open-design.lock.json"),
 ];
@@ -121,6 +121,21 @@ fn bundled_components_dir_from(
         })
 }
 
+/// Returns the current platform in the lock's `<os>-<arch>` key format
+/// (`darwin-arm64`, `linux-x64`, ...).
+pub fn current_platform() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("{os}-{arch}")
+}
+
 pub fn registry(state_dir: &Path) -> ResidentRegistry {
     let locks = embedded_locks();
     let Ok(child_program) = std::env::current_exe() else {
@@ -136,7 +151,7 @@ pub fn registry(state_dir: &Path) -> ResidentRegistry {
         root: state_dir.join("components"),
         child_program,
         child_args: vec![INSTALL_CHILD_ARG.to_owned()],
-        platform: agent24_comm::current_platform(),
+        platform: current_platform(),
         verifier,
         ready_timeout: Duration::from_secs(60),
     };
@@ -355,7 +370,7 @@ mod tests {
         assert!(!LOCKS.is_empty());
         let dir = tempfile::tempdir().unwrap();
         let registry = registry(dir.path());
-        let platform = agent24_comm::current_platform();
+        let platform = current_platform();
         for json in LOCKS {
             let lock = VerifiedLock::embedded(json).unwrap();
             assert!(lock.run.is_some(), "{} has no run section", lock.id);

@@ -2,11 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CommApiError,
   createCommIdentity, importCommHome, setCommRelay, probeCommRelay,
-  getCommStatus,
   installComm,
   addCommContact, renameCommContact, removeCommContact,
   exportCommIdentity,
-  getCommStatus as pollCommStatus,
   listCommContacts,
   listCommGroups,
   type CommGroup,
@@ -18,16 +16,13 @@ import {
   revealCommExport,
   sendCommMessage,
   listCommRelays,
-  startCommDaemon,
-  stopCommDaemon,
   unlockComm,
   type CommContact,
   type CommHistoryItem,
-  type CommDaemonStatus,
   type CommIdentity,
   type CommRelayConfig,
 } from './api'
-import { formatDateTime, translate, useT } from '../../i18n'
+import { translate, useT } from '../../i18n'
 import { communicationMessages } from './Communication.i18n'
 import './communication.css'
 import { Badge, Button, ErrorNotice, IconButton } from '../../ui'
@@ -35,7 +30,8 @@ import { Icon } from '../../components/Icon'
 import { ToolLoading, ToolNotice } from '../toolParts'
 import { RELAY_SELF_HOST_GUIDE_URL, getDefaultRelays } from './relayDefaults'
 import { parseRelayList } from '../../../shared/relay-list'
-import { listComponents, type ComponentView } from '../../components/componentApi'
+import { idorisMessages } from '../../components/idoris/IdorisPanel.i18n'
+import { componentAction, listComponents, type ComponentView } from '../../components/componentApi'
 import { filterHumanCommMessages } from './history-filter'
 import { ConversationList, CreateGroup, GroupChat, type ConversationSelection } from './GroupChat'
 
@@ -44,33 +40,26 @@ type HyphaePhase =
   | { kind: 'error' }
   | { kind: 'ready'; component: ComponentView | null }
 
-const STOPPABLE_REASONS = new Set(['backoff', 'gave_up', 'restarting', 'starting'])
+const INSTALL_FAILURES = new Set(['download_failed', 'hash_mismatch', 'signature_rejected', 'insufficient_space', 'install_failed'])
 
 function hyphaeTransitional(component: ComponentView | null): boolean {
-  if (!component) return false
-  return component.state === 'starting' || component.state === 'stopping'
-    || (component.state === 'failed' && (component.reason === 'starting' || component.reason === 'backoff' || component.reason === 'restarting'))
+  return component?.state === 'installing' || component?.state === 'installed'
+    || component?.state === 'starting' || component?.state === 'stopping'
+    || (component?.state === 'failed' && component.reason === 'restarting')
 }
 
 function hyphaeStoppable(component: ComponentView | null): boolean {
-  if (!component) return false
-  return component.state === 'ready' || component.state === 'starting' || component.state === 'degraded' || component.state === 'stopping'
-    || (component.state === 'failed' && STOPPABLE_REASONS.has(component.reason ?? ''))
+  return component?.state === 'ready' || component?.state === 'starting' || component?.state === 'degraded'
+    || (component?.state === 'failed' && component.reason === 'restarting')
 }
 
 function hyphaeLabel(component: ComponentView, t: (key: keyof typeof communicationMessages.en, vars?: Record<string, string | number>) => string): string {
   if (component.state === 'ready') return t('process.running')
   if (component.state === 'starting') return t('process.starting')
-  if (component.state === 'stopped') {
-    if (component.reason === 'locked') return t('process.locked')
-    return component.reason === 'not_configured' ? t('process.notConfigured') : t('process.stopped')
-  }
+  if (component.state === 'stopped') return t('process.stopped')
   if (component.state === 'failed') {
-    if (component.reason === 'locked') return t('process.locked')
-    if (component.reason === 'gave_up') return t('process.gaveUp')
-    if (component.reason === 'backoff') return t('process.backoff')
-    if (component.reason === 'starting') return t('process.starting')
-    // The daemon refused the binary it found at start (ADR-038 §7.11).
+    if (component.reason === 'crashed_repeatedly') return t('process.gaveUp')
+    if (component.reason === 'restarting') return t('process.backoff')
     if (component.reason === 'signature_rejected') return t('component.signatureRejected')
     if (component.reason === 'hash_mismatch') return t('component.hashMismatch')
     return t('component.failed')
@@ -102,8 +91,6 @@ function hasValidRelayList(value: string): boolean {
   return parseRelayList(relayValues(value)) !== null
 }
 
-/** Daemon states that settle on their own: the page polls until they do. */
-const TRANSITIONAL_STATES = ['starting', 'backoff']
 const POLL_INTERVAL_MS = 1000
 const POLL_MAX_TICKS = 30
 
@@ -131,25 +118,6 @@ function mentionsKeychain(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.includes('keychain_unavailable')
 }
 
-type GroupQuery = 'ready' | 'keychain' | 'locked' | 'skip'
-
-/** Group list reads the keystore. Wait until communication is ready, and do not ask while the keychain is already reported unavailable. */
-function groupQuery(input: {
-  identities: CommIdentity[] | null
-  daemon: CommDaemonStatus | null
-  notConfigured: boolean
-}): GroupQuery {
-  const { identities, daemon, notConfigured } = input
-  if (!daemon) return 'skip'
-  const { state, reason } = daemon.process
-  if (mentionsKeychain(reason)) return 'keychain'
-  // A locked keystore uses the existing unlock path. Other locked reasons keep their own status text.
-  if (reason === 'password_rejected' || reason === 'locked' || (state === 'locked' && !reason)) return 'locked'
-  if (notConfigured || !identities?.some((identity) => identity.default)) return 'skip'
-  if (state === 'locked' || state === 'not_configured' || reason === 'not_configured' || reason === 'no_identity') return 'skip'
-  return 'ready'
-}
-
 function groupLockNotice(kind: 'keychain' | 'locked'): string {
   const keychain = kind === 'keychain'
   return translate(communicationMessages, keychain ? 'group.keychainUnavailable' : 'group.locked', {
@@ -162,23 +130,21 @@ function groupLockNotice(kind: 'keychain' | 'locked'): string {
 function keystoreLockNotice(error: unknown): string | null {
   if (!(error instanceof CommApiError)) return null
   if (error.code === 'keychain_unavailable' || mentionsKeychain(error.message)) return groupLockNotice('keychain')
-  if (error.code === 'locked') return groupLockNotice('locked')
+  if (error.status === 423 || error.code === 'locked') return groupLockNotice('locked')
   return null
 }
 
-function DaemonStatusView({ status, phase, fresh }: { status: CommDaemonStatus | null; phase: HyphaePhase; fresh: boolean }) {
+function ServiceStatus({ locked, phase, fresh }: { locked: boolean; phase: HyphaePhase; fresh: boolean }) {
   const t = useT(communicationMessages)
   const component = phase.kind === 'ready' ? phase.component : null
-  const running = component?.state === 'ready'
+  const running = component?.state === 'ready' && !locked
   const spinning = hyphaeTransitional(component)
   const headline = phase.kind === 'loading' ? t('component.loading')
     : phase.kind === 'error' ? t('component.error')
+    : locked ? t('process.locked')
     : component ? hyphaeLabel(component, t)
     : t('component.missing')
-  const dataState = phase.kind === 'ready' ? (component?.state ?? 'missing') : phase.kind
-  const process = status?.process
-  const probe = status?.relay_probe
-  const catchUp = status?.catch_up
+  const dataState = locked ? 'locked' : phase.kind === 'ready' ? (component?.state ?? 'missing') : phase.kind
   return (
     <div className="comm-status-grid">
       <section className="comm-status-item">
@@ -187,23 +153,7 @@ function DaemonStatusView({ status, phase, fresh }: { status: CommDaemonStatus |
           {spinning ? <span className="comm-spinner" data-testid="comm-spinner" aria-hidden="true" /> : <i className="comm-dot" aria-hidden="true" />}
           {headline}
         </span></p>
-        {process?.reason && <p className="comm-muted">{t('process.reason', { code: process.reason, reason: reasonLabel(process.reason) })}</p>}
-        {process && <p className="comm-muted">{t('process.metrics', { generation: process.generation, failures: process.consecutive_failures })}</p>}
-        {!status && <p className="comm-muted">{t('process.unloaded')}</p>}
-      </section>
-      <section className="comm-status-item">
-        <h3>{t('probe.title')}</h3>
-        {probe ? <>
-          <p>{probe.connected ? t('probe.success') : t('probe.failure')}</p>
-          {probe.url && <p className="comm-muted">{probe.url}</p>}
-          {probe.at_ms !== null && <p className="comm-muted">{t('probe.timestamp', { time: formatDateTime(probe.at_ms) })}</p>}
-          {probe.error && <p className="comm-muted">{probe.error}</p>}
-        </> : <p className="comm-muted">{t('probe.empty')}</p>}
-      </section>
-      <section className="comm-status-item">
-        <h3>{t('catchUp.title')}</h3>
-        <p>{catchUp?.state === 'incomplete' ? t('catchUp.incomplete') : t('catchUp.unknown')}</p>
-        {catchUp && catchUp.last_incomplete_at_ms !== null && <p className="comm-muted">{t('catchUp.timestamp', { time: formatDateTime(catchUp.last_incomplete_at_ms) })}</p>}
+        {component?.reason && <p className="comm-muted">{t('process.reason', { code: component.reason, reason: reasonLabel(component.reason) })}</p>}
       </section>
     </div>
   )
@@ -244,17 +194,16 @@ function ContactActions({ contact, disabled, onRename, onRemove }: {
 
 export default function CommunicationPage() {
   const t = useT(communicationMessages)
+  const componentText = useT(idorisMessages)
   const [identities, setIdentities] = useState<CommIdentity[] | null>(null)
   const [contacts, setContacts] = useState<CommContact[] | null>(null)
   const [relays, setRelays] = useState<CommRelayConfig | null>(null)
-  const [daemon, setDaemon] = useState<CommDaemonStatus | null>(null)
   const [hyphaePhase, setHyphaePhase] = useState<HyphaePhase>({ kind: 'loading' })
   const [loadError, setLoadError] = useState<string | null>(null)
   const [loadErrorDetails, setLoadErrorDetails] = useState<string | null>(null)
   const [notConfigured, setNotConfigured] = useState<{ kind: 'binary' | 'identity' | 'config'; detail: string } | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [pending, setPending] = useState<WriteAction | null>(null)
-  const [remember, setRemember] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [exportedPath, setExportedPath] = useState<string | null>(null)
@@ -265,7 +214,6 @@ export default function CommunicationPage() {
   const [selectedRelay, setSelectedRelay] = useState('')
   const [handshakeFailed, setHandshakeFailed] = useState(false)
   const [unlockFailed, setUnlockFailed] = useState(false)
-  const [unlockError, setUnlockError] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const [contactName, setContactName] = useState('')
   const [contactNpub, setContactNpub] = useState('')
@@ -325,20 +273,26 @@ export default function CommunicationPage() {
   const followTick = useRef(0)
   const mounted = useRef(false)
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (rows?: ComponentView[]) => {
     const token = ++sequence.current
     setRefreshing(true)
     setLoadError(null)
     setLoadErrorDetails(null)
     const results = await Promise.allSettled([
-      listCommIdentities(), listCommContacts(), listCommRelays(), getCommStatus(),
+      listCommIdentities(), listCommContacts(), listCommRelays(), rows ?? listComponents(),
     ])
     if (!mounted.current || token !== sequence.current) return
     const failures: string[] = []
     const setupMessages: string[] = []
-    // The daemon reports setup prerequisites and configuration errors with
-    // `not_configured`; their messages determine the guidance below.
-    const fail = (key: 'error.identities' | 'error.contacts' | 'error.relays' | 'error.process', reason: unknown) => {
+    const component = results[3].status === 'fulfilled'
+      ? results[3].value.find(item => item.id === 'hyphae') ?? null : null
+    setHyphaePhase(results[3].status === 'fulfilled' ? { kind: 'ready', component } : { kind: 'error' })
+    const available = component?.state === 'ready' || component?.state === 'degraded'
+    let lockNotice: string | null = null
+    const fail = (key: 'error.identities' | 'error.contacts' | 'error.relays', reason: unknown) => {
+      const notice = keystoreLockNotice(reason)
+      if (notice) { lockNotice = notice; return }
+      if (component && !available) return
       if (reason instanceof CommApiError && reason.code === 'not_configured') { setupMessages.push(reason.message); return }
       failures.push(translate(communicationMessages, key, { message: messageOf(reason) }))
     }
@@ -354,39 +308,20 @@ export default function CommunicationPage() {
       if (!relayDraftDirty.current) setRelayDraft(results[2].value.relays.join('\n'))
     }
     else fail('error.relays', results[2].reason)
-    if (results[3].status === 'fulfilled') setDaemon(results[3].value)
-    else fail('error.process', results[3].reason)
-    setNotConfigured(setupMessages.length === 0 ? null : {
-      kind: setupMessages.some((m) => /A24_COMM_|not a recognized|misconfigur|invalid|malformed|unsupported|unrecognized/i.test(m))
-        ? 'config' : setupMessages.some((m) => /hyphae binary|A24_HYPHAE_BIN/i.test(m)) ? 'binary' : 'identity',
+    const notInstalled = component?.state === 'absent'
+    setNotConfigured(!notInstalled && setupMessages.length === 0 ? null : {
+      kind: notInstalled ? 'binary'
+        : setupMessages.some((m) => /A24_COMM_|not a recognized|misconfigur|invalid|malformed|unsupported|unrecognized/i.test(m))
+          ? 'config' : 'identity',
       detail: [...new Set(setupMessages)].join(translate(communicationMessages, 'error.separator')),
     })
     setLoadError(failures.length ? translate(communicationMessages, 'error.refresh') : null)
     setLoadErrorDetails(failures.length ? failures.join(translate(communicationMessages, 'error.separator')) : null)
-    try {
-      const list = await listComponents()
-      if (!mounted.current || token !== sequence.current) return
-      setHyphaePhase({ kind: 'ready', component: list.find((item) => item.id === 'hyphae') ?? null })
-    } catch {
-      if (!mounted.current || token !== sequence.current) return
-      setHyphaePhase({ kind: 'error' })
-    }
-    if (!mounted.current || token !== sequence.current) return
-    const decision = groupQuery({
-      identities: results[0].status === 'fulfilled' ? results[0].value : null,
-      daemon: results[3].status === 'fulfilled' ? results[3].value : null,
-      notConfigured: setupMessages.length > 0,
-    })
-    groupsReady.current = decision === 'ready'
-    if (decision === 'keychain' || decision === 'locked') {
-      setKeystoreBlocked(true)
-      setGroupError(groupLockNotice(decision))
-    } else if (decision === 'skip') {
-      setKeystoreBlocked(false)
-      setGroupError(null)
-    } else {
-      void loadGroups()
-    }
+    groupsReady.current = available && !lockNotice && setupMessages.length === 0
+      && results[0].status === 'fulfilled' && results[0].value.some(identity => identity.default)
+    setKeystoreBlocked(Boolean(lockNotice))
+    setGroupError(lockNotice)
+    if (groupsReady.current) void loadGroups()
     setRefreshing(false)
   }, [loadGroups])
 
@@ -448,30 +383,29 @@ export default function CommunicationPage() {
     return () => { mounted.current = false; sequence.current++ }
   }, [refresh, loadHistory])
 
-  // `starting` becomes `running` on its own once the child has stayed alive
-  // for a few seconds; keep the card current until the state settles (bounded).
-  const processState = daemon?.process.state
-  const componentFollow = hyphaePhase.kind === 'ready' && hyphaeTransitional(hyphaePhase.component)
+  const hyphae = hyphaePhase.kind === 'ready' ? hyphaePhase.component : null
+  const installing = pending === 'install' || hyphae?.state === 'installing'
+  const componentFollow = hyphaeTransitional(hyphae)
   useEffect(() => {
-    const followProcess = Boolean(processState && TRANSITIONAL_STATES.includes(processState))
-    if (!followProcess && !componentFollow) return
+    if (!installing && !componentFollow) return
     let ticks = 0
     const timer = setInterval(() => {
       ticks += 1
-      if (ticks > POLL_MAX_TICKS) { clearInterval(timer); return }
+      if (!installing && ticks > POLL_MAX_TICKS) { clearInterval(timer); return }
       const token = sequence.current
       const tick = ++followTick.current // a slower earlier tick must not overwrite a later one
-      pollCommStatus().then((next) => { if (mounted.current) setDaemon(next) }).catch(() => undefined)
       listComponents().then((list) => {
         if (!mounted.current || token !== sequence.current || tick !== followTick.current) return
-        setHyphaePhase({ kind: 'ready', component: list.find((item) => item.id === 'hyphae') ?? null })
+        const component = list.find(item => item.id === 'hyphae') ?? null
+        setHyphaePhase({ kind: 'ready', component })
+        if (pending === null && !hyphaeTransitional(component)) void refresh(list)
       }).catch(() => {
         if (!mounted.current || token !== sequence.current || tick !== followTick.current) return
         setHyphaePhase({ kind: 'error' })
       })
     }, POLL_INTERVAL_MS)
     return () => clearInterval(timer)
-  }, [processState, componentFollow])
+  }, [componentFollow, installing, pending, refresh])
 
   const runAction = async (action: WriteAction) => {
     if (pending) return
@@ -480,12 +414,11 @@ export default function CommunicationPage() {
     setActionError(null)
     setNotice(null)
     setExportedPath(null)
-    if (action === 'unlock') setUnlockError(null)
     try {
       if (action === 'install') {
-        const result = await installComm()
+        await installComm()
         if (mounted.current && token === sequence.current) {
-          setNotice(result.restart_required ? t('notice.restart', { reason: result.reason ?? '' }) : t('notice.installed'))
+          setNotice(t('notice.installed'))
         }
       } else if (action === 'create') {
         await createCommIdentity(nickname.trim())
@@ -503,16 +436,13 @@ export default function CommunicationPage() {
         if (probe.connected) setHandshakeFailed(false)
         if (!probe.connected) throw new Error(`${t('probe.failure')}${probe.error ? `: ${probe.error}` : ''}`)
         if (mounted.current && token === sequence.current) setNotice(t('probe.success'))
-      } else if (action === 'start') {
-        await startCommDaemon()
-        if (mounted.current && token === sequence.current) setNotice(t('notice.start'))
-      } else if (action === 'stop') {
-        await stopCommDaemon()
-        if (mounted.current && token === sequence.current) setNotice(t('notice.stop'))
+      } else if (action === 'start' || action === 'stop') {
+        await componentAction('hyphae', action)
+        if (mounted.current && token === sequence.current) setNotice(t(action === 'start' ? 'notice.start' : 'notice.stop'))
       } else {
-        const result = await unlockComm(remember)
+        await unlockComm()
         if (mounted.current && token === sequence.current) {
-          setNotice(result.remembered ? t('notice.remembered') : t('notice.session'))
+          setNotice(t('notice.remembered'))
           setUnlockFailed(false)
           setKeystoreBlocked(false)
         }
@@ -528,9 +458,9 @@ export default function CommunicationPage() {
           // A rejected password is retried inside main's window; reaching here
           // means the keystore could not be unlocked for another reason.
         }
-        // The bytes matched the lock but D2a did not pass; usually an offline notarization check.
-        if (action === 'install' && code === 'hyphae_signature_rejected') {
-          setActionError(t('error.signatureRejected'))
+        if (action === 'install') {
+          const reason = typeof code === 'string' && code !== 'install_failed' ? ' · ' + code : ''
+          setActionError(componentText('state.failed') + reason)
           return
         }
         const knownCodes = ['binary_rejected', 'not_configured', 'locked', 'password_rejected', 'keychain_unavailable']
@@ -562,7 +492,6 @@ export default function CommunicationPage() {
   // Stable daemon codes get their own wording; everything else shows the message.
   const errorText = (error: unknown): string => {
     const code = error instanceof CommApiError ? error.code : undefined
-    if (code === 'hyphae_too_old') return t('error.hyphaeTooOld')
     if (code === 'nickname_exists') return t('restore.nicknameExists')
     if (code === 'invalid_key') return t('restore.invalidKey')
     if (code === 'publish_conflict') return t('export.publishConflict')
@@ -791,14 +720,14 @@ export default function CommunicationPage() {
     }
   }
 
-  // `gave_up` has no child but Stop still means something there: it moves the
-  // supervisor to `stopped` and switches autostart off, ending the retry
-  // cycle. `locked` has nothing to stop; Unlock is the way forward.
-  const hyphae = hyphaePhase.kind === 'ready' ? hyphaePhase.component : null
+  const available = hyphae?.state === 'ready' || hyphae?.state === 'degraded'
+  // Redacted rows omit the reason, so leave both recovery actions available.
+  const installFailure = hyphae?.state === 'failed' && (!hyphae.reason || INSTALL_FAILURES.has(hyphae.reason))
+  const canStart = hyphae?.state === 'installed' || hyphae?.state === 'stopped' || (hyphae?.state === 'failed' && !hyphaeTransitional(hyphae) && (!hyphae.reason || !installFailure))
+  const installable = hyphae?.state === 'absent' && hyphae.reason !== 'platform_unsupported' && hyphae.version !== null
   const serviceStoppable = hyphaeStoppable(hyphae)
   const stopTitle = serviceStoppable ? undefined
     : hyphaePhase.kind !== 'ready' || hyphae === null ? t('action.stopUnavailable')
-    : (hyphae.state === 'stopped' || hyphae.state === 'failed') && hyphae.reason === 'locked' ? t('action.stopLocked')
     : t('action.stopIdle')
   const revealLabel = (() => {
     const hint = typeof navigator === 'undefined' ? '' : (navigator.platform || navigator.userAgent)
@@ -807,21 +736,17 @@ export default function CommunicationPage() {
     if (/linux|x11|bsd/i.test(hint)) return t('export.revealLinux')
     return t('export.reveal')
   })()
-  const needsUnlock = daemon !== null && (daemon.process.state === 'locked'
-    || daemon.process.reason === 'password_rejected' || daemon.process.reason === 'keychain_unavailable')
-  const showUnlock = needsUnlock || unlockFailed || keystoreBlocked
-  const isFresh = !loadError && notConfigured === null && !refreshing && daemon !== null
+  const showUnlock = available && (unlockFailed || keystoreBlocked)
+  const isFresh = !loadError && notConfigured === null && !refreshing && available && !showUnlock
   const setupOnly = notConfigured !== null && !loadError
-  // Installation progress is transient IPC state. All completed steps come
-  // from daemon reads, including after a write fails or the page remounts.
-  const setupState = pending === 'install' ? 'installing'
+  const setupState = installing ? 'installing'
     : notConfigured?.kind === 'binary' ? 'not_installed'
-    : identities !== null && daemon !== null && relays !== null && !loadError && notConfigured === null
+    : identities !== null && relays !== null && isFresh
       ? !identities.some((identity) => identity.default) ? 'no_identity'
         : !relays.configured ? 'no_relay' : 'ready'
       : null
   const peerName = selectedGroup?.name ?? contacts?.find((c) => c.npub === selectedPeer)?.nickname ?? (selectedPeer ? shortNpub(selectedPeer) : '')
-  const online = daemon?.process.state === 'running' && daemon.relay_probe?.connected !== false
+  const online = hyphae?.state === 'ready' && !showUnlock
   const stepMark = <span className="comm-step-mark"><Icon name="check" size={12} /><span className="tl-sr">{t('wizard.stepDone')}</span></span>
   const wizardShown = setupState && (setupState !== 'ready' || settingsOpen)
   // With the settings panel open the wizard sits under its heading (docs/ui/glass comm-set).
@@ -860,7 +785,10 @@ export default function CommunicationPage() {
   return (
     <main className={`content comm-page${settingsOpen ? ' settings-open' : ''}`}>
       {loadError && <ErrorNotice className="comm-alert" message={loadError} actionLabel={t('action.retry')} detailsLabel={t('error.details')} onAction={() => void refresh()} details={loadErrorDetails} />}
-      {pending === 'install' && <ToolLoading>{t('action.installing')}</ToolLoading>}
+      {installing && <ToolLoading>{t('component.installing')}{hyphae?.installPhase && ' · ' + hyphae.installPhase}</ToolLoading>}
+      {installFailure && !installing && <ToolNotice role="alert" tone="danger" action={
+        <Button type="button" size="sm" disabled={pending !== null} onClick={() => void runAction('install')}>{t('action.install')}</Button>
+      }>{componentText('state.failed')}{hyphae.reason && ' · ' + hyphae.reason}</ToolNotice>}
       {notice && <ToolNotice role="status" tone="success" className="comm-notice"
         action={exportedPath ? <Button type="button" size="sm" onClick={() => void revealExported(exportedPath)}><Icon name="folder" />{revealLabel}</Button> : undefined}>
         <span>{notice}</span>
@@ -869,14 +797,14 @@ export default function CommunicationPage() {
 
       {wizardShown && !settingsInPanel && wizardCard}
 
-      {notConfigured && (
+      {notConfigured && !installing && (
         <section className="comm-card comm-unconfigured" role="status" aria-label={t(notConfigured.kind === 'config' ? 'setup.configTitle' : 'setup.title')}>
           <h2><Icon name={notConfigured.kind === 'config' ? 'warning' : 'mail'} />{t(notConfigured.kind === 'config' ? 'setup.configTitle' : 'setup.title')}</h2>
           {notConfigured.kind === 'config' ? <p className="comm-muted">{t('setup.configGuide')}</p> : notConfigured.kind === 'binary' ? <>
             <p className="comm-muted">{t('setup.binaryGuide')}</p>
-            {daemon?.installable === true ? <div className="comm-actions"><Button type="button" disabled={pending !== null}
+            {installable ? <div className="comm-actions"><Button type="button" disabled={pending !== null}
               onClick={() => void runAction('install')}>
-              <Icon name="download" />{pending === 'install' ? t('action.installing') : t('action.install')}
+              <Icon name="download" />{t('action.install')}
             </Button></div> : <p className="comm-muted">{t('setup.unsupported')}</p>}
           </> : <>
             <p className="comm-muted">{t('setup.guide')}</p>
@@ -941,7 +869,7 @@ export default function CommunicationPage() {
         </div>
       </section>}
 
-      {settingsOpen && !setupOnly && <section className="comm-settings-panel" aria-label={t('chat.settings')}>{actionError && <ToolNotice role="alert" tone="danger" className="comm-alert">{t('error.action', { message: actionError })}</ToolNotice>}<div className="comm-section-heading"><Button type="button" size="sm" variant="ghost" className="comm-back-button" onClick={() => setSettingsOpen(false)}><Icon name="back" />{t('chat.backToChats')}</Button><h2>{t('chat.settings')}</h2><div className="comm-actions"><Button type="button" size="sm" onClick={() => void refresh()} disabled={refreshing || pending !== null}><Icon name="refresh" />{refreshing ? t('action.refreshing') : t('action.refresh')}</Button></div></div>
+      {settingsOpen && !setupOnly && <section className="comm-settings-panel" aria-label={t('chat.settings')}>{actionError && !installFailure && <ToolNotice role="alert" tone="danger" className="comm-alert">{t('error.action', { message: actionError })}</ToolNotice>}<div className="comm-section-heading"><Button type="button" size="sm" variant="ghost" className="comm-back-button" onClick={() => setSettingsOpen(false)}><Icon name="back" />{t('chat.backToChats')}</Button><h2>{t('chat.settings')}</h2><div className="comm-actions"><Button type="button" size="sm" onClick={() => void refresh()} disabled={refreshing || pending !== null}><Icon name="refresh" />{refreshing ? t('action.refreshing') : t('action.refresh')}</Button></div></div>
       {wizardShown && wizardCard}
       <div className="comm-settings-grid">
       <section className="comm-card">
@@ -1020,16 +948,14 @@ export default function CommunicationPage() {
 
       <section className="comm-card comm-service-card">
         <div className="comm-section-heading"><h2>{t('section.service')}</h2><span className={isFresh && hyphae?.state === 'ready' ? 'comm-fresh-indicator' : 'comm-muted'}>{isFresh ? t('data.fresh') : t('data.stale')}</span></div>
-        <DaemonStatusView status={daemon} phase={hyphaePhase} fresh={isFresh} />
+        <ServiceStatus locked={showUnlock} phase={hyphaePhase} fresh={isFresh} />
         <div className="comm-actions">
-          <Button type="button" size="sm" onClick={() => void runAction('start')} disabled={pending !== null}><Icon name="play" />{t('action.start')}</Button>
+          <Button type="button" size="sm" onClick={() => void runAction('start')} disabled={pending !== null || !canStart}><Icon name="play" />{t('action.start')}</Button>
           <Button type="button" size="sm" onClick={() => void runAction('stop')} disabled={pending !== null || !serviceStoppable} title={stopTitle}><Icon name="stop" />{t('action.stop')}</Button>
         </div>
         {showUnlock && <form className="comm-unlock" aria-label={t('unlock.title')} onSubmit={(event) => { event.preventDefault(); void runAction('unlock') }}>
           <p className="comm-muted comm-unlock-explain"><Icon name="lock" />{t('unlock.explain')}</p>
-          <label className="comm-checkbox"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />{t('password.remember')}</label>
           <Button type="submit" size="sm" disabled={pending !== null}>{pending === 'unlock' ? t('action.unlocking') : t('action.unlock')}</Button>
-          {unlockError && <p role="alert" className="comm-unlock-error">{unlockError}</p>}
         </form>}
       </section>
       </div>

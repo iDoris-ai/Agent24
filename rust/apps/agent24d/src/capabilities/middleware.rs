@@ -1086,12 +1086,13 @@ mod legacy_tests {
                 .iter()
                 .filter(|p| p.level == AssuranceLevel::Elevated)
                 .count(),
-            // SW-4 removed the six elevated `/api/v1/idoris/*` routes (all historical).
-            66
+            // SW-4 removed the six elevated `/api/v1/idoris/*` routes and HY-6 the
+            // three elevated `/api/v1/comm/{install,daemon/start,daemon/stop}` (all historical).
+            63
         );
         let historical = with_legacy(|l| l == LegacyElevation::Historical);
         let exempt = with_legacy(|l| l == LegacyElevation::Exempt);
-        assert_eq!(historical.len(), 39);
+        assert_eq!(historical.len(), 36);
         assert_eq!(exempt.len(), 4);
         let state = crate::server::tests::state().await;
         // Exercise the original bearer contract without running any business handler.
@@ -1126,10 +1127,7 @@ mod legacy_tests {
     #[tokio::test]
     async fn legacy_denied_routes_keep_their_errors() {
         let state = crate::server::tests::state().await;
-        let comm = Router::new().nest(
-            "/api/v1/comm",
-            agent24_comm::router(agent24_comm::CommState::unconfigured("test")),
-        );
+        let comm = crate::comm_routes::build(&state.resident_components);
         let app = crate::server::build_router_with_modules(state, comm);
         for policy in with_legacy(LegacyElevation::is_denied) {
             let (method, template) = (policy.method, policy.template);

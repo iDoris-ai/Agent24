@@ -371,9 +371,9 @@ describe('unlock and home-import password windows (L4)', () => {
     expect(backupPasswordHtml('unlock')).toContain('ปลดล็อกการสื่อสาร')
     expect(backupPasswordHtml('homeImport')).toContain('นำเข้าโฟลเดอร์ Hyphae')
   })
-  it('unlock says the password will be saved in the keychain only when asked to remember', () => {
-    expect(backupPasswordHtml('unlock', { remember: true })).toContain('saved in your system keychain')
-    expect(backupPasswordHtml('unlock')).not.toContain('saved in your system keychain')
+  it('unlock always discloses keychain storage', () => {
+    expect(backupPasswordHtml('unlock')).toContain('saved in your system keychain')
+    expect(backupPasswordHtml('homeImport')).not.toContain('saved in your system keychain')
   })
   it('runs the work with the typed password and resolves with its result', async () => {
     const work = vi.fn(async (pw: string) => ({ done: true as const, value: `unlocked:${pw}` }))

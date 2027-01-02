@@ -2,20 +2,22 @@
 //! and ingest (X11-2c).
 //!
 //! `admit` is the pure policy hash and the §3.3 table. `routes` serves HTTP.
-//! `service` ingests, starts runs, and reconciles at startup. `hyphae_source`
-//! polls Hyphae into that ingest path (X11-2e). `policy_version` is already
+//! `service` ingests, starts runs, and reconciles at startup. `poll_source`
+//! polls the resident provider into that ingest path (X11-2e). `policy_version` is already
 //! called from `routes`. The development wechat POST calls
 //! `InboundService::ingest`, which calls `admit`, so the table types are live
 //! in the bin.
 
 mod admit;
-mod hyphae_source;
 mod maintenance;
+mod poll_source;
 mod routes;
 mod service;
 mod sources;
 
-pub(crate) use hyphae_source::{HyphaeCli, HyphaeCliError, start_hyphae_inbound};
+pub(crate) use poll_source::start_polling;
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use poll_source::tests::LivePoller;
 pub(crate) use routes::{
     get_allowlist, get_events, get_policy, post_wechat_event, put_allowlist, put_policy,
     seed_dev_allowlist,

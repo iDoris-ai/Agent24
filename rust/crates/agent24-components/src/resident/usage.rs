@@ -275,6 +275,12 @@ impl ResidentComponent {
             self.usage().leases.remove(&lease);
             return Ok(self.ensured(EnsureState::NotInstalled, false, None));
         }
+        // `ensure` is everyday assurance; bringing back what the user stopped takes
+        // the elevated `start`.
+        if self.explicitly_stopped() {
+            self.usage().leases.remove(&lease);
+            return Ok(self.current(None));
+        }
         // One start per trigger: while it is on its way (also while it waits behind a
         // stop), later calls are told `starting` and did not start anything.
         if std::mem::replace(&mut self.usage().start_pending, true) {

@@ -220,8 +220,8 @@ const api = {
   /** Elevated: moves the pointer back to one recorded activation. */
   skillsRollback: (input: { skillId: string; rollbackActivationId: string }): Promise<BackendProxyResponse> =>
     ipcRenderer.invoke(IpcChannels.SkillsRollback, input),
-  /** Elevated: main asks for the keystore password in its own window; the page only says whether to remember it. */
-  commUnlock: (remember: boolean): Promise<BackendProxyResponse> => ipcRenderer.invoke(IpcChannels.CommUnlock, remember),
+  /** Elevated: main asks for the keystore password in its own window. */
+  commUnlock: (): Promise<BackendProxyResponse> => ipcRenderer.invoke(IpcChannels.CommUnlock),
 
   osModuleSetEnabled: (name: string, enabled: boolean): Promise<BackendProxyResponse> =>
     ipcRenderer.invoke(IpcChannels.OsModuleSetEnabled, name, enabled),

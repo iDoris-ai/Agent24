@@ -13,7 +13,6 @@ import {
   pickCommBackup,
   restoreCommIdentity,
   sendCommMessage,
-  getCommStatus,
   importCommHome,
   setCommRelay,
   probeCommRelay,
@@ -21,26 +20,8 @@ import {
   listCommContacts,
   listCommIdentities,
   listCommRelays,
-  startCommDaemon,
-  stopCommDaemon,
   unlockComm,
 } from './api'
-
-const status = {
-  process: {
-    state: 'locked',
-    generation: 3,
-    consecutive_failures: 2,
-    reason: 'password_rejected',
-  },
-  relay_probe: {
-    url: 'wss://relay.example',
-    connected: false,
-    at_ms: 1234,
-    error: 'connection refused',
-  },
-  catch_up: { state: 'incomplete', last_incomplete_at_ms: 5678 },
-}
 
 function successful(data: unknown) {
   return { ok: true, status: 200, data: { ok: true, data } }
@@ -59,7 +40,7 @@ afterEach(() => {
 describe('COMM typed backend API', () => {
   it('installs through the dedicated elevated IPC instead of the generic proxy', async () => {
     const proxy = setProxy(() => { throw new Error('generic proxy must not install executables') })
-    const result = { installed_version: 'v0.28.1', path: '/state/components/hyphae/v0.28.1/hyphae', restart_required: false, reason: null }
+    const result = { installed: true }
     window.agent24 = { ...window.agent24, commInstall: vi.fn(async () => successful(result)) }
     expect(await installComm()).toEqual(result)
     expect(window.agent24.commInstall).toHaveBeenCalledOnce()
@@ -68,12 +49,11 @@ describe('COMM typed backend API', () => {
 
   it('unwraps nested success envelopes and calls the frozen read/status routes', async () => {
     const proxy = setProxy((({ path }: { path: string }) => {
-      if (path.endsWith('/identity')) {
+      if (path.endsWith('/identity?require_unlocked=true')) {
         return successful([{ nickname: 'alice', npub: 'npub1alice', default: true, encrypted: true }])
       }
       if (path.endsWith('/contact')) return successful([{ nickname: 'bob', npub: 'npub1bob', role: 'human' }])
       if (path.endsWith('/relay')) return successful({ relays: ['wss://relay.example'], source: 'config', configured: true })
-      return successful(status)
     }) as never)
 
     expect(await listCommIdentities()).toEqual([
@@ -81,29 +61,18 @@ describe('COMM typed backend API', () => {
     ])
     expect(await listCommContacts()).toEqual([{ nickname: 'bob', npub: 'npub1bob', role: 'human' }])
     expect(await listCommRelays()).toEqual({ relays: ['wss://relay.example'], source: 'config', configured: true })
-    expect(await getCommStatus()).toEqual(status)
     expect(proxy.mock.calls.map(([request]) => request)).toEqual([
-      { method: 'GET', path: '/api/v1/comm/identity' },
+      { method: 'GET', path: '/api/v1/comm/identity?require_unlocked=true' },
       { method: 'GET', path: '/api/v1/comm/contact' },
       { method: 'GET', path: '/api/v1/comm/relay' },
-      { method: 'GET', path: '/api/v1/comm/daemon' },
     ])
   })
 
-  it('issues one start and stop request through the proxy, and unlock through its own IPC with only the remember flag', async () => {
-    const proxy = setProxy(((() => successful(status)) as never))
-    const commUnlock = vi.fn(async () => successful({ unlocked: true, remembered: false }))
+  it('asks main to unlock without a remember option', async () => {
+    const commUnlock = vi.fn(async () => successful({ unlocked: true, remembered: true }))
     window.agent24 = { ...window.agent24, commUnlock } as never
-
-    await expect(startCommDaemon()).resolves.toEqual(status)
-    await expect(stopCommDaemon()).resolves.toEqual(status)
-    await expect(unlockComm()).resolves.toEqual({ unlocked: true, remembered: false })
-    await expect(unlockComm(true)).resolves.toEqual({ unlocked: true, remembered: false })
-    expect(proxy.mock.calls.map(([request]) => request)).toEqual([
-      { method: 'POST', path: '/api/v1/comm/daemon/start' },
-      { method: 'POST', path: '/api/v1/comm/daemon/stop' },
-    ])
-    expect(commUnlock.mock.calls).toEqual([[false], [true]])
+    await expect(unlockComm()).resolves.toEqual({ unlocked: true, remembered: true })
+    expect(commUnlock.mock.calls).toEqual([[]])
   })
 
   it('preserves HTTP error code/message including unauthorized responses', async () => {
@@ -128,7 +97,7 @@ describe('COMM typed backend API', () => {
       data: { ok: false, error: { code: 'locked', message: 'password required' } },
     })) as never)
 
-    await expect(getCommStatus()).rejects.toMatchObject({ code: 'locked', message: 'password required' })
+    await expect(listCommRelays()).rejects.toMatchObject({ code: 'locked', message: 'password required' })
   })
 
   it('fails closed for malformed envelopes and malformed critical fields', async () => {
@@ -136,7 +105,7 @@ describe('COMM typed backend API', () => {
     await expect(listCommIdentities()).rejects.toThrow('Malformed COMM response data')
 
     setProxy((() => ({ ok: true, status: 200, data: { ok: true, data: [] } })) as never)
-    await expect(getCommStatus()).rejects.toThrow('Malformed COMM response data')
+    await expect(listCommRelays()).rejects.toThrow('Malformed COMM response data')
 
     setProxy((() => ({ ok: true, status: 200, data: { data: [] } })) as never)
     await expect(listCommContacts()).rejects.toThrow('Invalid COMM response envelope')
@@ -167,11 +136,11 @@ describe('COMM typed backend API', () => {
     setProxy(() => ({
       ok: false,
       status: 409,
-      data: { ok: false, error: 'not_configured', message: 'no Hyphae binary is configured; set A24_HYPHAE_BIN' },
+      data: { ok: false, error: 'not_configured', message: 'no messaging service is installed' },
     }))
     const failure = await listCommIdentities().catch((e: unknown) => e)
     expect(failure).toBeInstanceOf(CommApiError)
-    expect(failure).toMatchObject({ code: 'not_configured', message: 'no Hyphae binary is configured; set A24_HYPHAE_BIN', status: 409 })
+    expect(failure).toMatchObject({ code: 'not_configured', message: 'no messaging service is installed', status: 409 })
   })
 
   it('whole-home import and the relay list use dedicated IPC with no path or password from the page', async () => {

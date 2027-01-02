@@ -1,9 +1,5 @@
     fn router_with_comm(state: AppState) -> Router {
-        let modules = Router::new().nest(
-            "/api/v1/comm",
-            agent24_comm::router(agent24_comm::CommState::unconfigured("coverage"))
-                .route("/install", axum::routing::post(attached_probe)),
-        );
+        let modules = crate::comm_routes::build(&state.resident_components);
         build_router_with_modules(state, modules)
     }
 
@@ -509,7 +505,7 @@
     }
 
     /// Axum registrars that are not `.route(` inside the two catalog functions.
-    /// `build_router_with_modules` and `agent24_comm::router` are parsed into the
+    /// `build_router_with_modules` and `agent24_comm::http_router` are parsed into the
     /// operation catalog; every other registration in agent24d / agent24-comm
     /// production source must be listed here.
     const ALLOWED_REGISTRATIONS: &[AllowedRegistration] = &[
@@ -532,28 +528,10 @@
             reason: "comm 路由 merge 入口：并入 module_routes，使 /api/v1/comm 走 kernel auth",
         },
         AllowedRegistration {
-            file: "crates/agent24-comm/src/router.rs",
-            form: "merge",
-            call: ".merge(crate::groupchat::routes())",
-            reason: "群聊路由并入 comm router；方法清单在 groupchat::routes，由目录扫描覆盖",
-        },
-        AllowedRegistration {
-            file: "apps/agent24d/src/comm_routes.rs",
-            form: "nest",
-            call: ".nest(\"/api/v1/comm\", agent24_comm::router(state))",
-            reason: "comm 前缀挂载点；方法清单在 agent24-comm::router，由目录扫描覆盖",
-        },
-        AllowedRegistration {
-            file: "apps/agent24d/src/comm_routes.rs",
-            form: "route_layer",
-            call: ".route_layer(middleware::from_fn_with_state(",
-            reason: "保留固定路由模板，仅将请求转发到热切换后的通信实例",
-        },
-        AllowedRegistration {
             file: "apps/agent24d/src/comm_routes.rs",
             form: "nest",
             call: ".nest(\"/api/v1/comm\", routes)",
-            reason: "热切换 comm 前缀挂载；runtime_router 的方法清单由目录扫描覆盖",
+            reason: "通信路由统一挂在内核鉴权层下",
         },
         AllowedRegistration {
             file: "apps/agent24d/src/docked_router.rs",
@@ -642,10 +620,7 @@
     fn registrar_span(path: &str, src: &str) -> Option<std::ops::Range<usize>> {
         let signature = match path {
             "apps/agent24d/src/server.rs" => "pub fn build_router_with_modules",
-            "crates/agent24-comm/src/router.rs" => "pub fn router(",
-            "crates/agent24-comm/src/groupchat.rs" => "pub(crate) fn routes(",
             "crates/agent24-comm/src/forward.rs" => "fn router_with_hold(",
-            "apps/agent24d/src/comm_routes.rs" => "fn runtime_router(",
             "apps/agent24d/src/docked_router.rs" => "pub fn docked_router",
             _ => return None,
         };
@@ -802,37 +777,14 @@ pub fn build_router_with_modules() {
     async fn registered_routes_match_the_operation_catalog() {
         let files = production_sources();
         let kernel_src = source_of(&files, "apps/agent24d/src/server.rs");
-        let comm_src = source_of(&files, "crates/agent24-comm/src/router.rs");
+        let comm_src = source_of(&files, "crates/agent24-comm/src/forward.rs");
         assert!(
             !kernel_src.contains("fn registered_routes_match_the_operation_catalog"),
             "cfg(test) module was scanned as production"
         );
         assert_eq!(kernel_src.matches(".merge(modules)").count(), 1);
         let kernel = parsed_routes(kernel_src, "pub fn build_router_with_modules", "");
-        let mut comm = parsed_routes(comm_src, "pub fn router(", "/api/v1/comm");
-        // `router` merges `groupchat::routes()`; both register under the comm prefix.
-        let groupchat_src = source_of(&files, "crates/agent24-comm/src/groupchat.rs");
-        comm.extend(parsed_routes(
-            groupchat_src,
-            "pub(crate) fn routes(",
-            "/api/v1/comm",
-        ));
-        comm.extend(parsed_routes(
-            source_of(&files, "apps/agent24d/src/comm_routes.rs"),
-            "fn runtime_router(",
-            "/api/v1/comm",
-        ));
-        // The forwarding router is the same comm surface with another back
-        // end; it is not mounted, and must not register a route the catalog
-        // does not already have.
-        let forwarded = parsed_routes(
-            source_of(&files, "crates/agent24-comm/src/forward.rs"),
-            "fn router_with_hold(",
-            "/api/v1/comm",
-        );
-        assert!(forwarded.len() >= 16, "forward scan saw only {}", forwarded.len());
-        let extra = forwarded.difference(&comm).collect::<Vec<_>>();
-        assert!(extra.is_empty(), "forwarded routes not in the comm catalog: {extra:?}");
+        let comm = parsed_routes(comm_src, "fn router_with_hold(", "/api/v1/comm");
         let violations = registration_violations(&files);
         assert!(
             violations.is_empty(),
