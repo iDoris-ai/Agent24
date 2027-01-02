@@ -632,7 +632,7 @@ async fn import_keeps_the_providers_migration_reason() {
         "POST /v1/identities/import",
         423,
         "keystore_locked",
-        "migration pending: restart the service",
+        "keystore is locked: the first-start migration of the old data is pending; restart serve once the old hyphae daemon has stopped",
     );
     let (status, body) = call(
         &h.app,
@@ -646,7 +646,7 @@ async fn import_keeps_the_providers_migration_reason() {
     assert!(
         body["message"]
             .as_str()
-            .is_some_and(|m| m.contains("migration pending")),
+            .is_some_and(|m| m.contains("first-start migration")),
         "{body}"
     );
 }
@@ -658,7 +658,7 @@ async fn unlock_distinguishes_pending_migration_from_a_wrong_password() {
         (
             423,
             "keystore_locked",
-            "migration pending: restart the service",
+            "keystore is locked: the first-start migration of the old data is pending; restart serve once the old hyphae daemon has stopped",
             "migration_pending",
         ),
         (403, "auth_error", "password verification failed", "locked"),
