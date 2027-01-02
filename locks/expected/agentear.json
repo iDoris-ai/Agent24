@@ -2,5 +2,5 @@
   "id": "agentear",
   "origin": "attach",
   "provides": ["speech-out"],
-  "note": "附着模块的预留身份：精简声明，不锁清单摘要（附着以握手的 manifest_digest 代替锁，COMPONENT-SPEC-v1 甲.1、甲.7 J-8）。来源：AgentEar 仓库 assets/agent24/domain-os.yml @ 97989e5。provides 是可拥有能力的上限，不是要求；该清单自 manifest v3（J-8 过渡第 1 步）起声明 provides: [{id: speech-out}] 且 host_commands 含 speak，内核自 AE-1 起按能力找播报提供者、下发 speech-out.command/1。"
+  "note": "附着模块的预留身份：精简声明，不锁清单摘要（附着以握手的 manifest_digest 代替锁，COMPONENT-SPEC-v1 甲.1、甲.7 J-8）。来源：AgentEar 仓库 assets/agent24/domain-os.yml @ v0.39.0（d9b7047）。provides 是可拥有能力的上限，不是要求；该清单自 manifest v3（J-8 过渡第 1 步）起声明 provides: [{id: speech-out}] 且 host_commands 含 speak，内核自 AE-1 起按能力找播报提供者、下发 speech-out.command/1。"
 }
