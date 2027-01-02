@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { execFile } from 'node:child_process'
-import { SERVICE_LABEL, ServiceUpgrader, copyDaemonIfChanged, servicePlist, upgradeServiceByLaunchd, type UpgradeDeps } from './resident-service'
+import { SERVICE_LABEL, ServiceUpgrader, copyDaemonIfChanged, plistCli, servicePlist, upgradeServiceByLaunchd, type UpgradeDeps } from './resident-service'
 import { ServiceModuleUpdates, type WarmupModule } from './bundled-warmup'
 import * as modules from './documents-module'
 
@@ -108,6 +108,24 @@ describe('U1 option C: the upgrade stops and starts the service through launchd'
     expect(calls).toEqual([BOOTOUT, REFRESH, BOOTSTRAP])
     expect(warn).toHaveBeenCalledOnce()
     expect(out.ok).toBe(true)
+  })
+
+  it('leaves the plist alone when the app runs from a disk image or a translocated copy', async () => {
+    const f = files()
+    // What main passes for /Volumes/Agent24/Agent24.app and AppTranslocation: installedBundle is null.
+    expect(plistCli(null, f.cli)).toBeNull()
+    expect(plistCli('/Applications/Agent24.app', f.cli)).toBe(f.cli)
+    const { calls, run } = launchctl()
+    const out = await upgradeServiceByLaunchd(deps(f), { uid: 501, plist: '/p', ...f, cli: plistCli(null, f.cli), versionOf, run })
+    expect(calls).toEqual([BOOTOUT, BOOTSTRAP])
+    expect(out.ok).toBe(true)
+    // No check either: with nothing reported stale, the same version does not restart.
+    const upgrader = new ServiceUpgrader({
+      installed: () => true, pid: () => 42, ready: () => true,
+      bundled: () => '0.8.0', running: () => '0.8.0', plistStale: () => false,
+      run: () => { throw new Error('must not run') },
+    })
+    expect(upgrader.due()).toBe(false)
   })
 
   it('restarts once for a stale plist even when the daemon is identical', async () => {

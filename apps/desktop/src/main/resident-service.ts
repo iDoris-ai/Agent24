@@ -139,6 +139,13 @@ export function bootstrapService(uid: number, plist: string, run: typeof execFil
   })
 }
 
+/** The CLI that may check and refresh the plist, or null when this app runs
+ * from a disk image or a translocated copy: its resource paths are gone once
+ * it quits, so they must never be written into the service's plist. */
+export function plistCli(bundle: string | null, cli: string): string | null {
+  return bundle === null ? null : cli
+}
+
 /** Only the bundled CLI knows how to render the service install snapshot. */
 export function servicePlist(cli: string, action: 'check' | 'refresh', run: typeof execFile = execFile): Promise<boolean> {
   const args = ['service', 'plist']
@@ -155,7 +162,8 @@ export function servicePlist(cli: string, action: 'check' | 'refresh', run: type
 export interface LaunchdUpgrade {
   uid: number
   plist: string
-  cli: string
+  /** `plistCli`: null leaves the installed plist as it is. */
+  cli: string | null
   /** The installed copy launchd runs, and the bundled file it is made from. */
   dest: string
   src: string
@@ -215,10 +223,12 @@ export function upgradeServiceByLaunchd(deps: UpgradeDeps, o: LaunchdUpgrade): P
       }
     }
     try { await deps.between?.() } catch { /* reported by the work itself */ }
-    try {
-      await servicePlist(o.cli, 'refresh', o.run)
-    } catch (err) {
-      console.warn('[service] plist refresh failed, starting with the previous plist', err)
+    if (o.cli !== null) {
+      try {
+        await servicePlist(o.cli, 'refresh', o.run)
+      } catch (err) {
+        console.warn('[service] plist refresh failed, starting with the previous plist', err)
+      }
     }
     if (await start()) return { ok: true, copied }
     if (!copied || !putBack()) return { ok: false, stage: 'rollback', code: 'rollback_failed' }
