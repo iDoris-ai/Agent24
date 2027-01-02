@@ -4,7 +4,11 @@
 //! hands the text to `/usr/bin/sandbox-exec -p`. macOS only applies it; the
 //! function itself has no process and no `unsafe`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+mod grants;
+pub use grants::{ExecRoot, SandboxGrants, WriteRule};
 
 /// What [`seatbelt_profile`] needs. Every path is canonicalised (`/var` and
 /// `/tmp` become `/private/var` and `/private/tmp` on macOS) before it is
@@ -25,11 +29,9 @@ pub struct SeatbeltInputs<'a> {
     /// that already lives there (a `pyenv` or `fnm` install) and the data
     /// directory when that is under the home.
     pub home_dir: Option<&'a Path>,
-    /// D1: the module runs LibreOffice (documents' Office → PDF), whose
-    /// single-instance pipe must be created at `/var/tmp/OSL_PIPE_*`. Only
-    /// a module the daemon grants it gets the rule; see
-    /// [`seatbelt_profile`].
-    pub office_pipe: bool,
+    pub exec_roots: &'a [ExecRoot],
+    pub mach_groups: &'a [String],
+    pub write_rules: &'a [WriteRule],
 }
 
 /// The profile could not be built. Starting the module anyway would run it
@@ -88,7 +90,7 @@ pub fn seatbelt_profile(inputs: &SeatbeltInputs<'_>) -> Result<String, ProfileEr
     for tools in developer_tools() {
         push_unique(&mut reads, tools);
     }
-    push_unique(&mut reads, package);
+    push_unique(&mut reads, package.clone());
     push_unique(&mut reads, data.clone());
     for path in std::iter::once(inputs.program).chain(inputs.also_programs.iter().copied()) {
         add_program(&mut reads, path, home.as_deref())?;
@@ -112,11 +114,9 @@ pub fn seatbelt_profile(inputs: &SeatbeltInputs<'_>) -> Result<String, ProfileEr
     let mut profile = String::from(
         "(version 1)\n\
          (deny default)\n\
-         (allow process-exec)\n\
          (allow process-fork)\n\
          (allow signal (target same-sandbox))\n\
          (allow sysctl-read)\n\
-         (allow mach-lookup)\n\
          (allow file-ioctl)\n\
          (allow file-read-metadata\n    (subpath \"/\")\n",
     );
@@ -152,13 +152,64 @@ pub fn seatbelt_profile(inputs: &SeatbeltInputs<'_>) -> Result<String, ProfileEr
     profile.push_str(")\n(deny file-write*\n    (literal ");
     profile.push_str(&quote(&data_dir)?);
     profile.push_str(")\n");
+    profile.push_str(")\n(allow process-exec\n");
+    profile.push_str(&format!("    (subpath {})\n", quote(&package)?));
+    for path in std::iter::once(inputs.program).chain(inputs.also_programs.iter().copied()) {
+        profile.push_str(&format!("    (literal {})\n", quote(&canonical(path)?)?));
+    }
+    for root in inputs.exec_roots {
+        // Anchor the validated segments without following a module-created
+        // symlink. The desktop may install an engine after the module starts.
+        let path = if let Ok(relative) = root.path.strip_prefix("data") {
+            data_dir.join(relative)
+        } else if let Ok(relative) = root.path.strip_prefix("package") {
+            package.join(relative)
+        } else {
+            root.path.clone()
+        };
+        let kind = if root.directory { "subpath" } else { "literal" };
+        profile.push_str(&format!("    ({kind} {})\n", quote(&path)?));
+    }
+    profile.push_str(")\n");
+    // Pin each ancestor so a rename cannot move a read-only tree outside its
+    // protected path. Literal filters leave sibling work directories writable.
+    let mut pinned = BTreeSet::new();
+    for rule in inputs.write_rules {
+        if let WriteRule::ReadOnlyData(dir) = rule {
+            for parent in dir.ancestors().skip(1) {
+                if !parent.as_os_str().is_empty() && pinned.insert(parent) {
+                    profile.push_str(&format!(
+                        "(deny file-write* (literal {}))\n",
+                        quote(&data_dir.join(parent))?
+                    ));
+                }
+            }
+            profile.push_str(&format!(
+                "(deny file-write* (subpath {}))\n",
+                quote(&data_dir.join(dir))?
+            ));
+        }
+    }
+    let groups = grants::Groups::load()?;
+    let mut services = BTreeSet::new();
+    for name in std::iter::once("base").chain(inputs.mach_groups.iter().map(String::as_str)) {
+        services.extend(groups.services(name)?);
+    }
+    profile.push_str("(allow mach-lookup\n");
+    for service in services {
+        let (filter, name) = match service.strip_suffix('*') {
+            Some(prefix) => ("global-name-prefix", prefix),
+            None => ("global-name", service.as_str()),
+        };
+        profile.push_str(&format!("    ({filter} \"{name}\")\n"));
+    }
     // D1 (documents' Office → PDF): LibreOffice's single-instance pipe is a
     // socket it can only create at `/tmp/OSL_PIPE_*`, or `/var/tmp/OSL_PIPE_*`
     // when `/tmp` is not writable (osl `pipe.cxx`, hard-coded); without it
     // `soffice --convert-to` exits 1. Only for the module that runs it, only
     // that name, and the directory node (its writability is checked first),
     // never anything else in it.
-    if inputs.office_pipe {
+    if inputs.write_rules.contains(&WriteRule::OfficePipe) {
         profile.push_str(
             ")\n(allow file-write*\n    (literal \"/private/var/tmp\")\n    (regex #\"^/private/var/tmp/OSL_PIPE_[0-9]+_SingleOfficeIPC_[0-9a-fA-F]+$\")\n",
         );
@@ -493,8 +544,290 @@ mod tests {
             program,
             also_programs: &[],
             home_dir: home,
-            office_pipe: false,
+            exec_roots: &[],
+            mach_groups: &[],
+            write_rules: &[],
         }
+    }
+
+    fn grants(entries: &[&str]) -> SandboxGrants {
+        serde_json::from_value(serde_json::json!(entries)).unwrap()
+    }
+
+    fn profile(root: &Path, grants: &SandboxGrants) -> String {
+        let package = root.join("pkg");
+        let data = root.join("data");
+        let callback = root.join("cb.sock");
+        let mut spec = inputs(&package, &data, &callback, Path::new("/usr/bin/tee"), None);
+        spec.exec_roots = &grants.exec_roots;
+        spec.mach_groups = &grants.mach_groups;
+        spec.write_rules = &grants.write_rules;
+        seatbelt_profile(&spec).unwrap()
+    }
+
+    #[test]
+    fn data_exec_requires_a_covering_readonly_directory() {
+        for entries in [
+            vec!["exec:data/bin/tool"],
+            vec!["readonly:data/bin/", "exec:data/bin2/tool"],
+            vec!["exec:data/bin/", "readonly:data/bin/sub/"],
+        ] {
+            let err = serde_json::from_value::<SandboxGrants>(serde_json::json!(entries))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("exec:data/") && err.contains("readonly:data/"),
+                "{err}"
+            );
+        }
+        for invalid in [
+            "readonly:data/",
+            "readonly:data/bin",
+            "readonly:data//bin/",
+            "readonly:data/bin/../",
+            "readonly:package/bin/",
+        ] {
+            assert!(serde_json::from_value::<SandboxGrants>(serde_json::json!([invalid])).is_err());
+        }
+    }
+
+    #[test]
+    fn merging_reviewed_declarations_keeps_each_grant_once() {
+        let mut catalog = grants(&[
+            "mach:frameworks",
+            "exec:data/bin/",
+            "readonly:data/bin/",
+            "office_pipe",
+        ]);
+        let list = grants(&[
+            "mach:frameworks",
+            "mach:audio",
+            "exec:data/bin/",
+            "readonly:data/bin/",
+            "exec-system:os-version",
+            "office_pipe",
+        ]);
+        catalog.union_with(&list);
+        assert_eq!(catalog, list);
+    }
+
+    #[test]
+    fn audio_player_needs_only_base_frameworks_and_audio() {
+        let t = tempfile::tempdir().unwrap();
+        let text = profile(t.path(), &grants(&["mach:frameworks", "mach:audio"]));
+        assert_eq!(text.matches("(global-name ").count(), 14);
+        assert!(text.contains("com.apple.audio.AudioSession"));
+        assert!(text.contains("com.apple.cfprefsd.agent"));
+        assert!(!text.contains("com.apple.fonts"));
+        assert!(!text.contains("com.apple.pasteboard.1"));
+        assert!(!text.contains("OSL_PIPE"));
+        assert!(!text.contains("/usr/bin/sw_vers"));
+    }
+
+    #[test]
+    fn catalog_exec_filters_protect_both_pinned_engines_after_data_write() {
+        let t = tempfile::tempdir().unwrap();
+        let root = canonical(t.path()).unwrap();
+        let catalog: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../apps/agent24-documents/component.json"
+        ))
+        .unwrap();
+        let grants = serde_json::from_value(catalog["sandbox"].clone()).unwrap();
+        let text = profile(&root, &grants);
+        let exec = text.split_once("(allow process-exec\n").unwrap().1;
+        let exec = exec.split_once("\n)").unwrap().0;
+        assert!(exec.contains(&format!("(subpath \"{}/pkg/bin\")", root.display())));
+        assert!(exec.contains("(literal \"/usr/bin/sw_vers\")"));
+        let writes = text.split_once("(allow file-write*").unwrap().1;
+        for parent in ["engines", "engines/libreoffice", "engines/pdf2docx"] {
+            let path = root.join("data").join(parent);
+            let rule = format!("(deny file-write* (literal {}))", quote(&path).unwrap());
+            assert_eq!(writes.matches(&rule).count(), 1, "{rule}");
+        }
+        for (version, program) in [
+            (
+                "libreoffice/26.8.3",
+                "LibreOffice.app/Contents/MacOS/soffice",
+            ),
+            ("pdf2docx/0.5.13-a24.2", "a24-pdf2docx/a24-pdf2docx"),
+        ] {
+            let dir = format!("{}/data/engines/{version}", root.display());
+            assert!(exec.contains(&format!("(literal \"{dir}/{program}\")")));
+            assert!(writes.contains(&format!("(deny file-write* (subpath \"{dir}\"))")));
+        }
+        assert_eq!(text.matches("(global-name ").count(), 23);
+        for service in [
+            "com.apple.analyticsd",
+            "com.apple.fonts",
+            "com.apple.cvmsServ",
+        ] {
+            assert!(text.contains(service));
+        }
+        assert!(text.contains("com.apple.distributed_notifications@"));
+        assert!(!text.contains("com.apple.audio.AudioSession"));
+        assert!(text.contains("OSL_PIPE"));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn build_test_engine(root: &Path, engine: &Path) {
+        let source = root.join("engine.c");
+        std::fs::write(
+            &source,
+            "#include <stdio.h>\nint main(void) { puts(\"ok\"); }",
+        )
+        .unwrap();
+        assert!(
+            std::process::Command::new("cc")
+                .arg(source)
+                .arg("-o")
+                .arg(engine)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_pins_readonly_engine_ancestors() {
+        let t = tempfile::tempdir().unwrap();
+        let root = canonical(t.path()).unwrap();
+        let (package, data) = (root.join("pkg"), root.join("data"));
+        std::fs::create_dir(&package).unwrap();
+        std::fs::create_dir_all(data.join("ordinary")).unwrap();
+        let callback = root.join("cb.sock");
+        let sh = Path::new("/bin/bash");
+        let mut spec = inputs(&package, &data, &callback, sh, None);
+        let grants = grants(&[
+            "exec:data/engines/x/1.0/tool",
+            "readonly:data/engines/x/1.0/",
+            "readonly:data/engines/y/1.0/",
+        ]);
+        spec.exec_roots = &grants.exec_roots;
+        spec.write_rules = &grants.write_rules;
+        let helpers = [
+            Path::new("/bin/mv"),
+            Path::new("/bin/ln"),
+            Path::new("/bin/mkdir"),
+        ];
+        spec.also_programs = &helpers;
+        let profile = seatbelt_profile(&spec).unwrap();
+        let run = |script: &str| {
+            std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &profile])
+                .arg(sh)
+                .args(["-c", script])
+                .current_dir(&data)
+                .output()
+                .unwrap()
+        };
+        let ordinary = run(
+            "echo ok > ordinary/file && /bin/mv ordinary moved && /bin/ln -s moved link \
+             && /bin/ln moved/file ordinary-link",
+        );
+        assert!(ordinary.status.success(), "{ordinary:?}");
+        assert_eq!(std::fs::read(data.join("moved/file")).unwrap(), b"ok\n");
+
+        // The host can install the engine after the module starts.
+        let version = data.join("engines/x/1.0");
+        std::fs::create_dir_all(&version).unwrap();
+        build_test_engine(&root, &version.join("tool"));
+        eprintln!("mkdir engines/other: {:?}", run("/bin/mkdir engines/other"));
+        let work = run("/bin/mkdir engines/x/work && echo ok > engines/x/work/file");
+        assert!(work.status.success(), "{work:?}");
+        let inner = run("/bin/mv engines/x engines/x.old");
+        let outer = run("/bin/mv engines engines.old");
+        assert!(
+            !inner.status.success() && !outer.status.success(),
+            "{inner:?} {outer:?}"
+        );
+        let symlink = run("/bin/ln -s ../moved engines/y");
+        let hardlink = run("/bin/ln engines/x/1.0/tool alias && echo changed > alias");
+        eprintln!("{inner:?} {outer:?} {symlink:?} {hardlink:?}");
+        assert!(!symlink.status.success());
+        assert!(!hardlink.status.success());
+        let original = run("exec engines/x/1.0/tool");
+        assert!(original.status.success(), "{original:?}");
+        assert_eq!(original.stdout, b"ok\n");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_blocks_shell_and_writes_but_runs_declared_engine() {
+        let t = tempfile::tempdir().unwrap();
+        let root = canonical(t.path()).unwrap();
+        std::fs::create_dir(root.join("pkg")).unwrap();
+        let libs = root.join("data/engine/lib");
+        std::fs::create_dir_all(&libs).unwrap();
+        std::fs::write(libs.join("existing"), b"original").unwrap();
+        let engine = root.join("data/engine/tool");
+        build_test_engine(&root, &engine);
+        let run = |profile: &str, program: &Path, args: &[&str]| {
+            std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", profile])
+                .arg(program)
+                .args(args)
+                .current_dir(root.join("data"))
+                .output()
+                .unwrap()
+        };
+        let default = profile(&root, &SandboxGrants::default());
+        let tee = Path::new("/usr/bin/tee");
+        assert!(run(&default, tee, &["ordinary"]).status.success());
+        assert!(
+            !run(&default, Path::new("/bin/sh"), &["-c", "exit 0"])
+                .status
+                .success()
+        );
+        assert!(!run(&default, &engine, &[]).status.success());
+        let declared = profile(
+            &root,
+            &grants(&[
+                "exec:data/engine/tool",
+                "readonly:data/engine/",
+                "mach:graphics",
+            ]),
+        );
+        let ok = run(&declared, &engine, &[]);
+        assert!(ok.status.success(), "{ok:?}");
+        assert_eq!(ok.stdout, b"ok\n");
+        assert!(run(&declared, tee, &["other"]).status.success());
+        assert!(root.join("data/other").is_file());
+        assert!(!run(&declared, tee, &["engine/lib/new"]).status.success());
+        assert!(!libs.join("new").exists());
+        assert!(
+            !run(&declared, tee, &["engine/lib/existing"])
+                .status
+                .success()
+        );
+        assert_eq!(std::fs::read(libs.join("existing")).unwrap(), b"original");
+        assert!(!run(&declared, tee, &["engine/tool"]).status.success());
+        assert!(run(&declared, &engine, &[]).status.success());
+    }
+
+    #[test]
+    fn default_exec_and_mach_are_limited_to_package_program_and_base() {
+        let t = tempfile::tempdir().unwrap();
+        let root = canonical(t.path()).unwrap();
+        let profile = seatbelt_profile(&inputs(
+            &root.join("pkg"),
+            &root.join("data"),
+            &root.join("cb.sock"),
+            Path::new("/bin/echo"),
+            None,
+        ))
+        .unwrap();
+        assert!(!profile.contains("(allow process-exec)"));
+        assert!(!profile.contains("(allow mach-lookup)"));
+        let exec = profile.split_once("(allow process-exec\n").unwrap().1;
+        let exec = exec.split_once("\n)").unwrap().0;
+        assert!(exec.contains(&format!("(subpath \"{}/pkg\")", root.display())));
+        // `/bin` is a symlink to `/usr/bin` on Linux. The profile carries the resolved path.
+        let echo = canonical(Path::new("/bin/echo")).unwrap();
+        assert!(exec.contains(&format!("(literal \"{}\")", echo.display())));
+        assert!(!exec.contains("(subpath \"/bin\")"));
+        assert_eq!(profile.matches("(global-name ").count(), 4);
+        assert!(profile.contains("com.apple.logd"));
     }
 
     #[test]
@@ -551,7 +884,7 @@ mod tests {
         let callback = root.join("cb.sock");
         let mut asked = inputs(&package, &data, &callback, sh, None);
         assert!(!seatbelt_profile(&asked).unwrap().contains("OSL_PIPE"));
-        asked.office_pipe = true;
+        asked.write_rules = &[WriteRule::OfficePipe];
         let profile = seatbelt_profile(&asked).unwrap();
         assert!(
             profile.contains(
@@ -576,9 +909,12 @@ mod tests {
         let data = root.join("data");
         std::fs::create_dir_all(&package).unwrap();
         std::fs::create_dir_all(&data).unwrap();
-        let sh = Path::new("/bin/sh");
-        let profile =
-            seatbelt_profile(&inputs(&package, &data, &root.join("cb.sock"), sh, None)).unwrap();
+        let sh = Path::new("/bin/bash");
+        let callback = root.join("cb.sock");
+        let mut spec = inputs(&package, &data, &callback, sh, None);
+        let helpers = &[Path::new("/bin/rm"), Path::new("/bin/mv")];
+        spec.also_programs = helpers;
+        let profile = seatbelt_profile(&spec).unwrap();
         let run = |script: &str| {
             std::process::Command::new("/usr/bin/sandbox-exec")
                 .arg("-p")
@@ -608,9 +944,12 @@ mod tests {
         let data = root.join("data");
         std::fs::create_dir_all(&package).unwrap();
         std::fs::create_dir_all(&data).unwrap();
-        let sh = Path::new("/bin/sh");
-        let profile =
-            seatbelt_profile(&inputs(&package, &data, &root.join("cb.sock"), sh, None)).unwrap();
+        let sh = Path::new("/bin/bash");
+        let callback = root.join("cb.sock");
+        let mut spec = inputs(&package, &data, &callback, sh, None);
+        let helpers = &[Path::new("/bin/cat")];
+        spec.also_programs = helpers;
+        let profile = seatbelt_profile(&spec).unwrap();
         let ok = std::process::Command::new("/usr/bin/sandbox-exec")
             .arg("-p")
             .arg(&profile)
@@ -715,7 +1054,7 @@ mod tests {
         let canon_pkg = canonical(&package).unwrap();
         assert!(profile.contains(&format!("(subpath \"{}\")", canon_pkg.display())));
         let write = profile.split("(allow file-write*").nth(1).unwrap();
-        let write = write.split(")\n(allow network").next().unwrap();
+        let write = write.split("\n)").next().unwrap();
         assert!(
             !write.contains(&canon_pkg.display().to_string()),
             "package is writable: {write}"

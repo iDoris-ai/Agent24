@@ -172,13 +172,18 @@ pub(crate) fn kernel_consent_operations(name: &str) -> Vec<String> {
 /// read here. The directory name alone does not show the package runs the
 /// program this app ships, so nothing grants from this directly: callers go
 /// through [`crate::first_party_reads::verified_host_grants`].
-pub(crate) fn compiled_host_grants(name: &str, dir: &std::path::Path) -> HostGrants {
+pub(crate) fn compiled_host_grants(
+    name: &str,
+    dir: &std::path::Path,
+) -> Result<HostGrants, String> {
     if dir.file_name().and_then(|file| file.to_str()) != Some(name) {
-        return HostGrants::default();
+        return Ok(HostGrants::default());
     }
-    package_catalog::PackageCatalog::embedded(name)
-        .map(|catalog| catalog.host_grants())
-        .unwrap_or_default()
+    match package_catalog::PackageCatalog::embedded(name) {
+        Ok(catalog) => Ok(catalog.host_grants()),
+        Err(package_catalog::CatalogError::Missing) => Ok(HostGrants::default()),
+        Err(error) => Err(format!("invalid compiled catalog for {name}: {error}")),
+    }
 }
 
 pub(crate) use package_catalog::HostGrants;

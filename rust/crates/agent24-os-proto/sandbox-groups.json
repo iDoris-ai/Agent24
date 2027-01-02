@@ -1,0 +1,56 @@
+{
+  "mach": {
+    "base": [
+      "com.apple.system.notification_center",
+      "com.apple.system.opendirectoryd.libinfo",
+      "com.apple.logd",
+      "com.apple.diagnosticd"
+    ],
+    "frameworks": [
+      "com.apple.cfprefsd.daemon",
+      "com.apple.cfprefsd.agent",
+      "com.apple.analyticsd"
+    ],
+    "audio": [
+      "com.apple.audio.audiohald",
+      "com.apple.audio.AudioComponentRegistrar",
+      "com.apple.audio.SandboxHelper",
+      "com.apple.audio.AudioSession",
+      "com.apple.audioanalyticsd",
+      "com.apple.system.opendirectoryd.membership",
+      "com.apple.trustd.agent"
+    ],
+    "graphics": [
+      "com.apple.tccd.system",
+      "com.apple.windowserver.active",
+      "com.apple.coreservices.launchservicesd",
+      "com.apple.CoreServices.coreservicesd",
+      "com.apple.CARenderServer",
+      "com.apple.lsd.modifydb",
+      "com.apple.distributed_notifications@*",
+      "com.apple.dock.server"
+    ],
+    "fonts": ["com.apple.fonts"],
+    "libreoffice": [
+      "com.apple.tccd.system",
+      "com.apple.windowserver.active",
+      "com.apple.coreservices.launchservicesd",
+      "com.apple.CoreServices.coreservicesd",
+      "com.apple.CARenderServer",
+      "com.apple.lsd.modifydb",
+      "com.apple.distributed_notifications@*",
+      "com.apple.dock.server",
+      "com.apple.system.opendirectoryd.membership",
+      "com.apple.SystemConfiguration.configd",
+      "com.apple.cvmsServ",
+      "com.apple.pasteboard.1",
+      "com.apple.lsd.mapdb",
+      "com.apple.runningboard",
+      "com.apple.linkd.autoShortcut",
+      "com.apple.touchbarserver.mig"
+    ]
+  },
+  "system_exec": {
+    "os-version": ["/usr/bin/sw_vers"]
+  }
+}

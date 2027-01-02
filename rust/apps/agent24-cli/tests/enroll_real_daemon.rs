@@ -37,7 +37,9 @@ fn daemon_binary() -> &'static Path {
                 "-p",
                 "agent24d",
                 "--features",
-                "test-enrollment",
+                // `test-util` lets the module sandbox run a fixture launcher's
+                // interpreter, as the workspace test build of the daemon does.
+                "test-enrollment,agent24-os-proto/test-util",
                 "--bin",
                 "agent24d",
                 "--target-dir",

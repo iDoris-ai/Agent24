@@ -32,9 +32,29 @@ operations:
 
 ## 3. 程序怎么和内核说话
 
-- **内核怎么启动它**（`rust/crates/agent24-os-proto/src/launch.rs`）：第一次有请求打到 `/api/v1/<name>/…` 时，内核运行 `spawn.command`，工作目录是包目录，环境变量清空后只留 `PATH HOME LANG TZ TMPDIR TMP TEMP USER LC_*`，再加四个：`A24_LISTEN_FD`（=3，内核建好的 HTTP 监听口）、`A24_CALLBACK_SOCK`（回调 socket 路径）、`A24_HANDSHAKE_TOKEN`（一次性握手口令）、`A24_DATA_DIR`（你的数据目录，沙箱里唯一可写的地方；不能联网）。模块先连回调 socket 发 `initialize`，然后在 fd 3 上提供 HTTP。这些 SDK 都替你做了，**请用 SDK**。
+- **内核怎么启动它**（`rust/crates/agent24-os-proto/src/launch.rs`）：第一次有请求打到 `/api/v1/<name>/…` 时，内核运行 `spawn.command`，工作目录是包目录，环境变量清空后只留 `PATH HOME LANG TZ TMPDIR TMP TEMP USER LC_*`，再加四个：`A24_LISTEN_FD`（=3，内核建好的 HTTP 监听口）、`A24_CALLBACK_SOCK`（回调 socket 路径）、`A24_HANDSHAKE_TOKEN`（一次性握手口令）、`A24_DATA_DIR`（你的数据目录，默认在这里写入业务数据，不能直接联网）。模块先连回调 socket 发 `initialize`，然后在 fd 3 上提供 HTTP。这些 SDK 都替你做了，**请用 SDK**。
 - **界面调操作**：客户端请求 `http://127.0.0.1:<端口>/api/v1/notes/notes`，内核按 `operations` 判档，再把**原始完整路径**转发给模块，并加请求头 `X-A24-Caller: shell; audience=…; assurance=…; op=<操作名>`。单次请求首字节 ≤ 10 秒、总共 ≤ 30 秒，长任务做成「提交 + 查进度」。
 - **Agent 调工具**：内核向模块 `POST /api/v1/<name>/_a24/tools/<operation>`，请求体 `{"context":{…},"arguments":{…}}`；模块回 `{"kind":"completed","payload":…}`、`{"kind":"pending","job":…}` 或 `{"kind":"error","code":"…","retryable":false}`（`rust/crates/agent24-os-proto/src/kernel_call.rs`）。
+
+### macOS 沙箱
+
+默认只允许运行模块程序本身和包目录内的程序。能读系统文件不代表能执行它们，例如模块不能直接运行 `/bin/sh`。可以 `fork`，子进程继承同一份规则。查询系统服务（`mach-lookup`）默认只开放 `base` 组。
+
+只有宿主验证通过的第一方包能获得额外授权。宿主从编入内核的 `component.json` 读取 `sandbox` 字符串列表。没有编入 `component.json` 的第一方包可在 [第一方名单](../locks/first-party-packages.json) 的对应条目中按相同格式声明 `sandbox`，两处都有声明时合并去重。不要把它写进 `domain-os.yml`。随安装包提交的声明不会生效，第三方包和普通开发包使用默认规则。
+
+```json
+{
+  "sandbox": ["exec:package/bin/", "readonly:data/engines/1.0/", "exec:data/engines/1.0/tool", "exec-system:os-version", "mach:frameworks", "mach:audio"]
+}
+```
+
+- `exec:package/<路径>` 相对包目录，`exec:data/<路径>` 相对 `A24_DATA_DIR`。末尾带 `/` 放行目录及其内容，否则只放行精确文件。包内程序默认已可运行，显式列出 `bin/` 便于核对。路径不得是绝对路径，也不得包含空段、`.`、`..`、反斜杠、冒号或控制字符。
+- 每条 `exec:data/` 路径都必须位于同一声明列表中的 `readonly:data/<相对目录>/` 下，否则内核拒绝挂载。目录末尾的 `/` 必填，模块不能在该目录及其子目录中写入。引擎由桌面端安装，升级时同步更新版本目录和程序路径。
+- `exec-system:os-version` 只放行 `/usr/bin/sw_vers`。系统程序只能按内置组声明。
+- `mach:<组名>` 可选 `base`（启动基础服务，自动加入）、`frameworks`（框架偏好和分析）、`audio`（音频播放）、`graphics`（图形和 PDF）、`fonts`（字体）和 `libreoffice`（含图形服务，不含字体）。播放音频需要 `frameworks` 和 `audio`，PDFKit 需要 `frameworks`、`graphics` 和 `fonts`。
+- `office_pipe` 允许写入 `/private/var/tmp` 目录节点及指定格式的 `OSL_PIPE_…_SingleOfficeIPC_…` 管道，其他文件仍不可写。
+
+[内置组表](../rust/crates/agent24-os-proto/sandbox-groups.json)列出了全部服务和系统程序。宿主声明中有未知项、未知组、重复项或非法路径时，内核拒绝挂载并报告原因。
 
 **引用 SDK**：SDK（crate `agent24-os-sdk`）没发布到 crates.io，按 git 引用，标签用**你要装到的 Agent24 的发版标签**（`agent24 --version` 是 0.8.0 就用 `v0.8.0`）。SDK 会用它自带的清单解析器在启动时检查你的清单，标签太旧就不认识新字段。例如 `agent24-os-sdk-v0.3.0` 标签不认识 `operations`，模块一启动就退出，报 `ManifestCheck(InvalidYaml { origin: "embedded" })`。首次构建要拉整个 Agent24 仓库和它的两个 git 子模块，比较慢。
 ```toml

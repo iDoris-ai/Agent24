@@ -1069,7 +1069,10 @@ mod tests {
             extra_read_dir: None,
             callback_sock: &dir.join("cb.sock"),
             trampoline: &trampoline,
-            office_pipe: false,
+            sandbox: &crate::sandbox::SandboxGrants {
+                fixture_programs: &["sh", "/bin/bash", "env", "sleep", "touch", "python3"],
+                ..Default::default()
+            },
             listener: g.http_listener,
             http_path: g.http_path,
         })
